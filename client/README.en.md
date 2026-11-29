@@ -18,14 +18,12 @@ EchoAgent binds each conversation to a real working directory. Choose a model an
 | --- | --- |
 | **Expert groups** | Reuse local experts and saved group templates; address members with @mentions, discuss with read-only tools, delegate work, collect results, review approvals, and retain decisions and deliverables. |
 | **Agent tasks** | Streaming conversations, plans and tasks, tool calls, approvals, session history, rewind and fork, and subagent status. |
-| **Browser and desktop control** | Browser Use supports the built-in browser, isolated task profiles, and the browser extension. Built-in browser sign-ins on public sites are shared within the same EchoAgent account. Pause the agent to take over the same tab. Computer Use supports macOS AX and Windows UIA native controls, with screenshots and coordinates as a fallback. Availability depends on the device. See the platform guide for verification status. |
+| **Browser and desktop control** | Browser Use supports the built-in browser, isolated task profiles, and the browser extension. Built-in browser sign-ins on public sites are shared within the same EchoAgent account. Pause the agent to take over the same tab. Computer Use supports macOS AX and Windows UIA native controls, with screenshots and coordinates as a fallback. Availability depends on the device. |
 | **Models and extensions** | Personal model connections and organization models; MCP, Skills, Plugins, connectors, and reusable experts. |
 | **Knowledge and documents** | Local knowledge index, project context, memory, common-file reading, and local generation of Word, PDF, Excel, and PowerPoint files. |
 | **Ongoing work** | Projects and work items, scheduled automations, notifications, meeting recordings and minutes, plus optional WeChat remote sessions and organization services. |
 
-Read more: [Browser Use / Computer Use](docs/automation-platform-support.md) · [Native desktop controls and validation](docs/desktop-control/README.md) · [Office documents](docs/office-documents.md) · [Live information](docs/live-information.md) · [WeChat remote sessions](docs/weixin-remote.md) · [Skill capability declarations](docs/skill-capability-manifest.md)
-
-The [documentation index](docs/README.md) links to all current guides. Shared interaction and visual rules are maintained in [product experience](docs/product-experience.md) and [theme design](docs/theme-design.md) (Chinese).
+Instructions for documents, recordings, scheduling, and WeChat are in the [user and maintenance guide (Chinese)](docs/README.md). For executable Skills, see [Skill capability declarations (Chinese)](docs/skill-capability-manifest.md).
 
 ## Quick start
 
@@ -67,13 +65,7 @@ The first launch prepares the Office worker, bundled Node.js, retrieval and spee
 2. Describe your goal and send it. For file tasks, select the directory you intend to authorize.
 3. Follow the plan and tool activity, handle approval requests when they appear, and inspect diffs and verification results for file changes.
 
-Before using the app, add and test a personal connection and model under **Settings → Models**. Custom connections support OpenAI, Anthropic, and compatible APIs. Tool use and other model features depend on the service. Personal model configuration is stored locally in `~/.echo-agent/config.toml`.
-
-Built-in chat models are no longer provided. Upgrades remove their catalog and saved selections while preserving conversations, files, personal connections, and organization models. Scheduled tasks bound to a retired model are paused and marked as needing a model selection. Edit the task to choose an available model or explicitly follow the default, save, then enable it again; upgrades never silently switch these tasks to another service. Knowledge and memory retrieval services are unchanged.
-
-<p align="center"><img src="docs/images/echoagent-task-flow.png" width="100%" alt="Typical task flow: choose a workspace, select a model and mode, send a goal, plan and use tools, review permissions, inspect changes, verify and deliver; inspection may lead to another iteration" /></p>
-
-<p align="center"><sub>This shows a typical file-editing task. Skip approval or change-review stages when they do not apply.</sub></p>
+Chat uses a configured personal model or a model provided by your organization. Add and test personal connections under **Settings → Models**. Custom connections support OpenAI, Anthropic, and compatible APIs. Tool use and other model features depend on the service. Personal model configuration is stored in `~/.echo-agent/config.toml`. If a scheduled task asks for a model, select an available model or follow the default before enabling it.
 
 ### Control your desktop through chat
 
@@ -83,7 +75,7 @@ Describe the target app, action, and expected result directly. On macOS, for exa
 - Add a save location, filename, or other requirement in the same chat. After an application restart, the task stays paused until you explicitly continue.
 - Check the actual saved path and file content. Clicking Save or receiving a successful tool response does not prove the file was saved correctly.
 
-On first use, macOS requires Accessibility and Screen Recording permission for the app you actually run. Windows requires an accessible interactive desktop. Locked screens, system security interfaces, passwords, and protected controls may require manual intervention. See [native desktop controls and validation](docs/desktop-control/README.md) for supported conditions and verification results.
+On macOS, grant Accessibility and Screen Recording permission to the app you run. Windows requires an accessible interactive desktop. Locked screens, system security interfaces, and protected controls may require manual intervention. [Platform and permission guide (Chinese)](docs/README.md#浏览器和电脑操作)
 
 ## Architecture and data flow
 
@@ -107,9 +99,7 @@ flowchart LR
 | [`src-tauri/`](src-tauri/) | Tauri host, platform integration, and product services. Desktop runtime control lives in [`src/harness/`](src-tauri/src/harness/). |
 | [`agent/`](agent/) | Maintained Agent source and Cargo workspace. `crates/` contains the embedded Runtime and libraries. `terminal/` contains the terminal client. |
 | [`third-party/`](third-party/) · [`LICENSES/`](LICENSES/) | Local third-party source and licenses for separately distributed resources. |
-| [`scripts/`](scripts/) · [`docs/`](docs/) | Build, verification, release scripts, and detailed documentation. |
-
-See the [architecture guide](docs/architecture.md) for desktop components, Agent execution, and application services.
+| [`scripts/`](scripts/) · [`docs/`](docs/README.md) | Build, verification, release scripts, and maintenance guides. |
 
 ### Memory
 
@@ -133,12 +123,10 @@ Save reusable member, role, and model settings as templates without copying chat
 
 ### Data and permission boundaries
 
-- The default data root is `~/.echo-agent/`. Set `ECHO_AGENT_HOME` before launch to change it. Model configuration lives in `config.toml`, MCP configuration in `mcp.json`, and sessions and other local data in subdirectories under that root. See [legacy workbench data migration](docs/desktop-recovery.md#旧版工作台数据).
+- The default data root is `~/.echo-agent/`. Set `ECHO_AGENT_HOME` before launch to change it. Model configuration lives in `config.toml`, MCP configuration in `mcp.json`, and sessions and other local data in subdirectories under that root. [Backup and recovery (Chinese)](docs/desktop-recovery.md#备份与恢复)
 - Provider API keys are stored in a local configuration file. Protect it and do not commit it or attach it to a public issue. Personal model connections require HTTPS by default; HTTP requires explicit consent.
 - “Local-first” does not mean offline. Task content sent to a model, as well as webpage content or screenshots provided through Browser Use or Computer Use, reaches the selected model service. MCP, notifications, cloud storage, and optional organization features may also access external services.
 - Workspace authorization, permission modes, and action confirmations govern Agent activity. Browser Use restricts private-network access by default. Computer Use starts from an explicit user task and executes continuously without per-step approval. Pausing, stopping, switching modes, or restarting revokes the old execution lease; operating-system permissions remain required. Desktop task scope is execution context, not an OS filesystem sandbox.
-
-See the [automation platform and security guide](docs/automation-platform-support.md) for platform requirements and operation boundaries.
 
 ## Development
 
@@ -197,11 +185,11 @@ Tests and development share `target/debug/`. Clean other standalone workspaces u
 
 Cleaning by profile preserves downloaded models and dependencies. Avoid clearing all of `src-tauri/target/`: its `meeting-speech-assets/` directory caches speech resources needed for offline rebuilds.
 
-See the [desktop release guide](docs/desktop-release.en.md) for packaging.
+For packaging, signing, and publishing, see the [desktop release guide (Chinese)](docs/desktop-release.md).
 
-See [dependency security maintenance](docs/dependency-security.md) for dependency upgrades, compatibility patches, and lockfile updates.
+For dependency upgrades, compatibility patches, and lockfiles, see [dependency security maintenance (Chinese)](docs/dependency-security.md).
 
-Native acceptance runners, starting with `scripts/validate-native-review.mjs`, use a built desktop executable and isolated temporary data. Model-based flows require an explicit private test connection supplied through `NATIVE_REVIEW_MODEL_CONFIG`; they are not started by ordinary unit tests. For macOS desktop tasks, use [`scripts/validate-native-desktop-controls.mjs`](scripts/validate-native-desktop-controls.mjs) with `--smoke`, `--journey`, `--task-flow`, or `--universal-flow`. Completion requires real Runtime logs, independent file verification, and UI evidence. Unit tests or Windows cross-compilation do not replace real-device acceptance. See the [desktop validation guide](docs/desktop-control/validation.md) for preparation and independent verification, and [development and acceptance](docs/testing.md) for other test layers and native runners (Chinese).
+Native acceptance runners use a desktop executable with embedded frontend assets and isolated test data. See [native app and model testing (Chinese)](docs/testing.md#原生应用与真实模型) for setup and [real-device Computer Use testing (Chinese)](docs/testing.md#电脑操作实机验收) for file and UI verification.
 
 Diagram checks use the root Playwright development dependency, or accept `PLAYWRIGHT_MODULE` pointing to an independently installed Playwright `index.mjs`. Browser tools are used only for development checks. The checks use an ephemeral local port and the production SVG image to verify text and node bounds, long circular labels, explicit line breaks, multiline Markdown, tree connections, configuration isolation between diagram kinds, preview, source, copy, download, and failure recovery. Set `CHROME_BIN` to select Chromium and `UI_REVIEW_OUTPUT` to choose the screenshot and geometry directory. Native WKWebView checks on macOS require Xcode Command Line Tools and cover the same label boundaries and configuration isolation. CI runs these checks on Windows, macOS, and Linux.
 
@@ -228,7 +216,7 @@ No. Configure your own personal model connection. Organization services are opti
 <details>
 <summary>Is Linux supported?</summary>
 
-The automation backend has some Linux platform support, but there is currently no official Linux desktop installer. See the [automation platform guide](docs/automation-platform-support.md) for its conditions.
+Linux is available for source builds. There is currently no official Linux desktop installer. [Platform requirements (Chinese)](docs/README.md#浏览器和电脑操作)
 
 </details>
 
