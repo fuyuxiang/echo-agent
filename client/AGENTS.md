@@ -9,7 +9,7 @@
 
 ## 提交前检查
 
-每次提交前，在仓库根目录对拟提交的内容运行并通过以下检查。Node.js、pnpm 和 Rust 使用桌面发行验收工作流与仓库工具链配置指定的版本，依赖按锁文件安装。
+每次提交前，在仓库根目录对拟提交的内容运行并通过以下检查。Node.js、pnpm 和 Rust 使用工作流与仓库工具链配置指定的版本，依赖按锁文件安装。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -23,11 +23,10 @@ pnpm build
 git diff --cached --check
 ```
 
-- 变更涉及 Rust 宿主时，跑 `pnpm test:rust`。涉及内置 Runtime、记忆或恢复逻辑时，按 [开发与验收](docs/testing.md#回归层级) 运行对应的 Runtime、记忆和恢复测试。
+- 变更涉及 Rust 宿主时，跑 `pnpm test:rust`。涉及内置 Runtime、记忆或恢复逻辑时，再跑 `.github/workflows/ci.yml` 对应的 Runtime、记忆和恢复验证。
 - 变更涉及界面时，跑相关的 `pnpm test:ui:*` 验证。优先用布局、分组和视觉层级表达关系，文字只在帮助用户操作、识别状态或理解风险时保留。
-- 变更涉及依赖、工作流或打包时，分别跑对应的依赖审计、`actionlint -shellcheck= -pyflakes=` 或平台打包预检。
-- 任一适用的本地检查失败时，修复后重跑通过再提交。涉及当前机器无法执行的平台验证时，记录待验证项目。
-- 正式发版前，按 [桌面发行流程](docs/desktop-release.md#构建与验收) 核对三个目标的安装包验收结果。
+- 变更涉及依赖、工作流或打包时，分别跑对应的依赖审计、`actionlint -shellcheck= -pyflakes=` 或平台打包预检，按工作流中的实际命令核对。
+- 任一适用检查失败时，修复后重跑通过再提交。涉及当前机器无法执行的平台验证时，记录依赖远端验证的项目。
 
 ## 架构与源码归属
 

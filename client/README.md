@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.en.md">English</a> · <a href="#快速开始">快速开始</a> · <a href="#主要能力">主要能力</a> · <a href="#架构与数据流">架构</a> · <a href="#参与贡献">参与贡献</a> · <a href="https://github.com/fuyuxiang/echo-agent-desktop/issues">反馈问题</a></p>
 
-<p align="center"><a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-2ea44f" alt="PolyForm Noncommercial 1.0.0 许可证" /></a> <img src="https://img.shields.io/badge/desktop-macOS%20%7C%20Windows-2563eb" alt="桌面平台：macOS、Windows" /> <img src="https://img.shields.io/badge/Tauri-2-24c8db" alt="Tauri 2" /></p>
+<p align="center"><a href="https://github.com/fuyuxiang/echo-agent-desktop/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/fuyuxiang/echo-agent-desktop/ci.yml?branch=main&amp;label=CI" alt="CI 状态" /></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-2ea44f" alt="PolyForm Noncommercial 1.0.0 许可证" /></a> <img src="https://img.shields.io/badge/desktop-macOS%20%7C%20Windows-2563eb" alt="桌面平台：macOS、Windows" /> <img src="https://img.shields.io/badge/Tauri-2-24c8db" alt="Tauri 2" /></p>
 
 <p align="center"><img src="docs/images/echoagent-home.png" width="100%" alt="EchoAgent 首页，包含任务输入框、模型选择、工作目录和权限模式" /></p>
 
@@ -49,7 +49,7 @@ pnpm tauri dev
 
 **Windows（PowerShell）**
 
-准备语音资源需要 Python。将 `python` 加入 PATH，或在启动前通过 `PYTHON` 指定其可执行文件。桌面发版验收使用 Python 3.12。
+准备语音资源需要 Python。将 `python` 加入 PATH，或在启动前通过 `PYTHON` 指定其可执行文件。CI 使用 Python 3.12。
 
 ```powershell
 git clone https://github.com/fuyuxiang/echo-agent-desktop.git
@@ -185,9 +185,9 @@ macOS 使用单色品牌标识，点击展开菜单；Windows 使用透明背景
 | `pnpm tauri dev` | 启动完整桌面应用，并自动准备检索、语音及 Office 资源。 |
 | `pnpm test` | 运行前端和 `scripts/**/*.test.mjs` 两个 Vitest 项目。 |
 | `pnpm test:coverage` | 执行全部 ui project 测试，采集前端生产 TS/TSX 的 V8 覆盖率，包含未导入模块；scripts project 仍由 `pnpm test` 执行。报告位于 `coverage/`。 |
-| `pnpm test:scripts` | 验证浏览器快照标签、测试签名范围、进程回收、日志脱敏、原生验收条件，以及桌面任务证据、分页、计时和工具入参。 |
+| `pnpm test:scripts` | 验证浏览器快照标签、测试签名范围、进程回收、日志脱敏、原生验收条件，以及桌面任务证据、分页、计时和工具入参；CI 自动运行。 |
 | `pnpm test:security` | 验证前端依赖兼容性、锁文件覆盖、Tauri 版本和办公 Node.js 版本。 |
-| `pnpm security:audit` | 使用 Python 3.11+ 联网审计前端与全部 Rust 锁文件，保留原始报告。 |
+| `pnpm security:audit` | 使用 Python 3.11+ 联网审计前端与全部 Rust 锁文件，保留原始报告；CI 自动运行。 |
 | `pnpm test:native-guards` | 在 macOS 运行原生验收工具的合成报告、隔离和续跑条件回归；不启动桌面应用，也不代表真实界面验收。 |
 | `pnpm test:desktop-native` | 独立编译生产原生桌面模块并运行回归，不启动完整 Runtime 或派发桌面输入；macOS 事件对象测试需要可访问的图形会话。 |
 | `pnpm test:task-recovery` | 在真实 Chromium 中验证网页输入和任务恢复界面；需可用的 Playwright 与 Chromium，可用 `PLAYWRIGHT_MODULE`、`CHROME_BIN` 指定。 |
@@ -195,18 +195,18 @@ macOS 使用单色品牌标识，点击展开菜单；Windows 使用透明背景
 | `pnpm test:ui:contrast` | 检查亮暗主题、窗口与字号组合中的文字、控件和状态图标；包含弹层、计划审批、未保存计数、录音标记及编辑后的表单内容，并用不可读反例验证检查器。 |
 | `pnpm test:ui:contrast:complex` / `pnpm test:ui:contrast:webkit` | 分别检查渐变、插画和原生下拉框背景上的真实像素对比度，以及 macOS 原生 WKWebView 表单与主题切换。 |
 | `pnpm build` | TypeScript 类型检查与前端生产构建。 |
-| `pnpm test:production-startup` | 构建后用静态服务和隔离浏览器检查生产资源启动、脚本错误及资源加载，并生成截图和报告。 |
+| `pnpm test:production-startup` | 构建后用静态服务和隔离浏览器检查真实生产资源启动、脚本错误及资源加载；日常 CI 自动运行并保留截图、报告。 |
 | `pnpm office:test` | 验证内置文档生成器。 |
 | `pnpm test:rust` | 在新临时数据目录运行全部 Rust 单元与集成测试；macOS 先对本仓库的测试程序作本地 ad hoc 签名，避免大型未签名测试程序的子进程启动延迟。 |
-| `pnpm test:memory:rust` | 单独运行记忆依赖库自身的完整单测，覆盖来源日志、遗忘、归档和标题更正。使用隔离数据目录，macOS 对自有测试程序作本地签名。 |
+| `pnpm test:memory:rust` | 单独运行记忆依赖库自身的完整单测，覆盖来源日志、遗忘、归档和标题更正；使用隔离数据目录，macOS 对自有测试程序作本地签名，CI 自动运行。 |
 | `pnpm test:runtime-smoke` | 显式运行隔离的 Runtime 启动、历史会话、常驻技能、MCP 和模型连接验收。使用合成配置和本机回环服务，不请求真实模型。 |
 | `cargo fmt --manifest-path src-tauri/Cargo.toml --check` | 检查 Rust 格式。 |
 | `cargo clippy --locked --manifest-path src-tauri/Cargo.toml --lib -- -D warnings` | 运行 Rust 静态检查。 |
 | `pnpm dist:mac` / `pnpm dist:win` | 在对应平台构建发行安装包；正式发行需平台签名。 |
 
-桌面发版验收在 Windows x64、macOS Intel 和 macOS Apple Silicon 上运行 Rust 宿主测试和安装包检查。版本标签推送和手动运行的操作见 [桌面发行流程](docs/desktop-release.md#构建与验收)。
+CI 的原生 Runtime 验收分别运行在 Windows x64、macOS Intel（`macos-15-intel`）和 macOS Apple Silicon（`macos-15`）。每个平台执行隔离的全部 Rust 单元与集成测试，以及不调用模型的 Runtime/MCP/常驻技能刷新验收；macOS 测试程序使用本地 ad hoc 签名。恢复稳定性测试同样覆盖这三个客户端。原生作业会校验宿主架构，避免以交叉编译检查替代实际运行。
 
-提交前可运行 `cargo fmt --manifest-path src-tauri/Cargo.toml` 修正格式，再执行上表中的格式检查、Clippy 和 `pnpm test:rust`。
+CI 的 Rust 格式检查独立运行，格式错误不会阻止静态检查与功能测试提供结果。提交前可运行 `cargo fmt --manifest-path src-tauri/Cargo.toml` 修正格式，再执行上表中的格式检查、Clippy 和 `pnpm test:rust`。
 
 Rust 开发和测试默认使用 `debug = "line-tables-only"`，保留回溯中的文件和行号，关闭增量编译以避免大型查询缓存和重复对象文件持续累积。桌面、内嵌 Runtime、语音组件及三个独立检查工作区均采用这一策略；测试继承开发配置。Cargo 仍复用未变更 crate 的编译结果，但修改过的 crate 需要重新编译，连续小改动可能比开启增量编译时更慢。发行构建也关闭增量编译，沿用现有优化级别、panic 策略和打包流程。
 
@@ -249,7 +249,7 @@ macOS 原生桌面任务使用 [`scripts/validate-native-desktop-controls.mjs`](
 
 原生验收工具默认将报告写入系统临时目录。可通过各入口的 `NATIVE_*_REVIEW_OUTPUT` 环境变量指定保留位置，通用桌面和会议界面验收使用 `UI_REVIEW_OUTPUT`。WebDAV 验收需在独立 Python 环境安装 `WsgiDAV` 和 `cheroot`，再用 `WEBDAV_REVIEW_PYTHON` 指定该环境的 Python。需要显式设置依赖路径时使用 `WEBDAV_REVIEW_PYTHONPATH`。Office 内容独立核验脚本 `validate-native-office-content.py` 另需 `python-docx`、`openpyxl`、`python-pptx` 和 `pypdf`。报告、截图、安装包和用户运行数据保存在项目源码之外。
 
-图表验收默认使用根开发依赖中的 Playwright，也可通过 `PLAYWRIGHT_MODULE` 指向独立安装的 Playwright `index.mjs`。浏览器工具仅用于开发验证。验收使用随机本地端口和实际生产 SVG 图片，检查文字与节点边界、长圆形标签、显式换行、Markdown 多行、树连接、图表类型切换后的配置隔离，以及预览、源码、复制、下载和失败恢复。可用 `CHROME_BIN` 指定 Chromium 可执行文件，`UI_REVIEW_OUTPUT` 指定截图与几何数据目录。macOS 原生 WKWebView 检查需要 Xcode Command Line Tools，也会验证标签边界及配置隔离。
+图表验收默认使用根开发依赖中的 Playwright，也可通过 `PLAYWRIGHT_MODULE` 指向独立安装的 Playwright `index.mjs`。浏览器工具仅用于开发验证。验收使用随机本地端口和实际生产 SVG 图片，检查文字与节点边界、长圆形标签、显式换行、Markdown 多行、树连接、图表类型切换后的配置隔离，以及预览、源码、复制、下载和失败恢复。可用 `CHROME_BIN` 指定 Chromium 可执行文件、`UI_REVIEW_OUTPUT` 指定截图与几何数据目录；macOS 需要 Xcode Command Line Tools，原生 WKWebView 也会检查这些标签边界及配置隔离。CI 在 Windows、macOS 和 Linux 上运行该检查。
 
 ## 参与贡献
 
