@@ -533,6 +533,19 @@ impl FilesystemAccess {
         let internal_projects = crate::paths::echo_agent_home_dir().join("projects");
         let internal_allowed = crate::paths::canonical_managed_dir(&internal_projects)
             .is_ok_and(|root| canonical.starts_with(root));
+        let restored_base =
+            crate::paths::echo_agent_home_dir().join(crate::backup::PORTABLE_ARTIFACTS);
+        let restored_artifact =
+            crate::paths::canonical_managed_dir(&restored_base).is_ok_and(|root| {
+                canonical.strip_prefix(&root).ok().is_some_and(|relative| {
+                    let entry = format!(
+                        "{}/{}",
+                        crate::backup::PORTABLE_ARTIFACTS,
+                        relative.to_string_lossy().replace('\\', "/")
+                    );
+                    crate::backup::portable_artifact_entry(&entry) && canonical.is_file()
+                })
+            });
 
         // Exact-file grants (file picker selection, paste-image landing) are
         // recorded through `authorize_file` and previously only fed
@@ -557,6 +570,7 @@ impl FilesystemAccess {
             .lock()
             .map_err(|_| "文件系统授权状态已损坏".to_string())?;
         if internal_allowed
+            || restored_artifact
             || exact_allowed
             || managed_allowed
             || roots.iter().any(|root| canonical.starts_with(root))

@@ -2,10 +2,11 @@ import type { ChatMessage, ToolCallView } from "@/stores/session-store";
 import { partitionAssistantParts } from "./execution-process";
 import { findToolRecoveries } from "./tool-recovery";
 import { isModelQuotaExhausted, isModelStreamInterrupted } from "./error-format";
-import { executionToolStates } from "./tool-execution-state";
+import { executionToolStates, toolFailureLabel } from "./tool-execution-state";
+import { detectToolRenderer, isToolDiscovery } from "./tool-renderers";
 
 export interface ExecutionNotice {
-  kind: "runtime" | "delivery" | "stopped" | "empty" | "environment";
+  kind: "runtime" | "delivery" | "evidence" | "stopped" | "empty" | "environment";
   tone: "error" | "warning" | "neutral";
   title: string;
   description?: string;
@@ -18,11 +19,26 @@ type Delivery = "file" | "send" | "upload" | "publish";
 
 /** Only explicit tool identities establish an action. Never infer effects from
  * a command, display title, model prose, or arbitrary error/output text. */
-function toolIdentity(tool: ToolCallView): string {
+function qualifiedToolIdentity(tool: ToolCallView): string {
   const input = tool.rawInput && typeof tool.rawInput === "object" && !Array.isArray(tool.rawInput)
     ? tool.rawInput as Record<string, unknown> : undefined;
   const identity = typeof input?.tool_name === "string" ? input.tool_name : tool.toolName || tool.kind;
-  return identity.split(/__|\./).pop()?.toLowerCase() ?? "";
+  return identity.trim().toLowerCase();
+}
+
+function toolIdentity(tool: ToolCallView): string {
+  return qualifiedToolIdentity(tool).split(/__|\./).pop() ?? "";
+}
+
+function readsEvidence(tool: ToolCallView): boolean {
+  if (isToolDiscovery(tool)) return false;
+  const qualified = qualifiedToolIdentity(tool);
+  const identity = toolIdentity(tool);
+  if (/^knowledge_(feedback|submit)$/.test(identity)) return false;
+  const qualifiedRenderer = detectToolRenderer(qualified);
+  const renderer = qualifiedRenderer === "default" ? detectToolRenderer(identity) : qualifiedRenderer;
+  return renderer === "search" || renderer === "read" || renderer === "knowledge"
+    || renderer === "personal-knowledge" || renderer === "weather" || identity === "search_knowledge";
 }
 
 function deliveryKind(tool: ToolCallView): Delivery | undefined {
@@ -115,6 +131,17 @@ export function getExecutionNotice(message: ChatMessage, active = false, runtime
     description: "已有内容已保留，可发送新消息继续。", tools: [],
   };
   const hasAnswer = partitionAssistantParts(message.parts).responseParts.some((part) => part.text.trim());
+  const unverified = tools.filter(tool => readsEvidence(tool)
+      && Boolean(tool.failureCode || tool.mcpError)
+      && states.get(tool.toolCallId)?.state === "failed" && !recovered.has(tool.toolCallId));
+  if (hasAnswer && unverified.length) {
+    const reasons = [...new Set(unverified.map(toolFailureLabel).filter(Boolean))];
+    return {
+      kind: "evidence", tone: "warning", title: "部分资料未能核验",
+      description: `${unverified.length} 次资料读取或查询失败${reasons.length ? `（${reasons.join("、")}）` : ""}。依赖这些资料的结论需要复核。`,
+      tools: unverified,
+    };
+  }
   if (!hasAnswer && reason === "end_turn" && !tools.some((tool) => states.get(tool.toolCallId)?.state === "completed")) return {
     kind: "empty", tone: "warning", title: "本轮没有生成回复", description: "可以重新尝试，或展开过程查看原因。", tools: [],
   };
@@ -124,6 +151,9 @@ export function getExecutionNotice(message: ChatMessage, active = false, runtime
 /** Continue within the existing conversation. The visible follow-up uses plain
  * action names; IDs, sensitive arguments, and outputs stay in the original log. */
 export function executionContinuationPrompt(notice: ExecutionNotice): string {
+  if (notice.kind === "evidence") {
+    return "请核对上一轮未能读取或查询的资料，只补充这部分证据。已完成的操作不要重复执行。若资料仍不可用，请标明哪些结论需要复核。";
+  }
   const actions = [...new Set(notice.tools.map(deliveryKind).filter((kind): kind is Delivery => Boolean(kind)))].map((kind) => labels[kind]);
   return `请检查上一轮已有结果${actions.length ? `，重点核对${actions.join("、")}` : ""}，只继续尚未完成的工作。先核对文件、上传结果、消息回执或发布状态，确认是否已经成功；不要重复执行已完成的操作。对于结果不明的发送、上传或发布，无法确认时先说明情况并询问我，不要直接重新提交。`;
 }

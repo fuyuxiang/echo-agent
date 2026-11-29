@@ -14,6 +14,7 @@ import type { AgentEntry, McpServerEntry, SkillInfo } from "@/lib/types";
 
 interface InputAddMenuProps {
   onPickFiles: () => void;
+  onReferenceFile?: () => void;
   disabled?: boolean;
   /** Chat readiness may block actions while local meeting history remains accessible. */
   allowMeetingHistoryWhileDisabled?: boolean;
@@ -30,7 +31,7 @@ interface InputAddMenuProps {
   onAutomationModeChange?: (mode: AutomationMode) => void | Promise<void>;
 }
 
-type MenuItemId = "add-files" | "meeting-minutes" | "browser-use" | "computer-use" | "experts" | "skills" | "connectors";
+type MenuItemId = "add-files" | "reference-file" | "meeting-minutes" | "browser-use" | "computer-use" | "experts" | "skills" | "connectors";
 type CatalogId = "experts" | "skills" | "connectors";
 type SubmenuStyle = CSSProperties & { "--iam-submenu-top": string };
 type SubmenuSide = "left" | "right";
@@ -50,6 +51,7 @@ const SUBMENU_WIDTH_REM = 17.5;
 const FILE_ITEMS: MenuItem[] = [
   { id: "add-files", label: "添加文件", icon: <Paperclip size={16} /> },
 ];
+const REFERENCE_FILE: MenuItem = { id: "reference-file", label: "引用工作区文件", icon: <Paperclip size={16} /> };
 
 const MEETING_ITEM: MenuItem = {
   id: "meeting-minutes",
@@ -98,6 +100,7 @@ function focusCatalogItem(element: HTMLElement | null | undefined) {
 
 export function InputAddMenu({
   onPickFiles,
+  onReferenceFile,
   disabled = false,
   allowMeetingHistoryWhileDisabled = false,
   onSelectExpert,
@@ -140,9 +143,7 @@ export function InputAddMenu({
   const hasMeetingHistory = Boolean(meetingMinutesAvailable && onOpenMeetingMinutes);
   const meetingHistoryOnly = disabled && allowMeetingHistoryWhileDisabled && hasMeetingHistory;
   const triggerDisabled = disabled && !meetingHistoryOnly;
-  const fileItems = hasMeetingHistory
-    ? [...FILE_ITEMS, MEETING_ITEM]
-    : FILE_ITEMS;
+  const fileItems = [...FILE_ITEMS, ...(onReferenceFile ? [REFERENCE_FILE] : []), ...(hasMeetingHistory ? [MEETING_ITEM] : [])];
   const menuGroups = onAutomationModeChange
     ? [fileItems, AUTOMATION_ITEMS, CATALOG_ITEMS]
     : [fileItems, CATALOG_ITEMS];
@@ -422,6 +423,11 @@ export function InputAddMenu({
     if (id === "add-files") {
       close();
       onPickFiles();
+      return;
+    }
+    if (id === "reference-file") {
+      close(false);
+      onReferenceFile?.();
       return;
     }
     if (id === "meeting-minutes") {

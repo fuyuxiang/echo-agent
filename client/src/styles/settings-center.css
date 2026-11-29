@@ -606,6 +606,10 @@
   margin-top: 4px;
   overflow-wrap: anywhere;
 }
+.data-settings__row .settings-row__description p { margin:0 0 4px; }
+.data-settings__backup-files { display:grid; margin:4px 0 0; padding:0; list-style:none; }
+.data-settings__backup-files li { display:flex; align-items:center; gap:6px; min-width:0; }
+.data-settings__backup-files li span { flex:1; min-width:0; overflow-wrap:anywhere; }
 
 .data-settings__path {
   color: var(--echo-text-medium);

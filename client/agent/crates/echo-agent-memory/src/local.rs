@@ -11,6 +11,7 @@ pub const PIPELINE_VERSION: &str = "bge-zh-int8-cls-normalized-query-v1-chunks-v
 pub const MIN_RELEVANCE: f64 = 0.35;
 pub const MODEL_ASSETS: &str = include_str!("model-assets.json");
 const QUERY_INSTRUCTION: &str = "为这个句子生成表示以用于检索相关文章：";
+const BACKGROUND_EMBED_BATCH_SIZE: usize = 2;
 
 static ROOT: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
 
@@ -168,6 +169,9 @@ impl super::embedding::EmbeddingProvider for LocalEmbeddingProvider {
     }
     fn dimensions(&self) -> usize {
         DIMENSIONS
+    }
+    fn indexing_batch_size(&self) -> usize {
+        BACKGROUND_EMBED_BATCH_SIZE
     }
     fn fingerprint(&self) -> String {
         fingerprint()
@@ -452,7 +456,7 @@ mod inference {
             .collect::<Vec<_>>();
         let query = query.map(str::to_owned);
         let mut all = Vec::with_capacity(texts.len());
-        let batch_size = if foreground { 4 } else { 2 };
+        let batch_size = if foreground { 4 } else { super::BACKGROUND_EMBED_BATCH_SIZE };
         for (index, batch) in texts.chunks(batch_size).enumerate() {
             let offset = index * batch_size;
             if !foreground {
@@ -602,7 +606,7 @@ mod inference {
                             .sum::<f64>()
                             .sqrt();
                         if !norm.is_finite() || norm < 1e-12 {
-                            return Err("invalid embedding norm".into());
+                            return Err(crate::embedding::EmbeddingInputRejected.into());
                         }
                         for value in &mut vector {
                             *value = (*value as f64 / norm) as f32;

@@ -6,7 +6,7 @@ import { HelpSettingsPanel } from "../SettingsSections";
 import { useUpdateStore, type UpdateStatus } from "@/stores/update-store";
 import { APP_VERSION } from "@/lib/app-version";
 
-const actions = vi.hoisted(() => ({ check: vi.fn(), install: vi.fn(), open: vi.fn() }));
+const actions = vi.hoisted(() => ({ check: vi.fn(), download: vi.fn(), install: vi.fn(), open: vi.fn() }));
 vi.mock("@/lib/agent-client", async original => ({
   ...await original<typeof import("@/lib/agent-client")>(),
   openExternalUrl: actions.open,
@@ -17,7 +17,7 @@ beforeEach(() => {
   actions.open.mockResolvedValue(undefined);
   useUpdateStore.setState({ status: "up-to-date", update: undefined, downloaded: 0, total: undefined,
     checkedAt: new Date(2026, 10, 7, 17, 29, 25).toISOString(), error: undefined, errorStage: undefined,
-    check: actions.check, install: actions.install });
+    check: actions.check, download: actions.download, install: actions.install });
 });
 
 describe("帮助与更新", () => {
@@ -37,15 +37,16 @@ describe("帮助与更新", () => {
     expect(actions.check).toHaveBeenCalledExactlyOnceWith(true);
   });
 
-  it("下载并安装仍调用原有安装操作，更新说明可以按需展开", () => {
+  it("后台下载独立于安装，更新说明可以按需展开", () => {
     useUpdateStore.setState({ status: "available", update: { version: "0.3.12", mandatory: false, notes: "修复已知问题\n改进启动速度" } });
     render(<HelpSettingsPanel />);
     expect(screen.getByRole("status")).toHaveTextContent("发现新版本 v0.3.12");
     expect(screen.getByText(/修复已知问题/)).not.toBeVisible();
     fireEvent.click(screen.getByText("更新内容"));
     expect(screen.getByText(/修复已知问题/)).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "下载并安装" }));
-    expect(actions.install).toHaveBeenCalledExactlyOnceWith();
+    fireEvent.click(screen.getByRole("button", { name: "在后台下载" }));
+    expect(actions.download).toHaveBeenCalledExactlyOnceWith();
+    expect(actions.install).not.toHaveBeenCalled();
     expect(actions.check).not.toHaveBeenCalled();
   });
 

@@ -362,6 +362,7 @@ export function HelpSettingsPanel() {
   const downloaded = useUpdateStore((state) => state.downloaded);
   const total = useUpdateStore((state) => state.total);
   const checkUpdate = useUpdateStore((state) => state.check);
+  const downloadUpdate = useUpdateStore((state) => state.download);
   const installUpdate = useUpdateStore((state) => state.install);
   const updateBusy = updateStatus === "checking" || updateStatus === "downloading" || updateStatus === "installing";
   const updateProgress = total && total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : undefined;
@@ -374,6 +375,7 @@ export function HelpSettingsPanel() {
     checking: "正在检查更新…",
     available: `发现新版本 v${update?.version}`,
     downloading: `正在下载 v${update?.version}${updateProgress === undefined ? "" : ` · ${updateProgress}%`}`,
+    ready: `v${update?.version} 已下载，可以安装并重启`,
     installing: "正在安装，完成后将重启",
     "up-to-date": "当前已是最新版本",
     error: updateErrorStage === "install" ? "安装更新失败" : updateErrorStage === "download" ? "下载更新失败" : "检查更新失败",
@@ -402,8 +404,12 @@ export function HelpSettingsPanel() {
             {checkedLabel && !updateBusy && updateStatus !== "error" && <p className="help-settings__checked">上次检查：<time dateTime={checkedAt} title={checkedDate!.toLocaleString("zh-CN")}>{checkedLabel}</time></p>}
           </div>
           {updateStatus === "available" ? (
+            <button className="settings-btn settings-btn--primary" onClick={() => void downloadUpdate()}>
+              <Download size={15} aria-hidden="true" /> 在后台下载
+            </button>
+          ) : updateStatus === "ready" ? (
             <button className="settings-btn settings-btn--primary" onClick={() => void installUpdate()}>
-              <Download size={15} aria-hidden="true" /> 下载并安装
+              安装并重启
             </button>
           ) : (
             <button className="settings-btn" onClick={() => void checkUpdate(true)} disabled={updateBusy}>
@@ -416,6 +422,7 @@ export function HelpSettingsPanel() {
           <span style={updateStatus === "downloading" && updateProgress !== undefined ? { width: `${updateProgress}%` } : undefined} />
         </div>}
         {updateStatus === "available" && update?.notes?.trim() && <details className="help-settings__details" key={`notes-${update.version}`}><summary>更新内容<ChevronDown size={14} aria-hidden="true" /></summary><p>{update.notes}</p></details>}
+        {updateStatus === "ready" && updateError && <p className="help-settings__error" role="alert">{updateError}</p>}
         {updateStatus === "error" && <div className="help-settings__error">
           <p>{updateErrorStage === "install" ? "重新检查更新后，可再次尝试安装。" : updateErrorStage === "download" ? "请检查网络连接后重新检查更新。" : "请确认已连接企业内网或 VPN，再重试。"}</p>
           {updateError && <details className="help-settings__details" key={`error-${updateErrorStage}-${updateError}`}><summary>查看详情<ChevronDown size={14} aria-hidden="true" /></summary><p>{updateError}</p></details>}

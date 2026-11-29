@@ -30,6 +30,20 @@ describe("conversation turn navigation", () => {
     expect(readingTurnIndex([-2000,-900,-100],120)).toBe(2);
   });
 
+  it("attaches chained continuations to the original question even after an intervening question", () => {
+    const messages: ChatMessage[] = [
+      { id: "original", role: "user", complete: true, promptId: "p0", parts: [{ kind: "text", text: "原问题" }] },
+      { id: "other", role: "user", complete: true, promptId: "p1", parts: [{ kind: "text", text: "另一问题" }] },
+      { id: "other-answer", role: "assistant", complete: true, promptId: "p1", parts: [{ kind: "text", text: "另一回答" }] },
+      { id: "continue", role: "user", complete: true, promptId: "p2", continuationOf: "p0", parts: [] },
+      { id: "continue-again", role: "user", complete: true, promptId: "p3", continuationOf: "p2", parts: [] },
+      { id: "continued-answer", role: "assistant", complete: true, promptId: "p3", parts: [{ kind: "text", text: "续做结果" }] },
+    ];
+    expect(buildConversationTurns(messages, buildQuestionHistory(messages))).toMatchObject([
+      { id: "original", answer: "续做结果" }, { id: "other", answer: "另一回答" },
+    ]);
+  });
+
   it("keeps the directory accessible for a single turn and hides it for an empty session", () => {
     const directory = vi.fn();
     const props = {scrollRef:createRef<HTMLDivElement>(),contentRef:createRef<HTMLDivElement>(),onSelect:vi.fn(),onDirectory:directory};

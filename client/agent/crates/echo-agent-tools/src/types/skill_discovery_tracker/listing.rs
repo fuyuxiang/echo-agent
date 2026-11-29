@@ -8,12 +8,10 @@ use std::collections::HashSet;
 use crate::implementations::skills::types::{SkillInfo, SkillScope};
 use crate::util::truncate_str_with_marker;
 
-/// Default fraction of the context window allocated to the skill listing (50%).
-pub(super) const SKILL_BUDGET_CONTEXT_PERCENT: f64 = 0.5;
-/// Default character budget when context window is unknown.
-/// Derived from percentage to prevent drift: (200k tokens * 4 bytes/token * 50%).
-pub(super) const DEFAULT_CHAR_BUDGET: usize =
-    (200_000.0 * 4.0 * SKILL_BUDGET_CONTEXT_PERCENT) as usize;
+/// Share of the context window reserved for discovery announcements.
+pub(super) const SKILL_BUDGET_CONTEXT_PERCENT: f64 = 0.08;
+/// Discovery byte limit, also used when the context window is unknown.
+pub(super) const DEFAULT_CHAR_BUDGET: usize = 16_000;
 /// Per-entry cap on description + when_to_use combined. Discovery only — the
 /// full skill body is loaded on invocation, so the listing stays terse. Split
 /// proportionally between the two fields (see `proportional_budgets`).
@@ -227,6 +225,9 @@ impl<'a> SkillListing<'a> {
         }
         let header = listing_header(skill_tool_name);
         let header_len = header.len();
+        if budget <= header_len {
+            return None;
+        }
 
         // Tier 1: full descriptions.
         let full_listing = self
@@ -263,10 +264,8 @@ impl<'a> SkillListing<'a> {
         }
 
         // Tier 3: names-only, drop entries that exceed remaining budget.
-        Some(format!(
-            "{header}{}",
-            self.names_only(budget.saturating_sub(header_len))
-        ))
+        let names = self.names_only(budget - header_len);
+        (!names.is_empty()).then(|| format!("{header}{names}"))
     }
 
     // ── Budgeted XML rendering (echoagent build harness) ─────────────
@@ -318,7 +317,9 @@ impl<'a> SkillListing<'a> {
                     format!("{sep}{}", e.format_xml(fd, db, wb))
                 })
                 .collect();
-            return Some(listing);
+            if listing.len() <= budget {
+                return Some(listing);
+            }
         }
 
         // Tier 3: names-only, drop entries that exceed remaining budget.

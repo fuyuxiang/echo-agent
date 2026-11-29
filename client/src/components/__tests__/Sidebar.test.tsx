@@ -9,7 +9,7 @@ import { SidebarLayoutContext, useAppSidebarLayout } from "@/lib/sidebar-layout"
 import { PageChromeProvider, PageToolbar } from "../PageToolbar";
 import { loadSidebarMenuLayout, SIDEBAR_MENU_STORAGE_KEY } from "@/lib/sidebar-menu";
 import type { SessionStatus } from "@/lib/types";
-import { agentDeleteSession, agentSetSessionPinned } from "@/lib/agent-client";
+import { agentDeleteSession, agentSetSessionPinned, automationsSnapshot } from "@/lib/agent-client";
 import { persistSessionStatus } from "@/lib/session-status-persistence";
 
 vi.mock("@/lib/session-status-persistence", () => ({ persistSessionStatus: vi.fn() }));
@@ -19,6 +19,7 @@ vi.mock("@/lib/agent-client", () => ({
   agentDeleteSession: vi.fn().mockResolvedValue(undefined),
   agentSetSessionPinned: vi.fn((_id: string, pinned: boolean) => Promise.resolve(pinned)),
   agentSetSessionArchived: vi.fn((_id: string, archived: boolean) => Promise.resolve(archived)),
+  automationsSnapshot: vi.fn().mockResolvedValue({ automations: [], records: [] }),
   projectsLoad: vi.fn().mockResolvedValue([]),
   projectsSave: vi.fn().mockResolvedValue(undefined),
 }));
@@ -54,6 +55,7 @@ describe("Sidebar", () => {
 
   beforeEach(() => {
     localStorage.removeItem(SIDEBAR_MENU_STORAGE_KEY);
+    localStorage.removeItem("echoAgent.groupTasksByWorkspace");
     resetOrgSessionMirror();
     useSessionsStore.setState({ deletedSessionIds: [],
       independent: [],
@@ -87,6 +89,56 @@ describe("Sidebar", () => {
     expect(screen.queryByText("暂无任务")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^任务 \(/ })).toHaveTextContent("任务 (1)");
     expect(screen.getByText("第一件任务")).toBeInTheDocument();
+  });
+
+  it("按目录归组时保留默认独立任务，批量归档只处理选中的闲置任务", async () => {
+    useSessionsStore.getState().setIndependent([
+      { sessionId: "done", title: "已结束的任务", cwd: "/projects/design", status: "completed" },
+      { sessionId: "working", title: "运行中的任务", cwd: "/projects/design", status: "working" },
+      { sessionId: "chat", title: "独立任务", cwd: "/home/Tasks/isolated" },
+    ]);
+    const onArchiveSession = vi.fn().mockResolvedValue(undefined);
+    render(<Sidebar {...base} defaultWorkspaceCwd="/home" onArchiveSession={onArchiveSession} />);
+    fireEvent.click(screen.getByRole("button", { name: "按工作目录分组" }));
+    expect(within(screen.getByRole("group", { name: "/projects/design" })).getByText("已结束的任务")).toBeVisible();
+    expect(within(screen.getByRole("group", { name: "独立对话" })).getByText("独立任务")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "批量管理" }));
+    expect(screen.getByRole("checkbox", { name: "选择任务 运行中的任务" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择任务 已结束的任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "归档" }));
+    expect(onArchiveSession).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole("dialog", { name: "归档 1 项任务？" })).getByRole("button", { name: "归档" }));
+    await waitFor(() => expect(onArchiveSession).toHaveBeenCalledExactlyOnceWith("done", true, "/projects/design", true));
+  });
+
+  it("定时任务导航展示最后一次已结束运行的可访问状态", async () => {
+    vi.mocked(automationsSnapshot).mockResolvedValueOnce({ automations: [], records: [
+      { id: "later", automationId: "a", automationName: "计划", status: "running", startedAt: "2026-11-02T00:00:00Z", archived: false },
+      { id: "failed", automationId: "a", automationName: "计划", status: "failed", startedAt: "2026-11-01T00:00:00Z", archived: false },
+    ] });
+    render(<Sidebar {...base} defaultWorkspaceCwd="/home" automationRefreshSignal={1} />);
+    await userEvent.hover(screen.getByRole("button", { name: /更多/ }));
+    const schedule = await screen.findByRole("menuitem", { name: "定时任务" });
+    await waitFor(() => expect(schedule).toHaveAttribute("aria-description", "最近一次定时任务失败"));
+  });
+
+  it("重试部分失败的批量删除时跳过已经完成的任务", async () => {
+    vi.mocked(agentDeleteSession).mockClear()
+      .mockResolvedValueOnce({ memorySummariesDeleted: 0 }).mockRejectedValueOnce(new Error("暂时不可写"));
+    useSessionsStore.getState().setIndependent([
+      { sessionId: "first", title: "第一项", cwd: "/home" },
+      { sessionId: "second", title: "第二项", cwd: "/home" },
+    ]);
+    render(<Sidebar {...base} />);
+    fireEvent.click(screen.getByRole("button", { name: "批量管理" }));
+    fireEvent.click(screen.getByRole("button", { name: "全选可管理项" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
+    const modal = within(screen.getByRole("alertdialog", { name: "永久删除 2 项任务？" }));
+    fireEvent.click(modal.getByRole("button", { name: "永久删除" }));
+    expect(await modal.findByRole("alert")).toHaveTextContent("已永久删除 1 项，1 项未完成");
+    fireEvent.click(modal.getByRole("button", { name: "永久删除" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(vi.mocked(agentDeleteSession).mock.calls.map(([id]) => id)).toEqual(["first", "second", "second"]);
   });
 
   it("按工作流顺序渲染导航项", () => {

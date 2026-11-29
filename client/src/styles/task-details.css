@@ -33,6 +33,7 @@
   .workspace-view-tabs .workspace-view-icon { display:none; }
 }
 .workspace-view-tabs button[aria-selected=true], .workspace-task-tabs button[aria-selected=true] { background:var(--echo-bg-hover); color:var(--echo-text-strong); font-weight:600; }
+.workspace-view-count { color:var(--echo-text-medium); font-size:.875em; font-variant-numeric:tabular-nums; }
 .workspace-view-tabs button:hover, .workspace-task-tabs button:hover { background:var(--echo-bg-hover); }
 .workspace-view-tabs button:focus-visible, .workspace-task-tabs button:focus-visible { outline:2px solid var(--echo-brand); outline-offset:-2px; }
 .workspace-task-tabs { display:flex; flex:none; gap:4px; padding:4px 12px 8px; border-bottom:1px solid var(--echo-border-default); }

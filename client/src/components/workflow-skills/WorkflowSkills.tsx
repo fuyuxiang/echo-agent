@@ -3,13 +3,13 @@ import { createPortal } from "react-dom";
 import { BookmarkPlus, Check, GitCompare, Plus, Sparkles, X } from "lucide-react";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { modelDisplayName } from "@/lib/model-presentation";
-import { agentListWorkspaces, agentAuthStatus } from "@/lib/agent-client";
+import { agentListWorkspaces, agentAuthStatus, filesystemPickDirectory } from "@/lib/agent-client";
 import { displayPath } from "@/lib/display-path";
 import type { Automation } from "@/lib/types";
 import {
   fromWorkflowSource, listenWorkflowLibrary, workflowActivate, workflowBind, workflowCaptureContext, workflowConversationSources,
   workflowDismiss, workflowEvaluate, workflowFindSource, workflowLibrary, workflowPassed, workflowRevise, workflowSave,
-  workflowSetAutomatic, workflowSuggest, workflowSuggestRevision, workflowVersions, workflowWorkspaces,
+  workflowResolveWorkspace, workflowSetAutomatic, workflowSuggest, workflowSuggestRevision, workflowVersions, workflowWorkspaces,
   type Workflow, type WorkflowBinding, type WorkflowCapture, type WorkflowCaptureContext, type WorkflowCase, type WorkflowDraft,
   type WorkflowLibrarySnapshot, type WorkflowSourceMatch, type WorkflowVersion,
 } from "@/lib/workflow-skills";
@@ -494,8 +494,12 @@ export function WorkflowSourceDialog({ source, onClose, ...props }: CommonProps 
 }
 
 export function WorkflowCollection({ cwd, onToast, onOpenSource }: CommonProps) {
-  const [directory, setDirectory] = useState(cwd);
-  const [directories, setDirectories] = useState([cwd]);
+  const [selected, setSelected] = useState<{ base: string; path: string }>();
+  const [directories, setDirectories] = useState<string[]>([]);
+  const [picking, setPicking] = useState(false);
+  const [error, setError] = useState("");
+  const directory = selected?.base === cwd ? selected.path : cwd;
+  const options = [...new Set([cwd, directory, ...directories])];
   useEffect(() => {
     let current = true;
     void Promise.allSettled([workflowWorkspaces(), agentListWorkspaces()]).then(([workflow, recent]) => {
@@ -506,12 +510,29 @@ export function WorkflowCollection({ cwd, onToast, onOpenSource }: CommonProps) 
     });
     return () => { current = false; };
   }, [cwd]);
+  const pickWorkspace = async () => {
+    setPicking(true);
+    setError("");
+    try {
+      const path = await filesystemPickDirectory(directory);
+      if (!path) return;
+      const workspace = await workflowResolveWorkspace(path);
+      setSelected({ base: cwd, path: workspace });
+      setDirectories((previous) => [...new Set([...previous, workspace])]);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setPicking(false);
+    }
+  };
   return <>
-    {directories.length > 1 && <label className="workflow-workspace">工作区
-      <select className="form-control" value={directory} onChange={(event) => setDirectory(event.target.value)}>
-        {directories.map((value) => <option value={value} key={value}>{displayPath(value)}</option>)}
+    <label className="workflow-workspace">流程库工作区
+      <select className="form-control" value={directory} disabled={picking} onChange={(event) => setSelected({ base: cwd, path: event.target.value })}>
+        {options.map((value) => <option value={value} key={value}>{displayPath(value)}</option>)}
       </select>
-    </label>}
+    </label>
+    <button type="button" className="capability-button" disabled={picking} onClick={() => void pickWorkspace()}>选择其他文件夹</button>
+    {error && <p role="alert">{error}</p>}
     <WorkspaceWorkflows key={directory} cwd={directory} onToast={onToast} onOpenSource={onOpenSource} />
   </>;
 }

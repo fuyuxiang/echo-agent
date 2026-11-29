@@ -46,6 +46,18 @@ afterEach(() => {
 });
 
 describe("Composer continuous voice input", () => {
+  it("toggles dictation from the focused composer and announces the recording state", () => {
+    const rounds = dictation();
+    render(<Composer {...props} />);
+    fireEvent.keyDown(input(), { code: "KeyV", altKey: true, shiftKey: true });
+    expect(microphone()).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("正在聆听")).toBeVisible();
+    fireEvent.keyDown(input(), { code: "KeyV", altKey: true, shiftKey: true });
+    expect(rounds[0].stop).toHaveBeenCalledOnce();
+    act(() => rounds[0].onend?.());
+    expect(screen.queryByText("正在聆听")).not.toBeInTheDocument();
+  });
+
   it("keeps listening after a pause and appends the second sentence without duplication or sending", () => {
     const rounds = dictation();
     const onToast = vi.fn();
@@ -57,7 +69,7 @@ describe("Composer continuous voice input", () => {
       vi.advanceTimersByTime(300);
     });
     expect(microphone()).toHaveAttribute("aria-pressed", "true");
-    expect(microphone()).toHaveAttribute("title", "正在聆听…点击停止");
+    expect(microphone()).toHaveAttribute("title", "停止语音输入（Alt+Shift+V）");
     act(() => {
       rounds[1].onresult?.(result("今天天气怎么样", false));
       rounds[1].onresult?.(result("今天天气怎么样？"));

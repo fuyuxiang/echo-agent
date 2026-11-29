@@ -23,6 +23,14 @@ const margins = (element: Element) => {
 };
 const outerHeight = (element: Element) => element.getBoundingClientRect().height + margins(element);
 
+function catalogRows(container: HTMLElement) {
+  return (Array.from(container.children) as HTMLElement[]).flatMap(row => {
+    if (!row.hasAttribute("data-catalog-task-group")) return [{ row, heading: undefined }];
+    const [heading, ...tasks] = Array.from(row.children) as HTMLElement[];
+    return tasks.map((task, index) => ({ row: task, heading: index === 0 ? heading : undefined }));
+  });
+}
+
 export function useSidebarCatalog() {
   const ref = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState<CatalogSection | null>(null);
@@ -70,18 +78,19 @@ export function useSidebarCatalog() {
           targets.add(heading);
           space -= outerHeight(heading);
         }
-        for (const footer of section.querySelectorAll(":scope > .sidebar__history-load, :scope > .sidebar__history-status")) {
-          targets.add(footer);
-          space -= outerHeight(footer);
+        for (const control of section.querySelectorAll(":scope > :is(.sidebar__history-load, .sidebar__history-status, .sidebar__task-tools)")) {
+          targets.add(control);
+          space -= outerHeight(control);
         }
         targets.add(rows);
         const id = list.dataset.catalogList as CatalogSection;
         const sizes = [0];
         let projectContextHeight = 0;
-        for (const row of rows.children) {
+        const entries = catalogRows(rows);
+        for (const { row, heading: groupHeading } of entries) {
           const item = id === "projects" ? row.firstElementChild ?? row : row;
           const height = outerHeight(item);
-          sizes.push(sizes[sizes.length - 1] + height);
+          sizes.push(sizes[sizes.length - 1] + height + (groupHeading ? outerHeight(groupHeading) : 0));
           const conversations = id === "projects" ? row.querySelector(":scope > .sidebar__children") : null;
           if (conversations?.firstElementChild) {
             projectContextHeight = Math.max(projectContextHeight,
@@ -89,7 +98,7 @@ export function useSidebarCatalog() {
           }
         }
         return [{ id, rows, sizes, projectContextHeight, hasHeading: Boolean(heading),
-          count: rows.children.length, visible: Math.min(1, rows.children.length) }];
+          count: entries.length, visible: Math.min(1, entries.length) }];
       });
       for (const element of observed) if (!targets.has(element)) resize.unobserve(element);
       for (const element of targets) if (!observed.has(element)) resize.observe(element);
@@ -205,21 +214,26 @@ export function SidebarCatalogList({ section, catalog, label, className = "", ch
     const list = listRef.current;
     const rows = rowsRef.current;
     if (!list || !rows) return;
-    const items = Array.from(rows.children) as HTMLElement[];
-    if (!expanded && preview && items.slice(preview.visible).some(row => row.contains(document.activeElement))) {
+    const items = catalogRows(rows);
+    if (!expanded && preview && items.slice(preview.visible).some(({ row }) => row.contains(document.activeElement))) {
       focusCatalogDisclosure(list);
     }
     if (!expanded) list.scrollTop = 0;
-    items.forEach((row, index) => { row.inert = !!preview && !expanded && index >= preview.visible; });
+    items.forEach(({ row, heading }, index) => {
+      const hidden = !!preview && !expanded && index >= preview.visible;
+      row.inert = hidden;
+      if (heading) heading.inert = hidden;
+    });
 
     const reveal = catalog?.reveal.current;
     if (expanded && catalog && reveal?.section === section) {
       catalog.reveal.current = null;
-      const firstNew = items[reveal.index];
+      const entry = items[reveal.index];
+      const firstNew = entry?.row;
       const target = firstNew?.querySelector<HTMLElement>("button:not(:disabled)") ?? list;
       target.focus();
       if (firstNew) {
-        list.scrollTop += firstNew.getBoundingClientRect().top - list.getBoundingClientRect().top;
+        list.scrollTop += (entry.heading ?? firstNew).getBoundingClientRect().top - list.getBoundingClientRect().top;
       }
     }
   }, [catalog?.reveal, children, expanded, preview, section]);

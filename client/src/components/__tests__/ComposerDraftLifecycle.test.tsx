@@ -27,6 +27,19 @@ beforeEach(() => {
 afterEach(() => { cleanup(); resetVoiceRegistry(); });
 
 describe("composer draft lifecycle", () => {
+  it.each([
+    { automaticWorkspace: true, cwd: undefined, mention: '@"/work/Shared files/report.md" ' },
+    { automaticWorkspace: false, cwd: "/work/Shared files", mention: "@report.md " },
+  ])("uses the selected file even when the task directory is allocated at send time", async ({ automaticWorkspace, cwd, mention }) => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<Composer {...base} onSend={onSend} cwd={cwd} automaticWorkspace={automaticWorkspace} defaultWorkspaceCwd="/work/Shared files" filePaths={["report.md"]} />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "核对 @rep" } });
+    fireEvent.click(await screen.findByRole("option", { name: /report.md/ }));
+    expect(screen.getByRole("textbox")).toHaveValue(`核对 ${mention}`);
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(`核对 ${mention.trimEnd()}`, []));
+  });
+
   it("keeps a home draft across repeated visits, including its persisted copy", () => {
     useSessionsStore.getState().setDraft(HOME_DRAFT_KEY, "尚未发送的需求");
     const props = { ...base, onOpenSettings: vi.fn(), onPlaceholder: vi.fn() };
@@ -146,7 +159,7 @@ describe("composer draft lifecycle", () => {
     expect(stop).toHaveBeenCalledOnce();
     act(() => handlers.onFinal?.("迟到结果"));
     expect(screen.getByRole("textbox")).toHaveValue("");
-    expect(screen.getByRole("button", { name: "语音输入" })).toHaveAttribute("title", "语音输入");
+    expect(screen.getByRole("button", { name: "语音输入" })).toHaveAttribute("title", "语音输入（Alt+Shift+V）");
   });
 
   it("changing only attachments during submission keeps the revised draft", async () => {

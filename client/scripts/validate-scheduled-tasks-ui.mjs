@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createUiReviewServer, reviewChromium, reviewOutput } from "./ui-review-runtime.mjs";
+import { assertPrimaryAction } from "./ui-primary-action-audit.mjs";
 const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-scheduled-tasks-")));
 const server = await createUiReviewServer(0, {
   fixture: "/scripts/fixtures/scheduled-tasks-review.tsx",
@@ -70,11 +71,15 @@ try {
         assert.equal(layout.cards.filter(card => Math.abs(card.y - layout.cards[0].y) < 1).length, expectedColumns, `card columns ${width}/${font}`);
         assert(layout.cards.every(card => card.width >= 270), `cards must remain readable ${width}/${font}`);
         assert.equal(await page.locator(".atm-task-list--cards > :first-child").getAttribute("aria-label"), "任务状态筛选");
-        for (const label of ["新建定时任务", "从模板添加"]) {
-          const entry = page.getByRole("button", { name: label, exact: true });
-          assert(await entry.isVisible(), `${label}: direct entry`);
-          assert.equal(await entry.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)", `${label}: no solid fill`);
-        }
+        const createTask = page.getByRole("button", { name: "新建定时任务", exact: true });
+        const fromTemplate = page.getByRole("button", { name: "从模板添加", exact: true });
+        assert(await createTask.isVisible() && await fromTemplate.isVisible(), "Both creation entries are visible");
+        const createColors = await createTask.evaluate(el => {
+          const style = getComputedStyle(el);
+          return { background: style.backgroundColor, color: style.color };
+        });
+        assertPrimaryAction(createColors, { theme, label: "新建定时任务" });
+        assert.equal(await fromTemplate.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)", "从模板添加保留次级操作样式");
         await page.screenshot({
           path: join(output, `cards-${width}-${theme}-${font}.png`),
         });

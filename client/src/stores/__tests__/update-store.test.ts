@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { checkAppUpdate, installAppUpdate } = vi.hoisted(() => ({
+const { checkAppUpdate, downloadAppUpdate, installAppUpdate } = vi.hoisted(() => ({
   checkAppUpdate: vi.fn(),
   installAppUpdate: vi.fn(),
+  downloadAppUpdate: vi.fn(),
 }));
 
 vi.mock("@/lib/app-updater", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/app-updater")>(),
   checkAppUpdate,
+  downloadAppUpdate,
   installAppUpdate,
 }));
 
@@ -59,79 +61,51 @@ describe("update-store", () => {
     expect(useUpdateStore.getState()).toMatchObject({ status: "error", errorStage: "check" });
   });
 
-  it("下载阶段失败与安装阶段失败分开记录", async () => {
+  it("下载进度独立更新，下载完成后等待用户明确安装", async () => {
     useUpdateStore.setState({ status: "available", update: { version: "0.3.9", mandatory: false } });
-    installAppUpdate.mockImplementationOnce(async (_version, onProgress) => {
-      onProgress({ event: "started", downloaded: 0 });
-      throw new Error("下载中断");
+    let finish!: (size: number) => void;
+    downloadAppUpdate.mockImplementationOnce((_version, onProgress) => {
+      onProgress({ event: "progress", downloaded: 50, total: 100 });
+      return new Promise((resolve) => { finish = resolve; });
     });
+    const pending = useUpdateStore.getState().download();
+    const earlyInstall = useUpdateStore.getState().install();
+    const duplicate = useUpdateStore.getState().download();
+    expect(useUpdateStore.getState()).toMatchObject({ status: "downloading", downloaded: 50, total: 100 });
+    expect(downloadAppUpdate).toHaveBeenCalledOnce();
+    expect(installAppUpdate).not.toHaveBeenCalled();
+    finish(100);
+    await Promise.all([pending, earlyInstall, duplicate]);
+    expect(useUpdateStore.getState()).toMatchObject({ status: "ready", downloaded: 100, total: 100 });
+    expect(installAppUpdate).not.toHaveBeenCalled();
+
     await useUpdateStore.getState().install();
-    expect(useUpdateStore.getState()).toMatchObject({ status: "error", errorStage: "download" });
+    expect(installAppUpdate).toHaveBeenCalledExactlyOnceWith("0.3.9");
+    expect(useUpdateStore.getState().status).toBe("installing");
   });
 
-  it.each(["安装前检查更新失败：连接超时", "更新已撤回或当前版本已经是最新版", "服务器版本已变更，请重新确认更新"])(
-    "安装前检查失败仍显示检查阶段：%s", async (message) => {
-      useUpdateStore.setState({ status: "available", update: { version: "0.3.9", mandatory: false } });
-      installAppUpdate.mockRejectedValueOnce({ stage: "check", message });
+  it("手动检查识别已下载的签名更新", async () => {
+    checkAppUpdate.mockResolvedValue({
+      currentVersion: "0.3.8", checkedAt: "2026-08-31T08:00:00Z",
+      update: { version: "0.3.9", mandatory: false }, downloaded: 100,
+    });
+    await useUpdateStore.getState().check(true);
+    expect(useUpdateStore.getState()).toMatchObject({ status: "ready", downloaded: 100 });
+  });
+
+  it("下载失败准确显示下载阶段", async () => {
+    useUpdateStore.setState({ status: "available", update: { version: "0.3.9", mandatory: false } });
+    downloadAppUpdate.mockRejectedValueOnce({ stage: "download", message: "下载中断" });
+    await useUpdateStore.getState().download();
+    expect(useUpdateStore.getState()).toMatchObject({ status: "error", errorStage: "download", error: "下载中断" });
+  });
+
+  it.each([["check", "error"], ["download", "error"], ["install", "ready"]] as const)(
+    "安装失败保留后端 %s 阶段和适用的重试入口", async (stage, status) => {
+      useUpdateStore.setState({ status: "ready", update: { version: "0.3.9", mandatory: false }, downloaded: 100 });
+      installAppUpdate.mockRejectedValueOnce({ stage, message: "操作失败" });
       await useUpdateStore.getState().install();
-      expect(useUpdateStore.getState()).toMatchObject({ status: "error", errorStage: "check", error: message });
+      expect(useUpdateStore.getState()).toMatchObject({ status, errorStage: stage, error: "操作失败" });
     },
   );
-
-  it.each(["download", "install"])("进度事件未到达时使用后端的 %s 错误阶段", async (stage) => {
-    useUpdateStore.setState({ status: "available", update: { version: "0.3.9", mandatory: false } });
-    installAppUpdate.mockRejectedValueOnce({ stage, message: "操作失败" });
-    await useUpdateStore.getState().install();
-    expect(useUpdateStore.getState()).toMatchObject({ status: "error", errorStage: stage, error: "操作失败" });
-  });
-
-  it("安装前检查期间保持忙碌状态，并阻止重复安装或重置", async () => {
-    useUpdateStore.setState({ status: "available", update: { version: "0.3.9", mandatory: false } });
-    let rejectInstall!: (error: unknown) => void;
-    installAppUpdate.mockImplementationOnce(() => new Promise((_, reject) => { rejectInstall = reject; }));
-    const pending = useUpdateStore.getState().install();
-    expect(useUpdateStore.getState().status).toBe("checking");
-    useUpdateStore.getState().resetResult();
-    expect(useUpdateStore.getState().status).toBe("checking");
-    const duplicate = useUpdateStore.getState().install();
-    const check = useUpdateStore.getState().check(true);
-    expect(installAppUpdate).toHaveBeenCalledTimes(1);
-    expect(checkAppUpdate).not.toHaveBeenCalled();
-    rejectInstall(new Error("安装前检查更新失败：连接超时"));
-    await Promise.all([pending, duplicate, check]);
-    expect(useUpdateStore.getState().errorStage).toBe("check");
-  });
-
-  it("安装时更新下载进度", async () => {
-    useUpdateStore.setState({
-      status: "available",
-      update: { version: "0.3.9", mandatory: false },
-    });
-    installAppUpdate.mockImplementation(async (_version, onProgress) => {
-      onProgress({ event: "progress", downloaded: 50, total: 100 });
-      onProgress({ event: "downloaded", downloaded: 100, total: 100 });
-      throw new Error("restart prevented in test");
-    });
-
-    await useUpdateStore.getState().install();
-
-    expect(installAppUpdate).toHaveBeenCalledWith("0.3.9", expect.any(Function));
-    expect(useUpdateStore.getState()).toMatchObject({
-      status: "error",
-      downloaded: 100,
-      total: 100,
-      error: "restart prevented in test",
-      errorStage: "install",
-    });
-  });
-
-  it("Windows安装器启动事件保持安装阶段，不伪报更新完成", async () => {
-    useUpdateStore.setState({ status: "available", update: { version: "0.3.9", mandatory: false } });
-    installAppUpdate.mockImplementationOnce(async (_version, onProgress) => {
-      onProgress({ event: "installer-started", downloaded: 100 });
-      expect(useUpdateStore.getState().status).toBe("installing");
-    });
-    await useUpdateStore.getState().install();
-    expect(useUpdateStore.getState()).toMatchObject({ status: "installing", downloaded: 100 });
-  });
 });

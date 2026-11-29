@@ -51,6 +51,29 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, content='');
 -- Additive migration: indexed Han bigrams; the original FTS table remains readable.
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_terms USING fts5(text);
 
+CREATE TABLE IF NOT EXISTS embedding_input_retry (
+    id TEXT PRIMARY KEY,
+    hash TEXT NOT NULL,
+    due_at INTEGER NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS embedding_retry_delete AFTER DELETE ON chunks
+BEGIN
+    DELETE FROM embedding_input_retry WHERE id = old.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS embedding_retry_edit AFTER UPDATE OF hash ON chunks
+WHEN old.hash <> new.hash
+BEGIN
+    DELETE FROM embedding_input_retry WHERE id = old.id;
+END;
+
+CREATE TABLE IF NOT EXISTS embedding_service_retry (
+    fingerprint TEXT PRIMARY KEY,
+    attempts INTEGER NOT NULL,
+    due_at INTEGER NOT NULL
+);
+
 INSERT OR IGNORE INTO meta(key, value) VALUES ('reindex_claim', '');
 "#
     );

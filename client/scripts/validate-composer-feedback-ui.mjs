@@ -83,6 +83,7 @@ try {
         assert.equal(await input.inputValue(),draft);
         evidence.push({font,theme,collapsed,...geometry});
         await input.fill("");
+        await page.waitForFunction(height => document.querySelector(".echo-composer__input").getBoundingClientRect().height < height / 2, geometry.input.height);
       }
       await page.getByRole("button", {name:"展开侧边栏",exact:true}).click();
       const handle = page.locator("[data-sidebar-resize]");

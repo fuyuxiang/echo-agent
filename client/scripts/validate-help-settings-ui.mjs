@@ -75,6 +75,7 @@ try {
       { status: "checking" },
       { status: "available", update: { version: "0.3.12", mandatory: false, notes: "改进任务处理与桌面体验。\n修复已知问题，提升使用稳定性。" } },
       { status: "downloading", update: { version: "0.3.12", mandatory: false }, downloaded: 45, total: 100 },
+      { status: "ready", update: { version: "0.3.12", mandatory: false }, downloaded: 100, total: 100 },
       { status: "installing", downloaded: 100, total: 100 },
       { status: "error", errorStage: "check", error: "无法连接更新服务，请检查企业内网或 VPN 连接。" },
       { status: "error", errorStage: "download", error: "下载中断：https://example.invalid/" + "long-diagnostic-path/".repeat(12) },
@@ -82,12 +83,15 @@ try {
     ]) {
       await showUpdate(page, state);
       const status = page.locator(".help-settings__status");
-      const text = state.status === "idle" ? "启动时自动检查更新" : state.status === "checking" ? "正在检查更新" : state.status === "available" ? "发现新版本" : state.status === "downloading" ? "正在下载" : state.status === "installing" ? "正在安装" : state.errorStage === "check" ? "检查更新失败" : state.errorStage === "download" ? "下载更新失败" : "安装更新失败";
+      const text = state.status === "idle" ? "启动时自动检查更新" : state.status === "checking" ? "正在检查更新" : state.status === "available" ? "发现新版本" : state.status === "downloading" ? "正在下载" : state.status === "ready" ? "已下载" : state.status === "installing" ? "正在安装" : state.errorStage === "check" ? "检查更新失败" : state.errorStage === "download" ? "下载更新失败" : "安装更新失败";
       await status.filter({ hasText: text }).waitFor();
       if (["checking", "downloading", "installing"].includes(state.status)) assert(await page.locator(".help-settings button").isDisabled());
       if (state.status === "available") {
-        await page.getByRole("button", { name: "下载并安装", exact: true }).waitFor();
+        await page.getByRole("button", { name: "在后台下载", exact: true }).waitFor();
         await page.getByText("更新内容", { exact: true }).click();
+      }
+      if (state.status === "ready") {
+        assert(await page.getByRole("button", { name: "安装并重启", exact: true }).isEnabled());
       }
       if (state.status === "error") {
         await page.getByRole("button", { name: "重新检查", exact: true }).waitFor();

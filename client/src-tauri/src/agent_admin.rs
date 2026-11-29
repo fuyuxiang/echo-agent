@@ -61,6 +61,7 @@ const MAX_REMOTE_SOURCE_CHARS: usize = 2_048;
 struct AdminCapabilities {
     plugin_ids: HashSet<String>,
     plugin_roots: HashSet<PathBuf>,
+    plugin_directories: std::collections::HashMap<String, PathBuf>,
     plugin_config_paths: std::collections::HashMap<PathBuf, String>,
 }
 
@@ -2560,6 +2561,7 @@ fn remember_plugins(value: &serde_json::Value) -> Result<(), String> {
     }
     let mut ids = HashSet::new();
     let mut roots = HashSet::new();
+    let mut directories = std::collections::HashMap::new();
     let mut config_paths = std::collections::HashMap::new();
     for plugin in plugins {
         if let Some(id) = plugin.get("id").and_then(serde_json::Value::as_str) {
@@ -2583,6 +2585,14 @@ fn remember_plugins(value: &serde_json::Value) -> Result<(), String> {
             }
             if let Ok(canonical) = Path::new(root).canonicalize() {
                 if canonical.is_dir() {
+                    if let Some(id) = plugin.get("id").and_then(serde_json::Value::as_str) {
+                        if directories
+                            .insert(id.to_string(), canonical.clone())
+                            .is_some()
+                        {
+                            return Err("Agent Runtime 返回了重复的插件 ID".into());
+                        }
+                    }
                     roots.insert(canonical);
                 }
             }
@@ -2593,8 +2603,25 @@ fn remember_plugins(value: &serde_json::Value) -> Result<(), String> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     capabilities.plugin_ids = ids;
     capabilities.plugin_roots = roots;
+    capabilities.plugin_directories = directories;
     capabilities.plugin_config_paths = config_paths;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn plugins_open_source(plugin_id: String) -> Result<(), String> {
+    require_listed_plugin_id(&plugin_id)?;
+    let source = admin_capabilities()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .plugin_directories
+        .get(&plugin_id)
+        .cloned()
+        .ok_or("插件来源目录已不可用，请刷新列表")?;
+    if source.canonicalize().ok().as_ref() != Some(&source) || !source.is_dir() {
+        return Err("插件来源目录已移动或被删除，请刷新列表".into());
+    }
+    open::that(&source).map_err(|error| format!("无法打开插件来源目录：{error}"))
 }
 
 fn require_listed_plugin_id(plugin_id: &str) -> Result<(), String> {

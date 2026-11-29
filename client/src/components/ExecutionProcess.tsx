@@ -351,7 +351,8 @@ export function ExecutionProcess({
   const activityAt = lastActivityAt ?? startedAt;
   const idleMs = activityAt == null ? 0 : Math.max(0, now - Math.max(activityAt, resumedAt));
   const longWait = active && !finalAnswerStarted && !waitingReason && idleMs >= 30_000;
-  const timeLabel = duration && (!inlineLive || expanded || longWait) ? `${active ? "已用时" : "用时"} ${duration}` : null;
+  const timeLabel = duration && (!active || !inlineLive || expanded || longWait || startedAt != null && now - startedAt >= 1000)
+    ? `${active ? "已用时" : "用时"} ${duration}` : null;
   const waitingFor = knowledgeTrace?.personal?.state === "searching" ? "知识库" : hasUnfinishedTools ? "操作" : "模型";
   const description = !inlineLive && title && previewProgress.startsWith(title)
     ? previewProgress.slice(title.length).replace(/^[。！？!?\s]+/, "") : previewProgress;

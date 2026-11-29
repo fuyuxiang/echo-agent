@@ -36,7 +36,7 @@ export function GroupWorkspace({ cwd, modelId, models, workspaces, onToast, onOp
   const empty = !loading && !groups.length && !error;
   return <CapabilityPage title="专家团" className="groups-page groups-page--list"
     search={{ value: query, onChange: setQuery, label: "搜索专家团", placeholder: "搜索名称或协作目标" }}
-    actions={<><Button variant="ghost" onClick={() => setTeamsOpen(true)}>专家团模板</Button><Button onClick={() => void useGroupStore.getState().refresh()} disabled={loading} aria-busy={loading}>刷新</Button>{!empty && <Button variant="primary" onClick={() => setCreating(true)}><Plus size={16} />创建专家团</Button>}</>}>
+    actions={<><Button variant="ghost" onClick={() => setTeamsOpen(true)}>专家团模板</Button><Button onClick={() => void useGroupStore.getState().refresh()} disabled={loading} aria-busy={loading}>刷新</Button>{!empty && <Button variant="brand" onClick={() => setCreating(true)}><Plus size={16} />创建专家团</Button>}</>}>
     <div className="groups-toolbar"><div className="groups-status-filter" role="group" aria-label="专家团状态"><button type="button" aria-pressed={!archived} onClick={() => setArchived(false)}>未归档</button><button type="button" aria-pressed={archived} onClick={() => setArchived(true)}>已归档</button></div></div>
     {error && <CapabilityError onRetry={() => void useGroupStore.getState().refresh()} retrying={loading}>{error}</CapabilityError>}
     {loading && <p className="capability-loading" role="status">正在读取专家团…</p>}
@@ -58,7 +58,7 @@ export function GroupWorkspace({ cwd, modelId, models, workspaces, onToast, onOp
     {visibleGroups.length > visibleCount && <div className="groups-load-more"><button type="button" className="btn btn--ghost" onClick={() => setVisibleCount(count => count + 24)}>加载更多专家团（已显示 {Math.min(visibleCount, visibleGroups.length)} / {visibleGroups.length}）</button></div>}
     {!loading && groups.length > 0 && !visibleGroups.length && <div className="groups-empty"><Search size={30} /><h2>{query ? "没有找到专家团" : archived ? "没有已归档的专家团" : "没有未归档的专家团"}</h2><p>{query ? "试试其他名称或协作目标。" : archived ? "归档后会保留聊天和工作记录，可随时恢复。" : "可以创建专家团，或从已归档列表恢复。"}</p>{query && <button className="btn btn--ghost" onClick={() => setQuery("")}>清除搜索</button>}</div>}
 
-    {empty && <CapabilityEmptyState icon={<Users size={24} />} title="暂无专家团" description={<>选择专家，一起完成任务。<div className="groups-empty__action"><Button variant="primary" onClick={() => setCreating(true)}>创建专家团</Button></div></>} />}
+    {empty && <CapabilityEmptyState icon={<Users size={24} />} title="暂无专家团" description={<>选择专家，一起完成任务。<div className="groups-empty__action"><Button variant="brand" onClick={() => setCreating(true)}>创建专家团</Button></div></>} />}
   </CapabilityPage>;
 }
 

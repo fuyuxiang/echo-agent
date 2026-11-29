@@ -1,12 +1,13 @@
 import { useWorkspaceMentions } from "@/lib/use-workspace-mentions";
-import { lazy, Suspense, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { normalizeWorkspacePath } from "@/lib/windows-path";
+import { lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { draftAttachments, saveDraftAttachments } from "@/lib/draft-attachments";
 import { draftRevision, useDraftRevision } from "@/lib/draft-lifecycle";
 import type { PromptPrediction } from "@/lib/use-prompt-prediction";
 import "@/styles/prompt-prediction.css";
 import { useStorageHealth } from "@/lib/durable-ui-state";
-import { ListPlus, Pause, Square, Globe2, Mic, Monitor, X, type LucideIcon } from "lucide-react";
+import { AudioLines, ListPlus, Pause, Square, Globe2, Mic, Monitor, X, type LucideIcon } from "lucide-react";
 import { ChevronDownIcon, SendPlaneIcon } from "@/foundation/components/Icon/icons";
 import { ModelSelector, type ModelOption } from "./ModelSelector";
 import { ThumbImg } from "./experts-panel/shared/ThumbImg";
@@ -517,9 +518,9 @@ export function Composer({
       if (draftOnlyRef.current || !isCurrentDraftEpoch(epoch)) return;
       const summary = await admitAttachmentFiles(inspected.files, epoch);
       summary.countLimited += uninspected;
-      onToast?.(
-        attachmentAdmissionMessage(summary, unsupported, inspected.rejected.length),
-      );
+      const legacyWord = unique.some(path => /\.doc$/i.test(path));
+      const result = attachmentAdmissionMessage(summary, unsupported, inspected.rejected.length);
+      onToast?.(legacyWord ? `${result}。旧版 .doc 请另存为 .docx 后添加` : result);
     } catch (error) {
       if (draftOnlyRef.current || !isCurrentDraftEpoch(epoch)) return;
       onToast?.(`添加附件失败：${String(error).replace(/^Error:\s*/, "")}`);
@@ -614,25 +615,27 @@ export function Composer({
     onDraftChangeRef.current?.(value);
   };
 
+  const resizeComposer = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "0px";
+    el.style.height = `${el.scrollHeight}px`;
+  }, []);
+
+  useLayoutEffect(() => { resizeComposer(); }, [resizeComposer, text]);
+
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const resize = () => {
-      el.style.height = "0px";
-      // CSS owns the viewport-dependent maximum; scrollHeight measures the
-      // entire draft, so deleting text also shrinks the field correctly.
-      el.style.height = `${el.scrollHeight}px`;
-    };
-    resize();
     let width = el.getBoundingClientRect().width;
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
       const next = el.getBoundingClientRect().width;
-      if (next !== width) { width = next; resize(); }
+      if (next !== width) { width = next; resizeComposer(); }
     });
     observer?.observe(el);
-    window.addEventListener("resize", resize);
-    return () => { observer?.disconnect(); window.removeEventListener("resize", resize); };
-  }, [text]);
+    window.addEventListener("resize", resizeComposer);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", resizeComposer); };
+  }, [resizeComposer]);
 
   // Restore before applying explicit template/edit commands. A same-scope
   // external reset must reach the textarea; ordinary typing already has the
@@ -1161,7 +1164,29 @@ export function Composer({
 
   // Cursor tracking for slash-command autocomplete.
   const [cursorPos, setCursorPos] = useState(0);
-  const mentionCandidates = useWorkspaceMentions(cwd, !draftOnly && Boolean(atTokenAtCursor(text, cursorPos)) && filePaths === undefined);
+  const mentionCwd = cwd || projectWorkspaceDefault?.cwd || defaultWorkspaceCwd;
+  const mentionCandidates = useWorkspaceMentions(mentionCwd, !draftOnly && Boolean(atTokenAtCursor(text, cursorPos)) && filePaths === undefined);
+  const updateTextAndCaret = (next: string, cursor: number) => {
+    const epoch = scopeEpochRef.current;
+    updateText(next);
+    setCursorPos(cursor);
+    requestAnimationFrame(() => {
+      if (!isCurrentDraftEpoch(epoch) || textRef.current !== next) return;
+      ref.current?.focus({ preventScroll: true });
+      ref.current?.setSelectionRange(cursor, cursor);
+    });
+  };
+  const referenceFile = () => {
+    const input = ref.current;
+    if (!input) return;
+    const current = textRef.current;
+    const position = input.selectionEnd ?? current.length;
+    const before = current.slice(0, position);
+    const after = current.slice(position);
+    const token = before && !/\s$/.test(before) ? " @" : "@";
+    const next = before + token + (after && !/^\s/.test(after) ? " " : "") + after;
+    updateTextAndCaret(next, position + token.length);
+  };
   const slashCommandsRef = useRef<SlashCommandsHandle>(null);
   const atMenuRef = useRef<AtMentionHandle>(null);
   const composingRef = useRef(false);
@@ -1420,6 +1445,11 @@ export function Composer({
             // history until composition has actually finished.
             if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
             if (draftOnly) return;
+            if (apiReady && !awaitingQuestion && !disabled && e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey && e.code === "KeyV") {
+              e.preventDefault();
+              if (!e.repeat) toggleVoice();
+              return;
+            }
             if (visiblePrediction && e.key === "Escape") {
               e.preventDefault();
               dismissPrediction();
@@ -1521,13 +1551,16 @@ export function Composer({
           cursor={cursorPos}
           filePaths={filePaths ?? mentionCandidates.filePaths}
           members={mentionMembers}
-          onPick={(mention, _replacement, memberId) => {
+          onPick={(mention, relativePath, memberId) => {
             if (memberId) onMentionMember?.(memberId);
-            const result = replaceAtToken(text, cursorPos, mention);
-            if (result) {
-              updateText(result.text);
-              setCursorPos(result.cursor);
+            if (!memberId && !cwd && automaticWorkspace && mentionCwd) {
+              // The workspace is created at send time. Bind this reference to
+              // the file shown in the picker before that directory changes.
+              const path = `${normalizeWorkspacePath(mentionCwd).replace(/\/+$/, "")}/${relativePath}`;
+              mention = `@${/[\s"'`]/.test(path) ? JSON.stringify(path) : path}`;
             }
+            const result = replaceAtToken(text, cursorPos, mention);
+            if (result) updateTextAndCaret(result.text, result.cursor);
           }}
         />}
         {(showMeta || permissionInline) && <AutomationBoundaryNotice role={boundaryRole} automationMode={automationMode} />}
@@ -1537,6 +1570,7 @@ export function Composer({
               disabled={!apiReady || awaitingQuestion || disabled}
               allowMeetingHistoryWhileDisabled={!apiReady && !awaitingQuestion && !disabled}
               onPickFiles={pickFiles}
+              onReferenceFile={!draftOnly && (mentionCwd || filePaths?.length) ? referenceFile : undefined}
               onSelectExpert={onSelectExpert}
               onSelectSkill={(name) => {
                 onSelectSkill?.(name);
@@ -1627,6 +1661,9 @@ export function Composer({
             {permissionInline && (permissionControl ?? <PermissionPicker onToast={onToast} sessionId={commandSessionId} />)}
           </div>
           <div className="composer-primary-tools">
+            {listening && <span className="echo-composer__voice-status" role="status">
+              <AudioLines size={14} aria-hidden="true" />正在聆听
+            </span>}
             <ContextUsagePill key={usageSessionId ?? "new-task"} sessionId={usageSessionId} active={streaming} onRefreshSignal={contextRefreshSignal}
               estimate={text.trim() ? cost : undefined} />
             {showModelPicker ? (
@@ -1661,7 +1698,8 @@ export function Composer({
               disabled={!apiReady || awaitingQuestion || disabled}
               aria-label="语音输入"
               aria-pressed={listening}
-              title={listening ? "正在聆听…点击停止" : "语音输入"}
+              aria-keyshortcuts="Alt+Shift+V"
+              title={listening ? "停止语音输入（Alt+Shift+V）" : "语音输入（Alt+Shift+V）"}
             >
               {listening ? <Square size={16} /> : <Mic size={16} />}
             </button>

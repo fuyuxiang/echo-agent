@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashSet},
     fs::{self, File},
     io::{Read, Write},
@@ -22,6 +23,9 @@ const MAX_UI_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024;
 const LEGACY_UI_DIR: &str = "legacy-workspace-archive";
 const RECOVERY_UI_DIR: &str = "ui-recovery";
 const RESTORED_UI: &str = "restore-ui.json";
+pub(crate) const PORTABLE_ARTIFACTS: &str = "restored-artifacts";
+const MAX_PORTABLE_ARTIFACTS: usize = 64;
+const MAX_PORTABLE_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const FILES: &[&str] = &[
     "echoagent-projects.json",
     "echoagent-state.json",
@@ -38,6 +42,7 @@ const DIRS: &[&str] = &[
     "knowledge-traces",
     "automation-terminal-outbox",
     "session-artifacts",
+    PORTABLE_ARTIFACTS,
     "document-workspaces",
     "sessions",
     "memory",
@@ -84,6 +89,8 @@ struct Manifest {
     ui_state: BTreeMap<String, String>,
     home: String,
     app_data: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    portable_artifacts: BTreeMap<String, String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,6 +100,7 @@ pub struct Preview {
     file_count: usize,
     total_bytes: u64,
     ui_keys: Vec<String>,
+    portable_artifact_count: usize,
 }
 #[derive(Default)]
 pub struct BackupState(Mutex<Option<(String, PathBuf)>>, AtomicBool);
@@ -195,6 +203,22 @@ fn workflow_backup_key(cwd: &str) -> String {
         .into_owned()
 }
 
+pub(crate) fn portable_artifact_entry(name: &str) -> bool {
+    let Some((id, file)) = name
+        .strip_prefix(PORTABLE_ARTIFACTS)
+        .and_then(|tail| tail.strip_prefix('/'))
+        .and_then(|tail| tail.split_once('/'))
+    else {
+        return false;
+    };
+    uuid::Uuid::parse_str(id).is_ok()
+        && file.starts_with("file-")
+        && !file.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        && !file.ends_with(['.', ' '])
+        && !file.chars().any(char::is_control)
+        && file.len() <= 240
+}
+
 fn allowed(name: &str) -> bool {
     if name.contains('\\')
         || name.len() > 4096
@@ -228,6 +252,9 @@ fn allowed(name: &str) -> bool {
     }
     if path.starts_with(crate::workflow_skills::DIRECTORY) {
         return workflow_backup_path(name).is_some();
+    }
+    if path.starts_with(PORTABLE_ARTIFACTS) {
+        return portable_artifact_entry(name);
     }
     FILES.contains(&name) || (parts.len() > 1 && DIRS.iter().any(|dir| path.starts_with(dir)))
 }
@@ -282,6 +309,16 @@ fn validate(manifest: &Manifest) -> Result<(), String> {
             return Err("备份超过 8GB 恢复上限".into());
         }
     }
+    if manifest.portable_artifacts.len() > MAX_PORTABLE_ARTIFACTS
+        || manifest.portable_artifacts.iter().any(|(original, entry)| {
+            original.len() > 4096
+                || original.chars().any(char::is_control)
+                || !portable_artifact_entry(entry)
+                || !seen.contains(entry)
+        })
+    {
+        return Err("备份中的外部成果清单无效".into());
+    }
     validate_ui_snapshot(&manifest.ui_state, false, MAX_UI_BYTES)?;
     Ok(())
 }
@@ -330,11 +367,22 @@ fn backup_sources(home: &Path, app_data: &Path) -> Result<Vec<(&'static str, Pat
     Ok(sources)
 }
 
+#[cfg(test)]
 fn export(
     home: &Path,
     app_data: &Path,
     destination: &Path,
     ui_state: BTreeMap<String, String>,
+) -> Result<(), String> {
+    export_with_artifacts(home, app_data, destination, ui_state, &[])
+}
+
+fn export_with_artifacts(
+    home: &Path,
+    app_data: &Path,
+    destination: &Path,
+    ui_state: BTreeMap<String, String>,
+    artifacts: &[PathBuf],
 ) -> Result<(), String> {
     let mut manifest = Manifest {
         version: 1,
@@ -343,6 +391,7 @@ fn export(
         ui_state,
         home: home.to_string_lossy().into_owned(),
         app_data: app_data.to_string_lossy().into_owned(),
+        portable_artifacts: BTreeMap::new(),
     };
     validate(&manifest)?;
     let sources = backup_sources(home, app_data)?;
@@ -447,6 +496,62 @@ fn export(
             });
         }
     }
+    for source in artifacts {
+        if outputs.iter().flatten().any(|output| output == source) {
+            return Err("备份保存位置与所选成果相同，请选择另一个保存位置".into());
+        }
+        let basename = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("所选成果文件名无效")?;
+        let mut name = String::from("file-");
+        let (stem, extension) = basename
+            .rsplit_once('.')
+            .filter(|(stem, ext)| {
+                !stem.is_empty()
+                    && !ext.is_empty()
+                    && ext.len() <= 32
+                    && ext.chars().all(|ch| ch.is_ascii_alphanumeric())
+            })
+            .map_or((basename, ""), |(stem, _)| (stem, &basename[stem.len()..]));
+        for ch in stem.chars() {
+            let ch = if ch.is_control()
+                || ['/', '\\', ':', '<', '>', '"', '|', '?', '*'].contains(&ch)
+            {
+                '_'
+            } else {
+                ch
+            };
+            if name.len() + ch.len_utf8() + extension.len() > 225 {
+                break;
+            }
+            name.push(ch);
+        }
+        name.push_str(extension);
+        let name = format!(
+            "{PORTABLE_ARTIFACTS}/{}/{}",
+            uuid::Uuid::now_v7(),
+            name.trim_end_matches(['.', ' '])
+        );
+        let input = crate::shell_fs::open_regular_file_no_follow(source)?;
+        zip.start_file(&name, options).map_err(|e| e.to_string())?;
+        let (bytes, sha256) = copy_hash(
+            input,
+            &mut zip,
+            MAX_PORTABLE_FILE_BYTES.min(MAX_TOTAL - total),
+        )
+        .map_err(|error| format!("备份成果 {basename} 失败：{error}"))?;
+        total += bytes;
+        manifest.portable_artifacts.insert(
+            portable_source_key(&source.to_string_lossy()).into_owned(),
+            name.clone(),
+        );
+        manifest.files.push(Entry {
+            name,
+            bytes,
+            sha256,
+        });
+    }
     validate(&manifest)?;
     zip.start_file("manifest.json", options)
         .map_err(|e| e.to_string())?;
@@ -456,6 +561,181 @@ fn export(
     temporary.as_file().sync_all().map_err(|e| e.to_string())?;
     crate::paths::replace_file_atomically(temporary.path(), destination)?;
     Ok(())
+}
+
+fn portable_source_key(value: &str) -> Cow<'_, str> {
+    let Some(path) = value.strip_prefix(r"\\?\") else {
+        return Cow::Borrowed(value);
+    };
+    match path.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}").into(),
+        None => Cow::Borrowed(path),
+    }
+}
+
+fn windows_archive_path(value: &str) -> bool {
+    value.as_bytes().get(1) == Some(&b':') || value.starts_with("\\\\") || value.starts_with("//")
+}
+
+// Resolve archive paths without consulting the destination machine's filesystem.
+// Windows archive paths must compare the same whether restored on Windows or Unix.
+fn portable_path_identity(path: &str, cwd: Option<&str>) -> Option<String> {
+    let path = portable_source_key(path);
+    let windows = windows_archive_path(&path)
+        || (!path.starts_with('/') && cwd.is_some_and(windows_archive_path));
+    let path = if windows {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    };
+    let absolute = if path.starts_with('/') || (windows && path.as_bytes().get(1..3) == Some(b":/"))
+    {
+        path
+    } else {
+        if path.is_empty() || (windows && path.contains(':')) {
+            return None;
+        }
+        let base = portable_path_identity(cwd?, None)?;
+        format!("{}/{path}", base.trim_end_matches('/'))
+    };
+    let (mut identity, rest) = if let Some(unc) = absolute.strip_prefix("//").filter(|_| windows) {
+        let mut parts = unc.splitn(3, '/');
+        let server = parts.next().filter(|value| !value.is_empty())?;
+        let share = parts.next().filter(|value| !value.is_empty())?;
+        (
+            format!("//{server}/{share}/"),
+            parts.next().unwrap_or_default(),
+        )
+    } else if windows && absolute.as_bytes().get(1..3) == Some(b":/") {
+        (absolute[..3].to_owned(), &absolute[3..])
+    } else {
+        ("/".into(), absolute.strip_prefix('/')?)
+    };
+    let mut components = Vec::new();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                components.pop()?;
+            }
+            normal => components.push(normal),
+        }
+    }
+    identity.push_str(&components.join("/"));
+    Some(if windows {
+        identity.to_lowercase()
+    } else {
+        identity
+    })
+}
+
+fn relink_session_artifacts(
+    value: &mut serde_json::Value,
+    old_cwd: &str,
+    sources: &BTreeMap<String, String>,
+    home: &Path,
+) {
+    let Some(update) = value.pointer_mut("/params/update") else {
+        return;
+    };
+    if !matches!(
+        update
+            .get("sessionUpdate")
+            .and_then(serde_json::Value::as_str),
+        Some("tool_call" | "tool_call_update")
+    ) {
+        return;
+    }
+    let relink = |value: &mut serde_json::Value| {
+        if let Some(entry) = value
+            .as_str()
+            .and_then(|path| portable_path_identity(path, Some(old_cwd)))
+            .and_then(|identity| sources.get(&identity))
+        {
+            *value = serde_json::Value::String(home.join(entry).to_string_lossy().into_owned());
+        }
+    };
+    if let Some(content) = update
+        .get_mut("content")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for item in content {
+            if item.get("type").and_then(serde_json::Value::as_str) == Some("diff") {
+                if let Some(path) = item.get_mut("path") {
+                    relink(path);
+                }
+                if let Some(path) = item.pointer_mut("/diff/path") {
+                    relink(path);
+                }
+            }
+        }
+    }
+    for input_key in ["rawInput", "raw_input"] {
+        let Some(input) = update.get_mut(input_key) else {
+            continue;
+        };
+        for key in [
+            "path",
+            "file",
+            "file_path",
+            "filepath",
+            "target",
+            "filename",
+            "destination",
+            "dest",
+            "to",
+            "output",
+            "output_path",
+            "outputPath",
+            "new_path",
+            "newPath",
+            "source",
+            "source_path",
+            "sourcePath",
+            "from",
+        ] {
+            if let Some(value) = input.get_mut(key) {
+                relink(value);
+            }
+        }
+        for key in ["outputs", "output_paths", "generated_files"] {
+            if let Some(items) = input.get_mut(key).and_then(serde_json::Value::as_array_mut) {
+                for item in items {
+                    relink(item);
+                }
+            }
+        }
+    }
+}
+
+fn relink_artifact_catalog(
+    value: &mut serde_json::Value,
+    sources: &BTreeMap<String, String>,
+    home: &Path,
+) {
+    let Some(artifacts) = value.as_array_mut() else {
+        return;
+    };
+    for artifact in artifacts {
+        let Some(fields) = artifact.as_object_mut() else {
+            continue;
+        };
+        let path = |key| fields.get(key).and_then(serde_json::Value::as_str);
+        let restored = path("canonicalPath")
+            .and_then(|value| portable_path_identity(value, None))
+            .and_then(|identity| sources.get(&identity))
+            .or_else(|| {
+                path("path")
+                    .and_then(|value| portable_path_identity(value, path("cwd")))
+                    .and_then(|identity| sources.get(&identity))
+            });
+        let Some(entry) = restored else { continue };
+        let path = serde_json::Value::String(home.join(entry).to_string_lossy().into_owned());
+        for key in ["path", "canonicalPath"] {
+            fields.insert(key.into(), path.clone());
+        }
+        fields.insert("restoredCopy".into(), serde_json::Value::Bool(true));
+    }
 }
 fn unpack(archive: &Path, staging: &Path) -> Result<Manifest, String> {
     let mut zip = ZipArchive::new(File::open(archive).map_err(|e| e.to_string())?)
@@ -600,6 +880,19 @@ fn rollback(home: &Path, app_data: &Path) -> Result<(), String> {
 fn rebase_value(value: &mut serde_json::Value, manifest: &Manifest, home: &Path, app_data: &Path) {
     match value {
         serde_json::Value::String(text) => {
+            if let Some(entry) = manifest
+                .portable_artifacts
+                .get(portable_source_key(text).as_ref())
+            {
+                *text = home.join(entry).to_string_lossy().into_owned();
+                return;
+            }
+            if Path::new(text.as_str())
+                .strip_prefix(home)
+                .is_ok_and(|relative| relative.starts_with(PORTABLE_ARTIFACTS))
+            {
+                return;
+            }
             for (old, new) in [(&manifest.app_data, app_data), (&manifest.home, home)] {
                 if !old.is_empty()
                     && (text == old
@@ -607,7 +900,12 @@ fn rebase_value(value: &mut serde_json::Value, manifest: &Manifest, home: &Path,
                             .strip_prefix(old)
                             .is_some_and(|tail| tail.starts_with(['/', '\\'])))
                 {
-                    *text = format!("{}{}", new.display(), &text[old.len()..]);
+                    let suffix = &text[old.len()..];
+                    *text = if !cfg!(windows) && windows_archive_path(old) {
+                        format!("{}{}", new.display(), suffix.replace('\\', "/"))
+                    } else {
+                        format!("{}{suffix}", new.display())
+                    };
                     break;
                 }
             }
@@ -627,12 +925,18 @@ fn rebase_value(value: &mut serde_json::Value, manifest: &Manifest, home: &Path,
 }
 /// Keep the authoritative encoded CWD directory consistent with the paths in
 /// restored summaries. Rewriting JSON alone makes discovery reject every row.
+#[derive(Default)]
+struct RestoredSessionDirectories {
+    managed: Vec<PathBuf>,
+    source_workspaces: BTreeMap<String, String>,
+}
+
 fn rebase_session_directories(
     staging: &Path,
     manifest: &mut Manifest,
     home: &Path,
     app_data: &Path,
-) -> Result<Vec<PathBuf>, String> {
+) -> Result<RestoredSessionDirectories, String> {
     use echo_agent_runtime::util::echo_agent_home::encode_cwd_dirname;
     let mut directories = BTreeMap::new();
     let mut workflow_directories = BTreeMap::new();
@@ -647,7 +951,7 @@ fn rebase_session_directories(
             continue;
         }
         let decoded = urlencoding::decode(directory).map_err(|e| e.to_string())?;
-        let old_cwd = if Path::new(decoded.as_ref()).is_absolute() {
+        let old_cwd = if portable_path_identity(&decoded, None).is_some() {
             decoded.into_owned()
         } else {
             let sidecar = staging.join("sessions").join(directory).join(".cwd");
@@ -663,7 +967,16 @@ fn rebase_session_directories(
             .to_string()
         };
         // Do not let a forged sidecar redirect another directory's records.
-        if old_cwd.chars().count() > 4096 || encode_cwd_dirname(&old_cwd) != directory {
+        let encoded = encode_cwd_dirname(&old_cwd);
+        let foreign_hash_match = !cfg!(windows)
+            && windows_archive_path(&old_cwd)
+            && encoded.rsplit_once('-').is_some_and(|(_, hash)| {
+                hash.len() == 16
+                    && directory
+                        .rsplit_once('-')
+                        .is_some_and(|(_, archived)| hash == archived)
+            });
+        if old_cwd.chars().count() > 4096 || (encoded != directory && !foreign_hash_match) {
             continue;
         }
         let mut value = serde_json::Value::String(old_cwd.clone());
@@ -675,7 +988,7 @@ fn rebase_session_directories(
         // are recreated even when no archive path needs to move.
         directories.insert(
             directory.to_string(),
-            (encode_cwd_dirname(&new_cwd), new_cwd),
+            (encode_cwd_dirname(&new_cwd), new_cwd, old_cwd),
         );
     }
     // A workflow library can outlive every source session.
@@ -726,7 +1039,7 @@ fn rebase_session_directories(
         manifest.files[index].sha256 = format!("{:x}", Sha256::digest(&body));
     }
     if directories.is_empty() && workflow_directories.is_empty() {
-        return Ok(Vec::new());
+        return Ok(RestoredSessionDirectories::default());
     }
     let mut targets = HashSet::new();
     let mut moves = Vec::new();
@@ -737,7 +1050,7 @@ fn rebase_session_directories(
             .strip_prefix("sessions/")
             .and_then(|s| s.split_once('/'))
         {
-            if let Some((replacement, _)) = directories.get(directory) {
+            if let Some((replacement, _, _)) = directories.get(directory) {
                 name = format!("sessions/{replacement}/{tail}");
             }
         }
@@ -769,8 +1082,11 @@ fn rebase_session_directories(
             entry.name = new.clone();
         }
     }
-    let mut managed = Vec::new();
-    for (original, (directory, cwd)) in &directories {
+    let mut restored = RestoredSessionDirectories::default();
+    for (original, (directory, cwd, source_cwd)) in &directories {
+        restored
+            .source_workspaces
+            .insert(directory.clone(), source_cwd.clone());
         if original != directory {
             let name = format!("sessions/{directory}/.cwd");
             crate::paths::write_private_file(&staging.join(&name), cwd.as_bytes())?;
@@ -792,12 +1108,12 @@ fn rebase_session_directories(
             if relative.components().count() == 1
                 && uuid::Uuid::parse_str(&relative.to_string_lossy()).is_ok()
             {
-                managed.push(PathBuf::from(cwd));
+                restored.managed.push(PathBuf::from(cwd));
             }
         }
     }
     validate(manifest)?;
-    Ok(managed)
+    Ok(restored)
 }
 
 fn rebase_document_workspaces(
@@ -948,7 +1264,12 @@ fn prepare_file(
     manifest: &Manifest,
     home: &Path,
     app_data: &Path,
+    source_workspace: Option<&str>,
+    portable_sources: &BTreeMap<String, String>,
 ) -> Result<(), String> {
+    if portable_artifact_entry(name) {
+        return Ok(());
+    }
     if name == "collaboration.sqlite" {
         return prepare_group_database(path, manifest, home, app_data);
     }
@@ -972,6 +1293,9 @@ fn prepare_file(
                 return Err("会话记录单行超过恢复上限".into());
             }
             if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&line) {
+                if let Some(cwd) = source_workspace.filter(|_| !portable_sources.is_empty()) {
+                    relink_session_artifacts(&mut value, cwd, portable_sources, home);
+                }
                 rebase_value(&mut value, manifest, home, app_data);
                 serde_json::to_writer(&mut output, &value).map_err(|e| e.to_string())?;
                 output.write_all(b"\n").map_err(|e| e.to_string())?;
@@ -1122,8 +1446,15 @@ fn apply_pending_at(home: &Path, app_data: &Path) -> Result<(), String> {
     }
     let staging = tempfile::tempdir_in(home).map_err(|e| e.to_string())?;
     let mut manifest = unpack(&pending, staging.path())?;
-    let managed_task_directories =
+    let session_directories =
         rebase_session_directories(staging.path(), &mut manifest, home, app_data)?;
+    let portable_sources = manifest
+        .portable_artifacts
+        .iter()
+        .filter_map(|(source, entry)| {
+            portable_path_identity(source, None).map(|identity| (identity, entry.clone()))
+        })
+        .collect();
     rebase_document_workspaces(staging.path(), &mut manifest, home, app_data)?;
     let obsolete_skills = obsolete_workflow_skills(staging.path(), &mut manifest, home, app_data)?;
     let retaining_target_history = !manifest
@@ -1210,6 +1541,13 @@ fn apply_pending_at(home: &Path, app_data: &Path) -> Result<(), String> {
             &manifest,
             home,
             app_data,
+            entry
+                .name
+                .strip_prefix("sessions/")
+                .and_then(|name| name.split_once('/'))
+                .and_then(|(directory, _)| session_directories.source_workspaces.get(directory))
+                .map(String::as_str),
+            &portable_sources,
         )?;
         if entry.name == crate::legacy_workspace::LEASE_FILE && existed {
             crate::legacy_workspace::merge_restored_operations(
@@ -1284,8 +1622,11 @@ fn apply_pending_at(home: &Path, app_data: &Path) -> Result<(), String> {
             )?;
         }
         let mut ui_state = manifest.ui_state.clone();
-        for raw in ui_state.values_mut() {
+        for (key, raw) in &mut ui_state {
             if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) {
+                if key == "echoagent.task-artifacts.v1" {
+                    relink_artifact_catalog(&mut value, &portable_sources, home);
+                }
                 rebase_value(&mut value, &manifest, home, app_data);
                 *raw = serde_json::to_string(&value).map_err(|e| e.to_string())?;
             }
@@ -1294,7 +1635,7 @@ fn apply_pending_at(home: &Path, app_data: &Path) -> Result<(), String> {
             &ui_path,
             &validate_ui_snapshot(&ui_state, false, MAX_UI_BYTES)?,
         )?;
-        for cwd in &managed_task_directories {
+        for cwd in &session_directories.managed {
             restore_managed_task_directory(home, cwd)?;
         }
         journal.committed = true;
@@ -1333,10 +1674,31 @@ pub fn apply_pending(app: &AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn backup_export(
     app: AppHandle,
+    access: State<'_, crate::shell_fs::FilesystemAccess>,
     ui_state: BTreeMap<String, String>,
+    artifact_paths: Option<Vec<String>>,
 ) -> Result<Option<String>, String> {
     let home = crate::paths::echo_agent_home_dir();
     let app_data = crate::paths::desktop_data_dir(&app)?;
+    let paths = artifact_paths.unwrap_or_default();
+    if paths.len() > MAX_PORTABLE_ARTIFACTS {
+        return Err("一次最多备份 64 个外部成果".into());
+    }
+    let canonical_home = home.canonicalize().unwrap_or_else(|_| home.clone());
+    let canonical_app_data = app_data.canonicalize().unwrap_or_else(|_| app_data.clone());
+    let managed_workspace = crate::paths::default_workspace_dir().ok();
+    let mut selected = std::collections::BTreeSet::new();
+    for path in paths {
+        let path = access.require_authorized_file(Path::new(&path))?;
+        if (path.starts_with(&canonical_home) || path.starts_with(&canonical_app_data))
+            && !managed_workspace
+                .as_ref()
+                .is_some_and(|root| path.starts_with(root))
+        {
+            return Err("请选择工作目录中的成果文件。应用内部记录由备份自动管理。".into());
+        }
+        selected.insert(path);
+    }
     let (home, app_data) = tauri::async_runtime::spawn_blocking(move || {
         backup_sources(&home, &app_data)?;
         Ok::<_, String>((home, app_data))
@@ -1357,7 +1719,13 @@ pub async fn backup_export(
     };
     let path = path.into_path().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
-        export(&home, &app_data, &path, ui_state)?;
+        export_with_artifacts(
+            &home,
+            &app_data,
+            &path,
+            ui_state,
+            &selected.into_iter().collect::<Vec<_>>(),
+        )?;
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
@@ -1411,6 +1779,11 @@ pub async fn backup_inspect(
                 file_count: manifest.files.len(),
                 total_bytes: manifest.files.iter().map(|entry| entry.bytes).sum(),
                 ui_keys: manifest.ui_state.keys().cloned().collect(),
+                portable_artifact_count: manifest
+                    .files
+                    .iter()
+                    .filter(|entry| portable_artifact_entry(&entry.name))
+                    .count(),
             },
             copy,
         ))
@@ -2285,6 +2658,117 @@ mod tests {
         assert!(!allowed("sessions//alias"));
         assert!(!allowed("sessions/data:stream"));
     }
+
+    #[test]
+    fn selected_external_artifact_is_restored_and_project_reference_is_relinked() {
+        use echo_agent_runtime::util::echo_agent_home::encode_cwd_dirname;
+        let home = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let artifact = external.path().join("report.md");
+        let unrelated = external.path().join("private.txt");
+        fs::write(&artifact, "portable report").unwrap();
+        fs::write(&unrelated, "not selected").unwrap();
+        let cwd = external.path().to_string_lossy();
+        let session_root = home.path().join("sessions").join(encode_cwd_dirname(&cwd));
+        let updates = session_root.join("original/updates.jsonl");
+        fs::create_dir_all(updates.parent().unwrap()).unwrap();
+        fs::write(session_root.join(".cwd"), cwd.as_bytes()).unwrap();
+        let transcript = serde_json::json!({"method":"session/update","params":{"sessionId":"original","update":{
+            "sessionUpdate":"tool_call_update", "toolCallId":"export", "status":"completed",
+            "content":[{"type":"diff","path":"./report.md"}, {"type":"text","text":"report.md"}],
+            "rawInput":{"path":"report.md","source":"private.txt"}
+        }}});
+        fs::write(&updates, format!("{transcript}\n")).unwrap();
+        let project = serde_json::json!([{"id":"project","assets":[{"path": artifact}]}]);
+        fs::write(
+            home.path().join("echoagent-projects.json"),
+            project.to_string(),
+        )
+        .unwrap();
+        let archive = target.path().join("restore-pending.zip");
+        let catalog = serde_json::json!([{"toolCallId":"export", "path":"report.md", "cwd":cwd}]);
+        let ui_state =
+            BTreeMap::from([("echoagent.task-artifacts.v1".into(), catalog.to_string())]);
+        export_with_artifacts(
+            home.path(),
+            home.path(),
+            &archive,
+            ui_state,
+            std::slice::from_ref(&artifact),
+        )
+        .unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let manifest = unpack(&archive, staging.path()).unwrap();
+        let entry = manifest
+            .portable_artifacts
+            .get(portable_source_key(&artifact.to_string_lossy()).as_ref())
+            .unwrap();
+        assert!(portable_artifact_entry(entry));
+        assert_eq!(manifest.portable_artifacts.len(), 1);
+        assert_eq!(
+            fs::read(staging.path().join(entry)).unwrap(),
+            b"portable report"
+        );
+        assert!(!manifest
+            .files
+            .iter()
+            .any(|entry| entry.name.contains("private.txt")));
+
+        apply_pending_at(target.path(), target.path()).unwrap();
+        assert_eq!(
+            fs::read(target.path().join(entry)).unwrap(),
+            b"portable report"
+        );
+        let recovered: serde_json::Value = serde_json::from_slice(
+            &fs::read(target.path().join("echoagent-projects.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            recovered[0]["assets"][0]["path"],
+            target.path().join(entry).to_string_lossy().as_ref()
+        );
+        let recovered_ui: BTreeMap<String, String> =
+            serde_json::from_slice(&fs::read(target.path().join(RESTORED_UI)).unwrap()).unwrap();
+        let recovered_catalog: serde_json::Value =
+            serde_json::from_str(&recovered_ui["echoagent.task-artifacts.v1"]).unwrap();
+        assert_eq!(
+            recovered_catalog[0]["path"],
+            target.path().join(entry).to_string_lossy().as_ref()
+        );
+        assert_eq!(recovered_catalog[0]["restoredCopy"], true);
+        let restored_updates = target
+            .path()
+            .join(updates.strip_prefix(home.path()).unwrap());
+        let restored: serde_json::Value =
+            serde_json::from_slice(&fs::read(restored_updates).unwrap()).unwrap();
+        let tool = &restored["params"]["update"];
+        let expected = target.path().join(entry);
+        assert_eq!(
+            tool["rawInput"]["path"],
+            expected.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            tool["content"][0]["path"],
+            expected.to_string_lossy().as_ref()
+        );
+        assert_eq!(tool["rawInput"]["source"], "private.txt");
+        assert_eq!(tool["content"][1]["text"], "report.md");
+        assert_eq!(fs::read(artifact).unwrap(), b"portable report");
+    }
+
+    #[test]
+    fn portable_artifact_paths_resolve_windows_archive_spelling_on_any_host() {
+        assert_eq!(
+            portable_path_identity(r"Reports\..\Report.DOCX", Some(r"\\?\C:\Work")),
+            Some("c:/work/report.docx".into())
+        );
+        assert_eq!(
+            portable_path_identity(r"\\?\UNC\Server\Share\Report.md", None),
+            portable_path_identity("//server/share/report.md", None)
+        );
+        assert_eq!(portable_path_identity("../report.md", Some("/")), None);
+    }
 }
 
 #[tauri::command]
@@ -2501,6 +2985,7 @@ mod recovery_tests {
             home: String::new(),
             app_data: String::new(),
             ui_state: BTreeMap::new(),
+            portable_artifacts: BTreeMap::new(),
             files: vec![Entry {
                 name: "echoagent-projects.json".into(),
                 bytes: 4,

@@ -602,6 +602,7 @@ export async function agentPrepareSend(sessionId: string, cwd: string): Promise<
 
 export interface AgentTurnOptions {
   mode?: "ask" | "plan" | "agent";
+  continuationOf?: string;
 }
 
 /** Knowledge preparation may await native checkpoints, retrieval and disk I/O.
@@ -686,6 +687,7 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
       promptId: promptId ?? null,
       sendNow,
       ...(options?.mode ? { mode: options.mode } : {}),
+      ...(options?.continuationOf ? { continuationOf: options.continuationOf } : {}),
     });
   } catch (error) {
     if (!withdrawn()) throw error;
@@ -1911,6 +1913,10 @@ import type {
 /** List installed plugins via `echo.agent/plugins/list`. */
 export async function pluginsList(sessionId?: string): Promise<PluginsListResponse> {
   return invoke<PluginsListResponse>("plugins_list", { sessionId: sessionId ?? null });
+}
+
+export function pluginsOpenSource(pluginId: string): Promise<void> {
+  return invoke("plugins_open_source", { pluginId });
 }
 
 /** Execute a plugin action (enable/disable/install/etc). */

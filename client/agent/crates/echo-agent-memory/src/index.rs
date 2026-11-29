@@ -10,9 +10,10 @@
 //! Call [`init_sqlite_vec()`] once before creating any `MemoryIndex`.
 //! This registers the sqlite-vec extension globally via `std::sync::Once`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Once;
+use std::sync::{LazyLock, Mutex, Once};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use echo_agent_sqlite_journal::JournalMode;
 use rusqlite::{OptionalExtension, params};
@@ -23,6 +24,26 @@ use super::storage::MemoryStorage;
 use echo_agent_config_types::MemoryIndexConfig;
 
 static SQLITE_VEC_INIT: Once = Once::new();
+static EMBEDDING_PASSES: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+pub(crate) struct EmbeddingPass(String);
+
+impl Drop for EmbeddingPass {
+    fn drop(&mut self) {
+        EMBEDDING_PASSES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.0);
+    }
+}
+
+fn unix_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
 
 /// Register the sqlite-vec extension globally. Must be called before any
 /// `MemoryIndex::open_or_create()`. Safe to call multiple times (Once guard).
@@ -732,6 +753,8 @@ impl MemoryIndex {
 
         let tx = self.db.unchecked_transaction()?;
         tx.execute("DELETE FROM chunks_vec", [])?;
+        tx.execute("DELETE FROM embedding_input_retry", [])?;
+        tx.execute("DELETE FROM embedding_service_retry", [])?;
         tx.execute(
             schema::UPSERT_META_SQL,
             params!["embedding_fingerprint", fingerprint],
@@ -755,16 +778,41 @@ impl MemoryIndex {
     }
 
     pub(crate) fn embedding_candidates(&self) -> Result<Vec<EmbeddingCandidate>, rusqlite::Error> {
+        self.select_embedding_candidates(false)
+    }
+
+    pub(crate) fn has_missing_embeddings(&self) -> Result<bool, rusqlite::Error> {
+        if !self.vec_available {
+            return Ok(false);
+        }
+        self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM chunks c LEFT JOIN chunks_vec_rowids v ON v.id = c.id WHERE v.id IS NULL)",
+            [],
+            |row| row.get(0),
+        )
+    }
+
+    pub(crate) fn due_embedding_candidates(
+        &self,
+    ) -> Result<Vec<EmbeddingCandidate>, rusqlite::Error> {
+        self.select_embedding_candidates(true)
+    }
+
+    fn select_embedding_candidates(
+        &self,
+        respect_retry: bool,
+    ) -> Result<Vec<EmbeddingCandidate>, rusqlite::Error> {
         if !self.vec_available {
             return Ok(vec![]);
         }
         let mut stmt = self.db.prepare(
             "SELECT c.id, c.path, c.text, c.hash FROM chunks c \
              LEFT JOIN chunks_vec_rowids v ON v.id = c.id \
-             WHERE v.id IS NULL ORDER BY c.rowid",
+             LEFT JOIN embedding_input_retry r ON r.id = c.id AND r.hash = c.hash \
+             WHERE v.id IS NULL AND (?1 = 0 OR r.due_at IS NULL OR r.due_at <= ?2) ORDER BY c.rowid",
         )?;
         let results = stmt
-            .query_map([], |row| {
+            .query_map(params![respect_retry, unix_seconds()], |row| {
                 Ok(EmbeddingCandidate {
                     id: row.get(0)?,
                     path: row.get(1)?,
@@ -775,6 +823,83 @@ impl MemoryIndex {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(results)
+    }
+
+    pub(crate) fn try_embedding_pass(&self) -> Option<EmbeddingPass> {
+        let path = self.db.path()?.to_owned();
+        EMBEDDING_PASSES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(path.clone())
+            .then(|| EmbeddingPass(path))
+    }
+
+    pub(crate) fn embedding_service_delay(
+        &self,
+        fingerprint: &str,
+    ) -> Result<Option<Duration>, rusqlite::Error> {
+        let now = unix_seconds();
+        self.db
+            .query_row(
+                "SELECT due_at FROM embedding_service_retry WHERE fingerprint = ?1 AND due_at > ?2",
+                params![fingerprint, now],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map(|due| due.map(|due| Duration::from_secs((due - now).clamp(1, 900) as u64)))
+    }
+
+    pub(crate) fn record_embedding_service_result(
+        &self,
+        fingerprint: &str,
+        failed: bool,
+    ) -> Result<(), rusqlite::Error> {
+        if failed {
+            self.db.execute(
+                "INSERT INTO embedding_service_retry (fingerprint, attempts, due_at) \
+                 SELECT ?1, 1, ?2 + 5 WHERE EXISTS (SELECT 1 FROM meta WHERE key = 'embedding_fingerprint' AND value = ?1) \
+                 ON CONFLICT(fingerprint) DO UPDATE SET attempts = min(attempts + 1, 4), \
+                 due_at = ?2 + CASE attempts WHEN 1 THEN 15 WHEN 2 THEN 60 ELSE 900 END",
+                params![fingerprint, unix_seconds()],
+            )?;
+        } else {
+            self.db.execute(
+                "DELETE FROM embedding_service_retry WHERE fingerprint = ?1",
+                [fingerprint],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn defer_embedding_input(
+        &self,
+        candidate: &EmbeddingCandidate,
+        fingerprint: &str,
+    ) -> Result<(), rusqlite::Error> {
+        self.db.execute(
+            "INSERT INTO embedding_input_retry (id, hash, due_at) \
+             SELECT id, hash, ?3 FROM chunks WHERE id = ?1 AND hash = ?2 \
+             AND EXISTS (SELECT 1 FROM meta WHERE key = 'embedding_fingerprint' AND value = ?4) \
+             ON CONFLICT(id) DO UPDATE SET hash = excluded.hash, due_at = excluded.due_at",
+            params![
+                candidate.id,
+                candidate.hash,
+                unix_seconds() + 86_400,
+                fingerprint
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn next_embedding_input_delay(&self) -> Result<Option<Duration>, rusqlite::Error> {
+        let now = unix_seconds();
+        self.db
+            .query_row(
+                "SELECT MIN(due_at) FROM embedding_input_retry WHERE due_at > ?1",
+                [now],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .map(|due| due.map(|due| Duration::from_secs((due - now).clamp(1, 86_400) as u64)))
     }
 
     /// Insert or update an embedding for a chunk.
@@ -848,6 +973,10 @@ impl MemoryIndex {
         tx.execute(
             "INSERT INTO chunks_vec(chunk_id, embedding) VALUES (?1, ?2)",
             params![chunk_id, embedding_bytes],
+        )?;
+        tx.execute(
+            "DELETE FROM embedding_input_retry WHERE id = ?1",
+            [chunk_id],
         )?;
         tx.commit()?;
         Ok(true)
@@ -1103,6 +1232,55 @@ mod tests {
 
         assert!(idx.ensure_embedding_fingerprint("model-b:4").unwrap());
         assert_eq!(idx.chunks_without_embeddings().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn embedding_retry_state_survives_reopen_and_invalidates_with_inputs() {
+        init_sqlite_vec();
+        let tmp = TempDir::new().unwrap();
+        let source = tmp.path().join("source.md");
+        std::fs::write(&source, "First embedding input.").unwrap();
+        let mut index = test_index(&tmp);
+        assert!(index.vec_available());
+        index.reindex_file(&source, "workspace").unwrap();
+        index.ensure_embedding_fingerprint("embed-model").unwrap();
+        let candidate = index.due_embedding_candidates().unwrap().pop().unwrap();
+        index
+            .defer_embedding_input(&candidate, "embed-model")
+            .unwrap();
+        for _ in 0..4 {
+            index
+                .record_embedding_service_result("embed-model", true)
+                .unwrap();
+        }
+        let lease = index.try_embedding_pass().unwrap();
+        let mut reopened = test_index(&tmp);
+        assert!(reopened.try_embedding_pass().is_none());
+        drop(lease);
+        assert!(reopened.try_embedding_pass().is_some());
+        assert!(reopened.due_embedding_candidates().unwrap().is_empty());
+        assert!(reopened.has_missing_embeddings().unwrap());
+        assert_eq!(reopened.embedding_candidates().unwrap().len(), 1);
+        assert!(
+            reopened
+                .embedding_service_delay("embed-model")
+                .unwrap()
+                .unwrap()
+                > Duration::from_secs(60)
+        );
+
+        std::fs::write(&source, "Edited input, now receive the new hash.").unwrap();
+        reopened.reindex_file(&source, "workspace").unwrap();
+        assert_eq!(reopened.due_embedding_candidates().unwrap().len(), 1);
+        reopened
+            .ensure_embedding_fingerprint("other-model")
+            .unwrap();
+        assert!(
+            reopened
+                .embedding_service_delay("embed-model")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

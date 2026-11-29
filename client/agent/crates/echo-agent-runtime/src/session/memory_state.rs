@@ -185,8 +185,8 @@ impl SessionMemory {
         .ok()
     }
 
-    /// Reindex a file and embed new chunks when embedding is configured.
-    pub(crate) async fn reindex_and_embed(&self, path: &std::path::Path, source: &str) {
+    /// Refresh keyword search after a write; semantic search fills new vectors on demand.
+    pub(crate) fn reindex_file(&self, path: &std::path::Path, source: &str) {
         if !self.is_enabled() {
             return;
         }
@@ -195,11 +195,6 @@ impl SessionMemory {
         };
         if let Some(mut index) = self.open_index(&storage) {
             let _ = index.reindex_file(path, source);
-            if let Some(ref params) = self.backend_params
-                && let Some(provider) = params.make_embedding_provider().await
-            {
-                crate::session::memory::embed_missing_chunks(&index, &provider).await;
-            }
         }
     }
 

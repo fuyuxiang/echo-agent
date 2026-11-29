@@ -518,13 +518,18 @@
 .markdown-body table {
   border-collapse: collapse;
   margin: 0;
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
 }
 .markdown-body th,
 .markdown-body td {
   border: 1px solid var(--echo-border-default);
   padding: 6px 10px;
+  min-inline-size: 6ch;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+.markdown-body :is(th, td) code {
+  white-space: pre-wrap;
 }
 .markdown-body th {
   background: var(--echo-bg-tertiary, #f7f7f7);

@@ -131,7 +131,7 @@ try {
   await page.locator(".msg-wrap--jump-target").waitFor();
   await sessionAction("回溯…");
   await page.getByRole("button",{name:"仅文件",exact:true}).click();
-  await page.getByRole("button",{name:/回溯到此处/}).click();
+  await page.getByRole("button",{name:/回到此步执行前|恢复从此步起修改的文件/}).click();
   assert.equal(await page.evaluate(()=>window.workbenchCalls.filter(c=>c.command==="rewind_execute").length),0,"rewind must await confirmation");
   await page.getByRole("button",{name:"取消",exact:true}).click();
   await page.keyboard.press("Escape");

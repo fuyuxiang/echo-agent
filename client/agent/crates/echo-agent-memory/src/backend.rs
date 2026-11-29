@@ -497,8 +497,7 @@ impl MemoryBackend for MemoryBackendImpl {
                 }
             }
         }
-        // ── Sync phase 1: reindex dirty files, collect chunks needing embeddings ──
-        let mut reindex_chunks = Vec::new();
+        // ── Sync phase 1: reindex dirty files for keyword search ──
         let mut needs_release = false;
         // Watcher-sync telemetry data (populated inside the claim guard below).
         let mut watcher_sync_stats: Option<(usize, usize, std::time::Instant)> = None;
@@ -540,9 +539,6 @@ impl MemoryBackend for MemoryBackendImpl {
                     }
                 }
             }
-            if dirty_count > 0 {
-                reindex_chunks = index.embedding_candidates().unwrap_or_default();
-            }
             watcher_sync_stats = Some((dirty_count, changed_chunk_count, sync_start));
         }
 
@@ -552,29 +548,24 @@ impl MemoryBackend for MemoryBackendImpl {
         } else {
             configured_provider
         }
-        .filter(|provider| provider.dimensions() == index.embedding_dimensions());
-        if let Some(ref provider) = provider {
+        .filter(|provider| provider.dimensions() == index.embedding_dimensions())
+        .filter(|provider| {
             match index.ensure_embedding_fingerprint(&provider.fingerprint()) {
-                Ok(true) if self.embed_chunks_on_search => {
-                    reindex_chunks = index.embedding_candidates().unwrap_or_default();
+                Ok(_) => true,
+                Err(error) => {
+                    tracing::warn!(
+                        target: crate::MEMORY_LOG_TARGET,
+                        %error,
+                        "failed to validate embedding cache identity"
+                    );
+                    false
                 }
-                Ok(_) => {}
-                Err(error) => tracing::warn!(
-                    target: crate::MEMORY_LOG_TARGET,
-                    %error,
-                    "failed to validate embedding cache identity"
-                ),
             }
-            // Desktop edits can reindex files while file watching is disabled.
-            // Fill those new chunks on the next semantic search as well.
-            if self.embed_chunks_on_search && reindex_chunks.is_empty() {
-                reindex_chunks = index.embedding_candidates().unwrap_or_default();
-            }
-        }
+        });
         let embedded_count = 0;
         if self.embed_chunks_on_search
-            && !reindex_chunks.is_empty()
             && let Some(ref provider) = provider
+            && index.has_missing_embeddings().unwrap_or(false)
         {
             self.embedding_maintenance.schedule(
                 desired_path.clone(),

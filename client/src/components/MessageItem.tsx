@@ -5,6 +5,7 @@ import {
   Check,
   CircleAlert,
   Pencil,
+  Play,
   FileText,
   MoreHorizontal,
   Copy,
@@ -475,6 +476,7 @@ export const MessageItem = memo(function MessageItem({
   };
 
   if (message.role === "user") {
+    if (message.continuationOf) return <div className="msg__continuation-event"><Play size={13} aria-hidden="true" />{plainText || "续做原任务"}</div>;
     const attachments = message.attachments ?? [];
     if (edit?.active) {
       const parsed = parseLegacyAttachmentPrompt(plainText);
@@ -523,7 +525,7 @@ export const MessageItem = memo(function MessageItem({
                   type="button"
                   className="msg__action-btn"
                   onClick={edit.onOpen}
-                  data-tip="编辑消息" title="编辑消息" aria-label="编辑消息"
+                  data-tip="编辑后作为新消息发送" title="编辑后作为新消息发送" aria-label="编辑后作为新消息发送"
                 >
                   <Pencil size={14} />
                 </button>

@@ -62,6 +62,7 @@ export function ProjectActivity({ project, sharedId, workspace, onOpenTask, draf
   const [text, setText] = useState(() => useSessionsStore.getState().drafts[draftKey] ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const requestIdentity = useRef<{ text: string; id: string }>();
   const updateText = (value: string) => { setText(value); useSessionsStore.getState().setDraft(draftKey, value); };
   const feed = projectFeed(project, workspace.snapshot, summaries);
@@ -85,7 +86,24 @@ export function ProjectActivity({ project, sharedId, workspace, onOpenTask, draf
     catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
   const canComment = !sharedId || !!workspace.snapshot && Array.isArray(workspace.snapshot.comments) && canEditTeamProject(workspace.snapshot.role);
-  return <div className="project-activity"><div className="project-activity-feed">{feed.map(e => <article className="project-activity-entry" key={e.id}><span className="project-actor-avatar">{e.actor.slice(-1)}</span><div><p><strong>{e.actor}</strong> {e.content}</p><small>{new Date(e.time).toLocaleString()}</small>{e.taskId && <button className="pd-btn pd-btn--ghost" onClick={() => onOpenTask(e.taskId!)}>查看任务<ArrowUpRight size={13} /></button>}</div></article>)}</div>{canComment ? <div className="project-activity-composer"><label htmlFor="project-comment">给项目留个言{workspace.snapshot && "（项目成员可见）"}</label><textarea id="project-comment" value={text} maxLength={8000} disabled={busy} onChange={e => updateText(e.target.value)} placeholder="记录进展、补充背景或提出问题…" rows={3} /><button className="pd-btn pd-btn--primary" disabled={busy || !text.trim()} onClick={() => void submit()}>{busy ? "保存中…" : "发布留言"}</button>{error && <p role="alert">{error}</p>}</div> : <p className="project-workspace-hint">{workspace.snapshot?.role === "viewer" ? "当前为仅查看权限。" : workspace.snapshot && !canEditTeamProject(workspace.snapshot.role) ? projectRoleUnavailable : "组织服务升级后可发布共享项目留言。"}</p>}</div>;
+  return <div className="project-activity"><div className="project-activity-feed">{feed.map(entry => {
+    const lines = entry.content.split("\n");
+    const characters = Array.from(lines.slice(0, 5).join("\n"));
+    const collapsible = characters.length > 360 || lines.length > 5;
+    const open = expanded.has(entry.id);
+    return <article className="project-activity-entry" key={entry.id}>
+      <span className="project-actor-avatar" aria-hidden="true">{entry.actor.slice(-1)}</span>
+      <div><header><strong>{entry.actor}</strong><time dateTime={entry.time}>{new Date(entry.time).toLocaleString()}</time></header>
+        <p>{collapsible && !open ? characters.slice(0, 360).join("").trimEnd() + "…" : entry.content}</p>
+        {collapsible && <button type="button" className="pd-btn pd-btn--ghost" aria-expanded={open} onClick={() => setExpanded(previous => {
+          const next = new Set(previous);
+          if (open) next.delete(entry.id); else next.add(entry.id);
+          return next;
+        })}>{open ? "收起" : "展开全文"}</button>}
+        {entry.taskId && <button className="pd-btn pd-btn--ghost" onClick={() => onOpenTask(entry.taskId!)}>查看任务<ArrowUpRight size={13} /></button>}
+      </div>
+    </article>;
+  })}</div>{canComment ? <div className="project-activity-composer"><label htmlFor="project-comment">给项目留个言{workspace.snapshot && "（项目成员可见）"}</label><textarea id="project-comment" value={text} maxLength={8000} disabled={busy} onChange={e => updateText(e.target.value)} placeholder="记录进展、补充背景或提出问题…" rows={3} /><button className="pd-btn pd-btn--primary" disabled={busy || !text.trim()} onClick={() => void submit()}>{busy ? "保存中…" : "发布留言"}</button>{error && <p role="alert">{error}</p>}</div> : <p className="project-workspace-hint">{workspace.snapshot?.role === "viewer" ? "当前为仅查看权限。" : workspace.snapshot && !canEditTeamProject(workspace.snapshot.role) ? projectRoleUnavailable : "组织服务升级后可发布共享项目留言。"}</p>}</div>;
 }
 
 export function ProjectDecisionsDialog({ project, sharedId, workspace, onClose }: { project: ProjectMeta; sharedId?: string; workspace: ProjectWorkspace; onClose: () => void }) {

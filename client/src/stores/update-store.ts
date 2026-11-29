@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import {
   checkAppUpdate,
+  downloadAppUpdate,
   installAppUpdate,
   friendlyUpdateError,
   appUpdateErrorStage,
@@ -14,6 +15,7 @@ export type UpdateStatus =
   | "up-to-date"
   | "available"
   | "downloading"
+  | "ready"
   | "installing"
   | "error";
 export type UpdateErrorStage = AppUpdateErrorStage;
@@ -28,27 +30,28 @@ interface UpdateStore {
   error?: string;
   errorStage?: UpdateErrorStage;
   check: (manual?: boolean) => Promise<void>;
+  download: () => Promise<void>;
   install: () => Promise<void>;
   resetResult: () => void;
 }
 
-let checkInFlight: Promise<void> | null = null;
-let installInFlight: Promise<void> | null = null;
+let inFlight: Promise<void> | null = null;
 
 export const useUpdateStore = create<UpdateStore>((set, get) => ({
   status: "idle",
   downloaded: 0,
 
   check: async (manual = false) => {
-    if (checkInFlight) return checkInFlight;
-    if (installInFlight) return installInFlight;
+    if (inFlight) return inFlight;
+    if (!manual && get().status !== "idle") return;
 
-    checkInFlight = (async () => {
+    inFlight = (async () => {
       set({ status: "checking", error: undefined, errorStage: undefined, downloaded: 0, total: undefined });
       try {
         const result = await checkAppUpdate();
         set({
-          status: result.update ? "available" : "up-to-date",
+          status: result.update ? result.downloaded != null ? "ready" : "available" : "up-to-date",
+          downloaded: result.downloaded ?? 0,
           currentVersion: result.currentVersion,
           checkedAt: result.checkedAt,
           update: result.update ?? undefined,
@@ -62,50 +65,59 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
         // state when the user explicitly asked for a check.
         set({ status: manual ? "error" : "idle", error: message, errorStage: "check" });
       } finally {
-        checkInFlight = null;
+        inFlight = null;
       }
     })();
-    return checkInFlight;
+    return inFlight;
+  },
+
+  download: async () => {
+    if (inFlight) return inFlight;
+    const { status, update } = get();
+    if (!update || status !== "available") return;
+
+    inFlight = (async () => {
+      set({ status: "downloading", downloaded: 0, total: undefined, error: undefined, errorStage: undefined });
+      try {
+        const size = await downloadAppUpdate(update.version, (progress) => {
+          set({ downloaded: progress.downloaded, total: progress.total ?? undefined });
+        });
+        set({ status: "ready", downloaded: size, total: size });
+      } catch (error) {
+        set({ status: "error", error: friendlyUpdateError(error), errorStage: appUpdateErrorStage(error, "download") });
+      } finally {
+        inFlight = null;
+      }
+    })();
+    return inFlight;
   },
 
   install: async () => {
-    if (installInFlight) return installInFlight;
-    if (checkInFlight) return checkInFlight;
-    const update = get().update;
-    if (!update) {
-      set({ status: "error", error: "没有可安装的更新，请重新检查", errorStage: "check" });
-      return;
-    }
+    if (inFlight) return inFlight;
+    const { status, update } = get();
+    if (!update || status !== "ready") return;
 
-    installInFlight = (async () => {
-      let stage: UpdateErrorStage = "check";
-      set({ status: "checking", downloaded: 0, total: undefined, error: undefined, errorStage: undefined });
+    inFlight = (async () => {
+      set({ status: "installing", error: undefined, errorStage: undefined });
       try {
-        await installAppUpdate(update.version, (progress) => {
-          if (progress.event === "downloaded" || progress.event === "installed" || progress.event === "installer-started") {
-            stage = "install";
-            set({ status: "installing", downloaded: progress.downloaded });
-            return;
-          }
-          stage = "download";
-          set({
-            status: "downloading",
-            downloaded: progress.downloaded,
-            total: progress.total ?? undefined,
-          });
-        });
+        await installAppUpdate(update.version);
       } catch (error) {
-        set({ status: "error", error: friendlyUpdateError(error), errorStage: appUpdateErrorStage(error, stage) });
+        const stage = appUpdateErrorStage(error, "install");
+        set({
+          status: stage === "install" ? "ready" : "error",
+          error: friendlyUpdateError(error),
+          errorStage: stage,
+        });
       } finally {
-        installInFlight = null;
+        inFlight = null;
       }
     })();
-    return installInFlight;
+    return inFlight;
   },
 
   resetResult: () => {
     const status = get().status;
-    if (status === "checking" || status === "downloading" || status === "installing") return;
+    if (inFlight || status === "ready" || status === "installing") return;
     set({ status: "idle", error: undefined, errorStage: undefined });
   },
 }));

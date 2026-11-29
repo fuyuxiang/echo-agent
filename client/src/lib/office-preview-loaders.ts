@@ -90,13 +90,21 @@ async function loadWord(bytes: Uint8Array, files: Record<string, Uint8Array>, si
       renderHeaders: true, renderFooters: true, renderFootnotes: true, renderEndnotes: true });
     throwIfAborted(signal);
     await Promise.all(Array.from(doc.images).map(image => image.decode?.().catch(() => undefined)));
+    await doc.fonts?.ready;
     throwIfAborted(signal);
     doc.querySelectorAll('a').forEach(link => { link.removeAttribute('href'); link.removeAttribute('target'); });
     const sections = Array.from(doc.body.querySelectorAll<HTMLElement>('section.office-word-page'));
     if (!sections.length || sections.length > 300) throw new Error('Word 文档为空或超过 300 页预览上限');
     const pageStyles = styles.innerHTML + Array.from(doc.body.querySelectorAll('style')).map(style => style.outerHTML).join('');
-    const visuals: PageVisual[] = sections.map(section => ({ html: documentFrame(section.outerHTML, pageStyles),
-      width: Math.max(100, section.getBoundingClientRect().width || 794), height: Math.max(100, section.getBoundingClientRect().height || 1123) }));
+    const visuals: PageVisual[] = sections.map(section => {
+      const page = section.getBoundingClientRect();
+      const width = Math.ceil(Math.max(100, page.width || 794, section.scrollWidth));
+      const height = Math.ceil(Math.max(100, page.height || 1123, section.scrollHeight));
+      if (width > 12_000 || height > 12_000) {
+        throw new Error('Word 页面内容超出预览尺寸，请用系统应用打开原件');
+      }
+      return { html: documentFrame(section.outerHTML, pageStyles), width, height };
+    });
     const pages = sections.map((section, i) => ({ label: `第 ${i + 1} 页`, width: visuals[i].width, height: visuals[i].height, text: section.textContent ?? '' }));
     return { kind: 'docx', pages, notes: [], async pageVisual(index) { return visuals[index]; }, async pageText(index) { return pages[index]?.text ?? ''; }, dispose() {} };
   } finally { signal.removeEventListener('abort', cancelReady); frame.remove(); }

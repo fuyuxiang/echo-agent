@@ -4,7 +4,7 @@ import { FolderOpen, ExternalLink } from 'lucide-react';
 import OfficeWorkbench from '../../src/components/office/OfficeWorkbench';
 import { AttachmentPreview } from '../../src/components/AttachmentPreview';
 import '../../src/styles/index.css';
-const files = ['春天.pptx', '春日计划.docx', '经营数据.xlsx', '春天.pdf', '图文演示.pptx', '分页长文.docx', '混合纸张.pdf', '超大合并.xlsx'];
+const files = ['春天.pptx', '春日计划.docx', '经营数据.xlsx', '春天.pdf', '图文演示.pptx', '分页长文.docx', '混合纸张.pdf', '超大合并.xlsx', '超宽图表.docx'];
 const review = { fileReads: 0 };
 async function readFixture(filename: string, signal?: AbortSignal) {
   const response = await fetch(`/__office-fixture/${encodeURIComponent(filename)}`, { signal });

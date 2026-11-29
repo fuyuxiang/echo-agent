@@ -257,14 +257,6 @@ impl SessionActor {
         Ok(())
     }
 
-    /// Reindex a single file and embed any new chunks.
-    ///
-    /// Used after flush writes and session-end writes to keep the index
-    /// and embeddings up to date immediately.
-    pub(super) async fn reindex_and_embed(&self, path: &std::path::Path, source: &str) {
-        self.memory.reindex_and_embed(path, source).await;
-    }
-
     /// Common setup for dream methods: storage, lock, sessions dir, and complete session id.
     fn dream_context(
         &self,
@@ -490,7 +482,7 @@ impl SessionActor {
 
         let dream_path = if matches!(result.status, DreamStatus::Completed { .. }) {
             let path = storage.workspace_memory_file();
-            self.memory.reindex_and_embed(&path, "workspace").await;
+            self.memory.reindex_file(&path, "workspace");
 
             // Remove stale index chunks only for session files that
             // were actually deleted — stems skipped by the recency guard
@@ -775,11 +767,10 @@ impl SessionActor {
                                         storage_for_records.workspace_dir(),
                                     ] {
                                         let path = dir.join(records::RECORD_DOCUMENT);
-                                        self.reindex_and_embed(
+                                        self.memory.reindex_file(
                                             &path,
                                             storage_for_records.classify_source(&path),
-                                        )
-                                        .await;
+                                        );
                                     }
                                     value
                                 }
@@ -856,7 +847,7 @@ impl SessionActor {
                             {
                                 Ok(path) => {
                                     tracing::info!("memory flush wrote session log");
-                                    self.reindex_and_embed(&path, "session").await;
+                                    self.memory.reindex_file(&path, "session");
                                     *self.memory.last_flush_content.borrow_mut() = Some(content);
                                     (
                                         "written".to_string(),

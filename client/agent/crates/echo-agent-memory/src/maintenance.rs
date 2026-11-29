@@ -1,6 +1,6 @@
 //! Session-owned embedding maintenance. Searches enqueue work without owning
 //! its network lifetime; repeated requests for a database share one worker.
-use std::{collections::HashMap, path::PathBuf, sync::Mutex};
+use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::Duration};
 
 use crate::{
     MemoryIndex, MemoryStorage,
@@ -33,7 +33,7 @@ struct State {
 pub struct EmbeddingMaintenance(Mutex<State>);
 
 impl EmbeddingMaintenance {
-    pub(crate) fn schedule(
+    pub fn schedule(
         &self,
         db: PathBuf,
         storage: MemoryStorage,
@@ -86,17 +86,16 @@ impl Drop for EmbeddingMaintenance {
 }
 
 async fn run(mut updates: watch::Receiver<Work>) {
-    let mut failures = 0usize;
     loop {
         let work = updates.borrow_and_update().clone();
-        if run_pass(&work).await {
-            // Retry service failures even when no new chat/search arrives.
-            // Never multiply retries for every foreground search.
-            let seconds = [5, 15, 60, 300][failures.min(3)];
-            failures = failures.saturating_add(1);
-            tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+        if let Some(delay) = run_pass(&work).await {
+            // New text can be processed while an isolated input is deferred.
+            // Service-wide backoff is read on each wake, including a restart.
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                changed = updates.changed() => { if changed.is_err() { return; } }
+            }
         } else {
-            failures = 0;
             if updates.changed().await.is_err() {
                 return;
             }
@@ -104,19 +103,24 @@ async fn run(mut updates: watch::Receiver<Work>) {
     }
 }
 
-async fn run_pass(work: &Work) -> bool {
+async fn run_pass(work: &Work) -> Option<Duration> {
     if !work.storage.enabled() {
-        return false;
+        return None;
     }
+    const RETRY: Duration = Duration::from_secs(5);
+    let fingerprint = work.provider.fingerprint();
     // No SQLite connection/reference crosses an await. Preserve a newer
     // model's dimensions and let fingerprint checks reject stale responses.
-    let candidates = (|| {
+    let plan = (|| {
         let mut index = MemoryIndex::open_or_create_preserving_dimensions(
             &work.db,
             work.storage.clone(),
             Default::default(),
             work.dimensions,
         )?;
+        let Some(pass) = index.try_embedding_pass() else {
+            return Ok((None, Vec::new(), Some(RETRY)));
+        };
         if matches!(&work.provider, ConfiguredEmbeddingProvider::Local(_))
             && work.db != work.storage.index_path()
         {
@@ -136,20 +140,27 @@ async fn run_pass(work: &Work) -> bool {
                 index.reindex_file(&file, work.storage.classify_source(&file))?;
             }
             if !work.storage.enabled() {
-                return Ok(Vec::new());
+                return Ok((None, Vec::new(), None));
             }
             work.storage
                 .activate_index(&work.db)
                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
         }
-        index.ensure_embedding_fingerprint(&work.provider.fingerprint())?;
-        index.embedding_candidates()
+        index.ensure_embedding_fingerprint(&fingerprint)?;
+        if let Some(delay) = index.embedding_service_delay(&fingerprint)? {
+            return Ok((None, Vec::new(), Some(delay)));
+        }
+        Ok::<_, rusqlite::Error>((
+            Some(pass),
+            index.due_embedding_candidates()?,
+            index.next_embedding_input_delay()?,
+        ))
     })();
-    let candidates = match candidates {
-        Ok(candidates) => candidates,
+    let (_pass, candidates, mut delay) = match plan {
+        Ok(plan) => plan,
         Err(error) => {
             tracing::warn!(target: crate::MEMORY_LOG_TARGET, %error, "memory maintenance index unavailable");
-            return true;
+            return Some(RETRY);
         }
     };
     for batch in candidates.chunks(32) {
@@ -163,19 +174,26 @@ async fn run_pass(work: &Work) -> bool {
                 Default::default(),
                 work.dimensions,
             )?;
-            Ok::<_, rusqlite::Error>(crate::embedding_sync::commit_embeddings(
-                &index,
-                &work.provider,
-                progress,
-            ))
+            crate::embedding_sync::commit_embeddings(&index, &work.provider, progress);
+            if retry {
+                return Ok(Some(
+                    index
+                        .embedding_service_delay(&fingerprint)?
+                        .unwrap_or(RETRY),
+                ));
+            }
+            index.next_embedding_input_delay()
         })();
-        if let Err(error) = committed {
-            tracing::warn!(target: crate::MEMORY_LOG_TARGET, %error, "memory maintenance commit unavailable");
-            return true;
+        match committed {
+            Ok(next_delay) => delay = next_delay,
+            Err(error) => {
+                tracing::warn!(target: crate::MEMORY_LOG_TARGET, %error, "memory maintenance commit unavailable");
+                return Some(RETRY);
+            }
         }
         if retry {
-            return true;
+            return delay;
         }
     }
-    false
+    delay
 }

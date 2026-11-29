@@ -15,7 +15,7 @@ use tokio::{
 };
 
 use rmcp::{
-    ClientHandler, ServiceExt,
+    ClientHandler, ClientServiceExt, ServiceExt,
     model::{
         CallToolRequestParams, ClientCapabilities, ClientConfig, CustomNotification,
         Implementation, PaginatedRequestParams,
@@ -3963,13 +3963,16 @@ impl McpClient {
                 let transport =
                     Self::build_http_transport(&config, name, self.warn_budget.clone())?;
                 let handler = self.make_client_handler();
-                tokio::time::timeout(timeout, handler.serve(transport))
-                    .await
-                    .map_err(|_| McpError::timeout(name, timeout))?
-                    .map_err(|e| McpError::HandshakeFailed {
-                        server: name.to_string(),
-                        source: Box::new(e),
-                    })
+                tokio::time::timeout(
+                    timeout,
+                    handler.serve_with_lifecycle(transport, Self::remote_lifecycle(timeout)),
+                )
+                .await
+                .map_err(|_| McpError::timeout(name, timeout))?
+                .map_err(|e| McpError::HandshakeFailed {
+                    server: name.to_string(),
+                    source: Box::new(e),
+                })
             }
             PendingTransport::HttpAuth {
                 config,
@@ -4016,13 +4019,16 @@ impl McpClient {
                 let transport =
                     StreamableHttpClientTransport::with_client(mcp_http_client, transport_config);
                 let handler = self.make_client_handler();
-                tokio::time::timeout(timeout, handler.serve(transport))
-                    .await
-                    .map_err(|_| McpError::timeout(name, timeout))?
-                    .map_err(|e| McpError::HandshakeFailed {
-                        server: name.to_string(),
-                        source: Box::new(e),
-                    })
+                tokio::time::timeout(
+                    timeout,
+                    handler.serve_with_lifecycle(transport, Self::remote_lifecycle(timeout)),
+                )
+                .await
+                .map_err(|_| McpError::timeout(name, timeout))?
+                .map_err(|e| McpError::HandshakeFailed {
+                    server: name.to_string(),
+                    source: Box::new(e),
+                })
             }
             PendingTransport::Acp { server_id, invoker } => {
                 // Per-reverse-call backstop on `echo.agent/mcp/sdk_call`: the larger of the
@@ -4045,6 +4051,17 @@ impl McpClient {
                         source: Box::new(e),
                     })
             }
+        }
+    }
+
+    fn remote_lifecycle(timeout: std::time::Duration) -> rmcp::ClientLifecycleMode {
+        // Leave time for initialize after the SDK's ten-second discovery deadline.
+        if timeout <= std::time::Duration::from_secs(10) {
+            return rmcp::ClientLifecycleMode::Initialize;
+        }
+        rmcp::ClientLifecycleMode::Auto {
+            preferred_versions: vec![rmcp::model::ProtocolVersion::V_2026_07_28],
+            legacy_version: Some(rmcp::model::ProtocolVersion::V_2025_11_25),
         }
     }
 
@@ -4077,9 +4094,7 @@ impl McpClient {
                 echo_agent_version::VERSION.to_string(),
             ),
         )
-        // This pin currently equals rmcp 2.1 LATEST, but the explicit setter
-        // must remain so a future rmcp bump cannot silently move the wire
-        // (including to 2026-07-28).
+        // Stdio and ACP continue using the legacy initialization contract.
         .with_protocol_version(rmcp::model::ProtocolVersion::V_2025_11_25)
     }
 
@@ -4491,6 +4506,12 @@ impl McpClient {
         let _ensure_init_timer =
             echo_agent_telemetry::instrumentation::timer("mcp_ensure_initialized");
         let mcp_service = self.ensure_initialized().await?;
+        if mcp_service.peer_info().is_some_and(|info| {
+            info.protocol_version == rmcp::model::ProtocolVersion::V_2026_07_28
+                && info.capabilities.tools.is_none()
+        }) {
+            return Ok(Vec::new());
+        }
 
         let mut all_tools = Vec::new();
         let mut cursor: Option<String> = None;

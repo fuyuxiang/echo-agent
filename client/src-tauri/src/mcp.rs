@@ -2212,6 +2212,10 @@ url = "https://fixture.example/mcp"
                 assert_eq!(headers.get("authorization").and_then(|value| value.to_str().ok()), Some("Bearer synthetic-mcp-fixture"));
                 let Some(id) = request.get("id") else { return StatusCode::ACCEPTED.into_response() };
                 let result = match request["method"].as_str().unwrap() {
+                    // Model a legacy server while exercising the discovery fallback.
+                    "server/discover" => return Json(json!({
+                        "jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}
+                    })).into_response(),
                     "initialize" => json!({"protocolVersion": request["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "fixture", "version": "1"}}),
                     "tools/list" => json!({"tools": [{"name": "count", "inputSchema": {"type": "object"}}]}),
                     "tools/call" => {

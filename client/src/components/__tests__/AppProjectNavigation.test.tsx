@@ -35,7 +35,7 @@ vi.mock("@/components/ChatView", async () => {
   return { ChatView: (props: ComponentProps<typeof import("@/components/ChatView").ChatView>) => <>
     <SessionHeader sessionId={useSessionsStore.getState().currentSessionId!} title={props.title ?? ""}
       projectBreadcrumb={props.projectBreadcrumb} onRename={props.onRename}
-      summary={{ searchable: false, hasContent: false, changeCount: 0, artifactCount: 0, hasPlan: false,
+      summary={{ searchable: false, hasContent: false, changeCount: 0, hasPlan: false,
         planCompleted: 0, planTotal: 0, subagentCount: 0, runningSubagents: 0, teamCount: 0 }}
       activeView={null} onView={() => {}} onCloseView={() => {}} onFind={() => {}} findOpen={false} />
     <div>已进入会话<span data-testid="session-cwd">{props.cwd}</span><button onClick={props.onNewTask}>从任务新建</button></div>

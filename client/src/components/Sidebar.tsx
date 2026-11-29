@@ -1,7 +1,7 @@
 import type { SessionHistoryControls } from "@/lib/types";
 import { useState, useCallback, useRef, useEffect, useMemo, useContext, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
-import { SlidersHorizontal } from "lucide-react";
+import { FolderClosed, ListChecks, SlidersHorizontal } from "lucide-react";
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
 import { useSessionsStore, selectHasFilter } from "@/stores/sessions-store";
 import { useProjectsStore } from "@/stores/projects-store";
@@ -19,10 +19,12 @@ import {
   agentDeleteSession,
   agentSetSessionPinned,
   agentSetSessionArchived,
+  automationsSnapshot,
 } from "@/lib/agent-client";
 import type { SessionSummary, SessionStatus } from "@/lib/types";
 import { GitFork } from "lucide-react";
 import { isWaitingForUser } from "@/lib/turn-status";
+import { displayPath } from "@/lib/display-path";
 import {
   EchoNewTaskIcon,
   EchoMoreNavIcon,
@@ -124,6 +126,31 @@ function sortPinnedFirst<
     const bt = b.updatedAt ? new Date(b.updatedAt).getTime() : 0;
     return bt - at;
   });
+}
+
+function canBatchManage(session: SessionSummary) {
+  const status = session.status;
+  return !session.hidden && !session.archived && session.sessionKind !== "subagent"
+    && !isWaitingForUser(status) && !["working", "planning", "pausing", "stopping"].includes(status ?? "");
+}
+
+function taskWorkspaceLabel(cwd: string, managedRoot?: string) {
+  const path = displayPath(cwd).replaceAll("\\", "/").replace(/\/$/, "");
+  const root = managedRoot ? displayPath(managedRoot).replaceAll("\\", "/").replace(/\/$/, "") : undefined;
+  if (!path || root && (path === root || path.startsWith(`${root}/Tasks/`))) return "";
+  return path;
+}
+
+const automationResultLabels: Readonly<Partial<Record<string, string>>> = {
+  success: "最近一次定时任务已完成",
+  failed: "最近一次定时任务失败",
+  interrupted: "最近一次定时任务中断",
+  stopped: "最近一次定时任务已停止",
+};
+
+function AutomationNavStatus({ status }: { status: string }) {
+  return <span className="sidebar__automation-status" data-result={status} aria-hidden="true"
+    title={automationResultLabels[status]} />;
 }
 
 /** Small project icon for sidebar nodes (three connected circles). */
@@ -345,11 +372,13 @@ function MoreDropdown({
   activeNav,
   items,
   onCustomize,
+  automationStatus,
 }: {
   onNavigate: (label: string) => void;
   activeNav: string;
   items: SidebarMenuId[];
   onCustomize: (returnFocus: HTMLButtonElement | null) => void;
+  automationStatus?: string;
 }) {
   const layout = useContext(SidebarLayoutContext);
   const modalOpen = useModalPresence();
@@ -494,10 +523,12 @@ function MoreDropdown({
                   (isSidebarMenuItemActive(id, activeNav) ? " sidebar__more-item--active" : "")
                 }
                 role="menuitem"
+                aria-description={id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
                 onClick={() => { closeMenu(); onNavigate(route); }}
               >
                 <span className="sidebar__more-item-icon"><Icon size="md" /></span>
                 <span className="sidebar__more-item-label">{label}</span>
+                {id === "automation" && automationStatus && <AutomationNavStatus status={automationStatus} />}
               </button>
             );
           })}
@@ -537,6 +568,8 @@ export function Sidebar({
   onSessionDeleted,
   onRetrySessions,
   sessionHistory,
+  defaultWorkspaceCwd,
+  automationRefreshSignal,
   activeNav,
 }: {
   onNewSession: () => void;
@@ -556,7 +589,7 @@ export function Sidebar({
   onOpenProjectDraft?: (projectId: string) => void;
   /** Application-owned session lifecycle actions shared by every session surface. */
   onRenameSession?: (sessionId: string, title: string, cwd?: string) => Promise<void>;
-  onArchiveSession?: (sessionId: string, archived: boolean, cwd?: string) => Promise<void>;
+  onArchiveSession?: (sessionId: string, archived: boolean, cwd?: string, quiet?: boolean) => Promise<void>;
   onDeleteSession?: (sessionId: string, cwd?: string) => Promise<void>;
   /** Keep App's focused transcript and project references in sync. */
   onSessionArchived?: (sessionId: string, archived: boolean) => void;
@@ -564,6 +597,8 @@ export function Sidebar({
   /** Retry the recoverable session/working-directory catalog load. */
   onRetrySessions?: () => void;
   sessionHistory?: SessionHistoryControls;
+  defaultWorkspaceCwd?: string;
+  automationRefreshSignal?: number;
   activeNav: string;
 }) {
   const sidebarLayout = useContext(SidebarLayoutContext);
@@ -575,6 +610,24 @@ export function Sidebar({
   }, [registerWindowNavigation]);
   const [menuLayout, setMenuLayout] = useState(loadSidebarMenuLayout);
   const [customizingMenu, setCustomizingMenu] = useState(false);
+  const [automationStatus, setAutomationStatus] = useState<string>();
+  useEffect(() => {
+    if (!defaultWorkspaceCwd || automationRefreshSignal === undefined) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const snapshot = await automationsSnapshot();
+        if (!active || !snapshot) return;
+        const latest = snapshot.records
+          .filter(record => !record.archived && Object.prototype.hasOwnProperty.call(automationResultLabels, record.status))
+          .sort((a, b) => Date.parse(b.finishedAt || b.startedAt) - Date.parse(a.finishedAt || a.startedAt))[0];
+        setAutomationStatus(latest?.status);
+      } catch {
+        // The navigation still works if the run catalog is temporarily unavailable.
+      }
+    }, 250);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [automationRefreshSignal, defaultWorkspaceCwd]);
   const menuReturnFocus = useRef<HTMLButtonElement | null>(null);
   const now = useSidebarTime();
   const independent = useSessionsStore((s) => s.independent);
@@ -684,7 +737,14 @@ export function Sidebar({
     projectId?: string;
     returnFocus?: HTMLElement;
   } | null>(null);
-  const [moveDialog, setMoveDialog] = useState<{ session: SessionSummary; returnFocus?: HTMLElement } | null>(null);
+  const [moveDialog, setMoveDialog] = useState<{ session: SessionSummary; batch?: string[]; returnFocus?: HTMLElement } | null>(null);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedTasks, setSelectedTasks] = useState<ReadonlySet<string>>(new Set());
+  const [groupByWorkspace, setGroupByWorkspace] = useState(() => {
+    try { return localStorage.getItem("echoAgent.groupTasksByWorkspace") === "1"; }
+    catch { return false; }
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
   const [focusMovedSessionId, setFocusMovedSessionId] = useState<string | null>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const skipMenuFocusRestoreRef = useRef(false);
@@ -776,22 +836,29 @@ export function Sidebar({
 
   // Archive — EchoAgent-only state. The complete catalog retains the row for
   // Settings management, while the sidebar deliberately hides it immediately.
-  const handleArchive = useCallback(async (sessionId: string, archived: boolean) => {
+  const archiveSession = useCallback(async (sessionId: string, archived: boolean, quiet = false) => {
     const session = allSessions.find((entry) => entry.sessionId === sessionId);
     const cwd = resolveSessionCwd(sessionId);
+    if (onArchiveSession) {
+      if (quiet) await onArchiveSession(sessionId, archived, cwd, true);
+      else await onArchiveSession(sessionId, archived, cwd);
+    }
+    else {
+      const next = await agentSetSessionArchived(sessionId, archived);
+      if (session) upsertSession({ sessionId, archived: next });
+      useProjectsStore.getState().setSessionArchived(sessionId, next);
+      onSessionArchived?.(sessionId, next);
+      if (next && !quiet) onToast?.("已归档，可在设置中恢复");
+    }
+  }, [allSessions, onArchiveSession, onSessionArchived, onToast, resolveSessionCwd, upsertSession]);
+
+  const handleArchive = useCallback(async (sessionId: string, archived: boolean) => {
     try {
-      if (onArchiveSession) await onArchiveSession(sessionId, archived, cwd);
-      else {
-        const next = await agentSetSessionArchived(sessionId, archived);
-        if (session) upsertSession({ sessionId, archived: next });
-        useProjectsStore.getState().setSessionArchived(sessionId, next);
-        onSessionArchived?.(sessionId, next);
-        if (next) onToast?.("已归档，可在设置中恢复");
-      }
+      await archiveSession(sessionId, archived);
     } catch (e) {
       onToast?.(`${archived ? "归档" : "恢复"}失败：${String(e).replace(/^Error:\s*/, "")}`);
     }
-  }, [allSessions, onArchiveSession, onSessionArchived, onToast, resolveSessionCwd, upsertSession]);
+  }, [archiveSession, onToast]);
 
   const requestDeleteSession = useCallback((sessionId: string) => {
     const title = contextMenu?.sessionId === sessionId
@@ -847,13 +914,24 @@ export function Sidebar({
 
   const moveToProject = useCallback(async (projectId: string) => {
     if (!moveDialog) return;
-    const session = useSessionsStore.getState().independent.find((item) => item.sessionId === moveDialog.session.sessionId);
-    if (!session || session.hidden || session.archived) throw new Error("该会话已不在任务列表中，请刷新后重试");
-    await useProjectsStore.getState().moveSessionToProject(projectId, session);
+    const catalog = useSessionsStore.getState().independent;
+    if (moveDialog.batch) {
+      const sessions = moveDialog.batch.map(id => catalog.find(item => item.sessionId === id));
+      if (!sessions.every((session): session is SessionSummary => !!session && canBatchManage(session))) {
+        throw new Error("选中的任务状态已变化，请关闭后重新选择");
+      }
+      await useProjectsStore.getState().moveSessionsToProject(projectId, sessions);
+      setSelectedTasks(new Set());
+      setBatchMode(false);
+    } else {
+      const session = catalog.find((item) => item.sessionId === moveDialog.session.sessionId);
+      if (!session || session.hidden || session.archived) throw new Error("该会话已不在任务列表中，请刷新后重试");
+      await useProjectsStore.getState().moveSessionToProject(projectId, session);
+    }
     setProjectsOpen(true);
     setCatalogSection("projects");
     setExpandedProjects((current) => ({ ...current, [projectId]: true }));
-    setFocusMovedSessionId(session.sessionId);
+    setFocusMovedSessionId(moveDialog.session.sessionId);
   }, [moveDialog, setCatalogSection, setProjectsOpen]);
 
   useEffect(() => {
@@ -889,6 +967,7 @@ export function Sidebar({
     const updated = s.updatedAt ? relativeTime(s.updatedAt, now) : "";
     const sessionTitle = s.title || "未命名会话";
     const description = [sessionTitle, s.status && ACTIVE_STATUS_META[s.status]?.label].filter(Boolean).join(" · ");
+    const selecting = batchMode && !projectId;
     return (
       <div
         key={s.sessionId}
@@ -908,6 +987,22 @@ export function Sidebar({
           projectId,
         )}
       >
+        {selecting && <input
+          className="sidebar__task-checkbox"
+          type="checkbox"
+          aria-label={`选择任务 ${sessionTitle}`}
+          disabled={batchBusy || !canBatchManage(s)}
+          checked={selectedTasks.has(s.sessionId) && canBatchManage(s)}
+          onChange={event => {
+            const checked = event.target.checked;
+            setSelectedTasks(previous => {
+              const next = new Set(previous);
+              if (checked) next.add(s.sessionId);
+              else next.delete(s.sessionId);
+              return next;
+            });
+          }}
+        />}
         <button
           type="button"
           onClick={() => onSelect(s.sessionId, s.cwd)}
@@ -939,7 +1034,7 @@ export function Sidebar({
             </span>
           </span>
         </button>
-        <button
+        {!selecting && <button
           type="button"
           className="sidebar__conv-action"
           aria-label={`${s.title || "未命名会话"}的会话操作`}
@@ -956,7 +1051,7 @@ export function Sidebar({
           )}
         >
           <MoreDotsIcon size="sm" />
-        </button>
+        </button>}
       </div>
     );
   };
@@ -989,6 +1084,61 @@ export function Sidebar({
     () => filterSessions(taskSessions, filterStatus, filterDate),
     [taskSessions, filterStatus, filterDate],
   );
+  const selectableTasks = filteredIndependent.filter(canBatchManage);
+  const batchSelection = selectableTasks.filter(session => selectedTasks.has(session.sessionId));
+  const sortedTasks = sortPinnedFirst(filteredIndependent);
+  const workspaceGroups = new Map<string, SessionSummary[]>();
+  if (groupByWorkspace) {
+    for (const session of sortedTasks) {
+      const workspace = taskWorkspaceLabel(session.cwd, defaultWorkspaceCwd);
+      const group = workspaceGroups.get(workspace);
+      if (group) group.push(session);
+      else workspaceGroups.set(workspace, [session]);
+    }
+  }
+  const allSelected = selectableTasks.length > 0 && batchSelection.length === selectableTasks.length;
+  const requestBatchAction = (action: "archive" | "delete", returnFocus: HTMLElement) => {
+    const remove = action === "delete";
+    const label = remove ? "永久删除" : "归档";
+    const selected = batchSelection.slice();
+    if (batchBusy || selected.length === 0) return;
+    const done = new Set<string>();
+    requestConfirmation({
+      title: `${label} ${selected.length} 项任务？`,
+      description: remove ? "所选任务的对话记录和自动生成的会话摘要将永久删除。项目资产和工作区原始文件会保留。" : "任务会从侧边栏移除。可在设置的任务管理中恢复。",
+      confirmLabel: label,
+      danger: remove,
+      returnFocus,
+      action: async () => {
+        setBatchBusy(true);
+        const failures: string[] = [];
+        try {
+          for (const item of selected) {
+            if (done.has(item.sessionId)) continue;
+            try {
+              const live = useSessionsStore.getState().independent.find(session => session.sessionId === item.sessionId);
+              const owned = useProjectsStore.getState().projects.some(project =>
+                [project.conversations, project.plans, project.tasks].some(entries => entries.some(entry => entry.sessionId === item.sessionId)));
+              if (!live || owned || !canBatchManage(live)) throw new Error("任务状态已变化");
+              if (remove) await handleDelete(item.sessionId);
+              else await archiveSession(item.sessionId, true, true);
+              done.add(item.sessionId);
+            } catch (error) {
+              failures.push(`${item.title || "未命名会话"}：${String(error).replace(/^Error:\s*/, "")}`);
+            }
+          }
+          setSelectedTasks(previous => new Set([...previous].filter(id => !done.has(id))));
+          if (failures.length) {
+            throw new Error(`已${label} ${done.size} 项，${failures.length} 项未完成。\n${failures.slice(0, 5).join("\n")}`);
+          }
+          setBatchMode(false);
+          onToast?.(`已${label} ${done.size} 项任务`);
+        } finally {
+          setBatchBusy(false);
+        }
+      },
+    });
+  };
   const scopedIndependentCount = taskSessions.filter((session) => !session.archived).length;
   const showEmptyTaskState = scopedIndependentCount === 0 && projects.length === 0
     && !sessionsLoading && !sessionsError && !hasFilter;
@@ -1115,6 +1265,7 @@ export function Sidebar({
             <button
               key={id}
               aria-label={label}
+              aria-description={id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
               aria-current={isSidebarMenuItemActive(id, activeNav) ? "page" : undefined}
               title={id === "capabilities" ? "管理专家、技能与连接器" : undefined}
               className={
@@ -1125,10 +1276,11 @@ export function Sidebar({
             >
               <Icon size={18} />
               <span>{label}</span>
+              {id === "automation" && automationStatus && <AutomationNavStatus status={automationStatus} />}
             </button>
           );
         })}
-        <MoreDropdown onNavigate={onNavigate} activeNav={activeNav} items={menuLayout.more}
+        <MoreDropdown onNavigate={onNavigate} activeNav={activeNav} items={menuLayout.more} automationStatus={automationStatus}
           onCustomize={returnFocus => { menuReturnFocus.current = returnFocus; setCustomizingMenu(true); }} />
       </nav>
       {customizingMenu && <SidebarMenuCustomizer layout={menuLayout} returnFocus={menuReturnFocus.current}
@@ -1151,7 +1303,6 @@ export function Sidebar({
             {independent.length === 0 ? "正在加载会话…" : "正在刷新会话…"}
           </div>
         )}
-        {/* 任务分组: 所有未归属项目的会话，cwd 不参与分类。 */}
         <div className="sidebar__list-section sidebar__list-section--tasks">
         {(!showEmptyTaskState || registerWindowNavigation) && <div className="sidebar__section-head">
           <button
@@ -1175,6 +1326,31 @@ export function Sidebar({
           {tasksOpen && <SidebarCatalogMore section="tasks" catalog={catalog} inHeading />}
           {registerWindowNavigation && taskFilter}
         </div>}
+        {tasksOpen && scopedIndependentCount > 0 && <div className="sidebar__task-tools">
+          <button type="button" className="sidebar__task-tool" aria-pressed={groupByWorkspace} onClick={() => {
+            const next = !groupByWorkspace;
+            setGroupByWorkspace(next);
+            try { localStorage.setItem("echoAgent.groupTasksByWorkspace", next ? "1" : "0"); }
+            catch { /* The current view remains usable when preferences cannot be saved. */ }
+          }}><FolderClosed size={13} aria-hidden="true" />按工作目录分组</button>
+          <button type="button" className="sidebar__task-tool" aria-pressed={batchMode} disabled={batchBusy} onClick={() => {
+            setBatchMode(!batchMode);
+            setSelectedTasks(new Set());
+          }}><ListChecks size={14} aria-hidden="true" />{batchMode ? "完成管理" : "批量管理"}</button>
+        </div>}
+        {tasksOpen && batchMode && <div className="sidebar__task-tools sidebar__task-tools--batch" aria-label="批量任务操作" role="group">
+          <button type="button" className="sidebar__task-tool" disabled={!selectableTasks.length || batchBusy}
+            onClick={() => setSelectedTasks(allSelected ? new Set() : new Set(selectableTasks.map(session => session.sessionId)))}>
+            {allSelected ? "取消全选" : "全选可管理项"}
+          </button>
+          <span role="status">已选 {batchSelection.length} 项</span>
+          <button type="button" className="sidebar__task-tool" disabled={!batchSelection.length || batchBusy}
+            onClick={event => requestBatchAction("archive", event.currentTarget)}>归档</button>
+          <button type="button" className="sidebar__task-tool" disabled={!batchSelection.length || batchBusy}
+            onClick={event => setMoveDialog({ session: batchSelection[0], batch: batchSelection.map(session => session.sessionId), returnFocus: event.currentTarget })}>移入项目</button>
+          <button type="button" className="sidebar__task-tool sidebar__task-tool--danger" disabled={!batchSelection.length || batchBusy}
+            onClick={event => requestBatchAction("delete", event.currentTarget)}>删除</button>
+        </div>}
         {(tasksOpen || (!registerWindowNavigation && showEmptyTaskState)) && (
           <SidebarCatalogList section="tasks" catalog={catalog} label="任务列表">
             {filteredIndependent.length === 0 && scopedIndependentCount > 0 && (
@@ -1185,7 +1361,14 @@ export function Sidebar({
                 {sessionHistory?.hasMore ? "已加载历史中暂无任务" : showEmptyTaskState ? <strong>暂无任务</strong> : "暂无任务"}
               </div>
             )}
-            {sortPinnedFirst(filteredIndependent).map((session) => renderConv(session))}
+            {groupByWorkspace ? [...workspaceGroups].map(([path, sessions]) =>
+              <div key={path} role="group" aria-label={path || "独立对话"} data-catalog-task-group>
+                <div className="sidebar__task-workspace" title={path || undefined}>
+                  {path && <FolderClosed size={13} aria-hidden="true" />}
+                  {path.split("/").filter(Boolean).pop() || "独立对话"}
+                </div>
+                {sessions.map(session => renderConv(session))}
+              </div>) : sortedTasks.map((session) => renderConv(session))}
           </SidebarCatalogList>
         )}
         {tasksOpen && sessionHistory?.hasMore && (
@@ -1380,7 +1563,8 @@ export function Sidebar({
       {moveDialog && (
         <MoveToProjectDialog
           sessionTitle={moveDialog.session.title || "未命名会话"}
-          sessionCwd={moveDialog.session.cwd}
+          sessionCwd={moveDialog.batch ? "" : moveDialog.session.cwd}
+          batchSize={moveDialog.batch?.length}
           projects={projects}
           returnFocus={moveDialog.returnFocus}
           onMove={moveToProject}

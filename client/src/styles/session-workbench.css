@@ -133,7 +133,6 @@
 /* Quiet session chrome, with labels available through the shared tooltip portal. */
 .session-header__workspace-toggle { position:relative; }
 .session-header__workspace-toggle[aria-expanded=true] { background:var(--echo-bg-hover); color:var(--echo-text-strong); }
-.session-header__badge { position:absolute; top:0; right:-3px; min-width:14px; height:14px; border-radius:7px; padding:0 3px; background:var(--echo-brand-soft); color:var(--echo-color-text-brand-default); font-size:9px; line-height:14px; }
 .chatview .chatview__inner, .chatview .chatview__footer { max-width:808px; padding-left:24px; padding-right:24px; }
 .chatview .chatview__inner { gap:22px; padding-top:24px; padding-bottom:20px; }
 .chatview .msg--user > div { max-width:85%; }
@@ -203,6 +202,15 @@
 .chatview .session-turn-feedback { margin:12px 0 0; padding:6px 0; border:0; border-radius:0; background:transparent; color:var(--echo-text-medium); font-size:.8125rem; flex-wrap:wrap; }
 .chatview .session-turn-feedback > span { min-width:0; overflow-wrap:anywhere; }
 .chatview .session-turn-feedback .btn { flex-shrink:0; min-height:32px; }
+.msg__continuation-event { display:flex; align-items:center; gap:6px; color:var(--echo-text-medium); font-size:.75rem; }
+.chatview__plan-summary { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 8px; color:var(--echo-text-medium); font-size:.75rem; }
+.chatview__plan-summary > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.chatview__plan-summary > button { flex:none; }
+.echo-composer__voice-status { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; color:var(--echo-color-text-brand-default); font-size:.75rem; }
+@media (prefers-reduced-motion:no-preference) {
+  .echo-composer__voice-status svg { animation:composer-voice-pulse 1s ease-in-out infinite alternate; }
+  @keyframes composer-voice-pulse { from { opacity:.45; } to { opacity:1; } }
+}
 .browser-task-settings { min-width:0; }
 .browser-task-settings .settings-select { max-width:min(340px,60%); min-width:0; text-overflow:ellipsis; }
 @media(max-width:600px) { .browser-task-settings .settings-row { flex-wrap:wrap; } .browser-task-settings .settings-select { max-width:100%; } }

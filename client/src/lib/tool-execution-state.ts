@@ -3,6 +3,33 @@ import { computerOutcome, type ComputerOutcome } from "./computer-outcome";
 import type { AutomationStatus } from "./automation-client";
 import { computerTaskRunning } from "./computer-task";
 
+const failureLabels: Readonly<Partial<Record<string, string>>> = {
+  invalid_arguments: "参数不完整或无效",
+  not_found: "工具不可用",
+  not_implemented: "此操作不受支持",
+  permission_denied: "没有操作权限",
+  unauthorized: "连接器未通过授权",
+  timeout: "操作超时",
+  cancelled: "操作已取消",
+  rate_limited: "操作请求受限",
+  global_rate_limit: "服务繁忙",
+  concurrency_limit: "并发操作达到上限",
+  usage_pool_exhausted: "服务额度已用尽",
+  usage_limit_reached: "达到服务用量上限",
+  service_unavailable: "服务暂不可用",
+  network_error: "网络连接失败",
+  behavior_version_unsupported: "工具版本不兼容",
+  render_limited: "结果超出显示上限",
+  terminal_error: "命令执行失败",
+};
+
+export function toolFailureLabel(tool: ToolCallView): string | undefined {
+  if (tool.failureCode && Object.prototype.hasOwnProperty.call(failureLabels, tool.failureCode)) {
+    return failureLabels[tool.failureCode];
+  }
+  if (tool.mcpError) return "连接器返回错误";
+}
+
 /** Match actual tool identities, never a command or prose mentioning them. */
 function isAutomationTool(tool: ToolCallView): boolean {
   const input = tool.rawInput as { tool_name?: unknown; variant?: unknown } | undefined;
@@ -23,7 +50,7 @@ function stateFromOutcome(tool: ToolCallView, outcome: ComputerOutcome | null, e
   const label = verifiedLater && outcome?.pendingVerification ? "后续任务已核验"
     : state === "pending" ? (outcome?.pendingVerification ? outcome.label : "结果待确认")
     : state === "completed" ? outcome?.label ?? "完成"
-      : state === "failed" ? "失败" : "运行中";
+      : state === "failed" ? toolFailureLabel(tool) ?? "失败" : "运行中";
   return { state, label, outcome };
 }
 

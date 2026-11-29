@@ -135,15 +135,20 @@ const CODE_EXTENSIONS = new Set([
 /** 纯文本/标记:可作为模型直接读取的上下文。 */
 const TEXT_EXTENSIONS = new Set([
   ".txt",
+  ".text",
   ".md",
   ".markdown",
   ".mdown",
+  ".mdx",
   ".log",
   ".org",
   ".rst",
   ".adoc",
   ".tex",
   ".bib",
+  ".srt",
+  ".vtt",
+  ".nfo",
 ]);
 
 /** 结构化数据:模型通常需要 YAML/JSON schema 来精确回答。 */

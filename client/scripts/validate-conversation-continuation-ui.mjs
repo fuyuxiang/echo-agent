@@ -11,6 +11,7 @@ let browser;
 try {
   browser = await (await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
   const page = await browser.newPage({viewport:{width:1280,height:860}});
+  page.setDefaultNavigationTimeout(90_000);
   const errors = []; page.on("pageerror",error => errors.push(error.message));
   const composer = page.locator(".echo-composer__input");
   const continueAtSecondTurn = async () => {

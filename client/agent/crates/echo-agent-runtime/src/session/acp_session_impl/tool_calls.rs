@@ -2395,6 +2395,7 @@ impl SessionActor {
                 acp::ToolCallUpdateFields::new()
                     .status(Some(acp::ToolCallStatus::Failed))
                     .title(title)
+                    .raw_output(Some(json!({"desktopToolFailure": err.kind.as_str()})))
                     .content(Some(vec![acp::ToolCallContent::from(
                         acp::ContentBlock::Text(acp::TextContent::new(message.clone())),
                     )])),
@@ -2829,6 +2830,9 @@ impl SessionActor {
             }
             _ => format!("Tool `{requested_tool_name}` failed: {err_str}"),
         };
+        let failure = err
+            .downcast_ref::<echo_agent_tool_runtime::ToolError>()
+            .map_or("execution", |error| error.kind.as_str());
         self.send_update(
             acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
                 tool_call_id.clone(),
@@ -2839,6 +2843,7 @@ impl SessionActor {
                     )]))
                     .raw_output(Some(json!({
                         "error": "tool_execution_failed",
+                        "desktopToolFailure": failure,
                         "message": err_str,
                     }))),
             )),

@@ -170,6 +170,24 @@ describe("工作区可复用流程", () => {
     });
   });
 
+  it("选择继承共享流程库的目录时只打开现有库", async () => {
+    const other = "/approved/shared/Tasks/task";
+    const shared = "/approved/shared";
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "workflow_skills_list") return { workflows: [], automaticDrafts: false };
+      if (command === "filesystem_pick_directory") return other;
+      if (command === "workflow_skills_resolve_workspace") return shared;
+      if (command === "workflow_skills_workspaces") return [cwd];
+      throw new Error(command);
+    });
+    render(<WorkflowCollection cwd={cwd} />);
+    fireEvent.click(screen.getByRole("button", { name: "选择其他文件夹" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("workflow_skills_list", { cwd: shared }));
+    expect(invoke).toHaveBeenCalledWith("filesystem_pick_directory", { suggestedPath: cwd });
+    expect(invoke).toHaveBeenCalledWith("workflow_skills_resolve_workspace", { cwd: other });
+    expect(screen.getByRole("combobox", { name: "流程库工作区" })).toHaveValue(shared);
+  });
+
   it("根据失败报告生成改进，保留验收用例并另存版本", async () => {
     const failed = { ...version, evaluation: { ...passed.evaluation,
       cases: [{ ...passed.evaluation.cases[0], candidatePassed: false, candidateOutput: "格式错误" }] } };

@@ -16,8 +16,7 @@ import {
   AgentToolIcon,
   McpIcon,
 } from "@/foundation/components/Icon/icons";
-import { pluginsAction, pluginsList } from "@/lib/agent-client";
-import { openLocalPath } from "@/lib/markdown-host";
+import { pluginsAction, pluginsList, pluginsOpenSource } from "@/lib/agent-client";
 import { ensureSession } from "@/lib/ensure-session";
 import { useAppDialog } from "./AppDialog";
 import type { PluginEntry } from "@/lib/types";
@@ -33,6 +32,7 @@ export function PluginsPanel({ sessionId, onToast }: PluginsPanelProps) {
   const [plugins, setPlugins] = useState<PluginEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [sourceError, setSourceError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const dialog = useAppDialog("plugin-management");
@@ -81,7 +81,16 @@ export function PluginsPanel({ sessionId, onToast }: PluginsPanelProps) {
     return () => { reloadGeneration.current += 1; };
   }, [reload]);
 
-  useEffect(() => { setPlugins([]); }, [sessionId]);
+  useEffect(() => { setPlugins([]); setSourceError(null); }, [sessionId]);
+
+  const openSource = async (id: string) => {
+    const epoch = scope.current.epoch;
+    setSourceError(null);
+    try { await pluginsOpenSource(id); }
+    catch (error) {
+      if (mounted.current && scope.current.epoch === epoch) setSourceError(String(error).replace(/^Error:\s*/, ""));
+    }
+  };
 
   const handleToggle = useCallback(
     async (plugin: PluginEntry) => {
@@ -230,13 +239,14 @@ export function PluginsPanel({ sessionId, onToast }: PluginsPanelProps) {
                 {busy === (p.id ?? p.name) ? "…" : p.enabled ? "已启用" : "已禁用"}
               </button>
               <ResourceMenu label={`插件 ${p.name}`} disabled={loading || busy !== null} actions={[
-                ...(p.root ? [{ label: "来源目录", onSelect: () => { void openLocalPath(p.root!, { revealFile: true }).catch(error => onToast?.(`无法打开插件来源：${String(error)}`)); } }] : []),
+                ...(p.root && p.id ? [{ label: "打开来源目录", onSelect: () => { void openSource(p.id!); } }] : []),
                 ...(p.management?.uninstallable || p.management?.removable ? [{ label: `${p.management.uninstallable ? "卸载" : "移除"}插件 ${p.name}`, text: p.management.uninstallable ? "卸载插件" : "移除插件", danger: true, onSelect: () => removePlugin(p) }] : []),
               ]} />
             </div>
           </ResourceRow>
         ))}</ResourceList>}
         {loading && <div className="capability-loading" role="status">加载中…</div>}
+        {sourceError && <p className="capability-error" role="alert">{sourceError}</p>}
       </div>
       <details className="capability-help">
         <summary>本地插件加载说明</summary>

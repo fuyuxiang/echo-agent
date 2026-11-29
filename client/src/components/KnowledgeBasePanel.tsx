@@ -380,7 +380,7 @@ export function KnowledgeBasePanel({ onOpen, onToast, onOpenRetrievalSettings }:
       <ManagementToolbar title="知识库" className="kb-panel__head">
         {isTauriAvailable() && <Button
           size="compact"
-          className="management-toolbar__action"
+          variant="brand"
           onClick={() => void addLocalFolder()}
           disabled={sourceAction !== null || openingEntry !== null}
           title="添加本地文件夹作为知识源"

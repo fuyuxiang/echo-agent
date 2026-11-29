@@ -568,6 +568,15 @@ fn announce(app: &AppHandle) {
     let _ = app.emit("workflow-skills://changed", ());
 }
 
+#[tauri::command]
+pub fn workflow_skills_resolve_workspace(
+    filesystem: State<'_, FilesystemAccess>,
+    cwd: String,
+) -> Result<String, String> {
+    let cwd = filesystem.require_workspace(&cwd)?;
+    Ok(workspace(&cwd).to_string_lossy().into_owned())
+}
+
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))

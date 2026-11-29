@@ -987,6 +987,7 @@ pub(crate) fn build_prompt_blocks(
 pub(crate) struct AutomationPromptOptions<'a> {
     pub(crate) checkpoint: bool,
     pub(crate) recovering: bool,
+    pub(crate) project_report: bool,
     pub(crate) pinned_workflow_id: Option<&'a str>,
 }
 
@@ -1011,14 +1012,24 @@ pub(crate) async fn prompt_for_automation(
     if admission.withdrawn() {
         return Ok(stopped_before_send());
     }
-    let mut blocks = build_team_prompt_blocks(session_id, prompt_id, text, &[], None)?;
+    let mut blocks = if options.project_report {
+        build_prompt_blocks(text, &[], Some("生成项目周报"))?
+    } else {
+        build_team_prompt_blocks(session_id, prompt_id, text, &[], None)?
+    };
     if let Some(acp::ContentBlock::Text(block)) = blocks.first_mut() {
         let meta = block.meta.get_or_insert_with(Default::default);
         meta.insert("desktopScheduledTurn".into(), serde_json::Value::Bool(true));
-        if options.checkpoint || options.recovering {
+        if options.checkpoint || options.recovering || options.project_report {
             meta.insert(
                 "desktopAutomation".into(),
-                serde_json::json!(if options.recovering { "finish" } else { "run" }),
+                serde_json::json!(if options.project_report {
+                    "report"
+                } else if options.recovering {
+                    "finish"
+                } else {
+                    "run"
+                }),
             );
         }
         if let Some(id) = options.pinned_workflow_id {

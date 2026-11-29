@@ -1735,6 +1735,7 @@ pub async fn agent_send(
     prompt_id: Option<String>,
     send_now: Option<bool>,
     mode: Option<String>,
+    continuation_of: Option<String>,
 ) -> Result<(), String> {
     if prompt_id.as_deref().is_some_and(|id| !valid_session_id(id))
         || !valid_session_id(&session_id)
@@ -1755,6 +1756,7 @@ pub async fn agent_send(
         prompt_id,
         send_now,
         mode,
+        continuation_of,
         None,
         admission.as_ref(),
     )
@@ -1791,6 +1793,7 @@ pub(crate) async fn agent_send_from_weixin(
         Some(prompt_id),
         None,
         None,
+        None,
         Some(authorization),
         Some(&admission),
     )
@@ -1813,6 +1816,7 @@ async fn agent_send_impl(
     prompt_id: Option<String>,
     send_now: Option<bool>,
     mode: Option<String>,
+    continuation_of: Option<String>,
     weixin: Option<&crate::weixin::PromptAuthorization>,
     admission: Option<&HostPromptAdmission>,
 ) -> Result<(), String> {
@@ -1846,6 +1850,11 @@ async fn agent_send_impl(
         .is_some_and(|value| !valid_session_id(value))
     {
         return Err("消息 ID 无效或过长".into());
+    }
+    if continuation_of.as_deref().is_some_and(|id| {
+        !valid_session_id(id) || Some(id) == prompt_id.as_deref() || send_now == Some(true)
+    }) {
+        return Err("续做关联的回合无效".into());
     }
     ensure_runtime_ready(&app, &state, None).await?;
     state.session_workspace(&session_id)?;
@@ -1923,6 +1932,14 @@ async fn agent_send_impl(
         mode.as_deref(),
     )
     .map_err(|error| error.to_string())?;
+    if let (Some(previous), Some(agent_client_protocol::ContentBlock::Text(block))) =
+        (continuation_of, prepared_prompt.prompt.first_mut())
+    {
+        block.meta.get_or_insert_with(Default::default).insert(
+            "desktopContinuationOf".into(),
+            serde_json::Value::String(previous),
+        );
+    }
     if let (Some(context), Some(agent_client_protocol::ContentBlock::Text(block))) =
         (project_context, prepared_prompt.prompt.first_mut())
     {

@@ -400,7 +400,9 @@ export function RewindBar({
                     disabled={busy || minPromptIndex !== undefined && p.promptIndex < minPromptIndex}
                     title={minPromptIndex !== undefined && p.promptIndex < minPromptIndex ? "继承的历史仅供查看，请返回原对话回溯，或从该位置接续新对话" : undefined}
                   >
-                    {minPromptIndex !== undefined && p.promptIndex < minPromptIndex ? "继承的历史（只读）" : `回溯到此处（${MODE_LABELS[selectedMode]}）`}
+                    {minPromptIndex !== undefined && p.promptIndex < minPromptIndex ? "继承的历史（只读）" : selectedMode === "files_only"
+                      ? "恢复从此步起修改的文件"
+                      : `回到此步执行前（${MODE_LABELS[selectedMode]}）`}
                   </button>
                 </div>
               </li>

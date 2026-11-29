@@ -49,7 +49,7 @@ describe("RewindBar wiring", () => {
     fireEvent.click(modeBtn);
     // 时间线动作按钮的可访问名包含模式标签。
     const actionBtn = await screen.findByRole("button", {
-      name: new RegExp(`回溯到此处.*${modeLabel}`),
+      name: wireMode === "files_only" ? "恢复从此步起修改的文件" : new RegExp(`回到此步执行前.*${modeLabel}`),
     });
     fireEvent.click(actionBtn);
     expect(rewindExecute).not.toHaveBeenCalled();
@@ -100,7 +100,7 @@ describe("RewindBar wiring", () => {
     });
     render(<RewindBar sessionId="s1" action="rewind" />);
     fireEvent.click(await screen.findByRole("button", { name: "仅文件" }));
-    fireEvent.click(await screen.findByRole("button", { name: /回溯到此处/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /回到此步执行前|恢复从此步起修改的文件/ }));
     fireEvent.click(await screen.findByRole("button", { name: "确认回溯" }));
     expect(await screen.findByRole("status")).toHaveTextContent("/private/rewind-copy/ready.txt");
     expect(screen.getByRole("dialog", { name: "回溯时间线" })).toBeInTheDocument();
@@ -112,7 +112,7 @@ describe("RewindBar wiring", () => {
     ] });
     render(<RewindBar sessionId="s1" action="rewind" />);
     fireEvent.click(await screen.findByRole("button", { name: "仅文件" }));
-    fireEvent.click(await screen.findByRole("button", { name: /回溯到此处/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /回到此步执行前|恢复从此步起修改的文件/ }));
     const notice = await screen.findByRole("dialog", { name: "确认回溯（仅文件）？" });
     expect(notice).toHaveTextContent("kept.txt");
     fireEvent.click(screen.getByRole("button", { name: "知道了" }));
@@ -143,7 +143,7 @@ describe("RewindBar wiring", () => {
     let allowed = true;
     const onActionDone = vi.fn();
     render(<RewindBar sessionId="s1" action={action} canExecute={() => allowed} onActionDone={onActionDone} />);
-    if (action === "rewind") fireEvent.click(await screen.findByRole("button", { name: /回溯到此处/ }));
+    if (action === "rewind") fireEvent.click(await screen.findByRole("button", { name: /回到此步执行前|恢复从此步起修改的文件/ }));
     const confirmation = await screen.findByRole("button", { name: "确认回溯" });
     // The live session can change before React has committed another render.
     allowed = false;
@@ -169,7 +169,7 @@ describe("RewindBar wiring", () => {
 
     const selectedMode = screen.getByRole("button", { name: "全量" });
     expect(selectedMode).toHaveFocus();
-    const action = await screen.findByRole("button", { name: /回溯到此处/ });
+    const action = await screen.findByRole("button", { name: /回到此步执行前|恢复从此步起修改的文件/ });
     action.focus();
     fireEvent.keyDown(document, { key: "Tab" });
     expect(screen.getByRole("button", { name: "关闭回溯时间线" })).toHaveFocus();

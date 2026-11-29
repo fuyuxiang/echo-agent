@@ -48,6 +48,7 @@ export interface ChatMessage {
   agentText?: string;
   /** ACP prompt index used to merge replayed text/image chunks into one turn. */
   promptIndex?: number;
+  continuationOf?: string;
   /** Stable terminal id used to deduplicate live and durable completion rails. */
   promptId?: string;
   /** Native execution boundary, including internal background follow-ups. */
@@ -104,6 +105,7 @@ export interface ToolCallView {
   status: "in_progress" | "completed" | "failed";
   content: ToolCallContent[];
   rawInput?: unknown;
+  failureCode?: string;
   mcpError?: string;
   /** Native Office receipt derived from the Runtime's trusted MCP rawOutput. */
   officeReceipt?: DocumentExportReceipt;
@@ -274,6 +276,7 @@ interface SessionState {
     attachments?: string[],
     sessionId?: string,
     agentText?: string,
+    continuationOf?: string,
   ) => void;
   /** Remove the most recent optimistic user message and its empty assistant
    *  placeholder when `agent_send` rejects before the turn starts. */
@@ -338,6 +341,12 @@ function mcpErrorFromRawOutput(value: unknown): string | undefined {
   const output = "output" in value ? value.output : undefined;
   if (!output || typeof output !== "object" || !("Error" in output)) return;
   return boundedString(output.Error, MAX_TOOL_TEXT_CHARS).trim() || undefined;
+}
+
+function toolFailureCode(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || !("desktopToolFailure" in value)) return;
+  const code = value.desktopToolFailure;
+  if (typeof code === "string" && /^[a-z_]{1,40}$/.test(code)) return code;
 }
 
 function boundedRawInput(value: unknown): unknown {
@@ -511,13 +520,14 @@ function ensureStreamingAssistant(
     }
   }
   const id = nextId();
+  const replayStartedAt = replayed && promptId ? messages.find(message => message.role === "user" && message.promptId === promptId)?.sentAt : undefined;
   const asst: ChatMessage = {
     id,
     role: "assistant",
     parts: [],
     ...(promptId ? { promptId } : {}),
     complete: false,
-    ...(replayed ? { replayed: true } : { startedAt: Date.now() }),
+    ...(replayed ? { replayed: true, startedAt: replayStartedAt } : { startedAt: Date.now() }),
   };
   return { messages: [...messages, asst], id, index: messages.length };
 }
@@ -713,7 +723,8 @@ function completeStreamingAssistant(
     ...transcript.messages[targetIndex],
     complete: true,
     ...terminalMetadata,
-    ...(transcript.messages[targetIndex].startedAt != null ? { completedAt } : {}),
+    ...(completion.completedAt != null || (!transcript.messages[targetIndex].replayed
+      && transcript.messages[targetIndex].startedAt != null) ? { completedAt } : {}),
   };
   const messages = [...transcript.messages];
   if (completedMessage.parts.length === 0 && !preserveEmptyTerminal) {
@@ -737,6 +748,7 @@ interface ReplayedUserChunk {
   sentAt?: number;
   hasText: boolean;
   hidden: boolean;
+  continuationOf?: string;
 }
 
 /** Normalize one ACP UserMessageChunk, including pre-metadata legacy prompts. */
@@ -748,6 +760,7 @@ function normalizeUserChunk(update: Record<string, unknown>): ReplayedUserChunk 
   const promptIndex = typeof promptIndexValue === "number" ? promptIndexValue : undefined;
   const sentAt = readMessageTimestamp(chunkMeta.agentTimestampMs);
   const hidden = chunkMeta.hideFromScrollback === true || chunkMeta.hide_from_scrollback === true;
+  const continuationOf = boundedString(contentMeta.desktopContinuationOf, 256) || undefined;
   const structuredAttachments = normalizeAttachmentPaths(contentMeta[ATTACHMENTS_META_KEY]);
   const imagePath = content.type === "image" && typeof content.uri === "string"
     ? [content.uri]
@@ -780,6 +793,7 @@ function normalizeUserChunk(update: Record<string, unknown>): ReplayedUserChunk 
     sentAt,
     hasText: true,
     hidden,
+    continuationOf,
   };
 }
 
@@ -802,6 +816,7 @@ function applyUserChunk(transcript: SessionTranscript, chunk: ReplayedUserChunk,
         ...(promptId ? { promptId } : {}),
         parts: nextText,
         agentText: chunk.agentText ?? current.agentText,
+        continuationOf: chunk.continuationOf ?? current.continuationOf,
         attachments: mergePaths(current.attachments, chunk.attachments),
         sentAt: current.sentAt ?? chunk.sentAt,
       };
@@ -829,6 +844,7 @@ function applyUserChunk(transcript: SessionTranscript, chunk: ReplayedUserChunk,
       ...(promptId ? { promptId } : {}),
       promptIndex: chunk.promptIndex,
       agentText: chunk.agentText ?? optimistic.agentText,
+      continuationOf: chunk.continuationOf ?? optimistic.continuationOf,
       attachments: mergePaths(optimistic.attachments, chunk.attachments),
       sentAt: optimistic.sentAt ?? chunk.sentAt,
     };
@@ -840,6 +856,7 @@ function applyUserChunk(transcript: SessionTranscript, chunk: ReplayedUserChunk,
     role: "user",
     parts: chunk.text ? [{ kind: "text", text: chunk.text }] : [],
     agentText: chunk.agentText,
+    ...(chunk.continuationOf ? { continuationOf: chunk.continuationOf } : {}),
     attachments: chunk.attachments,
     promptIndex: chunk.promptIndex,
     sentAt: chunk.sentAt,
@@ -1512,7 +1529,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       });
     },
 
-    pushUser: (text, attachments = [], sessionId, agentText) => {
+    pushUser: (text, attachments = [], sessionId, agentText, continuationOf) => {
       const sid = sessionId ?? get().sessionId;
       if (!sid) return;
       applyToTranscript(sid, (t) => ({
@@ -1525,6 +1542,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
             parts: [{ kind: "text", text }],
             attachments: normalizeAttachmentPaths(attachments),
             ...(agentText && agentText !== text ? { agentText } : {}),
+            ...(continuationOf ? { continuationOf } : {}),
             complete: true,
           },
         ],
@@ -1822,6 +1840,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
               ],
               rawInput: boundedRawInput(raw.rawInput ?? raw.raw_input),
               mcpError: mcpErrorFromRawOutput(rawOutput),
+              failureCode: toolFailureCode(rawOutput),
               officeReceipt: officeReceipt ?? undefined,
               documentProgress: documentProgressFromRawOutput(rawOutput),
             };
@@ -1869,6 +1888,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
             const knowledgeContent = knowledgeToolContent(rawOutput);
             if (raw.rawOutput !== undefined || raw.raw_output !== undefined) {
               deltaFields.mcpError = mcpErrorFromRawOutput(rawOutput);
+              const failureCode = toolFailureCode(rawOutput);
+              if (failureCode) deltaFields.failureCode = failureCode;
             }
             if (knowledgeContent) deltaFields.content = knowledgeContent;
             if (documentProgress) deltaFields.documentProgress = documentProgress;

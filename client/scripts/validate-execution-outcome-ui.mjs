@@ -121,9 +121,12 @@ try {
         const before = await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").length);
         await page.getByRole("button", { name: "检查并继续", exact: true }).click();
         const call = await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").at(-1));
-        assert(call.args.text.includes("不要重复执行已完成的操作"));
+        assert.equal(call.args.text, "核对并继续");
+        assert(call.args.promptTextOverride.includes("不要重复执行已完成的操作"));
         assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").length), before + 1);
-        assert.equal(await page.locator(".msg--user").count(), 2, "continuation must not rewind or delete the original turn");
+        assert.equal(await page.locator(".msg--user").count(), 2, "continuation must not rewind or delete either original question");
+        assert.equal(call.args.continuationOf, "outcome-review");
+        await page.locator(".msg__continuation-event").getByText("核对并继续", { exact: true }).waitFor();
       }
       evidence.push({ scenario, width, height, theme, geometry });
     }

@@ -30,6 +30,13 @@ const word = new Document({ styles: { default: { document: { run: { font: 'PingF
 writeFileSync(join(directory, '春日计划.docx'), await Packer.toBuffer(word));
 const longWord=new Document({sections:[{children:[...Array.from({length:75},(_,i)=>new Paragraph({children:[new TextRun({text:`观察记录 ${i+1}。`+'逐日阅读与观察，保留完整段落并按原始纸张高度分页。'.repeat(3),size:24})],spacing:{after:200}})),new Paragraph('长文结束标记')]}]});
 writeFileSync(join(directory,'分页长文.docx'),await Packer.toBuffer(longWord));
+const wideWord = new Document({ sections: [{ children: [
+  new Paragraph('超宽图表'),
+  new Table({ rows: [new TableRow({ children: [new TableCell({ children: [
+    new Paragraph({ children: [new ImageRun({ type: 'png', data: readFileSync(resolve('src-tauri/icons/128x128.png')), transformation: { width: 1180, height: 160 } })] }),
+  ] })] })] }),
+] }] });
+writeFileSync(join(directory, '超宽图表.docx'), await Packer.toBuffer(wideWord));
 const mixedPdf=await PDFDocument.create();const mixedFont=await mixedPdf.embedFont(StandardFonts.Helvetica);
 for(const size of [[595,842],[842,595]]){const p=mixedPdf.addPage(size);p.drawText(`Mixed page ${size.join(' x ')}`,{x:60,y:size[1]-80,font:mixedFont,size:24});}
 writeFileSync(join(directory,'混合纸张.pdf'),await mixedPdf.save());
@@ -49,7 +56,7 @@ const unsafeXml = await unsafe.file('xl/worksheets/sheet1.xml').async('string');
 unsafe.file('xl/worksheets/sheet1.xml', unsafeXml.replace('</mergeCells>', '<mergeCell ref="A100:XFD1048576"/></mergeCells>'));
 writeFileSync(join(directory, '超大合并.xlsx'), await unsafe.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
 if (spring && existsSync(join(spring, '春天.pdf'))) copyFileSync(join(spring, '春天.pdf'), join(directory, '春天.pdf')); else { const pdf=await PDFDocument.create(); const font=await pdf.embedFont(StandardFonts.Helvetica);for(let i=1;i<=2;i++){const p=pdf.addPage([595,842]);p.drawText(`Spring PDF preview - page ${i}`,{x:60,y:750,size:24,font,color:rgb(.18,.42,.32)});}writeFileSync(join(directory,'春天.pdf'),await pdf.save()); }
-const names=['春天.pptx','春日计划.docx','经营数据.xlsx','春天.pdf','图文演示.pptx','分页长文.docx','混合纸张.pdf','超大合并.xlsx'];
+const names=['春天.pptx','春日计划.docx','经营数据.xlsx','春天.pdf','图文演示.pptx','分页长文.docx','混合纸张.pdf','超大合并.xlsx','超宽图表.docx'];
 const routes=Object.fromEntries(names.map(name=>[`/__office-fixture/${encodeURIComponent(name)}`,join(directory,name)]));
 const server=await createUiReviewServer(0,{fixture:'/scripts/fixtures/office-workbench-review.tsx',fixtureRoutes:routes});
 const base=`http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
@@ -70,6 +77,13 @@ try {
   await page.getByRole('tab',{name:'图文演示.pptx',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor();await page.screenshot({path:join(output,'pptx-images.png')});
   await page.getByRole('tab',{name:'春日计划.docx',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor();
   const wordFrame=page.frameLocator('.office-workbench__stage iframe');assert(await wordFrame.getByText('春日计划',{exact:true}).isVisible());assert.equal(await wordFrame.locator('table tr').count(),4);assert.match(await page.locator('.office-workbench__page-count').innerText(),/1 \/ 2/,'Word section and page boundaries must be preserved');await page.screenshot({path:join(output,'docx-light.png')});
+  await page.getByRole('tab', { name: '超宽图表.docx', exact: true }).click();
+  await wordFrame.getByText('超宽图表', { exact: true }).waitFor();
+  const imageBounds = await wordFrame.locator('table img').evaluate(image => ({
+    right: image.getBoundingClientRect().right,
+    viewport: image.ownerDocument.documentElement.clientWidth,
+  }));
+  assert(imageBounds.right <= imageBounds.viewport + 1, 'Word content extending past the page should remain visible');
   await page.getByRole('tab',{name:'经营数据.xlsx',exact:true}).click();await page.getByRole('grid').waitFor();assert.match(await page.locator('[data-cell-address="B3"]').innerText(),/120,500\.50/);assert.match(await page.locator('[data-cell-address="E3"]').innerText(),/40\.2%/);
   await page.locator('[data-cell-address="D3"]').click();assert.match(await page.getByRole('textbox',{name:'单元格内容'}).inputValue(),/^=B3-C3$/);
   const blank = page.locator('[data-cell-address="B6"]');assert.equal(Math.round((await blank.boundingBox()).height),80,'blank row height must be preserved');

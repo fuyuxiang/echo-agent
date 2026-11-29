@@ -1992,8 +1992,6 @@ pub(crate) async fn spawn_session_actor(
             .map(|mc| mc.embedding.clone())
             .unwrap_or_default();
         let embed_dims = embed_config.dimensions;
-        let sampling_base_url = embed_base_url.clone();
-        let sampling_api_key = embed_api_key.clone();
         let session_id_for_reindex = session_info.id.to_string();
         let chunks_added_counter = session.memory.chunks_added.clone();
         session.memory.jobs.spawn(async move {
@@ -2033,23 +2031,9 @@ pub(crate) async fn spawn_session_actor(
                     files = files.len(),
                     "MEMORY_REINDEX: background reindex complete"
                 );
-                // Commit a complete keyword generation before any optional model work.
-                let _=storage.activate_index(&db_path);
-                let embedded_count = if let Some(api_key) = sampling_api_key {
-                    if let Some(provider) =
-                        crate::session::memory::embedding::ConfiguredEmbeddingProvider::from_session(
-                            &embed_config,
-                            sampling_base_url,
-                            api_key,
-                        )
-                    {
-                        crate::session::memory::embed_missing_chunks(&index, &provider).await
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                };
+                // Publish keyword search immediately. Semantic search owns
+                // vector backfill, so opening a session doesn't load a model.
+                let _ = storage.activate_index(&db_path);
                 echo_agent_telemetry::session_ctx::log_event(
                     echo_agent_telemetry::memory_telemetry::MemoryReindex {
                         session_id: session_id_for_reindex.clone(),
@@ -2057,7 +2041,7 @@ pub(crate) async fn spawn_session_actor(
                         added: total_added,
                         updated: total_updated,
                         removed: total_removed,
-                        embedded: embedded_count,
+                        embedded: 0,
                         duration_ms: reindex_start.elapsed().as_millis() as u64,
                         trigger: "init".to_owned(),
                     },

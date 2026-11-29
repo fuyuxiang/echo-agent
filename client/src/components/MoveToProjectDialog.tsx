@@ -7,6 +7,7 @@ import { useModalFocus } from "@/lib/use-modal-focus";
 export function MoveToProjectDialog({
   sessionTitle,
   sessionCwd,
+  batchSize,
   projects,
   returnFocus,
   onMove,
@@ -15,6 +16,7 @@ export function MoveToProjectDialog({
 }: {
   sessionTitle: string;
   sessionCwd: string;
+  batchSize?: number;
   projects: ProjectMeta[];
   returnFocus?: HTMLElement;
   onMove: (projectId: string) => Promise<void>;
@@ -67,7 +69,7 @@ export function MoveToProjectDialog({
         </div>
         <div className="app-dialog__body">
         <p id={descriptionId} className="app-dialog__description">
-          选择“{sessionTitle}”要移入的项目。对话历史和原工作目录会保留。
+          {batchSize ? `选择这 ${batchSize} 项任务要移入的项目。` : `选择“${sessionTitle}”要移入的项目。`}对话历史和原工作目录会保留。
         </p>
         <label className="app-dialog__field project-move-dialog__search">
           <span>搜索项目</span>

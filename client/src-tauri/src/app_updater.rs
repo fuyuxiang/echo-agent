@@ -5,11 +5,15 @@
 //! default JavaScript plugin commands so every request uses the organization
 //! CA bundled with the application.
 
+use std::fs::File;
+use std::io::{Read, Seek, Write};
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
+use tokio::sync::Mutex;
 
 const UPDATE_CA_PEM: &[u8] = include_bytes!("../certs/echo-agent-server-ca.pem");
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(12);
@@ -21,6 +25,51 @@ pub struct AppUpdateCheck {
     current_version: String,
     checked_at: String,
     update: Option<AppUpdateInfo>,
+    downloaded: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct AppUpdateState(Mutex<Option<PreparedUpdate>>);
+
+struct PreparedUpdate {
+    version: String,
+    signature: String,
+    file: File,
+    size: u64,
+    digest: [u8; 32],
+}
+
+impl PreparedUpdate {
+    fn new(version: String, signature: String, bytes: &[u8]) -> std::io::Result<Self> {
+        let mut file = tempfile::tempfile()?;
+        file.write_all(bytes)?;
+        Ok(Self {
+            version,
+            signature,
+            file,
+            size: bytes.len() as u64,
+            digest: Sha256::digest(bytes).into(),
+        })
+    }
+
+    fn matches(&self, update: &Update) -> bool {
+        self.version == update.version && self.signature == update.signature
+    }
+
+    fn payload(&self) -> std::io::Result<impl FnOnce() -> std::io::Result<Vec<u8>> + use<>> {
+        let mut file = self.file.try_clone()?;
+        let size = self.size;
+        let digest = self.digest;
+        Ok(move || {
+            file.rewind()?;
+            let mut bytes = Vec::new();
+            file.take(size + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 != size || Sha256::digest(&bytes)[..] != digest {
+                return Err(std::io::Error::other("下载文件校验失败"));
+            }
+            Ok(bytes)
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -119,26 +168,38 @@ fn emit_progress(app: &AppHandle, event: &'static str, downloaded: u64, total: O
 /// Network failures are returned to the caller; startup checks intentionally
 /// handle those silently while manual checks surface them in the UI.
 #[tauri::command]
-pub async fn app_update_check(app: AppHandle) -> Result<AppUpdateCheck, String> {
+pub async fn app_update_check(
+    app: AppHandle,
+    state: State<'_, AppUpdateState>,
+) -> Result<AppUpdateCheck, String> {
+    let mut staged = state.0.lock().await;
     let current_version = app.package_info().version.to_string();
     let update = build_updater(&app)?.check().await.map_err(check_error)?;
+    let downloaded = staged
+        .as_ref()
+        .filter(|prepared| {
+            update
+                .as_ref()
+                .is_some_and(|update| prepared.matches(update))
+        })
+        .map(|prepared| prepared.size);
+    if downloaded.is_none() {
+        staged.take();
+    }
 
     Ok(AppUpdateCheck {
         current_version,
         checked_at: chrono::Utc::now().to_rfc3339(),
         update: update.as_ref().map(update_info),
+        downloaded,
     })
 }
 
-/// Re-check immediately before installation so a stale UI can never install a
-/// different release than the one the user accepted. The official updater then
-/// downloads, verifies the minisign signature, installs, and restarts.
-#[tauri::command]
-pub async fn app_update_install(
-    app: AppHandle,
-    expected_version: String,
-) -> Result<(), AppUpdateInstallError> {
-    let updater = build_updater(&app).map_err(AppUpdateInstallError::check)?;
+async fn check_expected_release(
+    app: &AppHandle,
+    expected_version: &str,
+) -> Result<Update, AppUpdateInstallError> {
+    let updater = build_updater(app).map_err(AppUpdateInstallError::check)?;
     let update = updater
         .check()
         .await
@@ -151,7 +212,24 @@ pub async fn app_update_install(
             update.version
         )));
     }
+    Ok(update)
+}
 
+/// Download and verify the package while the application remains usable.
+#[tauri::command]
+pub async fn app_update_download(
+    app: AppHandle,
+    state: State<'_, AppUpdateState>,
+    expected_version: String,
+) -> Result<u64, AppUpdateInstallError> {
+    let mut staged = state.0.try_lock().map_err(|_| {
+        AppUpdateInstallError::new(AppUpdateErrorStage::Download, "更新操作正在进行，请稍候")
+    })?;
+    let update = check_expected_release(&app, &expected_version).await?;
+    if let Some(prepared) = staged.as_ref().filter(|prepared| prepared.matches(&update)) {
+        return Ok(prepared.size);
+    }
+    staged.take();
     let mut downloaded = 0;
 
     emit_progress(&app, "started", 0, None);
@@ -171,9 +249,59 @@ pub async fn app_update_install(
             )
         })?;
 
-    // `download` verifies the signature before returning. Publish the install
-    // phase only after that succeeds, and return authoritative error stages.
-    emit_progress(&app, "downloaded", downloaded, None);
+    // The private file keeps the verified payload out of memory while users work.
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        PreparedUpdate::new(update.version, update.signature, &bytes)
+    })
+    .await
+    .map_err(|error| error.to_string())
+    .and_then(|result| result.map_err(|error| error.to_string()))
+    .map_err(|error| {
+        AppUpdateInstallError::new(
+            AppUpdateErrorStage::Download,
+            format!("无法保存更新：{error}"),
+        )
+    })?;
+    let size = prepared.size;
+    *staged = Some(prepared);
+    Ok(size)
+}
+
+/// Only a separate, explicit installation request can stop active work.
+#[tauri::command]
+pub async fn app_update_install(
+    app: AppHandle,
+    state: State<'_, AppUpdateState>,
+    expected_version: String,
+) -> Result<(), AppUpdateInstallError> {
+    let mut staged = state.0.try_lock().map_err(|_| {
+        AppUpdateInstallError::new(AppUpdateErrorStage::Install, "更新操作正在进行，请稍候")
+    })?;
+    let update = check_expected_release(&app, &expected_version).await?;
+    let Some(prepared) = staged.as_ref().filter(|prepared| prepared.matches(&update)) else {
+        return Err(AppUpdateInstallError::new(
+            AppUpdateErrorStage::Download,
+            "下载的更新已不可用，请重新下载",
+        ));
+    };
+    let downloaded = prepared.size;
+    let downloaded_bytes = match prepared.payload() {
+        Ok(payload) => tauri::async_runtime::spawn_blocking(payload)
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| bytes.map_err(|error| error.to_string())),
+        Err(error) => Err(error.to_string()),
+    };
+    let bytes = match downloaded_bytes {
+        Ok(bytes) => bytes,
+        Err(reason) => {
+            staged.take();
+            return Err(AppUpdateInstallError::new(
+                AppUpdateErrorStage::Download,
+                format!("无法校验下载的更新，请重新下载：{reason}"),
+            ));
+        }
+    };
     crate::prepare_application_exit(&app)
         .await
         .map_err(|error| {
@@ -214,6 +342,7 @@ pub async fn app_update_install(
             message,
         ));
     }
+    staged.take();
 
     emit_progress(
         &app,
@@ -236,6 +365,17 @@ pub async fn app_update_install(
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn staged_payload_can_be_reopened_and_rejects_changed_bytes() {
+        let mut update =
+            PreparedUpdate::new("1.2.3".into(), "test".into(), b"test update").unwrap();
+        assert_eq!(update.payload().unwrap()().unwrap(), b"test update");
+        assert_eq!(update.payload().unwrap()().unwrap(), b"test update");
+        update.file.rewind().unwrap();
+        update.file.write_all(b"tampered!! ").unwrap();
+        assert!(update.payload().unwrap()().is_err());
+    }
 
     #[tokio::test]
     async fn http_410_is_preserved_by_the_updater_and_explained_to_the_user() {

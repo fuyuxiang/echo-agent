@@ -162,12 +162,14 @@ export function AutomationTaskDetail({
               <span>下次：{nextRunLabel(task.nextRunAt)}</span>
             )}
           </div>
-          {taskCwd && <WorkflowTaskBinding key={taskCwd} cwd={taskCwd} task={task} modelId={task.modelId ?? autoModelId}
+          {taskCwd && !task.projectWeeklyReport && <WorkflowTaskBinding key={taskCwd} cwd={taskCwd} task={task} modelId={task.modelId ?? autoModelId}
             onBindingChanged={onBindingChanged} onToast={onToast} />}
           <p className="atm-task-detail__muted">
             {localTimeZoneLabel()} · 本机运行 ·{" "}
-            <span title={task.cwds[0]}>{workspaceName(task.cwds)}</span> ·{" "}
-            {task.permissionMode === "fullAccess" ? "完全访问" : "默认权限"}
+            {task.projectWeeklyReport ? "项目周报" : <>
+              <span title={task.cwds[0]}>{workspaceName(task.cwds)}</span> ·{" "}
+              {task.permissionMode === "fullAccess" ? "完全访问" : "默认权限"}
+            </>}
           </p>
           {taskState(task, runs) === "active" && runtimeNotice}
           <div className="atm-task-detail__meta">
@@ -195,8 +197,8 @@ export function AutomationTaskDetail({
             </summary>
             <p className="atm-task-config__prompt">{task.prompt}</p>
             <dl>
-              <dt>工作目录</dt>
-              <dd>{task.cwds.join(" · ") || "默认工作目录"}</dd>
+              {!task.projectWeeklyReport && <><dt>工作目录</dt>
+              <dd>{task.cwds.join(" · ") || "默认工作目录"}</dd></>}
               <dt>通知</dt>
               <dd>
                 {task.pushToWeChat

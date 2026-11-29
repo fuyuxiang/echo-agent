@@ -27,6 +27,23 @@ describe("execution notices are about observable impact", () => {
   it.each(["web_fetch", "web_search", "read_file", "bash", "other"])("%s 的失败和缺失记录保留在详情，不按计数影响最终答复", (kind) => {
     expect(getExecutionNotice(message([tool(kind, "failed"), tool(kind, "in_progress")]))).toBeNull();
   });
+  it("根据已确认的来源查询失败说明受影响结论，查询成功恢复后移除提示", () => {
+    const failed = tool("web_search", "failed", { failureCode: "timeout", rawInput: { query: "project facts" }, finishedAt: 100 });
+    const retry = tool("web_search", "completed", { toolCallId: "retry", rawInput: { query: "project facts" }, startedAt: 200 });
+    expect(getExecutionNotice(message([failed]))).toMatchObject({
+      kind: "evidence",
+      title: "部分资料未能核验",
+      description: "1 次资料读取或查询失败（操作超时）。依赖这些资料的结论需要复核。",
+    });
+    expect(getExecutionNotice(message([failed, retry]))).toBeNull();
+  });
+
+  it.each(["echoagent-live-info__search_web", "echoagent_organization_memory__local_knowledge_search", "echoagent_organization_memory__knowledge_fetch_document"])("内置资料工具 %s 失败时提示核验", toolName => {
+    const failed = tool("other", "failed", { toolName, mcpError: "timeout", rawInput: { query: "资料" }, finishedAt: 100 });
+    const retried = tool("other", "completed", { toolName, toolCallId: "retried", rawInput: { query: "资料" }, startedAt: 200 });
+    expect(getExecutionNotice(message([failed]))?.kind).toBe("evidence");
+    expect(getExecutionNotice(message([failed, retried]))).toBeNull();
+  });
   it.each([["write_file", "文件保存失败"], ["edit", "文件保存失败"], ["send_message", "消息发送失败"],
     ["send_email", "消息发送失败"], ["upload_file", "文件上传失败"], ["publish_site", "发布失败"]])("明确的 %s 失败直接命名动作并指向原记录", (kind, title) => {
     const notice = getExecutionNotice(message([tool(kind, "failed")]));

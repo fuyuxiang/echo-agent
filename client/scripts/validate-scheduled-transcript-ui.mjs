@@ -13,6 +13,7 @@ try {
     executablePath: process.env.CHROME_BIN });
   for (const theme of ["light", "dark"]) for (const platform of ["mac", "other"]) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    page.setDefaultNavigationTimeout(90_000);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=conversation&scheduledReplay=1&theme=${theme}&platform=${platform}`);

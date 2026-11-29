@@ -9,14 +9,14 @@ export const BACKUP_UI_KEYS = [
   "echoagent.usage", "echoagent.quota", "echoagent.usage-snapshots.v1",
   "echoagent.theme", "echoagent.fontSize",
 ] as const;
-export interface BackupPreview { token: string; createdAt: string; fileCount: number; totalBytes: number; uiKeys: string[] }
-export function exportBackup(): Promise<string | null> {
+export interface BackupPreview { token: string; createdAt: string; fileCount: number; totalBytes: number; uiKeys: string[]; portableArtifactCount?: number }
+export function exportBackup(artifactPaths: string[] = []): Promise<string | null> {
   const uiState: Record<string, string> = {};
   for (const key of [...BACKUP_UI_KEYS, ...legacyWorkspaceStorageKeys()]) {
     const raw = localStorage.getItem(key);
     if (raw !== null) uiState[key] = raw;
   }
-  return invoke("backup_export", { uiState });
+  return invoke("backup_export", { uiState, ...(artifactPaths.length ? { artifactPaths } : {}) });
 }
 export const inspectBackup = () => invoke<BackupPreview | null>("backup_inspect");
 export const restoreBackup = (token: string) => invoke<void>("backup_restore", { token });

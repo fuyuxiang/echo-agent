@@ -1431,7 +1431,7 @@ export function AutomationPanel({
       ) : (
         <ManagementToolbar title="定时任务">
           {activeTab === "tasks" && !isBatchMode && (
-            <Button size="compact" className="management-toolbar__action" onClick={() => handleCreate()}>
+            <Button size="compact" variant="brand" onClick={() => handleCreate()}>
               <AddIcon size="sm" />新建定时任务
             </Button>
           )}

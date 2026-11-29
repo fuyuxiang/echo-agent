@@ -17,17 +17,18 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
   const error = useUpdateStore((state) => state.error);
   const errorStage = useUpdateStore((state) => state.errorStage);
   const check = useUpdateStore((state) => state.check);
+  const download = useUpdateStore((state) => state.download);
   const install = useUpdateStore((state) => state.install);
-  const busy = status === "checking" || status === "downloading" || status === "installing";
+  const installing = status === "installing";
   const progress = total && total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : undefined;
   const dialogRef = useModalFocus<HTMLElement>(open, () => {
-    if (!busy) onClose();
+    if (!installing) onClose();
   });
 
   if (!open) return null;
 
   return (
-    <div className="update-dialog__overlay" role="presentation" onClick={() => !busy && onClose()}>
+    <div className="update-dialog__overlay" role="presentation" onClick={() => !installing && onClose()}>
       <section
         ref={dialogRef}
         className="update-dialog"
@@ -40,7 +41,7 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
         <button
           className="update-dialog__close"
           onClick={onClose}
-          disabled={busy}
+          disabled={installing}
           aria-label="关闭更新窗口"
           data-modal-initial-focus
         >
@@ -51,7 +52,7 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
           <span className={`update-dialog__icon update-dialog__icon--${status}`}>
             {status === "checking" || status === "downloading" || status === "installing" ? (
               <Loader2 size={24} className="update-dialog__spinner" />
-            ) : status === "up-to-date" ? (
+            ) : status === "up-to-date" || status === "ready" ? (
               <CheckCircle2 size={24} />
             ) : status === "error" ? (
               <AlertTriangle size={24} />
@@ -64,6 +65,7 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
               {status === "checking" && "正在检查更新"}
               {status === "available" && `发现 EchoAgent ${update?.version ?? "新版本"}`}
               {status === "downloading" && `正在下载 ${update?.version ?? "更新"}`}
+              {status === "ready" && `EchoAgent ${update?.version ?? "新版本"} 已下载`}
               {status === "installing" && "正在安装更新"}
               {status === "up-to-date" && "已是最新版本"}
               {status === "error" && (errorStage === "install" ? "安装更新失败" : errorStage === "download" ? "下载更新失败" : "检查更新失败")}
@@ -87,14 +89,13 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
             <div className="update-dialog__notes">
               {update.notes?.trim() || "此版本包含稳定性和安全性改进。"}
             </div>
-            <p className="update-dialog__security">安装前会自动校验发布签名。</p>
           </div>
         )}
 
         {(status === "downloading" || status === "installing") && (
           <div className="update-dialog__progress-wrap">
             <div className="update-dialog__progress-label">
-              <span>{status === "installing" ? "下载完成，正在安装…" : "正在安全下载…"}</span>
+              <span>{status === "installing" ? "正在准备安装并重启…" : "下载期间可继续使用 EchoAgent。"}</span>
               <span>
                 {progress !== undefined ? `${progress}%` : formatBytes(downloaded)}
               </span>
@@ -117,18 +118,20 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
         {status === "up-to-date" && (
           <p className="update-dialog__message">EchoAgent v{currentVersion ?? APP_VERSION} 已是服务器上的最新稳定版。</p>
         )}
-        {status === "error" && <p className="update-dialog__error">{error ?? "未知错误"}</p>}
+        {status === "ready" && <p className="update-dialog__message">安装会重启应用。你可以等当前任务完成后再安装。</p>}
+        {error && (status === "error" || status === "ready") && <p role="alert" className="update-dialog__error">{error}</p>}
         {status === "idle" && (
           <p className="update-dialog__message">将从 EchoAgent 内网发布服务检查签名更新。</p>
         )}
 
         <footer className="update-dialog__actions">
-          {!busy && <button className="settings-btn" onClick={onClose}>稍后再说</button>}
+          {!installing && <button className="settings-btn" onClick={onClose}>{status === "downloading" ? "返回工作" : "稍后再说"}</button>}
           {status === "available" && (
-            <button className="settings-btn settings-btn--primary" onClick={() => void install()}>
-              <Download size={15} /> 下载并安装
+            <button className="settings-btn settings-btn--primary" onClick={() => { void download(); onClose(); }}>
+              <Download size={15} /> 在后台下载
             </button>
           )}
+          {status === "ready" && <button className="settings-btn settings-btn--primary" onClick={() => void install()}>安装并重启</button>}
           {(status === "idle" || status === "error" || status === "up-to-date") && (
             <button className="settings-btn settings-btn--primary" onClick={() => void check(true)}>
               <Download size={15} /> 重新检查

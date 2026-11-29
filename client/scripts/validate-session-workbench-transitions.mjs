@@ -20,7 +20,7 @@ export async function validateWorkbenchTransitions(page, base, output) {
     await page.goto(`${base}&state=files`);
     await sessionAction(action === "rewind" ? "回溯…" : "分叉…");
     if (action === "rewind") {
-      await page.getByRole("button", { name: /回溯到此处/ }).click();
+      await page.getByRole("button", { name: /回到此步执行前|恢复从此步起修改的文件/ }).click();
       const confirm = page.getByRole("alertdialog", { name: "确认回溯（全量）？" });
       assert.ok((await confirm.textContent()).includes("第 1 步执行前"));
       assert.ok((await confirm.textContent()).includes("撤销此步骤及后续"));

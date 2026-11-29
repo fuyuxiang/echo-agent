@@ -24,6 +24,8 @@ export interface ProjectConversation {
   createdAt: string;
   /** Concrete local catalog model bound to this conversation. */
   modelId?: string;
+  /** Source for excluding generated reports from future report evidence. */
+  projectWeeklyReport?: boolean;
   /** Mirrors the session sidecar flag so project links never open a hidden row. */
   archived?: boolean;
   /** An existing task moved into this project receives its project contract on its next turn. */
@@ -323,6 +325,7 @@ interface ProjectsState {
   removeConversation: (id: string, sessionId: string) => void;
   /** Move a catalog task into one project without changing the runtime session. */
   moveSessionToProject: (id: string, session: SessionSummary) => Promise<void>;
+  moveSessionsToProject: (id: string, sessions: SessionSummary[]) => Promise<void>;
   /** Link a copied session to its source project without cloning work items. */
   associateForkWithSourceProject: (sourceSessionId: string, fork: SessionSummary) => Promise<string | null>;
   /** Remove a session from one project without deleting the underlying history. */
@@ -552,27 +555,29 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
         conversations: p.conversations.filter((c) => c.sessionId !== sessionId),
         tasks: p.tasks.filter(task => !(task.source === "conversation" && task.sessionId === sessionId)),
       })),
-    moveSessionToProject: async (id, session) => {
-      if (!session.sessionId || session.hidden || session.sessionKind === "subagent") {
+    moveSessionToProject: (id, session) => get().moveSessionsToProject(id, [session]),
+    moveSessionsToProject: async (id, sessions) => {
+      if (sessions.length === 0 || sessions.some(session => !session.sessionId || session.hidden || session.sessionKind === "subagent")) {
         throw new Error("该会话不能移入项目");
       }
+      const distinct = [...new Map(sessions.map(session => [session.sessionId, session])).values()];
       const projects = get().projects;
       const target = projects.find((project) => project.id === id);
       if (!target) throw new Error("目标项目不存在");
-      if (projects.some(project => projectOwnsSession(project, session.sessionId))) {
+      if (distinct.some(session => projects.some(project => projectOwnsSession(project, session.sessionId)))) {
         throw new Error("该会话已归属项目，请先移出原项目");
       }
       const now = new Date().toISOString();
       const next = projects.map((project) => project.id === id ? {
         ...project,
-        conversations: [{
+        conversations: [...distinct.map(session => ({
           sessionId: session.sessionId,
           title: session.title || "未命名会话",
           createdAt: now,
           modelId: session.currentModelId,
           archived: !!session.archived,
           pendingProjectContext: true,
-        }, ...project.conversations],
+        })), ...project.conversations],
       } : project);
       await commitMembership(next);
     },

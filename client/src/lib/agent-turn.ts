@@ -85,7 +85,11 @@ export function beginAgentTurn(
   // This records the admitted turn, not the next composer selection. Runtime
   // receives the same immutable mode, including background/queued turns.
   if (input.options?.mode) transcript.setAgentMode(input.options.mode === "agent" ? "default" : input.options.mode, sessionId);
-  transcript.pushUser(displayText, attachments, sessionId, promptText);
+  if (input.options?.continuationOf) {
+    transcript.pushUser(displayText, attachments, sessionId, promptText, input.options.continuationOf);
+  } else {
+    transcript.pushUser(displayText, attachments, sessionId, promptText);
+  }
   transcript.startStreaming(sessionId, promptId);
   // A new request reopens an accepted local task; merely viewing it does not.
   for (const project of useProjectsStore.getState().projects) {

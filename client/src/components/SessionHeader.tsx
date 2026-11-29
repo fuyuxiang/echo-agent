@@ -10,7 +10,6 @@ export interface SessionWorkspaceSummary {
   searchable: boolean;
   hasContent: boolean;
   changeCount: number;
-  artifactCount: number;
   hasPlan: boolean;
   planCompleted: number;
   planTotal: number;
@@ -121,7 +120,6 @@ export function SessionHeader({ sessionId, title, onRename, actions, summary, ac
         aria-expanded={Boolean(activeView)} aria-controls="session-workspace"
         onClick={onToggleWorkspace ?? (() => activeView ? onCloseView() : onView("artifacts"))}>
         <PanelRight size={18} aria-hidden="true" />
-        {summary.artifactCount > 0 && <span className="session-header__badge" aria-label={`${summary.artifactCount} 项成果`}>{summary.artifactCount > 99 ? "99+" : summary.artifactCount}</span>}
       </button>
     </div>
   </header>;

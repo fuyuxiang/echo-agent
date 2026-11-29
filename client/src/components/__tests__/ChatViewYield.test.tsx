@@ -8,6 +8,7 @@ import { useMessageQueueStore } from "@/stores/message-queue-store";
 import { useContinuationStore } from "@/stores/continuation-store";
 import { useQuestionStore } from "@/stores/question-store";
 import { usePermissionStore } from "@/stores/permission-store";
+import type { SessionControl } from "@/lib/session-control";
 import type { Plan } from "@/lib/types";
 
 const automationState = vi.hoisted(() => ({ status: null as import("@/lib/automation-client").AutomationStatus | null,
@@ -47,11 +48,7 @@ let storeState: {
   transcripts?: Record<string, { planRevisionDirty: boolean }>;
   sessionId: string | null;
   agentMode: "default" | "browser_use" | "computer_use";
-  control?: {
-    action: "pause" | "stop";
-    phase: "pausing" | "paused" | "stopping" | "stopped";
-    requestedAt: number;
-  };
+  control?: SessionControl;
   resumeSession: (sessionId: string) => void;
   setAgentMode: (mode: "default" | "browser_use" | "computer_use") => void;
   discardMessagesFrom: ReturnType<typeof vi.fn>;
@@ -299,7 +296,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     render(<ThemeProvider><ChatView {...baseProps} onSend={onSend} cwd="/workspace" /></ThemeProvider>);
     const composer = screen.getByRole("textbox", { name: "输入问题或任务" });
     fireEvent.change(composer, { target: { value: "底部独立草稿" } });
-    fireEvent.click(screen.getByRole("button", { name: "编辑消息" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑后作为新消息发送" }));
     const editor = screen.getByRole("form", { name: "编辑消息" });
     expect(editor.closest("[data-msg-id]")).toHaveAttribute("data-msg-id", "original");
     fireEvent.change(within(editor).getByRole("textbox"), { target: { value: "修改后的问题" } });
@@ -333,9 +330,23 @@ describe("ChatView pause/yield/resume 闭环", () => {
     ], control: { action: "pause", phase: "paused", requestedAt: 1 } });
     renderChat();
     fireEvent.click(screen.getByRole("button", { name: "继续任务" }));
-    await waitFor(() => expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith("继续", []));
+    await waitFor(() => expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith("续做原任务", [], undefined, expect.any(String), "task-completed-bg"));
     expect(rewindExecute).not.toHaveBeenCalled();
     expect(baseProps.onRetrySend).not.toHaveBeenCalled();
+  });
+
+  it("恢复后再次续做暂停回合，保留原始请求和本次续做目标", async () => {
+    setStore({ messages: [
+      { id: "human", role: "user", complete: true, promptId: "original", parts: [{ kind: "text", text: "准备交付" }] },
+      { id: "first", role: "assistant", complete: true, promptId: "original", stopReason: "cancelled", parts: [{ kind: "text", text: "已完成第一步" }] },
+      { id: "continue", role: "user", complete: true, promptId: "continuation", continuationOf: "original", parts: [{ kind: "text", text: "续做原任务" }] },
+      { id: "paused", role: "assistant", complete: true, promptId: "continuation", stopReason: "cancelled", parts: [{ kind: "text", text: "已完成第二步" }] },
+      { id: "wake", role: "assistant", complete: true, promptId: "task-completed-other", stopReason: "end_turn", parts: [{ kind: "text", text: "其他任务结果" }] },
+    ], control: { action: "pause", phase: "paused", requestedAt: 1, promptId: "continuation" } });
+    renderChat();
+    fireEvent.click(screen.getByRole("button", { name: "继续任务" }));
+    await waitFor(() => expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith("续做原任务", [], undefined, expect.stringContaining("本次续做对应的原请求：准备交付"), "continuation"));
+    expect(rewindExecute).not.toHaveBeenCalled();
   });
 
   it("托盘打开待确认任务后展开计划，再次打开仍保留计划面板", async () => {
@@ -436,7 +447,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     workspaceMock.missing = false;
     view.rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
     fireEvent.click(screen.getByRole("button", {name:"继续任务"}));
-    await waitFor(() => expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith("继续", []));
+    await waitFor(() => expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith("续做原任务", [], undefined, expect.any(String), undefined));
   });
 
   it("等待可恢复位置时目录失效，不再回退历史", async () => {
@@ -587,7 +598,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     renderChat();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "尚未发送的补充要求" } });
     fireEvent.click(screen.getByRole("button", { name: "检查并继续" }));
-    await waitFor(() => expect(baseProps.onSend).toHaveBeenCalledWith(expect.stringContaining("不要直接重新提交"), []));
+    await waitFor(() => expect(baseProps.onSend).toHaveBeenCalledWith("核对并继续", [], undefined, expect.stringContaining("不要直接重新提交"), undefined));
     expect(baseProps.onRetrySend).not.toHaveBeenCalled();
     expect(rewindExecute).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox")).toHaveValue("尚未发送的补充要求");
@@ -929,7 +940,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     fireEvent.change(input,{target:{value:"尚未发送的补充要求"}});
     const resume = screen.getByRole("button", {name:"继续任务"});
     fireEvent.click(resume); fireEvent.click(resume);
-    expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith("继续", []);
+    expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith("续做原任务", [], undefined, expect.any(String), undefined);
     expect(input).toHaveValue("尚未发送的补充要求");
     await act(async()=>accepted(false));
     expect(screen.getByRole("button",{name:"继续任务"})).toBeEnabled();
@@ -971,7 +982,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     ],control:{action:"pause",phase:"paused",requestedAt:1}});
     renderChat();
     fireEvent.click(screen.getByRole("button", {name:"继续任务"}));
-    await waitFor(() => expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith("继续", []));
+    await waitFor(() => expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith("续做原任务", [], undefined, expect.any(String), undefined));
     expect(baseProps.onRetrySend).not.toHaveBeenCalled();
     expect(rewindExecute).not.toHaveBeenCalled();
   });
@@ -1358,7 +1369,6 @@ it("restored native export receipts become reachable after history loading binds
   const { rerender } = render(<ThemeProvider><ChatView {...baseProps} modelLoading /></ThemeProvider>);
   expect(artifactMocks.load).not.toHaveBeenCalled();
   rerender(<ThemeProvider><ChatView {...baseProps} modelLoading={false} /></ThemeProvider>);
-  await screen.findByLabelText("1 项成果");
   const button = screen.getByRole("button", { name: "展开工作区" });
   expect(artifactMocks.load).toHaveBeenCalledWith("export-history");
   fireEvent.click(button);
@@ -1377,9 +1387,36 @@ it("does not report a stale session export failure after a newer read succeeds",
   await act(async () => {
     window.dispatchEvent(new CustomEvent(ARTIFACT_CATALOG_EVENT, { detail: { source: "document-export", sessionId: "export-history" } }));
   });
-  await screen.findByLabelText("1 项成果");
+  fireEvent.click(screen.getByRole("button", { name: "展开工作区" }));
+  expect(await screen.findByRole("tab", { name: "成果" })).toHaveAttribute("aria-description", "1 项成果");
   await act(async () => { rejectOld(new Error("旧读取失败")); });
   expect(onToast).not.toHaveBeenCalledWith(expect.stringContaining("旧读取失败"));
+});
+
+it("opens the restored copy when the original workspace is unavailable", async () => {
+  storeState = { ...storeState, sessionId: "restored-offline", messages: [], streaming: false, error: null, plan: null };
+  artifactMocks.load.mockResolvedValue([]);
+  workspaceMock.missing = true;
+  const path = "/data/restored-artifacts/copy/file-report.md";
+  const ipc = vi.fn(async (command: string) => command === "read_text_file" ? "已恢复的报告正文" : undefined);
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: ipc });
+  localStorage.setItem("echoagent.task-artifacts.v1", JSON.stringify([{
+    id: "restored", path, kind: "edit",
+    title: "报告", toolCallId: "write-report", status: "completed", verifiedOutput: true,
+    restoredCopy: true, sessionId: "restored-offline", sessionTitle: "任务", cwd: "/missing", updatedAt: 1,
+  }]));
+  try {
+    render(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "展开工作区" }));
+    expect(await screen.findByRole("tab", { name: "成果" })).toHaveAttribute("aria-description", "1 项成果");
+    fireEvent.click(await screen.findByRole("button", { name: /^file-report\.md/ }));
+    expect(await screen.findByText("已恢复的报告正文")).toBeVisible();
+    expect(ipc).toHaveBeenCalledWith("read_text_file", expect.objectContaining({ path }), undefined);
+  } finally {
+    vi.unstubAllGlobals();
+    workspaceMock.missing = false;
+    localStorage.removeItem("echoagent.task-artifacts.v1");
+  }
 });
 
 
@@ -1578,7 +1615,7 @@ describe("session workbench entry paths", () => {
     render(<ThemeProvider><ChatView {...baseProps} onRewound={onRewound} /></ThemeProvider>);
     sessionItem("回溯…");
     fireEvent.click(screen.getByRole("button",{name:"仅文件"}));
-    fireEvent.click(await screen.findByRole("button",{name:/回溯到此处/}));
+    fireEvent.click(await screen.findByRole("button",{name:/回到此步执行前|恢复从此步起修改的文件/}));
     expect(rewindExecute).not.toHaveBeenCalled();
     expect(await screen.findByRole("alertdialog",{name:"确认回溯（仅文件）？"})).toHaveTextContent("第 4 步执行前：交付核验");
     expect(screen.getByRole("alertdialog",{name:"确认回溯（仅文件）？"})).toHaveTextContent("保留对话");
@@ -1690,7 +1727,7 @@ describe("session workbench entry paths", () => {
       vi.mocked(rewindPoints).mockResolvedValue([{ promptIndex: 0, promptPreview: "待回溯步骤" }]);
       const view = renderChat();
       sessionItem(action === "rewind" ? "回溯…" : "在新对话中继续");
-      if (action === "rewind") fireEvent.click(await screen.findByRole("button", { name: /回溯到此处/ }));
+      if (action === "rewind") fireEvent.click(await screen.findByRole("button", { name: /回到此步执行前|恢复从此步起修改的文件/ }));
       expect(await screen.findByRole("button", { name: action === "rewind" ? "确认回溯" : "创建分叉" })).toBeEnabled();
       setStore(patch);
       view.rerender(<ThemeProvider><ChatView {...baseProps} modelLoading={loading} /></ThemeProvider>);
@@ -1713,7 +1750,7 @@ describe("session workbench entry paths", () => {
     vi.mocked(rewindPoints).mockResolvedValue([{ promptIndex: 0 }]);
     renderChat();
     sessionItem("回溯…");
-    fireEvent.click(await screen.findByRole("button", { name: /回溯到此处/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /回到此步执行前|恢复从此步起修改的文件/ }));
     const confirm = await screen.findByRole("button", { name: "确认回溯" });
     setStore({ streaming: true });
     fireEvent.click(confirm);
@@ -1820,7 +1857,7 @@ describe("所有工具模式统一使用会话交互", () => {
       await act(async()=>finish(true));
     } else {
       const resume=screen.getByRole("button",{name:"继续任务"});expect(resume.closest('[data-msg-id="a"]')).not.toBeNull();expect(resume.closest(".chatview__footer")).toBeNull();
-      fireEvent.click(resume);fireEvent.click(resume);expect(baseProps.onSend).toHaveBeenCalledTimes(1);expect(baseProps.onSend).toHaveBeenCalledWith("继续",[]);
+      fireEvent.click(resume);fireEvent.click(resume);expect(baseProps.onSend).toHaveBeenCalledTimes(1);expect(baseProps.onSend).toHaveBeenCalledWith("续做原任务", [], undefined, expect.any(String), undefined);
       await act(async()=>finish(false));expect(input).toHaveValue("保留的草稿");expect(screen.getByRole("button",{name:"继续任务"})).toBeEnabled();
     }
     expect(container.querySelectorAll(".session-turn-feedback")).toHaveLength(1);expect(automationResume).not.toHaveBeenCalled();

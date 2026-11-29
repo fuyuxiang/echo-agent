@@ -32,7 +32,7 @@ function TestBadge({ name, result }: { name: string; result?: ModelTestResult })
   const time = new Date(result.completedAt);
   const tip = `测试于 ${time.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}${result.error ? `：${result.error}` : ""}`;
   if (result.status === "success") return <span className="provider-card__test provider-card__test--success" role="status" data-tip={tip}>
-    <CheckCircle2 size={13} aria-hidden="true" />{modelTestDuration(result.durationMs).replace(/ 秒$/, "s")}
+    <CheckCircle2 size={13} aria-hidden="true" />通过 · {modelTestDuration(result.durationMs)}
   </span>;
   return <span className="provider-card__test-wrap">
     <span className="provider-card__test provider-card__test--error" role="status" data-tip={tip}>

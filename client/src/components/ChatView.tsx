@@ -8,6 +8,7 @@ import { TasksPanel } from "./TasksPanel";
 import { executionSource, resolveExecutionTurn, turnPresentation } from "@/lib/execution-turn";
 import { useSessionStore, type ChatMessage, type ToolCallView } from "@/stores/session-store";
 import { usePromptPrediction } from "@/lib/use-prompt-prediction";
+import { executionContinuationPrompt, getExecutionNotice } from "@/lib/execution-notice";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useContinuationStore } from "@/stores/continuation-store";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
@@ -22,7 +23,7 @@ import {
   type SessionArtifact,
 } from "@/lib/session-artifacts";
 import { artifactFileKey } from "@/lib/artifact-file-key";
-import { ARTIFACT_CATALOG_EVENT, loadSessionDocumentArtifacts } from "@/lib/artifact-catalog";
+import { ARTIFACT_CATALOG_EVENT, loadSessionDocumentArtifacts, loadTaskArtifacts } from "@/lib/artifact-catalog";
 import { MessageItem } from "./MessageItem";
 import { Composer } from "./Composer";
 import { PlanPanel } from "./PlanPanel";
@@ -40,7 +41,6 @@ import { SubagentPanel, mergePanelItems } from "./SubagentPanel";
 import { TeamStatusView } from "./TeamStatusView";
 import { SessionHeader, type ProjectSessionBreadcrumb, type SessionNavigationProps, type WorkspaceTarget } from "./SessionHeader";
 import { aggregateFileChanges } from "@/lib/file-changes";
-import { getExecutionNotice } from "@/lib/execution-notice";
 import { deriveSubagents } from "@/lib/subagents";
 import { deriveTeams } from "@/lib/team-derive";
 import { selectPermissionForSession, usePermissionStore } from "@/stores/permission-store";
@@ -85,10 +85,13 @@ function historyIsBusy(state: { streaming: boolean; sendNowPending?: boolean; co
     || state.control?.phase === "pausing" || state.control?.phase === "stopping";
 }
 
-function pausedTurnNeedsOriginalPrompt(messages: ChatMessage[]): boolean {
-  const userIndex = messages.map((message) => message.role).lastIndexOf("user");
+function pausedTurnNeedsOriginalPrompt(messages: ChatMessage[], terminal?: ChatMessage): boolean {
+  const turn = terminal?.promptId;
+  const userIndex = messages.map(message => message.role).lastIndexOf("user");
   if (userIndex < 0) return false;
   const user = messages[userIndex];
+  if (user.continuationOf) return false;
+  if (turn && user.promptId && user.promptId !== turn) return false;
   if (!user.attachments?.length && !user.parts.some((part) => part.kind === "text" && part.text.trim())) return false;
   const reply = messages.slice(userIndex + 1);
   // Cancellation may precede admission of the original prompt into Runtime
@@ -152,6 +155,7 @@ export function ChatView({
     attachments?: string[],
     queueItemId?: string,
     promptTextOverride?: string,
+    continuationOf?: string,
   ) => boolean | void | Promise<boolean | void>;
   /** Atomically replace the active turn with this user message. */
   onSendNow?: (
@@ -249,6 +253,7 @@ export function ChatView({
     }
   };
   const hasVisiblePlan = Boolean(plan && (plan.entries.length > 0 || planRevisionDirty) || planApproval?.sessionId === sessionId && planApproval);
+  const activePlanEntry = plan?.entries.find(entry => entry.status === "in_progress");
   const traceLoadError = useKnowledgeStore(state => sessionId ? state.traceLoadErrors[sessionId] : undefined);
   const agentMode = useSessionStore((s) => s.agentMode);
   const control = useSessionStore((s) => s.control);
@@ -272,7 +277,6 @@ export function ChatView({
   const questionHistoryTriggerRef = useRef<HTMLButtonElement | null>(null);
   const jumpHighlightTimerRef = useRef<number | null>(null);
   const questions = useMemo(() => buildQuestionHistory(messages), [messages]);
-  const conversationTurns = useMemo(() => buildConversationTurns(messages, questions), [messages, questions]);
   const catalog = useSessionsStore(state => state.independent);
   const deletedSessions = useSessionsStore(state => state.deletedSessionIds);
   const sessionSummary = catalog.find(row => row.sessionId === sessionId);
@@ -419,15 +423,30 @@ export function ChatView({
     if (sessionId && useContinuationStore.getState().pending[sessionId]) return;
     if (!sessionId || streaming || sendNowPending || replacingTurn || cancellationPending || !workspace.available || workspace.busy || continuingRef.current.has(sessionId) || !apiReady || modelLoading || awaitingQuestion || awaitingDecision || awaitingPlan) return;
     if (automationMode === "computer_use" && automation.status && !automation.status.task?.scope) return;
+    if (control?.promptId && !terminalMessage) {
+      onToast?.("暂时无法定位暂停的回合，请重新打开当前任务后再试");
+      return;
+    }
     setHistoryAction(null);
     continuingRef.current.add(sessionId);
     setContinuingSessions(new Set(continuingRef.current));
     try {
-      if (automationMode === "default" && pausedTurnNeedsOriginalPrompt(messages)) {
+      const previous = terminalMessage;
+      // Retry targets the last user request, so it is only safe when the
+      // controlled turn is also the last turn shown in the transcript.
+      if (automationMode === "default" && previous === messages[messages.length - 1] && pausedTurnNeedsOriginalPrompt(messages, previous)) {
         await performRetry("retry");
         return;
       }
-      const accepted = await onSend("继续", []);
+      const notice = previous && getExecutionNotice(previous);
+      let instruction = notice ? executionContinuationPrompt(notice)
+        : "从上一轮已确认的进度继续，只处理尚未完成的工作。先核对已有结果，避免重复执行操作。";
+      if (previous?.promptId) {
+        const root = executionSource(previous, messages, liveSubagents).rootPromptId ?? previous.promptId;
+        const request = questions.find(question => messages[messageIndices.get(question.id) ?? -1]?.promptId === root)?.text;
+        if (request) instruction += `\n本次续做对应的原请求：${request.slice(0, 1600)}`;
+      }
+      const accepted = await onSend("续做原任务", [], undefined, instruction, previous?.promptId);
       if (accepted === false && activeSessionRef.current === sessionId) onToast?.("暂时无法继续，请检查当前任务状态后重试");
     } catch (cause) { if (activeSessionRef.current === sessionId) onToast?.(`继续失败：${friendlyError(cause)}`); }
     finally { continuingRef.current.delete(sessionId); setContinuingSessions(new Set(continuingRef.current)); }
@@ -727,6 +746,9 @@ export function ChatView({
   const previewPath = previewRequest?.sessionId === sessionId ? previewRequest?.path ?? null : null;
 
   const [exportArtifacts, setExportArtifacts] = useState<{ sessionId: string; items: SessionArtifact[] } | null>(null);
+  const restoredArtifacts = useMemo(() => sessionId
+    ? loadTaskArtifacts().filter(item => item.sessionId === sessionId && item.restoredCopy)
+    : [], [sessionId]);
   useEffect(() => {
     let active = true;
     let generation = 0;
@@ -750,8 +772,8 @@ export function ChatView({
   const artifacts = useMemo(() => {
     const registered = exportArtifacts?.sessionId === sessionId ? exportArtifacts.items : [];
     const justExported = previewRequest?.sessionId === sessionId && previewRequest.artifact?.verifiedOutput ? [previewRequest.artifact] : [];
-    return collectSessionArtifacts(messages, cwd, [...registered, ...justExported]);
-  }, [messages, exportArtifacts, sessionId, cwd, previewRequest]);
+    return collectSessionArtifacts(messages, cwd, [...restoredArtifacts, ...registered, ...justExported]);
+  }, [messages, exportArtifacts, restoredArtifacts, sessionId, cwd, previewRequest]);
 
   const artifactCatalogRef = useRef(artifacts);
   artifactCatalogRef.current = artifacts;
@@ -774,6 +796,7 @@ export function ChatView({
   }, [sessionId, subagentScrollRestore?.sequence]);
   const liveMap = useSubagentStore(s => sessionId ? s.bySession[sessionId] : undefined);
   const liveSubagents = useMemo(() => Object.values(liveMap ?? {}), [liveMap]);
+  const conversationTurns = useMemo(() => buildConversationTurns(messages, questions, liveSubagents), [messages, questions, liveSubagents]);
   const derivedSubagents = useMemo(() => deriveSubagents(messages), [messages]);
   const teams = useMemo(() => deriveTeams(messages), [messages]);
   const changes = useMemo(() => aggregateFileChanges(messages), [messages]);
@@ -892,7 +915,7 @@ export function ChatView({
   const handleSelectArtifact = useCallback((artifact: SessionArtifact, sourceOnly = false) => {
     const current = workspaceViewRef.current;
     if (current === "tool") pushWorkspaceFrame();
-    if (!sourceOnly && sessionId && browserPanel?.artifacts !== false && /\.html?$/i.test(artifact.path) && "__TAURI_INTERNALS__" in window) {
+    if (!sourceOnly && !artifact.restoredCopy && sessionId && browserPanel?.artifacts !== false && /\.html?$/i.test(artifact.path) && "__TAURI_INTERNALS__" in window) {
       setBrowserRequest({ sessionId, kind: "artifact", path: artifact.path, sequence: ++previewSequence.current });
       transitionWorkspace("browser");
       return;
@@ -1222,7 +1245,7 @@ export function ChatView({
                       onOpenTool={handleOpenTool}
                       onOpenArtifact={handleSelectArtifact}
                       findQuery={findOpen ? findQuery : undefined}
-                      edit={sessionId && m.role === "user" && m.complete && !inheritedIds.has(m.id) ? {
+                      edit={sessionId && m.role === "user" && !m.continuationOf && m.complete && !inheritedIds.has(m.id) ? {
                         active: editingMessage?.sessionId === sessionId && editingMessage.messageId === m.id,
                         sendDisabled: inlineSendDisabled,
                         onOpen: () => { pauseFollowing(); setEditingMessage({ sessionId, messageId: m.id }); },
@@ -1249,7 +1272,7 @@ export function ChatView({
                           || !apiReady || !workspace.available || workspace.busy || replacingTurn || sendNowPending
                           || live.control?.phase === "pausing" || live.control?.phase === "stopping"
                           || awaitingDecision || awaitingQuestion || awaitingPlan) return false;
-                        return onSend(prompt, []);
+                        return onSend("核对并继续", [], undefined, prompt, m.promptId);
                       } : undefined}
                       compactIdentity={m.role === "assistant" && messages[idx - 1]?.role === "assistant" && !execution}
                       latest={isLastAssistant || idx > latestQuestionIndex && forkTargets.has(m.id)}
@@ -1295,7 +1318,7 @@ export function ChatView({
         onRewind: hasContent || undoableEmptySession === sessionId ? () => setHistoryAction("rewind") : undefined,
         onFork: hasContent && onForked ? () => { void startContinuation(); } : undefined,
       }} historyDisabled={historyDisabled || replacingTurn || continuationPending || retryBlocked}
-      summary={{ searchable, hasContent, changeCount: changes.totalFiles, artifactCount: artifacts.length,
+      summary={{ searchable, hasContent, changeCount: changes.totalFiles,
         hasPlan: hasVisiblePlan, planCompleted: plan?.entries.filter(e => e.status === "completed").length ?? 0,
         planTotal: plan?.entries.length ?? 0, subagentCount,
         runningSubagents: collaboration.filter(a => a.status === "running" || a.status === "in_progress").length,
@@ -1393,6 +1416,10 @@ export function ChatView({
         </div>
         <div className="chatview__footer" ref={trayAttentionRef}>
           {sessionId && <SessionInteractionNotice sessionId={sessionId} />}
+          {streaming && !control && !planOpen && !awaitingPlan && activePlanEntry && <div className="chatview__plan-summary">
+            <span title={activePlanEntry.content}>正在执行 · {activePlanEntry.content}</span>
+            <button type="button" className="btn btn--ghost" onClick={() => openWorkspace("plan")}>查看计划</button>
+          </div>}
           {/* Inline permission / question cards: session-scoped, never block sidebar. */}
           {attentionItems.length > 1 && <div className="chatview__attention-tabs" role="group" aria-label="待处理事项">
             {attentionItems.map(item => <button type="button" key={item.kind}

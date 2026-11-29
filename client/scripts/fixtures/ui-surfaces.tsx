@@ -692,6 +692,11 @@ Object.assign(window, {
           agents = [...agents, entry]; return entry;
         }
         case "plugins_list": return { plugins: extensionPlugins };
+        case "plugins_open_source": {
+          if (!extensionPlugins.some(plugin => plugin.id === args.pluginId)) throw new Error("未知插件");
+          Object.assign(window, { reviewOpenedPlugin: args.pluginId });
+          return;
+        }
         case "plugins_action": {
           if (["uninstall", "remove"].includes(args.action.type)) {
             if (query.get("pluginRemoveFailure") === "1" && !extensionAttempts.removePlugin) { extensionAttempts.removePlugin = 1; return {status:"internal_error",message:"隔离验收：插件目录暂时不可写，安装记录保留"}; }
@@ -797,9 +802,13 @@ function ConversationLayoutFixture() {
         onSelect={(id) => { useSessionStore.getState().setSession(id); useSessionsStore.setState({ currentSessionId: id }); }} />
       <SidebarResizeHandle layout={layout} />
       <main className="app__main">
-        <ChatView onSend={(text, attachments) => {
-          (window as any).workbenchCalls.push({command:"review_send",args:{sessionId,text,attachments}});
-          if (sessionId) useSessionStore.getState().resumeSession(sessionId);
+        <ChatView onSend={(text, attachments, _queueItemId, promptTextOverride, continuationOf) => {
+          (window as any).workbenchCalls.push({command:"review_send",args:{sessionId,text,attachments,promptTextOverride,continuationOf}});
+          if (sessionId) {
+            const transcript = useSessionStore.getState();
+            transcript.resumeSession(sessionId);
+            if (continuationOf) transcript.pushUser(text, attachments, sessionId, promptTextOverride, continuationOf);
+          }
           return true;
         }} onSendNow={async (text, attachments, queueItemId) => {
           (window as any).workbenchCalls.push({command:"review_send_now",args:{sessionId,text,attachments,queueItemId}});

@@ -224,6 +224,13 @@ async fn service_failure_stops_one_pass_and_later_retries_recover() {
     assert_eq!(embed_missing_chunks(&index, provider.as_ref()).await, 0);
     assert_eq!(provider.inputs.lock().unwrap().len(), 1);
     provider.fail.store(false, Ordering::Release);
+    let (_, index) = setup(dir.path());
+    assert_eq!(embed_missing_chunks(&index, provider.as_ref()).await, 0);
+    assert_eq!(provider.inputs.lock().unwrap().len(), 1);
+    rusqlite::Connection::open(dir.path().join("index.sqlite"))
+        .unwrap()
+        .execute("UPDATE embedding_service_retry SET due_at = 0", [])
+        .unwrap();
     assert_eq!(embed_missing_chunks(&index, provider.as_ref()).await, 65);
     assert!(index.chunks_without_embeddings().unwrap().is_empty());
 }

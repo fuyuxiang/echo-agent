@@ -377,7 +377,7 @@ export function ToolSidePanel({
     setPinned((current) => !current);
   }, []);
 
-  const views = defaultViews({ hasChanges });
+  const views = defaultViews({ hasChanges, artifactCount: artifacts.length });
   const showToolDetail = mode === "tool";
   const runtimeView = Boolean(details) && (view === "plan" || view === "subagents" || view === "teams" || view === "changes");
   const listView = !showToolDetail && (view === "artifacts" || view === "fileTree");

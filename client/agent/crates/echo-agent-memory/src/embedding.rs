@@ -26,6 +26,17 @@ impl std::fmt::Display for MemoryPolicyError {
 }
 impl std::error::Error for MemoryPolicyError {}
 
+#[derive(Debug)]
+pub(crate) struct EmbeddingInputRejected;
+
+impl std::fmt::Display for EmbeddingInputRejected {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("embedding provider rejected an input or payload size")
+    }
+}
+
+impl std::error::Error for EmbeddingInputRejected {}
+
 /// Check a contiguous slice of the request. The offset binds each text to
 /// its original candidate even when the provider splits or retries a batch.
 pub type MemoryRequestPermit =
@@ -73,6 +84,11 @@ pub trait EmbeddingProvider: Send + Sync {
 
     /// The dimensionality of the embedding vectors.
     fn dimensions(&self) -> usize;
+
+    /// Maximum number of documents in one background inference deadline.
+    fn indexing_batch_size(&self) -> usize {
+        32
+    }
 
     /// Stable identity of the embedding space used for cache invalidation.
     /// Providers may override this when the endpoint is part of model identity.
@@ -173,6 +189,12 @@ impl EmbeddingProvider for ConfiguredEmbeddingProvider {
         match self {
             Self::Api(p) => p.dimensions(),
             Self::Local(p) => p.dimensions(),
+        }
+    }
+    fn indexing_batch_size(&self) -> usize {
+        match self {
+            Self::Api(p) => p.indexing_batch_size(),
+            Self::Local(p) => p.indexing_batch_size(),
         }
     }
     fn fingerprint(&self) -> String {
@@ -292,14 +314,14 @@ impl EmbeddingProvider for ApiEmbeddingProvider {
         permit: MemoryRequestPermit,
     ) -> Result<Vec<Vec<f32>>, Box<dyn std::error::Error>> {
         let previous = self.request_permit.clone();
-        let provider = self
-            .clone()
-            .with_request_permit(std::sync::Arc::new(move |offset, texts| {
-                if let Some(previous) = &previous {
-                    previous(offset, texts)?;
-                }
-                permit(offset, texts)
-            }));
+        let provider =
+            self.clone()
+                .with_request_permit(std::sync::Arc::new(move |offset, texts| {
+                    if let Some(previous) = &previous {
+                        previous(offset, texts)?;
+                    }
+                    permit(offset, texts)
+                }));
         provider.embed_batch(texts).await
     }
     #[tracing::instrument(name = "memory.embed_batch", skip_all, fields(batch_size = texts.len()))]
@@ -423,16 +445,33 @@ impl EmbeddingProvider for ApiEmbeddingProvider {
 
                 // Retry on 429 (rate limit) or 5xx (server error)
                 if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-                    last_err = format!(
-                        "HTTP {status}: {}",
-                        response.text().await.unwrap_or_default()
-                    );
+                    last_err = format!("HTTP {status}");
                     continue;
                 }
 
                 // Non-retryable error (4xx other than 429)
                 let body = response.text().await.unwrap_or_default();
-                return Err(format!("embedding API error {status}: {body}").into());
+                if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE
+                    || (status == reqwest::StatusCode::BAD_REQUEST
+                        || status == reqwest::StatusCode::UNPROCESSABLE_ENTITY)
+                        && serde_json::from_str::<serde_json::Value>(&body)
+                            .ok()
+                            .and_then(|value| {
+                                value
+                                    .pointer("/error/code")
+                                    .and_then(|code| code.as_str())
+                                    .map(str::to_owned)
+                            })
+                            .is_some_and(|code| {
+                                matches!(
+                                    code.as_str(),
+                                    "context_length_exceeded" | "input_too_long" | "invalid_input"
+                                )
+                            })
+                {
+                    return Err(EmbeddingInputRejected.into());
+                }
+                return Err(format!("embedding API error {status}").into());
             }
 
             if !success {

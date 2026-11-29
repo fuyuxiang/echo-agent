@@ -612,7 +612,7 @@ pub(crate) fn require_local_project(project_id: &str) -> Result<(), String> {
         .ok_or_else(|| "关联的本地项目已删除或尚未保存".into())
 }
 
-fn load_local_project(project_id: &str) -> Result<Option<Value>, String> {
+pub(crate) fn load_local_project(project_id: &str) -> Result<Option<Value>, String> {
     validate_project_id(project_id)?;
     let _guard = access()
         .lock()
@@ -701,6 +701,154 @@ pub(crate) fn automation_context(project_id: &str) -> Result<String, String> {
         load_local_project(project_id)?.ok_or("定时工作关联的项目已删除，请重新选择项目后运行")?;
     let metadata = crate::meta::read_state();
     build_automation_context(&project, metadata.session_status_map())
+}
+
+pub(crate) fn weekly_report_context(
+    project_id: &str,
+    through: chrono::DateTime<chrono::Local>,
+    report_sessions: &HashSet<&str>,
+) -> Result<String, String> {
+    let project = load_local_project(project_id)?.ok_or("周报关联的项目已删除，请重新选择项目")?;
+    let metadata = crate::meta::read_state();
+    build_weekly_report_context(
+        &project,
+        metadata.session_status_map(),
+        through,
+        report_sessions,
+    )
+}
+
+fn build_weekly_report_context(
+    project: &Value,
+    lifecycles: &HashMap<String, crate::meta::SessionLifecycle>,
+    through: chrono::DateTime<chrono::Local>,
+    report_sessions: &HashSet<&str>,
+) -> Result<String, String> {
+    use chrono::Datelike;
+
+    let today = through.date_naive();
+    let start = today - chrono::Duration::days(today.weekday().num_days_from_monday().into());
+    let in_week = |time: &chrono::DateTime<chrono::FixedOffset>| {
+        *time <= through && time.with_timezone(&chrono::Local).date_naive() >= start
+    };
+    let field = |value: &Value, key: &str| bounded_report_field(value, key);
+    let timestamp = |item: &Value, key: &str| {
+        item.get(key)
+            .and_then(Value::as_str)
+            .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+    };
+    let reports_from_project = project
+        .get("conversations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("projectWeeklyReport").and_then(Value::as_bool) == Some(true))
+        .filter_map(|item| item.get("sessionId").and_then(Value::as_str))
+        .collect::<HashSet<_>>();
+    let mut sources = Vec::new();
+    let mut included_sessions = HashSet::new();
+    for kind in ["tasks", "conversations", "assets", "activity", "decisions"] {
+        let Some(records) = project.get(kind).and_then(Value::as_array) else {
+            continue;
+        };
+        for item in records {
+            let session = item.get("sessionId").and_then(Value::as_str);
+            let source_session =
+                session.or_else(|| item.get("sourceSessionId").and_then(Value::as_str));
+            if source_session
+                .is_some_and(|id| report_sessions.contains(id) || reports_from_project.contains(id))
+                || session.is_some_and(|id| included_sessions.contains(id))
+            {
+                continue;
+            }
+            let lifecycle = session.and_then(|id| lifecycles.get(id));
+            let lifecycle_time = lifecycle
+                .and_then(|entry| chrono::DateTime::parse_from_rfc3339(&entry.updated_at).ok());
+            let session_state = lifecycle_time
+                .filter(|time| *time <= through)
+                .and(lifecycle);
+            let accepted = timestamp(item, "acceptedAt");
+            let updated = timestamp(item, "updatedAt");
+            let timestamp = ["updatedAt", "acceptedAt", "createdAt"]
+                .iter()
+                .filter_map(|key| timestamp(item, key))
+                .chain(lifecycle_time)
+                .filter(in_week)
+                .max();
+            let Some(time) = timestamp else { continue };
+            let edited_after_cutoff = updated.is_some_and(|time| time > through);
+            let detail = match kind {
+                "tasks" => serde_json::json!({
+                    "type":"任务", "title": field(item,"title"),
+                    "description": (!edited_after_cutoff).then(|| field(item,"description")),
+                    "status": (!edited_after_cutoff && !accepted.is_some_and(|time| time > through)
+                        && !lifecycle_time.is_some_and(|time| time > through)).then(|| field(item,"status")),
+                    "sessionState": session_state.map(|entry| entry.status.as_str()),
+                    "acceptedThisWeek": accepted.as_ref().is_some_and(in_week)
+                }),
+                "conversations" => {
+                    serde_json::json!({"type":"项目对话", "title":field(item,"title"), "sessionState":session_state.map(|entry| entry.status.as_str())})
+                }
+                "assets" if !edited_after_cutoff => {
+                    serde_json::json!({"type":"登记的项目文件", "name":field(item,"name"), "purpose":field(item,"purpose")})
+                }
+                "activity" => {
+                    serde_json::json!({"type":"项目动态", "kind":field(item,"kind"), "content":field(item,"content")})
+                }
+                "decisions"
+                    if !edited_after_cutoff
+                        && item.get("status").and_then(Value::as_str) == Some("active") =>
+                {
+                    serde_json::json!({"type":"已确认决定", "content":field(item,"content"), "rationale":field(item,"rationale")})
+                }
+                _ => continue,
+            };
+            if let Some(session) = session.filter(|_| matches!(kind, "tasks" | "conversations")) {
+                included_sessions.insert(session);
+            }
+            let id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .or(session)
+                .unwrap_or_default();
+            sources.push((time, detail, id));
+        }
+    }
+    sources.sort_by_key(|source| std::cmp::Reverse(source.0));
+    let total = sources.len();
+    let mut evidence = format!(
+        "项目：{}\n周期：{start} 至 {}\n项目目标：{}\n资料范围：当前项目在本周期的本机登记记录。文件条目仅证明登记。状态缺失表示无法核验截止时点的状态。\n",
+        field(project,"name"), through.format("%Y-%m-%d %H:%M %:z"), field(project,"description")
+    );
+    let mut included = 0;
+    for (time, data, id) in sources.into_iter().take(160) {
+        let line = format!(
+            "[{}] {} {} {}\n",
+            included + 1,
+            time.to_rfc3339(),
+            serde_json::to_string(&id).map_err(|error| error.to_string())?,
+            data
+        );
+        if evidence.len() + line.len() > 72 * 1024 {
+            break;
+        }
+        evidence.push_str(&line);
+        included += 1;
+    }
+    evidence.push_str(&format!(
+        "本周期匹配 {total} 条记录，提供最近 {included} 条。只引用实际提供的记录编号。"
+    ));
+    Ok(evidence)
+}
+
+fn bounded_report_field(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .chars()
+        .take(800)
+        .collect()
 }
 
 fn build_automation_context(
@@ -1031,6 +1179,91 @@ mod tests {
         validate_selected_assets, write_to, MAX_BYTES,
     };
     use serde_json::json;
+
+    #[test]
+    fn weekly_report_includes_only_current_week_and_project_records() {
+        use chrono::{Local, TimeZone};
+        let date = |day, hour| Local.with_ymd_and_hms(2026, 11, day, hour, 0, 0).unwrap();
+        let project = json!({
+            "name": "weekly-label",
+            "instructions": "out-of-scope-instructions",
+            "connectors": [{"name": "external-connector"}],
+            "tasks": [
+                {"title":"old-sunday", "createdAt":date(22, 23).to_rfc3339()},
+                {"title":"this-monday", "createdAt":date(23, 0).to_rfc3339(), "acceptedAt":date(24, 0).to_rfc3339()},
+                {"title":"future-today", "createdAt":date(26, 18).to_rfc3339()}
+            ],
+            "activity": [{"kind":"comment","content":"weekly-comment","createdAt":date(25, 9).to_rfc3339()}],
+            "assets": [{"name":"registered-asset","path":"/outside/must-not-leak","createdAt":date(26, 9).to_rfc3339()}]
+        });
+        let evidence = super::build_weekly_report_context(
+            &project,
+            &Default::default(),
+            date(26, 12),
+            &Default::default(),
+        )
+        .unwrap();
+        for allowed in [
+            "weekly-label",
+            "this-monday",
+            "weekly-comment",
+            "registered-asset",
+            "\"acceptedThisWeek\":true",
+        ] {
+            assert!(evidence.contains(allowed), "{allowed}");
+        }
+        for excluded in [
+            "old-sunday",
+            "future-today",
+            "out-of-scope-instructions",
+            "external-connector",
+            "must-not-leak",
+        ] {
+            assert!(!evidence.contains(excluded), "{excluded}");
+        }
+    }
+
+    #[test]
+    fn weekly_report_omits_future_state_and_deduplicates_conversations() {
+        use chrono::{Local, TimeZone};
+        let date = |hour| Local.with_ymd_and_hms(2026, 11, 26, hour, 0, 0).unwrap();
+        let project = json!({
+            "name": "project",
+            "tasks": [
+                {"id":"task", "sessionId":"active", "title":"deliverable", "createdAt":date(9).to_rfc3339(), "acceptedAt":date(13).to_rfc3339(), "status":"completed"},
+                {"sessionId":"marked-report", "title":"generated report task", "createdAt":date(9).to_rfc3339()},
+                {"sessionId":"ledger-report", "title":"report known to scheduler", "createdAt":date(9).to_rfc3339()}
+            ],
+            "conversations": [
+                {"sessionId":"active", "title":"duplicate", "createdAt":date(9).to_rfc3339()},
+                {"sessionId":"marked-report", "title":"generated report conversation", "createdAt":date(9).to_rfc3339(), "projectWeeklyReport":true},
+                {"sessionId":"reference", "title":"reference conversation", "createdAt":date(11).to_rfc3339()}
+            ]
+        });
+        let lifecycles = std::collections::HashMap::from([(
+            "active".into(),
+            crate::meta::SessionLifecycle {
+                status: "completed".into(),
+                updated_at: date(13).to_rfc3339(),
+            },
+        )]);
+        let reports = std::collections::HashSet::from(["ledger-report"]);
+        let evidence =
+            super::build_weekly_report_context(&project, &lifecycles, date(12), &reports).unwrap();
+        assert!(evidence.contains("deliverable"));
+        assert!(evidence.contains("\"sessionState\":null"));
+        assert!(evidence.contains("\"status\":null"));
+        assert!(evidence.contains("\"acceptedThisWeek\":false"));
+        assert!(evidence.contains("\"reference\""));
+        for excluded in [
+            "completed",
+            "duplicate",
+            "generated report",
+            "report known to scheduler",
+        ] {
+            assert!(!evidence.contains(excluded), "{excluded}");
+        }
+    }
 
     #[test]
     fn saved_membership_takes_precedence_over_the_original_project_reservation() {

@@ -65,7 +65,11 @@ pub async fn embed_missing_chunks(
     index: &MemoryIndex,
     provider: &dyn embedding::EmbeddingProvider,
 ) -> usize {
-    if let Err(error) = index.ensure_embedding_fingerprint(&provider.fingerprint()) {
+    let Some(_pass) = index.try_embedding_pass() else {
+        return 0;
+    };
+    let fingerprint = provider.fingerprint();
+    if let Err(error) = index.ensure_embedding_fingerprint(&fingerprint) {
         tracing::warn!(
             target: MEMORY_LOG_TARGET,
             %error,
@@ -73,7 +77,15 @@ pub async fn embed_missing_chunks(
         );
         return 0;
     }
-    let chunks = match index.embedding_candidates() {
+    match index.embedding_service_delay(&fingerprint) {
+        Ok(Some(_)) => return 0,
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(target: MEMORY_LOG_TARGET, %error, "cannot read persisted embedding backoff");
+            return 0;
+        }
+    }
+    let chunks = match index.due_embedding_candidates() {
         Ok(c) if c.is_empty() => return 0,
         Ok(c) => c,
         Err(e) => {

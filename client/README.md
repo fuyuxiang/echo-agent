@@ -111,7 +111,7 @@ flowchart LR
 | [`third-party/`](third-party/) · [`LICENSES/`](LICENSES/) | 本地维护的第三方源码及独立分发资源的许可。 |
 | [`scripts/`](scripts/) · [`docs/`](docs/) | 构建、验证、发行脚本与专题文档。 |
 
-完整调用链、模块归属、目录对照和依赖规则见 [架构与维护边界](docs/architecture.md)。
+桌面组成、Agent 运行流程和业务服务见 [EchoAgent Desktop 架构](docs/architecture.md)。
 
 插件可启用／禁用，按来源卸载受管理的安装包或移除用户配置路径。卸载前会列出同一安装包内受影响的插件，外部来源可打开目录管理。操作失败保留错误信息以便重试。
 

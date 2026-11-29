@@ -66,7 +66,8 @@ export function indexTaskArtifacts(
 ): TaskArtifact[] {
   const existing = loadTaskArtifacts();
   const retained = existing.filter((item) => item.sessionId !== sessionId);
-  const exports = existing.filter(item => item.sessionId === sessionId && item.toolCallId.startsWith("document-export:"))
+  const exports = existing.filter(item => item.sessionId === sessionId
+    && (item.restoredCopy || item.toolCallId.startsWith("document-export:")))
     .map(item => ({...item, producedAt: item.producedAt ?? item.updatedAt}));
   const next = mergeTaskArtifacts(
     taskArtifactsFromMessages(sessionId, sessionTitle, cwd, messages, Date.now(), exports),
@@ -139,7 +140,9 @@ export function mergeTaskArtifacts(...groups: TaskArtifact[][]): TaskArtifact[] 
       const previous = byKey.get(key);
       const previousTime = previous?.producedAt ?? previous?.updatedAt ?? 0;
       const itemTime = item.producedAt ?? item.updatedAt;
-      if (!previous || itemTime >= previousTime) byKey.set(key, item);
+      const latest = !previous || itemTime >= previousTime ? item : previous;
+      byKey.set(key, !latest.restoredCopy && (previous?.restoredCopy || item.restoredCopy)
+        ? { ...latest, restoredCopy: true } : latest);
     }
   }
   return [...byKey.values()].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -191,7 +194,8 @@ export async function loadSessionDocumentArtifacts(sessionId: string): Promise<S
 
 /** Restore only the clicked manual export's exact-file capability after restart. */
 export async function authorizeDocumentArtifact(sessionId: string, artifact: SessionArtifact): Promise<void> {
-  if (artifact.kind !== "document_export" || !artifact.toolCallId.startsWith("document-export:")) return;
+  // Native filesystem checks already scope restored copies to the validated backup directory.
+  if (artifact.restoredCopy || artifact.kind !== "document_export" || !artifact.toolCallId.startsWith("document-export:")) return;
   await invoke("session_export_authorize", {
     sessionId, path: artifact.authorizationPath ?? artifact.path, sha256: artifact.toolCallId.slice("document-export:".length),
   });

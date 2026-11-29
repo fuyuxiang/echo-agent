@@ -3,7 +3,7 @@ import { waitFor } from "@testing-library/react";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("../tauri-kb-reader", () => ({ isTauriAvailable: () => true }));
-import { indexTaskArtifacts, registerDocumentArtifact, loadTaskArtifacts, loadSessionDocumentArtifacts, authorizeDocumentArtifact } from "../artifact-catalog";
+import { indexTaskArtifacts, registerDocumentArtifact, loadTaskArtifacts, loadSessionDocumentArtifacts, authorizeDocumentArtifact, mergeTaskArtifacts } from "../artifact-catalog";
 import { exportOfficeDocument, officeReceiptFromRawOutput, officeInputFromToolCall } from "../document-export";
 import { mergeSessionArtifacts } from "../session-artifacts";
 import type { ChatMessage } from "@/stores/session-store";
@@ -64,6 +64,17 @@ it("canonical display keys preserve the exact native receipt path", async () => 
   mocks.invoke.mockResolvedValueOnce(undefined);
   await authorizeDocumentArtifact("s", artifact);
   expect(mocks.invoke).toHaveBeenLastCalledWith("session_export_authorize", {sessionId:"s",path:rawPath,sha256:receipt.sha256});
+});
+
+it("preserves the backup copy when a native receipt refers to the same file", async () => {
+  const path = "/synthetic/restored-artifacts/copy/file-report.docx";
+  const exported = registerDocumentArtifact({ ...receipt, path }, "s", "报告", "/missing");
+  const restored = { ...exported, restoredCopy: true as const, producedAt: 0, updatedAt: 0 };
+  expect(mergeTaskArtifacts([restored], [exported])[0]).toMatchObject({ path, restoredCopy: true });
+  const [artifact] = mergeSessionArtifacts([restored, exported]);
+  expect(artifact).toMatchObject({ path, restoredCopy: true });
+  await authorizeDocumentArtifact("s", artifact);
+  expect(mocks.invoke).not.toHaveBeenCalled();
 });
 
 it("reindexing old writes or deletes preserves the newer native receipt and its authorization", () => {

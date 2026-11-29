@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), unlisten: vi
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, isTauri: () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 
-import { appUpdateErrorStage, friendlyUpdateError, installAppUpdate } from "../app-updater";
+import { appUpdateErrorStage, friendlyUpdateError, downloadAppUpdate, installAppUpdate } from "../app-updater";
 
 describe("native update error contract", () => {
   beforeEach(() => {
@@ -17,6 +17,9 @@ describe("native update error contract", () => {
     mocks.invoke.mockRejectedValue(error);
     await expect(installAppUpdate("0.3.12")).rejects.toEqual(error);
     expect(mocks.invoke).toHaveBeenCalledWith("app_update_install", { expectedVersion: "0.3.12" });
+    expect(mocks.listen).not.toHaveBeenCalled();
+    await expect(downloadAppUpdate("0.3.12")).rejects.toEqual(error);
+    expect(mocks.invoke).toHaveBeenLastCalledWith("app_update_download", { expectedVersion: "0.3.12" });
     expect(mocks.unlisten).toHaveBeenCalledOnce();
     expect(appUpdateErrorStage(error, "download")).toBe("check");
     expect(friendlyUpdateError(error)).toBe(error.message);

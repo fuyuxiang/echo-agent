@@ -66,6 +66,10 @@ export interface WorkflowLibrarySnapshot {
   automaticLearning?: boolean;
 }
 
+export function workflowResolveWorkspace(cwd: string): Promise<string> {
+  return invoke("workflow_skills_resolve_workspace", { cwd });
+}
+
 export interface WorkflowSave {
   workflowId?: string;
   expectedLatest?: number;

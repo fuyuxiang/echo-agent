@@ -901,6 +901,7 @@ pub fn run() {
         .manage(HarnessState::default())
         .manage(desktop_tray::DesktopTray::default())
         .manage(backup::BackupState::default())
+        .manage(app_updater::AppUpdateState::default())
         .manage(Permissions::new())
         .manage(Questions::new())
         .manage(PlanApprovals::new())
@@ -977,6 +978,7 @@ pub fn run() {
             harness::commands::agent_clear_session_expert,
             // signed desktop application updates (private organization CA)
             app_updater::app_update_check,
+            app_updater::app_update_download,
             app_updater::app_update_install,
             // desktop window lifecycle preferences
             desktop_preferences::desktop_preferences_get,
@@ -1029,6 +1031,7 @@ pub fn run() {
             skill_installer::skills_install_package,
             skill_installer::skills_uninstall_package,
             workflow_skills::workflow_skills_list,
+            workflow_skills::workflow_skills_resolve_workspace,
             workflow_skills::workflow_skills_capture_context,
             workflow_skills::workflow_skills_workspaces,
             workflow_skills::workflow_skills_find_source,
@@ -1190,6 +1193,7 @@ pub fn run() {
             agent_admin::toggle_plan_mode,
             agent_admin::internal_reload,
             agent_admin::plugins_list,
+            agent_admin::plugins_open_source,
             agent_admin::plugins_action,
             // first-party Browser Use / Computer Use runtime and safety UI
             automation::automation_capabilities,

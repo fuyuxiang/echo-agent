@@ -397,7 +397,7 @@ export function ProjectsPanel({
   return (
     <section className="management-workspace project-management" aria-label="项目">
       <ManagementToolbar title="项目">
-        <Button ref={createButtonRef} size="compact" className="management-toolbar__action" onClick={() => showCreateProject({})}>
+        <Button ref={createButtonRef} size="compact" variant="brand" onClick={() => showCreateProject({})}>
           <AddIcon size="sm" />新建项目
         </Button>
       </ManagementToolbar>

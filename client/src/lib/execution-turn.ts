@@ -41,11 +41,16 @@ export function executionSource(message: ChatMessage, messages: ChatMessage[], s
   let current: ChatMessage | undefined = message;
   let description: string | undefined;
   while (current?.promptId && !seen.has(current.promptId)) {
-    seen.add(current.promptId);
+    const promptId: string = current.promptId;
+    seen.add(promptId);
     const turn = resolveExecutionTurn(current);
-    if (turn.origin === "user") return { description, rootPromptId: current.promptId };
     let parent: string | undefined;
-    if (turn.sourceId && turn.origin === "background_task") {
+    if (turn.origin === "user") {
+      const user: ChatMessage | undefined = current.role === "user"
+        ? current : messages.find(m => m.promptId === promptId && m.role === "user");
+      parent = user?.continuationOf;
+      if (!parent) return { description, rootPromptId: promptId };
+    } else if (turn.sourceId && turn.origin === "background_task") {
       const owner = messages.find(m => m.parts.some(p => p.kind === "tool_call" && p.toolCall.backgroundTask?.id === turn.sourceId));
       const tool = owner?.parts.find(p => p.kind === "tool_call" && p.toolCall.backgroundTask?.id === turn.sourceId);
       description ??= tool?.kind === "tool_call" ? tool.toolCall.backgroundTask?.description || tool.toolCall.title : undefined;

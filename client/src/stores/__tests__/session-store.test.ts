@@ -135,8 +135,8 @@ describe("session-store transcripts", () => {
     emitTurn(true);
     store.finishHistoryReplay("A");
     expectTimes();
-    expect(useSessionStore.getState().messages[1].startedAt).toBeUndefined();
-    expect(useSessionStore.getState().messages[1].completedAt).toBeUndefined();
+    expect(useSessionStore.getState().messages[1].startedAt).toBe(sentAt);
+    expect(useSessionStore.getState().messages[1].completedAt).toBe(endedAt);
   });
 
   it("有结束时间的历史轮次不会用该时间推断工具操作顺序", () => {
@@ -165,6 +165,25 @@ describe("session-store transcripts", () => {
     ]);
   });
 
+  it("冷回放保留续做动作和原问题的关联", () => {
+    const store = useSessionStore.getState();
+    store.setSession("A");
+    store.beginHistoryReplay("A");
+    store.applyUpdate({
+      ...userChunk({ type: "text", text: "请完成原报告" }, "A"),
+      _meta: { promptId: "original", promptIndex: 0, isReplay: true },
+    });
+    store.applyUpdate({
+      ...userChunk({ type: "text", text: "继续任务。", _meta: { displayText: "续做原任务", desktopContinuationOf: "original" } }, "A"),
+      _meta: { promptId: "resume", promptIndex: 1, isReplay: true },
+    });
+    store.finishHistoryReplay("A");
+    expect(useSessionStore.getState().messages).toMatchObject([
+      { role: "user", promptId: "original", parts: [{ kind: "text", text: "请完成原报告" }] },
+      { role: "user", promptId: "resume", continuationOf: "original", parts: [{ kind: "text", text: "续做原任务" }] },
+    ]);
+  });
+
   it("旧消息和没有持久结束时间的轮次不以渲染器的时间补齐", () => {
     const store = useSessionStore.getState();
     store.setSession("A");
@@ -186,6 +205,18 @@ describe("session-store transcripts", () => {
     store.applyUpdate({ __sessionId: "A", sessionUpdate: "turn_completed", prompt_id: "live",
       stop_reason: "end_turn", _meta: { agentTimestampMs: endedAt } });
     expect(useSessionStore.getState().messages.find(message => message.id === reply.id)).toMatchObject({ endedAt });
+  });
+
+  it("旧回合只有发送时间时不会制造结束时间", () => {
+    const store = useSessionStore.getState();
+    store.setSession("A");
+    const meta = { promptId: "historical", isReplay: true, promptIndex: 0 };
+    const sentAt = Date.UTC(2026, 0, 1);
+    store.applyUpdate({ ...userChunk({ type: "text", text: "旧请求" }, "A"), _meta: { ...meta, agentTimestampMs: sentAt } });
+    store.applyUpdate({ ...chunk("旧回复", "A"), _meta: meta });
+    store.applyUpdate({ __sessionId: "A", sessionUpdate: "turn_completed", prompt_id: meta.promptId, stop_reason: "end_turn", _meta: meta });
+    expect(useSessionStore.getState().messages[1]).toMatchObject({ startedAt: sentAt, complete: true });
+    expect(useSessionStore.getState().messages[1].completedAt).toBeUndefined();
   });
 
   it.each([false, true])("真实 Runtime 无 phase 的成果在工具、切换会话和中止后仍可阅读及导出：回放=%s", isReplay => {

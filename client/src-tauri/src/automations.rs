@@ -129,6 +129,8 @@ pub struct Automation {
     /// Resolve the current local project instructions at each run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_weekly_report: Option<bool>,
     pub id: String,
     pub name: String,
     /// The prompt to send when this automation fires.
@@ -198,6 +200,12 @@ pub struct Automation {
     pub created_at: String,
 }
 
+impl Automation {
+    fn is_project_weekly_report(&self) -> bool {
+        self.project_id.is_some() && self.project_weekly_report == Some(true)
+    }
+}
+
 fn default_status() -> String {
     "ACTIVE".into()
 }
@@ -215,6 +223,8 @@ pub struct AutomationExecutionSummary {
     pub prompt: String,
     pub new_session_each_run: bool,
     pub permission_mode: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_weekly_report: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_skill: Option<WorkflowBinding>,
 }
@@ -337,6 +347,8 @@ pub struct AutomationSnapshot {
 pub struct AutomationUpdateEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_weekly_report: bool,
     pub phase: String,
     pub automation_id: String,
     pub automation_name: String,
@@ -413,6 +425,7 @@ fn run_update_event(
     };
     AutomationUpdateEvent {
         project_id: automation.project_id.clone(),
+        project_weekly_report: automation.is_project_weekly_report(),
         current_model_id,
         prompt_id,
         phase: phase.into(),
@@ -927,6 +940,7 @@ fn append_run_started(
             prompt: automation.prompt.clone(),
             new_session_each_run: automation.new_session_each_run,
             permission_mode: automation.permission_mode.clone(),
+            project_weekly_report: automation.is_project_weekly_report(),
             workflow_skill: automation.workflow_skill.clone(),
         }),
         cwd: Some(cwd.to_string_lossy().into_owned()),
@@ -1554,6 +1568,7 @@ fn completion_for_record(record: &AutomationRunRecord) -> AutomationCompletion {
                 .automation_snapshot
                 .as_ref()
                 .and_then(|a| a.project_id.clone()),
+            project_weekly_report: is_weekly_report_record(record),
             current_model_id: None,
             prompt_id: record.prompt_id.clone(),
             phase: "finished".into(),
@@ -2788,7 +2803,11 @@ fn claim_due(store: &mut AutomationStore, now: DateTime<Local>) -> Vec<Automatio
 }
 
 fn first_cwd(a: &Automation) -> Option<String> {
-    a.cwds.first().cloned()
+    if a.is_project_weekly_report() {
+        None
+    } else {
+        a.cwds.first().cloned()
+    }
 }
 
 fn normalize_authorized_cwds(
@@ -3119,7 +3138,8 @@ fn save_automation_in_store(
         // Scheduler metadata can advance while an editor is suspended.
         automation.created_at = existing.created_at.clone();
         automation.last_run_at = existing.last_run_at.clone();
-        automation.workflow_skill = if automation.cwds.first() == existing.cwds.first()
+        automation.workflow_skill = if !automation.is_project_weekly_report()
+            && automation.cwds.first() == existing.cwds.first()
             && automation.project_id == existing.project_id
         {
             existing.workflow_skill.clone()
@@ -3129,6 +3149,7 @@ fn save_automation_in_store(
         // A stale/suspended editor must not rewind a reset or inject another
         // task's session. Workspace and authority changes start a fresh chain.
         let reset = automation.new_session_each_run != existing.new_session_each_run
+            || automation.is_project_weekly_report() != existing.is_project_weekly_report()
             || automation.project_id != existing.project_id
             || automation.cwds != existing.cwds
             || automation.permission_mode != existing.permission_mode
@@ -3939,6 +3960,9 @@ pub fn automations_set_workflow_skill(
     }
     let binding = match (workflow_id, version) {
         (Some(workflow_id), Some(number)) => {
+            if before.is_project_weekly_report() {
+                return Err("项目周报使用本项目的登记记录，不能绑定执行流程".into());
+            }
             let cwd = match before.cwds.first() {
                 Some(cwd) => PathBuf::from(cwd),
                 None => match state.cwd.lock().unwrap().clone() {
@@ -3975,6 +3999,7 @@ pub fn automations_set_workflow_skill(
         if task.workflow_skill != expected
             || task.cwds != before.cwds
             || task.project_id != before.project_id
+            || task.project_weekly_report != before.project_weekly_report
             || task.model_id != before.model_id
         {
             return Err("任务配置已变更，请刷新后重试".into());
@@ -4027,6 +4052,13 @@ pub fn automations_save(
     let now = now_local().to_rfc3339();
     let mut final_automation = automation;
     final_automation.id = id.clone();
+    if final_automation.project_weekly_report.is_none() {
+        final_automation.project_weekly_report = store
+            .automations
+            .iter()
+            .find(|existing| existing.id == id)
+            .and_then(|existing| existing.project_weekly_report);
+    }
     if final_automation.created_at.is_empty() {
         final_automation.created_at = now;
     }
@@ -4042,8 +4074,27 @@ pub fn automations_save(
     final_automation.name = final_automation.name.trim().to_string();
     final_automation.prompt = final_automation.prompt.trim().to_string();
     blank_to_none(&mut final_automation.project_id);
+    if final_automation.project_weekly_report == Some(true) && final_automation.project_id.is_none()
+    {
+        return Err("项目周报必须关联项目".into());
+    }
     if let Some(project_id) = final_automation.project_id.as_deref() {
-        crate::projects::automation_context(project_id)?;
+        if final_automation.is_project_weekly_report() {
+            crate::projects::load_local_project(project_id)?
+                .ok_or("周报关联的项目已删除，请重新选择项目")?;
+            final_automation.new_session_each_run = true;
+            final_automation.recover_after_interruption = false;
+            final_automation.permission_mode = default_permission_mode();
+            final_automation.skills.clear();
+            final_automation.connector_ids.clear();
+            final_automation.cwds.clear();
+            final_automation.workflow_skill = None;
+            final_automation.expert_id = None;
+            final_automation.expert_name = None;
+            final_automation.expert_path = None;
+        } else {
+            crate::projects::automation_context(project_id)?;
+        }
     }
     final_automation.cwds = normalize_authorized_cwds(
         &app.state::<crate::shell_fs::FilesystemAccess>(),
@@ -4310,6 +4361,9 @@ async fn execute_automation_run(
     }
     let recovery = record_recovery(&record_id);
     let dispatch = match &recovery {
+        Ok(Some(_)) if automation.is_project_weekly_report() => {
+            Err("周报运行已中断。请从项目中重新生成周报。".into())
+        }
         Ok(Some((_, model_id))) => crate::harness::commands::resolve_automation_model_id(
             Some(&app),
             &app.state::<HarnessState>(),
@@ -4318,7 +4372,7 @@ async fn execute_automation_run(
         Ok(None) => async {
             let context = tokio::time::timeout(
                 std::time::Duration::from_secs(30),
-                resolve_execution_context(&tx, &automation, &cwd),
+                resolve_execution_context(&tx, &automation, &cwd, &record_id),
             )
             .await
             .map_err(|_| "读取自动化项目、技能或连接器配置超时，请重试")??;
@@ -4628,7 +4682,8 @@ async fn run_automation_once(
     crate::legacy_workspace::ensure_workspace_available(cwd)?;
     let recovering = recovery_session.is_some();
     let reasoning_effort = automation.model_is_thinking.then_some("high");
-    let full_access = !recovering && automation.permission_mode == "fullAccess";
+    let weekly_report = automation.is_project_weekly_report();
+    let full_access = !recovering && !weekly_report && automation.permission_mode == "fullAccess";
     let id = uuid::Uuid::now_v7();
     let prompt_id = if recovering {
         format!("{RECOVERY_PROMPT_PREFIX}{id}")
@@ -4637,6 +4692,7 @@ async fn run_automation_once(
     };
     let existing = match recovery_session {
         Some(session_id) => Some(session_id.to_string()),
+        None if weekly_report => None,
         None => match dedicated_session_for_run(automation)? {
             Some(session)
                 if crate::projects::session_project_id(&session)?.as_deref()
@@ -4753,7 +4809,7 @@ async fn run_automation_once(
                 admission = Some(HostPromptAdmission::begin(&session_id, &prompt_id)?);
                 record_run_session(record_id, &session_id, &prompt_id)?;
             }
-            bind_dedicated_session(automation, &session_id)
+            if weekly_report { Ok(()) } else { bind_dedicated_session(automation, &session_id) }
         },
         |reset_error| {
             let reason = format!(
@@ -4795,7 +4851,11 @@ async fn run_automation_once(
             .insert(session_id.clone());
     }
     drop(permission_guard);
-    if let (Some(expert_id), Some(expert_name)) = (&automation.expert_id, &automation.expert_name) {
+    if let (false, Some(expert_id), Some(expert_name)) = (
+        weekly_report,
+        &automation.expert_id,
+        &automation.expert_name,
+    ) {
         let _ = crate::meta::set_expert(
             &session_id,
             crate::meta::ExpertBinding {
@@ -4815,6 +4875,7 @@ async fn run_automation_once(
         crate::harness::agent_runtime::AutomationPromptOptions {
             checkpoint: automation.recover_after_interruption,
             recovering,
+            project_report: weekly_report,
             pinned_workflow_id: automation
                 .workflow_skill
                 .as_ref()
@@ -4940,7 +5001,34 @@ async fn resolve_execution_context(
     tx: &echo_agent_acp::AcpAgentTx,
     automation: &Automation,
     cwd: &Path,
+    record_id: &str,
 ) -> Result<AutomationExecutionContext, String> {
+    if let (true, Some(project_id)) = (
+        automation.is_project_weekly_report(),
+        automation.project_id.as_deref(),
+    ) {
+        let records = read_records()?.records;
+        let record = records
+            .iter()
+            .find(|record| record.id == record_id)
+            .ok_or("周报运行记录不存在")?;
+        let through = chrono::DateTime::parse_from_rfc3339(&record.started_at)
+            .map_err(|_| "周报运行日期无效")?
+            .with_timezone(&Local);
+        let report_sessions = records
+            .iter()
+            .filter(|record| is_weekly_report_record(record))
+            .filter_map(|record| record.session_id.as_deref())
+            .collect();
+        return Ok(AutomationExecutionContext {
+            project_prompt: Some(crate::projects::weekly_report_context(
+                project_id,
+                through,
+                &report_sessions,
+            )?),
+            ..Default::default()
+        });
+    }
     let mut context = AutomationExecutionContext {
         project_prompt: automation
             .project_id
@@ -5020,6 +5108,17 @@ async fn resolve_execution_context(
     }
 
     Ok(context)
+}
+
+fn is_weekly_report_record(record: &AutomationRunRecord) -> bool {
+    record
+        .execution_config
+        .as_ref()
+        .is_some_and(|summary| summary.project_weekly_report)
+        || record
+            .automation_snapshot
+            .as_ref()
+            .is_some_and(Automation::is_project_weekly_report)
 }
 
 fn automation_prompt(automation: &Automation, resolved: &AutomationExecutionContext) -> String {
@@ -7533,9 +7632,24 @@ mod tests {
         assert!(moved.workflow_skill.is_none());
     }
 
+    #[test]
+    fn weekly_report_type_is_explicit_even_for_legacy_default_labels() {
+        let mut automation = test_automation();
+        automation.project_id = Some("project".into());
+        automation.name = "项目周报".into();
+        automation.prompt = "汇总本周项目进展、交付成果和待处理事项，生成项目周报。".into();
+        automation.cwds = vec!["/workspace".into()];
+        assert!(!automation.is_project_weekly_report());
+        assert_eq!(first_cwd(&automation).as_deref(), Some("/workspace"));
+        automation.project_weekly_report = Some(true);
+        assert!(automation.is_project_weekly_report());
+        assert!(first_cwd(&automation).is_none());
+    }
+
     fn test_automation() -> Automation {
         Automation {
             project_id: None,
+            project_weekly_report: None,
             id: String::new(),
             name: String::new(),
             prompt: String::new(),

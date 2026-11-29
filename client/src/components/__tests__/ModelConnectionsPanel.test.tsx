@@ -114,7 +114,7 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(within(row).getByRole("button", { name: "查看 模型 B 的测试错误" }));
     expect(within(row).getByText("模型接口返回 429：请稍后重试")).toBeVisible();
     fireEvent.click(button);
-    expect(await within(row).findByRole("status")).toHaveTextContent(/^(不足 )?[0-9.]+s$/);
+    expect(await within(row).findByRole("status")).toHaveTextContent(/^通过 · (不足 0\.1 秒|[0-9.]+s)$/);
     expect(within(row).queryByText(/429/)).not.toBeInTheDocument();
     expect(mocks.agentsDefaultsSave).not.toHaveBeenCalled();
     expect(mocks.providersSaveConnection).not.toHaveBeenCalled();

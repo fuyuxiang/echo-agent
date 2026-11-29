@@ -487,6 +487,9 @@ export function PlanPanel({
       </div>
 
       {/* Status hints */}
+      {dirty && !hasEmptyRevision && !awaitingApproval && (
+        <p className="plan-panel__hint" role="status">计划修订待同步</p>
+      )}
       {hasEmptyRevision && (
         <div className="plan-panel__hint" role="status">
           <p>计划已清空，请新增步骤后同步修订，或放弃当前计划。空计划不会提交执行。</p>

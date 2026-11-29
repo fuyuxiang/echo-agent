@@ -510,6 +510,7 @@ export function AutomationEditPage({
   onOpenSession?: (sessionId: string) => void;
 }) {
   const needsModel = taskNeedsModelSelection(draft);
+  const weeklyReport = draft.projectWeeklyReport === true;
   const modelRecovery = modelSelectionRequired || needsModel;
   const [advancedOpen, setAdvancedOpen] = useState(false);
   useEffect(() => {
@@ -890,9 +891,9 @@ export function AutomationEditPage({
             <p>休眠、断网或完全退出会影响执行。周期任务恢复后最多合并补跑一次；一次性任务错过后可在任务详情中手动运行。</p>
           </details>
           <div className="atm-execution-summary">
-            <span title={selectedCwd}>
+            {weeklyReport ? <span>项目周报 · 每次独立生成</span> : <span title={selectedCwd}>
               工作目录：{workspaceName(draft.cwds)}
-            </span>
+            </span>}
             <span>
               模型：
               {needsModel ? "原模型已移除，请重新选择" : draft.modelId
@@ -902,9 +903,9 @@ export function AutomationEditPage({
                   )
                 : "自动选择模型"}
             </span>
-            <span>
+            {!weeklyReport && <span>
               {draft.permissionMode === "fullAccess" ? "完全访问" : "默认权限"}
-            </span>
+            </span>}
           </div>
           <button
             type="button"
@@ -918,7 +919,7 @@ export function AutomationEditPage({
           </button>
           {advancedOpen && (
             <div id={`${nameId}-advanced`} className="atm-advanced-settings">
-              <div className="atm-option-row">
+              {!weeklyReport && <><div className="atm-option-row">
                 <div>
                   <strong>每次运行都开启新会话</strong>
                   <p>
@@ -965,6 +966,7 @@ export function AutomationEditPage({
               {!selectedCwd && draft.cwds.length > 1 && (
                 <p className="atm-workspace-input__hint">请选择主工作目录，或移除附加目录后使用默认目录。</p>
               )}
+              </>}
 
               <div className="atm-prompt-toolbar">
                 {!modelRecovery && <ModelChip
@@ -974,7 +976,7 @@ export function AutomationEditPage({
                   disabled={saving}
                   onChange={(id) => set({ modelId: id })}
                 />}
-                <SkillChip
+                {!weeklyReport && <><SkillChip
                   skills={skills}
                   selected={draft.skills}
                   disabled={saving}
@@ -1001,10 +1003,11 @@ export function AutomationEditPage({
                   disabled={saving}
                   onChange={(permissionMode) => set({ permissionMode })}
                 />
+                </>}
               </div>
 
               {/* 连接器 */}
-              <ConnectorSelector
+              {!weeklyReport && <><ConnectorSelector
                 options={connectors}
                 selectedIds={draft.connectorIds}
                 onChange={(connectorIds) => set({ connectorIds })}
@@ -1015,6 +1018,7 @@ export function AutomationEditPage({
               <p className="atm-form-help">
                 默认权限下，敏感操作可能暂停并等待确认。
               </p>
+              </>}
               {/* 生效日期区间 */}
               {scheduleMode !== "once" && (
                 <>
@@ -1067,14 +1071,14 @@ export function AutomationEditPage({
                 <Switch ariaLabel="跨供应商回退" checked={draft.crossProviderFallback ?? false}
                   disabled={saving} onChange={(crossProviderFallback) => set({ crossProviderFallback })} />
               </div>
-              <div className="atm-option-row">
+              {!weeklyReport && <div className="atm-option-row">
                 <div>
                   <strong>中断后恢复汇总</strong>
                   <p>Agent 重启后可继续汇总已保存的前台命令结果。执行状态不明时需要人工核查。</p>
                 </div>
                 <Switch ariaLabel="中断后恢复汇总" checked={draft.recoverAfterInterruption ?? false}
                   disabled={saving} onChange={(recoverAfterInterruption) => set({ recoverAfterInterruption })} />
-              </div>
+              </div>}
               {draft.pushToWeChat && (
                 <div className="atm-option-row">
                   <div>

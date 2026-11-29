@@ -72,7 +72,7 @@ try {
       await page.getByRole("dialog").waitFor();
       await page.keyboard.press("Escape");
       await input.fill("当前任务的独立草稿");
-      await page.getByRole("button", { name: "编辑消息", exact: true }).click();
+      await page.getByRole("button", { name: "编辑后作为新消息发送", exact: true }).click();
       const inlineEdit = page.getByRole("form", { name: "编辑消息" });
       const inlineField = inlineEdit.getByRole("textbox", { name: "编辑消息内容" });
       assert.equal(await inlineField.inputValue(), "逐项核对内容，关闭预览后继续编辑。");

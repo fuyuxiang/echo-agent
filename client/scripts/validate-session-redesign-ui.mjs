@@ -107,7 +107,7 @@ try {
   await input.fill("暂存的补充要求");
   await page.getByRole("button",{name:"继续任务",exact:true}).click();
   assert.equal(await input.inputValue(),"暂存的补充要求");
-  assert.deepEqual(await page.evaluate(()=>window.workbenchCalls.filter(c=>c.command==="review_send").map(c=>c.args.text)),["继续"]);
+  assert.deepEqual(await page.evaluate(()=>window.workbenchCalls.filter(c=>c.command==="review_send").map(c=>c.args.text)),["续做原任务"]);
 
   // File selection, tabs and transcript drafts belong to their own session.
   await page.goto(`${base}&state=files`); await openArtifacts();

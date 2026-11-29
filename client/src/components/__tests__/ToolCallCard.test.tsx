@@ -205,7 +205,7 @@ describe("ToolCallCard", () => {
       .find((item) => item.kind === "tool_call");
     if (part?.kind !== "tool_call") throw new Error("缺少天气工具记录");
     render(<ToolCallDetailBody tc={part.toolCall} />);
-    expect(screen.getByText("失败")).toBeVisible();
+    expect(screen.getByText("连接器返回错误")).toBeVisible();
     expect(screen.getByText("天气参数无效")).toBeVisible();
   });
 

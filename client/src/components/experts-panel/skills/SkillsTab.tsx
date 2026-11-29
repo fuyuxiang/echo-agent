@@ -90,7 +90,10 @@ function RuntimeSkillRow({
         </div>
       </div>
       <div className="resource-row__actions">
-      {onManageWorkflow ? <button className="capability-button" type="button" onClick={onManageWorkflow}>管理流程</button> : <>
+      {onManageWorkflow ? <>
+        <span className="resource-switch-status">{skill.enabled ? "已启用" : "已停用"}</span>
+        <button className="capability-button" type="button" onClick={onManageWorkflow}>管理流程</button>
+      </> : <>
       <label className={`sk-toggle${mandatory ? " sk-toggle--locked" : ""}`}
         title={mandatory ? "组织强制 Skill 不能卸载" : organizationManaged
           ? skill.enabled ? "已安装" : "未安装"

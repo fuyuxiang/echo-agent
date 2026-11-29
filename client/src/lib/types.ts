@@ -982,6 +982,7 @@ export interface NotificationEntry {
 export interface Automation {
   /** Local project context resolved again by the native scheduler on each run. */
   projectId?: string;
+  projectWeeklyReport?: boolean;
   id: string;
   name: string;
   prompt: string;
@@ -1026,7 +1027,7 @@ export interface AutomationRunRecord {
   stopRequested?: boolean;
   needsAttention?: boolean;
   waitingReason?: string;
-  executionConfig?: { prompt: string; newSessionEachRun: boolean; permissionMode: AutomationPermissionMode; workflowSkill?: WorkflowBinding };
+  executionConfig?: { prompt: string; newSessionEachRun: boolean; permissionMode: AutomationPermissionMode; workflowSkill?: WorkflowBinding; projectWeeklyReport?: boolean };
   completionPending?: boolean;
   cleanup?: { status: "running" | "failed" | "completed"; error?: string };
   notificationDelivery?: string;
@@ -1056,6 +1057,7 @@ export interface AutomationSnapshot {
 /** Live lifecycle notification emitted by the native automation scheduler. */
 export interface AutomationUpdateEvent {
   projectId?: string;
+  projectWeeklyReport?: boolean;
   phase: "queued" | "running" | "sessionCreated" | "cleanup" | "finished" | string;
   automationId: string;
   automationName: string;

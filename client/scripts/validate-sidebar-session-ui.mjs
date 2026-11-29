@@ -7,8 +7,44 @@ import { createUiReviewServer, reviewChromium } from "./ui-review-runtime.mjs";
 const output = mkdtempSync(join(tmpdir(), "echo-sidebar-session-"));
 const server = await createUiReviewServer(0, { freezeMotion: false });
 let browser;
+
+async function verifyGroupedTaskPreview() {
+  const page = await browser.newPage({ viewport: { width: 1024, height: 640 } });
+  try {
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=sidebar-scroll&variant=short`, { timeout: 90000 });
+    await page.getByRole("button", { name: "按工作目录分组" }).waitFor();
+    await page.evaluate(async () => {
+      const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
+      useSessionsStore.getState().setIndependent(Array.from({ length: 28 }, (_, i) => ({
+        sessionId: `grouped-${i}`, title: `分组任务 ${i}`, cwd: i < 26 ? "/review/alpha" : "/review/beta",
+        updatedAt: new Date(1795000000000 - i * 1000).toISOString(),
+      })));
+    });
+    await page.getByRole("button", { name: "按工作目录分组" }).click();
+    const lastInFirstGroup = page.locator('[data-session-id="grouped-25"]');
+    await page.waitForFunction(() => document.querySelector('[data-session-id="grouped-25"]')?.inert === true);
+    const layout = await page.evaluate(() => {
+      const project = document.querySelector(".sidebar__list-section--projects .sidebar__section-head");
+      const sidebar = document.querySelector(".sidebar__content");
+      return { projectBottom: project.getBoundingClientRect().bottom, sidebarBottom: sidebar.getBoundingClientRect().bottom };
+    });
+    assert.ok(layout.projectBottom <= layout.sidebarBottom, "a long workspace group must leave the project heading visible");
+    const more = page.getByRole("button", { name: /^查看更多任务/ });
+    await more.focus();
+    await more.press("Enter");
+    await lastInFirstGroup.locator("button").first().focus();
+    assert.equal(await lastInFirstGroup.evaluate(row => row.inert), false);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelector('[data-session-id="grouped-25"]')?.inert === true);
+    await page.locator(".sidebar").screenshot({ path: join(output, "grouped-task-preview.png") });
+    console.log("Grouped sidebar preview passed: bounded rows, visible projects, keyboard expansion and collapse.");
+  } finally { await page.close(); }
+}
+
 try {
   browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
+  await verifyGroupedTaskPreview();
+  if (!process.argv.includes("--grouping-only")) {
   for (const theme of ["light", "dark"]) for (const width of [220, 240, 248, 264, 360, 400]) for (const fontSize of [11, 13, 18]) {
     const page = await browser.newPage({ viewport: { width: 1024, height: 1000 } });
     const errors = [];
@@ -151,6 +187,7 @@ try {
     await page.close();
   }
   console.log(`Sidebar session UI passed: readable adaptive rows, approval badges, quiet status dots, accessible tooltips, live updates, timestamps, long titles, pinned project sessions, resizing, keyboard menus and reduced motion at 220/240/248/264/360/400px, 11/13/18px fonts in light/dark themes. Screenshots: ${output}`);
+  }
 } finally {
   // Close HTTP connections while Chromium exits; pending development requests
   // must not leave either side waiting for the other during teardown.

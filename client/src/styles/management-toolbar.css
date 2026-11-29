@@ -110,10 +110,6 @@
   display: none;
 }
 
-.management-toolbar__action {
-  --button-bg: transparent;
-}
-
 @container app-main (max-width: 520px) {
   .page-toolbar.management-toolbar {
     padding-inline-end: 16px;

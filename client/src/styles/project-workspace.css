@@ -128,7 +128,8 @@
 .project-activity-entry > div { min-width:0; flex:1; }
 .project-activity-entry p { margin:0 0 .35rem; font-size:.8125rem; line-height:1.8; white-space:pre-wrap; overflow-wrap:anywhere; }
 .project-activity-entry strong { font-weight:500; }
-.project-activity-entry small { color:var(--echo-text-medium); font-size:.6875rem; }
+.project-activity-entry header { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px; margin-bottom:.35rem; }
+.project-activity-entry time { color:var(--echo-text-medium); font-size:.6875rem; }
 .project-activity-composer { display:grid; gap:.7rem; }
 .project-activity-composer label { font-size:.8125rem; }
 .project-activity-composer textarea { width:100%; resize:vertical; padding:.75rem; border-radius:.5rem; background:var(--echo-bg-primary); color:var(--echo-text-strong); border:1px solid var(--echo-border-control); font:inherit; }

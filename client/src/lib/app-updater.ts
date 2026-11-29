@@ -12,10 +12,11 @@ export interface AppUpdateCheck {
   currentVersion: string;
   checkedAt: string;
   update?: AppUpdateInfo | null;
+  downloaded?: number | null;
 }
 
 export interface AppUpdateProgress {
-  event: "started" | "progress" | "downloaded" | "installed" | "installer-started";
+  event: "started" | "progress";
   downloaded: number;
   total?: number | null;
 }
@@ -39,22 +40,29 @@ export async function checkAppUpdate(): Promise<AppUpdateCheck> {
   return invoke<AppUpdateCheck>("app_update_check");
 }
 
-export async function installAppUpdate(
+export async function downloadAppUpdate(
   expectedVersion: string,
   onProgress?: (progress: AppUpdateProgress) => void,
-): Promise<void> {
+): Promise<number> {
   if (!appUpdaterAvailable()) {
-    throw new Error("安装更新仅在 EchoAgent 桌面应用中可用");
+    throw new Error("下载更新仅在 EchoAgent 桌面应用中可用");
   }
 
   const unlisten = await listen<AppUpdateProgress>("app-update-progress", (event) => {
     onProgress?.(event.payload);
   });
   try {
-    await invoke<void>("app_update_install", { expectedVersion });
+    return await invoke<number>("app_update_download", { expectedVersion });
   } finally {
     unlisten();
   }
+}
+
+export async function installAppUpdate(expectedVersion: string): Promise<void> {
+  if (!appUpdaterAvailable()) {
+    throw new Error("安装更新仅在 EchoAgent 桌面应用中可用");
+  }
+  await invoke<void>("app_update_install", { expectedVersion });
 }
 
 export function friendlyUpdateError(error: unknown): string {
@@ -62,5 +70,5 @@ export function friendlyUpdateError(error: unknown): string {
     ? error.message : String(error);
   return raw
     .replace(/^Error:\s*/i, "")
-    .replace(/^Command app_update_(?:check|install) not found$/i, "当前安装包不支持在线更新");
+    .replace(/^Command app_update_(?:check|download|install) not found$/i, "当前安装包不支持在线更新");
 }

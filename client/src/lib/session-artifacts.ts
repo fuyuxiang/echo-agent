@@ -15,6 +15,8 @@ export interface SessionArtifact {
   status: ToolCallView["status"];
   /** Set only by the output-aware collector; absent on legacy catalog rows. */
   verifiedOutput?: true;
+  /** A user-selected backup copy that can be opened independently of the original workspace. */
+  restoredCopy?: true;
   /** Exact native receipt path; lexical display identity is never an authority. */
   authorizationPath?: string;
   /** Native export time or tool completion time, in Unix milliseconds. */
@@ -39,7 +41,7 @@ export function collectSessionArtifacts(messages: ChatMessage[], cwd?: string, c
       if (part.kind !== "tool_call") continue;
       const tc = part.toolCall;
       if (tc.status !== "completed") continue;
-      const producedAt = tc.completedAt ?? msg.completedAt ?? msg.startedAt;
+      const producedAt = tc.completedAt ?? (msg.replayed ? undefined : msg.completedAt ?? msg.startedAt);
       // Replayed legacy tools can lack timestamps. They must not erase a
       // durable manual export whose later position cannot be disproved.
       const supersedes = (key: string) => {
@@ -63,6 +65,7 @@ export function collectSessionArtifacts(messages: ChatMessage[], cwd?: string, c
         const key = artifactFileKey(path, cwd);
         if (!supersedes(key)) continue;
         byPath.set(key, {
+          ...(byPath.get(key)?.restoredCopy ? { restoredCopy: true } : {}),
           id: key,
           path: artifactFilePath(path, cwd),
           kind: tc.kind,
@@ -134,12 +137,14 @@ function extractPathsFromToolCall(tc: ToolCallView): string[] {
 
   // Last-resort compatibility for runtimes that put a write destination only
   // in the human title (for example: Write `C:\work\report.md`).
-  const m = extractTitlePath(tc.title, [
-    "Write", "Edit", "Create", "Save", "Export", "Generate", "Download", "Apply[_ -]?Patch",
-  ]);
-  if (m?.[1]) {
-    const candidate = cleanTitlePath(m[1]);
-    if (looksLikePath(candidate)) out.add(candidate);
+  if (out.size === 0) {
+    const m = extractTitlePath(tc.title, [
+      "Write", "Edit", "Create", "Save", "Export", "Generate", "Download", "Apply[_ -]?Patch",
+    ]);
+    if (m?.[1]) {
+      const candidate = cleanTitlePath(m[1]);
+      if (looksLikePath(candidate)) out.add(candidate);
+    }
   }
 
   return [...out];
@@ -232,9 +237,10 @@ export function mergeSessionArtifacts(items: SessionArtifact[], cwd?: string): S
   for (const item of items) {
     const key = artifactFileKey(item.path, cwd);
     const previous = byPath.get(key);
-    if (previous && (previous.producedAt ?? 0) > (item.producedAt ?? 0)) continue;
-    byPath.set(key, { ...item, id: key, path: artifactFilePath(item.path, cwd),
-      ...(item.kind === "document_export" ? { authorizationPath: item.authorizationPath ?? item.path } : {}) });
+    const latest = previous && (previous.producedAt ?? 0) > (item.producedAt ?? 0) ? previous : item;
+    byPath.set(key, { ...latest, id: key, path: artifactFilePath(latest.path, cwd),
+      ...(item.restoredCopy || previous?.restoredCopy ? { restoredCopy: true } : {}),
+      ...(latest.kind === "document_export" ? { authorizationPath: latest.authorizationPath ?? latest.path } : {}) });
   }
   return [...byPath.values()];
 }

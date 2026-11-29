@@ -556,8 +556,15 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     setSearchOpen(false);
     setAboutOpen(false);
     setUpdateDialogOpen(true);
-    void useUpdateStore.getState().check(true);
+    const updater = useUpdateStore.getState();
+    if (updater.status !== "ready" && updater.status !== "downloading") void updater.check(true);
   }, []);
+
+  useEffect(() => useUpdateStore.subscribe((next, previous) => {
+    if (previous.status !== "downloading" || updateDialogOpen) return;
+    if (next.status === "ready") showToast(`EchoAgent ${next.update?.version ?? ""} 已下载，可在「帮助与更新」中安装`, 6000);
+    if (next.status === "error") showToast(next.error ?? "下载更新失败，可在「帮助与更新」中重试", 6000, "error");
+  }), [showToast, updateDialogOpen]);
 
   useEffect(() => {
     modelsRef.current = models;
@@ -1161,7 +1168,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                 const projects = useProjectsStore.getState().projects;
                 const project = projects.find(p => p.id === event.projectId);
                 if (project && !projects.some(item => projectOwnsSession(item, event.sessionId!))) {
-                  useProjectsStore.getState().addConversation(project.id, { sessionId: event.sessionId, title: `定时：${event.automationName}`, createdAt: new Date().toISOString(), modelId: event.currentModelId });
+                  useProjectsStore.getState().addConversation(project.id, {
+                    sessionId: event.sessionId, title: `定时：${event.automationName}`, createdAt: new Date().toISOString(),
+                    modelId: event.currentModelId, projectWeeklyReport: event.projectWeeklyReport,
+                  });
                 }
               }
               // Launch/transport failures may have no public prompt-complete
@@ -1805,6 +1815,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     attachments: string[] = [],
     queueItemId?: string,
     promptTextOverride?: string,
+    continuationOf?: string,
   ): Promise<boolean> => {
     if (!text.trim() && attachments.length === 0) return false;
     if (!currentSessionId) return handleSendNew(text, attachments);
@@ -1869,6 +1880,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         promptText: prepared.promptText,
         displayText: sendText,
         attachments: sendAttachments,
+        ...(continuationOf ? { options: { continuationOf } } : {}),
         promptId: queuePromptId,
         onRejected: () => {
           prepared.setPending(true);
@@ -2328,7 +2340,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     }
   };
 
-  const handleArchiveSession = async (sessionId: string, archived: boolean, _explicitCwd?: string) => {
+  const handleArchiveSession = async (sessionId: string, archived: boolean, _explicitCwd?: string, quiet = false) => {
     const next = await agentSetSessionArchived(sessionId, archived);
     syncArchivedSessionState(sessionId, next);
     if (!findSessionSummary(sessionId)) {
@@ -2341,7 +2353,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         showToast(`任务状态已更新，暂时无法读取会话摘要：${friendlyError(error)}`, 6000);
       }
     }
-    if (next) showArchivedSessionActions(sessionId);
+    if (next && !quiet) showArchivedSessionActions(sessionId);
   };
 
   const handleDeleteSession = async (sessionId: string, explicitCwd?: string) => {
@@ -3435,6 +3447,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           onDeleteSession={handleDeleteSession}
           onRetrySessions={() => void refreshSessionCatalog(true)}
           sessionHistory={historyControls(false)}
+          defaultWorkspaceCwd={init?.cwd}
+          automationRefreshSignal={automationRefreshSignal}
           activeNav={activeNav}
         />
         <SidebarResizeHandle layout={sidebarLayout} />

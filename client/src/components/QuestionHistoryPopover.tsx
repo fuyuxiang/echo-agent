@@ -16,7 +16,7 @@ export interface QuestionHistoryItem {
 export function buildQuestionHistory(messages: ChatMessage[]): QuestionHistoryItem[] {
   const items: QuestionHistoryItem[] = [];
   for (const message of messages) {
-    if (message.role !== "user") continue;
+    if (message.role !== "user" || message.continuationOf) continue;
     const text = stripInjectedUserContext(message.parts
       .filter((part) => part.kind === "text")
       .map((part) => part.text)

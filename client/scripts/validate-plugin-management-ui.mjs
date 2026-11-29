@@ -11,7 +11,7 @@ try {
  for(const width of [420,1280]) for(const theme of ["light","dark"]) {
   const page=await browser.newPage({viewport:{width,height:850}}),errors=[];
   page.on("pageerror",error=>errors.push(error.message));
-  await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=capabilities&label=${encodeURIComponent("插件")}&extensionState=populated&pluginManagement=1&pluginRemoveFailure=1&theme=${theme}`);
+  await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=capabilities&label=${encodeURIComponent("插件")}&extensionState=populated&pluginManagement=1&pluginRemoveFailure=1&theme=${theme}`, { timeout: 90000 });
   await page.getByRole("button",{name:"插件 需求评审 01更多操作",exact:true}).click();
   await page.getByRole("menuitem",{name:"卸载插件 需求评审 01",exact:true}).click();
   const dialog=page.getByRole("alertdialog");
@@ -29,8 +29,11 @@ try {
   assert.equal(await page.locator(".plugins-panel__item").filter({hasText:"文档整理 02"}).count(),0);
   await page.locator(".plugins-panel__item-name").filter({hasText:"数据分析 03"}).waitFor();
   await page.getByRole("button",{name:"插件 数据分析 03更多操作",exact:true}).click();
-  await page.getByRole("menuitem",{name:"来源目录",exact:true}).waitFor();
+  const source = page.getByRole("menuitem",{name:"打开来源目录",exact:true});
+  await source.waitFor();
   await page.screenshot({path:join(output,`sources-${width}-${theme}.png`)});
+  await source.click();
+  await page.waitForFunction(() => window.reviewOpenedPlugin === "user/review-2");
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"plugin actions must fit narrow width");
   assert.deepEqual(errors,[]);await page.close();
  }

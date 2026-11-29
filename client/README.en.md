@@ -109,7 +109,7 @@ flowchart LR
 | [`third-party/`](third-party/) · [`LICENSES/`](LICENSES/) | Local third-party source and licenses for separately distributed resources. |
 | [`scripts/`](scripts/) · [`docs/`](docs/) | Build, verification, release scripts, and detailed documentation. |
 
-See the [architecture guide](docs/architecture.md) for runtime flows, module ownership, and dependency governance.
+See the [architecture guide](docs/architecture.md) for desktop components, Agent execution, and application services.
 
 ### Memory
 

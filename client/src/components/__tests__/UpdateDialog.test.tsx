@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 
-const mocks = vi.hoisted(() => ({ install: vi.fn(), check: vi.fn() }));
+const mocks = vi.hoisted(() => ({ install: vi.fn(), download: vi.fn(), check: vi.fn() }));
 vi.mock("@/lib/app-updater", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/app-updater")>(),
   installAppUpdate: mocks.install,
+  downloadAppUpdate: mocks.download,
   checkAppUpdate: mocks.check,
 }));
 
@@ -23,16 +24,35 @@ describe("UpdateDialog installation failures", () => {
     ["check", "服务器版本已变更，请重新确认更新", "检查更新失败"],
     ["check", "更新服务返回 HTTP 410，暂时无法检查更新。请联系管理员检查 123.56.188.16:8787 的客户端更新发布路由，然后重试。", "检查更新失败"],
     ["download", "更新下载或签名校验失败", "下载更新失败"],
-    ["install", "更新安装失败：目标不可写", "安装更新失败"],
   ])("点击安装后准确展示 %s 阶段错误，并允许重新检查", async (stage, message, heading) => {
     mocks.install.mockRejectedValueOnce({ stage, message });
     mocks.check.mockResolvedValueOnce({ currentVersion: "0.3.11", checkedAt: "2026-09-30T00:00:00Z" });
+    useUpdateStore.setState({ status: "ready", downloaded: 100 });
     render(<UpdateDialog open onClose={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: "下载并安装" }));
+    fireEvent.click(screen.getByRole("button", { name: "安装并重启" }));
     expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument();
     expect(screen.getByText(message)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "关闭更新窗口" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "重新检查" }));
     expect(await screen.findByRole("heading", { name: "已是最新版本" })).toBeInTheDocument();
+  });
+
+  it("下载窗口可立即关闭，安装失败后仍可重试已下载的更新", async () => {
+    const onClose = vi.fn();
+    let finish!: (size: number) => void;
+    mocks.download.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const dialog = render(<UpdateDialog open onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: "在后台下载" }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(mocks.install).not.toHaveBeenCalled();
+    dialog.rerender(<UpdateDialog open={false} onClose={onClose} />);
+    finish(100);
+    dialog.rerender(<UpdateDialog open onClose={onClose} />);
+    expect(await screen.findByRole("heading", { name: /已下载/ })).toBeInTheDocument();
+
+    mocks.install.mockRejectedValueOnce({ stage: "install", message: "安装目标不可写" });
+    fireEvent.click(screen.getByRole("button", { name: "安装并重启" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("安装目标不可写");
+    expect(screen.getByRole("button", { name: "安装并重启" })).toBeEnabled();
   });
 });
