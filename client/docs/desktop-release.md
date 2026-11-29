@@ -6,10 +6,10 @@
 
 1. 在三种目标机器或对应的原生 CI runner 上，使用 Node.js 22 或 24、pnpm 10 和项目要求的 Rust、protoc 及平台工具链安装依赖。使用 `pnpm install --frozen-lockfile`。
 2. 在 Windows x64 上运行 `pnpm dist:win`；在两种 macOS 架构上分别运行 `pnpm dist:mac`。正式发布须配置平台签名，macOS 构建还必须通过 Gatekeeper 检查。`-AllowUnsignedPlatform` 和 `--allow-unsigned-platform` 只用于 CI 与本地验证。
-3. `desktop-validation` 工作流会在三个原生 runner 上调用同一套发行构建脚本，安装或挂载安装包，并验证 WebView、原生 IPC 和通过随包 Node.js 的离线 Office 导出。正式发布前检查对应版本的三个作业均通过。
+3. 推送 `v*` 版本标签，或在 GitHub Actions 手动运行 `desktop-validation` 并选择待发布的引用。工作流在三个原生 runner 上调用同一套发行构建脚本，安装或挂载安装包，并验证 WebView、原生 IPC 和通过随包 Node.js 的离线 Office 导出。正式发布前检查对应提交的三个作业均通过。
 4. 在受控 macOS 发行机运行 `scripts/prepare-update-artifacts.sh`，传入一个 Windows 安装包和两个 DMG。脚本核对文件名与包内版本、架构、平台签名，然后生成并验证三个 updater 签名。正式发布不要使用 `--unsigned` 或 `--allow-unsigned-platform`。
 
-Windows 打包脚本的快速回归检查为 `pnpm test:windows-packaging`，无需编译安装包。CI 在 Windows PowerShell 5.1 和 PowerShell 7 下分别检查原生命令警告、失败退出码、版本输出与含方括号的项目路径。脚本在构建失败时停止，并恢复调用前的工作目录；原生命令仅输出警告且退出码为零时继续。
+Windows 打包脚本的快速回归检查为 `pnpm test:windows-packaging`，无需编译安装包。可在 Windows PowerShell 5.1 和 PowerShell 7 下分别运行 `scripts/test-windows-packaging.ps1`，检查原生命令警告、失败退出码、版本输出与含方括号的项目路径。脚本在构建失败时停止并恢复调用前的工作目录，原生命令仅输出警告且退出码为零时继续。
 
 Windows NSIS 默认安装在当前用户的 `%LOCALAPPDATA%\EchoAgent`，不要求管理员权限。自定义的长期目录会在升级时保留；Temp、系统临时目录、浏览器缓存及指向这些目录的 junction 不可作为安装位置。安装器在维护页面之前、目录选择之后和复制文件之前校验路径。旧版本若记录到了临时目录，即使清理缓存后旧卸载程序已丢失，新安装包也会恢复到固定目录、更新安装注册信息及快捷方式，保留任务和设置。已存在的开机启动项会更新程序路径，保留参数和启用状态。应用内升级显式传入已校验的目录，`/D=` 保持为最后一个未加引号的参数。受影响用户可直接运行修复后的完整安装包；如果客户端本体已被清除，无法依赖应用内更新恢复。
 

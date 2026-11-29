@@ -29,26 +29,17 @@ Agent 源码或路径变更先运行 `node scripts/verify-agent-source.mjs`。DO
 | Office 与文档编辑 | `pnpm office:test`、`pnpm test:document-workspace` | 实际文件、持久化、格式解析及导出 |
 | 依赖与发行 | `pnpm test:security`、`pnpm test:windows-packaging` | 安全补丁和打包流程回归；完整流程见 [依赖维护](dependency-security.md) 与 [发行说明](desktop-release.md) |
 
-Rust 检查与格式门禁分别为 `cargo clippy --locked --manifest-path src-tauri/Cargo.toml --lib -- -D warnings` 和 `cargo fmt --manifest-path src-tauri/Cargo.toml --check`。新增独立 harness 时同步维护锁文件、安全审计覆盖及 CI。
+Rust 检查与格式门禁分别为 `cargo clippy --locked --manifest-path src-tauri/Cargo.toml --lib -- -D warnings` 和 `cargo fmt --manifest-path src-tauri/Cargo.toml --check`。新增独立 harness 时同步维护锁文件和安全审计覆盖。
 
-## CI 故障定位
+## 本地排查与发版验收
 
-`ci` 和 `desktop-validation` 是独立流程；同一提交的两套流程及全部平台通过后，才能认为 CI 已通过。被后续推送取消、尚未运行到的步骤和本机定向测试都不能替代该结果。
-
-配置 `main` 的必需状态检查时，选择 `Fast checks`。它汇总类型检查、Rust 锁文件审计覆盖、单元测试和 Rust 格式检查。发布仍须核对同一提交的常规 CI 和三个安装包作业。
-
-macOS 宿主和 Runtime 库分别运行完整测试，避免两个 Cargo 工作区在同一作业中重编译并耗尽 Intel runner 的时间预算。Windows 先独立验证语音资源和推理，再执行完整安装包验证；语音 `.bz2` 归档通过现有 Python 工具链的标准库在进程内解压，避免系统 tar 委托给 MSYS bzip2 后卡在原生管道上。归档固定哈希、模型文件校验和真实离线推理均保留。
-
-主干打包保留已启动的完整矩阵，新推送仅替换等待中的版本，避免长时间构建被连续提交反复取消；PR 仍优先验证最新版本。报告上传放在应用验证之后，服务超时仍会报错，但不会提前截断后续安装和 Runtime 检查。
-
-Rust 缓存在失败后仍保存已完成的依赖编译，供后续修复复用；失败测试会照常执行并报告，不把缓存命中作为验收结果。
+日常改动按 [提交前检查](../AGENTS.md#提交前检查) 在本地验证。正式发布前，推送 `v*` 标签或手动运行 `desktop-validation`，并核对待发布提交的三个安装包作业均通过。报告上传安排在应用验证之后。Rust 缓存会保留失败前已编译的依赖，供重试复用。
 
 本机排查 `pnpm test` 时，区分用例断言失败、用例超时和 Vitest worker 启动超时。若后两者在资源争用时一同出现，等其他全量测试与编译结束后，使用原配置完整复跑并保留 JUnit。单个测试文件通过只用于定位。
 
-UI 检查在固定的 Ubuntu 24.04、Node 22.23.4 和 Playwright 1.55.0 下，分别运行设计、选择器、主题、主题生命周期、对比度及栅格采样六套检查。`UI behavior, themes and rendered contrast` 汇总状态要求全部通过。失败时先查看对应 `UI / ...` 作业及 `ui-contract-evidence-*` artifact；主题检查的 `failure.json` 包含窗口、字号、主题、当前场景和浏览器错误，`failure.png` 保留失败画面。macOS 本地通过不代表 Linux 字体和浏览器采样也通过。
+UI 检查按改动范围运行相应的 `pnpm test:ui:*` 命令。主题检查的 `failure.json` 包含窗口、字号、主题、当前场景和浏览器错误，`failure.png` 保留失败画面。排查字体和像素采样问题时，使用出现问题的平台和浏览器复验。
 
-
-Rust 宿主及 Runtime 测试通过 `NATIVE_TEST_OUTPUT` 保存每次子进程的完整 `stdout.log`、`stderr.log`，并上传 `native-test-results-*`。测试失败详情通常位于 stdout，编译警告通常位于 stderr，排查时应同时查看。公开错误注释分别截取两条输出的末尾，避免警告覆盖断言，或超长注释在真正的错误前被平台截断。
+Rust 宿主及 Runtime 测试通过 `NATIVE_TEST_OUTPUT` 保存每次子进程的完整 `stdout.log` 和 `stderr.log`。桌面发版验收上传宿主日志到 `native-test-results-*`。测试失败详情通常位于 stdout，编译警告通常位于 stderr，排查时应同时查看。
 
 隔离验收固定合成的 `ECHO_AGENT_AGENT_ID`。全新数据目录没有缓存的机器标识，Runtime 的初始化响应会等待平台硬件查询；专家团和模型流程测试应排除这项无关依赖，保留原有握手超时及业务断言。
 

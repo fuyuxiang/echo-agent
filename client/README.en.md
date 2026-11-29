@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> · <a href="#quick-start">Quick start</a> · <a href="#capabilities">Capabilities</a> · <a href="#architecture-and-data-flow">Architecture</a> · <a href="#contributing">Contribute</a> · <a href="https://github.com/fuyuxiang/echo-agent-desktop/issues">Issues</a></p>
 
-<p align="center"><a href="https://github.com/fuyuxiang/echo-agent-desktop/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/fuyuxiang/echo-agent-desktop/ci.yml?branch=main&amp;label=CI" alt="CI status" /></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-2ea44f" alt="PolyForm Noncommercial 1.0.0 license" /></a> <img src="https://img.shields.io/badge/desktop-macOS%20%7C%20Windows-2563eb" alt="Desktop platforms: macOS and Windows" /> <img src="https://img.shields.io/badge/Tauri-2-24c8db" alt="Tauri 2" /></p>
+<p align="center"><a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-2ea44f" alt="PolyForm Noncommercial 1.0.0 license" /></a> <img src="https://img.shields.io/badge/desktop-macOS%20%7C%20Windows-2563eb" alt="Desktop platforms: macOS and Windows" /> <img src="https://img.shields.io/badge/Tauri-2-24c8db" alt="Tauri 2" /></p>
 
 <p align="center"><img src="docs/images/echoagent-home.png" width="100%" alt="EchoAgent home screen with a task composer, model picker, workspace picker, and permission mode" /></p>
 
@@ -49,7 +49,7 @@ pnpm tauri dev
 
 **Windows (PowerShell)**
 
-Speech asset preparation requires Python. Put `python` on PATH or set `PYTHON` to its executable before starting. CI uses Python 3.12.
+Speech asset preparation requires Python. Put `python` on PATH or set `PYTHON` to its executable before starting. Desktop release validation uses Python 3.12.
 
 ```powershell
 git clone https://github.com/fuyuxiang/echo-agent-desktop.git
@@ -146,9 +146,9 @@ See the [automation platform and security guide](docs/automation-platform-suppor
 | --- | --- |
 | `pnpm tauri dev` | Start the full desktop app, preparing retrieval, speech, and Office resources automatically. |
 | `pnpm test` | Run frontend Vitest tests. |
-| `pnpm test:scripts` | Verify browser labels, test signing, process cleanup, log redaction, native review guards, desktop task evidence, pagination, timing, and tool inputs; also run in CI. |
+| `pnpm test:scripts` | Verify browser labels, test signing, process cleanup, log redaction, native review guards, desktop task evidence, pagination, timing, and tool inputs. |
 | `pnpm test:security` | Check frontend dependency compatibility, Rust lockfile coverage, Tauri versions, and the Office Node.js runtime version. |
-| `pnpm security:audit` | Use Python 3.11+ and network access to audit frontend and all Rust lockfiles, retaining raw reports; also run in CI. |
+| `pnpm security:audit` | Use Python 3.11+ and network access to audit frontend and all Rust lockfiles, retaining raw reports. |
 | `pnpm test:native-guards` | On macOS, run synthetic native review report, isolation, and continuation regressions without starting the desktop app; this does not qualify real UI behavior. |
 | `pnpm test:desktop-native` | Compile production native desktop modules independently and run regressions without starting the full Runtime or dispatching desktop input; macOS event-object tests require an accessible graphical session. |
 | `pnpm test:task-recovery` | Verify webpage input and task recovery UI in real Chromium; requires Playwright and Chromium, configurable with `PLAYWRIGHT_MODULE` and `CHROME_BIN`. |
@@ -156,15 +156,17 @@ See the [automation platform and security guide](docs/automation-platform-suppor
 | `pnpm test:ui:contrast` | Check text, controls and status icons across themes, window sizes and font sizes, including overlays, plan approval, dirty-file counts, recording animation and edited fields. Unreadable reference cases verify the detector itself. |
 | `pnpm test:ui:contrast:complex` / `pnpm test:ui:contrast:webkit` | Sample actual pixels behind text on gradients, illustrations and select controls, or verify native macOS WKWebView forms and theme changes. |
 | `pnpm build` | Type-check TypeScript and build the production frontend. |
-| `pnpm test:production-startup` | After building, serve production assets and check startup, script errors, and resource loading in an isolated browser; CI retains screenshots and reports. |
+| `pnpm test:production-startup` | After building, serve production assets and check startup, script errors, and resource loading in an isolated browser. Save screenshots and a report. |
 | `pnpm office:test` | Verify the built-in document generator. |
 | `pnpm test:rust` | Run all Rust unit and integration tests with isolated data; locally sign this workspace's test harnesses on macOS before execution. |
-| `pnpm test:memory:rust` | Run the memory dependency's complete unit suite with isolated data, including source logs, forgetting, archives and title corrections; locally sign its own harness on macOS. Runs in CI. |
+| `pnpm test:memory:rust` | Run the memory dependency's complete unit suite with isolated data, including source logs, forgetting, archives and title corrections. The command signs its test harness locally on macOS. |
 | `cargo fmt --manifest-path src-tauri/Cargo.toml --check` | Check Rust formatting. |
 | `cargo clippy --locked --manifest-path src-tauri/Cargo.toml --lib -- -D warnings` | Run Rust static analysis. |
 | `pnpm dist:mac` / `pnpm dist:win` | Build an installer on the corresponding platform; production releases require platform signing. |
 
-CI runs Rust formatting independently so formatting errors do not prevent static analysis and functional test results. Before committing, run `cargo fmt --manifest-path src-tauri/Cargo.toml` to format the code, then run the formatting check, Clippy and `pnpm test:rust` listed above.
+Before committing, run `cargo fmt --manifest-path src-tauri/Cargo.toml` to format the code, then run the formatting check, Clippy and `pnpm test:rust` listed above.
+
+Desktop release validation runs Rust host tests and installer checks on Windows x64, macOS Intel, and macOS Apple Silicon. See the [release guide](docs/desktop-release.en.md#build-and-validate) for how to start a run.
 
 Rust development and tests default to `debug = "line-tables-only"`, retaining file and line locations in backtraces while disabling incremental compilation to avoid large query caches and duplicate object files. This policy covers the desktop, embedded Runtime, speech worker and three standalone check workspaces; tests inherit the development profile. Cargo still reuses unchanged crates, but edited crates are recompiled, so repeated small edits may build more slowly. Release builds also disable incremental compilation and keep their existing optimization levels, panic strategies and packaging flow.
 
@@ -203,7 +205,7 @@ See [dependency security maintenance](docs/dependency-security.md) for dependenc
 
 Native acceptance runners, starting with `scripts/validate-native-review.mjs`, use a built desktop executable and isolated temporary data. Model-based flows require an explicit private test connection supplied through `NATIVE_REVIEW_MODEL_CONFIG`; they are not started by ordinary unit tests. For macOS desktop tasks, use [`scripts/validate-native-desktop-controls.mjs`](scripts/validate-native-desktop-controls.mjs) with `--smoke`, `--journey`, `--task-flow`, or `--universal-flow`. Completion requires real Runtime logs, independent file verification, and UI evidence. Unit tests or Windows cross-compilation do not replace real-device acceptance. See the [desktop validation guide](docs/desktop-control/validation.md) for preparation and independent verification, and [development and acceptance](docs/testing.md) for other test layers and native runners (Chinese).
 
-Diagram checks use the root Playwright development dependency, or accept `PLAYWRIGHT_MODULE` pointing to an independently installed Playwright `index.mjs`. Browser tools are used only for development checks. The checks use an ephemeral local port and the production SVG image to verify text and node bounds, long circular labels, explicit line breaks, multiline Markdown, tree connections, configuration isolation between diagram kinds, preview, source, copy, download, and failure recovery. Set `CHROME_BIN` to select Chromium and `UI_REVIEW_OUTPUT` to choose the screenshot and geometry directory. Native WKWebView checks on macOS require Xcode Command Line Tools and cover the same label boundaries and configuration isolation. CI runs these checks on Windows, macOS, and Linux.
+Diagram checks use the root Playwright development dependency, or accept `PLAYWRIGHT_MODULE` pointing to an independently installed Playwright `index.mjs`. Browser tools are used only for development checks. The checks use an ephemeral local port and the production SVG image to verify text and node bounds, long circular labels, explicit line breaks, multiline Markdown, tree connections, configuration isolation between diagram kinds, preview, source, copy, download, and failure recovery. Set `CHROME_BIN` to select Chromium and `UI_REVIEW_OUTPUT` to choose the screenshot and geometry directory. Native WKWebView checks on macOS require Xcode Command Line Tools and cover the same label boundaries and configuration isolation.
 
 ## Contributing
 

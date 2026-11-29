@@ -2,41 +2,13 @@ name: desktop-validation
 on:
   workflow_dispatch:
   push:
-    branches: [main]
     tags: ['v*']
-    paths: &packaging-paths
-      - '.github/workflows/desktop-validation.yml'
-      - '.github/actions/**'
-      - '.gitattributes'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'rust-toolchain.toml'
-      - 'tsconfig*.json'
-      - 'vite.config.*'
-      - 'index.html'
-      - 'app-icon.png'
-      - 'public/**'
-      # Validate every installer input, including platform config, embedded
-      # Runtime source and scripts included by the native validation code.
-      - 'src/**'
-      - 'src-tauri/**'
-      - 'scripts/**'
-      - 'agent/**'
-      - 'third-party/**'
-      - 'browser-extension/**'
-      - 'LICENSE'
-      - 'LICENSES/**'
-      - 'THIRD_PARTY_NOTICES.md'
-  pull_request:
-    paths: *packaging-paths
 permissions:
   contents: read
 concurrency:
   group: desktop-validation-${{ github.ref }}
-  # Main builds can take hours. Finish the active matrix while new pushes
-  # replace only the pending run; PR iterations can still cancel older work.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Packaging can take hours. Let the active matrix for this ref finish.
+  cancel-in-progress: false
 jobs:
   packaged-desktop:
     strategy:

@@ -14,7 +14,7 @@ UI 审计的浏览器启动和 PNG 解码共用 `scripts/ui-review-tools.mjs`，
 
 对 GHSA-qwgh-2vcv-g2f7 的 `block-buffer 0.10.4` 命中进行单独源码复核：[该版本源码](https://docs.rs/block-buffer/0.10.4/src/block_buffer/lib.rs.html)将 `pos: u8` 与数据缓冲区分开存储，也没有公告中的 `ReadBuffer`。因此判断其不受该公告描述的内嵌游标破坏影响；这不是上游对受影响版本范围的更正。审计例外只接受这个包名、精确版本、公告编号及原始 crates.io 包的 SHA-256 `3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71`，其他版本、公告、来源或校验值仍正常阻断。原始公告和复核依据保留在审计证据中，不全局忽略该公告。
 
-`src-tauri/tests/block_buffer_panic_safety.rs` 通过实际 `sha2 0.10` 依赖的 buffer API，分别验证带特殊字节输入的压缩回调、写入特殊字节的生成回调 panic 后，捕获 panic 并继续复用时游标不被覆盖。该测试由现有宿主测试 job 执行；审计 job 另运行 `python3 -m unittest discover -s scripts -p 'test_audit_dependencies.py'`，验证精确匹配、非原始发布包保护及其他安全发现仍使审计失败。
+`src-tauri/tests/block_buffer_panic_safety.rs` 通过实际 `sha2 0.10` 依赖的 buffer API，分别验证带特殊字节输入的压缩回调、写入特殊字节的生成回调 panic 后，捕获 panic 并继续复用时游标不被覆盖。`pnpm test:rust` 包含该测试。运行 `python3 -m unittest discover -s scripts -p 'test_audit_dependencies.py'` 可检查审计例外的精确匹配、非原始发布包保护及其他安全发现的失败处理。
 
 ## Runtime 与桌面依赖
 
@@ -26,9 +26,9 @@ UI 审计的浏览器启动和 PNG 解码共用 `scripts/ui-review-tools.mjs`，
 
 运行库和测试依赖同时要求 `tauri 2.12.5` 或更新的兼容 2.x 版本，与 `tauri-utils 2.10` 的配置结构对齐。旧运行库的 `mock_context` 缺少 `AppConfig.app_directories_override`，仅编译不含测试的库不能发现此问题；版本更新必须额外检查全部测试目标。
 
-前端 `@tauri-apps/api` 与打包 CLI 同步锁定 `2.12.4`。Tauri 打包器要求前端 API 和 Rust SDK 的主、次版本一致；`scripts/test-rust-audit-coverage.mjs` 会同时检查 pnpm 和 Cargo 的实际锁定版本，在快速类型检查和安装包前置校验阶段发现不一致，避免直到耗时的安装包构建才失败。
+前端 `@tauri-apps/api` 与打包 CLI 同步锁定 `2.12.4`。Tauri 打包器要求前端 API 和 Rust SDK 的主、次版本一致。`scripts/test-rust-audit-coverage.mjs` 同时检查 pnpm 和 Cargo 的实际锁定版本，可在本地运行，也包含在发版验收的打包前检查中。
 
-Windows 自定义安装模板同步基于 CLI `2.12.4`，使用 NSIS `3.13` 的 Restart Manager 宏，并传入当前安装位置的完整可执行文件路径。保留项目的稳定安装目录、旧注册恢复和快捷方式修复；同步上游的降级拦截、语言兼容和文件关联路径引号修复。`scripts/validate-windows-installer-template.mjs` 用锁定的真实打包器编译完整生产模板，仅封装临时占位文件，不运行安装器；Windows 快速 CI 在应用构建前执行此检查，并保留原有快捷方式行为验收。
+Windows 自定义安装模板同步基于 CLI `2.12.4`，使用 NSIS `3.13` 的 Restart Manager 宏，并传入当前安装位置的完整可执行文件路径。保留项目的稳定安装目录、旧注册恢复和快捷方式修复；同步上游的降级拦截、语言兼容和文件关联路径引号修复。`scripts/validate-windows-installer-template.mjs` 用锁定的真实打包器编译完整生产模板，仅封装临时占位文件。快捷方式行为由 Windows 发版安装验收覆盖。
 
 Windows 渲染进程恢复回调使用与 Wry 一致的 `webview2-com 0.39.1` 和 `windows-core 0.62` 接口。其他原生自动化接口保留自己的 Windows 绑定版本，不能在 WebView2 回调边界混用不同版本的 COM 类型。
 
@@ -99,9 +99,15 @@ pnpm office:test
 pnpm test:rust
 ```
 
-认证及内存安全补丁另有 CI 检查：`pnpm test:runtime:rust` 执行包含 `auth::` 的完整 Runtime 库测试，另执行 GLib release 模式的 `variant_iter` 测试，以及两个 lru 副本的 `security` 测试。GLib 需要系统 GLib 开发库；发行包还需在各自的 macOS、Windows 环境运行 `.github/workflows/desktop-validation.yml` 的构建和验收。
+验证认证及内存安全补丁时，先运行 `pnpm test:runtime:rust` 执行包含 `auth::` 的完整 Runtime 库测试，再运行以下补丁回归。GLib 需要系统 GLib 开发库。安装包按 [桌面发行流程](desktop-release.md#构建与验收) 验收。
 
-日常 CI 的 `build` job 在生产构建后运行启动冒烟检查：只通过静态 HTTP 服务加载 `dist/`，验证真实侧栏和主界面已出现，并拒绝模块异常、启动错误页、其他控制台错误及资源加载失败。它使用全新的浏览器上下文，不注入成功的原生 IPC 响应；静态浏览器缺少 Tauri 宿主时，两条已知的原生 IPC 控制台提示单独记录，其余错误仍使检查失败。这项检查覆盖生产分块初始化，不能代替原生安装包验收。
+```sh
+cargo test --manifest-path third-party/rust/glib/Cargo.toml --release variant_iter
+cargo test --manifest-path third-party/rust/lru-0.12/Cargo.toml --test security
+cargo test --manifest-path third-party/rust/lru-0.16/Cargo.toml --test security
+```
+
+生产构建后，`pnpm test:production-startup` 通过静态 HTTP 服务加载 `dist/`，检查真实侧栏和主界面能否出现，并报告模块异常、启动错误页、控制台错误及资源加载失败。它使用全新的浏览器上下文，将静态浏览器缺少 Tauri 宿主时预期出现的两条原生 IPC 提示单独记录。
 
 本地默认使用根开发依赖中的 Playwright，或通过 `PLAYWRIGHT_MODULE` 指定独立工具目录中的 `playwright/index.mjs`；浏览器可执行文件可通过 `CHROME_BIN` 指定。`PRODUCTION_SMOKE_OUTPUT` 指定截图与 `report.json` 的输出目录，默认使用系统临时目录。检查其他构建目录时执行 `pnpm test:production-startup /path/to/dist`。
 
@@ -120,7 +126,7 @@ python3 scripts/audit-dependencies.py rust --output /tmp/echo-rust-audit
 - 退出码 `1`：扫描完成但发现需处理的安全问题。
 - 退出码 `2`：扫描不完整，包括网络、工具、报告格式或补丁校验失败；不能作为安全检查通过。
 
-Rust 的纯停止维护公告单独记录在 `rust.json` 的 `maintenance` 中，安全发现保存在 `security` 中，经过精确版本复核的不受影响项及依据保存在 `not_affected` 中。CI 的 `dependency-security` job 保留审计产物。报告结论取决于执行时间和公告库覆盖范围；网络不可用、缺少平台环境或测试未完成时，应明确记录未验证部分。
+Rust 的纯停止维护公告单独记录在 `rust.json` 的 `maintenance` 中，安全发现保存在 `security` 中，经过精确版本复核的不受影响项及依据保存在 `not_affected` 中。随验证记录保留审计产物。报告结论取决于执行时间和公告库覆盖范围；网络不可用、缺少平台环境或测试未完成时，应明确记录未验证部分。
 
 ## Dependabot 告警复核
 

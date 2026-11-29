@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Browser launch and screenshot decoding must use the same installation.
-// CI supplies an isolated package; local reviews use the root dev dependency.
+// An explicit Playwright installation takes precedence over the root dependency.
 function playwrightModule() {
   const configured = process.env.PLAYWRIGHT_MODULE;
   if (configured) {
