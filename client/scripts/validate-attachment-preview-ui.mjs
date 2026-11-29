@@ -13,7 +13,7 @@ const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 let browser;
 const evidence = [];
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const [width, height] of [[1440, 900], [1024, 680], [720, 640], [360, 640]]) for (const theme of ["light", "dark"]) for (const font of [13, 18]) {
     const page = await browser.newPage({ viewport: { width, height } });
     page.setDefaultNavigationTimeout(90000);
@@ -98,7 +98,9 @@ try {
       await page.getByText("从原消息修改后发送", { exact: true }).waitFor();
       assert.equal(await input.inputValue(), "当前任务的独立草稿");
       await page.getByRole("button", { name: "切换任务", exact: true }).click();
-      assert.equal(await page.getByRole("button", { name: "预览附件 另一任务.txt" }).count(), 1);
+      const nextAttachment = page.locator(".echo-composer").getByRole("button", { name: "预览附件 另一任务.txt" });
+      await nextAttachment.waitFor();
+      assert.equal(await nextAttachment.count(), 1);
     }
     assert.deepEqual(errors, []);
     evidence.push({ width, height, theme, font, bounds });

@@ -59,6 +59,7 @@
                 server_id: Some("p1".into()),
                 kind: crate::app::agent::QueueEntryKind::Prompt,
             };
+            agent.prompt.set_text("my unsaved replacement");
         }
 
         // A rebroadcast where p1 is gone (drained or removed elsewhere)
@@ -73,6 +74,7 @@
             "expected EditingQueued to be cleared, got {:?}",
             agent.prompt_mode
         );
+        assert_eq!(agent.prompt.text(), "my unsaved replacement");
     }
 
     /// When a server-origin row being edited is STILL in the broadcast,
@@ -139,7 +141,9 @@
                 })
             })
             .collect();
-        let mut params = serde_json::json!({ "sessionId": session_id, "entries": entries });
+        let mut params = serde_json::json!({
+            "sessionId": session_id, "entries": entries, "preservesPromptIds": true,
+        });
         if let Some(r) = running {
             params["runningPromptId"] = serde_json::json!(r);
         }
@@ -147,6 +151,69 @@
             "echo.agent/queue/changed",
             std::sync::Arc::from(serde_json::value::to_raw_value(&params).unwrap()),
         )
+    }
+
+    #[tokio::test]
+    async fn queue_save_recovers_the_draft_when_removal_wins_or_transport_closes() {
+        use crate::app::actions::{Action, Effect};
+        use crate::app::agent::QueueEntryKind;
+        use crate::app::agent_view::PromptMode;
+        use crate::app::app_view::InputOutcome;
+        use crate::app::effects::{SessionFlags, execute};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use echo_agent_acp::AcpAgentMessage;
+
+        for applied in [Some(true), Some(false), None] {
+            let mut app = make_app_with_agent("sess-1");
+            assert!(handle_ext_notification(
+                &queue_changed_versioned("sess-1", &[("p1", 1, "prompt")], None),
+                &mut app,
+            ));
+            let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+            agent.prompt_mode = PromptMode::EditingQueued {
+                id: 42,
+                server_id: Some("p1".into()),
+                original: "text p1".into(),
+                kind: QueueEntryKind::Prompt,
+            };
+            agent.prompt.set_text("draft waiting for confirmation");
+            let input =
+                agent.handle_prompt_key_for_test(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert!(matches!(input, InputOutcome::Changed));
+            let effect = agent.pending_effects.pop().expect("shared queue edit effect");
+            assert!(matches!(&effect, Effect::QueueEdit { draft: Some(_), .. }));
+            assert!(agent.prompt.text().is_empty());
+
+            let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+            let (progress, _progress_rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut tasks = tokio::task::JoinSet::new();
+            execute(effect, &mut tasks, &tx, &app.cwd, &SessionFlags::default(), &progress);
+            let AcpAgentMessage::ExtMethod(args) = requests.try_recv().unwrap() else {
+                panic!("current Runtime receives an acknowledged edit request");
+            };
+            assert_eq!(args.request.method.as_ref(), "echo.agent/queue/edit");
+            assert!(handle_ext_notification(
+                &queue_changed_versioned("sess-1", &[], None),
+                &mut app,
+            ));
+            assert!(app.agents[&AgentId(0)].prompt.text().is_empty());
+
+            if let Some(applied) = applied {
+                let raw = serde_json::value::to_raw_value(&serde_json::json!({ "applied": applied }))
+                    .unwrap();
+                args.response_tx.send(Ok(acp::ExtResponse::new(raw.into()))).unwrap();
+            } else {
+                drop(args);
+            }
+            let result = tasks.join_next().await.unwrap().unwrap();
+            crate::app::dispatch::dispatch(Action::TaskComplete(result), &mut app);
+            let expected = if applied == Some(true) {
+                ""
+            } else {
+                "draft waiting for confirmation"
+            };
+            assert_eq!(app.agents[&AgentId(0)].prompt.text(), expected);
+        }
     }
 
     /// Arm the rapid double-Enter race: a bash command sent mid-turn (its
@@ -209,7 +276,25 @@
         use crate::app::actions::Effect;
 
         let mut app = make_app_with_agent("sess-1");
+        let foreign = |running: Option<&str>| {
+            let mut params = serde_json::json!({
+                "sessionId": "sess-1", "preservesPromptIds": true,
+                "entries": [{"id": "foreign", "kind": "bash", "text": "echo hi"}],
+            });
+            if let Some(id) = running {
+                params["runningPromptId"] = serde_json::json!(id);
+            }
+            acp::ExtNotification::new(
+                "echo.agent/queue/changed",
+                serde_json::value::to_raw_value(&params).unwrap().into(),
+            )
+        };
         let echo_id = park_send_now_on_optimistic_bash_row(&mut app);
+        assert!(handle_ext_notification(&foreign(Some("running-turn")), &mut app));
+        assert_eq!(
+            app.agents[&AgentId(0)].send_now_awaiting_confirm.as_deref(),
+            Some(echo_id.as_str()),
+        );
         assert!(
             app.pending_effects.is_empty(),
             "nothing may fire before the row is confirmed"
@@ -326,6 +411,7 @@
         // shell emits it pins the wire shape the handler consumes, not cross-crate compat.
         let shell_payload = echo_agent_runtime::session::prompt_queue::QueueChanged {
             session_id: "sess-1".to_string(),
+            preserves_prompt_ids: false,
             entries: Vec::new(),
             running_prompt_id: Some("prompt-running".to_string()),
             running_text: None,
@@ -417,9 +503,13 @@
 
     #[test]
     fn running_combined_texts_paints_one_bubble_per_segment() {
+        use crate::app::actions::{Action, TaskResult};
+
         let mut app = make_app_with_agent("sess-1");
         let id = AgentId(0);
         let before = app.agents[&id].scrollback.len();
+        app.push_optimistic_prompt_echo("sess-1", "p-combo", "first", "prompt");
+        app.push_optimistic_prompt_echo("sess-1", "p-follower", "second", "prompt");
         assert!(handle_queue_changed(
             &queue_changed_running_ex(
                 "sess-1",
@@ -442,6 +532,23 @@
             })
             .collect();
         assert_eq!(texts, ["first", "second"]);
+        assert_eq!(app.optimistic_prompt_echoes["sess-1"][0].id, "p-follower");
+
+        crate::app::dispatch::dispatch(
+            Action::TaskComplete(TaskResult::PromptResponse {
+                agent_id: id,
+                result: Ok(acp::PromptResponse::new(acp::StopReason::Cancelled).meta(
+                    Some(serde_json::Map::from_iter([(
+                        "promptId".into(), serde_json::json!("p-follower"),
+                    )])),
+                )),
+                http_status: None,
+                prompt_id: Some("p-follower".into()),
+            }),
+            &mut app,
+        );
+        assert!(app.shared_prompt_queue("sess-1").is_none());
+        assert_eq!(app.agents[&id].session.current_prompt_id.as_deref(), Some("p-combo"));
     }
 
     #[test]
@@ -1483,6 +1590,7 @@
         // Shell and pager share the echo-agent-prompt-queue type; pin kind through a serde cycle.
         let shell = echo_agent_runtime::session::prompt_queue::QueueChanged {
             session_id: "sess-1".to_string(),
+            preserves_prompt_ids: false,
             entries: vec![echo_agent_runtime::session::prompt_queue::QueueEntryWire {
                 id: "b1".to_string(),
                 version: 0,

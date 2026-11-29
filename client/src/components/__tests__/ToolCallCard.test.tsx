@@ -1,6 +1,7 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { ToolCallCard, ToolCallDetailBody } from "../ToolCallCard";
+import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 import { useSessionStore, type ToolCallView } from "@/stores/session-store";
 
 const orgApi = vi.hoisted(() => ({
@@ -17,6 +18,8 @@ const base: ToolCallView = {
   status: "completed",
   content: [],
 };
+const originAccount = { loggedIn: true, accountId: `echoagent-org-${"a".repeat(64)}`, accountGeneration: 7 };
+const otherAccount = { loggedIn: true, accountId: `echoagent-org-${"b".repeat(64)}`, accountGeneration: 8 };
 
 describe("ToolCallCard", () => {
   it("活动摘要、无障碍名称与悬浮提示使用相同命令，且保留完整内容", () => {
@@ -135,6 +138,7 @@ describe("ToolCallCard", () => {
   });
 
   beforeEach(() => {
+    resetOrgSessionMirror();
     orgApi.orgFetchDocument.mockReset();
     orgApi.orgFetchDocument.mockResolvedValue({ text: "完整原文内容" });
     orgApi.orgQaFeedback.mockReset();
@@ -279,13 +283,14 @@ describe("ToolCallCard", () => {
   });
 
   it("组织知识回答可查看引用原文并提交反馈", async () => {
+    useOrgSessionStore.getState().setSession(originAccount);
     render(
       <ToolCallDetailBody
         tc={{
           ...base,
           kind: "echoagent_organization_memory__knowledge_ask",
           title: "查询组织知识",
-          content: [{ type: "text", text: JSON.stringify({
+          content: [{ type: "text", organizationAccountId: originAccount.accountId, text: JSON.stringify({
             answer: "必须先进行灰度验证。",
             qa_event_id: "qa-1",
             citations: [{
@@ -300,11 +305,85 @@ describe("ToolCallCard", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "查看原文" }));
-    await waitFor(() => expect(orgApi.orgFetchDocument).toHaveBeenCalledWith("doc-1", 3));
+    await waitFor(() => expect(orgApi.orgFetchDocument).toHaveBeenCalledWith("doc-1", 3, undefined, 7, originAccount.accountId));
     expect(await screen.findByText("完整原文内容")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "有帮助" }));
-    await waitFor(() => expect(orgApi.orgQaFeedback).toHaveBeenCalledWith("qa-1", "helpful"));
+    await waitFor(() => expect(orgApi.orgQaFeedback).toHaveBeenCalledWith("qa-1", "helpful", 7, originAccount.accountId));
     expect(screen.getByText("感谢反馈，已记录")).toBeInTheDocument();
+
+    act(() => { useOrgSessionStore.getState().setSession(otherAccount); });
+    expect(screen.queryByRole("button", { name: "查看原文" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "有帮助" })).not.toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent("切换回生成此结果的组织账号，即可查看引用原文。");
+
+    act(() => { useOrgSessionStore.getState().setSession({ ...originAccount, accountGeneration: 9 }); });
+    expect(screen.getByText("感谢反馈，已记录")).toBeInTheDocument();
+    expect(orgApi.orgQaFeedback).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "查看原文" }));
+    await waitFor(() => expect(orgApi.orgFetchDocument).toHaveBeenLastCalledWith("doc-1", 3, undefined, 9, originAccount.accountId));
+  });
+
+  it("组织账号改变后关闭已展开的引用并忽略旧账号的反馈回执", async () => {
+    useOrgSessionStore.getState().setSession(originAccount);
+    let finishFeedback!: () => void;
+    orgApi.orgQaFeedback.mockReturnValueOnce(new Promise<void>(resolve => { finishFeedback = resolve; }));
+    render(<ToolCallDetailBody tc={{
+      ...base,
+      kind: "echoagent_organization_memory__knowledge_ask",
+      content: [{ type: "text", organizationAccountId: originAccount.accountId, text: JSON.stringify({
+        qaEventId: "qa-1",
+        citations: [{ docId: "doc-1", quote: "会话内已留存的引用" }],
+      }) }],
+    }} />);
+    fireEvent.click(screen.getByRole("button", { name: "查看原文" }));
+    expect(await screen.findByText("完整原文内容")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "有帮助" }));
+    expect(screen.getByRole("button", { name: "有帮助" })).toBeDisabled();
+
+    act(() => { useOrgSessionStore.getState().setSession(otherAccount); });
+    expect(screen.queryByText("完整原文内容")).not.toBeInTheDocument();
+    expect(screen.getByText("会话内已留存的引用")).toBeInTheDocument();
+    await act(async () => { finishFeedback(); });
+    expect(screen.queryByText("感谢反馈，已记录")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "查看原文" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "有帮助" })).not.toBeInTheDocument();
+  });
+
+  it("组织权限变化后忽略尚未返回的引用原文", async () => {
+    const session = originAccount;
+    useOrgSessionStore.getState().setSession(session);
+    let finishRead!: (result: { text: string }) => void;
+    orgApi.orgFetchDocument.mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }));
+    render(<ToolCallDetailBody tc={{
+      ...base,
+      kind: "echoagent_organization_memory__knowledge_ask",
+      content: [{ type: "text", organizationAccountId: session.accountId, text: JSON.stringify({ citations: [{ docId: "doc-1" }] }) }],
+    }} />);
+    fireEvent.click(screen.getByRole("button", { name: "查看原文" }));
+    expect(screen.getByRole("button", { name: "正在读取…" })).toBeDisabled();
+
+    act(() => { useOrgSessionStore.getState().setSession({ ...session, loggedIn: false }); });
+    await act(async () => { finishRead({ text: "旧权限返回的内容" }); });
+    expect(screen.queryByText("旧权限返回的内容")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "查看原文" })).not.toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent("登录生成此结果的组织账号");
+  });
+
+  it("历史记录保留答案和引用，并在缺少来源账号时提供重新查询的提示", () => {
+    useOrgSessionStore.getState().setSession(originAccount);
+    render(<ToolCallDetailBody tc={{
+      ...base,
+      kind: "echoagent_organization_memory__knowledge_ask",
+      content: [{ type: "text", text: JSON.stringify({
+        answer: "已保存的回答", qaEventId: "old-event", organizationAccountId: originAccount.accountId,
+        evidence: [{ docId: "old-document", quote: "已保存的引用" }],
+      }) }],
+    }} />);
+    expect(screen.getByText("已保存的回答")).toBeVisible();
+    expect(screen.getByText("已保存的引用")).toBeVisible();
+    expect(screen.getByRole("note")).toHaveTextContent("缺少来源账号");
+    expect(screen.queryByRole("button", { name: "查看原文" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "有帮助" })).not.toBeInTheDocument();
   });
 });

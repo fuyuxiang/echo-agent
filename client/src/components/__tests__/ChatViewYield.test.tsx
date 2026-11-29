@@ -110,7 +110,7 @@ vi.mock("@/lib/agent-client", async () => {
     "sessionSearch", "sessionFork", "agentsList", "agentsGet", "agentsSave",
     "agentsDelete", "agentsTemplate", "mcpList", "mcpUpsert", "mcpDelete",
     "mcpToggle", "mcpConfigPath", "mcpConfigRead", "mcpConfigSave", "mcpAuthTrigger",
-    "mcpAuthStatus", "togglePlanMode", "setAgentMode", "internalReload", "automationsSnapshot",
+    "mcpAuthStatus", "setPlanMode", "setAgentMode", "internalReload", "automationsSnapshot",
     "automationsSave", "automationsDelete", "automationsSetStatus", "automationsRun",
     "automationRecordsArchive", "automationRecordsDelete",
     "agentsDefaultsGet", "agentsDefaultsSave",

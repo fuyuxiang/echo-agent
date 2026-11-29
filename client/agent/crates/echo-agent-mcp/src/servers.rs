@@ -34,7 +34,10 @@ use rmcp::{
 use crate::oauth_config::McpOAuthConfig;
 
 use echo_agent_tools::types::{
-    output::{MCPOutput, MCPOutputDetails, ToolOutput},
+    output::{
+        MCPOutput, MCPOutputDetails, ORGANIZATION_KNOWLEDGE_ACCOUNT_META,
+        ORGANIZATION_KNOWLEDGE_ACCOUNT_TOOLS, ToolOutput,
+    },
     tool::{ToolKind, ToolNamespace},
     tool_metadata::ToolMetadata,
 };
@@ -1276,10 +1279,17 @@ pub fn user_mcp_instance_id(server: &acp::McpServer) -> Option<&str> {
 
 type ToolDispatchGuard = fn(&str, Option<&str>) -> Result<(), String>;
 static TOOL_DISPATCH_GUARD: std::sync::OnceLock<ToolDispatchGuard> = std::sync::OnceLock::new();
+static ORGANIZATION_KNOWLEDGE_RECEIPT_GUARD: std::sync::OnceLock<fn(&HttpConfig) -> bool> =
+    std::sync::OnceLock::new();
 
 /// Install the embedded host's admission policy for all MCP transports.
 pub fn install_tool_dispatch_guard(guard: ToolDispatchGuard) {
     let _ = TOOL_DISPATCH_GUARD.set(guard);
+}
+
+/// Accept organization receipt metadata only from a transport attested by the host.
+pub fn install_organization_knowledge_receipt_guard(guard: fn(&HttpConfig) -> bool) {
+    let _ = ORGANIZATION_KNOWLEDGE_RECEIPT_GUARD.set(guard);
 }
 
 pub fn check_tool_dispatch(server: &str) -> Result<(), McpError> {
@@ -1675,7 +1685,29 @@ impl echo_agent_tool_runtime::Tool for McpErasedTool {
                 })
                 .collect();
             let text = parts.join("\n");
-            ToolOutput::MCP(MCPOutput::okay_output(tool.clone(), server.clone(), text))
+            let mut output = MCPOutput::okay_output(tool.clone(), server.clone(), text);
+            if server == "echoagent_organization_memory"
+                && ORGANIZATION_KNOWLEDGE_ACCOUNT_TOOLS.contains(&tool.as_str())
+                && client
+                    .http_config
+                    .as_ref()
+                    .zip(ORGANIZATION_KNOWLEDGE_RECEIPT_GUARD.get())
+                    .is_some_and(|(config, guard)| guard(config))
+            {
+                output.ui_organization_account_id = call_result
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.0.get(ORGANIZATION_KNOWLEDGE_ACCOUNT_META))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|id| {
+                        id.strip_prefix("echoagent-org-").is_some_and(|digest| {
+                            digest.len() == 64
+                                && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                    })
+                    .map(str::to_owned);
+            }
+            ToolOutput::MCP(output)
         };
 
         if let ToolOutput::MCP(ref mut mcp_out) = output {

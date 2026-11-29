@@ -58,6 +58,7 @@ vi.mock("@/lib/agent-client", async (original) => ({
   agentNewSession: vi.fn(async () => "new-session"),
   agentRecoverSession: vi.fn(async () => ({ modelId: "model-a" })), agentSend: vi.fn(async () => {}), projectsSave: vi.fn(async () => {}),
   internalReload: vi.fn(async () => {}), subscribeAgentEvents: vi.fn(async () => () => {}),
+  replayPendingAgentInteractions: vi.fn(async () => {}),
 }));
 
 import App from "@/App";

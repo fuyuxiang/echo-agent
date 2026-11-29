@@ -29,6 +29,7 @@ vi.mock("@/lib/org-client", () => ({
 vi.mock("../experts-panel/skills/ImportSkillModal", () => ({ ImportSkillModal: () => null }));
 
 import { SkillsTab } from "../experts-panel/skills/SkillsTab";
+import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 
 function organizationSkill(mandatory: boolean) {
   return {
@@ -50,6 +51,7 @@ function organizationSkill(mandatory: boolean) {
 
 describe("专家技能页的组织 Skill 集成", () => {
   beforeEach(() => {
+    resetOrgSessionMirror();
     vi.clearAllMocks();
     mocks.skillsToggle.mockReset().mockResolvedValue(undefined);
     mocks.internalReload.mockReset().mockResolvedValue(undefined);
@@ -70,6 +72,7 @@ describe("专家技能页的组织 Skill 集成", () => {
     mocks.listenOrgSkillsChanged.mockResolvedValue(vi.fn());
     mocks.orgSession.mockResolvedValue({
       loggedIn: true,
+      accountGeneration: 7,
       bootstrap: { policy: { allowSkillSubmission: true } },
     });
     mocks.orgListScopes.mockResolvedValue([
@@ -135,7 +138,35 @@ describe("专家技能页的组织 Skill 集成", () => {
     await waitFor(() => expect(mocks.orgSubmitSkill).toHaveBeenCalledWith(
       "/tmp/skills/local-analysis/SKILL.md",
       "team-1",
+      undefined,
+      7,
     ));
+  });
+
+  it("切换组织账号后，丢弃旧技能上传的成功回执", async () => {
+    let finish!: () => void;
+    mocks.orgSubmitSkill.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ state: "pending" });
+    }));
+    useOrgSessionStore.getState().setSession({ loggedIn: true, accountId: "alice", accountGeneration: 7 });
+    const onToast = vi.fn();
+    const view = render(<SkillsTab pills={null} onToast={onToast} />);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "技能 本地分析更多操作" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "上传本地分析到组织" }));
+      expect(await screen.findByRole("combobox")).toHaveValue("team-1");
+      const submit = screen.getByRole("button", { name: "提交分享" });
+      expect(submit).toBeEnabled();
+      fireEvent.click(submit);
+      expect(mocks.orgSubmitSkill).toHaveBeenCalledOnce();
+      act(() => useOrgSessionStore.getState().setSession({ loggedIn: true, accountId: "bob", accountGeneration: 8 }));
+      expect(screen.queryByRole("dialog", { name: "上传技能「本地分析」" })).toBeNull();
+      await act(async () => finish());
+      expect(onToast).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      resetOrgSessionMirror();
+    }
   });
 });
 

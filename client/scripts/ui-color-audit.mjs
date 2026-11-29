@@ -90,7 +90,15 @@ export function inspectRenderedColors() {
   for (const e of document.querySelectorAll(".echo-composer")) {
     if (!visible(e)) continue;
     const s = style(e);
-    if (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0) controls.push({selector:label(e),role:"focus",ratio:ratio(pixel(e.parentElement,rgba(s.outlineColor)),pixel(e.parentElement,[0,0,0,0])),threshold:3});
+    const outer = pixel(e.parentElement, [0, 0, 0, 0]);
+    if (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0) {
+      controls.push({selector:label(e),role:"focus",ratio:ratio(pixel(e.parentElement,rgba(s.outlineColor)),outer),threshold:3});
+    } else if (e.matches(":focus-within") && s.borderTopStyle === "solid" && parseFloat(s.borderTopWidth) > 0) {
+      const paint = rgba(s.borderTopColor);
+      const inside = ratio(pixel(e, paint), pixel(e, [0, 0, 0, 0]));
+      const outside = ratio(pixel(e.parentElement, paint), outer);
+      controls.push({selector:label(e),role:"focus",ratio:Math.min(inside,outside),threshold:3});
+    }
   }
   for (const e of document.querySelectorAll('svg [fill*="--echo-status-"],.meeting-recorder__pulse svg,.meeting-global-recorder__dot svg')) {
     if (!visible(e) || e.closest(":disabled,[aria-disabled=true]")) continue;

@@ -494,6 +494,7 @@ impl SessionActor {
         };
         let payload = crate::session::prompt_queue::QueueChanged {
             session_id: self.session_info.id.0.to_string(),
+            preserves_prompt_ids: true,
             entries,
             running_prompt_id: running_id,
             running_text,
@@ -590,9 +591,10 @@ impl SessionActor {
             .iter()
             .filter(|item| running != Some(item.prompt_id.as_str()))
             .find(|item| !item.input_origin.is_synthetic())
-            .is_some_and(|next| match state.edit_holds.get(next.prompt_id.as_str()) {
-                Some(since) => since.elapsed() >= super::EDIT_HOLD_TTL,
-                None => true,
+            .is_some_and(|next| {
+                state.edit_holds.get(&next.prompt_id).is_none_or(|leases| {
+                    leases.values().all(|since| since.elapsed() >= super::EDIT_HOLD_TTL)
+                })
             })
     }
 
@@ -751,6 +753,7 @@ impl SessionActor {
             completion_kind: PromptCompletionKind::RemovedFromQueue,
             structured_output: None,
             usage: None,
+            last_model_usage: None,
             tool_overrides: None,
         }));
     }
@@ -1004,14 +1007,15 @@ impl SessionActor {
     ///   out of scope.
     /// - `new_text` is blank (a queued prompt is never blanked).
     ///
-    /// Every path clears the id's hold under the queue lock so a stale edit
-    /// request cannot leave promote parked.
+    /// Every path closes this editor's lease under the same queue lock as
+    /// the text write, leaving any other editor's lease active.
     pub(super) async fn handle_edit_queued_prompt(
         &self,
         id: &str,
         new_text: String,
         editor: Option<&str>,
-    ) {
+        lease_id: Option<uuid::Uuid>,
+    ) -> bool {
         let mut state = self.state.lock().await;
         let mut should_broadcast = false;
         if new_text.trim().is_empty() {
@@ -1038,27 +1042,50 @@ impl SessionActor {
             );
         }
         if !Self::has_protected_row(&state, id) {
-            state.edit_holds.remove(id);
+            Self::remove_edit_lease(&mut state, id, lease_id);
         }
         if should_broadcast {
             self.broadcast_queue_changed(&state);
         }
+        should_broadcast
     }
 
     /// Stamp (or re-stamp) a queue-edit hold. `insert` refreshes the TTL so
     /// re-entering edit after a dropped release does not inherit an aged bound.
-    pub(crate) async fn handle_hold_edit(&self, id: String) {
+    pub(crate) async fn handle_hold_edit(&self, id: String, lease_id: Option<uuid::Uuid>) {
         let mut state = self.state.lock().await;
         if Self::has_editable_row(&state, &id) {
-            state.edit_holds.insert(id, std::time::Instant::now());
+            state.edit_holds.entry(id).or_default().insert(lease_id, tokio::time::Instant::now());
         }
     }
 
-    pub(crate) async fn handle_release_edit(&self, id: &str) {
+    pub(crate) async fn handle_release_edit(&self, id: &str, lease_id: Option<uuid::Uuid>) {
         let mut state = self.state.lock().await;
         if Self::has_editable_row(&state, id) {
-            state.edit_holds.remove(id);
+            Self::remove_edit_lease(&mut state, id, lease_id);
         }
+    }
+
+    fn remove_edit_lease(state: &mut State, id: &str, lease_id: Option<uuid::Uuid>) {
+        if let Some(leases) = state.edit_holds.get_mut(id) {
+            leases.remove(&lease_id);
+            if leases.is_empty() {
+                state.edit_holds.remove(id);
+            }
+        }
+    }
+
+    pub(super) async fn front_edit_hold_deadline(&self) -> Option<tokio::time::Instant> {
+        let state = self.state.lock().await;
+        if state.running_task.is_some() {
+            return None;
+        }
+        let front = state.pending_inputs.front()?;
+        state
+            .edit_holds
+            .get(&front.prompt_id)
+            .and_then(|leases| leases.values().max())
+            .map(|held_at| *held_at + super::EDIT_HOLD_TTL)
     }
 
     fn has_editable_row(state: &State, id: &str) -> bool {

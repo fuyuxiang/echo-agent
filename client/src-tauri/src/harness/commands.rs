@@ -21,6 +21,7 @@ use crate::harness::bridge::{
 use crate::sessions::{self, SessionSummary, WorkspaceInfo};
 
 use super::agent_config::effective_configured_model_id;
+use super::session_creation::SessionCreationKey;
 use super::state::{HarnessState, OrphanedSession, RuntimeModelState};
 
 const AGENT_INITIALIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -533,13 +534,11 @@ fn stable_model_revision() -> Option<String> {
     None
 }
 
-/// Tear down a partially initialized runtime before returning an init error.
-/// The dispatcher will naturally stop once its ACP channel is closed; clearing
-/// the command-facing handles immediately prevents sends from hanging on a
-/// stale channel during a retry.
+/// Keep a failed initialization out of readiness without dropping its worker.
+/// The next init or exit still has to wait for final persistence.
 /// Only the generation that owns the current runtime may tear it down; a stale
 /// call returns without touching a newer, healthy runtime.
-fn clear_runtime_after_init_failure(state: &HarnessState, generation: u64) {
+fn clear_runtime_after_init_failure(state: &HarnessState, generation: u64, error: &str) {
     if !state.is_current_generation(generation) {
         tracing::warn!(
             generation,
@@ -547,22 +546,10 @@ fn clear_runtime_after_init_failure(state: &HarnessState, generation: u64) {
         );
         return;
     }
-    if let Some(handle) = state.handle.lock().unwrap().take() {
-        handle.cancel.cancel();
+    let tx = state.tx.lock().unwrap().clone();
+    if let Some(tx) = tx {
+        state.quarantine_runtime_if_current(&tx, error);
     }
-    state.tx.lock().unwrap().take();
-    if let Some(scheduler) = state.automation_scheduler.lock().unwrap().take() {
-        scheduler.abort();
-    }
-    crate::automations::clear_runtime_sessions();
-    state.clear_orphaned_sessions();
-    state.clear_session_workspaces();
-    crate::agent_admin::clear_runtime_capabilities();
-    state.init_outcome.lock().unwrap().take();
-    state.mark_runtime_models_initializing();
-    crate::harness::permission_config::mark_runtime_permission_mode_offline(Some(
-        "Agent Runtime 初始化失败".into(),
-    ));
 }
 
 /// Reload model configuration and acknowledge it only when the file stayed
@@ -749,6 +736,7 @@ pub(crate) fn trusted_existing_session_cwd(
     if !valid_session_id(session_id) {
         return Err("会话 ID 无效或过长".into());
     }
+    state.require_session_creation_finished(session_id)?;
     if let Some(bound) = state
         .session_workspace(session_id)
         .ok()
@@ -791,6 +779,7 @@ pub(crate) fn trusted_session_history_cwd(
     if !valid_session_id(session_id) {
         return Err("会话 ID 无效或过长".into());
     }
+    state.require_session_creation_finished(session_id)?;
     let bound = state
         .session_workspace(session_id)
         .ok()
@@ -901,10 +890,10 @@ pub async fn agent_init(
 
     // A retry/re-init must retire the prior runtime and its scheduler before a
     // replacement is spawned; dropping the handle alone does not cancel it.
-    if let Some(scheduler) = state.automation_scheduler.lock().unwrap().take() {
-        scheduler.abort();
-    }
     stop_agent_runtime_wait(&state, RUNTIME_SHUTDOWN_GRACE).await?;
+    if let Err(error) = tokio::task::spawn_blocking(recover_prepared_session_creations).await {
+        tracing::warn!(%error, "task creation reconciliation was interrupted");
+    }
     crate::automations::clear_runtime_sessions();
     state.clear_orphaned_sessions();
     state.clear_session_workspaces();
@@ -928,7 +917,6 @@ pub async fn agent_init(
     // Spawn the agent off the async runtime. `spawn_agent_runtime` does blocking I/O
     // (config load, first-run bundled extract under ~/.echo-agent). Running it
     // inline would stall Tauri's tokio workers and freeze the UI.
-    let spawn_cwd = cwd.clone();
     let launch_permission_mode = crate::harness::permission_config::read_permission_mode();
     let agent_runtime::AgentHandle {
         tx,
@@ -938,7 +926,7 @@ pub async fn agent_init(
         shutdown_failure,
         mut gateway_failure,
         thread,
-    } = tokio::task::spawn_blocking(move || agent_runtime::spawn_agent_runtime(spawn_cwd))
+    } = tokio::task::spawn_blocking(agent_runtime::spawn_agent_runtime)
         .await
         .map_err(|e| format!("spawn EchoAgent task: {e}"))?
         .map_err(|e| format!("spawn EchoAgent runtime: {e}"))?;
@@ -988,7 +976,7 @@ pub async fn agent_init(
             if let Some(reason) = failure {
                 if gateway_app
                     .state::<HarnessState>()
-                    .quarantine_gateway_if_current(&gateway_tx, reason.clone())
+                    .quarantine_runtime_if_current(&gateway_tx, &reason)
                 {
                     let _ = gateway_app.emit(
                         "agent://agent-died",
@@ -1060,13 +1048,13 @@ pub async fn agent_init(
         Ok(Err(error)) => {
             let message = format!("initialize: {error}");
             tracing::error!(%message, "agent initialize failed");
-            clear_runtime_after_init_failure(&state, generation);
+            clear_runtime_after_init_failure(&state, generation, &message);
             return Err(message);
         }
         Err(_) => {
             let message = "initialize timed out after 60 seconds".to_string();
             tracing::error!(%message, "agent initialize timed out");
-            clear_runtime_after_init_failure(&state, generation);
+            clear_runtime_after_init_failure(&state, generation, &message);
             return Err(message);
         }
     };
@@ -1235,114 +1223,97 @@ pub async fn agent_new_session(
         .clone()
         .ok_or("agent not initialized")?;
 
-    // A previous attempt may have timed out while the Runtime went on to create
-    // and persist the session. Adopting it keeps a retry from stacking up ghost
-    // sessions the UI never learned about.
-    if let Some(session_id) = state.take_orphaned_session(
-        &cwd,
-        model_id.as_deref(),
-        &permission_mode,
-        profile_key.as_deref(),
-        project_id.as_deref(),
-    ) {
-        tracing::info!(%session_id, "adopting session created by a timed-out request");
-        if crate::harness::policy::locked_permission_mode().is_none() {
-            if let Err(error) = crate::meta::set_permission_mode(&session_id, &permission_mode) {
-                // The Runtime session already exists. Put it back so a retry
-                // can reclaim the same task rather than creating duplicates.
-                state.record_orphaned_session(OrphanedSession {
-                    session_id: session_id.clone(),
-                    cwd: cwd.clone(),
-                    model_id: model_id.clone(),
-                    permission_mode: permission_mode.clone(),
-                    profile_key: profile_key.clone(),
-                    project_id: project_id.clone(),
-                });
-                return Err(format!(
-                    "无法保存当前任务的权限模式：{error}；重试不会重复创建任务"
-                ));
-            }
-        }
-        crate::harness::permission_config::mark_session_permission_mode_synced(
-            &session_id,
-            &permission_mode,
-        );
-        if let Err(error) = crate::meta::set_agent_mode(&session_id, "default") {
-            state.record_orphaned_session(OrphanedSession {
-                session_id: session_id.clone(),
-                cwd: cwd.clone(),
-                model_id: model_id.clone(),
-                permission_mode: permission_mode.clone(),
-                profile_key: profile_key.clone(),
-                project_id: project_id.clone(),
-            });
-            return Err(format!(
-                "无法保存当前任务的代理模式：{error}；重试不会重复创建任务"
-            ));
-        }
-        if let Err(error) = state.record_session_workspace_with_project(
-            &session_id,
-            Path::new(&cwd),
-            project_id.as_deref(),
-        ) {
-            state.record_orphaned_session(OrphanedSession {
-                session_id: session_id.clone(),
-                cwd: cwd.clone(),
-                model_id: model_id.clone(),
-                permission_mode: permission_mode.clone(),
-                profile_key: profile_key.clone(),
-                project_id: project_id.clone(),
-            });
-            return Err(format!(
-                "无法保存任务工作目录：{error}；重试不会重复创建任务"
-            ));
-        }
-        crate::team_mcp::persist_registration(&tx, &session_id);
-        crate::automation::persist_registration(&tx, &session_id);
-        crate::office_mcp::persist_registration(&tx, &session_id);
-        crate::live_info_mcp::persist_registration(&tx, &session_id);
-        crate::org_mcp::reconcile_registration(&tx, &session_id);
-        if let Some(expert) = &expert {
-            crate::agents_store::save_session_definition(&session_id, &expert.raw)?;
-        }
+    let key = SessionCreationKey {
+        cwd,
+        project_id,
+        profile_key,
+        model_id,
+        permission_mode,
+    };
+    if let Some(session_id) = reclaim_created_session(&state, &tx, &key)? {
+        tracing::info!(%session_id, "adopting an unacknowledged session");
         return Ok(session_id);
     }
+    request_new_session(
+        &app,
+        &state,
+        &tx,
+        &key,
+        profile,
+        expert.as_ref().map(|expert| expert.raw.as_str()),
+    )
+    .await
+}
 
+fn reclaim_created_session(
+    state: &HarnessState,
+    tx: &echo_agent_acp::AcpAgentTx,
+    key: &SessionCreationKey,
+) -> Result<Option<String>, String> {
+    let Some(creation) = state.take_orphaned_session(key) else {
+        return Ok(None);
+    };
+    // A delete or send holding the history lock has already claimed this task.
+    let Ok(_history_guard) =
+        crate::session_continuation::history_exclusive_guard(&creation.session_id)
+    else {
+        return Ok(None);
+    };
+    if state.session_workspace(&creation.session_id).is_ok() {
+        return Ok(None);
+    }
+    match sessions::persisted_session_exists(&creation.session_id) {
+        Ok(true) => {
+            admit_created_session(state, tx, &creation.session_id, key)?;
+            Ok(Some(creation.session_id))
+        }
+        Ok(false) => Ok(None),
+        Err(error) => {
+            state.record_orphaned_session(creation);
+            Err(error)
+        }
+    }
+}
+
+async fn request_new_session(
+    app: &tauri::AppHandle,
+    state: &HarnessState,
+    tx: &echo_agent_acp::AcpAgentTx,
+    key: &SessionCreationKey,
+    profile: Option<serde_json::Value>,
+    definition: Option<&str>,
+) -> Result<String, String> {
     tracing::info!(
-        model_id = model_id.as_deref(),
+        model_id = key.model_id.as_deref(),
         "agent new_session command send"
     );
-
-    let creation_key = crate::harness::session_creation::SessionCreationKey {
-        cwd: cwd.clone(),
-        project_id: project_id.clone(),
-        profile_key: profile_key.clone(),
-        model_id: model_id.clone(),
-        permission_mode: permission_mode.clone(),
-    };
-    let (mut creation, result_tx) = state.session_creations.join(&creation_key)?;
+    let (mut creation, result_tx) = state.session_creations.join(key)?;
     if let Some(result_tx) = result_tx {
+        let creation_id = creation.id;
+        let session_id = creation_id.to_string();
+        if let Err(error) = prepare_created_session(&session_id, key, definition) {
+            state.session_creations.finish(key, creation_id);
+            return Err(error);
+        }
         let task_app = app.clone();
         let task_tx = tx.clone();
-        let task_cwd = cwd.clone();
-        let task_model = model_id.clone();
-        let task_permission_mode = permission_mode.clone();
-        let task_creation_key = creation_key.clone();
-        let creation_id = creation.id;
-        let task_profile = profile.clone();
-        let task_profile_key = profile_key.clone();
-        let task_project_id = project_id.clone();
+        let task_key = key.clone();
         tokio::spawn(async move {
-            let result = agent_runtime::new_session_with_profile(
+            let result = agent_runtime::new_desktop_session(
                 &task_tx,
-                &PathBuf::from(task_cwd.clone()),
-                task_model.as_deref(),
-                None,
-                Some(&task_permission_mode),
-                task_profile.as_ref(),
+                &session_id,
+                Path::new(&task_key.cwd),
+                task_key.model_id.as_deref(),
+                &task_key.permission_mode,
+                profile.as_ref(),
             )
             .await
             .map_err(|error| error.to_string());
+            if result.is_ok() {
+                finalize_prepared_session_creation(&session_id);
+            } else {
+                recover_prepared_session_creation(&session_id);
+            }
             result_tx.send_replace(Some(result.clone()));
             // Publish before taking the transition lock: an immediate retry may
             // hold it while awaiting this same request's result.
@@ -1351,63 +1322,33 @@ pub async fn agent_new_session(
                     .lock()
                     .await;
             let task_state = task_app.state::<HarnessState>();
-            if !task_state.is_runtime_current(&task_tx)
-                || !task_state
-                    .session_creations
-                    .finish(&task_creation_key, creation_id)
+            let current_tx = task_state.tx.lock().unwrap();
+            if !current_tx
+                .as_ref()
+                .is_some_and(|tx| tx.same_channel(&task_tx))
+                || !task_state.session_creations.contains_session(&session_id)
             {
                 return;
             }
             match result {
                 Ok(session_id) => {
-                    if !valid_session_id(&session_id) {
-                        tracing::error!("Runtime returned an invalid orphaned session id");
-                        return;
-                    }
                     tracing::warn!(
                         %session_id,
                         "new_session completed after its caller timed out; reclaiming"
                     );
-                    crate::team_mcp::persist_registration(&task_tx, &session_id);
-                    crate::automation::persist_registration(&task_tx, &session_id);
-                    crate::office_mcp::persist_registration(&task_tx, &session_id);
-                    crate::live_info_mcp::persist_registration(&task_tx, &session_id);
-                    crate::org_mcp::reconcile_registration(&task_tx, &session_id);
-                    if crate::harness::policy::locked_permission_mode().is_none() {
-                        if let Err(error) =
-                            crate::meta::set_permission_mode(&session_id, &task_permission_mode)
-                        {
-                            tracing::error!(%error, %session_id, "failed to persist orphaned task permission mode");
-                        }
-                    }
-                    crate::harness::permission_config::mark_session_permission_mode_synced(
-                        &session_id,
-                        &task_permission_mode,
-                    );
-                    if let Err(error) = crate::meta::set_agent_mode(&session_id, "default") {
-                        tracing::error!(%error, %session_id, "failed to persist orphaned task agent mode");
-                    }
-                    if let Err(error) = task_state.record_session_workspace_with_project(
-                        &session_id,
-                        Path::new(&task_cwd),
-                        task_project_id.as_deref(),
-                    ) {
-                        tracing::error!(%error, %session_id, "failed to persist orphaned task workspace");
-                    }
                     task_state.record_orphaned_session(OrphanedSession {
                         session_id: session_id.clone(),
-                        cwd: task_cwd,
-                        model_id: task_model,
-                        permission_mode: task_permission_mode,
-                        profile_key: task_profile_key,
-                        project_id: task_project_id,
+                        key: task_key.clone(),
                     });
+                    task_state.session_creations.finish(&task_key, creation_id);
+                    drop(current_tx);
                     let _ = task_app.emit(
                         "agent://session-reclaimed",
                         serde_json::json!({ "sessionId": session_id }),
                     );
                 }
                 Err(error) => {
+                    task_state.session_creations.finish(&task_key, creation_id);
                     tracing::warn!(%error, "new_session failed after its caller timed out");
                 }
             }
@@ -1415,96 +1356,132 @@ pub async fn agent_new_session(
     }
 
     let outcome = tokio::time::timeout(NEW_SESSION_TIMEOUT, creation.wait()).await;
-    if outcome.is_ok() {
-        state.session_creations.finish(&creation_key, creation.id);
-    }
     let session_id = match outcome {
         Err(_) => {
             tracing::error!(
-                model_id = model_id.as_deref(),
+                model_id = key.model_id.as_deref(),
                 "agent new_session command timed out"
             );
             return Err("创建 Agent 会话超时（45 秒），请重试；若持续失败请重启应用。".to_string());
         }
         Ok(Err(error)) => {
+            state.session_creations.finish(key, creation.id);
             tracing::error!(
                 %error,
-                model_id = model_id.as_deref(),
+                model_id = key.model_id.as_deref(),
                 "agent new_session command failed"
             );
             return Err(error);
         }
         Ok(Ok(session_id)) => session_id,
     };
-    if !state.is_runtime_current(&tx) {
-        return Err("Agent Runtime 已重新启动，请重试创建任务".into());
-    }
-    if !valid_session_id(&session_id) {
-        return Err("Agent Runtime 返回的会话 ID 无效".into());
-    }
+    let admitted = admit_created_session(state, tx, &session_id, key);
+    state.session_creations.finish(key, creation.id);
+    admitted?;
     tracing::info!(%session_id, "agent new_session command OK");
-    if crate::harness::policy::locked_permission_mode().is_none() {
-        if let Err(error) = crate::meta::set_permission_mode(&session_id, &permission_mode) {
-            // Creation succeeded remotely but the local transaction did not.
-            // Keep the id reclaimable so the next attempt is idempotent.
-            state.record_orphaned_session(OrphanedSession {
-                session_id: session_id.clone(),
-                cwd: cwd.clone(),
-                model_id: model_id.clone(),
-                permission_mode: permission_mode.clone(),
-                profile_key: profile_key.clone(),
-                project_id: project_id.clone(),
-            });
-            return Err(format!(
-                "无法保存当前任务的权限模式：{error}；重试不会重复创建任务"
-            ));
+    Ok(session_id)
+}
+
+fn prepare_created_session(
+    session_id: &str,
+    key: &SessionCreationKey,
+    definition: Option<&str>,
+) -> Result<(), String> {
+    // Runtime publishes summary.json before acknowledging creation. Finish
+    // all required desktop writes before sending it the new session ID.
+    let permission_mode = crate::harness::policy::locked_permission_mode()
+        .is_none()
+        .then_some(key.permission_mode.as_str());
+    crate::meta::prepare_session_metadata(
+        session_id,
+        &key.cwd,
+        key.project_id.as_deref(),
+        permission_mode,
+    )
+    .map_err(|error| format!("无法保存新任务设置：{error}"))?;
+    if let Some(definition) = definition {
+        if let Err(error) = crate::agents_store::save_session_definition(session_id, definition) {
+            discard_unused_session_creation(session_id);
+            return Err(format!("无法保存当前任务的专家快照：{error}"));
         }
     }
+    Ok(())
+}
+
+fn finalize_prepared_session_creation(session_id: &str) {
+    if let Err(error) = crate::meta::finalize_session_creation(session_id) {
+        tracing::warn!(%error, %session_id, "failed to clear a confirmed task reservation");
+    }
+}
+
+fn discard_unused_session_creation(session_id: &str) {
+    if let Err(error) = crate::agents_store::remove_session_definition(session_id) {
+        tracing::warn!(%error, %session_id, "failed to clean up an unused expert snapshot");
+        return; // Leave the reservation for the next startup to retry cleanup.
+    }
+    if let Err(error) = crate::meta::clear_session_metadata(session_id) {
+        tracing::warn!(%error, %session_id, "failed to clean up an unused task reservation");
+    }
+}
+
+fn recover_prepared_session_creations() {
+    for session_id in crate::meta::read_state().prepared_session_creations {
+        recover_prepared_session_creation(&session_id);
+    }
+}
+
+fn recover_prepared_session_creation(session_id: &str) {
+    // A persisted Runtime session has fully prepared desktop metadata even
+    // if the desktop was interrupted before receiving the creation response.
+    match sessions::persisted_session_exists(session_id) {
+        Ok(true) => finalize_prepared_session_creation(session_id),
+        // The catalog skips damaged summaries. Reclaim the preparation only
+        // when the raw Runtime storage also has no record of this session.
+        Ok(false) => {
+            match echo_agent_runtime::session::persistence::session_history_paths(session_id, None)
+            {
+                Ok(paths) if paths.is_empty() => discard_unused_session_creation(session_id),
+                Ok(_) => {
+                    tracing::warn!(%session_id, "preserving task reservation with incomplete Runtime history")
+                }
+                Err(error) => {
+                    tracing::warn!(%error, %session_id, "could not verify unused task reservation")
+                }
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, %session_id, "could not verify unused task reservation")
+        }
+    }
+}
+
+fn admit_created_session(
+    state: &HarnessState,
+    tx: &echo_agent_acp::AcpAgentTx,
+    session_id: &str,
+    key: &SessionCreationKey,
+) -> Result<(), String> {
+    let current_tx = state.tx.lock().unwrap();
+    if !current_tx
+        .as_ref()
+        .is_some_and(|current| current.same_channel(tx))
+    {
+        return Err("Agent Runtime 已重新启动，请重试创建任务".into());
+    }
     crate::harness::permission_config::mark_session_permission_mode_synced(
-        &session_id,
-        &permission_mode,
+        session_id,
+        &key.permission_mode,
     );
-    if let Err(error) = crate::meta::set_agent_mode(&session_id, "default") {
-        state.record_orphaned_session(OrphanedSession {
-            session_id: session_id.clone(),
-            cwd: cwd.clone(),
-            model_id: model_id.clone(),
-            permission_mode: permission_mode.clone(),
-            profile_key: profile_key.clone(),
-            project_id: project_id.clone(),
-        });
-        return Err(format!(
-            "无法保存当前任务的代理模式：{error}；重试不会重复创建任务"
-        ));
-    }
-    if let Err(error) = state.record_session_workspace_with_project(
-        &session_id,
-        Path::new(&cwd),
-        project_id.as_deref(),
-    ) {
-        state.record_orphaned_session(OrphanedSession {
-            session_id: session_id.clone(),
-            cwd: cwd.clone(),
-            model_id: model_id.clone(),
-            permission_mode: permission_mode.clone(),
-            profile_key: profile_key.clone(),
-            project_id: project_id.clone(),
-        });
-        return Err(format!(
-            "无法保存任务工作目录：{error}；重试不会重复创建任务"
-        ));
-    }
+    state.remember_bound_session_workspace(session_id, Path::new(&key.cwd));
+    drop(current_tx);
     // Team MCP remains a durable local tool. Knowledge tools are attached only
     // after the user explicitly selects sources for this task.
-    crate::team_mcp::persist_registration(&tx, &session_id);
-    crate::automation::persist_registration(&tx, &session_id);
-    crate::office_mcp::persist_registration(&tx, &session_id);
-    crate::live_info_mcp::persist_registration(&tx, &session_id);
-    crate::org_mcp::reconcile_registration(&tx, &session_id);
-    if let Some(expert) = &expert {
-        crate::agents_store::save_session_definition(&session_id, &expert.raw)?;
-    }
-    Ok(session_id)
+    crate::team_mcp::persist_registration(tx, session_id);
+    crate::automation::persist_registration(tx, session_id);
+    crate::office_mcp::persist_registration(tx, session_id);
+    crate::live_info_mcp::persist_registration(tx, session_id);
+    crate::org_mcp::reconcile_registration(tx, session_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1569,6 +1546,7 @@ pub async fn agent_recover_session(
     )
     .await
     .map_err(|e| e.to_string())?;
+    state.forget_orphaned_session(&session_id);
     crate::harness::permission_config::mark_session_permission_mode_synced(
         &session_id,
         &permission_mode,
@@ -2151,9 +2129,6 @@ pub async fn agent_shutdown(
     let _init_guard = state.init_lock.lock().await;
     crate::automation::shutdown_all().await?;
     stop_agent_runtime_wait(&state, RUNTIME_SHUTDOWN_GRACE).await?;
-    if let Some(scheduler) = state.automation_scheduler.lock().unwrap().take() {
-        scheduler.abort();
-    }
     crate::automations::clear_runtime_sessions();
     crate::org_mcp::clear_session_selections().await;
     state.clear_orphaned_sessions();
@@ -2569,6 +2544,7 @@ pub async fn agent_rename_session(
         return Err("会话标题为空、过长或包含非法字符".into());
     }
     let workspace = trusted_session_history_cwd(&state, &session_id, cwd.as_deref())?;
+    state.forget_orphaned_session(&session_id);
     let tx = state
         .tx
         .lock()
@@ -2612,6 +2588,7 @@ pub(crate) async fn delete_session_data(
         return Err("会话 ID 无效或过长".into());
     }
     let workspace = trusted_session_history_cwd(state, session_id, cwd)?;
+    state.forget_orphaned_session(session_id);
     delete_owned_session_data(state, session_id, &workspace).await
 }
 
@@ -2688,6 +2665,7 @@ pub(crate) async fn forget_deleted_session(
                 (0, Some(error))
             }
         };
+    state.forget_orphaned_session(session_id);
     state.forget_session_workspace(session_id);
     if let Err(error) = crate::team_mcp::forget_session(session_id) {
         tracing::warn!(%error, %session_id, "session deleted but team registry cleanup failed");
@@ -2717,6 +2695,12 @@ pub(crate) async fn forget_deleted_session(
                 .unwrap_or_default()
         ));
     }
+    if let Err(error) = crate::agents_store::remove_session_definition(session_id) {
+        memory_cleanup_warning = Some(match memory_cleanup_warning {
+            Some(previous) => format!("{previous}；专家快照清理失败：{error}"),
+            None => format!("专家快照清理失败：{error}"),
+        });
+    }
     if let Err(error) = crate::meta::clear_session_metadata(session_id) {
         tracing::warn!(%error, %session_id, "session deleted but sidecar metadata cleanup failed");
         memory_cleanup_warning = Some(match memory_cleanup_warning {
@@ -2744,11 +2728,13 @@ pub async fn agent_set_session_pinned(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<HarnessState>();
+        state.require_session_creation_finished(&session_id)?;
         if state.session_workspace(&session_id).is_err()
             && !sessions::persisted_session_exists(&session_id)?
         {
             return Err("会话不存在或已被删除，无法修改置顶状态".into());
         }
+        state.forget_orphaned_session(&session_id);
         crate::meta::set_pinned(&session_id, pinned)
     })
     .await
@@ -2844,11 +2830,13 @@ pub async fn agent_set_session_archived(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<HarnessState>();
+        state.require_session_creation_finished(&session_id)?;
         if state.session_workspace(&session_id).is_err()
             && !sessions::persisted_session_exists(&session_id)?
         {
             return Err("会话不存在或已被删除，无法修改归档状态".into());
         }
+        state.forget_orphaned_session(&session_id);
         crate::meta::set_archived(&session_id, archived)
     })
     .await
@@ -3064,10 +3052,8 @@ mod tests {
         let state = HarnessState::default();
         let _finished = shutdown_fixture(&state);
         let old_tx = state.tx.lock().unwrap().clone().unwrap();
-        assert!(state.quarantine_gateway_if_current(
-            &old_tx,
-            "gateway closed while disk save is pending".into()
-        ));
+        assert!(state
+            .quarantine_runtime_if_current(&old_tx, "gateway closed while disk save is pending"));
         assert!(state.tx.lock().unwrap().is_none());
         assert!(
             state.handle.lock().unwrap().is_some(),
@@ -3075,7 +3061,7 @@ mod tests {
         );
         let (replacement, _agent) = echo_agent_acp::acp_channels();
         *state.tx.lock().unwrap() = Some(replacement.tx.clone());
-        assert!(!state.quarantine_gateway_if_current(&old_tx, "late old failure".into()));
+        assert!(!state.quarantine_runtime_if_current(&old_tx, "late old failure"));
         assert!(state
             .tx
             .lock()
@@ -3083,6 +3069,33 @@ mod tests {
             .as_ref()
             .unwrap()
             .same_channel(&replacement.tx));
+    }
+
+    #[tokio::test]
+    async fn permission_quarantine_does_not_bypass_the_worker_save_barrier() {
+        let state = HarnessState::default();
+        let finished = shutdown_fixture(&state);
+        let tx = state.tx.lock().unwrap().clone().unwrap();
+        assert!(state.quarantine_runtime_if_current(&tx, "permission policy changed"));
+        assert!(!state.is_runtime_current(&tx));
+        assert!(state
+            .handle
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .cancel
+            .is_cancelled());
+
+        let error = stop_agent_runtime_wait(&state, std::time::Duration::from_millis(5))
+            .await
+            .unwrap_err();
+        assert!(error.contains("仍在保存"));
+        finished.send(true).unwrap();
+        stop_agent_runtime_wait(&state, std::time::Duration::from_millis(5))
+            .await
+            .unwrap();
+        assert!(state.handle.lock().unwrap().is_none());
     }
 
     #[test]
@@ -3101,7 +3114,7 @@ mod tests {
         let readiness_guard = state.runtime_models.lock().unwrap();
         let worker_state = state.clone();
         let worker = std::thread::spawn(move || {
-            worker_state.quarantine_gateway_if_current(&old_tx, "gateway failed".into())
+            worker_state.quarantine_runtime_if_current(&old_tx, "gateway failed")
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while !cancel.is_cancelled() && std::time::Instant::now() < deadline {
@@ -3481,49 +3494,233 @@ mod tests {
     #[test]
     fn orphaned_session_is_adopted_only_for_a_matching_request() {
         let state = HarnessState::default();
-        state.record_orphaned_session(OrphanedSession {
-            session_id: "session-1".into(),
+        let key = SessionCreationKey {
             cwd: "/work".into(),
             model_id: Some("model-a".into()),
             permission_mode: "auto".into(),
-            profile_key: None,
-            project_id: None,
-        });
+            profile_key: Some("profile-a".into()),
+            project_id: Some("project-a".into()),
+        };
+        let creation = OrphanedSession {
+            session_id: "session-1".into(),
+            key: key.clone(),
+        };
+        state.record_orphaned_session(creation.clone());
         // Recording the same session twice must not duplicate it.
-        state.record_orphaned_session(OrphanedSession {
-            session_id: "session-1".into(),
-            cwd: "/work".into(),
-            model_id: Some("model-a".into()),
-            permission_mode: "auto".into(),
-            profile_key: None,
-            project_id: None,
-        });
-
+        state.record_orphaned_session(creation);
+        for different in [
+            SessionCreationKey {
+                cwd: "/other".into(),
+                ..key.clone()
+            },
+            SessionCreationKey {
+                model_id: Some("model-b".into()),
+                ..key.clone()
+            },
+            SessionCreationKey {
+                model_id: None,
+                ..key.clone()
+            },
+            SessionCreationKey {
+                permission_mode: "ask".into(),
+                ..key.clone()
+            },
+            SessionCreationKey {
+                profile_key: None,
+                ..key.clone()
+            },
+            SessionCreationKey {
+                project_id: None,
+                ..key.clone()
+            },
+        ] {
+            assert!(state.take_orphaned_session(&different).is_none());
+        }
         assert_eq!(
-            state.take_orphaned_session("/other", Some("model-a"), "auto", None, None),
-            None
-        );
-        assert_eq!(
-            state.take_orphaned_session("/work", Some("model-b"), "auto", None, None),
-            None
-        );
-        assert_eq!(
-            state.take_orphaned_session("/work", None, "auto", None, None),
-            None
-        );
-        assert_eq!(
-            state.take_orphaned_session("/work", Some("model-a"), "ask", None, None),
-            None
-        );
-        assert_eq!(
-            state.take_orphaned_session("/work", Some("model-a"), "auto", None, None),
-            Some("session-1".to_string())
+            state.take_orphaned_session(&key).unwrap().session_id,
+            "session-1"
         );
         // Adopted once only.
+        assert!(state.take_orphaned_session(&key).is_none());
+    }
+
+    #[test]
+    fn new_expert_session_visibility_and_late_retries_require_a_prepared_task() {
+        const ISOLATED: &str = "ECHO_TEST_EXPERT_SNAPSHOT_FAILURE";
+        const PREFIX: &str = "echo-expert-snapshot-test-";
+        let Some(home) = std::env::var_os(ISOLATED).map(PathBuf::from) else {
+            let home = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "harness::commands::tests::new_expert_session_visibility_and_late_retries_require_a_prepared_task",
+                ])
+                .env(ISOLATED, home.path())
+                .env("ECHO_AGENT_HOME", home.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        assert!(home
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(PREFIX));
+        assert_eq!(crate::paths::echo_agent_home_dir(), home);
+        let snapshot_directory = home.join("expert-snapshots");
+        std::fs::write(&snapshot_directory, "synthetic filesystem failure").unwrap();
+        let cwd = home.join("workspace");
+        std::fs::create_dir(&cwd).unwrap();
+        let cwd = cwd.canonicalize().unwrap();
+        let state = HarnessState::default();
+        let (client, _agent) = echo_agent_acp::acp_channels();
+        *state.tx.lock().unwrap() = Some(client.tx.clone());
+        let key = SessionCreationKey {
+            cwd: cwd.to_string_lossy().into_owned(),
+            model_id: Some("configured-model".into()),
+            permission_mode: "ask".into(),
+            profile_key: Some("expert-definition".into()),
+            project_id: Some("fixture-project".into()),
+        };
+        let definition = "---\nname: Reviewer\ndescription: Test expert\n---\nReview.";
+        let rejected_id = uuid::Uuid::now_v7().to_string();
+        let error = prepare_created_session(&rejected_id, &key, Some(definition)).unwrap_err();
+        assert!(error.contains("无法保存当前任务的专家快照"));
+        assert!(crate::meta::session_workspace(&rejected_id).is_none());
+        assert!(!sessions::persisted_session_exists(&rejected_id).unwrap());
+        std::fs::remove_file(snapshot_directory).unwrap();
+
+        // A failed metadata write cannot strand an expert snapshot.
+        let blocked_state = home.join("echoagent-state.json");
+        std::fs::remove_file(&blocked_state).unwrap();
+        std::fs::create_dir(&blocked_state).unwrap();
+        assert!(prepare_created_session(&rejected_id, &key, Some(definition)).is_err());
+        assert!(crate::agents_store::session_profile(&rejected_id)
+            .unwrap()
+            .is_none());
+        std::fs::remove_dir(blocked_state).unwrap();
+
+        let (ticket, _) = state.session_creations.join(&key).unwrap();
+        let session_id = ticket.id.to_string();
+        prepare_created_session(&session_id, &key, Some(definition)).unwrap();
         assert_eq!(
-            state.take_orphaned_session("/work", Some("model-a"), "auto", None, None),
-            None
+            crate::meta::session_workspace(&session_id),
+            Some(cwd.clone())
         );
+        let meta = crate::meta::read_state();
+        assert_eq!(meta.session_projects[&session_id], "fixture-project");
+        assert_eq!(meta.session_permission_modes[&session_id], "ask");
+        assert!(meta.prepared_session_creations.contains(&session_id));
+        assert_eq!(
+            crate::meta::agent_mode(&session_id).as_deref(),
+            Some("default")
+        );
+        assert_eq!(
+            crate::agents_store::session_profile(&session_id)
+                .unwrap()
+                .unwrap()["promptBody"],
+            "Review."
+        );
+
+        let write_summary = |id: &str| {
+            let record = sessions::agent_sessions_root()
+                .join(echo_agent_runtime::util::echo_agent_home::encode_cwd_dirname(&key.cwd))
+                .join(id);
+            std::fs::create_dir_all(&record).unwrap();
+            std::fs::write(
+                record.join("summary.json"),
+                serde_json::json!({"session_id":id,"cwd":key.cwd}).to_string(),
+            )
+            .unwrap();
+            record
+        };
+        write_summary(&session_id);
+        let filesystem = crate::shell_fs::FilesystemAccess::default();
+        filesystem.authorize_workspace(&key.cwd).unwrap();
+        assert!(trusted_existing_session_cwd(&state, &filesystem, &session_id, None).is_err());
+        assert!(trusted_session_history_cwd(&state, &session_id, None).is_err());
+        assert!(state.session_creations.finish(&key, ticket.id));
+
+        // Startup keeps published Runtime history and cleans reservations that
+        // were interrupted before Runtime could persist a session.
+        let abandoned_id = uuid::Uuid::now_v7().to_string();
+        prepare_created_session(&abandoned_id, &key, Some(definition)).unwrap();
+        let damaged_id = uuid::Uuid::now_v7().to_string();
+        prepare_created_session(&damaged_id, &key, Some(definition)).unwrap();
+        let damaged_record = write_summary(&damaged_id);
+        std::fs::write(damaged_record.join("summary.json"), b"incomplete summary").unwrap();
+        std::fs::write(damaged_record.join("updates.jsonl"), b"recoverable history").unwrap();
+        assert!(!sessions::persisted_session_exists(&damaged_id).unwrap());
+        let unreadable_id = uuid::Uuid::now_v7().to_string();
+        prepare_created_session(&unreadable_id, &key, Some(definition)).unwrap();
+        // An unexpected storage entry yields an error from the raw lookup.
+        std::fs::write(
+            damaged_record.with_file_name(&unreadable_id),
+            b"unexpected file",
+        )
+        .unwrap();
+        recover_prepared_session_creations();
+        assert_eq!(
+            crate::meta::read_state().prepared_session_creations,
+            HashSet::from([damaged_id.clone(), unreadable_id.clone()])
+        );
+        for retained_id in [&damaged_id, &unreadable_id] {
+            assert_eq!(
+                crate::meta::session_workspace(retained_id),
+                Some(cwd.clone())
+            );
+            assert!(crate::agents_store::session_profile(retained_id)
+                .unwrap()
+                .is_some());
+        }
+        assert!(crate::meta::session_workspace(&abandoned_id).is_none());
+        assert!(crate::agents_store::session_profile(&abandoned_id)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            crate::meta::session_workspace(&session_id),
+            Some(cwd.clone())
+        );
+        assert!(crate::agents_store::session_profile(&session_id)
+            .unwrap()
+            .is_some());
+
+        let record_orphan = |id: &str| {
+            state.record_orphaned_session(OrphanedSession {
+                session_id: id.into(),
+                key: key.clone(),
+            });
+        };
+        record_orphan(&session_id);
+        assert_eq!(
+            reclaim_created_session(&state, &client.tx, &key),
+            Ok(Some(session_id.clone()))
+        );
+        assert_eq!(state.session_workspace(&session_id), Ok(cwd.clone()));
+        assert_eq!(reclaim_created_session(&state, &client.tx, &key), Ok(None));
+
+        // A task already opened by normal recovery cannot be adopted again.
+        record_orphan(&session_id);
+        assert_eq!(reclaim_created_session(&state, &client.tx, &key), Ok(None));
+
+        // Even a stale orphan entry cannot resurrect deleted history.
+        let session_id = uuid::Uuid::now_v7().to_string();
+        prepare_created_session(&session_id, &key, Some(definition)).unwrap();
+        let record = write_summary(&session_id);
+        record_orphan(&session_id);
+        let deletion = crate::session_continuation::history_mutation_guard(&session_id).unwrap();
+        assert_eq!(reclaim_created_session(&state, &client.tx, &key), Ok(None));
+        drop(deletion);
+        record_orphan(&session_id);
+        std::fs::remove_dir_all(record).unwrap();
+        assert_eq!(reclaim_created_session(&state, &client.tx, &key), Ok(None));
+        assert!(state.session_workspace(&session_id).is_err());
     }
 
     #[test]
@@ -3723,21 +3920,29 @@ mod tests {
 
         // A superseded generation's failure cleanup must leave the current
         // runtime state untouched.
-        let (client, _agent) = echo_agent_acp::acp_channels();
-        *state.tx.lock().unwrap() = Some(client.tx.clone());
+        let _finished = shutdown_fixture(&state);
+        let tx = state.tx.lock().unwrap().clone().unwrap();
         state.mark_runtime_models_synced(
-            &client.tx,
+            &tx,
             "rev-a".into(),
             vec!["model-a".into()],
             "echoagent.api_key".into(),
         );
-        clear_runtime_after_init_failure(&state, first);
+        clear_runtime_after_init_failure(&state, first, "old initialization timed out");
         assert!(state.runtime_models.lock().unwrap().initialized);
         assert!(state.tx.lock().unwrap().is_some());
 
-        clear_runtime_after_init_failure(&state, second);
+        clear_runtime_after_init_failure(&state, second, "current initialization timed out");
         assert!(!state.runtime_models.lock().unwrap().initialized);
         assert!(state.tx.lock().unwrap().is_none());
+        assert!(state
+            .handle
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .cancel
+            .is_cancelled());
     }
 
     #[test]

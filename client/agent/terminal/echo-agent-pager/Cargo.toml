@@ -207,8 +207,8 @@ harness = false
 
 # PTY integration tests are split into coherent scheduling families. The test
 # modules remain under tests/pty_e2e/; these roots only define which cases share
-# one Cargo/Bazel process. All cases stay #[ignore]d for ordinary Cargo runs.
-# Selected Cargo runs must provide PAGER_BINARY; Bazel wires the sibling binary.
+# one Cargo process. PTY journeys stay ignored in ordinary Cargo runs.
+# See agent/README.md for the explicit PTY commands and the optional binary override.
 [[test]]
 name = "doctor_early_dispatch"
 path = "tests/doctor_early_dispatch.rs"

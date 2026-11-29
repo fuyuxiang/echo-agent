@@ -28,7 +28,7 @@ const [focus, native, readback] = programs("type_text", "select");
 const [select] = programs("select", "upload");
 assert(focus && native && readback && select, "Production DOM programs must be available");
 const browser = await (await reviewChromium()).launch({
-  headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  headless: true, executablePath: process.env.CHROME_BIN,
 });
 try {
   const page = await browser.newPage();

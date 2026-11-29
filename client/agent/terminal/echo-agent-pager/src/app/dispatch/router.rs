@@ -428,20 +428,22 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             Some(session_id) => vec![Effect::QueueClear { session_id }],
             None => vec![],
         },
-        Action::QueueEditShared { id, new_text } => match active_agent_session_id(app) {
+        Action::QueueEditShared { id, new_text, lease_id } => match active_agent_session_id(app) {
             Some(session_id) => vec![Effect::QueueEdit {
                 session_id,
                 id,
                 new_text,
+                lease_id,
+                draft: None,
             }],
             None => vec![],
         },
         Action::QueueHoldEditShared { id } => match active_agent_session_id(app) {
-            Some(session_id) => vec![Effect::QueueHoldEdit { session_id, id }],
+            Some(session_id) => vec![Effect::QueueHoldEdit { session_id, id, lease_id: None }],
             None => vec![],
         },
         Action::QueueReleaseEditShared { id } => match active_agent_session_id(app) {
-            Some(session_id) => vec![Effect::QueueReleaseEdit { session_id, id }],
+            Some(session_id) => vec![Effect::QueueReleaseEdit { session_id, id, lease_id: None }],
             None => vec![],
         },
         Action::QueueInterjectShared {

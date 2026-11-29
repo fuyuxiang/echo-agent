@@ -13,6 +13,12 @@ use axum::{
     routing::{delete, get, post},
     Router,
 };
+use echo_agent_runtime::session::mcp_servers::{
+    install_organization_knowledge_receipt_guard, HttpConfig,
+};
+use echo_agent_tools::types::output::{
+    ORGANIZATION_KNOWLEDGE_ACCOUNT_META, ORGANIZATION_KNOWLEDGE_ACCOUNT_TOOLS,
+};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -253,6 +259,7 @@ pub fn serve(app: AppHandle) {
     let authorization = format!("Bearer {token}");
     let _ = BOUND_PORT.set(port);
     let _ = PROCESS_TOKEN.set(token);
+    install_organization_knowledge_receipt_guard(is_embedded_knowledge_transport);
     tracing::info!(port, "organization MCP server listening");
 
     tauri::async_runtime::spawn(async move {
@@ -292,6 +299,16 @@ pub fn server_config() -> Option<(String, String)> {
         format!("http://127.0.0.1:{}/mcp", BOUND_PORT.get()?),
         format!("Bearer {}", PROCESS_TOKEN.get()?),
     ))
+}
+
+fn is_embedded_knowledge_transport(config: &HttpConfig) -> bool {
+    server_config().is_some_and(|(url, authorization)| {
+        config.url == url
+            && config.headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case(AUTH_HEADER)
+                    && constant_time_eq(value.as_bytes(), authorization.as_bytes())
+            })
+    })
 }
 
 pub fn capability_enabled() -> bool {
@@ -1150,7 +1167,12 @@ async fn tools_call(
         }
         _ => return Err(format!("unknown organization-memory tool: {name}")),
     };
-    Ok(tool_result(data, false))
+    let mut result = tool_result(data, false);
+    if ORGANIZATION_KNOWLEDGE_ACCOUNT_TOOLS.contains(&name) {
+        let account_id = crate::org::knowledge_result_account_id(expected_generation).await?;
+        result["_meta"][ORGANIZATION_KNOWLEDGE_ACCOUNT_META] = json!(account_id);
+    }
+    Ok(result)
 }
 
 fn required_string_bounded<'a>(
@@ -1693,12 +1715,12 @@ mod tests {
                 json!({"path":"/notes/个人说明.md", "text":"原文".repeat(5_000)}),
             ),
         ] {
-            let output = ToolOutput::MCP(MCPOutput::okay_output(
-                tool.into(),
-                MCP_SERVER_NAME.into(),
-                value.to_string(),
-            ));
-            let bounded = truncate_test_output(output).await;
+            let mut output =
+                MCPOutput::okay_output(tool.into(), MCP_SERVER_NAME.into(), value.to_string());
+            let account =
+                (tool == "knowledge_ask").then(|| format!("echoagent-org-{}", "a".repeat(64)));
+            output.ui_organization_account_id = account.clone();
+            let bounded = truncate_test_output(ToolOutput::MCP(output)).await;
             let prompt_text = bounded.to_prompt_format();
             let back: ToolOutput =
                 serde_json::from_value(serde_json::to_value(bounded).unwrap()).unwrap();
@@ -1714,6 +1736,7 @@ mod tests {
                 "presentation receipt must not enter model context"
             );
             assert_eq!(mcp.ui_result, Some(value));
+            assert_eq!(mcp.ui_organization_account_id, account);
         }
     }
 

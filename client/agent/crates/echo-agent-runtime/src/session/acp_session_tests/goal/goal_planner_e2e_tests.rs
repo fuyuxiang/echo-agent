@@ -560,9 +560,24 @@ async fn planner_records_own_harness_trace_turn_with_footer() {
             let (actor, _tmp) = make_planner_actor(Some(tx), true).await;
             create_test_goal(&actor);
 
+            *actor.current_prompt_id.lock().unwrap() = Some("goal-test".into());
+            let _trace = actor.chat_state_handle.begin_prompt_trace("goal-test");
+            let _other = actor
+                .chat_state_handle
+                .begin_prompt_trace("another-request");
+            actor.chat_state_handle.append_harness_trace_items(
+                "another-request",
+                vec![crate::sampling::ConversationItem::assistant(
+                    "unrelated phase",
+                )],
+            );
+
             actor.maybe_run_goal_planner("do X").await;
 
-            let turns = actor.chat_state_handle.take_harness_trace_turns().await;
+            let turns = actor
+                .chat_state_handle
+                .take_harness_trace_turns("goal-test".into())
+                .await;
             assert_eq!(turns.len(), 1, "planner rides its own trace turn");
             let items = &turns[0];
             assert_eq!(items.len(), 2, "synthetic task call + result pair");
@@ -582,6 +597,12 @@ async fn planner_records_own_harness_trace_turn_with_footer() {
                 result_text.contains("subagent_id:"),
                 "subagent_id present in footer: {result_text}",
             );
+            let other_stages = actor
+                .chat_state_handle
+                .take_harness_trace_turns("another-request".into())
+                .await;
+            assert_eq!(other_stages.len(), 1);
+            assert_eq!(other_stages[0][0].text_content(), "unrelated phase");
         })
         .await;
 }
@@ -596,9 +617,15 @@ async fn planner_disabled_records_no_harness_trace_turn() {
             let (actor, _tmp) = make_planner_actor(None, false).await;
             create_test_goal(&actor);
 
+            *actor.current_prompt_id.lock().unwrap() = Some("goal-test".into());
+            let _trace = actor.chat_state_handle.begin_prompt_trace("goal-test");
+
             actor.maybe_run_goal_planner("do X").await;
 
-            let turns = actor.chat_state_handle.take_harness_trace_turns().await;
+            let turns = actor
+                .chat_state_handle
+                .take_harness_trace_turns("goal-test".into())
+                .await;
             assert!(turns.is_empty(), "planner disabled — no trace turn");
         })
         .await;

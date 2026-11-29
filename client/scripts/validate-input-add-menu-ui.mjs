@@ -25,7 +25,7 @@ const pointerClick = async (page, control) => {
   await page.mouse.click(point.x, point.y);
 };
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const width of [350, 390, 768, 1280]) for (const font of [16, 22]) for (const theme of ["light", "dark"]) {
     const page = await browser.newPage({ viewport: { width, height: 800 } });
     activePage = page;

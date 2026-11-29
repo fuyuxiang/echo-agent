@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 pub(crate) struct SyntheticTurnTraceRequest {
     pub session_id: agent_client_protocol::SessionId,
     pub prompt_id: String,
+    pub registration: echo_agent_chat_state::PromptTraceRegistration,
     pub completion_rx: oneshot::Receiver<crate::session::commands::PromptTurnResult>,
     pub before_session_copy_rx:
         oneshot::Receiver<anyhow::Result<crate::session::persistence::SessionStateCopy>>,

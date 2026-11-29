@@ -2259,6 +2259,7 @@ fn cancel_hands_queue_to_agent_without_reordering() {
     // with q1 running (dropped from the pending list).
     app.apply_queue_changed(QueueChanged {
         session_id: sid.clone(),
+        preserves_prompt_ids: false,
         entries: vec![
             QueueEntryWire {
                 id: "q2".into(),
@@ -2322,6 +2323,7 @@ fn rekeyed_broadcast_reconciles_optimistic_echo_by_text() {
     // The shell accepted the message under its own id.
     app.apply_queue_changed(QueueChanged {
         session_id: sid.clone(),
+        preserves_prompt_ids: false,
         entries: vec![QueueEntryWire {
             id: "shell-id".into(),
             version: 0,
@@ -2355,6 +2357,7 @@ fn rekeyed_broadcast_reconciles_optimistic_echo_by_text() {
     app.push_optimistic_prompt_echo(&sid, "pager-id-2", "second message", "prompt");
     app.apply_queue_changed(QueueChanged {
         session_id: sid.clone(),
+        preserves_prompt_ids: false,
         entries: vec![QueueEntryWire {
             id: "shell-id-2".into(),
             version: 0,
@@ -2373,6 +2376,7 @@ fn rekeyed_broadcast_reconciles_optimistic_echo_by_text() {
     });
     app.apply_queue_changed(QueueChanged {
         session_id: sid.clone(),
+        preserves_prompt_ids: false,
         entries: vec![],
         running_prompt_id: Some("shell-id-2".into()),
 
@@ -2385,11 +2389,11 @@ fn rekeyed_broadcast_reconciles_optimistic_echo_by_text() {
         "no stale echo row may survive the promote (the turn renders the block)"
     );
 
-    // Running-row fallback: the echo lands AFTER the broadcast that listed
-    // the re-keyed row (reconnect-replay shape) — the promote must retire it
-    // via the prior snapshot's kind+text, not leave it pinned forever.
+    // A row visible before submission cannot confirm that later submission,
+    // even if a legacy broadcast omits the owner and then promotes the row.
     app.apply_queue_changed(QueueChanged {
         session_id: sid.clone(),
+        preserves_prompt_ids: false,
         entries: vec![QueueEntryWire {
             id: "shell-id-3".into(),
             version: 0,
@@ -2409,6 +2413,7 @@ fn rekeyed_broadcast_reconciles_optimistic_echo_by_text() {
     app.push_optimistic_prompt_echo(&sid, "pager-id-3", "third message", "prompt");
     app.apply_queue_changed(QueueChanged {
         session_id: sid.clone(),
+        preserves_prompt_ids: false,
         entries: vec![],
         running_prompt_id: Some("shell-id-3".into()),
 
@@ -2416,14 +2421,119 @@ fn rekeyed_broadcast_reconciles_optimistic_echo_by_text() {
         running_kind: None,
         running_combined_texts: None,
     });
+    assert_eq!(app.optimistic_prompt_echoes[&sid][0].id, "pager-id-3");
+}
+
+#[test]
+fn queue_broadcast_matches_each_authoritative_row_to_one_echo() {
+    use crate::app::prompt_queue::{QueueChanged, QueueEntryWire};
+
+    let mut app = test_app_with_agent();
+    let snapshot = |session_id: &str, queued: &[&str], running: Option<&str>| QueueChanged {
+        session_id: session_id.into(),
+        preserves_prompt_ids: false,
+        entries: queued
+            .iter()
+            .enumerate()
+            .map(|(position, id)| QueueEntryWire {
+                id: (*id).into(),
+                version: 0,
+                owner: None,
+                last_editor: None,
+                kind: "prompt".into(),
+                text: "same text".into(),
+                position,
+                combined_texts: None,
+            })
+            .collect(),
+        running_prompt_id: running.map(str::to_owned),
+        running_text: None,
+        running_kind: None,
+        running_combined_texts: None,
+    };
+
+    // A local echo encountered first must yield to an exact confirmation for
+    // another local echo, including after the confirmed row starts running.
+    app.push_optimistic_prompt_echo("exact", "B", "same text", "prompt");
+    app.push_optimistic_prompt_echo("exact", "A", "same text", "prompt");
+    for changed in [
+        snapshot("exact", &["A"], None),
+        snapshot("exact", &["A"], None),
+        snapshot("exact", &[], Some("A")),
+    ] {
+        assert!(app.apply_queue_changed(changed).is_empty());
+        assert_eq!(app.optimistic_prompt_echoes["exact"].len(), 1);
+        assert_eq!(app.optimistic_prompt_echoes["exact"][0].id, "B");
+    }
     assert!(
-        app.shared_prompt_queue(&sid).is_none(),
-        "the promote's running row (kind+text) must retire the late echo"
+        app.apply_queue_changed(snapshot("exact", &["B"], None))
+            .is_empty()
     );
-    assert!(
-        !app.optimistic_prompt_echoes.contains_key(&sid),
-        "no echo may be pinned after its message started running"
+    assert!(!app.optimistic_prompt_echoes.contains_key("exact"));
+
+    // Older servers can rekey both rows. Each distinct server row can confirm
+    // one pending echo even if a snapshot with that ID is sent repeatedly.
+    app.push_optimistic_prompt_echo("legacy", "local-1", "same text", "prompt");
+    app.push_optimistic_prompt_echo("legacy", "local-2", "same text", "prompt");
+    let legacy = || snapshot("legacy", &["server-1"], None);
+    assert_eq!(
+        app.apply_queue_changed(legacy()),
+        vec![("local-1".into(), "server-1".into())]
     );
+    assert!(app.apply_queue_changed(legacy()).is_empty());
+    assert_eq!(app.optimistic_prompt_echoes["legacy"][0].id, "local-2");
+    assert_eq!(
+        app.apply_queue_changed(snapshot("legacy", &["server-1", "server-2"], None)),
+        vec![("local-2".into(), "server-2".into())]
+    );
+    assert!(!app.optimistic_prompt_echoes.contains_key("legacy"));
+    app.apply_queue_changed(snapshot("legacy", &[], None));
+    assert!(!app.claimed_queue_echoes.contains_key("legacy"));
+
+    // The current wire preserves IDs. A same-text foreign row cannot retire
+    // a pending local echo, even when an older row has no owner metadata.
+    let modern = |queued, running| QueueChanged {
+        preserves_prompt_ids: true,
+        ..snapshot("shared", queued, running)
+    };
+    app.apply_queue_changed(modern(&["foreign"], None));
+    app.push_optimistic_prompt_echo("shared", "local", "same text", "prompt");
+    assert!(app.apply_queue_changed(modern(&["foreign"], None)).is_empty());
+    assert!(app.apply_queue_changed(modern(&[], Some("foreign"))).is_empty());
+    assert_eq!(app.optimistic_prompt_echoes["shared"][0].id, "local");
+    assert!(app.apply_queue_changed(modern(&["local"], None)).is_empty());
+    assert!(!app.optimistic_prompt_echoes.contains_key("shared"));
+
+    // Older wires may rekey local prompts, but rows explicitly owned by
+    // another client aren't eligible for text fallback.
+    let mut foreign = snapshot("legacy-shared", &["other-client"], None);
+    foreign.entries[0].owner = Some("another client".into());
+    app.push_optimistic_prompt_echo("legacy-shared", "local", "same text", "prompt");
+    assert!(app.apply_queue_changed(foreign).is_empty());
+    assert!(app.apply_queue_changed(snapshot("legacy-shared", &[], Some("other-client"))).is_empty());
+    assert_eq!(app.optimistic_prompt_echoes["legacy-shared"][0].id, "local");
+
+    // Older ownerless rows shown before submission are also ineligible. A
+    // repeat can survive a temporary gap, while a newly seen row can rekey.
+    let prior = || snapshot("legacy-ownerless", &["prior"], None);
+    app.apply_queue_changed(prior());
+    app.push_optimistic_prompt_echo("legacy-ownerless", "local", "same text", "prompt");
+    assert!(app.apply_queue_changed(prior()).is_empty());
+    assert!(app.apply_queue_changed(snapshot("legacy-ownerless", &[], None)).is_empty());
+    assert!(app.apply_queue_changed(prior()).is_empty());
+    assert_eq!(app.optimistic_prompt_echoes["legacy-ownerless"][0].id, "local");
+    assert_eq!(
+        app.apply_queue_changed(snapshot("legacy-ownerless", &["prior", "new-server-id"], None)),
+        vec![("local".into(), "new-server-id".into())]
+    );
+
+    let promoted = QueueChanged {
+        running_text: Some("same text".into()),
+        running_kind: Some("prompt".into()),
+        ..snapshot("legacy-promote", &[], Some("new-running-id"))
+    };
+    app.push_optimistic_prompt_echo("legacy-promote", "local", "same text", "prompt");
+    assert_eq!(app.apply_queue_changed(promoted), vec![("local".into(), "new-running-id".into())]);
 }
 
 #[test]

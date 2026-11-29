@@ -7,7 +7,7 @@ import { validateExecutionReview } from "./validate-execution-review.mjs";
 
 const output = reviewOutput("/private/tmp/echo-ui-review-regression");
 const server = await createUiReviewServer();
-const browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+const browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
 const page = await browser.newPage();
 page.setDefaultNavigationTimeout(60000);
 const errors = [];

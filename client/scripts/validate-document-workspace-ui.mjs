@@ -7,7 +7,7 @@ const output=reviewOutput(mkdtempSync(join(tmpdir(),'echo-document-workspace-'))
 const server=await createUiReviewServer(0,{fixture:'/scripts/fixtures/document-workspace-review.tsx'});
 let browser, page;
 try{
-  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
+  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
   page=await browser.newPage({viewport:{width:1536,height:960}});page.setDefaultTimeout(20000);page.setDefaultNavigationTimeout(60000);
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   const replaceCell = async (cell, text) => {

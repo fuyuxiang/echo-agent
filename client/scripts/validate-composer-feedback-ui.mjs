@@ -13,7 +13,7 @@ const evidence = [];
 const centeredEvidence = [];
 const selectionEvidence = [];
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const [width, height] of [[1024,680],[1024,768],[1280,600],[1280,800],[1440,900],[1920,1080],[2045,1592],[2508,1648]]) {
     for (const font of [13,18]) for (const theme of ["light","dark"]) {
       const page = await browser.newPage({viewport:{width,height},deviceScaleFactor:font === 18 ? 1.5 : 1});
@@ -29,9 +29,17 @@ try {
       await page.goto(`${base}/__ui-review?surface=home&theme=${theme}`, {waitUntil:"networkidle"});
       const input = page.locator(".echo-composer__input");
       await input.waitFor();
+      await input.blur();
+      const composer = page.locator(".echo-composer");
+      const settleComposer = () => page.waitForFunction(() =>
+        !document.querySelector(".echo-composer").getAnimations().some(animation => animation.playState === "running"));
+      await settleComposer();
+      const restingBorder = await composer.evaluate(e => getComputedStyle(e).borderTopColor);
       await input.click();
+      await settleComposer();
       assert.equal(await input.evaluate(e => getComputedStyle(e).outlineStyle), "none", "Textarea stacks a second focus ring");
-      assert.equal(await page.locator(".echo-composer").evaluate(e => getComputedStyle(e).outlineStyle), "solid", "The compound composer must own a visible focus ring");
+      assert.notEqual(await composer.evaluate(e => getComputedStyle(e).borderTopColor), restingBorder,
+        "Text focus must visibly change the compound composer's boundary");
       const focus = (await page.evaluate(inspectRenderedColors)).controls.filter(control => control.role === "focus" && control.selector.includes("echo-composer"));
       assert(focus.length > 0 && focus.every(control => control.ratio >= 3), "The actual composer focus paint must reach 3:1");
       assert.equal(await input.inputValue(), "", "Placeholder became actual draft content");
@@ -58,7 +66,7 @@ try {
         centeredEvidence.push({width,height,font,theme,collapsed,...centered});
         if (!collapsed && ((font===13 && theme==="light") || (width===1440 && font===18 && theme==="dark"))) {
           await input.evaluate(element => element.blur());
-          await page.waitForFunction(() => !document.querySelector(".echo-composer").getAnimations().some(animation => animation.playState === "running"));
+          await settleComposer();
           await page.screenshot({path:join(output,`home-centered-${width}-${height}-${font}-${theme}.png`)});
         }
         const draft = Array.from({length:30},(_,i)=>`${i+1}. 中文长提示，检查工作目录、权限与发送按钮。`).join("\n");
@@ -102,6 +110,7 @@ try {
   const page = await browser.newPage({viewport:{width:1280,height:800}});
   await page.goto(`${base}/__ui-review?surface=notify-channels`, {waitUntil:"networkidle"});
   const desktop = page.getByRole("switch", {name:"桌面通知", exact:true});
+  await page.getByText("已开启 · 默认设置", {exact:true}).waitFor();
   assert(await desktop.isChecked());
   // The native checkbox is visually replaced by its labelled switch track.
   await desktop.locator("..").click();

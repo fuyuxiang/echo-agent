@@ -7290,7 +7290,6 @@ button.diff__path {
   width: 100%;
   min-height: 36px;
   height: auto;
-  /* EchoAgent: no leading icon — text aligns with the 任务/空间 section label text */
   padding: 4px 12px;
   box-sizing: border-box;
   border: none;
@@ -7324,6 +7323,19 @@ button.diff__path {
   cursor: pointer;
 }
 .sidebar__conv-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.sidebar__conv-leading {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: max(16px, 1.4em);
+}
+.sidebar__conv-content {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

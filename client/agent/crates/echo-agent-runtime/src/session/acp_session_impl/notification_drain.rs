@@ -317,6 +317,7 @@ impl SessionActor {
                 Some(serde_json::json!({ "reason": "queued_user_promotion" })),
             );
         }
+        self.chat_state_handle.clear_prompt_usage();
         {
             let mut current_prompt_id = self
                 .current_prompt_id
@@ -354,6 +355,9 @@ impl SessionActor {
         // before the user-message chunk can race in.
         self.broadcast_queue_changed_promoting(&state, running_display);
 
+        // Even an untraced prompt can append to the conversation before a
+        // late uploader asks for the previous turn's messages.
+        self.chat_state_handle.clear_turn_capture();
         // Bump the epoch here rather than in `handle_prompt`: a cancel reads the slot as soon as
         // `running_task` is set on the next line.
         self.turn_report.start_next_turn();

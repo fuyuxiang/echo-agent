@@ -16,7 +16,7 @@ async fn cancel_then_resend_prompt_appears_once() {
 
     let content = ContentController::start().await.expect("start content");
     // Turn 1 is OLD (30s pacing keeps the no-output window); turn 2 is NEW's reply.
-    let _rewound_turn =
+    let mut rewound_turn =
         content.expect_agent_turn("rewound turn before first token", "GONE never streams.");
     let _resent_turn =
         content.expect_agent_turn("new prompt turn", "RESENT_REPLY to the new prompt.");
@@ -43,6 +43,11 @@ async fn cancel_then_resend_prompt_appears_once() {
     harness
         .wait_for_text("Waiting for response", Duration::from_secs(25))
         .expect("turn running pre-first-token");
+    // The waiting indicator can precede the inference request. Let OLD claim
+    // its response so the mock cannot send the OLD reply to NEW after rewind.
+    tokio::time::timeout(Duration::from_secs(10), rewound_turn.wait_received())
+        .await
+        .expect("OLD inference request received");
 
     harness.inject_keys(keys::CTRL_C).expect("Ctrl+C rewind");
     // Yank then send immediately — no settle window.

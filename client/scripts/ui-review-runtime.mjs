@@ -41,6 +41,7 @@ export async function createUiReviewServer(port = 1439, {
   baselineRevision,
   cacheRoot,
   fixtureRoutes = {},
+  prebundle = reviewDependencies,
 } = {}) {
   const original = baseline ? createUiReviewBaseline(process.cwd(), { currentFixtures, revision: baselineRevision }) : null;
   const cache = original ? null : createUiReviewCache(fixture, cacheRoot);
@@ -50,7 +51,7 @@ export async function createUiReviewServer(port = 1439, {
     // Baseline and current pages may run together; their dependency optimizers
     // must not invalidate each other's module URLs or share a cache lifecycle.
     cacheDir: original ? join(original.directory, ".vite") : cache.directory,
-    optimizeDeps: { holdUntilCrawlEnd: false, entries: [], noDiscovery: true, include: reviewDependencies },
+    optimizeDeps: { holdUntilCrawlEnd: false, entries: [], noDiscovery: true, include: prebundle },
     // Review pages navigate rapidly and deliberately abort some entry scripts.
     // Only transform requested modules: speculative warmups can outlive the
     // browser and leave Vite 5 waiting indefinitely during server.close().

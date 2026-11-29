@@ -30,7 +30,7 @@ export interface OrgBootstrap {
 
 export interface OrgSession {
   loggedIn: boolean;
-  /** Native login generation; binds multi-step project operations to this identity. */
+  /** Native login generation used to bind organization operations to this identity. */
   accountGeneration?: number;
   /** Stable opaque identity, available while the account profile is offline. */
   accountId?: string;
@@ -225,10 +225,10 @@ export const orgSubmitMemoryCandidate = (input: {
   validUntil: input.validUntil ?? null,
   sensitivity: input.sensitivity ?? 0,
 });
-export const orgSubmitDocument = (filePath: string, scopeId: string, title?: string, tags?: string[], folderId?: string | null) =>
+export const orgSubmitDocument = (filePath: string, scopeId: string, title?: string, tags?: string[], folderId?: string | null, expectedGeneration?: number) =>
   invoke<{ submissionId?: string | null; docId?: string | null; state: string; documentStatus?: string; dedup?: boolean }>(
     "org_submit_document",
-    { filePath, scopeId, title: title ?? null, tags: tags ?? null, folderId: folderId ?? null },
+    { filePath, scopeId, title: title ?? null, tags: tags ?? null, folderId: folderId ?? null, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) },
   );
 export const orgDocumentSubmissionsMine = () =>
   invoke<Submission[]>("org_document_submissions_mine");
@@ -236,24 +236,24 @@ export const orgDocumentSubmissionsMinePage = (page = 1, size = 20) =>
   invoke<{ items: Submission[]; total: number; page: number; size: number }>("org_document_submissions_mine_page", { page, size });
 export const orgRemoveOwnSubmission = (submissionId: string) =>
   invoke<{ removed: boolean }>("org_remove_own_submission", { submissionId });
-export const orgPreviewDocument = (resourceId: string, submission: boolean, sourceType: string, fileName: string) =>
-  invoke<{ kind: "text" | "binary"; content: string }>("org_preview_document", { resourceId, submission, sourceType, fileName });
+export const orgPreviewDocument = (resourceId: string, submission: boolean, sourceType: string, fileName: string, expectedGeneration?: number) =>
+  invoke<{ kind: "text" | "binary"; content: string }>("org_preview_document", { resourceId, submission, sourceType, fileName, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) });
 export const orgDownloadDocument = (resourceId: string, submission: boolean, suggestedName: string, expectedGeneration?: number) =>
   invoke<string | null>("org_download_document", { resourceId, submission, suggestedName, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) });
 export interface OrgFolderFile { path: string; relativePath: string; size: number }
 export const orgScanDocumentFolder = (folderPath: string) =>
   invoke<{ items: OrgFolderFile[]; skipped: number; totalBytes: number; rootName: string; directories: string[] }>("org_scan_document_folder", { folderPath });
-export const orgImportDocumentFolders = (scopeId: string, paths: string[], parentFolderId?: string | null) =>
-  invoke<{ folders: Array<OrgDocumentFolder & { path: string }> }>("org_import_document_folders", { scopeId, paths, parentFolderId: parentFolderId ?? null });
-export const orgFetchDocument = (docId: string, page?: number | null, range?: string, expectedGeneration?: number) =>
+export const orgImportDocumentFolders = (scopeId: string, paths: string[], parentFolderId?: string | null, expectedGeneration?: number) =>
+  invoke<{ folders: Array<OrgDocumentFolder & { path: string }> }>("org_import_document_folders", { scopeId, paths, parentFolderId: parentFolderId ?? null, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) });
+export const orgFetchDocument = (docId: string, page?: number | null, range?: string, expectedGeneration?: number, expectedAccountId?: string) =>
   invoke<{ docId: string; text: string; chunks: Array<{ seq: number; text: string; heading?: string; locPage?: number }>; hasMore?: boolean; nextSeq?: number | null }>(
     "org_fetch_document",
-    { docId, page: page ?? null, range: range ?? null, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) },
+    { docId, page: page ?? null, range: range ?? null, ...(expectedGeneration === undefined ? {} : { expectedGeneration }), ...(expectedAccountId === undefined ? {} : { expectedAccountId }) },
   );
 export const orgArchiveDocument = (docId: string) =>
   invoke<{ archived: boolean }>("org_archive_document", { docId });
-export const orgNewDocumentVersion = (docId: string, filePath: string) =>
-  invoke<{ docId: string; version: number; status: string }>("org_new_document_version", { docId, filePath });
+export const orgNewDocumentVersion = (docId: string, filePath: string, expectedGeneration?: number) =>
+  invoke<{ docId: string; version: number; status: string }>("org_new_document_version", { docId, filePath, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) });
 export const orgPublishDocument = (docId: string, targetScopeId: string) =>
   invoke<{ submissionId?: string | null; docId?: string | null; state: string }>("org_publish_document", { docId, targetScopeId });
 export const orgListSkills = () => invoke<OrgSkill[]>("org_list_skills");
@@ -262,15 +262,15 @@ export const orgSetSkillPreference = (skillId: string, enabled: boolean) =>
   invoke<{ skillId: string; enabled: boolean }>("org_set_skill_preference", { skillId, enabled });
 export const orgPublishSkill = (skillId: string, targetScopeId: string) =>
   invoke<{ submissionId: string; skillId: string; version: string; state: string }>("org_publish_skill", { skillId, targetScopeId });
-export const orgSubmitSkill = (filePath: string, scopeId: string, version?: string) =>
+export const orgSubmitSkill = (filePath: string, scopeId: string, version?: string, expectedGeneration?: number) =>
   invoke<{ submissionId: string; skillId: string; version: string; state: string }>(
     "org_submit_skill",
-    { filePath, scopeId, version: version ?? null },
+    { filePath, scopeId, version: version ?? null, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) },
   );
 export const orgSkillSubmissionsMine = () => invoke<Submission[]>("org_skill_submissions_mine");
 export const orgSyncSkills = () => invoke<SkillSyncResult>("org_sync_skills");
-export const orgQaFeedback = (qaEventId: string, feedback: "helpful" | "not_helpful" | "wrong") =>
-  invoke<unknown>("org_qa_feedback", { qaEventId, feedback });
+export const orgQaFeedback = (qaEventId: string, feedback: "helpful" | "not_helpful" | "wrong", expectedGeneration?: number, expectedAccountId?: string) =>
+  invoke<unknown>("org_qa_feedback", { qaEventId, feedback, ...(expectedGeneration === undefined ? {} : { expectedGeneration }), ...(expectedAccountId === undefined ? {} : { expectedAccountId }) });
 
 /** Fired after native organization Skill activation/deactivation is persisted. */
 export const listenOrgSkillsChanged = (handler: () => void): Promise<UnlistenFn> =>

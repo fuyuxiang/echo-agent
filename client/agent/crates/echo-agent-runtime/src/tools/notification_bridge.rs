@@ -52,6 +52,7 @@ pub(crate) struct NotificationBridgeConfig {
     pub turn_prompt_mode: Arc<parking_lot::Mutex<crate::session::plan_mode::PromptMode>>,
     /// Session command channel for monitor events and task-completed injections.
     pub session_cmd_tx: mpsc::UnboundedSender<SessionCommand>,
+    pub chat_state_handle: echo_agent_chat_state::ChatStateHandle,
     pub task_completion_reservations:
         echo_agent_tools::reminders::task_completion::TaskCompletionReservations,
     pub task_wake_suppressed: echo_agent_tools::reminders::task_completion::TaskWakeSuppressed,
@@ -429,6 +430,9 @@ async fn handle_notification(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
+                let registration = synthetic_trace_tx
+                    .as_ref()
+                    .map(|_| config.chat_state_handle.begin_prompt_trace(&prompt_id));
                 let (respond_to, completion_rx) = tokio::sync::oneshot::channel();
                 let (admission_tx, admission_rx) = tokio::sync::oneshot::channel();
                 tracing::info!(
@@ -511,7 +515,7 @@ async fn handle_notification(
                                     task_id: task_id.clone(),
                                 });
                     }
-                    if let Some(trace_tx) = synthetic_trace_tx {
+                    if let (Some(trace_tx), Some(registration)) = (synthetic_trace_tx, registration) {
                         let (before_copy_tx, before_session_copy_rx) =
                             tokio::sync::oneshot::channel();
                         let copy_requested = config
@@ -528,6 +532,7 @@ async fn handle_notification(
                             let _ = trace_tx.send(crate::upload::turn::SyntheticTurnTraceRequest {
                                 session_id: config.session_id.clone(),
                                 prompt_id,
+                                registration,
                                 completion_rx,
                                 before_session_copy_rx,
                             });

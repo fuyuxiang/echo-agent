@@ -1222,9 +1222,7 @@ impl SessionActor {
         };
         let prompt_text_for_hook = Some(user_message.clone());
         {
-            if trace_gcs_config.is_some() {
-                self.chat_state_handle.begin_turn_capture();
-            }
+            self.chat_state_handle.begin_turn_capture(prompt_id);
             let mut user_chat = match input_origin.as_prompt_origin() {
                 super::super::PromptOrigin::TaskCompleted { .. } => {
                     ConversationItem::task_completed(user_message)
@@ -1788,6 +1786,7 @@ impl SessionActor {
                     completion_kind,
                     structured_output,
                     usage,
+                    last_model_usage: None,
                     tool_overrides: None,
                 })
             }

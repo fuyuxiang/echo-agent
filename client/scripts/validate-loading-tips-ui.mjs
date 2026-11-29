@@ -11,7 +11,7 @@ const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review?s
 const evidence = [];
 let browser;
 try {
-  browser = await (await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"});
+  browser = await (await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
   const page = await browser.newPage();
   await page.addInitScript(() => {
     const font = Number(new URL(location.href).searchParams.get("reviewFont") || 16);
@@ -75,6 +75,12 @@ try {
     await page.clock.runFor(5_000);
     assert.equal(await tip.textContent(),first);
     await page.getByText("可切换会话，任务会继续运行",{exact:true}).waitFor();
+    // The hint can wrap and increase the transcript height at the 8s clock
+    // boundary. Wait for the native ResizeObserver to align the viewport.
+    await page.waitForFunction(() => {
+      const viewport = document.querySelector(".chatview__scroll");
+      return viewport && viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2;
+    });
     const geometry = await page.locator(".msg__loading").evaluate(element => {
       const rect = element => { const r = element.getBoundingClientRect(); return {x:r.x,y:r.y,right:r.right,bottom:r.bottom}; };
       const tip = element.querySelector(".msg__loading-tip");

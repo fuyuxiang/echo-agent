@@ -7,7 +7,7 @@ import { createUiReviewServer, reviewChromium, reviewOutput } from "./ui-review-
 const output=reviewOutput(mkdtempSync(join(tmpdir(),"echo-meeting-workbench-")));
 const server=await createUiReviewServer(0,{fixture:"/scripts/fixtures/meeting-workbench-review.tsx"});
 const base=`http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
-const browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN||"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"});
+const browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
 let layouts=0;
 try {
   for(const width of [1440,1024,720,360]) for(const theme of ["light","dark"]) for(const font of [13,18]) {

@@ -2437,6 +2437,18 @@ pub(crate) async fn run(
             }
         };
 
+        let queue_edit_hold_renew_at = app
+            .agents
+            .values()
+            .filter_map(|agent| agent.queue_edit_lease.map(|lease| lease.renew_at))
+            .min();
+        let queue_edit_hold_renewal = async {
+            match queue_edit_hold_renew_at {
+                Some(at) => sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+
         // Dedicated scroll clock, derived fresh each iteration — a pure
         // function of scroll state, so no arm can forget to reschedule it.
         // Armed only while a wheel/trackpad stream is active, at the state
@@ -2816,6 +2828,15 @@ pub(crate) async fn run(
             // handoff so no select arm performs it inline.
             _ = suspend_retry => {
                 suspend_retry_after = None;
+            }
+
+            _ = queue_edit_hold_renewal => {
+                let now = Instant::now();
+                for agent in app.agents.values_mut() {
+                    if let Some(effect) = agent.renew_queue_edit_hold(now) {
+                        app.pending_effects.push(effect);
+                    }
+                }
             }
 
             // Scroll clock: flush residual wheel/trackpad lines and detect

@@ -8,8 +8,10 @@ const output = await mkdtemp(join(tmpdir(), "echo-recovery-ui-"));
 const server = await createUiReviewServer(0);
 let browser;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   const page = await browser.newPage();
+  // A cold Vite graph can take longer to load than the individual UI actions.
+  page.setDefaultNavigationTimeout(150_000);
   const errors = []; page.on("pageerror", e => errors.push(e.message));
   const port = server.httpServer.address().port;
   for (const width of [420, 1280]) for (const theme of ["light", "dark"]) {

@@ -73,6 +73,7 @@ import { useOrganizationLibrary } from "./organization/use-organization-library"
 import { useModalFocus } from "@/lib/use-modal-focus";
 
 type Tab = "overview" | "memories" | "documents" | "skills";
+type OrganizationAccount = { boundary: number; expectedGeneration?: number };
 
 function OrganizationError({ reason, onRetry, busy = false, onDismiss }: {
   reason: string; onRetry?: () => void; busy?: boolean; onDismiss?: () => void;
@@ -263,11 +264,11 @@ export function OrganizationMemoryPanel({
   const [scopes, setScopes] = useState<OrgScope[]>([]);
   const [writeScope, setWriteScope] = useState("");
   const [publishScope, setPublishScope] = useState("");
-  const [folderBatch, setFolderBatch] = useState<{ folder: string; files: OrgFolderFile[]; skipped: number; totalBytes: number; scopeId: string; scopeName: string; rootName: string; directories: string[]; parentFolderId: string | null } | null>(null);
+  const [folderBatch, setFolderBatch] = useState<{ folder: string; files: OrgFolderFile[]; skipped: number; totalBytes: number; scopeId: string; scopeName: string; rootName: string; directories: string[]; parentFolderId: string | null; account: OrganizationAccount } | null>(null);
   const folderBatchRef = useModalFocus<HTMLDivElement>(!!folderBatch, () => { if (!busyRef.current) setFolderBatch(null); });
   const [uploadIntent, setUploadIntent] = useState<"files" | "folder" | null>(null);
   const uploadDialogRef = useModalFocus<HTMLDivElement>(Boolean(uploadIntent), () => setUploadIntent(null));
-  const [preview, setPreview] = useState<{ name: string; content: string; parsed: boolean; docId?: string; nextChunk?: number; more?: boolean; resourceId: string; submission: boolean; sourceType: string; unavailableReason?: string } | null>(null);
+  const [preview, setPreview] = useState<{ name: string; content: string; parsed: boolean; docId?: string; nextChunk?: number; more?: boolean; resourceId: string; submission: boolean; sourceType: string; unavailableReason?: string; account: OrganizationAccount } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<{ id: string; name: string; submission: boolean } | null>(null);
   const [publishDocumentTarget, setPublishDocumentTarget] = useState<OrgDocument | null>(null);
@@ -290,6 +291,7 @@ export function OrganizationMemoryPanel({
   const mounted = useRef(true);
   const currentBoundary = () => useOrgSessionStore.getState().boundaryRevision;
   const isCurrentBoundary = (revision: number) => mounted.current && currentBoundary() === revision;
+  const organizationAccount: OrganizationAccount = { boundary: sessionBoundary, expectedGeneration: session?.accountGeneration };
   const closePreview = () => {
     previewGeneration.current += 1;
     setPreview(null);
@@ -540,8 +542,8 @@ export function OrganizationMemoryPanel({
     && queries.documents.folderId !== "root" ? queries.documents.folderId ?? null : null;
 
   const pickAndUploadDocument = async () => {
-    if (!uploadScope) return;
-    const boundary = currentBoundary();
+    const { boundary } = organizationAccount;
+    if (!uploadScope || !isCurrentBoundary(boundary)) return;
     setError(null);
     try {
       const paths = await filesystemPickFiles({
@@ -552,16 +554,16 @@ export function OrganizationMemoryPanel({
       });
       if (!isCurrentBoundary(boundary) || !paths || paths.length === 0) return;
       const folderId = documentUploadFolder(uploadScope.id);
-      await uploadDocumentsInBatch(paths.map((path) => ({ path, folderId })), uploadScope.id);
+      await uploadDocumentsInBatch(paths.map((path) => ({ path, folderId })), uploadScope.id, organizationAccount);
     } catch (reason) {
       if (isCurrentBoundary(boundary)) setError(`选择文档失败：${String(reason).replace(/^Error:\s*/, "")}`);
     }
   };
 
   const pickDocumentFolder = async () => {
-    if (!uploadScope) return;
+    const { boundary } = organizationAccount;
+    if (!uploadScope || !isCurrentBoundary(boundary)) return;
     if (!pages.documents.supportsFolders) { setError("当前服务器尚不支持保留文件夹结构，请升级组织服务器后重试。单个文档仍可正常上传。"); return; }
-    const boundary = currentBoundary();
     setError(null);
     try {
       const folder = await filesystemPickDirectory();
@@ -571,7 +573,7 @@ export function OrganizationMemoryPanel({
       setFolderBatch({ folder, files: result.items, skipped: result.skipped, totalBytes: result.totalBytes,
         scopeId: uploadScope.id, scopeName: uploadScope.name,
         rootName: result.rootName || folder.replace(/\\/g, "/").split("/").filter(Boolean).pop() || "上传文件夹",
-        directories: result.directories ?? [], parentFolderId: documentUploadFolder(uploadScope.id),
+        directories: result.directories ?? [], parentFolderId: documentUploadFolder(uploadScope.id), account: organizationAccount,
       });
     } catch (reason) {
       if (isCurrentBoundary(boundary)) setError(`扫描文件夹失败：${String(reason).replace(/^Error:\s*/, "")}`);
@@ -595,10 +597,11 @@ export function OrganizationMemoryPanel({
 
   const uploadDocumentsInBatch = async (
     files: Array<{ path: string; title?: string; folderPath?: string; folderId?: string | null }>, scopeId: string,
+    account: OrganizationAccount,
     directory?: { paths: string[]; parentFolderId: string | null; rootName: string },
   ) => {
-    const boundary = currentBoundary();
-    if (busyRef.current) return;
+    const { boundary, expectedGeneration } = account;
+    if (busyRef.current || !isCurrentBoundary(boundary)) return;
     setBusy(true);
     setError(null);
     setUploadProgress({ label: "正在上传文档", completed: 0, total: files.length });
@@ -608,7 +611,7 @@ export function OrganizationMemoryPanel({
       let uploadedRootId: string | undefined;
       if (directory) {
         setUploadProgress({ label: "正在创建目录", completed: 0, total: files.length });
-        const imported = await orgImportDocumentFolders(scopeId, [...new Set(directory.paths)], directory.parentFolderId);
+        const imported = await orgImportDocumentFolders(scopeId, [...new Set(directory.paths)], directory.parentFolderId, expectedGeneration);
         if (!isCurrentBoundary(boundary)) return;
         const folderIds = new Map(imported.folders.map(folder => [folder.path, folder.id]));
         uploadedRootId = folderIds.get(directory.rootName.normalize("NFC"));
@@ -624,8 +627,7 @@ export function OrganizationMemoryPanel({
         3,
         (file) => {
           if (!isCurrentBoundary(boundary)) throw new Error("组织账号或权限已改变，已停止后续上传");
-          return file.folderId ? orgSubmitDocument(file.path, scopeId, file.title, undefined, file.folderId)
-            : orgSubmitDocument(file.path, scopeId, file.title);
+          return orgSubmitDocument(file.path, scopeId, file.title, undefined, file.folderId, expectedGeneration);
         },
         (completed) => isCurrentBoundary(boundary) && setUploadProgress({
           label: "正在上传文档",
@@ -671,9 +673,11 @@ export function OrganizationMemoryPanel({
   };
 
   const showDocumentPreview = async (id: string, name: string, sourceType: string, submission: boolean, publishedDocId?: string | null) => {
-    const boundary = currentBoundary();
+    const { boundary, expectedGeneration } = organizationAccount;
+    if (!isCurrentBoundary(boundary)) return;
     const generation = ++previewGeneration.current;
     const isCurrent = () => isCurrentBoundary(boundary) && previewGeneration.current === generation;
+    const source = { name, resourceId: id, submission, sourceType, account: organizationAccount };
     setPreviewLoading(true);
     setPreview(null);
     setError(null);
@@ -681,32 +685,32 @@ export function OrganizationMemoryPanel({
     const officeDocument = ["docx", "xlsx", "pptx"].includes(sourceType.toLowerCase());
     try {
       if (officeDocument && parsedDocId) {
-        const parsed = await orgFetchDocument(parsedDocId, null, "0:199");
+        const parsed = await orgFetchDocument(parsedDocId, null, "0:199", expectedGeneration);
         if (!isCurrent()) return;
         if (parsed.chunks.length > 0) {
-          setPreview({ name, content: parsed.text, parsed: true, docId: parsedDocId, nextChunk: (parsed.nextSeq ?? 199) + 1, more: parsed.hasMore ?? parsed.chunks.length === 200, resourceId: id, submission, sourceType });
+          setPreview({ ...source, content: parsed.text, parsed: true, docId: parsedDocId, nextChunk: (parsed.nextSeq ?? 199) + 1, more: parsed.hasMore ?? parsed.chunks.length === 200 });
           return;
         }
       }
       if (officeDocument) {
-        setPreview({ name, content: "", parsed: false, resourceId: id, submission, sourceType, unavailableReason: "文档内容尚未完成解析。可先下载原件查看，解析完成后再在线查看。" });
+        setPreview({ ...source, content: "", parsed: false, unavailableReason: "文档内容尚未完成解析。可先下载原件查看，解析完成后再在线查看。" });
         return;
       }
-      const result = await orgPreviewDocument(id, submission, sourceType, name);
+      const result = await orgPreviewDocument(id, submission, sourceType, name, expectedGeneration);
       if (!isCurrent()) return;
-      setPreview({ name, content: result.content, parsed: false, resourceId: id, submission, sourceType });
+      setPreview({ ...source, content: result.content, parsed: false });
     } catch (reason) {
       if (!isCurrent()) return;
       if (officeDocument) {
-        setPreview({ name, content: "", parsed: false, resourceId: id, submission, sourceType, unavailableReason: "暂时无法读取文档内容。可下载原件在本地查看，稍后重试在线预览。" });
+        setPreview({ ...source, content: "", parsed: false, unavailableReason: "暂时无法读取文档内容。可下载原件在本地查看，稍后重试在线预览。" });
         return;
       }
       if (parsedDocId && !officeDocument) {
         try {
-          const parsed = await orgFetchDocument(parsedDocId, null, "0:199");
+          const parsed = await orgFetchDocument(parsedDocId, null, "0:199", expectedGeneration);
           if (!isCurrent()) return;
           if (parsed.chunks.length === 0) throw new Error("尚无解析内容");
-          setPreview({ name, content: parsed.text, parsed: true, docId: parsedDocId, nextChunk: (parsed.nextSeq ?? 199) + 1, more: parsed.hasMore ?? parsed.chunks.length === 200, resourceId: id, submission, sourceType });
+          setPreview({ ...source, content: parsed.text, parsed: true, docId: parsedDocId, nextChunk: (parsed.nextSeq ?? 199) + 1, more: parsed.hasMore ?? parsed.chunks.length === 200 });
           return;
         } catch { /* Show the original preview error. */ }
       }
@@ -716,13 +720,14 @@ export function OrganizationMemoryPanel({
 
   const loadMorePreview = async () => {
     if (!preview?.docId || preview.nextChunk === undefined) return;
-    const boundary = currentBoundary();
+    const { boundary, expectedGeneration } = preview.account;
+    if (!isCurrentBoundary(boundary)) return;
     const generation = previewGeneration.current;
     const docId = preview.docId;
     setPreviewLoading(true);
     try {
       const start = preview.nextChunk;
-      const parsed = await orgFetchDocument(preview.docId, null, `${start}:${start + 199}`);
+      const parsed = await orgFetchDocument(docId, null, `${start}:${start + 199}`, expectedGeneration);
       if (!isCurrentBoundary(boundary) || previewGeneration.current !== generation) return;
       setPreview((current) => current?.docId === docId ? {
         ...current,
@@ -737,11 +742,12 @@ export function OrganizationMemoryPanel({
     }
   };
 
-  const downloadDocument = async (id: string, name: string, submission: boolean) => {
-    const boundary = currentBoundary();
+  const downloadDocument = async (id: string, name: string, submission: boolean, account = organizationAccount) => {
+    const { boundary, expectedGeneration } = account;
+    if (!isCurrentBoundary(boundary)) return;
     setError(null);
     try {
-      const saved = await orgDownloadDocument(id, submission, name);
+      const saved = await orgDownloadDocument(id, submission, name, expectedGeneration);
       if (isCurrentBoundary(boundary) && saved) onToast?.(`已下载“${saved.split(/[\\/]/).pop()}”`);
     } catch (reason) { if (isCurrentBoundary(boundary)) setError(`下载失败：${String(reason).replace(/^Error:\s*/, "")}`); }
   };
@@ -799,8 +805,8 @@ export function OrganizationMemoryPanel({
   };
 
   const pickAndUploadSkill = async () => {
-    if (!uploadScope || busyRef.current) return;
-    const boundary = currentBoundary();
+    const { boundary, expectedGeneration } = organizationAccount;
+    if (!uploadScope || busyRef.current || !isCurrentBoundary(boundary)) return;
     setBusy(true);
     setError(null);
     let paths: string[];
@@ -828,7 +834,7 @@ export function OrganizationMemoryPanel({
         3,
         (path) => {
           if (!isCurrentBoundary(boundary)) throw new Error("组织账号或权限已改变，已停止后续上传");
-          return orgSubmitSkill(path, uploadScope.id);
+          return orgSubmitSkill(path, uploadScope.id, undefined, expectedGeneration);
         },
         (completed) => isCurrentBoundary(boundary) && setUploadProgress({
           label: "正在上传 Skill",
@@ -866,7 +872,8 @@ export function OrganizationMemoryPanel({
   };
 
   const uploadNewVersion = async (document: OrgDocument) => {
-    const boundary = currentBoundary();
+    const { boundary, expectedGeneration } = organizationAccount;
+    if (!isCurrentBoundary(boundary)) return;
     const extensions = document.sourceType === "image" ? ["png", "jpg", "jpeg"] : [document.sourceType];
     let path: string | undefined;
     try {
@@ -883,7 +890,7 @@ export function OrganizationMemoryPanel({
     if (busyRef.current) return;
     setBusy(true);
     try {
-      await orgNewDocumentVersion(document.id, path);
+      await orgNewDocumentVersion(document.id, path, expectedGeneration);
       if (!isCurrentBoundary(boundary)) return;
       onToast?.("新版本已上传，处理完成后会自动替换旧版本");
       await loadWorkspace(true);
@@ -1182,13 +1189,13 @@ export function OrganizationMemoryPanel({
           {skillDialog && <div ref={skillDialogRef} tabIndex={-1} className="org-document-modal" role="dialog" aria-modal="true" aria-label={skillDialog.kind === "upload" ? "提交 Skill" : "发布 Skill 副本"}>
             <div className="org-document-modal__confirm"><h3>{skillDialog.kind === "upload" ? "提交 Skill" : "发布 Skill 副本"}</h3><p>{skillDialog.kind === "upload" ? "选择共享范围后，选择本地 Skill ZIP 技能包。服务器将进行安全检查，并按组织策略发布。技能执行仍受客户端权限控制。" : `将“${skillDialog.skill.name}”发布到共享范围，个人版本保持不变。`}</p><label className="org-document-publish__scope"><span>{skillDialog.kind === "upload" ? "提交到" : "发布到"}</span><Select data-modal-initial-focus aria-label={skillDialog.kind === "upload" ? "Skill 提交范围" : "Skill 副本发布目标"} value={skillDialog.kind === "upload" ? writeScope : publishScope} onChange={event => skillDialog.kind === "upload" ? setWriteScope(event.target.value) : setPublishScope(event.target.value)}><option value="">选择范围</option>{scopes.filter(scope => skillDialog.kind === "upload" || scope.kind !== "personal").map(scope => <option key={scope.id} value={scope.id}>{scopeLabel(scope.kind)} · {scope.name}</option>)}</Select></label>{error && <OrganizationError reason={error} />}<div><button disabled={busy} onClick={() => setSkillDialog(null)}>取消</button><button className="org-memory__primary" disabled={busy || (skillDialog.kind === "upload" ? !writeScope || !allowSkillSubmission : !publishScope)} onClick={() => { if(skillDialog.kind === "publish") void publishSkill(skillDialog.skill); else { setSkillDialog(null); void pickAndUploadSkill(); } }}>{busy ? "处理中…" : skillDialog.kind === "upload" ? "选择文件" : "确认发布"}</button></div></div>
           </div>}
-          {folderBatch && <div ref={folderBatchRef} tabIndex={-1} className="org-document-modal" role="dialog" aria-modal="true" aria-label="文件夹上传确认"><div className="org-editor-dialog"><header><h3>准备上传 {folderBatch.files.length} 个文档</h3></header><div className="org-document-batch"><p>目标：{folderBatch.scopeName} · 共 {readableBytes(folderBatch.totalBytes)} · 已跳过 {folderBatch.skipped} 项不支持或不符合限制的内容</p><p>保留“{folderBatch.rootName}”及其子目录结构{folderBatch.parentFolderId ? "，上传到当前目录" : "，上传到范围根目录"}。</p><small>{folderBatch.folder}</small><ul>{folderBatch.files.map(file => <li key={file.path}>{file.relativePath}<span>{readableBytes(file.size)}</span></li>)}</ul>{error && <OrganizationError reason={error} />}</div><footer><button disabled={busy} onClick={() => setFolderBatch(null)}>取消</button><button className="org-memory__primary" disabled={busy} onClick={() => void uploadDocumentsInBatch(folderBatch.files.map(file => ({ path:file.path, title:file.relativePath.split("/").pop(), folderPath:[folderBatch.rootName, ...file.relativePath.split("/").slice(0,-1)].join("/") })),folderBatch.scopeId,
+          {folderBatch && <div ref={folderBatchRef} tabIndex={-1} className="org-document-modal" role="dialog" aria-modal="true" aria-label="文件夹上传确认"><div className="org-editor-dialog"><header><h3>准备上传 {folderBatch.files.length} 个文档</h3></header><div className="org-document-batch"><p>目标：{folderBatch.scopeName} · 共 {readableBytes(folderBatch.totalBytes)} · 已跳过 {folderBatch.skipped} 项不支持或不符合限制的内容</p><p>保留“{folderBatch.rootName}”及其子目录结构{folderBatch.parentFolderId ? "，上传到当前目录" : "，上传到范围根目录"}。</p><small>{folderBatch.folder}</small><ul>{folderBatch.files.map(file => <li key={file.path}>{file.relativePath}<span>{readableBytes(file.size)}</span></li>)}</ul>{error && <OrganizationError reason={error} />}</div><footer><button disabled={busy} onClick={() => setFolderBatch(null)}>取消</button><button className="org-memory__primary" disabled={busy} onClick={() => void uploadDocumentsInBatch(folderBatch.files.map(file => ({ path:file.path, title:file.relativePath.split("/").pop(), folderPath:[folderBatch.rootName, ...file.relativePath.split("/").slice(0,-1)].join("/") })),folderBatch.scopeId,folderBatch.account,
               { paths:[folderBatch.rootName, ...folderBatch.directories.map(path => `${folderBatch.rootName}/${path}`), ...folderBatch.files.map(file => [folderBatch.rootName, ...file.relativePath.split("/").slice(0,-1)].join("/"))], parentFolderId:folderBatch.parentFolderId, rootName:folderBatch.rootName })}>开始上传</button></footer></div></div>}
           {preview && <div ref={previewDialogRef} tabIndex={-1} onClick={(event) => { if (event.target === event.currentTarget) closePreview(); }} className="org-document-modal" role="dialog" aria-modal="true" aria-label={`查看文档 ${preview.name}`}>
             <div className="org-document-modal__panel">
-              <header><div><strong>{preview.name}</strong>{preview.parsed && <small>内容来自知识索引，原件排版请下载查看</small>}</div><div className="org-document-modal__header-actions">{!preview.unavailableReason && <button onClick={() => void downloadDocument(preview.resourceId, preview.name, preview.submission)}><Download size={14} />下载原件</button>}<button data-modal-initial-focus aria-label="关闭预览" onClick={closePreview}><X size={18} /></button></div></header>
+              <header><div><strong>{preview.name}</strong>{preview.parsed && <small>内容来自知识索引，原件排版请下载查看</small>}</div><div className="org-document-modal__header-actions">{!preview.unavailableReason && <button onClick={() => void downloadDocument(preview.resourceId, preview.name, preview.submission, preview.account)}><Download size={14} />下载原件</button>}<button data-modal-initial-focus aria-label="关闭预览" onClick={closePreview}><X size={18} /></button></div></header>
               <div className="org-document-modal__body">{preview.unavailableReason
-                ? <div className="org-parsed-preview__unavailable"><FileText size={28} /><strong>暂时无法在线预览</strong><p>{preview.unavailableReason}</p><button className="org-memory__primary" onClick={() => void downloadDocument(preview.resourceId, preview.name, preview.submission)}><Download size={15} />下载原件</button></div>
+                ? <div className="org-parsed-preview__unavailable"><FileText size={28} /><strong>暂时无法在线预览</strong><p>{preview.unavailableReason}</p><button className="org-memory__primary" onClick={() => void downloadDocument(preview.resourceId, preview.name, preview.submission, preview.account)}><Download size={15} />下载原件</button></div>
                 : preview.parsed
                 ? <ParsedDocumentPreview name={preview.name} sourceType={preview.sourceType} content={preview.content} />
                 : <FilePreview filename={preview.name} content={preview.content} />}</div>

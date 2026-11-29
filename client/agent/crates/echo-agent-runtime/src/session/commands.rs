@@ -109,6 +109,8 @@ pub struct PromptTurnOk {
     /// `Some(Err)` carries a parse/validation error message.
     pub structured_output: Option<Result<serde_json::Value, String>>,
     pub usage: Option<crate::extensions::notification::PromptUsage>,
+    /// Usage for the last model call made by this prompt.
+    pub last_model_usage: Option<echo_agent_sampling_types::TokenUsage>,
     pub tool_overrides: Option<echo_agent_sampling_types::ToolOverrides>,
 }
 /// Result of a prompt turn, containing the stop reason, accumulated token count,
@@ -123,6 +125,7 @@ pub(crate) fn ok_end_turn(tokens: u64, snapshot: Option<TurnDeltaSnapshot>) -> P
         completion_kind: PromptCompletionKind::Completed,
         structured_output: None,
         usage: None,
+        last_model_usage: None,
         tool_overrides: None,
     })
 }
@@ -537,11 +540,6 @@ pub enum SessionCommand {
         parent_prompt_id: Option<String>,
         respond_to: oneshot::Sender<()>,
     },
-    /// Shared error-path usage attach (same policy as durable TurnCompleted).
-    ErrorPathUsageFallback {
-        prompt_id: Option<String>,
-        respond_to: oneshot::Sender<Option<crate::extensions::notification::PromptUsage>>,
-    },
     /// Persist the monotonic telemetry turn counter ("next trace turn") for the session.
     SetNextTraceTurn {
         next_trace_turn: u64,
@@ -774,17 +772,21 @@ pub enum SessionCommand {
         id: String,
         new_text: String,
         editor: Option<String>,
+        lease_id: Option<uuid::Uuid>,
+        responds_to: Option<oneshot::Sender<bool>>,
     },
     /// Hold a queued prompt while a client edits it in the composer: skip it as
     /// a combine follower **and** block promote while it is the queue front.
     /// Released via [`Self::ReleaseEdit`], or cleared by edit / remove / interject.
     HoldEdit {
         id: String,
+        lease_id: Option<uuid::Uuid>,
     },
     /// Release a previous [`Self::HoldEdit`]. Re-kicks the promoter so a
     /// previously held front can start when the session is idle.
     ReleaseEdit {
         id: String,
+        lease_id: Option<uuid::Uuid>,
     },
     /// Atomically interject a queued (not-yet-running) prompt into the running
     /// turn: the actor removes it from `pending_inputs` and pushes
@@ -935,16 +937,16 @@ pub enum SessionCommand {
         run_id: String,
         revision: u64,
     },
-    /// Take turn messages from the chat state actor (proxied from mvp_agent).
+    /// Take turn messages for this prompt from the chat state actor.
     TakeTurnMessages {
+        prompt_id: String,
         respond_to: oneshot::Sender<Option<echo_agent_chat_state::TurnCapture>>,
     },
     /// Drain the sealed harness trace turns (goal planner + verifier panels)
-    /// from the chat state actor (proxied from mvp_agent). Routed through the
-    /// session actor — like `TakeTurnMessages` — so the drain is ordered ahead
-    /// of any subsequent turn's harness recording. Each `Vec` is one turn's
+    /// from the chat state actor in session mailbox order. Each `Vec` is one turn's
     /// synthetic `task` pairs, uploaded as its own sibling `turn_{N}` artifact.
     TakeHarnessTraceTurns {
+        prompt_id: String,
         respond_to:
             oneshot::Sender<Vec<Vec<echo_agent_sampling_types::conversation::ConversationItem>>>,
     },

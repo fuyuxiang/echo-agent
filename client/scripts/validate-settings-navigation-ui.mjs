@@ -10,7 +10,7 @@ const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
 const layouts = [];
 let browser;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const [width, height, theme, font] of [[1440, 1000, "light", 13], [1024, 680, "dark", 18], [390, 844, "light", 18], [1280, 580, "dark", 13]]) {
     const page = await browser.newPage({ viewport: { width, height } });
     page.setDefaultTimeout(15000);

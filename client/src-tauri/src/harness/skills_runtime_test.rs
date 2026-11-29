@@ -129,7 +129,7 @@ async fn resident_reload_child() {
         Ok("1")
     );
     let cwd = home.join("workspace");
-    let handle = crate::harness::agent_runtime::spawn_agent_runtime(cwd.clone()).unwrap();
+    let handle = crate::harness::agent_runtime::spawn_agent_runtime().unwrap();
     let run = async {
         let init = crate::harness::agent_runtime::initialize(&handle.tx)
             .await

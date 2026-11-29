@@ -481,7 +481,7 @@ async function main() {
   let browser;
   const errors = [];
   try {
-    browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' });
+    browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
     const page = await browser.newPage({ reducedMotion: 'reduce' });
     page.setDefaultTimeout(7000);
     page.setDefaultNavigationTimeout(60000);

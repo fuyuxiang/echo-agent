@@ -14,8 +14,7 @@ try {
     await reviewChromium()
   ).launch({
     headless: true,
-    executablePath:
-      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    executablePath: process.env.CHROME_BIN,
   });
   for (const [width, height] of [
     [1280, 900],

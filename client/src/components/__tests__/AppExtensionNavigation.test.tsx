@@ -53,6 +53,7 @@ vi.mock("@/lib/agent-client", async original => ({
   agentFindSessionSummary: vi.fn(async (sessionId: string) =>
     (await (await import("@/lib/agent-client")).agentListAllSessions(true)).find(entry => entry.sessionId === sessionId) ?? null),
   agentRecoverSession: vi.fn(async () => ({ modelId: 'model-a' })), subscribeAgentEvents: vi.fn(async () => () => {}),
+  replayPendingAgentInteractions: vi.fn(async () => {}),
   internalReload: vi.fn(async () => {}), pluginsList: vi.fn(async () => ({ plugins: [{ id: "user/demo", name: "本地插件", enabled: true, trusted: true }], warnings: [] })),
   pluginsAction: vi.fn(async () => ({ status: "success" })),
   agentsList: vi.fn(async () => []), skillsList: vi.fn(async () => []),
@@ -136,7 +137,7 @@ describe('extension navigation preserves the live management context', () => {
 
     await choose('连接器', '服务二');
     expect(await screen.findByRole('heading', { name: '已配置连接器' })).toBeVisible();
-    expect(screen.getByRole('button', { name: '服务二' })).toHaveAttribute('aria-expanded', 'true');
+    expect(await screen.findByRole('button', { name: '服务二' })).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByRole('button', { name: '服务一' })).toHaveAttribute('aria-expanded', 'false');
     expect(input).not.toBeVisible();
     await returnToDraft();

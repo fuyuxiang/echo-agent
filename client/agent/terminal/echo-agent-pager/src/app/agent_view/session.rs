@@ -38,6 +38,7 @@ impl AgentView {
     pub(crate) fn bind_session_id(&mut self, session_id: agent_client_protocol::SessionId) {
         if self.session.session_id.as_ref() != Some(&session_id) {
             self.session_binding_epoch = self.session_binding_epoch.wrapping_add(1);
+            self.queue_acknowledges_edits = false;
             self.last_seen_event_id = None;
             self.last_seen_event_seq = None;
             self.last_applied_event_seq = None;
@@ -75,6 +76,7 @@ impl AgentView {
     pub(crate) fn unbind_session_id(&mut self) {
         if self.session.session_id.take().is_some() {
             self.session_binding_epoch = self.session_binding_epoch.wrapping_add(1);
+            self.queue_acknowledges_edits = false;
             self.deferred_subagent_finishes.clear();
             self.clear_minimal_btw_lifecycle();
         }
@@ -127,6 +129,7 @@ impl AgentView {
             catalog: SubagentCatalogPane::new(),
             queue: QueuePane::new(),
             shared_queue: Vec::new(),
+            queue_acknowledges_edits: false,
             attached_as_viewer: false,
             self_originated_prompt_ids: VecDeque::new(),
             rewound_prompt_ids: VecDeque::new(),
@@ -144,6 +147,7 @@ impl AgentView {
             finished_wake_prompts: HashSet::new(),
             active_pane: ActivePane::Prompt,
             prompt_mode: PromptMode::Normal,
+            queue_edit_lease: None,
             prompt_input_mode: PromptInputMode::Normal,
             multiline_mode: false,
             vim_mode: crate::appearance::cache::load_vim_mode(),
@@ -152,6 +156,7 @@ impl AgentView {
             cron_task_id: None,
             stashed_prompt: None,
             prompt_stash: None,
+            recovered_queue_edits: std::collections::VecDeque::new(),
             draft_consumed: false,
             credit_limit_stashed_prompt: None,
             reauth_stashed_prompt: None,

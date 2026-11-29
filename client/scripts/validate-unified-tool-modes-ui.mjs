@@ -8,7 +8,7 @@ console.log(`Unified tool modes evidence: ${output}`);
 const server=await createUiReviewServer(0),base=`http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 let browser,page;const evidence=[],errors=[];
 try {
-  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN||"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"});
+  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
   page=await browser.newPage();page.setDefaultTimeout(15000);page.setDefaultNavigationTimeout(60000);page.on("pageerror",error=>errors.push(error.message));
   await page.addInitScript(()=>{localStorage.removeItem("echoagent.drafts.v1");localStorage.removeItem("echoagent.session-controls.v1");});
   for(const [width,height,theme] of [[1440,900,"light"],[390,844,"dark"]]) for(const mode of ["default","browser_use","computer_use"]) for(const state of ["running","paused","complete","approval"]) {

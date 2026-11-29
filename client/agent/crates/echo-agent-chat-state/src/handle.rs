@@ -1,6 +1,7 @@
 //! Handle to communicate with ChatStateActor.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 
 use echo_agent_sampling_types::{
     ConversationItem, ConversationRequest, DanglingToolCallReason, SamplingConfig, TokenUsage,
@@ -19,6 +20,24 @@ use crate::types::{
 #[derive(Clone)]
 pub struct ChatStateHandle {
     cmd_tx: mpsc::UnboundedSender<ChatStateCommand>,
+}
+
+/// Owns a prompt's unconsumed messages and stages until its upload request ends.
+#[must_use = "the registration owns the prompt's trace capture"]
+pub struct PromptTraceRegistration {
+    handle: ChatStateHandle,
+    prompt_id: String,
+}
+
+impl Drop for PromptTraceRegistration {
+    fn drop(&mut self) {
+        let _ = self
+            .handle
+            .cmd_tx
+            .send(ChatStateCommand::DiscardPromptTrace {
+                prompt_id: std::mem::take(&mut self.prompt_id),
+            });
+    }
 }
 
 impl ChatStateHandle {
@@ -170,6 +189,11 @@ impl ChatStateHandle {
         .is_some()
     }
 
+    /// Clear the prior prompt's usage without advancing the conversation.
+    pub fn clear_prompt_usage(&self) {
+        let _ = self.cmd_tx.send(ChatStateCommand::ClearPromptUsage);
+    }
+
     /// Increment prompt index (called at start of each user turn).
     pub fn increment_prompt_index(&self) {
         let _ = self.cmd_tx.send(ChatStateCommand::IncrementPromptIndex);
@@ -295,32 +319,43 @@ impl ChatStateHandle {
             .send(ChatStateCommand::RestoreSnapshot(Box::new(snapshot)));
     }
 
-    /// Begin capturing turn messages. Call at the start of a real user turn
-    /// (in `handle_prompt`), before `push_user_message`.
-    pub fn begin_turn_capture(&self) {
-        let _ = self.cmd_tx.send(ChatStateCommand::BeginTurnCapture);
+    /// Begin capturing messages for a registered trace before `push_user_message`.
+    pub fn begin_turn_capture(&self, prompt_id: &str) {
+        let _ = self.cmd_tx.send(ChatStateCommand::BeginTurnCapture {
+            prompt_id: prompt_id.to_owned(),
+        });
     }
 
-    /// Append synthetic `task` pairs for a harness-spawned subagent (goal
-    /// planner / verifier skeptic) to the in-progress harness trace phase. They
-    /// are sealed into a standalone trace turn by [`Self::flush_harness_trace_turn`]
-    /// and never enter the live `conversation` sent to the model. No-op on
-    /// empty input.
-    pub fn append_harness_trace_items(&self, items: Vec<ConversationItem>) {
-        if items.is_empty() {
-            return;
+    /// End live capture before promotion, preserving a registered prompt's messages.
+    pub fn clear_turn_capture(&self) {
+        let _ = self.cmd_tx.send(ChatStateCommand::ClearTurnCapture);
+    }
+
+    /// Register the trace before admitting the prompt. Dropping the returned
+    /// guard discards any capture the consumer did not take.
+    pub fn begin_prompt_trace(&self, prompt_id: &str) -> PromptTraceRegistration {
+        let _ = self.cmd_tx.send(ChatStateCommand::BeginPromptTrace {
+            prompt_id: prompt_id.to_owned(),
+        });
+        PromptTraceRegistration {
+            handle: self.clone(),
+            prompt_id: prompt_id.to_owned(),
         }
-        let _ = self
-            .cmd_tx
-            .send(ChatStateCommand::AppendHarnessTraceItems { items });
     }
 
-    /// Seal the harness items accumulated since the last flush into one trace
-    /// turn. Call once per harness phase (after the planner, after a verifier
-    /// panel) so each phase becomes its own uploaded `turn_{N}` artifact. No-op
-    /// when nothing was recorded since the last flush.
-    pub fn flush_harness_trace_turn(&self) {
-        let _ = self.cmd_tx.send(ChatStateCommand::FlushHarnessTraceTurn);
+    /// Record a synthetic goal-role tool/result pair in the prompt's phase.
+    pub fn append_harness_trace_items(&self, prompt_id: &str, items: Vec<ConversationItem>) {
+        let _ = self.cmd_tx.send(ChatStateCommand::AppendHarnessTraceItems {
+            prompt_id: prompt_id.to_owned(),
+            items,
+        });
+    }
+
+    /// Seal the prompt's current phase for upload as its own sibling artifact.
+    pub fn flush_harness_trace_turn(&self, prompt_id: &str) {
+        let _ = self.cmd_tx.send(ChatStateCommand::FlushHarnessTraceTurn {
+            prompt_id: prompt_id.to_owned(),
+        });
     }
 
     /// Repair dangling tool calls after a harness-initiated halt.
@@ -332,26 +367,29 @@ impl ChatStateHandle {
 
     // ═══ Async queries (via oneshot) ═══
 
-    /// Send a query to the actor and await the reply.
+    /// Enqueue a query immediately and return a future for the reply.
     ///
     /// Returns `None` when the actor is dead (channel send failure or reply
     /// dropped due to panic/cancellation). Both failure modes are logged at
     /// `error` level with `cmd_name` for post-mortem diagnostics.
-    async fn query<T>(
+    fn query<T>(
         &self,
-        cmd_name: &str,
+        cmd_name: &'static str,
         make_cmd: impl FnOnce(oneshot::Sender<T>) -> ChatStateCommand,
-    ) -> Option<T> {
+    ) -> impl Future<Output = Option<T>> {
         let (tx, rx) = oneshot::channel();
-        if self.cmd_tx.send(make_cmd(tx)).is_err() {
-            tracing::error!(cmd_name, "ChatStateActor dead: send failed");
-            return None;
-        }
-        match rx.await {
-            Ok(v) => Some(v),
-            Err(_) => {
-                tracing::error!(cmd_name, "ChatStateActor dead: reply dropped");
-                None
+        let sent = self.cmd_tx.send(make_cmd(tx)).is_ok();
+        async move {
+            if !sent {
+                tracing::error!(cmd_name, "ChatStateActor dead: send failed");
+                return None;
+            }
+            match rx.await {
+                Ok(v) => Some(v),
+                Err(_) => {
+                    tracing::error!(cmd_name, "ChatStateActor dead: reply dropped");
+                    None
+                }
             }
         }
     }
@@ -418,15 +456,14 @@ impl ChatStateHandle {
         .unwrap_or(0)
     }
 
-    /// Retrieve the most recent stashed per-turn `TokenUsage`. Returns
-    /// `None` if no model turn has completed in this session yet, or if
-    /// the actor channel is closed.
-    pub async fn get_last_turn_usage(&self) -> Option<TokenUsage> {
-        self.query("GetLastTurnUsage", |reply| {
+    /// Enqueue a read of the last model turn's `TokenUsage` immediately.
+    /// The reply is `None` when the current prompt has no recorded usage
+    /// or the actor channel is closed.
+    pub fn get_last_turn_usage(&self) -> impl Future<Output = Option<TokenUsage>> {
+        let reply = self.query("GetLastTurnUsage", |reply| {
             ChatStateCommand::GetLastTurnUsage { reply }
-        })
-        .await
-        .flatten()
+        });
+        async move { reply.await.flatten() }
     }
 
     /// Fail-closed prompt bill read.
@@ -534,11 +571,10 @@ impl ChatStateHandle {
         .unwrap_or_default()
     }
 
-    /// Take the accumulated turn messages and end the capture.
-    /// Returns `None` if no capture was active.
-    pub async fn take_turn_messages(&self) -> Option<TurnCapture> {
+    /// Take this prompt's active or sealed messages and end its capture.
+    pub async fn take_turn_messages(&self, prompt_id: String) -> Option<TurnCapture> {
         self.query("TakeTurnMessages", |reply| {
-            ChatStateCommand::TakeTurnMessages { reply }
+            ChatStateCommand::TakeTurnMessages { prompt_id, reply }
         })
         .await
         .flatten()
@@ -549,9 +585,9 @@ impl ChatStateHandle {
     /// destined to be uploaded as its own sibling `turn_{N}` artifact. A
     /// trailing un-flushed accumulator is sealed defensively before draining.
     /// Returns empty when nothing was recorded (the common, non-goal case).
-    pub async fn take_harness_trace_turns(&self) -> Vec<Vec<ConversationItem>> {
+    pub async fn take_harness_trace_turns(&self, prompt_id: String) -> Vec<Vec<ConversationItem>> {
         self.query("TakeHarnessTraceTurns", |reply| {
-            ChatStateCommand::TakeHarnessTraceTurns { reply }
+            ChatStateCommand::TakeHarnessTraceTurns { prompt_id, reply }
         })
         .await
         .unwrap_or_default()

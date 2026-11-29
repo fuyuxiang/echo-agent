@@ -105,16 +105,15 @@ async function execute(command, connection, generation) {
     guard(connection, generation);
     if (!validUrl(params.url)) throw new Error('Unsupported URL');
     const tab = await chrome.tabs.create({ url: params.url });
-    guard(connection, generation);
-    allowed.add(tab.id);
+    // Pause waits for admitted commands. A completed create belongs to the
+    // original pairing even if it paused while Chrome opened the tab.
+    if (socket === connection) allowed.add(tab.id);
     return descriptor(tab);
   }
   guard(connection, generation);
   const id = authorizedTab(targetId);
   if (method === 'Echo.selectTab') {
-    await chrome.tabs.update(id, { active: true });
-    guard(connection, generation);
-    return descriptor(await chrome.tabs.get(id));
+    return descriptor(await chrome.tabs.update(id, { active: true }));
   }
   if (method === 'Echo.closeTab') {
     closingTab = id;

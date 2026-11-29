@@ -328,12 +328,13 @@ impl PlanModeTracker {
         }
     }
     /// Current turn completed while in ExitPending.
-    pub(crate) fn complete_deferred_exit(&mut self) {
+    pub(crate) fn complete_deferred_exit(&mut self) -> bool {
         if self.state != PlanModeState::ExitPending {
-            return;
+            return false;
         }
         self.state = PlanModeState::Inactive;
         self.pending_exit_reminder = true;
+        true
     }
     /// Arm the one-shot exit reminder for the next turn.
     ///

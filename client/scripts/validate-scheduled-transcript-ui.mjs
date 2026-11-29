@@ -10,7 +10,7 @@ let browser;
 const evidence = [];
 try {
   browser = await (await reviewChromium()).launch({ headless: true,
-    executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+    executablePath: process.env.CHROME_BIN });
   for (const theme of ["light", "dark"]) for (const platform of ["mac", "other"]) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     const errors = [];

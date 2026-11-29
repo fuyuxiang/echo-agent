@@ -484,25 +484,36 @@ pub(crate) fn build_subagent_trace_items(
 /// the phase via [`echo_agent_chat_state::ChatStateHandle::flush_harness_trace_turn`]
 /// so it uploads as its own sibling `turn_{N}` artifact. No-op when tracing is
 /// off (`sink` absent) or no prompt was captured. `sink` carries the chat-state
-/// handle and the resolved `task` tool name.
+/// handle, its immutable prompt owner, and the resolved `task` tool name.
 pub(crate) fn record_subagent_trace(
-    sink: Option<&(echo_agent_chat_state::ChatStateHandle, String)>,
+    sink: Option<&GoalTraceSink>,
     subagent_id: &str,
     subagent_type: &str,
     description: &str,
     prompt: Option<&str>,
     output: &str,
 ) {
-    if let (Some((handle, task_tool)), Some(prompt)) = (sink, prompt) {
-        handle.append_harness_trace_items(build_subagent_trace_items(
-            task_tool,
-            subagent_id,
-            subagent_type,
-            description,
-            prompt,
-            output,
-        ));
+    if let (Some(sink), Some(prompt)) = (sink, prompt) {
+        sink.handle.append_harness_trace_items(
+            &sink.prompt_id,
+            build_subagent_trace_items(
+                &sink.task_tool_name,
+                subagent_id,
+                subagent_type,
+                description,
+                prompt,
+                output,
+            ),
+        );
     }
+}
+
+/// The parent prompt's phase receiver; the immutable identity travels with
+/// child results even if a different prompt is current by then.
+pub(crate) struct GoalTraceSink {
+    pub(crate) handle: echo_agent_chat_state::ChatStateHandle,
+    pub(crate) prompt_id: String,
+    pub(crate) task_tool_name: String,
 }
 
 // Production spawner — wraps the subagent coordinator channel
@@ -526,7 +537,7 @@ pub(crate) struct ChannelSpawner {
     pub(crate) cwd: Option<String>,
     /// Trace-artifact sink + the resolved `task` tool name. `None` disables
     /// trace recording (tests, or sessions without trace capture).
-    pub(crate) trace_sink: Option<(echo_agent_chat_state::ChatStateHandle, String)>,
+    pub(crate) trace_sink: Option<crate::session::goal_classifier::GoalTraceSink>,
     /// Per-skeptic-index resolved model+toolset override, indexed by
     /// `skeptic_idx`. An out-of-range index (or `Default`) inherits the
     /// current model — round-robin expansion + auth/capability fail-open is

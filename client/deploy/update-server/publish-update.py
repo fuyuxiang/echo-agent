@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 import datetime as dt
 import fcntl
 import hashlib
@@ -11,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 import uuid
@@ -77,35 +80,32 @@ def semver_key(value: str) -> tuple[int, int, int, tuple[tuple[int, object], ...
     )
 
 
+@contextmanager
+def staged_replacement(destination: Path) -> Iterator[Path]:
+    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
+    try:
+        yield temporary
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def atomic_copy(
     source: Path, destination: Path, expected_sha256: str | None = None
 ) -> str:
-    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
     digest = hashlib.sha256()
-    with source.open("rb") as reader, temporary.open("wb") as writer:
-        while chunk := reader.read(1024 * 1024):
-            writer.write(chunk)
-            digest.update(chunk)
-        writer.flush()
-        os.fsync(writer.fileno())
-    copied_sha256 = digest.hexdigest()
-    if expected_sha256 is not None and copied_sha256 != expected_sha256:
-        temporary.unlink(missing_ok=True)
-        raise ValueError("source changed while it was being copied")
-    os.chmod(temporary, 0o644)
-    os.replace(temporary, destination)
+    with staged_replacement(destination) as temporary:
+        with source.open("rb") as reader, temporary.open("wb") as writer:
+            while chunk := reader.read(1024 * 1024):
+                writer.write(chunk)
+                digest.update(chunk)
+            writer.flush()
+            os.fsync(writer.fileno())
+        copied_sha256 = digest.hexdigest()
+        if expected_sha256 is not None and copied_sha256 != expected_sha256:
+            raise ValueError("source changed while it was being copied")
     return copied_sha256
-
-
-def atomic_json(payload: dict[str, object], destination: Path) -> None:
-    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
-    with temporary.open("w", encoding="utf-8") as writer:
-        json.dump(payload, writer, ensure_ascii=False, indent=2)
-        writer.write("\n")
-        writer.flush()
-        os.fsync(writer.fileno())
-    os.chmod(temporary, 0o644)
-    os.replace(temporary, destination)
 
 
 def sha256_file(path: Path) -> str:
@@ -149,13 +149,23 @@ def publish_generation(stable: Path, manifests: dict[str, dict[str, object]]) ->
     generations = stable / "generations"
     generations.mkdir(mode=0o755, parents=True, exist_ok=True)
     generation = Path(tempfile.mkdtemp(prefix="release-", dir=generations))
-    os.chmod(generation, 0o755)
-    for target, manifest in manifests.items():
-        atomic_json(manifest, generation / f"{target}.json")
     temporary_link = stable / f".current.{uuid.uuid4().hex}.tmp"
     try:
+        os.chmod(generation, 0o755)
+        for target, manifest in manifests.items():
+            path = generation / f"{target}.json"
+            with path.open("w", encoding="utf-8") as writer:
+                json.dump(manifest, writer, ensure_ascii=False, indent=2)
+                writer.write("\n")
+                writer.flush()
+                os.fsync(writer.fileno())
+            os.chmod(path, 0o644)
+        # The new generation becomes visible through stable/current in one step.
         os.symlink(f"generations/{generation.name}", temporary_link)
         os.replace(temporary_link, stable / "current")
+    except OSError:
+        shutil.rmtree(generation)
+        raise
     finally:
         temporary_link.unlink(missing_ok=True)
 
@@ -250,8 +260,8 @@ def main() -> int:
                     signature_hashes[target],
                 )
                 checksum = version_dir / f"{artifact.name}.sha256"
-                checksum.write_text(f"{sha256}  {artifact.name}\n", encoding="utf-8")
-                os.chmod(checksum, 0o644)
+                with staged_replacement(checksum) as temporary:
+                    temporary.write_text(f"{sha256}  {artifact.name}\n", encoding="utf-8")
                 existing = manifests.get(target)
                 target_notes = notes or (
                     str(existing.get("notes", "")) if existing and existing.get("version") == version else ""

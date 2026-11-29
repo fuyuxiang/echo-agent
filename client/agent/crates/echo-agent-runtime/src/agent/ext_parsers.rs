@@ -17,6 +17,10 @@ pub(super) fn parse_queue_edit_command(
     params: &serde_json::Value,
     owner: Option<String>,
 ) -> Option<SessionCommand> {
+    let lease_id = || match params.get("leaseId") {
+        Some(value) => Some(Some(value.as_str()?.parse::<uuid::Uuid>().ok()?)),
+        None => Some(None),
+    };
     match method {
         "echo.agent/queue/remove" => {
             let id = params.get("id").and_then(|v| v.as_str())?.to_string();
@@ -79,15 +83,17 @@ pub(super) fn parse_queue_edit_command(
                 id,
                 new_text,
                 editor: owner,
+                lease_id: lease_id()?,
+                responds_to: None,
             })
         }
         "echo.agent/queue/hold_edit" => {
             let id = params.get("id").and_then(|v| v.as_str())?.to_string();
-            Some(SessionCommand::HoldEdit { id })
+            Some(SessionCommand::HoldEdit { id, lease_id: lease_id()? })
         }
         "echo.agent/queue/release_edit" => {
             let id = params.get("id").and_then(|v| v.as_str())?.to_string();
-            Some(SessionCommand::ReleaseEdit { id })
+            Some(SessionCommand::ReleaseEdit { id, lease_id: lease_id()? })
         }
         _ => None,
     }
@@ -162,6 +168,8 @@ mod tests {
                 id,
                 new_text,
                 editor,
+                lease_id: None,
+                responds_to: None,
             }) => {
                 assert_eq!(id, "p9");
                 assert_eq!(new_text, "replacement text");
@@ -268,13 +276,28 @@ mod tests {
         // hold_edit / release_edit: id only (combine-hold while the client edits).
         let p = serde_json::json!({ "sessionId": "s1", "id": "p12" });
         match parse_queue_edit_command("echo.agent/queue/hold_edit", &p, None) {
-            Some(SessionCommand::HoldEdit { id }) => assert_eq!(id, "p12"),
+            Some(SessionCommand::HoldEdit { id, lease_id: None }) => assert_eq!(id, "p12"),
             _ => panic!("expected HoldEdit"),
         }
         match parse_queue_edit_command("echo.agent/queue/release_edit", &p, None) {
-            Some(SessionCommand::ReleaseEdit { id }) => assert_eq!(id, "p12"),
+            Some(SessionCommand::ReleaseEdit { id, lease_id: None }) => assert_eq!(id, "p12"),
             _ => panic!("expected ReleaseEdit"),
         }
+
+        let lease = uuid::Uuid::new_v4();
+        let params = serde_json::json!({"id": "p12", "leaseId": lease, "newText": "edit"});
+        assert!(matches!(
+            parse_queue_edit_command("echo.agent/queue/hold_edit", &params, None),
+            Some(SessionCommand::HoldEdit { lease_id: Some(id), .. }) if id == lease
+        ));
+        assert!(matches!(
+            parse_queue_edit_command("echo.agent/queue/release_edit", &params, None),
+            Some(SessionCommand::ReleaseEdit { lease_id: Some(id), .. }) if id == lease
+        ));
+        assert!(matches!(
+            parse_queue_edit_command("echo.agent/queue/edit", &params, None),
+            Some(SessionCommand::EditQueuedPrompt { lease_id: Some(id), .. }) if id == lease
+        ));
 
         // hold_edit / release_edit without id → None (can't target an entry).
         assert!(

@@ -1435,6 +1435,32 @@ describe("session-store transcripts", () => {
     });
   });
 
+  it("清理并重试不完整的历史时保留当前审批，已关闭的审批不会复活", () => {
+    const s = useSessionStore.getState();
+    const id = "incomplete-plan";
+    const currentApproval = { sessionId: id, requestId: "parked", toolCallId: "plan-tool", planContent: "等待批准" };
+    s.setSession(id);
+    s.beginHistoryReplay(id);
+    s.applyUpdate({ ...chunk("不完整的历史回复", id), _meta: { isReplay: true } });
+    s.finishHistoryReplay(id, false);
+    s.requestPlanApproval(currentApproval);
+    s.dismissPlanApproval("closed", id);
+
+    s.finalizeIncompleteReplay(id);
+    expect(useSessionStore.getState().streaming).toBe(false);
+    expect(useSessionStore.getState().planApproval).toEqual(currentApproval);
+
+    s.beginHistoryReplay(id);
+    try {
+      expect(useSessionStore.getState().messages).toEqual([]);
+      s.requestPlanApproval({ ...currentApproval, requestId: "closed" });
+      expect(useSessionStore.getState().transcripts[id].planApprovals).toEqual([currentApproval]);
+      expect(useSessionStore.getState().planApproval).toEqual(currentApproval);
+    } finally {
+      s.finishHistoryReplay(id);
+    }
+  });
+
   it("已完成会话的历史回放缺少结束事件时不再显示生成中或误报取消", () => {
     const s = useSessionStore.getState();
     s.setSession("A");

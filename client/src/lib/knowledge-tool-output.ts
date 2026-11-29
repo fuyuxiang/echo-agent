@@ -28,13 +28,17 @@ export function knowledgeToolContent(raw: unknown): ToolCallContent[] | undefine
     text: `${label}操作未完成：${typeof failure === "string" ? failure.slice(0, 4000)
       : source === "personal" ? "请检查本地知识目录和文件访问权限后重试。" : "请检查组织连接后重试。"}` }];
   // Captured before the model-facing MCP text is capped; survives ACP replay.
+  let text = details.OkayOutput;
   if (result.ui_result && typeof result.ui_result === "object" && !Array.isArray(result.ui_result)) {
-    const text = JSON.stringify(result.ui_result);
-    if (text.length <= MAX_KNOWLEDGE_UI_RESULT_CHARS) return [{ type: "text", text }];
+    const presentation = JSON.stringify(result.ui_result);
+    if (presentation.length <= MAX_KNOWLEDGE_UI_RESULT_CHARS) text = presentation;
   }
-  const text = details.OkayOutput;
   if (typeof text !== "string") return undefined;
   if (text.length > MAX_KNOWLEDGE_OUTPUT_CHARS || /\n\n\[MCP output truncated:/.test(text)) return [{ type: "text",
     text: `${label}结果过大，未能完整展示，请缩小查询范围后重试。` }];
+  const accountId = result.ui_organization_account_id;
+  if (source === "organization" && typeof accountId === "string" && /^echoagent-org-[a-f0-9]{64}$/.test(accountId)) {
+    return [{ type: "text", text, organizationAccountId: accountId }];
+  }
   return [{ type: "text", text }];
 }

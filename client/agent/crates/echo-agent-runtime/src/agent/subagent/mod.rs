@@ -488,6 +488,7 @@ pub(crate) struct ShellCompletionData {
     task_completion_reservations:
         Option<echo_agent_tools::reminders::task_completion::TaskCompletionReservations>,
     parent_cmd_tx: Option<mpsc::UnboundedSender<SessionCommand>>,
+    parent_chat_state: Option<echo_agent_chat_state::ChatStateHandle>,
     task_output_tool_name: String,
     synthetic_trace_tx:
         Option<mpsc::UnboundedSender<crate::upload::turn::SyntheticTurnTraceRequest>>,
@@ -502,6 +503,7 @@ impl ShellCompletionData {
             auto_wake_enabled: ctx.auto_wake_enabled,
             task_completion_reservations: ctx.task_completion_reservations.clone(),
             parent_cmd_tx: ctx.parent_cmd_tx.clone(),
+            parent_chat_state: ctx.parent_chat_state.clone(),
             task_output_tool_name: ctx.task_output_tool_name.clone(),
             synthetic_trace_tx: ctx.synthetic_trace_tx.clone(),
             goal_loop_active: Arc::clone(&ctx.goal_loop_active),

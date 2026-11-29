@@ -636,6 +636,22 @@ pub(crate) fn save_session_definition(session_id: &str, raw: &str) -> Result<(),
     crate::paths::write_private_file(&snapshot_path(session_id)?, raw.as_bytes())
         .map_err(|e| e.to_string())
 }
+pub(crate) fn remove_session_definition(session_id: &str) -> Result<(), String> {
+    if uuid::Uuid::parse_str(session_id).is_err() {
+        return Ok(());
+    }
+    match std::fs::remove_file(snapshot_path(session_id)?) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(())
+        }
+        result => result.map_err(|error| error.to_string()),
+    }
+}
 pub(crate) fn copy_session_definition(source: &str, target: &str) -> Result<(), String> {
     if uuid::Uuid::parse_str(source).is_err() {
         return Ok(());

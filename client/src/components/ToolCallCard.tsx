@@ -1,14 +1,15 @@
 import { toolExecutionState, type ToolExecutionState } from "@/lib/tool-execution-state";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ToolCallView } from "@/stores/session-store";
 import { documentProgressCount, documentProgressLabel } from "@/lib/document-progress";
 import { isOfficeCreateTool, officeInputFromToolCall, officeReceiptFromToolCall } from "@/lib/document-export";
-import type { DiffContent, CommandOutputContent, ImageToolContent } from "@/lib/types";
+import type { DiffContent, CommandOutputContent, ImageToolContent, TextContent } from "@/lib/types";
 import { checkCommandRisk, riskLabel } from "@/lib/command-risk";
 import { precheckCommand } from "@/lib/sandbox-guard";
 import { computeUnifiedDiff, hunksToUnifiedLines, summarizeDiff, type DiffLine } from "@/lib/unified-diff";
 import { CheckIcon } from "@/foundation/components/Icon/icons";
 import { orgFetchDocument, orgQaFeedback } from "@/lib/org-client";
+import { useOrgSessionStore } from "@/stores/org-session-store";
 import {
   detectToolCallRenderer,
   rendererLabel,
@@ -183,10 +184,7 @@ export function ToolCallDetailBody({
     | CommandOutputContent
     | undefined;
   const images = tc.content.filter((c) => c.type === "image") as ImageToolContent[];
-  const texts = tc.content.filter((c) => c.type === "text") as Array<{
-    type: "text";
-    text: string;
-  }>;
+  const texts = tc.content.filter((c): c is TextContent => c.type === "text");
   const mcpError = tc.status === "failed" ? tc.mcpError : undefined;
   const officeTool = isOfficeCreateTool(tc);
   const officeReceipt = officeReceiptFromToolCall(tc);
@@ -280,7 +278,7 @@ export function ToolCallDetailBody({
           })}
         </div>
       )}
-      {organizationResult && <OrganizationKnowledgeResult value={organizationResult} />}
+      {organizationResult && <OrganizationKnowledgeResult value={organizationResult} accountId={texts[0]?.organizationAccountId} />}
       {personalResult && <PersonalKnowledgeResult value={personalResult} onOpenPath={onOpenPath} />}
       {!officeReceipt && !organizationResult && !personalResult && texts.map((t, i) => (
         <pre key={i} className="toolcall__text">
@@ -320,25 +318,41 @@ function parseOrganizationResult(text: string | undefined): Record<string, unkno
   }
 }
 
-function OrganizationKnowledgeResult({ value }: { value: Record<string, unknown> }) {
+function OrganizationKnowledgeResult({ value, accountId }: { value: Record<string, unknown>; accountId?: string }) {
+  const sessionBoundary = useOrgSessionStore(state => state.boundaryRevision);
+  const session = useOrgSessionStore(state => state.session);
+  const canUseActions = Boolean(accountId && session?.loggedIn && session.accountId === accountId);
+  const qaEventId = typeof value.qaEventId === "string"
+    ? value.qaEventId
+    : typeof value.qa_event_id === "string"
+      ? value.qa_event_id
+      : null;
   const [preview, setPreview] = useState<{ id: string; text: string } | null>(null);
   const [loadingCitation, setLoadingCitation] = useState<string | null>(null);
   const [interactionError, setInteractionError] = useState<string | null>(null);
-  const [feedbackSent, setFeedbackSent] = useState(false);
-  const [feedbackSending, setFeedbackSending] = useState(false);
+  const [feedback, setFeedback] = useState<"idle" | "sending" | "sent">("idle");
   const resultGeneration = useRef(0);
   const citationRequest = useRef(0);
-  const feedbackPending = useRef(false);
-  useEffect(() => {
+  const feedbackOwner = useRef<{ pending: boolean } | null>(null);
+  useLayoutEffect(() => {
+    feedbackOwner.current = { pending: false };
+    setFeedback("idle");
+    return () => { feedbackOwner.current = null; };
+  }, [accountId, qaEventId]);
+  useLayoutEffect(() => {
     resultGeneration.current += 1;
     setPreview(null);
     setLoadingCitation(null);
     setInteractionError(null);
-    setFeedbackSent(false);
-    setFeedbackSending(false);
-    feedbackPending.current = false;
     return () => { resultGeneration.current += 1; };
-  }, [value]);
+  }, [value, accountId, canUseActions, sessionBoundary]);
+  const accountIsCurrent = () => {
+    const current = useOrgSessionStore.getState();
+    return canUseActions && current.session?.loggedIn && current.session.accountId === accountId
+      && current.boundaryRevision === sessionBoundary;
+  };
+  const isCurrentResult = (generation: number) => generation === resultGeneration.current
+    && accountIsCurrent();
   const rawEvidence = Array.isArray(value.evidence)
     ? value.evidence
     : Array.isArray(value.chunks)
@@ -355,22 +369,16 @@ function OrganizationKnowledgeResult({ value }: { value: Record<string, unknown>
     : typeof value.insufficient === "boolean"
       ? !value.insufficient
       : null;
-  const qaEventId = typeof value.qaEventId === "string"
-    ? value.qaEventId
-    : typeof value.qa_event_id === "string"
-      ? value.qa_event_id
-      : null;
-  const openEvidence = async (source: Record<string, unknown>, index: number) => {
-    const citation = source.citation && typeof source.citation === "object"
-      ? source.citation as Record<string, unknown>
-      : {};
+  const displayEvidence = evidence.slice(0, 12).map((source, index) => {
+    const citation = isRecord(source.citation) ? source.citation : {};
     const docId = String(source.docId ?? source.doc_id ?? citation.docId ?? citation.doc_id ?? "").trim();
     const pageValue = citation.page ?? source.page;
-    const page = typeof pageValue === "number" && Number.isInteger(pageValue) && pageValue > 0
-      ? pageValue
-      : undefined;
-    if (!docId) return;
     const id = String(source.chunkId ?? source.id ?? `${docId}-${index}`);
+    const page = typeof pageValue === "number" && Number.isInteger(pageValue) && pageValue > 0 ? pageValue : undefined;
+    return { source, citation, docId, id, page };
+  });
+  const openEvidence = async (docId: string, id: string, page?: number) => {
+    if (!accountIsCurrent()) return;
     const request = ++citationRequest.current;
     if (preview?.id === id) {
       setPreview(null);
@@ -380,9 +388,9 @@ function OrganizationKnowledgeResult({ value }: { value: Record<string, unknown>
     setInteractionError(null);
     setLoadingCitation(id);
     const generation = resultGeneration.current;
-    const current = () => generation === resultGeneration.current && request === citationRequest.current;
+    const current = () => isCurrentResult(generation) && request === citationRequest.current;
     try {
-      const document = await orgFetchDocument(docId, page);
+      const document = await orgFetchDocument(docId, page, undefined, session?.accountGeneration, accountId);
       if (current()) setPreview({ id, text: document.text });
     } catch (error) {
       if (current()) setInteractionError(`引用原文读取失败：${String(error).replace(/^Error:\s*/, "")}`);
@@ -390,26 +398,30 @@ function OrganizationKnowledgeResult({ value }: { value: Record<string, unknown>
       if (current()) setLoadingCitation(null);
     }
   };
-  const sendFeedback = async (feedback: "helpful" | "not_helpful" | "wrong") => {
-    if (!qaEventId || feedbackSent || feedbackPending.current) return;
-    feedbackPending.current = true;
-    setFeedbackSending(true);
+  const sendFeedback = async (outcome: "helpful" | "not_helpful" | "wrong") => {
+    const owner = feedbackOwner.current;
+    if (!qaEventId || !owner || owner.pending || feedback === "sent" || !accountIsCurrent()) return;
+    owner.pending = true;
+    setFeedback("sending");
     setInteractionError(null);
     const generation = resultGeneration.current;
     try {
-      await orgQaFeedback(qaEventId, feedback);
-      if (generation === resultGeneration.current) setFeedbackSent(true);
+      await orgQaFeedback(qaEventId, outcome, session?.accountGeneration, accountId);
+      if (feedbackOwner.current === owner) setFeedback("sent");
     } catch (error) {
-      if (generation === resultGeneration.current) setInteractionError(`反馈提交失败：${String(error).replace(/^Error:\s*/, "")}`);
+      if (feedbackOwner.current === owner) setFeedback("idle");
+      if (isCurrentResult(generation)) setInteractionError(`反馈提交失败：${String(error).replace(/^Error:\s*/, "")}`);
     } finally {
-      if (generation === resultGeneration.current) {
-        feedbackPending.current = false;
-        setFeedbackSending(false);
-      }
+      owner.pending = false;
     }
   };
+  const hasCitationAction = displayEvidence.some(item => item.docId);
+  const hasFeedbackAction = Boolean(qaEventId && feedback !== "sent");
+  const accountAction = hasCitationAction && hasFeedbackAction ? "查看引用原文或提交反馈"
+    : hasCitationAction ? "查看引用原文" : "提交反馈";
   return <div className="org-tool-result">
-    {value._displayTruncated === true && <p role="note">结果较长，当前展示部分内容；可查看引用原文，或缩小查询范围后重试。</p>}
+    {value._displayTruncated === true && <p role="note">结果较长，当前展示部分内容。{canUseActions && hasCitationAction
+      ? "可查看引用原文，或缩小查询范围后重试。" : "可缩小查询范围后重试。"}</p>}
     <div className="org-tool-result__summary">
       {sufficient !== null && <span className={sufficient ? "is-good" : "is-warning"}>{sufficient ? "证据充分" : "证据有缺口"}</span>}
       {confidence !== null && <span>置信度 {Math.round(confidence * 100)}%</span>}
@@ -421,14 +433,15 @@ function OrganizationKnowledgeResult({ value }: { value: Record<string, unknown>
       const memory = item;
       return <article key={String(memory.id ?? index)}><header><span>{memoryKindName(memory.kind)}</span>{memory.stale === true && <em>已过期</em>}</header><p>{String(memory.content ?? "")}</p>{typeof memory.rationale === "string" && memory.rationale && <small>{memory.rationale}</small>}</article>;
     })}</div>}
-    {evidence.length > 0 && <div className="org-tool-result__section"><strong>文档依据</strong>{evidence.slice(0, 12).map((item, index) => {
-      const source = item;
-      const citation = source.citation && typeof source.citation === "object" ? source.citation as Record<string, unknown> : {};
-      const docId = String(source.docId ?? source.doc_id ?? citation.docId ?? citation.doc_id ?? "").trim();
-      const id = String(source.chunkId ?? source.id ?? `${docId}-${index}`);
-      return <article key={id}><header><span>{String(source.docTitle ?? source.title ?? source.doc ?? `依据 ${index + 1}`)}</span>{(source.stale === true) && <em>可能过时</em>}</header><small>{String(citation.heading ?? source.heading ?? "")}{citation.page != null || source.page != null ? ` · 第 ${String(citation.page ?? source.page)} 页` : ""}</small><p>{clipEvidence(String(source.text ?? source.quote ?? ""))}</p>{docId && <button type="button" className="org-tool-result__source-button" disabled={loadingCitation === id} onClick={() => void openEvidence(source, index)}>{loadingCitation === id ? "正在读取…" : preview?.id === id ? "收起原文" : "查看原文"}</button>}{preview?.id === id && <pre className="org-tool-result__source-preview">{preview.text}</pre>}</article>;
+    {displayEvidence.length > 0 && <div className="org-tool-result__section"><strong>文档依据</strong>{displayEvidence.map(({ source, citation, docId, id, page }, index) => {
+      return <article key={id}><header><span>{String(source.docTitle ?? source.title ?? source.doc ?? `依据 ${index + 1}`)}</span>{(source.stale === true) && <em>可能过时</em>}</header><small>{String(citation.heading ?? source.heading ?? "")}{citation.page != null || source.page != null ? ` · 第 ${String(citation.page ?? source.page)} 页` : ""}</small><p>{clipEvidence(String(source.text ?? source.quote ?? ""))}</p>{canUseActions && docId && <button type="button" className="org-tool-result__source-button" disabled={loadingCitation === id} onClick={() => void openEvidence(docId, id, page)}>{loadingCitation === id ? "正在读取…" : preview?.id === id ? "收起原文" : "查看原文"}</button>}{canUseActions && preview?.id === id && <pre className="org-tool-result__source-preview">{preview.text}</pre>}</article>;
     })}</div>}
-    {qaEventId && <div className="org-tool-result__feedback" aria-label="组织知识回答反馈" aria-busy={feedbackSending}>{feedbackSent ? <span role="status">感谢反馈，已记录</span> : <><span>{feedbackSending ? "正在提交反馈…" : "这些组织知识有帮助吗？"}</span><button type="button" disabled={feedbackSending} onClick={() => void sendFeedback("helpful")}>有帮助</button><button type="button" disabled={feedbackSending} onClick={() => void sendFeedback("not_helpful")}>没帮助</button><button type="button" disabled={feedbackSending} onClick={() => void sendFeedback("wrong")}>引用有误</button></>}</div>}
+    {!canUseActions && (hasCitationAction || hasFeedbackAction) && <p className="tool-detail__empty" role="note">{!accountId
+      ? `这条历史记录缺少来源账号。重新查询后可${accountAction}。`
+      : session?.loggedIn
+        ? `切换回生成此结果的组织账号，即可${accountAction}。`
+        : `登录生成此结果的组织账号，即可${accountAction}。`}</p>}
+    {canUseActions && qaEventId && <div className="org-tool-result__feedback" aria-label="组织知识回答反馈" aria-busy={feedback === "sending"}>{feedback === "sent" ? <span role="status">感谢反馈，已记录</span> : <><span>{feedback === "sending" ? "正在提交反馈…" : "这些组织知识有帮助吗？"}</span><button type="button" disabled={feedback === "sending"} onClick={() => void sendFeedback("helpful")}>有帮助</button><button type="button" disabled={feedback === "sending"} onClick={() => void sendFeedback("not_helpful")}>没帮助</button><button type="button" disabled={feedback === "sending"} onClick={() => void sendFeedback("wrong")}>引用有误</button></>}</div>}
     {interactionError && <div className="org-tool-result__error" role="alert">{interactionError}</div>}
   </div>;
 }

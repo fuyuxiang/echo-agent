@@ -15,7 +15,7 @@ async function verifyLayout(page, context) {
   layouts.push(context);
 }
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const [width, height] of [[800, 640], [1024, 768], [1440, 1000]]) {
     for (const font of [13, 18]) for (const theme of ["light", "dark"]) {
       const page = await browser.newPage({ viewport: { width, height } });

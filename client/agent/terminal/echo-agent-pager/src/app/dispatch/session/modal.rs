@@ -17,7 +17,10 @@ pub(in crate::app::dispatch) fn remove_agent_and_cleanup(app: &mut AppView, agen
             agent.session.forked_from = None;
         }
     }
-    if removed.is_some() {
+    if let Some(removed) = removed {
+        if let Some(session_id) = &removed.session.session_id {
+            app.claimed_queue_echoes.remove(session_id.0.as_ref());
+        }
         drop(removed);
         crate::memory_release::release_retained_memory("agent-close");
     }

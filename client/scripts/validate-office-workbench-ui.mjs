@@ -52,11 +52,15 @@ if (spring && existsSync(join(spring, '春天.pdf'))) copyFileSync(join(spring, 
 const names=['春天.pptx','春日计划.docx','经营数据.xlsx','春天.pdf','图文演示.pptx','分页长文.docx','混合纸张.pdf','超大合并.xlsx'];
 const routes=Object.fromEntries(names.map(name=>[`/__office-fixture/${encodeURIComponent(name)}`,join(directory,name)]));
 const server=await createUiReviewServer(0,{fixture:'/scripts/fixtures/office-workbench-review.tsx',fixtureRoutes:routes});
-const browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
-const page=await browser.newPage({viewport:{width:1120,height:850}});page.setDefaultTimeout(30000);
-const errors=[];page.on('pageerror',e=>errors.push(e.message));
 const base=`http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
+let browser;
+let page;
 try {
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
+  page = await browser.newPage({ viewport: { width: 1120, height: 850 } });
+  page.setDefaultTimeout(30000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
   await page.goto(base);await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor({timeout:60000});
   console.log('PPT loaded',await page.locator('.office-workbench__page-count').innerText());
   await page.screenshot({path:join(output,'pptx-light.png')});
@@ -85,8 +89,20 @@ try {
   await page.getByRole('tab',{name:'春天.pdf',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor({timeout:60000});
   await page.getByRole('slider',{name:'文档缩放'}).fill('150');await page.getByRole('slider',{name:'文档缩放'}).fill('80');
   await page.getByRole('button',{name:'下一页',exact:true}).click();await page.getByRole('button',{name:'上一页',exact:true}).click();
-  await page.locator('.office-workbench__stage .office-page[data-page-index="0"][data-page-rendered=true]').waitFor();
-  const ink=await page.locator('.office-workbench__stage canvas').evaluate(canvas=>{const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;let ink=0;for(let i=0;i<pixels.length;i+=16)if(pixels[i]<210||pixels[i+1]<210||pixels[i+2]<210)ink++;return ink;});assert(ink>300,'real PDF page must have painted content');await page.screenshot({path:join(output,'pdf-light.png')});
+  const paintedPdf = page.locator('.office-workbench__stage .office-page[data-page-index="0"][data-page-rendered=true] canvas');
+  await paintedPdf.waitFor();
+  const pdfPaint = await paintedPdf.evaluate(canvas => {
+    const { width, height } = canvas;
+    const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+    let ink = 0;
+    for (let i = 0; i < pixels.length; i += 16) {
+      if (pixels[i + 3] > 200 && Math.min(pixels[i], pixels[i + 1], pixels[i + 2]) < 210) ink++;
+    }
+    return { ink, width, expectedWidth: Math.ceil(canvas.getBoundingClientRect().width * Math.min(2, devicePixelRatio)) };
+  });
+  assert(Math.abs(pdfPaint.width - pdfPaint.expectedWidth) <= 1, 'the marked PDF canvas must match the current zoom');
+  assert(pdfPaint.ink > 300, `real PDF page must have painted content, found ${pdfPaint.ink} ink samples`);
+  await page.screenshot({path:join(output,'pdf-light.png')});
   await page.getByRole('tab',{name:'分页长文.docx',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor();
   const longCount=Number((await page.locator('.office-workbench__page-count').innerText()).split('/')[1]);assert(longCount>3,'Word must paginate overflowing original paragraphs');
   await page.getByRole('spinbutton',{name:'跳转到页码'}).fill(String(longCount));await page.frameLocator('.office-workbench__stage iframe').getByText('长文结束标记',{exact:true}).waitFor();
@@ -132,5 +148,20 @@ try {
     await run('swiftc',[resolve('scripts/validate-office-workbench-webkit.swift'),'-o',executable]);
     const result=await run(executable,[base,output],{timeout:250000});console.log(result.stdout);
   }
-}catch(error){await page.screenshot({path:join(output,'failure.png')});console.error('Office UI failure',output,await page.locator('body').innerText());throw error;}
-finally{await browser.close();await server.close();}
+} catch (error) {
+  if (page) {
+    try {
+      await page.screenshot({ path: join(output, 'failure.png') });
+      console.error('Office UI failure', output, await page.locator('body').innerText());
+    } catch (diagnosticError) {
+      console.error('Office UI diagnostics failed', output, diagnosticError);
+    }
+  }
+  throw error;
+} finally {
+  try {
+    await browser?.close();
+  } finally {
+    await server.close();
+  }
+}

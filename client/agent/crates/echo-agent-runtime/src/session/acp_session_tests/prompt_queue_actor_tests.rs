@@ -448,13 +448,13 @@ async fn protected_rows_reject_generic_mutations() {
     local
         .run_until(async {
             let (actor, _rx) = build_actor().await;
-            let held_at = std::time::Instant::now();
+            let held_at = tokio::time::Instant::now();
             {
                 let mut state = actor.state.lock().await;
                 state.pending_inputs.push_back(user_item("user-1", "A"));
                 state.pending_inputs.push_back(protected_item("parent"));
                 state.pending_inputs.push_back(user_item("user-2", "A"));
-                state.edit_holds.insert("parent".into(), held_at);
+                state.edit_holds.entry("parent".into()).or_default().insert(None, held_at);
             }
             actor.handle_remove_queued_prompt("parent", 0, None).await;
             actor
@@ -464,15 +464,15 @@ async fn protected_rows_reject_generic_mutations() {
                 .handle_remove_queued_prompt("parent", 0, Some("forged"))
                 .await;
             actor
-                .handle_edit_queued_prompt("parent", "changed".into(), None)
+                .handle_edit_queued_prompt("parent", "changed".into(), None, None)
                 .await;
             assert!(
                 !actor
                     .handle_interject_queued_prompt("parent", 0, None, Some("changed again"))
                     .await
             );
-            actor.handle_hold_edit("parent".into()).await;
-            actor.handle_release_edit("parent").await;
+            actor.handle_hold_edit("parent".into(), None).await;
+            actor.handle_release_edit("parent", None).await;
             actor
                 .handle_reorder_queue(&["user-2".into(), "parent".into(), "user-1".into()])
                 .await;
@@ -494,7 +494,7 @@ async fn protected_rows_reject_generic_mutations() {
             let meta = state.pending_inputs[0].queue_meta.as_ref().unwrap();
             assert_eq!(meta.text, "text for parent");
             assert_eq!(meta.version, 0);
-            assert_eq!(state.edit_holds.get("parent"), Some(&held_at));
+            assert_eq!(state.edit_holds.get("parent").and_then(|leases| leases.get(&None)), Some(&held_at));
             assert_eq!(ids(&actor.build_queue_wire(&state)), vec!["parent"]);
         })
         .await;
@@ -574,7 +574,7 @@ async fn edit_queued_prompt_replaces_text_and_bumps_version() {
             }
 
             actor
-                .handle_edit_queued_prompt("p1", "edited".into(), Some("bob"))
+                .handle_edit_queued_prompt("p1", "edited".into(), Some("bob"), None)
                 .await;
 
             let state = actor.state.lock().await;
@@ -625,11 +625,11 @@ async fn edit_queued_prompt_clears_combine_hold() {
                 state.pending_inputs.push_back(user_item("p1", "alice"));
                 state
                     .edit_holds
-                    .insert("p1".to_string(), std::time::Instant::now());
+                    .entry("p1".to_string()).or_default().insert(None, tokio::time::Instant::now());
             }
 
             actor
-                .handle_edit_queued_prompt("p1", "edited".into(), Some("bob"))
+                .handle_edit_queued_prompt("p1", "edited".into(), Some("bob"), None)
                 .await;
 
             let state = actor.state.lock().await;
@@ -660,10 +660,10 @@ async fn edit_early_returns_clear_combine_hold() {
                 state.pending_inputs.push_back(user_item("p1", "alice"));
                 state
                     .edit_holds
-                    .insert("p1".to_string(), std::time::Instant::now());
+                    .entry("p1".to_string()).or_default().insert(None, tokio::time::Instant::now());
             }
             actor
-                .handle_edit_queued_prompt("p1", "   ".into(), Some("bob"))
+                .handle_edit_queued_prompt("p1", "   ".into(), Some("bob"), None)
                 .await;
             assert!(
                 !actor.state.lock().await.edit_holds.contains_key("p1"),
@@ -676,10 +676,10 @@ async fn edit_early_returns_clear_combine_hold() {
                     .lock()
                     .await
                     .edit_holds
-                    .insert("missing".to_string(), std::time::Instant::now());
+                    .entry("missing".to_string()).or_default().insert(None, tokio::time::Instant::now());
             }
             actor
-                .handle_edit_queued_prompt("missing", "text".into(), Some("bob"))
+                .handle_edit_queued_prompt("missing", "text".into(), Some("bob"), None)
                 .await;
             assert!(
                 !actor.state.lock().await.edit_holds.contains_key("missing"),
@@ -702,7 +702,7 @@ async fn maybe_start_blocks_when_front_under_edit_hold() {
                 state.pending_inputs.push_back(user_item("p1", "alice"));
                 state
                     .edit_holds
-                    .insert("p1".to_string(), std::time::Instant::now());
+                    .entry("p1".to_string()).or_default().insert(None, tokio::time::Instant::now());
             }
             let (completion_tx, _completion_rx) = tokio::sync::mpsc::unbounded_channel();
             actor
@@ -743,7 +743,7 @@ async fn repeated_hold_refreshes_leak_bound() {
         .run_until(async {
             let (actor, _rx) = build_actor().await;
             actor.state.lock().await.pending_inputs.push_back(user_item("p1", "A"));
-            actor.handle_hold_edit("p1".to_string()).await;
+            actor.handle_hold_edit("p1".to_string(), None).await;
             {
                 let mut state = actor.state.lock().await;
                 super::backdate_edit_hold(
@@ -754,17 +754,54 @@ async fn repeated_hold_refreshes_leak_bound() {
             }
             let aged = {
                 let state = actor.state.lock().await;
-                *state.edit_holds.get("p1").expect("first hold present")
+                state.edit_holds["p1"][&None]
             };
 
-            actor.handle_hold_edit("p1".to_string()).await;
+            actor.handle_hold_edit("p1".to_string(), None).await;
 
             let state = actor.state.lock().await;
-            let refreshed = *state.edit_holds.get("p1").expect("second hold present");
+            let refreshed = state.edit_holds["p1"][&None];
             assert!(
                 refreshed > aged,
                 "second hold_edit must refresh the stamp (got aged={aged:?} refreshed={refreshed:?})"
             );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn independent_queue_edit_leases_survive_another_clients_release_and_save() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = build_actor().await;
+            actor.state.lock().await.pending_inputs.push_back(user_item("p1", "Alice"));
+            let alice = Some(uuid::Uuid::new_v4());
+            let bob = Some(uuid::Uuid::new_v4());
+            let (completion_tx, _completion_rx) = tokio::sync::mpsc::unbounded_channel();
+
+            actor.handle_hold_edit("p1".into(), alice).await;
+            actor.handle_hold_edit("p1".into(), bob).await;
+            actor.handle_release_edit("p1", alice).await;
+            actor.handle_release_edit("p1", None).await;
+            actor.clone().maybe_start_running_task(completion_tx.clone()).await;
+            assert!(actor.state.lock().await.running_task.is_none());
+
+            actor.handle_hold_edit("p1".into(), alice).await;
+            actor.handle_edit_queued_prompt("p1", "Alice's edit".into(), Some("Alice"), alice).await;
+            actor.clone().maybe_start_running_task(completion_tx.clone()).await;
+            {
+                let state = actor.state.lock().await;
+                assert!(state.running_task.is_none());
+                assert_eq!(state.edit_holds["p1"].len(), 1);
+                assert!(state.edit_holds["p1"].contains_key(&bob));
+                assert_eq!(state.pending_inputs[0].queue_meta.as_ref().unwrap().text, "Alice's edit");
+            }
+
+            actor.handle_edit_queued_prompt("p1", "Bob's edit".into(), Some("Bob"), bob).await;
+            actor.clone().maybe_start_running_task(completion_tx).await;
+            let state = actor.state.lock().await;
+            assert_eq!(state.running_prompt_id(), Some("p1"));
+            assert_eq!(state.pending_inputs[0].queue_meta.as_ref().unwrap().text, "Bob's edit");
         })
         .await;
 }
@@ -783,7 +820,7 @@ async fn maybe_start_expires_stale_hold_then_promotes() {
                 state.pending_inputs.push_back(user_item("p1", "alice"));
                 state
                     .edit_holds
-                    .insert("p1".to_string(), std::time::Instant::now());
+                    .entry("p1".to_string()).or_default().insert(None, tokio::time::Instant::now());
                 super::backdate_edit_hold(
                     &mut state.edit_holds,
                     "p1",
@@ -818,7 +855,7 @@ async fn edit_clears_hold_then_promote_runs_edited_front() {
                 state.pending_inputs.push_back(user_item("p1", "alice"));
                 state
                     .edit_holds
-                    .insert("p1".to_string(), std::time::Instant::now());
+                    .entry("p1".to_string()).or_default().insert(None, tokio::time::Instant::now());
             }
             let (completion_tx, _completion_rx) = tokio::sync::mpsc::unbounded_channel();
             actor
@@ -831,7 +868,7 @@ async fn edit_clears_hold_then_promote_runs_edited_front() {
             );
 
             actor
-                .handle_edit_queued_prompt("p1", "edited".into(), Some("bob"))
+                .handle_edit_queued_prompt("p1", "edited".into(), Some("bob"), None)
                 .await;
             actor.clone().maybe_start_running_task(completion_tx).await;
 
@@ -860,7 +897,7 @@ async fn interject_held_front_then_promote_runs_edited_text() {
                 state.pending_inputs.push_back(user_item("p1", "alice"));
                 state
                     .edit_holds
-                    .insert("p1".to_string(), std::time::Instant::now());
+                    .entry("p1".to_string()).or_default().insert(None, tokio::time::Instant::now());
             }
             let (completion_tx, _completion_rx) = tokio::sync::mpsc::unbounded_channel();
             actor
@@ -914,7 +951,7 @@ async fn remove_held_front_then_promote_starts_next() {
                 state.pending_inputs.push_back(user_item("p2", "alice"));
                 state
                     .edit_holds
-                    .insert("p1".to_string(), std::time::Instant::now());
+                    .entry("p1".to_string()).or_default().insert(None, tokio::time::Instant::now());
             }
             let (completion_tx, _completion_rx) = tokio::sync::mpsc::unbounded_channel();
             actor
@@ -959,7 +996,7 @@ async fn stale_remove_held_front_drops_hold_then_promote() {
                 state.pending_inputs.push_back(user_item("p1", "alice"));
                 state
                     .edit_holds
-                    .insert("p1".to_string(), std::time::Instant::now());
+                    .entry("p1".to_string()).or_default().insert(None, tokio::time::Instant::now());
             }
             let (completion_tx, _completion_rx) = tokio::sync::mpsc::unbounded_channel();
             actor
@@ -1009,7 +1046,7 @@ async fn follower_hold_does_not_block_front_promote() {
                 state.pending_inputs.push_back(user_item("p2", "alice"));
                 state
                     .edit_holds
-                    .insert("p2".to_string(), std::time::Instant::now());
+                    .entry("p2".to_string()).or_default().insert(None, tokio::time::Instant::now());
             }
             let (completion_tx, _completion_rx) = tokio::sync::mpsc::unbounded_channel();
             actor.clone().maybe_start_running_task(completion_tx).await;
@@ -1050,7 +1087,7 @@ async fn edit_then_combine_uses_edited_text() {
                 // Follower under edit: skip_ids only gate followers.
                 state
                     .edit_holds
-                    .insert("p2".to_string(), std::time::Instant::now());
+                    .entry("p2".to_string()).or_default().insert(None, tokio::time::Instant::now());
             }
 
             // While held, combine must not absorb the follower.
@@ -1066,7 +1103,7 @@ async fn edit_then_combine_uses_edited_text() {
             }
 
             actor
-                .handle_edit_queued_prompt("p2", "edited follower".into(), Some("bob"))
+                .handle_edit_queued_prompt("p2", "edited follower".into(), Some("bob"), None)
                 .await;
 
             // Edit cleared the hold under the same lock; combine now merges with
@@ -1134,10 +1171,10 @@ async fn edit_queued_prompt_is_last_writer_wins() {
             }
 
             actor
-                .handle_edit_queued_prompt("p1", "first-write".into(), Some("bob"))
+                .handle_edit_queued_prompt("p1", "first-write".into(), Some("bob"), None)
                 .await;
             actor
-                .handle_edit_queued_prompt("p1", "second-write".into(), Some("carol"))
+                .handle_edit_queued_prompt("p1", "second-write".into(), Some("carol"), None)
                 .await;
 
             let state = actor.state.lock().await;
@@ -1169,12 +1206,15 @@ async fn edit_queued_prompt_missing_id_is_noop() {
                 // Hold whose row vanished mid-edit: the rejected save is its release point.
                 state
                     .edit_holds
-                    .insert("ghost".into(), std::time::Instant::now());
+                    .entry("ghost".into()).or_default().insert(None, tokio::time::Instant::now());
             }
 
-            actor
-                .handle_edit_queued_prompt("ghost", "ignored".into(), Some("bob"))
-                .await;
+            assert!(
+                !actor
+                    .handle_edit_queued_prompt("ghost", "ignored".into(), Some("bob"), None)
+                    .await,
+                "the client must receive a rejected save outcome"
+            );
 
             let state = actor.state.lock().await;
             let meta = state
@@ -1211,7 +1251,7 @@ async fn edit_queued_prompt_running_turn_is_noop() {
                 // Editor opened while p1 was still queued; promoted mid-edit.
                 state
                     .edit_holds
-                    .insert("p1".into(), std::time::Instant::now());
+                    .entry("p1".into()).or_default().insert(None, tokio::time::Instant::now());
             }
             *actor
                 .current_prompt_id
@@ -1219,7 +1259,7 @@ async fn edit_queued_prompt_running_turn_is_noop() {
                 .expect("current_prompt_id mutex poisoned") = Some("p1".into());
 
             actor
-                .handle_edit_queued_prompt("p1", "no-op".into(), Some("bob"))
+                .handle_edit_queued_prompt("p1", "no-op".into(), Some("bob"), None)
                 .await;
 
             let state = actor.state.lock().await;
@@ -1254,10 +1294,10 @@ async fn edit_queued_prompt_clears_last_editor_when_none() {
             }
 
             actor
-                .handle_edit_queued_prompt("p1", "v1".into(), Some("bob"))
+                .handle_edit_queued_prompt("p1", "v1".into(), Some("bob"), None)
                 .await;
             actor
-                .handle_edit_queued_prompt("p1", "v2".into(), None)
+                .handle_edit_queued_prompt("p1", "v2".into(), None, None)
                 .await;
 
             let state = actor.state.lock().await;
@@ -1519,7 +1559,7 @@ async fn edit_queued_bash_row_rebuilds_bash_meta_with_new_text() {
             }
 
             actor
-                .handle_edit_queued_prompt("p1", "ls -la".into(), Some("bob"))
+                .handle_edit_queued_prompt("p1", "ls -la".into(), Some("bob"), None)
                 .await;
 
             let state = actor.state.lock().await;
@@ -1556,7 +1596,7 @@ async fn edit_queued_prompt_empty_text_is_noop() {
             }
 
             actor
-                .handle_edit_queued_prompt("p1", "  ".into(), None)
+                .handle_edit_queued_prompt("p1", "  ".into(), None, None)
                 .await;
 
             let state = actor.state.lock().await;
@@ -1580,7 +1620,7 @@ async fn edit_queued_plain_row_stays_plain() {
             }
 
             actor
-                .handle_edit_queued_prompt("p1", "! looks like bash".into(), Some("bob"))
+                .handle_edit_queued_prompt("p1", "! looks like bash".into(), Some("bob"), None)
                 .await;
 
             let state = actor.state.lock().await;
@@ -1690,7 +1730,7 @@ async fn promote_queued_as_interjections_stops_at_edit_hold() {
                 state.pending_inputs.push_back(user_item("m3", "A"));
                 state
                     .edit_holds
-                    .insert("m2".into(), std::time::Instant::now());
+                    .entry("m2".into()).or_default().insert(None, tokio::time::Instant::now());
                 state.running_task = Some(running_task_stub("running"));
             }
 
@@ -2821,9 +2861,10 @@ async fn queue_input_send_now_pins_front_on_running_task_identity() {
         .await;
 }
 
-/// A stale completion must not clear the promoted turn's `running_task` (would double-spawn).
 #[tokio::test]
-async fn stale_completion_does_not_clear_promoted_turns_running_task() {
+async fn stale_completion_leaves_promoted_turn_untouched() {
+    use crate::session::plan_mode::PlanModeState;
+
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
@@ -2838,30 +2879,37 @@ async fn stale_completion_does_not_clear_promoted_turns_running_task() {
                 .lock()
                 .expect("current_prompt_id mutex poisoned") = Some("promoted".into());
 
-            actor
-                .handle_completion(
-                    "cancelled-old".to_string(),
-                    Ok(crate::session::commands::PromptTurnOk {
-                        stop_reason: acp::StopReason::EndTurn,
-                        total_tokens: 0,
-                        turn_snapshot: None,
-                        completion_kind: crate::session::commands::PromptCompletionKind::Completed,
-                        structured_output: None,
-                        usage: None,
-                        tool_overrides: None,
-                    }),
-                )
-                .await;
-
-            let state = actor.state.lock().await;
+            {
+                let mut plan_mode = actor.plan_mode.lock();
+                assert!(plan_mode.activate_from_tool());
+                plan_mode.user_exit(true);
+                assert_eq!(plan_mode.state(), PlanModeState::ExitPending);
+            }
+            let result = || {
+                Ok(crate::session::commands::PromptTurnOk {
+                    stop_reason: acp::StopReason::EndTurn,
+                    total_tokens: 0,
+                    turn_snapshot: None,
+                    completion_kind: crate::session::commands::PromptCompletionKind::Completed,
+                    structured_output: None,
+                    usage: None,
+                    last_model_usage: None,
+                    tool_overrides: None,
+                })
+            };
+            let mut finalized = false;
             assert!(
-                state.running_task.is_some(),
-                "stale completion must not clear the promoted turn's task"
+                !actor
+                    .handle_completion("cancelled-old".to_string(), result(), async {
+                        finalized = true;
+                    })
+                    .await
             );
+            assert!(!finalized);
+            assert_eq!(actor.plan_mode.lock().state(), PlanModeState::ExitPending);
             assert_eq!(
-                state.running_prompt_id(),
-                Some("promoted"),
-                "promoted turn still owns the front"
+                actor.state.lock().await.running_prompt_id(),
+                Some("promoted")
             );
             assert_eq!(
                 actor
@@ -2872,6 +2920,17 @@ async fn stale_completion_does_not_clear_promoted_turns_running_task() {
                 Some("promoted"),
                 "stale completion must not clear the promoted turn's prompt id"
             );
+            assert!(
+                actor
+                    .handle_completion("promoted".to_string(), result(), async {
+                        finalized = true;
+                    })
+                    .await
+            );
+            assert!(finalized);
+            let plan_mode = actor.plan_mode.lock();
+            assert_eq!(plan_mode.state(), PlanModeState::Inactive);
+            assert!(plan_mode.has_pending_exit_reminder());
         })
         .await;
 }
@@ -3829,7 +3888,7 @@ async fn goal_yield_predicate_ignores_synthetics_and_the_running_front() {
                 .lock()
                 .await
                 .edit_holds
-                .insert("held".into(), std::time::Instant::now());
+                .entry("held".into()).or_default().insert(None, tokio::time::Instant::now());
             assert!(
                 !actor.has_runnable_queued_user_row().await,
                 "a row under composer edit is not yieldable user work"
@@ -3873,7 +3932,7 @@ async fn goal_yield_ignores_expired_edit_hold() {
                 state.pending_inputs.push_back(user_item("held", "A"));
                 state
                     .edit_holds
-                    .insert("held".into(), std::time::Instant::now());
+                    .entry("held".into()).or_default().insert(None, tokio::time::Instant::now());
             }
             assert!(
                 !actor.has_runnable_queued_user_row().await,

@@ -194,19 +194,53 @@ impl SessionActor {
         ));
     }
 
-    /// Returns whether this handler OWNED the completion (it matched and
-    /// dequeued the front prompt). `false` means a stale completion for a
-    /// turn another path (e.g. Cancel) already finalized — callers must not
-    /// treat it as a turn ending now.
+    /// Finalizes the matching front prompt. Run `before_finalize` only for a
+    /// claimed turn, while its running task still blocks the next promotion.
     pub(super) async fn handle_completion(
         &self,
         prompt_id: String,
         result: PromptTurnResult,
+        before_finalize: impl Future<Output = ()>,
     ) -> bool {
-        let result = result.map(|mut ok| {
-            ok.tool_overrides = self.effective_tool_overrides();
-            ok
-        });
+        let input = {
+            let mut state = self.state.lock().await;
+            if !state
+                .pending_inputs
+                .front()
+                .is_some_and(|input| input.prompt_id == prompt_id)
+            {
+                tracing::warn!("Received completion for unknown prompt: {prompt_id}");
+                echo_agent_telemetry::unified_log::warn(
+                    "shell.turn.stale_completion_dropped",
+                    Some(self.session_info.id.0.as_ref()),
+                    Some(serde_json::json!({
+                        "prompt_id": prompt_id,
+                        "running_prompt_id": state.running_prompt_id(),
+                    })),
+                );
+                return false;
+            }
+            let Some(input) = state.pending_inputs.pop_front() else {
+                return false;
+            };
+            input
+        };
+        before_finalize.await;
+
+        let result = match result {
+            Ok(mut ok) => {
+                ok.tool_overrides = self.effective_tool_overrides();
+                if !matches!(ok.completion_kind, PromptCompletionKind::RemovedFromQueue) {
+                    ok.last_model_usage = self.chat_state_handle.get_last_turn_usage().await;
+                }
+                Ok(ok)
+            }
+            Err(err) if crate::sampling::error::prompt_usage_from_error(&err).is_none() => {
+                let usage = self.error_path_usage_fallback(&prompt_id).await;
+                Err(crate::sampling::error::attach_prompt_usage(err, usage))
+            }
+            result => result,
+        };
         let became_idle = {
             let mut current_prompt_id = self
                 .current_prompt_id
@@ -219,7 +253,6 @@ impl SessionActor {
         };
         if became_idle {
             self.flush_pending_skill_reminders().await;
-            // Idle-gated: a stale completion must not clobber the promoted turn's resources.
             self.agent
                 .borrow()
                 .tool_bridge()
@@ -241,46 +274,14 @@ impl SessionActor {
             _ => None,
         };
         let mut state = self.state.lock().await;
-        // True only when this completion matched the front prompt and dequeued
-        // it. The unknown-prompt branch below must NOT emit a terminal: a turn
-        // the Cancel path already finalized can leave a stale completion here.
-        let mut owned_completion = false;
-        let mut broadcast_queue = false;
-        if state
-            .pending_inputs
-            .front()
-            .is_some_and(|input| input.prompt_id == prompt_id)
-        {
-            let Some(input) = state.pending_inputs.pop_front() else {
-                return false;
-            };
-            owned_completion = true;
-            let _ = input.respond_to.send(result.clone()).ok();
-            // The completed prompt left the queue; re-broadcast (below, after
-            // `running_task` clears so the wire's `running_prompt_id` doesn't
-            // advertise the finished turn) the authoritative queue.
-            broadcast_queue = input.queue_meta.is_some();
-        } else {
-            tracing::warn!("Received completion for unknown prompt: {prompt_id}");
-            echo_agent_telemetry::unified_log::warn(
-                "shell.turn.stale_completion_dropped",
-                Some(self.session_info.id.0.as_ref()),
-                Some(serde_json::json!({
-                    "prompt_id": prompt_id,
-                    "running_prompt_id": state.running_prompt_id(),
-                })),
-            );
-        }
-        // Owned (dequeued at the front) only: the unknown-prompt branch above is a stale
-        // completion the Cancel path already finalized, and `RemovedFromQueue` never ran.
-        let finalizes_turn = owned_completion
-            && !matches!(
-                result,
-                Ok(PromptTurnOk {
-                    completion_kind: PromptCompletionKind::RemovedFromQueue,
-                    ..
-                })
-            );
+        let _ = input.respond_to.send(result.clone());
+        let finalizes_turn = !matches!(
+            result,
+            Ok(PromptTurnOk {
+                completion_kind: PromptCompletionKind::RemovedFromQueue,
+                ..
+            })
+        );
         // Under the lock that promotion needs and before the task is cleared, so this
         // completion's turn is still the current one.
         if finalizes_turn
@@ -297,30 +298,12 @@ impl SessionActor {
                 },
             );
         }
-        // Ownership-gated: a stale completion must not null the promoted turn's
-        // task, or `maybe_start_running_task` would double-spawn the prompt.
-        if state.running_prompt_id() == Some(prompt_id.as_str()) || owned_completion {
-            state.running_task = None;
-        }
-        if broadcast_queue {
+        state.running_task = None;
+        if input.queue_meta.is_some() {
             self.broadcast_queue_changed(&state);
         }
-        // Note: Auto-compact is now handled inline during process_conversation_turn,
-        // so we no longer need to queue it here after turn completion.
-
-        // If the user toggled plan mode off while this turn was in-flight
-        // (state == ExitPending), complete the deferred exit now that the
-        // turn is finished. The next handle_prompt() will inject the exit
-        // reminder via has_pending_exit_reminder().
-        {
-            let mut tracker = self.plan_mode.lock();
-            let transitioned =
-                tracker.state() == crate::session::plan_mode::PlanModeState::ExitPending;
-            tracker.complete_deferred_exit();
-            drop(tracker);
-            if transitioned {
-                self.persist_plan_mode_state();
-            }
+        if finalizes_turn {
+            self.complete_deferred_plan_exit();
         }
         // Drop the state guard before the async emit so the persist/broadcast
         // fork doesn't run under the state lock.
@@ -339,13 +322,7 @@ impl SessionActor {
                 .map_err(Clone::clone);
             let usage = match &result {
                 Ok(ok) => ok.usage.clone(),
-                Err(err) => {
-                    if let Some(u) = crate::sampling::error::prompt_usage_from_error(err) {
-                        Some(u)
-                    } else {
-                        self.error_path_usage_fallback(&prompt_id).await
-                    }
-                }
+                Err(err) => crate::sampling::error::prompt_usage_from_error(err),
             };
             // `cancellationCategory` on the terminal `_meta` lets re-attaching
             // viewers finalize with the same copy as the driver (a hook-denied
@@ -363,7 +340,7 @@ impl SessionActor {
             )
             .await;
         }
-        owned_completion
+        true
     }
 
     /// Emit the durable, replayable `TurnCompleted` terminal — the single

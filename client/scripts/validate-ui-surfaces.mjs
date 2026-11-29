@@ -17,7 +17,7 @@ console.log(`UI screenshots: ${output}`);
 const server = await createUiReviewServer();
 let browser;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   const page = await browser.newPage();
 page.setDefaultNavigationTimeout(60000);
   const errors = [];
@@ -385,7 +385,7 @@ page.setDefaultNavigationTimeout(60000);
   assert.ok(workspaceRow.inputRight < workspaceRow.browseLeft && workspaceRow.browseRight < workspaceRow.viewportWidth, "workspace picker should fit beside the path");
   // Keyboard behavior of the shared model picker is covered with populated
   // catalogs by validate-scheduled-tasks-ui and validate-model-presentation-ui.
-  assert.equal(await page.getByRole("button", { name: "跟随默认模型", exact: true }).getAttribute("aria-pressed"), "true");
+  assert.equal(await page.getByRole("button", { name: "自动选择模型", exact: true }).getAttribute("aria-pressed"), "true");
   await page.screenshot({ path: join(output, "automation-workspace-input.png") });
   layouts += 1;
   assert.deepEqual(errors, [], "browser runtime errors");

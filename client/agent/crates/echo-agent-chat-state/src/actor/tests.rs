@@ -1251,7 +1251,8 @@ async fn replace_system_head_retains_concurrently_pushed_item() {
 #[tokio::test]
 async fn replace_system_head_preserves_active_turn_capture() {
     let h = TestHarness::with_conversation(vec![ConversationItem::system("old")]);
-    h.handle.begin_turn_capture();
+    let _trace = h.handle.begin_prompt_trace("turn");
+    h.handle.begin_turn_capture("turn");
     h.handle.push_user_message(ConversationItem::user("hello"));
     h.handle
         .push_assistant_response(ConversationItem::assistant("in-flight"));
@@ -1261,7 +1262,7 @@ async fn replace_system_head_preserves_active_turn_capture() {
 
     let capture = h
         .handle
-        .take_turn_messages()
+        .take_turn_messages("turn".into())
         .await
         .expect("capture was active");
     assert_eq!(
@@ -2649,7 +2650,8 @@ async fn live_cancel_after_partial_tool_results_repairs_remaining() {
 async fn turn_capture_collects_all_message_types() {
     let h = TestHarness::new();
 
-    h.handle.begin_turn_capture();
+    let _trace = h.handle.begin_prompt_trace("turn");
+    h.handle.begin_turn_capture("turn");
     h.handle.push_user_message(ConversationItem::user("hello"));
     h.handle
         .push_assistant_response(ConversationItem::assistant("hi"));
@@ -2658,7 +2660,7 @@ async fn turn_capture_collects_all_message_types() {
 
     let capture = h
         .handle
-        .take_turn_messages()
+        .take_turn_messages("turn".into())
         .await
         .expect("capture was active");
 
@@ -2679,29 +2681,33 @@ async fn turn_capture_collects_all_message_types() {
 async fn harness_trace_items_ride_own_turn_not_the_live_capture() {
     use echo_agent_sampling_types::ToolCall;
     let h = TestHarness::new();
+    let _trace = h.handle.begin_prompt_trace("turn");
 
     let live_before = h.handle.get_conversation().await.len();
 
-    h.handle.begin_turn_capture();
+    h.handle.begin_turn_capture("turn");
     h.handle.push_user_message(ConversationItem::user("u1"));
     h.handle
         .push_assistant_response(ConversationItem::assistant("a1"));
     // Verifier-style: synthetic `task` pair recorded mid-turn must NOT splice
     // into the main turn capture — it rides its own harness trace turn.
-    h.handle.append_harness_trace_items(vec![
-        ConversationItem::assistant_tool_calls(vec![ToolCall {
-            id: "verifier-1".into(),
-            name: "spawn_subagent".into(),
-            arguments: "{}".into(),
-        }]),
-        ConversationItem::tool_result("verifier-1", "Refuted"),
-    ]);
-    h.handle.flush_harness_trace_turn();
+    h.handle.append_harness_trace_items(
+        "turn",
+        vec![
+            ConversationItem::assistant_tool_calls(vec![ToolCall {
+                id: "verifier-1".into(),
+                name: "spawn_subagent".into(),
+                arguments: "{}".into(),
+            }]),
+            ConversationItem::tool_result("verifier-1", "Refuted"),
+        ],
+    );
+    h.handle.flush_harness_trace_turn("turn");
     h.handle.push_user_message(ConversationItem::user("u2"));
 
     let capture = h
         .handle
-        .take_turn_messages()
+        .take_turn_messages("turn".into())
         .await
         .expect("capture was active");
 
@@ -2715,7 +2721,7 @@ async fn harness_trace_items_ride_own_turn_not_the_live_capture() {
     assert!(matches!(&capture.messages[2], ConversationItem::User(_)));
 
     // The harness pair is drained as its own standalone trace turn.
-    let harness = h.handle.take_harness_trace_turns().await;
+    let harness = h.handle.take_harness_trace_turns("turn".into()).await;
     assert_eq!(harness.len(), 1, "one sealed verifier trace turn");
     assert_eq!(harness[0].len(), 2);
     assert!(matches!(
@@ -2737,27 +2743,31 @@ async fn harness_trace_items_ride_own_turn_not_the_live_capture() {
 async fn harness_trace_recorded_before_capture_seals_into_own_turn() {
     use echo_agent_sampling_types::ToolCall;
     let h = TestHarness::new();
+    let _trace = h.handle.begin_prompt_trace("turn");
 
     // Planner-style: synthetic pair recorded BEFORE the turn's capture starts
     // (the goal planner runs during setup_goal, ahead of begin_turn_capture).
-    h.handle.append_harness_trace_items(vec![
-        ConversationItem::assistant_tool_calls(vec![ToolCall {
-            id: "planner-1".into(),
-            name: "spawn_subagent".into(),
-            arguments: "{}".into(),
-        }]),
-        ConversationItem::tool_result("planner-1", "Done"),
-    ]);
-    h.handle.flush_harness_trace_turn();
+    h.handle.append_harness_trace_items(
+        "turn",
+        vec![
+            ConversationItem::assistant_tool_calls(vec![ToolCall {
+                id: "planner-1".into(),
+                name: "spawn_subagent".into(),
+                arguments: "{}".into(),
+            }]),
+            ConversationItem::tool_result("planner-1", "Done"),
+        ],
+    );
+    h.handle.flush_harness_trace_turn("turn");
 
-    h.handle.begin_turn_capture();
+    h.handle.begin_turn_capture("turn");
     h.handle.push_user_message(ConversationItem::user("u1"));
     h.handle
         .push_assistant_response(ConversationItem::assistant("a1"));
 
     let capture = h
         .handle
-        .take_turn_messages()
+        .take_turn_messages("turn".into())
         .await
         .expect("capture was active");
 
@@ -2771,7 +2781,7 @@ async fn harness_trace_recorded_before_capture_seals_into_own_turn() {
     ));
 
     // The planner pair is its own harness trace turn.
-    let harness = h.handle.take_harness_trace_turns().await;
+    let harness = h.handle.take_harness_trace_turns("turn".into()).await;
     assert_eq!(harness.len(), 1);
     assert_eq!(harness[0].len(), 2);
     assert!(matches!(
@@ -2785,6 +2795,7 @@ async fn harness_trace_recorded_before_capture_seals_into_own_turn() {
 async fn harness_trace_turns_separate_per_flush_and_drain_clears() {
     use echo_agent_sampling_types::ToolCall;
     let h = TestHarness::new();
+    let _trace = h.handle.begin_prompt_trace("turn");
 
     let pair = |id: &str| {
         vec![
@@ -2799,25 +2810,27 @@ async fn harness_trace_turns_separate_per_flush_and_drain_clears() {
 
     // Two verifier panels (rounds) each seal into their own turn; an
     // un-flushed third accumulator is sealed defensively on take.
-    h.handle.append_harness_trace_items(pair("round-1"));
-    h.handle.flush_harness_trace_turn();
-    h.handle.append_harness_trace_items(pair("round-2"));
-    h.handle.flush_harness_trace_turn();
+    h.handle.append_harness_trace_items("turn", pair("round-1"));
+    h.handle.flush_harness_trace_turn("turn");
+    h.handle.append_harness_trace_items("turn", pair("round-2"));
+    h.handle.flush_harness_trace_turn("turn");
     h.handle
-        .append_harness_trace_items(pair("round-3-unflushed"));
+        .append_harness_trace_items("turn", pair("round-3-unflushed"));
 
-    let harness = h.handle.take_harness_trace_turns().await;
+    let harness = h.handle.take_harness_trace_turns("turn".into()).await;
     assert_eq!(harness.len(), 3, "two flushed + one defensively sealed");
 
     // Drain clears the buffer — a second take returns nothing.
-    let second = h.handle.take_harness_trace_turns().await;
+    let second = h.handle.take_harness_trace_turns("turn".into()).await;
     assert!(second.is_empty());
 
     // The buffers are reusable across user turns: a fresh append + flush after
     // the drain produces a new turn, not a leftover from the cleared batch.
-    h.handle.append_harness_trace_items(pair("turn-2"));
-    h.handle.flush_harness_trace_turn();
-    let reused = h.handle.take_harness_trace_turns().await;
+    let _trace2 = h.handle.begin_prompt_trace("turn-2");
+    h.handle
+        .append_harness_trace_items("turn-2", pair("turn-2"));
+    h.handle.flush_harness_trace_turn("turn-2");
+    let reused = h.handle.take_harness_trace_turns("turn-2".into()).await;
     assert_eq!(reused.len(), 1, "append-after-drain seals a fresh turn");
     assert_eq!(reused[0].len(), 2);
 }
@@ -2825,17 +2838,62 @@ async fn harness_trace_turns_separate_per_flush_and_drain_clears() {
 #[tokio::test]
 async fn flush_without_items_is_noop() {
     let h = TestHarness::new();
+    let _trace = h.handle.begin_prompt_trace("turn");
     // Fail-open verifier path (no skeptics spawned) flushes nothing.
-    h.handle.flush_harness_trace_turn();
-    let harness = h.handle.take_harness_trace_turns().await;
+    h.handle.flush_harness_trace_turn("turn");
+    let harness = h.handle.take_harness_trace_turns("turn".into()).await;
     assert!(harness.is_empty());
+}
+
+#[tokio::test]
+async fn late_harness_trace_drain_takes_only_its_own_prompt() {
+    let h = TestHarness::new();
+    let _trace_a = h.handle.begin_prompt_trace("A");
+    let trace_b = h.handle.begin_prompt_trace("B");
+
+    let record = |id, text| {
+        h.handle
+            .append_harness_trace_items(id, vec![ConversationItem::assistant(text)]);
+    };
+    record("A", "sealed phase from A");
+    h.handle.flush_harness_trace_turn("A");
+    record("B", "pending phase from B");
+    h.handle.truncate_to_prompt_index(0).await;
+
+    let stages = h.handle.take_harness_trace_turns("A".into()).await;
+    assert_eq!(stages.len(), 1);
+    assert_eq!(stages[0][0].text_content(), "sealed phase from A");
+    assert!(
+        h.handle
+            .take_harness_trace_turns("A".into())
+            .await
+            .is_empty()
+    );
+
+    h.handle.flush_harness_trace_turn("A");
+    record("A", "late phase from A");
+    let stages = h.handle.take_harness_trace_turns("B".into()).await;
+    assert_eq!(stages.len(), 1);
+    assert_eq!(stages[0][0].text_content(), "pending phase from B");
+    drop(trace_b);
+
+    let abandoned = h.handle.begin_prompt_trace("abandoned");
+    record("abandoned", "should not survive the consumer");
+    drop(abandoned);
+    assert!(
+        h.handle
+            .take_harness_trace_turns("abandoned".into())
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn turn_capture_survives_compaction_and_flags_it() {
     let h = TestHarness::new();
 
-    h.handle.begin_turn_capture();
+    let _trace = h.handle.begin_prompt_trace("turn");
+    h.handle.begin_turn_capture("turn");
     h.handle.push_user_message(ConversationItem::user("q1"));
     h.handle
         .push_assistant_response(ConversationItem::assistant("a1"));
@@ -2847,7 +2905,7 @@ async fn turn_capture_survives_compaction_and_flags_it() {
 
     let capture = h
         .handle
-        .take_turn_messages()
+        .take_turn_messages("turn".into())
         .await
         .expect("capture was active");
 
@@ -2865,7 +2923,8 @@ async fn turn_capture_survives_compaction_and_flags_it() {
 async fn replace_conversation_without_compaction_does_not_set_flag() {
     let h = TestHarness::new();
 
-    h.handle.begin_turn_capture();
+    let _trace = h.handle.begin_prompt_trace("turn");
+    h.handle.begin_turn_capture("turn");
     h.handle.push_user_message(ConversationItem::user("q1"));
 
     h.handle
@@ -2873,7 +2932,7 @@ async fn replace_conversation_without_compaction_does_not_set_flag() {
 
     let capture = h
         .handle
-        .take_turn_messages()
+        .take_turn_messages("turn".into())
         .await
         .expect("capture was active");
 
@@ -2886,7 +2945,7 @@ async fn take_without_begin_returns_none() {
 
     h.handle.push_user_message(ConversationItem::user("hello"));
 
-    let result = h.handle.take_turn_messages().await;
+    let result = h.handle.take_turn_messages("turn".into()).await;
     assert!(result.is_none());
 }
 
@@ -2894,34 +2953,135 @@ async fn take_without_begin_returns_none() {
 async fn take_twice_returns_none_second_time() {
     let h = TestHarness::new();
 
-    h.handle.begin_turn_capture();
+    let _trace = h.handle.begin_prompt_trace("turn");
+    h.handle.begin_turn_capture("turn");
     h.handle.push_user_message(ConversationItem::user("hello"));
 
-    let first = h.handle.take_turn_messages().await;
+    let first = h.handle.take_turn_messages("turn".into()).await;
     assert!(first.is_some());
 
-    let second = h.handle.take_turn_messages().await;
+    let second = h.handle.take_turn_messages("turn".into()).await;
     assert!(second.is_none());
 }
 
 #[tokio::test]
-async fn begin_capture_clears_previous_buffer() {
+async fn late_capture_request_preserves_the_new_turns_messages() {
     let h = TestHarness::new();
 
-    h.handle.begin_turn_capture();
+    let _previous_trace = h.handle.begin_prompt_trace("previous-turn");
+    h.handle.begin_turn_capture("previous-turn");
     h.handle.push_user_message(ConversationItem::user("old"));
 
-    h.handle.begin_turn_capture();
+    let _next_trace = h.handle.begin_prompt_trace("next-turn");
+    h.handle.begin_turn_capture("next-turn");
     h.handle.push_user_message(ConversationItem::user("new"));
 
+    let previous = h
+        .handle
+        .take_turn_messages("previous-turn".into())
+        .await
+        .expect("previous capture was sealed");
+    assert_eq!(previous.messages.len(), 1);
+    assert_eq!(previous.messages[0].text_content(), "old");
     let capture = h
         .handle
-        .take_turn_messages()
+        .take_turn_messages("next-turn".into())
         .await
         .expect("capture was active");
 
     assert_eq!(capture.messages.len(), 1);
-    assert!(matches!(&capture.messages[0], ConversationItem::User(_)));
+    assert_eq!(capture.messages[0].text_content(), "new");
+}
+
+#[tokio::test]
+async fn late_trace_request_preserves_completed_messages_after_promotion() {
+    let h = TestHarness::new();
+    let _trace = h.handle.begin_prompt_trace("previous-turn");
+    h.handle.begin_turn_capture("previous-turn");
+    h.handle.push_user_message(ConversationItem::user("old"));
+    h.handle.append_harness_trace_items(
+        "previous-turn",
+        vec![ConversationItem::assistant("planner phase")],
+    );
+
+    h.handle.clear_turn_capture();
+    h.handle
+        .push_user_message(ConversationItem::user("new untraced turn"));
+
+    let stages = h
+        .handle
+        .take_harness_trace_turns("previous-turn".into())
+        .await;
+    assert_eq!(stages[0][0].text_content(), "planner phase");
+    let capture = h
+        .handle
+        .take_turn_messages("previous-turn".into())
+        .await
+        .expect("the completed trace still owns its sealed messages");
+    assert_eq!(capture.messages.len(), 1);
+    assert_eq!(capture.messages[0].text_content(), "old");
+    assert!(
+        h.handle
+            .take_turn_messages("previous-turn".into())
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn clear_prevents_an_untraced_turn_from_extending_the_previous_capture() {
+    let h = TestHarness::new();
+    let trace = h.handle.begin_prompt_trace("previous-turn");
+    h.handle.begin_turn_capture("previous-turn");
+    h.handle.push_user_message(ConversationItem::user("old"));
+
+    h.handle.clear_turn_capture();
+    h.handle.begin_turn_capture("unregistered");
+    h.handle
+        .push_user_message(ConversationItem::user("untraced message"));
+
+    assert!(
+        h.handle
+            .take_turn_messages("unregistered".into())
+            .await
+            .is_none()
+    );
+    drop(trace);
+    assert!(
+        h.handle
+            .take_turn_messages("previous-turn".into())
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn clearing_prompt_usage_preserves_session_ledger_and_prompt_index() {
+    let h = TestHarness::new();
+    h.handle
+        .record_last_turn_usage(echo_agent_sampling_types::TokenUsage {
+            prompt_tokens: 99,
+            ..Default::default()
+        });
+    assert!(h.handle.mark_usage_incomplete(true, true).await);
+    assert!(
+        h.handle
+            .try_get_prompt_usage()
+            .await
+            .unwrap()
+            .unwrap()
+            .incomplete
+    );
+    let prompt_index = h.handle.get_prompt_index().await;
+
+    let previous_usage = h.handle.get_last_turn_usage();
+    h.handle.clear_prompt_usage();
+
+    assert_eq!(previous_usage.await.unwrap().prompt_tokens, 99);
+    assert!(h.handle.try_get_prompt_usage().await.unwrap().is_none());
+    assert!(h.handle.get_last_turn_usage().await.is_none());
+    assert!(h.handle.try_get_session_usage().await.unwrap().incomplete);
+    assert_eq!(h.handle.get_prompt_index().await, prompt_index);
 }
 
 #[tokio::test]
@@ -2933,13 +3093,14 @@ async fn truncate_clears_turn_capture() {
     h.handle
         .push_assistant_response(ConversationItem::assistant("a1"));
 
-    h.handle.begin_turn_capture();
+    let _trace = h.handle.begin_prompt_trace("turn");
+    h.handle.begin_turn_capture("turn");
     h.handle.push_user_message(ConversationItem::user("q2"));
     h.handle.increment_prompt_index();
 
     h.handle.truncate_to_prompt_index(1).await;
 
-    let result = h.handle.take_turn_messages().await;
+    let result = h.handle.take_turn_messages("turn".into()).await;
     assert!(result.is_none());
 }
 
@@ -2949,7 +3110,8 @@ async fn restore_snapshot_does_not_touch_turn_capture() {
 
     let snapshot = h.handle.snapshot().await.unwrap();
 
-    h.handle.begin_turn_capture();
+    let _trace = h.handle.begin_prompt_trace("turn");
+    h.handle.begin_turn_capture("turn");
     h.handle.push_user_message(ConversationItem::user("hello"));
     h.handle
         .push_assistant_response(ConversationItem::assistant("hi"));
@@ -2958,7 +3120,7 @@ async fn restore_snapshot_does_not_touch_turn_capture() {
 
     let capture = h
         .handle
-        .take_turn_messages()
+        .take_turn_messages("turn".into())
         .await
         .expect("capture should survive restore");
 
@@ -3000,7 +3162,8 @@ async fn turn_capture_survives_integrity_repair_prefix_shrink() {
         .push_tool_result(ConversationItem::tool_result("call-3", "real-3"));
 
     // Capture starts after the 7-item prefix: turn_start_offset == 7.
-    h.handle.begin_turn_capture();
+    let _trace = h.handle.begin_prompt_trace("turn");
+    h.handle.begin_turn_capture("turn");
 
     // First turn item lands while the prefix duplicates are still present.
     h.handle
@@ -3018,7 +3181,7 @@ async fn turn_capture_survives_integrity_repair_prefix_shrink() {
 
     let capture = h
         .handle
-        .take_turn_messages()
+        .take_turn_messages("turn".into())
         .await
         .expect("capture survived the in-place integrity repair (no actor panic)");
 
@@ -3039,7 +3202,8 @@ async fn turn_capture_survives_integrity_repair_prefix_shrink() {
 async fn integrity_repair_does_not_flag_compaction() {
     let h = TestHarness::new();
 
-    h.handle.begin_turn_capture();
+    let _trace = h.handle.begin_prompt_trace("turn");
+    h.handle.begin_turn_capture("turn");
     h.handle.push_user_message(ConversationItem::user("q1"));
     h.handle
         .push_assistant_response(ConversationItem::assistant("a1"));
@@ -3050,7 +3214,7 @@ async fn integrity_repair_does_not_flag_compaction() {
 
     let capture = h
         .handle
-        .take_turn_messages()
+        .take_turn_messages("turn".into())
         .await
         .expect("capture was active");
 
@@ -3064,7 +3228,8 @@ async fn turn_capture_survives_persisted_memory_reminder_prepend() {
     // `items.insert(0, ..)`, shifting every index by one under an active capture.
     let h = TestHarness::with_conversation(vec![ConversationItem::user("hi")]);
 
-    h.handle.begin_turn_capture();
+    let _trace = h.handle.begin_prompt_trace("turn");
+    h.handle.begin_turn_capture("turn");
     h.handle.push_user_message(ConversationItem::user("turn-q"));
     h.handle
         .push_assistant_response(ConversationItem::assistant("turn-a"));
@@ -3088,7 +3253,7 @@ async fn turn_capture_survives_persisted_memory_reminder_prepend() {
 
     let capture = h
         .handle
-        .take_turn_messages()
+        .take_turn_messages("turn".into())
         .await
         .expect("capture was active");
 

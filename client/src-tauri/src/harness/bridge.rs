@@ -891,14 +891,11 @@ pub async fn pending_interactions(
 }
 
 /// Payload emitted on the `agent://update` event — the raw SessionUpdate JSON,
-/// plus the session id it belongs to (so the frontend can route updates for
-/// side-channel sessions like inspiration generation away from the main
-/// transcript store).
+/// plus the session id used to route updates to the owning transcript.
 #[derive(Clone, Debug)]
 pub struct UpdateEvent {
     /// Session id this update belongs to. `None` only if EchoAgent omitted it
-    /// (shouldn't happen for SessionNotification). When present, the frontend
-    /// checks it against the current session before applying.
+    /// (shouldn't happen for SessionNotification).
     pub session_id: Option<String>,
     /// Preserve ACP metadata needed for replay-aware timing and terminal copy.
     pub meta: Option<Value>,
@@ -1980,8 +1977,6 @@ pub(crate) async fn handle_prompt_complete(app: &AppHandle, mut complete: Comple
     if !claim_public_completion(&complete) {
         return;
     }
-    let automation_notification: Option<crate::automations::AutomationCompletion> = None;
-
     let failed = disposition == CompletionDisposition::Failed;
     let stopped = disposition == CompletionDisposition::Stopped;
     {
@@ -2049,119 +2044,32 @@ pub(crate) async fn handle_prompt_complete(app: &AppHandle, mut complete: Comple
     // take over. Its automation occurrence is closed as manually interrupted,
     // while public settlement must not stop the replacement conversation.
     if disposition != CompletionDisposition::Superseded && !automation_handled {
-        if let Some(completion) = automation_notification.as_ref() {
-            crate::automations::emit_automation_update(app, completion.event.clone());
-        }
-        let body = if failed {
-            "打开任务查看错误并重试"
-        } else if stopped {
-            "打开任务查看当前进度"
-        } else {
-            "打开任务查看结果"
-        };
         let notify_app = app.clone();
         let notify_session = session_id.clone();
-        let push = automation_notification
-            .as_ref()
-            .is_none_or(|completion| completion.push);
-        let automation_name = automation_notification.map(|completion| completion.automation_name);
         tokio::spawn(async move {
-            let is_automation = automation_name.is_some();
-            let lookup_session = notify_session.clone();
-            let Ok((title, notification_id)) = tokio::task::spawn_blocking(move || {
-                let task_title = if automation_name.is_some() {
-                    None
-                } else {
-                    crate::notifications::task_title_for_notification(&lookup_session)
-                };
-                let title = if let Some(name) = automation_name.as_deref() {
-                    if failed {
-                        format!("自动化《{name}》运行失败")
-                    } else if stopped {
-                        format!("自动化《{name}》已停止")
-                    } else {
-                        format!("自动化《{name}》已完成")
-                    }
-                } else if let Some(name) = task_title.as_deref() {
-                    if failed {
-                        format!("任务《{name}》的回复失败")
-                    } else if stopped {
-                        format!("任务《{name}》的回复已停止")
-                    } else {
-                        format!("任务《{name}》的回复已完成")
-                    }
-                } else if failed {
-                    "任务回复失败".into()
-                } else if stopped {
-                    "任务回复已停止".into()
-                } else {
-                    "任务回复已完成".into()
-                };
-                let notification_id = crate::notifications::append_with_target(
-                    if failed {
-                        crate::notifications::NotificationKind::Error
-                    } else {
-                        crate::notifications::NotificationKind::SessionComplete
-                    },
-                    &title,
-                    Some(body),
-                    Some(&lookup_session),
+            let Ok(message) = tokio::task::spawn_blocking(move || {
+                let task_title = crate::notifications::task_title_for_notification(&notify_session);
+                let (kind, mut message) =
+                    chat_completion_notice(disposition, notify_session, task_title.as_deref());
+                message.notification_id = crate::notifications::append_with_target(
+                    kind,
+                    &message.title,
+                    message.body.as_deref(),
+                    message.session_id.as_deref(),
                     None,
                     None,
-                    if failed {
-                        "error"
-                    } else if stopped {
-                        "warn"
-                    } else {
-                        "info"
-                    },
+                    &message.level,
                 )
                 .ok();
-                (title, notification_id)
+                message
             })
             .await
             else {
                 tracing::error!("completion notification preparation task failed");
                 return;
             };
-            if push {
-                let message = crate::notifications::NotifyMessage {
-                    title,
-                    body: Some(body.into()),
-                    level: if failed {
-                        "error".into()
-                    } else if stopped {
-                        "warn".into()
-                    } else {
-                        "info".into()
-                    },
-                    session_id: Some(notify_session),
-                    request_id: None,
-                    automation_id: None,
-                    notification_id,
-                    hidden_title: Some(
-                        if is_automation {
-                            if failed {
-                                "自动化运行失败"
-                            } else if stopped {
-                                "自动化已停止"
-                            } else {
-                                "自动化已完成"
-                            }
-                        } else if failed {
-                            "任务回复失败"
-                        } else if stopped {
-                            "任务回复已停止"
-                        } else {
-                            "任务回复已完成"
-                        }
-                        .into(),
-                    ),
-                    background_only: !is_automation,
-                };
-                let _ = crate::notifications::dispatch_with_desktop_fallback(&notify_app, message)
-                    .await;
-            }
+            let _ =
+                crate::notifications::dispatch_with_desktop_fallback(&notify_app, message).await;
         });
     }
     let _ = app.emit("agent://complete", complete);
@@ -2173,6 +2081,55 @@ pub(crate) enum CompletionDisposition {
     Stopped,
     Failed,
     Superseded,
+}
+
+fn chat_completion_notice(
+    disposition: CompletionDisposition,
+    session_id: String,
+    task_title: Option<&str>,
+) -> (
+    crate::notifications::NotificationKind,
+    crate::notifications::NotifyMessage,
+) {
+    use crate::notifications::{NotificationKind, NotifyMessage};
+    let (status, body, level, kind) = match disposition {
+        CompletionDisposition::Failed => (
+            "失败",
+            "打开任务查看错误并重试",
+            "error",
+            NotificationKind::Error,
+        ),
+        CompletionDisposition::Stopped => (
+            "已停止",
+            "打开任务查看当前进度",
+            "warn",
+            NotificationKind::SessionComplete,
+        ),
+        CompletionDisposition::Success | CompletionDisposition::Superseded => (
+            "已完成",
+            "打开任务查看结果",
+            "info",
+            NotificationKind::SessionComplete,
+        ),
+    };
+    let hidden_title = format!("任务回复{status}");
+    let title = task_title
+        .map(|task| format!("任务《{task}》的回复{status}"))
+        .unwrap_or_else(|| hidden_title.clone());
+    (
+        kind,
+        NotifyMessage {
+            title,
+            body: Some(body.into()),
+            level: level.into(),
+            session_id: Some(session_id),
+            request_id: None,
+            automation_id: None,
+            notification_id: None,
+            hidden_title: Some(hidden_title),
+            background_only: true,
+        },
+    )
 }
 
 /// Keep desktop lifecycle, notifications, and automation records aligned with
@@ -3200,6 +3157,23 @@ mod tests {
             completion_disposition(&event),
             CompletionDisposition::Failed
         );
+    }
+
+    #[test]
+    fn hiding_the_task_title_preserves_the_chat_turn_outcome() {
+        for (disposition, status, level) in [
+            (CompletionDisposition::Failed, "失败", "error"),
+            (CompletionDisposition::Stopped, "已停止", "warn"),
+            (CompletionDisposition::Success, "已完成", "info"),
+        ] {
+            let (_, notice) =
+                chat_completion_notice(disposition, "session-a".into(), Some("Private work"));
+            assert_eq!(notice.hidden_title, Some(format!("任务回复{status}")));
+            assert_eq!(notice.title, format!("任务《Private work》的回复{status}"));
+            assert_eq!(notice.level, level);
+            assert_eq!(notice.session_id.as_deref(), Some("session-a"));
+            assert!(notice.background_only);
+        }
     }
 
     #[test]

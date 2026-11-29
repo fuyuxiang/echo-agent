@@ -531,7 +531,7 @@ impl ChatStateActor {
             cap.compaction_occurred = true;
         }
         let pre_replace_total = self.state.total_tokens;
-        // `harness_trace_buffer` / `harness_trace_turns` intentionally untouched:
+        // Harness phases intentionally untouched:
         // the planner/verifier subagents ran, so their sealed trace turns survive
         // a conversation replace (same intent as the `TruncateToPromptIndex` arm).
         self.persistence.replace_history(&items);

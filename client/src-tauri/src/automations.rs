@@ -2138,7 +2138,7 @@ fn quarantine_permission_failure(app: &AppHandle, tx: &echo_agent_acp::AcpAgentT
     let reason = format!("自动化会话权限恢复失败（{error}）；Agent 已安全停止，请重新启动");
     if app
         .state::<HarnessState>()
-        .mark_runtime_dead_if_current(tx, &reason)
+        .quarantine_runtime_if_current(tx, &reason)
     {
         let _ = app.emit(
             "agent://agent-died",
@@ -4759,7 +4759,7 @@ async fn run_automation_once(
             let reason = format!(
                 "自动化会话创建失败后无法恢复权限（{reset_error}）；为避免残留全权限会话，Agent 已安全停止，请重新启动"
             );
-            if state.mark_runtime_dead_if_current(tx, &reason) {
+            if state.quarantine_runtime_if_current(tx, &reason) {
                 let _ = app.emit(
                     "agent://agent-died",
                     serde_json::json!({ "reason": reason }),

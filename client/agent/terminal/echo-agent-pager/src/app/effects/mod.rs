@@ -24,7 +24,7 @@ use helpers::*;
 use std::path::{Path, PathBuf};
 use agent_client_protocol as acp;
 use tokio::task::JoinSet;
-use echo_agent_acp::{AcpAgentTx, acp_send};
+use echo_agent_acp::{AcpAgentTx, acp_enqueue, acp_send};
 use echo_agent_telemetry::startup::{self, StartupPhase};
 use actions::{
     ClipboardPasteTarget, Effect, ProbedAttachment, SubagentKillOutcome,
@@ -50,6 +50,30 @@ fn apply_permission_mode_override(
     meta.insert("yoloMode".into(), serde_json::Value::Bool(mode.is_always_approve()));
     meta.insert("autoMode".into(), serde_json::Value::Bool(mode.is_auto()));
 }
+
+fn enqueue_queue_edit_hold(
+    acp_tx: &AcpAgentTx,
+    method: &'static str,
+    session_id: acp::SessionId,
+    id: String,
+    lease_id: Option<uuid::Uuid>,
+) {
+    let mut params = serde_json::json!({ "sessionId": session_id.0.to_string(), "id": id });
+    if let Some(lease_id) = lease_id {
+        params["leaseId"] = serde_json::json!(lease_id.to_string());
+    }
+    let notification = acp::ExtNotification::new(
+        method,
+        serde_json::value::to_raw_value(&params)
+            .expect("serialize queue edit hold parameters")
+            .into(),
+    );
+    // Preserve the UI's enqueue order when a renewal and release are adjacent.
+    if let Err(error) = acp_enqueue(notification, acp_tx) {
+        tracing::warn!(%error, method, "Failed to send queue edit hold notification");
+    }
+}
+
 pub(crate) fn execute(
     effect: Effect,
     tasks: &mut JoinSet<TaskResult>,
@@ -1422,66 +1446,57 @@ pub(crate) fn execute(
                     TaskResult::CancelComplete
                 });
         }
-        Effect::QueueEdit { session_id, id, new_text } => {
+        Effect::QueueEdit { session_id, id, new_text, lease_id, draft } => {
+            let mut params = serde_json::json!({
+                "sessionId": session_id.0.to_string(),
+                "id": id,
+                "newText": new_text,
+            });
+            if let Some(lease_id) = lease_id {
+                params["leaseId"] = serde_json::json!(lease_id.to_string());
+            }
+            let params = serde_json::value::to_raw_value(&params)
+                .expect("serialize queue/edit params");
             let tx = acp_tx.clone();
-            tasks
-                .spawn(async move {
-                    let params = serde_json::json!({
-                    "sessionId": session_id.0.to_string(),
-                    "id": id,
-                    "newText": new_text,
+            if let Some(draft) = draft {
+                let response = acp_enqueue(
+                    acp::ExtRequest::new("echo.agent/queue/edit", params.into()), acp_tx,
+                );
+                tasks.spawn(async move {
+                    let confirmed = match response {
+                        Ok(reply) => match tokio::time::timeout(std::time::Duration::from_secs(30), reply).await {
+                            Ok(Ok(response)) => serde_json::from_str::<serde_json::Value>(response.0.get()).ok(),
+                            _ => None,
+                        },
+                        Err(_) => None,
+                    };
+                    let applied = confirmed.as_ref().and_then(|body| body["applied"].as_bool()) == Some(true);
+                    if !applied && lease_id.is_some() {
+                        enqueue_queue_edit_hold(
+                            &tx, "echo.agent/queue/release_edit", session_id.clone(), id, lease_id,
+                        );
+                    }
+                    TaskResult::QueueEditSaveFinished {
+                        session_id,
+                        rejected_draft: (!applied).then_some(draft),
+                    }
                 });
-                    let notification = acp::ExtNotification::new(
-                        "echo.agent/queue/edit",
-                        serde_json::value::to_raw_value(&params)
-                            .expect("serialize queue/edit params")
-                            .into(),
-                    );
+            } else {
+                tasks.spawn(async move {
+                    let notification =
+                        acp::ExtNotification::new("echo.agent/queue/edit", params.into());
                     if let Err(e) = acp_send(notification, &tx).await {
                         tracing::warn!("Failed to send queue/edit notification: {e}");
                     }
                     TaskResult::CancelComplete
                 });
+            }
         }
-        Effect::QueueHoldEdit { session_id, id } => {
-            let tx = acp_tx.clone();
-            tasks
-                .spawn(async move {
-                    let params = serde_json::json!({
-                    "sessionId": session_id.0.to_string(),
-                    "id": id,
-                });
-                    let notification = acp::ExtNotification::new(
-                        "echo.agent/queue/hold_edit",
-                        serde_json::value::to_raw_value(&params)
-                            .expect("serialize queue/hold_edit params")
-                            .into(),
-                    );
-                    if let Err(e) = acp_send(notification, &tx).await {
-                        tracing::warn!("Failed to send queue/hold_edit notification: {e}");
-                    }
-                    TaskResult::CancelComplete
-                });
+        Effect::QueueHoldEdit { session_id, id, lease_id } => {
+            enqueue_queue_edit_hold(acp_tx, "echo.agent/queue/hold_edit", session_id, id, lease_id);
         }
-        Effect::QueueReleaseEdit { session_id, id } => {
-            let tx = acp_tx.clone();
-            tasks
-                .spawn(async move {
-                    let params = serde_json::json!({
-                    "sessionId": session_id.0.to_string(),
-                    "id": id,
-                });
-                    let notification = acp::ExtNotification::new(
-                        "echo.agent/queue/release_edit",
-                        serde_json::value::to_raw_value(&params)
-                            .expect("serialize queue/release_edit params")
-                            .into(),
-                    );
-                    if let Err(e) = acp_send(notification, &tx).await {
-                        tracing::warn!("Failed to send queue/release_edit notification: {e}");
-                    }
-                    TaskResult::CancelComplete
-                });
+        Effect::QueueReleaseEdit { session_id, id, lease_id } => {
+            enqueue_queue_edit_hold(acp_tx, "echo.agent/queue/release_edit", session_id, id, lease_id);
         }
         Effect::QueueInterject { session_id, id, expected_version, new_text } => {
             let tx = acp_tx.clone();

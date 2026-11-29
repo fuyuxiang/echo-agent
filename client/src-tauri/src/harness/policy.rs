@@ -239,7 +239,7 @@ pub async fn policy_save(
         let tx = state.tx.lock().unwrap().clone();
         if let Some(tx) = tx {
             let reason = "权限策略已变更；为确保新策略立即成为安全边界，Agent 已停止，请重新启动";
-            if state.mark_runtime_dead_if_current(&tx, reason) {
+            if state.quarantine_runtime_if_current(&tx, reason) {
                 let _ = app.emit(
                     "agent://agent-died",
                     serde_json::json!({ "reason": reason }),

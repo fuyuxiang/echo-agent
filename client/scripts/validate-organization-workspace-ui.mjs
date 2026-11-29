@@ -21,7 +21,7 @@ const layouts = [
   ] : []),
 ];
 try {
-  browser=await (await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
+  browser=await (await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
   for(const [width,height,theme,font,collapsed,sidebar] of (process.argv.includes('--flows-only')?[]:layouts)){
     const page=await browser.newPage({viewport:{width,height}});
     activePage=page;

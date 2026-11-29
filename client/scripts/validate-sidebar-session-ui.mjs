@@ -8,7 +8,7 @@ const output = mkdtempSync(join(tmpdir(), "echo-sidebar-session-"));
 const server = await createUiReviewServer(0, { freezeMotion: false });
 let browser;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const theme of ["light", "dark"]) for (const width of [220, 240, 248, 264, 360, 400]) for (const fontSize of [11, 13, 18]) {
     const page = await browser.newPage({ viewport: { width: 1024, height: 1000 } });
     const errors = [];

@@ -11,7 +11,7 @@ const url = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 const evidence = [];
 let browser;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const theme of ["light", "dark"]) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.setDefaultNavigationTimeout(60000);

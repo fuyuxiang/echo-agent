@@ -1330,6 +1330,7 @@ pub(crate) async fn run_shell_child(
         child_prompt_id,
         turn_started_at,
         turn_token_totals,
+        registration: _registration,
     } = trace;
     if let Some(trace_gcs_config) = gcs_upload_ctx.upload_method.as_ref().map(|method| {
         crate::session::repo_changes::TraceExportConfig {
@@ -1350,7 +1351,10 @@ pub(crate) async fn run_shell_child(
             let (tx, rx) = tokio::sync::oneshot::channel();
             if child_handle
                 .cmd_tx
-                .send(SessionCommand::TakeTurnMessages { respond_to: tx })
+                .send(SessionCommand::TakeTurnMessages {
+                    prompt_id: child_prompt_id.clone(),
+                    respond_to: tx,
+                })
                 .is_ok()
             {
                 rx.await.ok().flatten()

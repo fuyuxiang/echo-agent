@@ -133,9 +133,9 @@ fn legacy_model_base_urls(cfg: &AgentConfig) -> Vec<&str> {
 
 /// Spawn the EchoAgent runtime in-process on a dedicated thread.
 ///
-/// `cwd` is the working directory the agent binds sessions to (typically the
-/// user's home or a chosen project). Model credentials come exclusively from
-/// provider configuration; the upstream auth adapter is intentionally empty.
+/// Sessions bind to the working directory supplied at creation or recovery.
+/// Model credentials come exclusively from provider configuration; the
+/// upstream auth adapter is intentionally empty.
 ///
 /// EchoAgent intentionally skips the upstream startup remote-settings/models
 /// prefetch (the synchronous `start_early_prefetch` join inside `bootstrap`).
@@ -143,7 +143,7 @@ fn legacy_model_base_urls(cfg: &AgentConfig) -> Vec<&str> {
 /// on slow networks; BYOK users only need local `config.toml` models. We seed
 /// an empty `RemoteSettings` so bootstrap treats remote config as already
 /// supplied and never opens the network path.
-pub fn spawn_agent_runtime(_cwd: PathBuf) -> Result<AgentHandle> {
+pub fn spawn_agent_runtime() -> Result<AgentHandle> {
     crate::mcp::install_desktop_dispatch_guard();
     // Team tools 已迁移到内嵌 MCP server（team_mcp.rs，lib.rs 启动时 serve）。
     // 这里不再需要注册 —— new_session 会把 MCP server 传给 EchoAgent，EchoAgent 以
@@ -457,41 +457,53 @@ pub async fn new_session_with_options(
     reasoning_effort: Option<&str>,
     permission_mode_override: Option<&str>,
 ) -> Result<String> {
-    new_session_with_profile(
-        tx,
-        cwd,
-        model_id,
-        reasoning_effort,
-        permission_mode_override,
-        None,
-    )
-    .await
-}
-
-pub(crate) async fn new_session_with_profile(
-    tx: &AcpAgentTx,
-    cwd: &Path,
-    model_id: Option<&str>,
-    reasoning_effort: Option<&str>,
-    permission_mode_override: Option<&str>,
-    profile: Option<&serde_json::Value>,
-) -> Result<String> {
-    tracing::info!(cwd = %cwd.display(), model_id, "echoagent: new_session send");
     let permission_mode = permission_mode_override
         .map(str::to_string)
         .unwrap_or_else(crate::harness::permission_config::permission_mode_for_session);
-    let mut req = new_session_request(
+    let req = new_session_request(
         cwd,
         model_id,
         reasoning_effort,
         &permission_mode,
         current_desktop_mcp_servers(),
     );
+    send_new_session(tx, req).await
+}
+
+pub(crate) async fn new_desktop_session(
+    tx: &AcpAgentTx,
+    session_id: &str,
+    cwd: &Path,
+    model_id: Option<&str>,
+    permission_mode: &str,
+    profile: Option<&serde_json::Value>,
+) -> Result<String> {
+    let mut req = new_session_request(
+        cwd,
+        model_id,
+        None,
+        permission_mode,
+        current_desktop_mcp_servers(),
+    );
+    let meta = req.meta.get_or_insert_with(Default::default);
+    meta.insert("sessionId".into(), session_id.into());
     if let Some(profile) = profile {
-        req.meta
-            .get_or_insert_with(Default::default)
-            .insert("agentProfile".into(), profile.clone());
+        meta.insert("agentProfile".into(), profile.clone());
     }
+    let created = send_new_session(tx, req).await?;
+    if created != session_id {
+        return Err(anyhow!("Agent Runtime 返回的会话 ID 与创建请求不一致"));
+    }
+    Ok(created)
+}
+
+async fn send_new_session(tx: &AcpAgentTx, req: acp::NewSessionRequest) -> Result<String> {
+    let model = req
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get("modelId"))
+        .and_then(serde_json::Value::as_str);
+    tracing::info!(cwd = %req.cwd.display(), model_id = model, "echoagent: new_session send");
     let resp: acp::NewSessionResponse = acp_send(req, tx).await.map_err(|e| {
         tracing::error!(error = ?e, "echoagent: new_session FAILED");
         anyhow!("new_session: {e:?}")
@@ -1467,6 +1479,46 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn desktop_creation_requires_the_prepared_session_identity_in_the_ack() {
+        let id = uuid::Uuid::now_v7().to_string();
+        let other = uuid::Uuid::now_v7().to_string();
+        let profile = serde_json::json!({"promptBody": "review"});
+        for ack_id in [&id, &other] {
+            let (client, mut agent) = acp_channels();
+            let create = new_desktop_session(
+                &client.tx,
+                &id,
+                Path::new("/workspace"),
+                Some("explicit-model"),
+                "ask",
+                Some(&profile),
+            );
+            let acknowledge = async {
+                let Some(echo_agent_acp::AcpAgentMessage::NewSession(request)) =
+                    agent.rx.recv().await
+                else {
+                    panic!("expected a creation request");
+                };
+                let meta = request.request.meta.unwrap();
+                assert_eq!(meta["sessionId"].as_str(), Some(id.as_str()));
+                assert_eq!(&meta["agentProfile"], &profile);
+                request
+                    .response_tx
+                    .send(Ok(acp::NewSessionResponse::new(acp::SessionId::new(
+                        ack_id.as_str(),
+                    ))))
+                    .unwrap();
+            };
+            let (result, ()) = tokio::join!(create, acknowledge);
+            if ack_id == &id {
+                assert_eq!(result.unwrap(), id);
+            } else {
+                assert!(result.unwrap_err().to_string().contains("会话 ID"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn withdrawn_scheduled_prompt_never_reaches_the_runtime_channel() {
         use echo_agent_runtime::session::helpers::host_prompt_admission::withdraw;
 
@@ -2070,7 +2122,7 @@ mod tests {
         let phase = std::env::var("ECHO_AUTOMATION_RECOVERY_PHASE").unwrap();
         assert!(matches!(phase.as_str(), "first" | "resume"));
         let cwd = home.join("workspace");
-        let mut handle = spawn_agent_runtime(cwd.clone()).unwrap();
+        let mut handle = spawn_agent_runtime().unwrap();
         let mut rx = std::mem::replace(&mut handle.rx, echo_agent_acp::acp_channels().0.rx);
         let first = phase == "first";
         let updates = tokio::spawn(async move {
@@ -2321,10 +2373,7 @@ mod tests {
             .unwrap();
         let cwd = workspace.path();
         crate::team_mcp::serve();
-        let launch = || {
-            let cwd = cwd.to_path_buf();
-            tokio::task::spawn_blocking(move || spawn_agent_runtime(cwd))
-        };
+        let launch = || tokio::task::spawn_blocking(spawn_agent_runtime);
         let mut first = launch().await.unwrap().unwrap();
         let init = initialize(&first.tx).await.unwrap();
         let sid =
@@ -2505,8 +2554,7 @@ mod tests {
         assert!(crate::meta::set_pinned("retained-old", true).unwrap());
 
         crate::team_mcp::serve();
-        let launch_cwd = cwd.clone();
-        let handle = tokio::task::spawn_blocking(move || spawn_agent_runtime(launch_cwd))
+        let handle = tokio::task::spawn_blocking(spawn_agent_runtime)
             .await
             .unwrap()
             .unwrap();
@@ -2595,10 +2643,7 @@ mod tests {
         //    MvpAgent thread.
         let handle = tokio::time::timeout(
             std::time::Duration::from_secs(60),
-            tokio::task::spawn_blocking({
-                let cwd = cwd.clone();
-                move || spawn_agent_runtime(cwd)
-            }),
+            tokio::task::spawn_blocking(spawn_agent_runtime),
         )
         .await
         .expect("spawn_agent_runtime timed out (60s)")
@@ -2752,13 +2797,10 @@ mod tests {
         summary["current_model_id"] = serde_json::json!("echoagent-ojlab/chat-qwen");
         crate::paths::write_private_file(&summary_path, &serde_json::to_vec(&summary).unwrap())
             .unwrap();
-        let restored = tokio::task::spawn_blocking({
-            let cwd = cwd.clone();
-            move || spawn_agent_runtime(cwd)
-        })
-        .await
-        .unwrap()
-        .unwrap();
+        let restored = tokio::task::spawn_blocking(spawn_agent_runtime)
+            .await
+            .unwrap()
+            .unwrap();
         let receiver = receive_no_model_notifications(restored.rx);
         initialize(&restored.tx).await.unwrap();
         assert_eq!(

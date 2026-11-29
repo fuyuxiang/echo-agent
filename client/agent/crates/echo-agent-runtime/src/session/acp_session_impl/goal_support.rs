@@ -48,12 +48,12 @@ enum PlannerAttemptStep {
 }
 
 impl DrainSource {
-    /// Consume the source, returning `(input, Option<ack_tx>)`.
+    /// Consume the source, retaining its immutable prompt and optional reply.
     /// `None` means the ack was already resolved.
     pub(super) fn into_parts(
         self,
     ) -> (
-        echo_agent_tools::implementations::echo_agent_build::update_goal::UpdateGoalInput,
+        DeferredGoalCompletion,
         Option<
             tokio::sync::oneshot::Sender<
                 echo_agent_tools::implementations::echo_agent_build::update_goal::UpdateGoalAck,
@@ -62,7 +62,13 @@ impl DrainSource {
     ) {
         match self {
             Self::Pending(i) => (i, None),
-            Self::Channel((i, ack)) => (i, Some(ack)),
+            Self::Channel(envelope) => (
+                DeferredGoalCompletion {
+                    input: envelope.input,
+                    prompt_id: envelope.prompt_id,
+                },
+                Some(envelope.respond_to),
+            ),
         }
     }
 }
@@ -945,6 +951,24 @@ pub(crate) fn laziness_injection_active(
 }
 
 impl SessionActor {
+    pub(super) fn goal_trace_sink(
+        &self,
+        prompt_id: Option<&str>,
+        task_tool_name: String,
+    ) -> Option<crate::session::goal_classifier::GoalTraceSink> {
+        Some(crate::session::goal_classifier::GoalTraceSink {
+            handle: self.chat_state_handle.clone(),
+            prompt_id: prompt_id?.to_owned(),
+            task_tool_name,
+        })
+    }
+
+    pub(super) fn flush_goal_trace_phase(&self, prompt_id: Option<&str>) {
+        if let Some(prompt_id) = prompt_id {
+            self.chat_state_handle.flush_harness_trace_turn(prompt_id);
+        }
+    }
+
     pub(super) fn goal_harness_enabled(&self) -> bool {
         self.goal_harness_enabled
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -1368,6 +1392,7 @@ impl SessionActor {
             .lock()
             .expect("current_prompt_id mutex poisoned")
             .clone();
+        let trace_prompt_id = parent_prompt_id.clone();
         // Mirror-child forks must use the parent model to reuse its cached prefix.
         let role_override = crate::session::goal_planner::RoleSpawnOverride::default();
         if !matches!(
@@ -1389,7 +1414,7 @@ impl SessionActor {
                 parent_session_id: self.session_id_string(),
                 parent_prompt_id,
                 cwd: Some(self.tool_context.cwd.as_str().to_owned()),
-                trace_sink: Some((self.chat_state_handle.clone(), task_tool_name)),
+                trace_sink: self.goal_trace_sink(trace_prompt_id.as_deref(), task_tool_name),
                 role_override,
                 cancel_token,
                 events: Some(self.events.writer()),
@@ -1416,7 +1441,7 @@ impl SessionActor {
         // Seal the planner's synthetic `task` pair into its own harness trace
         // turn so it uploads as a sibling `turn_{N}` artifact (the planner is
         // represented by its own turn). No-op when the spawn recorded nothing.
-        self.chat_state_handle.flush_harness_trace_turn();
+        self.flush_goal_trace_phase(trace_prompt_id.as_deref());
 
         let planner_state = self.goal_tracker.lock().take_planner_run();
         if let Some(state) = planner_state
@@ -1442,7 +1467,12 @@ impl SessionActor {
     /// coordinator, spawn error, missing note) is logged and ignored — the
     /// goal keeps running, never pauses. No `goal_tracker` lock is held across
     /// the strategist `.await`.
-    pub(super) async fn maybe_run_goal_strategist(&self, attempt: u32, consecutive_failures: u32) {
+    pub(super) async fn maybe_run_goal_strategist(
+        &self,
+        attempt: u32,
+        consecutive_failures: u32,
+        trace_prompt_id: Option<&str>,
+    ) {
         // The claim granted the cap bonus up front; every exit that delivers
         // no restructure (early return, FailOpen, future dropped by a turn
         // cancel) must give it back.
@@ -1510,7 +1540,7 @@ impl SessionActor {
                 parent_session_id: self.session_id_string(),
                 parent_prompt_id,
                 cwd: Some(self.tool_context.cwd.as_str().to_owned()),
-                trace_sink: Some((self.chat_state_handle.clone(), task_tool_name)),
+                trace_sink: self.goal_trace_sink(trace_prompt_id, task_tool_name),
                 role_override,
                 events: Some(self.events.writer()),
             });
@@ -1540,7 +1570,7 @@ impl SessionActor {
         // Seal the strategist's synthetic `task` pair into its own harness
         // trace turn (sibling of the planner / skeptic turns). No-op when the
         // spawn recorded nothing.
-        self.chat_state_handle.flush_harness_trace_turn();
+        self.flush_goal_trace_phase(trace_prompt_id);
 
         // Fail-OPEN: persist on success; any other exit leaves `bonus_guard`
         // armed (the runner already emitted telemetry + warning).
@@ -1567,7 +1597,11 @@ impl SessionActor {
     /// un-achieved (the goal is already Complete when this runs). Read-only:
     /// the spawn pins a read-only toolset and the prompt forbids edits. No
     /// `goal_tracker` lock is held across the summarizer `.await`.
-    pub(super) async fn maybe_run_goal_summarizer(&self, attempt: u32) {
+    pub(super) async fn maybe_run_goal_summarizer(
+        &self,
+        attempt: u32,
+        trace_prompt_id: Option<&str>,
+    ) {
         if !self.goal_summary_enabled {
             return;
         }
@@ -1615,7 +1649,7 @@ impl SessionActor {
                 parent_session_id: self.session_id_string(),
                 parent_prompt_id,
                 cwd: Some(self.tool_context.cwd.as_str().to_owned()),
-                trace_sink: Some((self.chat_state_handle.clone(), task_tool_name)),
+                trace_sink: self.goal_trace_sink(trace_prompt_id, task_tool_name),
                 events: Some(self.events.writer()),
             });
 
@@ -1636,7 +1670,7 @@ impl SessionActor {
 
         // Seal the summarizer's synthetic `task` pair into its own harness
         // trace turn (sibling of the planner / skeptic / strategist turns).
-        self.chat_state_handle.flush_harness_trace_turn();
+        self.flush_goal_trace_phase(trace_prompt_id);
 
         // Fail-OPEN: surface the summary on success; any other outcome already
         // emitted telemetry and is skipped. The chunk persists via

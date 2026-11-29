@@ -10,7 +10,7 @@ const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review?s
 let browser;
 const evidence=[];
 try {
-  browser = await (await reviewChromium()).launch({headless:true,channel:"chrome"});
+  browser = await (await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
   const page = await browser.newPage();
   page.setDefaultTimeout(15000); page.setDefaultNavigationTimeout(60000);
   const errors=[]; page.on("pageerror",e=>errors.push(e.message));

@@ -7,7 +7,7 @@ mod accessibility;
 mod computer;
 #[path = "../../src-tauri/src/automation/desktop_coordinator.rs"]
 mod desktop_coordinator;
-#[path = "../../src-tauri/src/session_creation.rs"]
+#[path = "../../src-tauri/src/harness/session_creation.rs"]
 mod session_creation;
 #[cfg(all(test, target_os = "macos"))]
 mod host_probe {

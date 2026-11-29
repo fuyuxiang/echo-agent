@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useProjectsStore } from "@/stores/projects-store";
+import { useSettingsDraft } from "@/lib/settings-drafts";
 import type { SessionStatus } from "@/lib/types";
 import { useAppDialog } from "./AppDialog";
 import { SettingsSection } from "./SettingsSections";
@@ -151,6 +152,8 @@ export function ArchivedSessionsSettingsPanel({
   const allVisibleSelected = visible.length > 0
     && visible.every((entry) => selectedIds.has(entry.sessionId));
   const bulkBusy = bulkAction !== null;
+  const busy = bulkBusy || busyIds.size > 0;
+  useSettingsDraft({ dirty: false, busy, label: "已归档会话" });
 
   useEffect(() => {
     const archivedIds = new Set(archived.map((entry) => entry.sessionId));
@@ -328,7 +331,7 @@ export function ArchivedSessionsSettingsPanel({
   };
 
   return (
-    <SettingsSection navigation={navigation} title="已归档会话" busy={bulkBusy}
+    <SettingsSection navigation={navigation} title="已归档会话" busy={busy}
       desc="恢复会话可让它重新出现在原任务或项目中。"
       actions={archived.length > 0 && (
         <button

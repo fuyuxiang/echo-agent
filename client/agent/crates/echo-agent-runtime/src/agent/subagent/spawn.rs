@@ -363,6 +363,7 @@ pub(crate) fn present_child_completion(
             request: &request,
             task_completion_reservations: &completion_data.task_completion_reservations,
             parent_cmd_tx: completion_data.parent_cmd_tx.as_ref(),
+            parent_chat_state: completion_data.parent_chat_state.as_ref(),
             task_output_tool_name: &completion_data.task_output_tool_name,
             synthetic_trace_tx: &completion_data.synthetic_trace_tx,
             goal_loop_active: &completion_data.goal_loop_active,
@@ -423,6 +424,7 @@ pub(crate) struct InjectParams<'a> {
     pub task_completion_reservations:
         &'a Option<echo_agent_tools::reminders::task_completion::TaskCompletionReservations>,
     pub parent_cmd_tx: Option<&'a mpsc::UnboundedSender<SessionCommand>>,
+    pub parent_chat_state: Option<&'a echo_agent_chat_state::ChatStateHandle>,
     pub task_output_tool_name: &'a str,
     pub synthetic_trace_tx:
         &'a Option<mpsc::UnboundedSender<crate::upload::turn::SyntheticTurnTraceRequest>>,
@@ -436,6 +438,7 @@ pub(crate) fn inject_subagent_completed_prompt(params: InjectParams) {
         request,
         task_completion_reservations,
         parent_cmd_tx,
+        parent_chat_state,
         task_output_tool_name,
         synthetic_trace_tx,
         goal_loop_active,
@@ -461,15 +464,17 @@ pub(crate) fn inject_subagent_completed_prompt(params: InjectParams) {
     );
     let wrapped = echo_agent_tools::reminders::wrap_reminder(&message);
     let prompt_id = format!("subagent-completed-{subagent_id}");
-    let before_rx = if synthetic_trace_tx.is_some() {
-        let (before_tx, before_rx) = tokio::sync::oneshot::channel();
-        let _ = cmd_tx.send(SessionCommand::CopyFile {
-            respond_to: before_tx,
+    let trace = synthetic_trace_tx
+        .as_ref()
+        .zip(parent_chat_state)
+        .map(|(trace_tx, chat_state)| {
+            let registration = chat_state.begin_prompt_trace(&prompt_id);
+            let (before_tx, before_rx) = tokio::sync::oneshot::channel();
+            let _ = cmd_tx.send(SessionCommand::CopyFile {
+                respond_to: before_tx,
+            });
+            (trace_tx, registration, before_rx)
         });
-        Some(before_rx)
-    } else {
-        None
-    };
     let (respond_to, completion_rx) = tokio::sync::oneshot::channel();
     let prompt_blocks = vec![acp::ContentBlock::Text(acp::TextContent::new(wrapped))];
     if cmd_tx
@@ -497,13 +502,13 @@ pub(crate) fn inject_subagent_completed_prompt(params: InjectParams) {
         }
         return;
     }
-    if let Some(trace_tx) = synthetic_trace_tx {
+    if let Some((trace_tx, registration, before_session_copy_rx)) = trace {
         let _ = trace_tx.send(crate::upload::turn::SyntheticTurnTraceRequest {
             session_id: acp::SessionId::new(request.parent_session_id.clone()),
             prompt_id,
+            registration,
             completion_rx,
-            before_session_copy_rx: before_rx
-                .expect("before_rx set when synthetic_trace_tx is Some"),
+            before_session_copy_rx,
         });
     }
 }

@@ -2358,6 +2358,7 @@ async fn handle_synthetic_turn_trace(
     agent_ref: LocalRef<MvpAgent>,
     request: crate::upload::turn::SyntheticTurnTraceRequest,
 ) {
+    let _registration = request.registration;
     use crate::session::SessionCommand;
     use crate::upload::turn::{UploadWait, complete_prompt_trace, spawn_upload_task};
     let turn_started_at = chrono::Utc::now().to_rfc3339();
@@ -2517,6 +2518,7 @@ async fn handle_synthetic_turn_trace(
             .session_handle
             .cmd_tx
             .send(SessionCommand::TakeTurnMessages {
+                prompt_id: request.prompt_id.clone(),
                 respond_to: tx,
             })
             .is_ok()

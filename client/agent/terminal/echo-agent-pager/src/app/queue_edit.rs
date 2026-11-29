@@ -7,25 +7,35 @@
 //!
 //! Stash invariant: `stashed_prompt` is set exactly once on entry
 //! (`enter_queue_edit`) and `take()`n exactly once on exit —
-//! `exit_editing_mode` is the sole restore owner: every exit (including
-//! lost-row cancel) restores the draft exactly once.
+//! Every exit restores the pre-edit draft exactly once. If the editable row
+//! disappeared, any unsaved changes are also available as a separate draft.
 //!
 //! A dirty pane switch is blocked and never arms the undrawn `EditConfirm`
 //! modal, which would otherwise capture all input invisibly.
 
 use crossterm::event::{KeyCode, KeyEvent};
+use tokio::time::Instant;
 
 use crate::key;
 use crate::views::modal::{ActiveModal, EditConfirmResult, ModalConfirmation};
 use crate::views::queue_pane::QueueRowRef;
 
-use super::actions::Action;
-use super::agent_view::{AgentPane, AgentView, PromptInputMode};
+use super::actions::{Action, Effect};
+use super::agent_view::{AgentPane, AgentView, PromptInputMode, PromptStashEntry, StashCause};
 use super::app_view::InputOutcome;
 
 /// Toast for an edit attempted on an optimistic queue row whose enqueue RPC has not confirmed.
 /// Shared by the keyboard and mouse edit paths, which both funnel through `enter_queue_edit`.
 pub(in crate::app) const STILL_QUEUEING_TOAST: &str = "Still queueing, try again in a moment";
+
+// Allow multiple retries before the Runtime expires a ten-minute hold.
+const HOLD_RENEW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[derive(Clone, Copy)]
+pub(crate) struct QueueEditLease {
+    id: uuid::Uuid,
+    pub(crate) renew_at: Instant,
+}
 
 /// State of the prompt widget's editing context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,11 +320,16 @@ impl AgentView {
             };
             self.set_active_pane(AgentPane::Prompt, false);
             if let (Some(sid), Some(session_id)) = (server_id, self.session.session_id.clone()) {
-                self.pending_effects
-                    .push(crate::app::actions::Effect::QueueHoldEdit {
-                        session_id,
-                        id: sid,
-                    });
+                let id = uuid::Uuid::new_v4();
+                self.queue_edit_lease = Some(QueueEditLease {
+                    id,
+                    renew_at: Instant::now() + HOLD_RENEW_INTERVAL,
+                });
+                self.pending_effects.push(Effect::QueueHoldEdit {
+                    session_id,
+                    id: sid,
+                    lease_id: Some(id),
+                });
             }
         } else {
             // The row left the mirror between selection and keypress, so there is nothing to edit.
@@ -379,6 +394,25 @@ impl AgentView {
         match server_id {
             Some(server_id) => {
                 let new_text = self.prompt.text().to_string();
+                let lease_id = self.queue_edit_lease.map(|lease| lease.id);
+                if self.queue_acknowledges_edits
+                    && let Some(session_id) = self.session.session_id.clone()
+                {
+                    let draft = PromptStashEntry {
+                        prompt: self.prompt.stash(),
+                        input_mode: self.prompt_input_mode,
+                        cause: StashCause::Chord,
+                    };
+                    self.exit_editing_mode_keeping_hold();
+                    self.pending_effects.push(Effect::QueueEdit {
+                        session_id,
+                        id: server_id,
+                        new_text,
+                        lease_id,
+                        draft: Some(draft),
+                    });
+                    return InputOutcome::Changed;
+                }
                 // Server-origin row: route the edit through the agent (LWW); the
                 // rebroadcast updates every client's mirror, so don't mutate
                 // locally. Keep the hold until the edit lands — see
@@ -387,6 +421,7 @@ impl AgentView {
                 InputOutcome::Action(Action::QueueEditShared {
                     id: server_id,
                     new_text,
+                    lease_id,
                 })
             }
             None => {
@@ -555,26 +590,72 @@ impl AgentView {
         }
     }
 
-    /// Exit a server-origin queue edit whose row vanished, restoring the pre-edit draft.
-    pub(crate) fn cancel_editing_queued_for_lost_row(&mut self) {
-        if !matches!(
-            self.prompt_mode,
-            PromptMode::EditingQueued {
-                server_id: Some(_),
-                ..
-            }
-        ) {
-            return;
+    pub(crate) fn renew_queue_edit_hold(&mut self, now: Instant) -> Option<Effect> {
+        let mut lease = self.queue_edit_lease?;
+        if now < lease.renew_at {
+            return None;
         }
-        // Restore the pre-edit draft; keeping the orphaned edit text would look
-        // "duplicated" (the row is now the running turn). A concurrent-removal edit is lost.
-        self.exit_editing_mode();
-        self.show_toast("Queued prompt is no longer in the queue");
+        self.queue_edit_lease = None;
+        let PromptMode::EditingQueued {
+            server_id: Some(id),
+            ..
+        } = &self.prompt_mode else {
+            return None;
+        };
+        let session_id = self.session.session_id.clone()?;
+        lease.renew_at = now + HOLD_RENEW_INTERVAL;
+        self.queue_edit_lease = Some(lease);
+        Some(Effect::QueueHoldEdit {
+            session_id,
+            id: id.clone(),
+            lease_id: Some(lease.id),
+        })
+    }
+
+    /// Keep changed text when the server removes or starts the row during an edit.
+    pub(crate) fn cancel_editing_queued_for_lost_row(&mut self) {
+        let PromptMode::EditingQueued {
+            server_id: Some(_),
+            original,
+            ..
+        } = &self.prompt_mode else {
+            return;
+        };
+        let input_mode = self.prompt_input_mode;
+        // An interaction card may own the live composer. Replace its saved
+        // draft in place so the question or approval input stays untouched.
+        let parked_draft = self
+            .plan_approval_view
+            .as_mut()
+            .map(|view| &mut view.stashed_prompt)
+            .or(self.permission_stashed_prompt.as_mut())
+            .or_else(|| {
+                self.question_view
+                    .as_mut()
+                    .map(|view| &mut view.stashed_prompt)
+            })
+            .or_else(|| self.elicitation_view.as_mut()?.stashed_prompt.as_mut());
+        let edited = if let Some(parked) = parked_draft {
+            let changed = parked.text.as_str() != original.as_str() || !parked.images.is_empty();
+            let edit = std::mem::replace(parked, self.stashed_prompt.take().unwrap_or_default());
+            self.clear_queue_edit_mode();
+            changed.then_some(edit)
+        } else {
+            let changed = self.prompt.text() != original.as_str() || !self.prompt.images.is_empty();
+            let edit = changed.then(|| self.prompt.stash());
+            self.exit_editing_mode_keeping_hold();
+            edit
+        };
+        if let Some(draft) = edited.filter(|draft| !draft.is_effectively_empty()) {
+            self.recover_queue_edit(draft, input_mode);
+        } else {
+            self.show_toast("Queued prompt is no longer in the queue");
+        }
     }
 
     /// Exit editing mode: restore stashed text, clear mode, focus queue pane.
     /// No-op unless `EditingQueued`. The default exit; releases the
-    /// server-side combine hold (cancel, lost-row, modal paths).
+    /// server-side combine hold (cancel and modal paths).
     ///
     /// Always resets `prompt_input_mode` to `Normal` so it doesn't leak
     /// into subsequent normal prompt entry.
@@ -607,6 +688,7 @@ impl AgentView {
                 .push(crate::app::actions::Effect::QueueReleaseEdit {
                     session_id,
                     id: sid.clone(),
+                    lease_id: self.queue_edit_lease.map(|lease| lease.id),
                 });
         }
         let stash = self.stashed_prompt.take().unwrap_or_default();
@@ -616,14 +698,7 @@ impl AgentView {
 
     /// Shared tail of every edit exit — stash policy stays with the callers.
     fn finish_editing_exit(&mut self) {
-        self.prompt_mode = PromptMode::Normal;
-        self.prompt_input_mode = PromptInputMode::Normal;
-        // Editing is over, so a pending EditConfirm is meaningless — left
-        // behind it would eat all input without ever rendering. Other
-        // modal variants are untouched.
-        if matches!(self.active_modal, Some(ActiveModal::EditConfirm { .. })) {
-            self.active_modal = None;
-        }
+        self.clear_queue_edit_mode();
         // Return focus to queue pane (if still visible).
         // Force=true: we just cleared editing mode, no lock to check.
         if self.queue.is_visible() {
@@ -632,12 +707,25 @@ impl AgentView {
             self.set_active_pane(AgentPane::Scrollback, true);
         }
     }
+
+    fn clear_queue_edit_mode(&mut self) {
+        self.prompt_mode = PromptMode::Normal;
+        self.queue_edit_lease = None;
+        self.prompt_input_mode = PromptInputMode::Normal;
+        // Editing is over, so a pending EditConfirm is meaningless — left
+        // behind it would eat all input without ever rendering. Other
+        // modal variants are untouched.
+        if matches!(self.active_modal, Some(ActiveModal::EditConfirm { .. })) {
+            self.active_modal = None;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use agent_client_protocol as acp;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use super::HOLD_RENEW_INTERVAL;
 
     use crate::app::actions::{Action, Effect, SharedQueueTarget};
     use crate::app::agent::AgentState;
@@ -907,7 +995,7 @@ mod tests {
 
         let outcome = agent.handle_prompt_key_for_test(&enter_key());
         match outcome {
-            InputOutcome::Action(Action::QueueEditShared { id, new_text }) => {
+            InputOutcome::Action(Action::QueueEditShared { id, new_text, .. }) => {
                 assert_eq!(id, "p1");
                 assert_eq!(new_text, "server one EDITED");
             }
@@ -1354,6 +1442,57 @@ mod tests {
         assert!(matches!(agent.prompt_mode, PromptMode::Normal));
         assert_eq!(agent.prompt.text(), "pre-edit draft");
         assert!(agent.stashed_prompt.is_none());
+        assert_eq!(
+            agent.recovered_queue_edits[0].prompt.text,
+            "replacement typed over queued row"
+        );
+        agent.prompt.set_text("");
+        agent.handle_prompt_key_for_test(&KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert_eq!(agent.prompt.text(), "replacement typed over queued row");
+        assert!(agent.recovered_queue_edits.is_empty());
+    }
+
+    #[test]
+    fn open_server_edit_renews_hold_until_the_row_leaves() {
+        let mut agent = make_running_agent();
+        let ids = agent.queue.entry_ids();
+        agent.queue.list_state.select_by_id(ids[0]);
+        let _ = agent.handle_queue_key(&edit_key(), &non_vscode_registry());
+        let lease = agent.queue_edit_lease.expect("server edit has a lease");
+        let first = lease.renew_at;
+        assert!(agent.renew_queue_edit_hold(first - HOLD_RENEW_INTERVAL / 2).is_none());
+        for round in 0..12 {
+            let now = first + HOLD_RENEW_INTERVAL * round;
+            assert!(matches!(
+                agent.renew_queue_edit_hold(now),
+                Some(Effect::QueueHoldEdit { id, lease_id: Some(id_of_lease), .. })
+                    if id == "p1" && id_of_lease == lease.id
+            ));
+        }
+        agent.prompt.set_text("unsaved queue edit");
+        agent.cancel_editing_queued_for_lost_row();
+        assert_eq!(agent.prompt.text(), "unsaved queue edit");
+        assert!(agent.queue_edit_lease.is_none());
+        assert!(agent.renew_queue_edit_hold(first + HOLD_RENEW_INTERVAL * 12).is_none());
+    }
+
+    #[test]
+    fn remote_removal_preserves_both_the_queued_edit_and_the_active_permission_reply() {
+        let mut agent = make_running_agent();
+        agent.prompt.set_text("pre-edit draft");
+        let ids = agent.queue.entry_ids();
+        agent.queue.list_state.select_by_id(ids[0]);
+        let _ = agent.handle_queue_key(&edit_key(), &non_vscode_registry());
+        agent.prompt.set_text("unsaved queue edit");
+        agent.permission_stashed_prompt = Some(agent.prompt.stash());
+        agent.prompt.set_text("permission followup");
+
+        agent.cancel_editing_queued_for_lost_row();
+
+        assert_eq!(agent.prompt.text(), "permission followup");
+        assert_eq!(agent.permission_stashed_prompt.unwrap().text, "pre-edit draft");
+        assert_eq!(agent.recovered_queue_edits[0].prompt.text, "unsaved queue edit");
+        assert!(matches!(agent.prompt_mode, PromptMode::Normal));
     }
 
     /// Idempotent: the cleanup hook is a no-op when not in `EditingQueued`
@@ -1953,7 +2092,7 @@ mod tests {
 
         let outcome = agent.handle_prompt_key_for_test(&force_interject_key());
         match outcome {
-            InputOutcome::Action(Action::QueueEditShared { id, new_text }) => {
+            InputOutcome::Action(Action::QueueEditShared { id, new_text, .. }) => {
                 assert_eq!(id, "p1");
                 assert_eq!(new_text, "ls -la EDITED");
             }
@@ -2010,7 +2149,7 @@ mod tests {
 
         let outcome = agent.handle_prompt_key_for_test(&force_interject_key());
         match outcome {
-            InputOutcome::Action(Action::QueueEditShared { id, new_text }) => {
+            InputOutcome::Action(Action::QueueEditShared { id, new_text, .. }) => {
                 assert_eq!(id, "p1");
                 assert_eq!(new_text, "server one EDITED");
             }

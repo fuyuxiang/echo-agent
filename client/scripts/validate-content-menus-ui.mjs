@@ -14,7 +14,7 @@ const geometry = locator => locator.evaluate(element => {
 });
 const fits = (r, width) => r.left >= 0 && r.right <= width + 1 && r.top >= 0 && r.bottom <= 800 && r.scrollWidth <= r.clientWidth + 1;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const width of [1280, 768, 350]) for (const theme of ["light", "dark"]) for (const font of [16, 22]) {
     const page = await browser.newPage({ viewport: { width, height: 800 } });
     page.setDefaultNavigationTimeout(60000);

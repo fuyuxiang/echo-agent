@@ -8,7 +8,7 @@ const output = mkdtempSync(join(tmpdir(), "echo-document-ui-"));
 const server = await createUiReviewServer(0, { fixture: "/scripts/fixtures/document-reading-review.tsx" });
 let browser;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   const page = await browser.newPage();
   const errors = []; page.on("pageerror", e => errors.push(e.message));
   const port = server.httpServer.address().port;

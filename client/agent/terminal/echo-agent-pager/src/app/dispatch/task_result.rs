@@ -549,6 +549,15 @@ pub(super) fn dispatch_task_result(result: TaskResult, app: &mut AppView) -> Vec
             }
             vec![]
         }
+        TaskResult::QueueEditSaveFinished { session_id, rejected_draft } => {
+            if let Some(draft) = rejected_draft
+                && !draft.prompt.is_effectively_empty()
+                && let Some(agent) = find_agent_by_session_id(&mut app.agents, &session_id.0)
+            {
+                agent.recover_queue_edit(draft.prompt, draft.input_mode);
+            }
+            vec![]
+        }
         TaskResult::CancelComplete => {
             tracing::trace!("Cancel notification sent successfully");
             vec![]

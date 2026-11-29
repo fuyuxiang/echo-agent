@@ -825,6 +825,7 @@ pub struct AgentView {
     /// edit handlers read it to route remove/reorder by origin. Empty unless a
     /// plain prompt was queued server-side while a turn was running.
     pub shared_queue: Vec<crate::app::prompt_queue::QueueEntryWire>,
+    pub(crate) queue_acknowledges_edits: bool,
     /// True when this session was opened via `session/load` (session picker
     /// resume, `/resume`, or a leader dashboard roster attach) rather than
     /// created locally — i.e. this client is *viewing* a session it did not
@@ -921,6 +922,7 @@ pub struct AgentView {
     pub active_pane: AgentPane,
     /// Current mode of the prompt widget (normal vs editing a queued prompt).
     pub prompt_mode: PromptMode,
+    pub(crate) queue_edit_lease: Option<super::queue_edit::QueueEditLease>,
     /// Current special prompt input mode (Normal/Bash/Remember).
     pub prompt_input_mode: PromptInputMode,
     /// Multiline input mode: swap Enter (insert newline) and Shift+Enter (send).
@@ -948,6 +950,7 @@ pub struct AgentView {
     pub stashed_prompt: Option<StashedPrompt>,
     /// One draft set aside for later; see [`prompt_stash`].
     pub prompt_stash: Option<PromptStashEntry>,
+    pub(crate) recovered_queue_edits: std::collections::VecDeque<PromptStashEntry>,
     /// Set by the send that consumed the user's draft this dispatch; see `note_draft_consumed`.
     pub(crate) draft_consumed: bool,
     /// Complete prompt stashed from a credit-limit-blocked turn. Used by

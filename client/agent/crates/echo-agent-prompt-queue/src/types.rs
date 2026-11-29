@@ -56,6 +56,10 @@ pub struct QueueEntryWire {
 pub struct QueueChanged {
     /// The session this queue belongs to; drives per-session fan-out routing.
     pub session_id: String,
+    /// IDs from prompt requests survive queue admission and the Runtime
+    /// acknowledges `echo.agent/queue/edit` requests.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preserves_prompt_ids: bool,
     #[serde(default)]
     pub entries: Vec<QueueEntryWire>,
     /// The prompt the actor is currently draining, `None` when no turn runs. The correlation
@@ -83,6 +87,7 @@ mod tests {
     fn queue_changed_full_round_trip() {
         let original = QueueChanged {
             session_id: "sess-42".into(),
+            preserves_prompt_ids: false,
             entries: vec![
                 QueueEntryWire {
                     id: "p1".into(),
@@ -126,6 +131,7 @@ mod tests {
     fn queue_changed_golden_wire_json() {
         let payload = QueueChanged {
             session_id: "s1".into(),
+            preserves_prompt_ids: false,
             entries: vec![QueueEntryWire {
                 id: "p1".into(),
                 version: 2,
@@ -204,6 +210,7 @@ mod tests {
     fn running_combined_texts_round_trip() {
         let original = QueueChanged {
             session_id: "s1".into(),
+            preserves_prompt_ids: false,
             entries: vec![],
             running_prompt_id: Some("p0".into()),
             running_text: Some("a\n\nb".into()),

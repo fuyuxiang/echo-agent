@@ -6,7 +6,7 @@ import { loadAttachmentPreview } from "@/lib/attachment-preview";
 import { authorizeDocumentArtifact, type TaskArtifact } from "@/lib/artifact-catalog";
 import { authorizeArtifactFile, isUnauthorizedPathError } from "@/lib/artifact-access";
 import { orgPreviewDocument } from "@/lib/org-client";
-import { captureTeamProjectOperation } from "@/lib/team-project-client";
+import type { TeamProjectOperation } from "@/lib/team-project-client";
 import { projectAssetsUse } from "@/lib/agent-client";
 import { flushProjectPersistence, type ProjectMeta } from "@/stores/projects-store";
 import { detectPreviewKind } from "@/lib/file-kind";
@@ -15,8 +15,9 @@ import type { UnifiedAsset } from "@/lib/project-tasks";
 const FilePreview = lazy(() => import("./FilePreview").then(m => ({ default: m.FilePreview })));
 export type ProjectResource = { output: TaskArtifact; asset?: never } | { asset: UnifiedAsset; output?: never };
 
-export function ProjectResourcePreview({ project, resource, onClose, onUse, onOpenSession }: {
+export function ProjectResourcePreview({ project, resource, organization, onClose, onUse, onOpenSession }: {
   project: ProjectMeta; resource: ProjectResource; onClose: () => void;
+  organization?: TeamProjectOperation;
   onUse: (resource: ProjectResource) => Promise<void>; onOpenSession?: (id: string, cwd?: string) => void;
 }) {
   const focus = useModalFocus<HTMLDivElement>(true, onClose);
@@ -32,9 +33,10 @@ export function ProjectResourcePreview({ project, resource, onClose, onUse, onOp
     void (async () => {
       if (resource.output) { await authorizeDocumentArtifact(resource.output.sessionId, resource.output); return loadAttachmentPreview(resource.output.canonicalPath ?? resource.output.path, resource.output.cwd); }
       if (resource.asset.remote) {
-        const identity = captureTeamProjectOperation();
-        const result = await orgPreviewDocument(resource.asset.remote.id, false, ["markdown", "code", "text"].includes(detectPreviewKind(name)) ? "txt" : "binary", name);
-        identity.assertCurrent();
+        if (!organization) throw new Error("共享资料所属账号未确认，请重新打开预览");
+        organization.assertCurrent();
+        const result = await orgPreviewDocument(resource.asset.remote.id, false, ["markdown", "code", "text"].includes(detectPreviewKind(name)) ? "txt" : "binary", name, organization.expectedGeneration);
+        organization.assertCurrent();
         return result.content;
       }
       if (!resource.asset.local?.path) throw new Error("文件副本不可用，请重新添加");
@@ -43,10 +45,10 @@ export function ProjectResourcePreview({ project, resource, onClose, onUse, onOp
       return loadAttachmentPreview(resource.asset.local.path);
     })().then(value => { if (active) setContent(value); }).catch(e => { if (active) { setError(String(e).replace(/^Error:\s*/, "")); setUnauthorized(!!resource.output && isUnauthorizedPathError(e)); } });
     return () => { active = false; };
-  }, [project.id, resource, name, attempt]);
+  }, [project.id, resource, name, attempt, organization]);
   const use = async () => {
     if (operation.current) return; operation.current = true; setBusy(true); setError("");
-    try { await onUse(resource); } catch (e) { setError(String(e).replace(/^Error:\s*/, "")); }
+    try { organization?.assertCurrent(); await onUse(resource); } catch (e) { setError(String(e).replace(/^Error:\s*/, "")); }
     finally { operation.current = false; setBusy(false); }
   };
   const sourceSessionId = resource.output?.sessionId ?? resource.asset?.local?.sourceSessionId;

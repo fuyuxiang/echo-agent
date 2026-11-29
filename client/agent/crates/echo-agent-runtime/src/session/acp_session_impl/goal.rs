@@ -174,6 +174,11 @@ impl SessionActor {
     }
 
     async fn verify_goal_candidate(&self) {
+        let trace_prompt_id = self
+            .current_prompt_id
+            .lock()
+            .expect("current_prompt_id mutex poisoned")
+            .clone();
         use crate::session::goal_classifier::GoalClassifierOutcome;
         let policy = self.resolve_goal_classifier_policy();
         if !policy.enabled {
@@ -204,8 +209,12 @@ impl SessionActor {
                     snapshot.verifying_in_flight = false;
                 }
             });
-            self.run_verification_stage_for_drain(attempt, policy.max_runs)
-                .await
+            self.run_verification_stage_for_drain(
+                attempt,
+                policy.max_runs,
+                trace_prompt_id.as_deref(),
+            )
+            .await
         };
         if self.goal_tracker.lock().status()
             != Some(crate::session::goal_tracker::GoalStatus::Active)
@@ -225,8 +234,14 @@ impl SessionActor {
             return;
         }
         let notify = self.goal_notify_sender();
-        self.apply_classifier_outcome(&policy, attempt, outcome, &notify)
-            .await;
+        self.apply_classifier_outcome(
+            &policy,
+            attempt,
+            outcome,
+            &notify,
+            trace_prompt_id.as_deref(),
+        )
+        .await;
     }
 
     fn reserve_classifier_attempt_slot(&self, policy: &GoalClassifierPolicy) -> Option<u32> {
@@ -244,6 +259,7 @@ impl SessionActor {
         attempt: u32,
         outcome: crate::session::goal_classifier::GoalClassifierOutcome,
         notify: &crate::session::goal_orchestrator::GoalNotifySender,
+        trace_prompt_id: Option<&str>,
     ) {
         use crate::session::goal_classifier::GoalClassifierOutcome;
         use crate::session::goal_tracker::GoalClassifierVerdict;
@@ -263,7 +279,8 @@ impl SessionActor {
                     tracker.complete();
                     notify.emit_goal_updated(&mut tracker, tokens_used, finished);
                 }
-                self.maybe_run_goal_summarizer(attempt).await;
+                self.maybe_run_goal_summarizer(attempt, trace_prompt_id)
+                    .await;
             }
             GoalClassifierOutcome::NotAchieved {
                 details_path,
@@ -308,7 +325,8 @@ impl SessionActor {
                             )
                         });
                 if let Some(consecutive) = claimed {
-                    self.maybe_run_goal_strategist(attempt, consecutive).await;
+                    self.maybe_run_goal_strategist(attempt, consecutive, trace_prompt_id)
+                        .await;
                 }
                 notify.emit_goal_updated(&mut self.goal_tracker.lock(), tokens_used, finished);
             }
@@ -454,6 +472,7 @@ impl SessionActor {
         &self,
         attempt: u32,
         max_runs: u32,
+        trace_prompt_id: Option<&str>,
     ) -> crate::session::goal_classifier::GoalClassifierOutcome {
         use crate::session::events::GoalClassifierFailOpenReason;
         use crate::session::goal_classifier::{
@@ -594,7 +613,7 @@ impl SessionActor {
                 parent_session_id: self.session_id_string(),
                 parent_prompt_id,
                 cwd: Some(self.tool_context.cwd.as_str().to_owned()),
-                trace_sink: Some((self.chat_state_handle.clone(), task_tool_name)),
+                trace_sink: self.goal_trace_sink(trace_prompt_id, task_tool_name),
                 skeptic_overrides,
                 events: Some(self.events.writer()),
             });
@@ -624,7 +643,7 @@ impl SessionActor {
         };
 
         let result = run_verification_stage(spawner, inputs, &|e| self.events.emit(e)).await;
-        self.chat_state_handle.flush_harness_trace_turn();
+        self.flush_goal_trace_phase(trace_prompt_id);
         if result.panel_ran
             && let Some(o) = self.goal_tracker.lock().snapshot_mut()
         {
@@ -1560,12 +1579,12 @@ impl SessionActor {
                          progress); update_goal has no effect."
                     .to_string(),
             };
-            for (_input, ack_tx) in extra {
-                send_ack(ack_tx, reject());
+            for envelope in extra {
+                send_ack(envelope.respond_to, reject());
             }
             if let Some(rx) = self.goal_update_rx.borrow_mut().as_mut() {
-                while let Ok((_input, ack_tx)) = rx.try_recv() {
-                    send_ack(ack_tx, reject());
+                while let Ok(envelope) = rx.try_recv() {
+                    send_ack(envelope.respond_to, reject());
                 }
             }
             return;
@@ -1591,7 +1610,11 @@ impl SessionActor {
         let mut cap_dropped: u32 = 0;
         let mut auto_paused_mid_drain = false;
         for source in cmds {
-            let (cmd, ack_tx) = source.into_parts();
+            let (completion, ack_tx) = source.into_parts();
+            let DeferredGoalCompletion {
+                input: cmd,
+                prompt_id: trace_prompt_id,
+            } = completion;
             if auto_paused_mid_drain {
                 cap_dropped = cap_dropped.saturating_add(1);
                 try_send_ack(
@@ -1772,7 +1795,10 @@ impl SessionActor {
                             },
                         );
                     }
-                    q.push_back(cmd);
+                    q.push_back(DeferredGoalCompletion {
+                        input: cmd,
+                        prompt_id: trace_prompt_id,
+                    });
                     u32::try_from(q.len()).unwrap_or(u32::MAX)
                 };
                 self.events.emit(
@@ -1886,8 +1912,12 @@ impl SessionActor {
                         o.verifying_in_flight = false;
                     }
                 });
-                self.run_verification_stage_for_drain(attempt, policy.max_runs)
-                    .await
+                self.run_verification_stage_for_drain(
+                    attempt,
+                    policy.max_runs,
+                    trace_prompt_id.as_deref(),
+                )
+                .await
             };
 
             let status_changed = self.goal_tracker.lock().status()
@@ -1913,7 +1943,13 @@ impl SessionActor {
             slot_guard.disarm();
 
             let ack = self
-                .apply_classifier_outcome_legacy(&policy, attempt, outcome, &notify)
+                .apply_classifier_outcome_legacy(
+                    &policy,
+                    attempt,
+                    outcome,
+                    &notify,
+                    trace_prompt_id.as_deref(),
+                )
                 .await;
             if !auto_paused_mid_drain && self.goal_is_paused() {
                 auto_paused_mid_drain = true;
@@ -2033,6 +2069,7 @@ impl SessionActor {
         attempt: u32,
         outcome: crate::session::goal_classifier::GoalClassifierOutcome,
         notify: &crate::session::goal_orchestrator::GoalNotifySender,
+        trace_prompt_id: Option<&str>,
     ) -> echo_agent_tools::implementations::echo_agent_build::update_goal::UpdateGoalAck {
         use crate::session::goal_classifier::GoalClassifierOutcome;
         use crate::session::goal_tracker::GoalClassifierVerdict;
@@ -2061,7 +2098,8 @@ impl SessionActor {
                     notify.emit_goal_updated(&mut tracker, tokens_used, finished_marginal);
                     details_path
                 };
-                self.maybe_run_goal_summarizer(attempt).await;
+                self.maybe_run_goal_summarizer(attempt, trace_prompt_id)
+                    .await;
                 UpdateGoalAck::ClassifierAchieved { details_path }
             }
             GoalClassifierOutcome::NotAchieved {
@@ -2113,8 +2151,12 @@ impl SessionActor {
                             )
                         });
                 if let Some(consecutive_not_achieved) = claimed {
-                    self.maybe_run_goal_strategist(attempt, consecutive_not_achieved)
-                        .await;
+                    self.maybe_run_goal_strategist(
+                        attempt,
+                        consecutive_not_achieved,
+                        trace_prompt_id,
+                    )
+                    .await;
                 }
                 notify.emit_goal_updated(
                     &mut self.goal_tracker.lock(),

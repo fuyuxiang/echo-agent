@@ -288,7 +288,7 @@ pub(crate) struct ChannelSpawner {
     pub(crate) cwd: Option<String>,
     /// Trace-artifact sink + resolved `task` tool name; `None` disables
     /// recording. See [`super::goal_classifier::record_subagent_trace`].
-    pub(crate) trace_sink: Option<(echo_agent_chat_state::ChatStateHandle, String)>,
+    pub(crate) trace_sink: Option<crate::session::goal_classifier::GoalTraceSink>,
     /// Resolved per-role model+toolset override. Default (inherit) keeps the
     /// historic `::default()` spawn behavior.
     pub(crate) role_override: RoleSpawnOverride,

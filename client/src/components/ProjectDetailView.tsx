@@ -17,7 +17,7 @@ import { useProjectWorkspace, type CheckedProjectSnapshot } from "@/lib/use-proj
 import { useSharedProjectId, projectSharingAccount } from "@/lib/project-sharing";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
-import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, projectCollaborationCapabilities, PROJECT_DELETED_MESSAGE, teamProjectRequest, type TeamProjectSnapshot, type StartTeamWork, type OpenTeamExecution } from "@/lib/team-project-client";
+import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, projectCollaborationCapabilities, PROJECT_DELETED_MESSAGE, teamProjectRequest, type TeamProjectSnapshot, type TeamProjectOperation, type StartTeamWork, type OpenTeamExecution } from "@/lib/team-project-client";
 import { findModelDisplayName } from "@/lib/model-presentation";
 import { PageToolbar } from "./PageToolbar";
 import { useSessionsStore } from "@/stores/sessions-store";
@@ -148,17 +148,29 @@ export function ProjectDetailView({
   const [selectedTaskId, setSelectedTaskId] = useState<string>();
   const [assetFilter, setAssetFilter] = useState<"all" | "reference" | "output">("all");
   const [addFilesRequested, setAddFilesRequested] = useState(false);
-  const [resource, setResource] = useState<ProjectResource>();
+  const [resourceSelection, setResource] = useState<{
+    value: ProjectResource; scope: string; organization?: { boundary: number; operation: TeamProjectOperation };
+  }>();
   const [decisionsOpen, setDecisionsOpen] = useState(false);
   const [automationsOpen, setAutomationsOpen] = useState(false);
   const [questionsOpen, setQuestionsOpen] = useState(false);
   const [localFocus, setLocalFocus] = useState(0);
   const sharedId = useSharedProjectId(live);
   const sharingAccount = useOrgSessionStore(state => projectSharingAccount(state.session));
+  const organizationBoundary = useOrgSessionStore(state => state.boundaryRevision);
   const deletedSharedId = live.deletedSharedProjects?.[sharingAccount];
   const sharingDeleted = !sharedId && Boolean(deletedSharedId);
   const scopeKey = `${live.id}:${sharingAccount}:${sharedId ?? ""}`;
   const currentScope = useRef(scopeKey); currentScope.current = scopeKey;
+  const resource = resourceSelection?.scope === scopeKey
+    && (!resourceSelection.organization || resourceSelection.organization.boundary === organizationBoundary)
+    ? resourceSelection : undefined;
+  const openResource = (value: ProjectResource) => {
+    const remote = Boolean(value.asset?.remote);
+    if (remote && organizationBoundary !== useOrgSessionStore.getState().boundaryRevision) return;
+    setResource({ value, scope: scopeKey, organization: remote
+      ? { boundary: organizationBoundary, operation: captureTeamProjectOperation() } : undefined });
+  };
   useEffect(() => { setResource(undefined); setSettingsOpen(false); setDecisionsOpen(false); setAutomationsOpen(false); setQuestionsOpen(false); setSelectedTaskId(undefined); }, [scopeKey]);
   useEffect(() => {
     // Upgrade the old localStorage association without modifying any source data.
@@ -451,16 +463,16 @@ export function ProjectDetailView({
                 <button type="button" className="pd-btn" onClick={() => setSessionStatusAttempt(attempt => attempt + 1)}>重试读取状态</button>
               </p>
             )}
-            {tab === "overview" && <ProjectOverview project={live} rows={rows} outputs={outputs} onOpenTask={openTask} onOpenOutput={output => setResource({ output })} onTasks={() => setTab("task")} onFiles={() => showFiles("output")} onAddFiles={addFiles} />}
+            {tab === "overview" && <ProjectOverview project={live} rows={rows} outputs={outputs} onOpenTask={openTask} onOpenOutput={output => openResource({ output })} onTasks={() => setTab("task")} onFiles={() => showFiles("output")} onAddFiles={addFiles} />}
             {tab === "activity" && <ProjectActivity key={scopeKey} draftScope={scopeKey} project={live} sharedId={sharedId} workspace={workspace} onOpenTask={openTask} />}
-            {tab === "task" && <ProjectTasks key={scopeKey} inlineDetails project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} models={models} defaultModelId={projectModelId} runDisabled={workItemPermissionMode === undefined} selectedTaskId={selectedTaskId} onSelectedTaskChange={setSelectedTaskId} outputs={outputs} onPreviewOutput={output => setResource({ output })}
+            {tab === "task" && <ProjectTasks key={scopeKey} inlineDetails project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} models={models} defaultModelId={projectModelId} runDisabled={workItemPermissionMode === undefined} selectedTaskId={selectedTaskId} onSelectedTaskChange={setSelectedTaskId} outputs={outputs} onPreviewOutput={output => openResource({ output })}
               executionCwd={taskCwd} onSelectExecutionWorkspace={async () => { const path = await filesystemPickDirectory(); if (path) selectWorkspace(path); }}
               onRun={onStartConversation ? (message, modelId) => runProjectConversation(message, modelId, [], false) : undefined}
               onStartTeamWork={onStartTeamWork ? (snapshot, task, modelId) => onStartTeamWork(snapshot, task, modelId, { localProjectId: live.id, options: { cwd: taskCwd ?? null, expectedPermissionMode: workItemPermissionMode!, prepareAttachments: () => prepareProjectAttachments([]) } }) : undefined} onOpenTeamExecution={onOpenTeamExecution}
               onOpenSession={onOpenProjectWorkItemSession || onOpenSession ? openProjectSession : undefined}
               onRenameSession={onRenameSession && ((sessionId, title) => onRenameSession(sessionId, title, useSessionsStore.getState().independent.find(s => s.sessionId === sessionId)?.cwd ?? live.cwd))}
               onArchiveSession={onArchiveSession && ((sessionId, archived) => onArchiveSession(sessionId, archived, useSessionsStore.getState().independent.find(s => s.sessionId === sessionId)?.cwd ?? live.cwd))} />}
-            {tab === "asset" && <><ProjectMaterials key={scopeKey} project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} selectedAssetIds={selectedAssetIds} onUseAsset={asset => { selectAsset(asset.id); setTab("overview"); setLocalFocus(n => n + 1); }} outputs={outputs} onPreview={setResource} onUseOutput={useOutput} initialFilter={assetFilter} addRequested={addFilesRequested} onAddHandled={() => setAddFilesRequested(false)} />{outputError && <p className="project-inline-error" role="alert">部分成果读取失败：{outputError}<button className="pd-btn" onClick={refreshOutputs}>重试读取成果</button></p>}</>}
+            {tab === "asset" && <><ProjectMaterials key={scopeKey} project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} selectedAssetIds={selectedAssetIds} onUseAsset={asset => { selectAsset(asset.id); setTab("overview"); setLocalFocus(n => n + 1); }} outputs={outputs} onPreview={openResource} onUseOutput={useOutput} initialFilter={assetFilter} addRequested={addFilesRequested} onAddHandled={() => setAddFilesRequested(false)} />{outputError && <p className="project-inline-error" role="alert">部分成果读取失败：{outputError}<button className="pd-btn" onClick={refreshOutputs}>重试读取成果</button></p>}</>}
           </div>
 
           {(tab === "overview" || tab === "task" && !selectedTaskId) && <div className="pd-composer-shell">
@@ -563,7 +575,7 @@ export function ProjectDetailView({
       {decisionsOpen && <ProjectDecisionsDialog project={live} sharedId={sharedId} workspace={workspace} onClose={() => setDecisionsOpen(false)} />}
       {automationsOpen && <ProjectAutomationsDialog project={live} data={automation} models={models} defaultModelId={projectModelId} onClose={() => setAutomationsOpen(false)} onOpenSession={openProjectSession} />}
       {sharedId && <ProjectQuestionsDialog open={questionsOpen} projectId={sharedId} draftKey={`project-question:${sharingAccount}:${sharedId}`} workspace={workspace} onClose={() => setQuestionsOpen(false)} />}
-      {resource && <ProjectResourcePreview key={`${sharingAccount}:${resource.output?.id ?? resource.asset?.id}`} project={live} resource={resource} onClose={() => setResource(undefined)} onUse={useResource} onOpenSession={openProjectSession} />}
+      {resource && <ProjectResourcePreview key={`${sharingAccount}:${resource.value.output?.id ?? resource.value.asset?.id}`} project={live} resource={resource.value} organization={resource.organization?.operation} onClose={() => setResource(undefined)} onUse={useResource} onOpenSession={openProjectSession} />}
       {dialog}
     </div>
   );

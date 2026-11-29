@@ -858,8 +858,10 @@ async fn a_completion_arriving_after_its_cancel_reports_nothing() {
                     },
                     structured_output: None,
                     usage: None,
+                    last_model_usage: None,
                     tool_overrides: None,
                 }),
+                std::future::ready(()),
             )
             .await;
         h.drain_turn_ends().await;
@@ -882,6 +884,7 @@ async fn a_completion_reports_its_own_cancel_reason() {
                 completion_kind: kind,
                 structured_output: None,
                 usage: None,
+                last_model_usage: None,
                 tool_overrides: None,
             })
         };
@@ -891,6 +894,7 @@ async fn a_completion_reports_its_own_cancel_reason() {
             .handle_completion(
                 "p1".into(),
                 ok(PromptCompletionKind::MaxTurnsReached { limit: 1 }),
+                std::future::ready(()),
             )
             .await;
 
@@ -910,6 +914,7 @@ async fn a_completion_reports_its_own_cancel_reason() {
                         trigger: Some(format!("ctrl_c{}", "y".repeat(2000))),
                     }),
                 }),
+                std::future::ready(()),
             )
             .await;
         h.drain_turn_ends().await;

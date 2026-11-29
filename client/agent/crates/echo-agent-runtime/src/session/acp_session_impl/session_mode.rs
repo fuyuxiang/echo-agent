@@ -520,6 +520,14 @@ impl SessionActor {
             .render_prompt(template, &extra)
             .await
     }
+    /// Apply an in-flight toggle-off once the turn that deferred it ends.
+    pub(super) fn complete_deferred_plan_exit(&self) {
+        let transitioned = self.plan_mode.lock().complete_deferred_exit();
+        if transitioned {
+            self.persist_plan_mode_state();
+        }
+    }
+
     /// Persist the current plan mode state to disk.
     ///
     /// Called after every state transition so plan mode survives

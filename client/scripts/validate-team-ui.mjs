@@ -10,7 +10,7 @@ const server = await createUiReviewServer(0, { fixture: "/scripts/fixtures/team-
 let browser;
 let chatServer;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const width of [420, 1180]) for (const theme of ["light", "dark"]) {
     const page = await browser.newPage({ viewport: { width, height: 1100 } });
     const errors = []; page.on("pageerror", (error) => errors.push(error.message));

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 fn workspace_root() -> Result<PathBuf> {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
-        .nth(3)
+        .nth(2)
         .map(|p| p.to_path_buf())
         .context("failed to resolve workspace root from CARGO_MANIFEST_DIR")
 }
@@ -35,6 +35,7 @@ fn ensure_local_pager_binary(binary: &std::path::Path) -> Result<()> {
     cmd.current_dir(workspace_root()?)
         .args([
             "build",
+            "--locked",
             "-p",
             "echo-agent-pager-bin",
             "--bin",
@@ -93,4 +94,18 @@ pub fn pager_binary() -> Result<PathBuf> {
     let binary = local_pager_binary_path()?;
     ensure_local_pager_binary(&binary)?;
     Ok(binary)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn local_pager_build_uses_the_agent_cargo_workspace() {
+        let workspace = super::workspace_root().unwrap();
+        assert!(workspace.join("Cargo.toml").is_file());
+        assert!(
+            workspace
+                .join("terminal/echo-agent-pager-bin/Cargo.toml")
+                .is_file()
+        );
+    }
 }

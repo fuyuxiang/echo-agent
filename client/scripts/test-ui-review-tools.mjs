@@ -51,6 +51,27 @@ test("an invalid explicit tools path reports the configuration error", () => {
   }
 });
 
+test("browser input validation uses the Playwright default unless CHROME_BIN is set", () => {
+  const root = mkdtempSync(join(tmpdir(), "echo-review-chromium-launch-"));
+  try {
+    const playwright = join(root, "playwright.mjs");
+    writeFileSync(playwright, `export const chromium = { launch({ executablePath }) {
+      if (executablePath !== process.env.CHROME_BIN) throw new Error('Unexpected Chromium path: ' + executablePath);
+      throw new Error('Playwright launch reached with the expected executable');
+    } };`);
+    const env = { ...process.env, PLAYWRIGHT_MODULE: playwright };
+    delete env.CHROME_BIN;
+    for (const executable of [undefined, join(root, "explicit chromium")]) {
+      if (executable) env.CHROME_BIN = executable;
+      const run = spawnSync(process.execPath, ["scripts/test-browser-inputs.mjs"], { env, encoding: "utf8" });
+      assert.equal(run.status, 1);
+      assert.match(run.stderr, /Playwright launch reached with the expected executable/);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a root installation resolves the ESM browser entry and matching PNG decoder", () => {
   const root = mkdtempSync(join(tmpdir(), "echo-review-tools-root-"));
   try {

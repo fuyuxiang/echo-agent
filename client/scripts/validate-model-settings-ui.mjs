@@ -42,7 +42,7 @@ async function capture(page, name) {
 }
 
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const [width, height, theme, font] of [[1440, 1000, "light", 13], [1024, 620, "dark", 18], [768, 900, "light", 18], [390, 640, "dark", 18]]) {
     const page = await browser.newPage({ viewport: { width, height } });
     page.setDefaultTimeout(15000);

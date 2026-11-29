@@ -114,7 +114,7 @@ async fn normal_completion_persists_turn_completed_after_buffered_delta_flush() 
                 .current_prompt_id
                 .lock()
                 .expect("current_prompt_id mutex poisoned") = Some("p1".to_string());
-            let (item, _rx) = pending_input("p1");
+            let (item, rx) = pending_input("p1");
             {
                 let mut state = actor.state.lock().await;
                 state.pending_inputs.push_back(item);
@@ -140,14 +140,15 @@ async fn normal_completion_persists_turn_completed_after_buffered_delta_flush() 
                 persistence_rx.try_recv().is_err(),
                 "the buffered delta must not be persisted before the flush"
             );
-
-            // This is the exact flush `run_session`'s completion branch performs
-            // before calling `handle_completion` (mirrors the Cancel/Shutdown
-            // arms). Removing it leaves the held delta stranded and the terminal
-            // would be the only persisted update — the ordering this PR fixes.
-            if let Some(notification) = replay_buffer.flush() {
-                actor.emit_buffered(notification).await;
-            }
+            let record_model_usage = |prompt_tokens| {
+                actor.chat_state_handle.record_last_turn_usage(
+                    echo_agent_sampling_types::TokenUsage {
+                        prompt_tokens,
+                        ..Default::default()
+                    },
+                );
+            };
+            record_model_usage(17);
 
             actor
                 .handle_completion(
@@ -159,11 +160,20 @@ async fn normal_completion_persists_turn_completed_after_buffered_delta_flush() 
                         completion_kind: PromptCompletionKind::Completed,
                         structured_output: None,
                         usage: None,
+                        last_model_usage: None,
                         tool_overrides: None,
                     }),
+                    async {
+                        if let Some(notification) = replay_buffer.flush() {
+                            actor.emit_buffered(notification).await;
+                        }
+                    },
                 )
                 .await;
 
+            record_model_usage(29);
+            let completed = rx.await.unwrap().unwrap();
+            assert_eq!(completed.last_model_usage.unwrap().prompt_tokens, 17);
             let msgs = drain_persistence(&mut persistence_rx);
 
             // The terminal is persisted with the right fields...
@@ -212,16 +222,23 @@ async fn error_completion_persists_turn_completed_with_error_detail() {
                 .current_prompt_id
                 .lock()
                 .expect("current_prompt_id mutex poisoned") = Some("p-err".to_string());
-            let (item, _rx) = pending_input("p-err");
+            let (item, rx) = pending_input("p-err");
             {
                 let mut state = actor.state.lock().await;
                 state.pending_inputs.push_back(item);
             }
+            assert!(
+                actor
+                    .chat_state_handle
+                    .mark_usage_incomplete(true, false)
+                    .await
+            );
 
             actor
                 .handle_completion(
                     "p-err".to_string(),
                     Err(acp::Error::internal_error().data("boom")),
+                    std::future::ready(()),
                 )
                 .await;
 
@@ -231,6 +248,22 @@ async fn error_completion_persists_turn_completed_with_error_detail() {
             assert_eq!(prompt_id, "p-err");
             assert_eq!(stop_reason, "error");
             assert_eq!(agent_result.as_deref(), Some("boom"));
+            let reply = rx.await.unwrap().unwrap_err();
+            let reply_usage = crate::sampling::error::prompt_usage_from_error(&reply)
+                .expect("the RPC error carries the completed turn's usage");
+            assert!(reply_usage.usage_is_incomplete);
+            let durable_usage = msgs.iter().find_map(|msg| {
+                let PersistenceMsg::Update(crate::session::storage::SessionUpdate::EchoAgent(n)) =
+                    msg
+                else {
+                    return None;
+                };
+                match &n.update {
+                    EchoAgentSessionUpdate::TurnCompleted { usage, .. } => usage.as_ref(),
+                    _ => None,
+                }
+            });
+            assert_eq!(durable_usage, Some(&reply_usage));
         })
         .await;
 }
@@ -476,8 +509,10 @@ async fn hook_denied_cancel_stamps_cancellation_category_on_turn_end() {
                         },
                         structured_output: None,
                         usage: None,
+                        last_model_usage: None,
                         tool_overrides: None,
                     }),
+                    std::future::ready(()),
                 )
                 .await;
 
@@ -572,8 +607,10 @@ async fn removed_from_queue_completion_emits_no_turn_completed() {
                         completion_kind: PromptCompletionKind::RemovedFromQueue,
                         structured_output: None,
                         usage: None,
+                        last_model_usage: None,
                         tool_overrides: None,
                     }),
+                    std::future::ready(()),
                 )
                 .await;
 
@@ -616,8 +653,10 @@ async fn unknown_prompt_completion_emits_no_turn_completed() {
                         completion_kind: PromptCompletionKind::Completed,
                         structured_output: None,
                         usage: None,
+                        last_model_usage: None,
                         tool_overrides: None,
                     }),
+                    std::future::ready(()),
                 )
                 .await;
 

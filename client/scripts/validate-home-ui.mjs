@@ -13,7 +13,7 @@ let browser;
 try {
   browser = await (await reviewChromium()).launch({
     headless: true,
-    executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    executablePath: process.env.CHROME_BIN,
   });
   for (const [width, height, theme, font] of [
     [1440, 900, "light", 13],

@@ -982,6 +982,26 @@ impl acp::Agent for MvpAgent {
             .session_handle_waiting_for_load(&arguments.session_id)
             .await
             .ok_or_else(|| acp::Error::invalid_params().data("unknown session id"))?;
+        let json_schema = arguments
+            .meta
+            .as_ref()
+            .and_then(|m| m.get("outputSchema"))
+            .cloned();
+        if json_schema.as_ref().is_some_and(|schema| !schema.is_object()) {
+            return Err(
+                acp::Error::invalid_params()
+                    .data("outputSchema must be a JSON object describing a JSON Schema"),
+            );
+        }
+        let tool_overrides_update = arguments
+            .meta
+            .as_ref()
+            .and_then(|m| m.get("toolOverrides"))
+            .map(echo_agent_sampling_types::ToolOverridesUpdate::parse)
+            .transpose()
+            .map_err(|reason| {
+                acp::Error::invalid_params().data(format!("toolOverrides: {reason}"))
+            })?;
         if self.models_manager.allowlist_excludes_all() {
             self.send_model_auto_switched(
                     &arguments.session_id,
@@ -1225,13 +1245,11 @@ impl acp::Agent for MvpAgent {
             spawn_upload_task(
                 "before_uploads",
                 async move {
-                    let before_workspace_fut = async {};
                     futures::join!(
-                    upload_session_state(&ctx, "before", session_copy_rx, UploadWait::Confirm),
-                    before_workspace_fut,
-                    upload_images(&ctx, &prompt_images),
-                    upload_plugin_state(&ctx, plugin_registry.as_deref()),
-                );
+                        upload_session_state(&ctx, "before", session_copy_rx, UploadWait::Confirm),
+                        upload_images(&ctx, &prompt_images),
+                        upload_plugin_state(&ctx, plugin_registry.as_deref()),
+                    );
                 },
             );
         }
@@ -1257,35 +1275,6 @@ impl acp::Agent for MvpAgent {
             .and_then(|m| m.get("screenMode"))
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        let json_schema = arguments
-            .meta
-            .as_ref()
-            .and_then(|m| m.get("outputSchema"))
-            .cloned();
-        if json_schema.as_ref().is_some_and(|schema| !schema.is_object()) {
-            return Err(
-                acp::Error::invalid_params()
-                    .data("outputSchema must be a JSON object describing a JSON Schema"),
-            );
-        }
-        let tool_overrides_update = match arguments
-            .meta
-            .as_ref()
-            .and_then(|m| m.get("toolOverrides"))
-        {
-            None => None,
-            Some(value) => {
-                match echo_agent_sampling_types::ToolOverridesUpdate::parse(value) {
-                    Ok(update) => Some(update),
-                    Err(reason) => {
-                        return Err(
-                            acp::Error::invalid_params()
-                                .data(format!("toolOverrides: {reason}")),
-                        );
-                    }
-                }
-            }
-        };
         let command = SessionCommand::Prompt {
             prompt_id: prompt_id.clone(),
             prompt_blocks: arguments.prompt.clone(),
@@ -1305,11 +1294,16 @@ impl acp::Agent for MvpAgent {
             persist_ack: None,
             parsed_prompt_tx,
         };
-        crate::session::helpers::host_prompt_admission::dispatch(
+        let prompt_trace = crate::session::helpers::host_prompt_admission::dispatch(
             &arguments.session_id.0,
             &prompt_id,
             arguments.meta.as_ref(),
-            || handle.cmd_tx.send(command),
+            || {
+                let registration = trace_context
+                    .as_ref()
+                    .map(|_| handle.chat_state_handle.begin_prompt_trace(&prompt_id));
+                handle.cmd_tx.send(command).map(|()| registration)
+            },
         )?
         .map_err(|e| {
             acp::Error::internal_error().data(format!("failed to dispatch prompt to session: {e}"))
@@ -1324,10 +1318,6 @@ impl acp::Agent for MvpAgent {
             .map_err(|_| {
                 acp::Error::internal_error().data("session failed to respond")
             })?;
-        let last_turn_usage_for_meta = handle
-            .chat_state_handle
-            .get_last_turn_usage()
-            .await;
         let applied_tool_overrides = stop_result
             .as_ref()
             .ok()
@@ -1425,11 +1415,12 @@ impl acp::Agent for MvpAgent {
             self.push_roster_activity_delta(&arguments.session_id, end_activity);
         }
         let resolved_model = handle.get_model_metadata().await.resolved_model_id;
-        let harness_trace_turns = {
+        let harness_trace_turns = if prompt_trace.is_some() {
             let (tx, rx) = oneshot::channel();
             if handle
                 .cmd_tx
                 .send(SessionCommand::TakeHarnessTraceTurns {
+                    prompt_id: prompt_id.clone(),
                     respond_to: tx,
                 })
                 .is_ok()
@@ -1438,8 +1429,10 @@ impl acp::Agent for MvpAgent {
             } else {
                 Vec::new()
             }
+        } else {
+            Vec::new()
         };
-        if trace_context.is_some() && !harness_trace_turns.is_empty() {
+        if !harness_trace_turns.is_empty() {
             self.upload_harness_trace_turns(
                     &arguments.session_id,
                     &handle.info,
@@ -1458,6 +1451,7 @@ impl acp::Agent for MvpAgent {
                     completion_kind,
                     structured_output,
                     usage: prompt_usage,
+                    last_model_usage,
                     tool_overrides: _,
                 } = turn_ok;
                 let subagent_refs = self
@@ -1473,6 +1467,7 @@ impl acp::Agent for MvpAgent {
                     if handle
                         .cmd_tx
                         .send(SessionCommand::TakeTurnMessages {
+                            prompt_id: prompt_id.clone(),
                             respond_to: tx,
                         })
                         .is_ok()
@@ -1883,7 +1878,6 @@ impl acp::Agent for MvpAgent {
                         );
                     }
                 }
-                let last_turn_usage = last_turn_usage_for_meta;
                 Ok(
                     acp::PromptResponse::new(stop_reason)
                         .meta(
@@ -1892,7 +1886,7 @@ impl acp::Agent for MvpAgent {
                                     prompt_id: &prompt_id,
                                     total_tokens,
                                     model_id: &model,
-                                    last_turn_usage: last_turn_usage.as_ref(),
+                                    last_turn_usage: last_model_usage.as_ref(),
                                     prompt_usage,
                                     cancellation_category,
                                     cancel_trigger,
@@ -1916,6 +1910,7 @@ impl acp::Agent for MvpAgent {
                     if handle
                         .cmd_tx
                         .send(SessionCommand::TakeTurnMessages {
+                            prompt_id: prompt_id.clone(),
                             respond_to: tx,
                         })
                         .is_ok()
@@ -2035,31 +2030,6 @@ impl acp::Agent for MvpAgent {
                         );
                     }
                 }
-                let err = if crate::sampling::error::prompt_usage_from_error(&err)
-                    .is_some()
-                {
-                    err
-                } else {
-                    let prompt_id = handle
-                        .current_prompt_id
-                        .lock()
-                        .ok()
-                        .and_then(|g| g.clone());
-                    let (tx, rx) = tokio::sync::oneshot::channel();
-                    let usage = if handle
-                        .cmd_tx
-                        .send(crate::session::commands::SessionCommand::ErrorPathUsageFallback {
-                            prompt_id,
-                            respond_to: tx,
-                        })
-                        .is_ok()
-                    {
-                        rx.await.ok().flatten()
-                    } else {
-                        None
-                    };
-                    crate::sampling::error::attach_prompt_usage(err, usage)
-                };
                 Err(err)
             }
         }
@@ -2287,6 +2257,37 @@ impl acp::Agent for MvpAgent {
                 crate::extensions::to_ext_response(
                     Ok(serde_json::json!({"ok": true})),
                 )
+            }
+            "echo.agent/queue/edit" => {
+                let params: serde_json::Value = serde_json::from_str(args.params.get())
+                    .map_err(|error| acp::Error::invalid_params().data(error.to_string()))?;
+                let session_id = params
+                    .get("sessionId")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| acp::Error::invalid_params().data("missing sessionId"))?;
+                let editor = params
+                    .get("owner")
+                    .or_else(|| params.get("clientIdentifier"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                let Some(mut command) = crate::agent::ext_parsers::parse_queue_edit_command(
+                    method.as_ref(),
+                    &params,
+                    editor,
+                ) else {
+                    return Err(acp::Error::invalid_params().data("invalid queue edit"));
+                };
+                let Some(handle) = self.resident_handle(&acp::SessionId::new(session_id)) else {
+                    return crate::extensions::to_raw_response(&serde_json::json!({ "applied": false }));
+                };
+                let (sender, response) = oneshot::channel();
+                if let SessionCommand::EditQueuedPrompt { responds_to, .. } = &mut command {
+                    *responds_to = Some(sender);
+                }
+                handle.cmd_tx.send(command).map_err(|_| acp::Error::internal_error())?;
+                let applied = response.await.map_err(|_| acp::Error::internal_error())?;
+                crate::extensions::to_raw_response(&serde_json::json!({ "applied": applied }))
             }
             "echo.agent/interject" => crate::extensions::interject::handle(self, &args).await,
             "echo.agent/feedback" | "echo.agent/feedback/dismiss" | "echo.agent/feedback/upload-trace"

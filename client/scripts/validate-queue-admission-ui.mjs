@@ -9,8 +9,10 @@ const server = await createUiReviewServer(0);
 const errors = [], evidence = [];
 let browser;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   const page = await browser.newPage();
+  // A cold Vite graph can take longer to load than the individual UI actions.
+  page.setDefaultNavigationTimeout(150_000);
   page.on("pageerror", error => errors.push(error.message));
   const state = () => page.evaluate(() => window.queueReview.state());
   const panel = page.getByRole("list", { name: "待发送队列", exact: true });

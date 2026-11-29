@@ -289,7 +289,7 @@ async function loadSessionHistory(sessionId: string, cwd: string): Promise<Sessi
     const latest = useSessionStore.getState().transcripts[sessionId];
     const live = latest?.messages.find(message => message.id === latest.streamingMessageId);
     if (!latest?.control && !latest?.pendingSendNowPromptId && (!live || live.replayed)) {
-      useSessionStore.getState().dropSessionCache(sessionId);
+      useSessionStore.getState().dropSessionCache(sessionId, { preservePlanInteractions: true });
       useSubagentStore.getState().clearSession(sessionId);
       return invoke<SessionAttachment>("agent_recover_session", { sessionId, cwd });
     }
@@ -1760,11 +1760,6 @@ export async function setPlanMode(sessionId: string, enabled: boolean): Promise<
   await invoke<void>("set_plan_mode", { sessionId, enabled });
 }
 
-/** @deprecated Kept for older callers; behavior is now idempotent set. */
-export async function togglePlanMode(sessionId: string, enabled: boolean): Promise<void> {
-  await setPlanMode(sessionId, enabled);
-}
-
 // ---------- internal reload ----------
 
 /** Hot-reload EchoAgent's view of config/skills/mcp/models. `kind` ∈
@@ -2149,8 +2144,7 @@ export async function openEchoAgentDataDir(): Promise<void> {
 
 // ---------- event subscription ----------
 
-/** Subscribe to all EchoAgent events, dispatching into the provided callbacks. */
-export async function subscribeAgentEvents(handlers: {
+export interface AgentEventHandlers {
   onUpdate?: (u: SessionUpdate & { __sessionId?: string }) => void;
   onPermission?: (p: PermissionRequest) => void;
   /** Fired when a backend-side mode switch resolves an already parked permission. */
@@ -2190,28 +2184,40 @@ export async function subscribeAgentEvents(handlers: {
    *  reasons rather than as a thrown error, so this event lets the UI show a
    *  friendly message instead of silently marking the turn complete. */
   onTurnError?: (e: TurnErrorEvent) => void;
-}): Promise<UnlistenFn> {
+}
+
+/** Attach and release the renderer's live event handlers as one subscription. */
+export async function subscribeAgentEvents(handlers: AgentEventHandlers, signal?: AbortSignal): Promise<UnlistenFn> {
   const unlisteners: UnlistenFn[] = [];
+  let disposed = false;
+  const release = async (unlisten: UnlistenFn) => {
+    try { await unlisten(); }
+    catch (error) { console.warn("failed to release an agent event listener", error); }
+  };
+  const stop = () => {
+    disposed = true;
+    signal?.removeEventListener("abort", stop);
+    unlisteners.splice(0).forEach((unlisten) => void release(unlisten));
+  };
+  if (signal?.aborted) return stop;
+  signal?.addEventListener("abort", stop, { once: true });
   const wire = async <T>(event: string, cb: ((p: T) => void) | undefined) => {
-    if (!cb) return;
-    unlisteners.push(await listen<T>(event, (e) => cb(e.payload)));
+    if (disposed || !cb) return;
+    const unlisten = await listen<T>(event, (e) => { if (!disposed) cb(e.payload); });
+    if (disposed) void release(unlisten);
+    else unlisteners.push(unlisten);
   };
 
   try {
-    if (handlers.onUpdate) {
-      unlisteners.push(
-        await listen<SessionUpdate & { sessionId?: string }>("agent://update", (e) => {
-          // Backend now tags each update with its sessionId. We forward it via
-          // a side field so the store can filter (ignore updates for sessions
-          // other than the current one — e.g. inspiration generation).
-          const { sessionId, ...update } = e.payload;
-          (update as SessionUpdate & { __sessionId?: string }).__sessionId = sessionId;
-          handlers.onUpdate!(update as SessionUpdate & { __sessionId?: string });
-        }),
-      );
-    }
-    await wire<PermissionRequest>("agent://permission", handlers.onPermission);
+    const onUpdate = handlers.onUpdate;
+    await wire<SessionUpdate & { sessionId?: string }>("agent://update", onUpdate && (payload => {
+      const { sessionId, ...update } = payload;
+      onUpdate({ ...update, __sessionId: sessionId });
+    }));
+    // A resident Runtime can issue and close a request as listeners attach.
+    // Subscribe to closure first; the pending snapshot covers missed opens.
     await wire<PermissionClosedEvent>("agent://permission-closed", handlers.onPermissionClosed);
+    await wire<PermissionRequest>("agent://permission", handlers.onPermission);
     await wire<PromptComplete>("agent://complete", handlers.onComplete);
     await wire<SessionSummaryEvent>("agent://summary", handlers.onSummary);
     await wire<TurnUsageEvent>("agent://turn-usage", handlers.onTurnUsage);
@@ -2223,23 +2229,28 @@ export async function subscribeAgentEvents(handlers: {
     await wire("agent://models-update", handlers.onModelsUpdate);
     await wire("agent://task-update", handlers.onTaskUpdate);
     await wire<AutomationUpdateEvent>("agent://automation-update", handlers.onAutomationUpdate);
-    await wire<QuestionRequest>("agent://question", handlers.onQuestion);
     await wire<QuestionClosedEvent>("agent://question-closed", handlers.onQuestionClosed);
+    await wire<QuestionRequest>("agent://question", handlers.onQuestion);
     await wire<{ reason: string }>("agent://agent-died", handlers.onAgentDied);
     await wire<SubagentLiveEvent>("agent://subagent", handlers.onSubagent);
     await wire<TurnErrorEvent>("agent://turn-error", handlers.onTurnError);
   } catch (error) {
     // Retry initialization from a clean listener set. Partial subscriptions
     // otherwise survive and duplicate updates/queue advancement on the retry.
-    unlisteners.forEach((unlisten) => unlisten());
+    stop();
     throw error;
   }
 
-  // Close the subscribe-after-emit race. Backend registries retain the typed
-  // request until its bool-ACKed resolution, so replay is safe; stores dedupe
-  // request ids when the same item was also observed live.
+  return stop;
+}
+
+/** Read after subscribing and initializing. Initializing a new Runtime can
+ * close requests owned by the old one. Stores dedupe requests seen live. */
+export async function replayPendingAgentInteractions(handlers: AgentEventHandlers, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
   try {
     const pending = await agentListPendingInteractions();
+    if (signal?.aborted) return;
     pending.permissions.forEach((request) => handlers.onPermission?.(request));
     pending.questions.forEach((request) => handlers.onQuestion?.(request));
     pending.folderTrustRequests.forEach((request) => handlers.onFolderTrust?.(request));
@@ -2254,8 +2265,6 @@ export async function subscribeAgentEvents(handlers: {
       }
     });
   } catch (error) {
-    console.warn("failed to replay pending agent interactions", error);
+    if (!signal?.aborted) console.warn("failed to replay pending agent interactions", error);
   }
-
-  return () => unlisteners.forEach((u) => u());
 }

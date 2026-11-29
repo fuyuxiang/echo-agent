@@ -13,7 +13,7 @@ async function openMemoryModels(page) {
   await page.getByRole("menuitem",{name:"记忆状态与排查",exact:true}).click();
 }
 try {
-  browser=await (await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN||"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"});
+  browser=await (await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
   const page=await browser.newPage();const errors=[];page.on("pageerror",error=>errors.push(error.message));
   page.setDefaultNavigationTimeout(60000);
   page.setDefaultTimeout(60000);
@@ -32,6 +32,7 @@ try {
       }
       for (const state of ["missing","downloading","verifying","error","ready"]) {
         await go(`surface=${surface}&theme=${theme}&retrievalModels=${state}`);
+        await page.getByRole("region", { name: "个人记忆管理", exact: true }).waitFor({ timeout: 150_000 });
         await openMemoryModels(page);
         const card=page.getByRole("region",{name:"本地语义检索"});await card.waitFor();
         if (state==="ready") await page.getByText("本地语义检索已就绪").waitFor();

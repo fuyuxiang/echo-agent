@@ -13,7 +13,7 @@ let browser, page;
 const toolEvidence = [], errors = [];
 try {
   browser = await (await reviewChromium()).launch({ headless: true,
-    executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+    executablePath: process.env.CHROME_BIN });
   page = await browser.newPage();
   page.setDefaultTimeout(15000);
   page.setDefaultNavigationTimeout(60000);

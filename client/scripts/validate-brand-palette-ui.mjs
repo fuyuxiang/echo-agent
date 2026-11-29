@@ -110,7 +110,7 @@ async function checkSelectedStates(page, kind, selector, minimum, theme) {
 try {
   server = await createUiReviewServer(0, { fixture: "/scripts/fixtures/theme-review-router.ts" });
   browser = await (await reviewChromium()).launch({ headless: true,
-    executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+    executablePath: process.env.CHROME_BIN });
   const routes = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
   const base = `${routes}/ui-surfaces`;
   const surfaces = ["controls", "home", "projects", "management-schedules", "management-experts", "management-knowledge", "organization-shell", "organization-login", "conversation", "meeting", "general", "personal-memory", "notify-channels", "model", "archived"];

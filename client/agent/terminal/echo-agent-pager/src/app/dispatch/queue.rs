@@ -1804,10 +1804,12 @@ mod tests {
             other => panic!("expected QueueClear, got {other:?}"),
         }
 
+        let lease_id = uuid::Uuid::new_v4();
         let effects = dispatch(
             Action::QueueEditShared {
                 id: "p1".into(),
                 new_text: "new body".into(),
+                lease_id: Some(lease_id),
             },
             &mut app,
         );
@@ -1817,11 +1819,14 @@ mod tests {
                     session_id,
                     id,
                     new_text,
+                    lease_id: sent_lease_id,
+                    draft: None,
                 },
             ] => {
                 assert_eq!(session_id.0.as_ref(), "test-session");
                 assert_eq!(id, "p1");
                 assert_eq!(new_text, "new body");
+                assert_eq!(*sent_lease_id, Some(lease_id));
             }
             other => panic!("expected QueueEdit, got {other:?}"),
         }

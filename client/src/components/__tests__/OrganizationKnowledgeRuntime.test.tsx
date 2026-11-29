@@ -6,6 +6,7 @@ import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-
 
 const api = vi.hoisted(() => ({ orgFetchDocument: vi.fn(), orgQaFeedback: vi.fn() }));
 vi.mock("@/lib/org-client", () => api);
+const accountId = `echoagent-org-${"a".repeat(64)}`;
 
 const answer = {
   answer: "最新口令为红枫-928。", insufficient: false, confidence: 0.95, qaEventId: "qa-live",
@@ -28,7 +29,7 @@ function nativeCompletion(output: unknown = answer, server = "echoagent_organiza
   store.applyUpdate({ sessionUpdate: "tool_call_update", __sessionId: "organization-live", toolCallId: "ask-live",
     title: `echoagent_organization_memory__${tool}`, kind: "other", status: "completed",
     rawOutput: { type: "MCP", server_name: server, tool_name: tool,
-      output: { OkayOutput: JSON.stringify(output) }, ...native },
+      output: { OkayOutput: JSON.stringify(output) }, ui_organization_account_id: accountId, ...native },
   } as never);
   store.setSession("organization-live");
   const part = useSessionStore.getState().messages.flatMap(m => m.parts).find(p => p.kind === "tool_call");
@@ -39,6 +40,7 @@ function nativeCompletion(output: unknown = answer, server = "echoagent_organiza
 describe("真实组织 MCP 完成事件到用户交互", () => {
   beforeEach(() => {
     resetOrgSessionMirror();
+    useOrgSessionStore.getState().setSession({ loggedIn: true, accountId, accountGeneration: 7 });
     useSessionStore.setState({ sessionId: null, transcripts: {}, messages: [], streaming: false,
       streamingMessageId: null, usage: {}, error: null });
     api.orgFetchDocument.mockReset().mockResolvedValue({ text: "规范完整原文" });
@@ -106,10 +108,10 @@ describe("真实组织 MCP 完成事件到用户交互", () => {
     expect(screen.getByText("最新口令为红枫-928。", { selector: ".org-tool-result__answer" })).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("button", { name: "查看原文" })[0]);
     expect(await screen.findByText("规范完整原文")).toBeInTheDocument();
-    expect(api.orgFetchDocument).toHaveBeenCalledWith("doc-1", undefined);
+    expect(api.orgFetchDocument).toHaveBeenCalledWith("doc-1", undefined, undefined, 7, accountId);
     fireEvent.click(screen.getByRole("button", { name: "有帮助" }));
     expect(await screen.findByText("感谢反馈，已记录")).toBeInTheDocument();
-    expect(api.orgQaFeedback).toHaveBeenCalledWith("qa-live", "helpful");
+    expect(api.orgQaFeedback).toHaveBeenCalledWith("qa-live", "helpful", 7, accountId);
     rerender(<><ToolCallCard tc={{ ...tc }} /><ToolCallDetailBody tc={{ ...tc }} /></>);
     expect(screen.getByText("感谢反馈，已记录")).toBeInTheDocument();
   });

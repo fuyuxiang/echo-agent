@@ -326,49 +326,17 @@ async fn cancel_before_task_completion_defers_auto_wake_until_user_prompt() {
         "is_background": true
     })
     .to_string();
-    content.enqueue_response(
-        "/v1/responses",
-        ScriptedResponse::sse(responses_api_tool_call_events(
-            "call_bg_after_cancel",
-            "run_terminal_command",
-            &bg_args,
-        )),
-    );
-    content.enqueue_response(
-        "/v1/chat/completions",
-        ScriptedResponse::sse(chat_completions_tool_call_events_with_id(
-            "call_bg_after_cancel",
-            "run_terminal_command",
-            &bg_args,
-        )),
+    let background_turn = expect_tool_turn(
+        &content,
+        "call_bg_after_cancel",
+        "run_terminal_command",
+        bg_args,
     );
 
-    let hold_started_flag = content.home().join("post_cancel_hold_started");
-    let hold_command = format!(
-        ": > {}; while true; do /bin/sleep 0.2; done",
-        hold_started_flag.display()
-    );
-    let hold_args = json!({
-        "command": hold_command,
-        "description": "ordinary turn hold"
-    })
-    .to_string();
-    content.enqueue_response(
-        "/v1/responses",
-        ScriptedResponse::sse(responses_api_tool_call_events(
-            "call_hold_after_bg",
-            "run_terminal_command",
-            &hold_args,
-        )),
-    );
-    content.enqueue_response(
-        "/v1/chat/completions",
-        ScriptedResponse::sse(chat_completions_tool_call_events_with_id(
-            "call_hold_after_bg",
-            "run_terminal_command",
-            &hold_args,
-        )),
-    );
+    // Hold the ordinary turn at the stream's terminal event. The matched
+    // turns reserve the scripted responses for foreground inference.
+    const HOLD_MARKER: &str = "ORDINARY_STREAM_BEFORE_CANCEL";
+    let mut ordinary_turn = content.expect_agent_turn_blocked("ordinary turn", HOLD_MARKER);
     content.set_response(UNWANTED_AUTO_WAKE_SENTINEL);
 
     let binary = pager_binary().expect("resolve pager binary");
@@ -397,27 +365,32 @@ async fn cancel_before_task_completion_defers_auto_wake_until_user_prompt() {
     })
     .unwrap_or_else(|| {
         panic!(
-            "background task never started\n--- non-system messages ---\n{}",
+            "background task never started\n--- matched turn ---\n{}\n--- non-system messages ---\n{}",
+            background_turn.diagnostic(),
             dump_non_system_messages(&content.request_bodies())
         )
     });
-    let follow_up_started = poll_for(Duration::from_secs(15), || {
-        hold_started_flag.exists().then_some(())
-    })
-    .is_some();
-    assert!(
-        follow_up_started,
-        "foreground hold never started\n--- non-system messages ---\n{}",
-        dump_non_system_messages(&content.request_bodies())
-    );
+    harness
+        .wait_for_text(HOLD_MARKER, Duration::from_secs(30))
+        .expect("ordinary turn is visibly streaming");
+    background_turn.assert_satisfied();
+    tokio::time::timeout(Duration::from_secs(10), ordinary_turn.wait_blocked())
+        .await
+        .expect("ordinary turn is held before completion");
 
     harness.inject_keys(keys::CTRL_C).expect("press ctrl+c");
     harness
         .wait_for_text("Turn cancelled by user", Duration::from_secs(15))
-        .expect("ordinary turn cancelled");
+        .unwrap_or_else(|error| {
+            panic!(
+                "ordinary turn cancel did not settle: {error}\n--- unified diagnostics ---\n{}",
+                unified_log_diagnostics(&content)
+            )
+        });
     harness
         .wait_for_turn_idle(Duration::from_secs(15))
         .expect("cancelled turn idle");
+    ordinary_turn.release();
     assert!(
         !harness.contains_full_text("Task completed in"),
         "background task completed before release"

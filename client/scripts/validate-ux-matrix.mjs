@@ -37,7 +37,7 @@ const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
 let browser;
 try {
   browser = await (await reviewChromium()).launch({ headless: true,
-    executablePath: process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' });
+    executablePath: process.env.CHROME_BIN });
   for (const [width, height] of sizes) for (const theme of ['light', 'dark']) for (const [name, route, params, ready] of selected) {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
     const page = await context.newPage();

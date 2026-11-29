@@ -14,6 +14,8 @@ use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
+#[cfg(unix)]
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::computer::local::cgroup::{
     CgroupGuard, CgroupMemoryConfig, MemoryMonitor, PROCESS_OOM_EXIT_CODE,
@@ -36,6 +38,12 @@ struct SpawnResult {
     process_group: crate::util::ProcessGroup,
     /// Handle for reading the state dump from fd 4 (persistent shell only).
     state_dump_handle: Option<tokio::task::JoinHandle<std::io::Result<String>>>,
+}
+
+#[cfg(unix)]
+struct ShellInitialization {
+    snapshot: Option<super::static_shell::StaticShellSnapshot>,
+    login_env: Option<HashMap<String, String>>,
 }
 
 const READ_BUFFER_SIZE: usize = 8192;
@@ -561,6 +569,11 @@ struct LocalTerminalActor {
 
     #[cfg(unix)]
     login_env: Option<HashMap<String, String>>,
+
+    /// Optional work started before the first command. Task controls never
+    /// need this result, and dropping the actor aborts outstanding probes.
+    #[cfg(unix)]
+    shell_warmup: Option<AbortOnDropHandle<ShellInitialization>>,
 }
 
 impl LocalTerminalActor {
@@ -602,6 +615,8 @@ impl LocalTerminalActor {
             static_shell: None,
             #[cfg(unix)]
             login_env: None,
+            #[cfg(unix)]
+            shell_warmup: None,
         }
     }
 
@@ -624,14 +639,12 @@ impl LocalTerminalActor {
         }
 
         #[cfg(unix)]
-        if self.login_shell_capture && login_env_capture_enabled() {
-            self.ensure_static_shell_initialized(cwd).await;
-            return self.spawn_static_command(command, cwd, env).await;
-        }
-
-        #[cfg(unix)]
-        if self.login_env.is_none() {
-            self.login_env = Some(capture_login_env().await);
+        {
+            let needs_snapshot = self.login_shell_capture && login_env_capture_enabled();
+            self.ensure_nonpersistent_shell(cwd, needs_snapshot).await;
+            if needs_snapshot {
+                return self.spawn_static_command(command, cwd, env).await;
+            }
         }
 
         #[cfg(unix)]
@@ -655,30 +668,70 @@ impl LocalTerminalActor {
     }
 
     #[cfg(unix)]
-    async fn ensure_static_shell_initialized(&mut self, cwd: &std::path::Path) {
-        if self.static_shell.is_some() && self.login_env.is_some() {
+    fn start_shell_warmup(&mut self, cwd: PathBuf) {
+        if self.persistent_shell || self.shell_warmup.is_some() {
             return;
         }
+        let snapshot =
+            self.login_shell_capture && login_env_capture_enabled() && self.static_shell.is_none();
+        let login_env = self.login_env.is_none();
+        if snapshot || login_env {
+            self.shell_warmup = Some(AbortOnDropHandle::new(tokio::spawn(async move {
+                Self::initialize_shell(&cwd, snapshot, login_env).await
+            })));
+        }
+    }
+
+    #[cfg(unix)]
+    async fn ensure_nonpersistent_shell(&mut self, cwd: &std::path::Path, needs_snapshot: bool) {
+        if let Some(warmup) = self.shell_warmup.take() {
+            match warmup.await {
+                Ok(initialization) => self.apply_shell_initialization(initialization),
+                Err(error) => tracing::warn!(%error, "terminal shell warm-up did not finish"),
+            }
+        }
+        let snapshot = needs_snapshot && self.static_shell.is_none();
+        let login_env = self.login_env.is_none();
+        if snapshot || login_env {
+            let initialization = Self::initialize_shell(cwd, snapshot, login_env).await;
+            self.apply_shell_initialization(initialization);
+        }
+    }
+
+    #[cfg(unix)]
+    async fn initialize_shell(
+        cwd: &std::path::Path,
+        snapshot: bool,
+        login_env: bool,
+    ) -> ShellInitialization {
         let (snapshot, login_env) = tokio::join!(
             async {
-                if self.static_shell.is_none() {
+                if snapshot {
                     Some(super::static_shell::StaticShellSnapshot::init(cwd).await)
                 } else {
                     None
                 }
             },
             async {
-                if self.login_env.is_none() {
+                if login_env {
                     Some(capture_login_env().await)
                 } else {
                     None
                 }
             }
         );
-        if let Some(snapshot) = snapshot {
+        ShellInitialization {
+            snapshot,
+            login_env,
+        }
+    }
+
+    #[cfg(unix)]
+    fn apply_shell_initialization(&mut self, initialization: ShellInitialization) {
+        if let Some(snapshot) = initialization.snapshot {
             self.static_shell = Some(snapshot);
         }
-        if let Some(env) = login_env {
+        if let Some(env) = initialization.login_env {
             self.login_env = Some(env);
         }
     }
@@ -987,14 +1040,7 @@ impl LocalTerminalActor {
             }
             TerminalCommand::WarmShell { cwd } => {
                 #[cfg(unix)]
-                if self.persistent_shell {
-                    // Cursor's persistent shell initializes lazily on first
-                    // command; warming is only for the static capture path.
-                } else if self.login_shell_capture && login_env_capture_enabled() {
-                    self.ensure_static_shell_initialized(&cwd).await;
-                } else if self.login_env.is_none() {
-                    self.login_env = Some(capture_login_env().await);
-                }
+                self.start_shell_warmup(cwd);
                 #[cfg(not(unix))]
                 let _ = cwd;
             }
@@ -1926,6 +1972,10 @@ impl LocalTerminalActor {
     }
 
     async fn shutdown_all(&mut self) {
+        #[cfg(unix)]
+        {
+            self.shell_warmup = None;
+        }
         for (_, process) in self.processes.iter_mut() {
             send_sigkill_to_group(process);
             // Abort the state dump reader so its spawn_blocking thread
@@ -3472,6 +3522,86 @@ mod tests {
             owner_session_id: None,
             description: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn warming_login_shell_does_not_block_task_controls() {
+        const FIXTURE: &str = "ECHO_TERMINAL_WARMUP_FIXTURE";
+        if let Some(home) = std::env::var_os(FIXTURE) {
+            let home = PathBuf::from(home);
+            let backend = LocalTerminalBackend::new();
+            backend.warm_shell(&home).await;
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while !home.join("warm-started").is_file() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .expect("shell warm-up should reach the isolated rc file");
+
+            let listed = tokio::time::timeout(Duration::from_secs(1), backend.list_tasks()).await;
+            std::fs::write(home.join("warm-release"), "").unwrap();
+            assert!(
+                listed
+                    .expect("task controls must stay responsive during shell warm-up")
+                    .is_empty()
+            );
+
+            let mut request = make_request("printf %s \"$ECHO_WARMUP_TEST_VALUE\"");
+            request.working_directory = home.clone();
+            request.output_file = home.join("terminal-output");
+            let result = backend.run(request).await.unwrap();
+            assert_eq!(result.exit_code, Some(0));
+            assert_eq!(result.combined_output, "ready");
+            assert_eq!(
+                std::fs::read_to_string(home.join("warm-started"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                2,
+                "the first command must reuse the warm login and snapshot probes"
+            );
+            return;
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".bashrc"),
+            r#"
+echo started >> "$HOME/warm-started"
+deadline=$((SECONDS + 10))
+while [ ! -f "$HOME/warm-release" ] && [ "$SECONDS" -lt "$deadline" ]; do
+    /bin/sleep 0.05
+done
+export ECHO_WARMUP_TEST_VALUE=ready
+"#,
+        )
+        .unwrap();
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "computer::local::terminal::tests::warming_login_shell_does_not_block_task_controls",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home.path())
+            .env("SHELL", "/bin/bash")
+            .env(FIXTURE, home.path())
+            .kill_on_drop(true);
+        #[allow(clippy::disallowed_methods)]
+        let output = tokio::time::timeout(Duration::from_secs(20), child.output())
+            .await
+            .expect("the isolated terminal regression must finish")
+            .unwrap();
+        assert!(
+            output.status.success() && home.path().join("warm-release").is_file(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[tokio::test]

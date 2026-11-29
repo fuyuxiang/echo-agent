@@ -72,6 +72,18 @@ ripgrep asset for macOS, Linux, or Windows, verify its SHA-256 digest, and embed
 the executable in `echo-agent-tools`. Set the path only for offline builds or
 to validate a local binary explicitly.
 
+The pager queue PTY suite covers queued edits, cancellation, and rewind against
+the real terminal binary with a local mock inference server. Run it explicitly
+from the desktop repository root:
+
+```sh
+cargo test --locked --manifest-path agent/Cargo.toml -p echo-agent-pager \
+  --test pty_e2e_queue -- --ignored --test-threads=4
+```
+
+The harness builds the pager in the Agent Cargo workspace when needed. Set
+`PAGER_BINARY` to an absolute path if using a separately built pager.
+
 ## Provenance and licensing
 
 The snapshot's upstream revision and integration metadata are recorded in

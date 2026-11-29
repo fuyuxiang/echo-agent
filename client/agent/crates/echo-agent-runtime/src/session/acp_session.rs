@@ -327,22 +327,25 @@ struct GoalContinuationPlan {
 }
 /// Maximum age of a queue-edit hold before the promoter discards it.
 ///
-/// Bounds leaked holds after a client crash or dropped `release_edit`. Expiry
-/// runs during the next promote attempt (`maybe_start_running_task`), not on a
-/// timer. A repeat `hold_edit` inserts a fresh stamp so re-entering edit after
-/// a dropped release does not inherit an aged bound.
+/// Bounds leaked holds after a client crash or dropped `release_edit`. An
+/// idle queue wakes when its front hold expires. A repeat `hold_edit`
+/// inserts a fresh stamp so re-entering edit does not inherit an aged bound.
 pub(crate) const EDIT_HOLD_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-fn expire_older_than(holds: &mut HashMap<String, std::time::Instant>, ttl: std::time::Duration) {
-    holds.retain(|_, since| since.elapsed() < ttl);
+type QueueEditHolds = HashMap<String, HashMap<Option<uuid::Uuid>, tokio::time::Instant>>;
+fn expire_older_than(holds: &mut QueueEditHolds, ttl: std::time::Duration) {
+    holds.retain(|_, leases| {
+        leases.retain(|_, since| since.elapsed() < ttl);
+        !leases.is_empty()
+    });
 }
 #[cfg(test)]
 fn backdate_edit_hold(
-    holds: &mut HashMap<String, std::time::Instant>,
+    holds: &mut QueueEditHolds,
     id: &str,
     age: std::time::Duration,
 ) {
-    if let Some(since) = holds.get_mut(id) {
-        *since = std::time::Instant::now() - age;
+    if let Some(since) = holds.get_mut(id).and_then(|leases| leases.get_mut(&None)) {
+        *since = tokio::time::Instant::now() - age;
     }
 }
 /// Task scheduling state — the only fields that remain behind `TokioMutex`.
@@ -356,9 +359,10 @@ pub(crate) struct State {
     pub(crate) running_task: Option<AgentTask>,
     pub(crate) pending_inputs: VecDeque<InputItem>,
     pub(crate) pending_notifications: Vec<PendingNotification>,
-    /// Prompt ids under composer edit, stamped (and re-stamped) by `hold_edit`.
+    /// Queue rows under composer edit, with a timestamp per editor lease.
+    /// A client that omits the lease id uses the row's legacy lease (`None`).
     /// Held followers are skipped by combine; a live held front blocks promote.
-    pub(crate) edit_holds: HashMap<String, std::time::Instant>,
+    pub(crate) edit_holds: QueueEditHolds,
     /// When true, notifications are buffered but not drained until genuine
     /// user re-engagement. Set by an interactive stop, cleared by a user
     /// prompt.
@@ -998,9 +1002,7 @@ pub(crate) struct SessionActor {
     /// has run so subsequent prompt-flow ticks don't repeat the
     /// pause-on-load check.
     pub(crate) goal_plan_reconciled: std::sync::atomic::AtomicBool,
-    pub(crate) pending_classifier_completions: parking_lot::Mutex<
-        VecDeque<echo_agent_tools::implementations::echo_agent_build::update_goal::UpdateGoalInput>,
-    >,
+    pub(crate) pending_classifier_completions: parking_lot::Mutex<VecDeque<DeferredGoalCompletion>>,
     /// [`Self::account_not_achieved_without_sampler`].
     pub(crate) goal_classifier_in_flight: std::sync::atomic::AtomicBool,
     /// Agent-level managed MCP gateway catalog cache.

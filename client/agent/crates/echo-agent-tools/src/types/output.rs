@@ -1199,6 +1199,12 @@ pub enum MCPOutputDetails {
     OkayOutput(String),
     Error(String),
 }
+
+/// Presentation-only MCP response metadata for the embedded organization service.
+pub const ORGANIZATION_KNOWLEDGE_ACCOUNT_META: &str = "echoagent.dev/organizationAccountId";
+pub const ORGANIZATION_KNOWLEDGE_ACCOUNT_TOOLS: &[&str] =
+    &["knowledge_context", "knowledge_ask", "knowledge_search"];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MCPOutput {
     tool_name: String,
@@ -1208,6 +1214,9 @@ pub struct MCPOutput {
     /// truncated for model context. Omitted for all other integration tools.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_result: Option<serde_json::Value>,
+    /// Stable server-and-user identity for the organization result's live actions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_organization_account_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reconnect_attempted: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1230,6 +1239,7 @@ impl MCPOutput {
             server_name,
             output: MCPOutputDetails::OkayOutput(output),
             ui_result,
+            ui_organization_account_id: None,
             reconnect_attempted: false,
             auth_retry_attempted: false,
             is_timeout: false,
@@ -1243,6 +1253,7 @@ impl MCPOutput {
             server_name,
             output: MCPOutputDetails::Error(error),
             ui_result: None,
+            ui_organization_account_id: None,
             reconnect_attempted: false,
             auth_retry_attempted: false,
             is_timeout: false,

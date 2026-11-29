@@ -127,6 +127,9 @@ pub struct EchoAgentState {
     /// Durable local project identity, independent of the working directory.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub session_projects: HashMap<String, String>,
+    /// Desktop reservations whose Runtime creation receipt was not settled.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub(crate) prepared_session_creations: HashSet<String>,
     /// User task description, never an execution token. Restoring it stays paused.
     #[serde(default)]
     pub session_desktop_tasks: HashMap<String, String>,
@@ -150,6 +153,7 @@ impl Default for EchoAgentState {
             session_agent_modes: HashMap::new(),
             session_workspaces: HashMap::new(),
             session_projects: HashMap::new(),
+            prepared_session_creations: HashSet::new(),
             session_desktop_tasks: HashMap::new(),
             session_browser_sources: HashMap::new(),
             session_statuses: HashMap::new(),
@@ -249,6 +253,7 @@ fn validate_state(state: &EchoAgentState) -> Result<(), String> {
         || state.session_agent_modes.len() > MAX_SESSION_ENTRIES
         || state.session_workspaces.len() > MAX_SESSION_ENTRIES
         || state.session_projects.len() > MAX_SESSION_ENTRIES
+        || state.prepared_session_creations.len() > MAX_SESSION_ENTRIES
         || state.session_desktop_tasks.len() > MAX_SESSION_ENTRIES
         || state.session_browser_sources.len() > MAX_SESSION_ENTRIES
         || state.session_statuses.len() > MAX_SESSION_ENTRIES
@@ -289,6 +294,13 @@ fn validate_state(state: &EchoAgentState) -> Result<(), String> {
         if !valid_session_id(id) || crate::projects::validate_project_id(project).is_err() {
             return Err("会话项目归属无效".into());
         }
+    }
+    if state
+        .prepared_session_creations
+        .iter()
+        .any(|id| uuid::Uuid::parse_str(id).is_err() || !state.session_workspaces.contains_key(id))
+    {
+        return Err("任务创建预留包含无效数据".into());
     }
     for (id, scope) in &state.session_desktop_tasks {
         if !valid_session_id(id) || scope.is_empty() || scope.len() > 16384 {
@@ -462,6 +474,10 @@ fn sanitize_state(mut state: EchoAgentState) -> EchoAgentState {
     for id in project_sessions.into_iter().skip(MAX_SESSION_ENTRIES) {
         state.session_projects.remove(&id);
     }
+    let session_workspaces = &state.session_workspaces;
+    state
+        .prepared_session_creations
+        .retain(|id| uuid::Uuid::parse_str(id).is_ok() && session_workspaces.contains_key(id));
     state.session_statuses.retain(|session_id, lifecycle| {
         valid_session_id(session_id) && validate_lifecycle(lifecycle).is_ok()
     });
@@ -789,42 +805,98 @@ fn bind_session_scope_at(
     cwd: &str,
     project_id: Option<&str>,
 ) -> Result<(), String> {
+    validate_session_scope(session_id, cwd, project_id)?;
+    update_state_at(path, |state| {
+        Ok((
+            (),
+            bind_session_scope_in_state(state, session_id, cwd, project_id)?,
+        ))
+    })
+}
+
+fn validate_session_scope(
+    session_id: &str,
+    cwd: &str,
+    project_id: Option<&str>,
+) -> Result<(), String> {
     if !valid_session_id(session_id) || !valid_field(cwd, 16384, false) {
         return Err("会话目录绑定无效".into());
     }
     if let Some(project) = project_id {
         crate::projects::validate_project_id(project)?;
     }
-    update_state_at(path, |state| {
-        let mut changed = false;
-        match state.session_workspaces.get(session_id) {
-            Some(original) if original != cwd => {
-                return Err("本会话的工作目录已固定；如需使用其他目录，请新建任务".into());
+    Ok(())
+}
+
+fn bind_session_scope_in_state(
+    state: &mut EchoAgentState,
+    session_id: &str,
+    cwd: &str,
+    project_id: Option<&str>,
+) -> Result<bool, String> {
+    let mut changed = false;
+    match state.session_workspaces.get(session_id) {
+        Some(original) if original != cwd => {
+            return Err("本会话的工作目录已固定；如需使用其他目录，请新建任务".into());
+        }
+        None => {
+            if state.session_workspaces.len() >= MAX_SESSION_ENTRIES {
+                return Err("会话目录绑定数量超过上限".into());
             }
+            state
+                .session_workspaces
+                .insert(session_id.into(), cwd.into());
+            changed = true;
+        }
+        _ => {}
+    }
+    if let Some(project) = project_id {
+        match state.session_projects.get(session_id) {
+            Some(original) if original != project => return Err("会话已属于其他项目".into()),
             None => {
-                if state.session_workspaces.len() >= MAX_SESSION_ENTRIES {
-                    return Err("会话目录绑定数量超过上限".into());
-                }
                 state
-                    .session_workspaces
-                    .insert(session_id.into(), cwd.into());
+                    .session_projects
+                    .insert(session_id.into(), project.into());
                 changed = true;
             }
             _ => {}
         }
-        if let Some(project) = project_id {
-            match state.session_projects.get(session_id) {
-                Some(original) if original != project => return Err("会话已属于其他项目".into()),
-                None => {
-                    state
-                        .session_projects
-                        .insert(session_id.into(), project.into());
-                    changed = true;
-                }
-                _ => {}
-            }
+    }
+    Ok(changed)
+}
+
+/// Write the initial desktop scope and modes together before Runtime creation.
+pub(crate) fn prepare_session_metadata(
+    session_id: &str,
+    cwd: &str,
+    project_id: Option<&str>,
+    permission_mode: Option<&str>,
+) -> Result<(), String> {
+    validate_session_scope(session_id, cwd, project_id)?;
+    if permission_mode.is_some_and(|mode| !PERMISSION_MODES.contains(&mode)) {
+        return Err("无效的任务权限模式".into());
+    }
+    update_state_at(&state_path(), |state| {
+        if state.session_workspaces.contains_key(session_id) {
+            return Err("任务会话 ID 已存在".into());
         }
-        Ok(((), changed))
+        bind_session_scope_in_state(state, session_id, cwd, project_id)?;
+        if let Some(mode) = permission_mode {
+            state
+                .session_permission_modes
+                .insert(session_id.into(), mode.into());
+        }
+        state
+            .session_agent_modes
+            .insert(session_id.into(), "default".into());
+        state.prepared_session_creations.insert(session_id.into());
+        Ok(((), true))
+    })
+}
+
+pub(crate) fn finalize_session_creation(session_id: &str) -> Result<(), String> {
+    update_state_at(&state_path(), |state| {
+        Ok(((), state.prepared_session_creations.remove(session_id)))
     })
 }
 
@@ -1014,6 +1086,7 @@ fn clear_session_metadata_at(path: &Path, session_id: &str) -> Result<bool, Stri
         changed |= state.session_agent_modes.remove(session_id).is_some();
         changed |= state.session_workspaces.remove(session_id).is_some();
         changed |= state.session_projects.remove(session_id).is_some();
+        changed |= state.prepared_session_creations.remove(session_id);
         changed |= state.session_desktop_tasks.remove(session_id).is_some();
         changed |= state.session_browser_sources.remove(session_id).is_some();
         changed |= state.session_statuses.remove(session_id).is_some();
@@ -1161,6 +1234,7 @@ mod tests {
             session_agent_modes: HashMap::from([("s1".into(), "browser_use".into())]),
             session_workspaces: HashMap::new(),
             session_projects: HashMap::new(),
+            prepared_session_creations: HashSet::new(),
             session_desktop_tasks: HashMap::new(),
             session_browser_sources: HashMap::from([(
                 "s1".into(),

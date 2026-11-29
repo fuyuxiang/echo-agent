@@ -7,7 +7,7 @@ const output=process.env.UI_REVIEW_OUTPUT || mkdtempSync(join(tmpdir(),'echo-exp
 const server=await createUiReviewServer(0,{fixture:'/scripts/fixtures/expert-project-review.tsx'});
 let browser;
 try {
- browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
+ browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
  for(const width of [420,1280])for(const theme of ['light','dark']){
   const page=await browser.newPage({viewport:{width,height:1000}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
   const base=`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?theme=${theme}`;

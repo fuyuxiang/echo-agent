@@ -213,20 +213,32 @@ pub(crate) async fn generate(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = worker
+    let data = serde_json::to_vec(request).map_err(|error| error.to_string())?;
+    let child = worker
         .spawn()
         .map_err(|error| format!("无法启动内置文档处理程序：{error}"))?;
-    let data = serde_json::to_vec(request).map_err(|error| error.to_string())?;
+    exchange_worker_request(child, &data, EXPORT_TIMEOUT).await
+}
+
+async fn exchange_worker_request(
+    mut child: tokio::process::Child,
+    data: &[u8],
+    timeout: std::time::Duration,
+) -> Result<(), String> {
     let mut stdin = child.stdin.take().ok_or("文档处理程序无法接收内容")?;
-    stdin
-        .write_all(&data)
-        .await
-        .map_err(|error| error.to_string())?;
-    drop(stdin);
-    let result = tokio::time::timeout(EXPORT_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| "生成文档超时".to_string())?
-        .map_err(|error| format!("文档处理程序异常退出：{error}"))?;
+    let write_request = async move {
+        let result = stdin.write_all(data).await;
+        drop(stdin);
+        result
+    };
+    // A worker can fill stderr or stop reading input before it exits. Read
+    // its output concurrently and count both phases against the same deadline.
+    let (written, output) = tokio::time::timeout(timeout, async {
+        tokio::join!(write_request, child.wait_with_output())
+    })
+    .await
+    .map_err(|_| "生成文档超时".to_string())?;
+    let result = output.map_err(|error| format!("文档处理程序异常退出：{error}"))?;
     if !result.status.success() {
         let details = String::from_utf8_lossy(&result.stderr);
         return Err(format!(
@@ -234,7 +246,7 @@ pub(crate) async fn generate(
             details.chars().take(400).collect::<String>()
         ));
     }
-    Ok(())
+    written.map_err(|error| error.to_string())
 }
 
 pub async fn export(
@@ -565,6 +577,62 @@ pub async fn document_export(
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    #[tokio::test]
+    async fn worker_exchange_drains_stderr_and_limits_blocked_input() {
+        use std::io::Write as _;
+
+        const FIXTURE: &str = "ECHO_TEST_OFFICE_WORKER_EXCHANGE";
+        const PAYLOAD_LEN: usize = 2 * 1024 * 1024;
+        if let Ok(mode) = std::env::var(FIXTURE) {
+            if mode == "stall" {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                return;
+            }
+            assert_eq!(mode, "stderr-first");
+            // Write beyond a pipe's capacity before accepting stdin.
+            std::io::stderr()
+                .write_all(&vec![b'.'; PAYLOAD_LEN])
+                .unwrap();
+            let mut received = Vec::new();
+            std::io::stdin().read_to_end(&mut received).unwrap();
+            assert_eq!(received, vec![b'x'; PAYLOAD_LEN]);
+            return;
+        }
+
+        let launch = |mode| {
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "document_export::tests::worker_exchange_drains_stderr_and_limits_blocked_input",
+                    "--nocapture",
+                ])
+                .env(FIXTURE, mode)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        let payload = vec![b'x'; PAYLOAD_LEN];
+        let timeout = std::time::Duration::from_millis(100);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            exchange_worker_request(launch("stall"), &payload, timeout),
+        )
+        .await
+        .expect("the worker deadline must include blocked input");
+        assert_eq!(result.unwrap_err(), "生成文档超时");
+
+        exchange_worker_request(
+            launch("stderr-first"),
+            &payload,
+            std::time::Duration::from_secs(20),
+        )
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn export_replacement_preserves_a_directory_at_the_destination() {

@@ -35,6 +35,45 @@ fn acp_envelope_with_meta(session_update_json: &str, meta_json: &str) -> String 
     )
 }
 
+#[test]
+fn rebuilding_chat_excludes_organization_receipts_while_ui_replay_retains_them() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let updates = dir.path().join(UPDATES_FILE);
+    let account_id = format!("echoagent-org-{}", "a".repeat(64));
+    let receipt = json!({
+        "type": "MCP", "tool_name": "knowledge_ask", "server_name": "echoagent_organization_memory",
+        "output": { "OkayOutput": "model-facing result" },
+        "ui_result": { "answer": "presentation-only answer" },
+        "ui_organization_account_id": account_id,
+    });
+    let complete = acp_envelope(&json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "ask-1", "status": "completed", "rawOutput": receipt,
+    }).to_string());
+    std::fs::write(&updates, format!("{complete}\n")).unwrap();
+
+    assert_eq!(
+        super::chat_rebuild::rebuild_chat_history(dir.path()).unwrap(),
+        1
+    );
+    let model_history = std::fs::read_to_string(dir.path().join(super::CHAT_HISTORY_FILE)).unwrap();
+    assert!(model_history.contains("model-facing result"));
+    assert!(!model_history.contains("presentation-only answer"));
+    assert!(!model_history.contains(&account_id));
+
+    let mut replayed = None;
+    assert!(
+        for_each_replay_update_in_file(&updates, |update| {
+            if let acp::SessionUpdate::ToolCallUpdate(update) = update {
+                replayed = update.fields.raw_output;
+            }
+        })
+        .unwrap()
+    );
+    assert_eq!(replayed, Some(receipt));
+}
+
 /// A session with no `updates.jsonl` streams nothing, so the emission gate
 /// reports `Empty` and forwards no updates.
 #[test]

@@ -14,6 +14,82 @@ pub(super) fn yolo_toggle_report(was: bool, actual: bool) -> Option<bool> {
     (was != actual).then_some(actual)
 }
 #[cfg(test)]
+mod queue_edit_hold_tests {
+    use super::*;
+    use crate::session::prompt_queue::{QUEUE_CHANGED_METHOD, QueueChanged};
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_queue_promotes_after_refreshed_edit_hold_expires_without_another_command() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let directory = tempfile::tempdir().unwrap();
+                let (gateway_tx, mut gateway_rx) = mpsc::unbounded_channel();
+                let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+                let (mut actor, events) = super::super::support::create_test_actor_ex(
+                    0,
+                    256_000,
+                    85,
+                    gateway_tx,
+                    persistence_tx,
+                )
+                .await;
+                actor.session_info.cwd = directory.path().to_string_lossy().into_owned();
+                let row = super::super::support::user_item("held-prompt", "editor");
+                actor.state.lock().await.pending_inputs.push_back(row);
+                actor.handle_hold_edit("held-prompt".into(), None).await;
+                let actor = Arc::new(actor);
+                let (commands, receiver) = mpsc::unbounded_channel();
+                let (_chat_tx, chat_rx) = mpsc::unbounded_channel();
+                let actor_loop = tokio::task::spawn_local(super::run_session(
+                    actor.clone(),
+                    receiver,
+                    chat_rx,
+                    events,
+                    None,
+                    Arc::new(parking_lot::Mutex::new(CodebaseIndexManager::new())),
+                    directory.path().to_path_buf(),
+                    fs_watch::FsWatchCapabilities::none(),
+                ));
+
+                let half_ttl = EDIT_HOLD_TTL / 2;
+                tokio::time::advance(half_ttl).await;
+                commands
+                    .send(SessionCommand::HoldEdit {
+                        id: "held-prompt".into(),
+                        lease_id: None,
+                    })
+                    .unwrap();
+                let (responds_to, barrier) = oneshot::channel();
+                commands
+                    .send(SessionCommand::GetCurrentPromptMode { responds_to })
+                    .unwrap();
+                barrier.await.unwrap();
+                tokio::time::advance(half_ttl + Duration::from_secs(1)).await;
+                assert!(actor.state.try_lock().unwrap().running_task.is_none());
+
+                tokio::time::timeout(half_ttl, async {
+                    while let Some(message) = gateway_rx.recv().await {
+                        if let echo_agent_acp::AcpClientMessage::ExtNotification(args) = message
+                            && args.request.method.as_ref() == QUEUE_CHANGED_METHOD
+                        {
+                            let changed: QueueChanged =
+                                serde_json::from_str(args.request.params.get()).unwrap();
+                            if changed.running_prompt_id.as_deref() == Some("held-prompt") {
+                                return;
+                            }
+                        }
+                    }
+                    panic!("the session closed before the held prompt promoted");
+                })
+                .await
+                .expect("expiry must promote the queued prompt without a new command");
+                actor_loop.abort();
+                let _ = actor_loop.await;
+            })
+            .await;
+    }
+}
+#[cfg(test)]
 mod yolo_toggle_report_tests {
     use super::yolo_toggle_report;
     /// A pin-clamped enable (requested ON but actual stays OFF) reports no
@@ -190,9 +266,6 @@ mod task_list_actor_tests {
             .await;
     }
 }
-/// Best-effort removal of this session's per-session scratch staging on
-/// teardown. A no-op in builds without a scratch producer.
-fn cleanup_session_scratch(_session: &SessionActor) {}
 /// SessionEnd hooks + stop dispatch. Shared so channel-closed and Shutdown
 /// cannot drift on hook ordering (memory save still runs after this).
 pub(super) async fn fire_session_end_hooks(session: &SessionActor, reason: &str) {
@@ -222,7 +295,7 @@ pub(super) async fn fire_session_end_hooks(session: &SessionActor, reason: &str)
     session.dispatch_session_end_stop(reason).await;
 }
 /// Cancel the feedback sync loop, drain/sync under exit budgets, persist
-/// background-task state, and drop scratch. Owns the single final signal sync
+/// background-task state. Owns the single final signal sync
 /// via [`FeedbackManager::shutdown`] — the sync loop cancel arm does not sync.
 ///
 /// `FeedbackManager::shutdown` short-circuits force_sync/drain when telemetry
@@ -238,7 +311,6 @@ async fn finish_session_exit_feedback(session: &SessionActor) {
     if !session.startup_hints.is_subagent {
         session.persist_background_task_manifest().await;
     }
-    cleanup_session_scratch(session);
 }
 impl SessionActor {
     /// Serialize terminal task-wake admission with interactive cancellation.
@@ -1210,18 +1282,21 @@ pub(super) async fn run_session(
                             session.handle_clear_queue(owner.as_deref()).await;
                             SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
                         }
-                        SessionCommand::EditQueuedPrompt { id, new_text, editor } => {
+                        SessionCommand::EditQueuedPrompt { id, new_text, editor, lease_id, responds_to } => {
                             // Edit clears the hold; re-kick so a previously held front can start.
-                            session.handle_edit_queued_prompt(&id, new_text, editor.as_deref()).await;
+                            let applied = session.handle_edit_queued_prompt(&id, new_text, editor.as_deref(), lease_id).await;
+                            if let Some(response) = responds_to {
+                                let _ = response.send(applied);
+                            }
                             SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
                         }
-                        SessionCommand::HoldEdit { id } => {
+                        SessionCommand::HoldEdit { id, lease_id } => {
                             // insert (not entry/or_insert): re-entering edit after a
                             // dropped release must refresh the TTL stamp.
-                            session.handle_hold_edit(id).await;
+                            session.handle_hold_edit(id, lease_id).await;
                         }
-                        SessionCommand::ReleaseEdit { id } => {
-                            session.handle_release_edit(&id).await;
+                        SessionCommand::ReleaseEdit { id, lease_id } => {
+                            session.handle_release_edit(&id, lease_id).await;
                             // Unblocks an editable front that was parked under edit hold.
                             SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
                         }
@@ -1523,37 +1598,6 @@ pub(super) async fn run_session(
                             {
                                 let _ = respond_to.send(());
                             }
-                        }
-                        SessionCommand::ErrorPathUsageFallback {
-                            prompt_id,
-                            respond_to,
-                        } => {
-                            let pid = prompt_id.or_else(|| {
-                                session
-                                    .current_prompt_id
-                                    .lock()
-                                    .ok()
-                                    .and_then(|g| g.clone())
-                            });
-                            let usage = match pid.as_deref() {
-                                Some(id) => session.error_path_usage_fallback(id).await,
-                                None => {
-                                    match session.chat_state_handle.try_get_prompt_usage().await {
-                                        Ok(ledger) => {
-                                            crate::extensions::notification::PromptUsage::for_error_path(
-                                                ledger.as_ref(),
-                                                false,
-                                            )
-                                        }
-                                        Err(()) => {
-                                            crate::extensions::notification::PromptUsage::for_error_path(
-                                                None, true,
-                                            )
-                                        }
-                                    }
-                                }
-                            };
-                            let _ = respond_to.send(usage);
                         }
                         SessionCommand::SetNextTraceTurn {
                             next_trace_turn,
@@ -2425,12 +2469,12 @@ pub(super) async fn run_session(
                             }
                             SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
                         }
-                        SessionCommand::TakeTurnMessages { respond_to } => {
-                            let result = session.chat_state_handle.take_turn_messages().await;
+                        SessionCommand::TakeTurnMessages { prompt_id, respond_to } => {
+                            let result = session.chat_state_handle.take_turn_messages(prompt_id).await;
                             let _ = respond_to.send(result);
                         }
-                        SessionCommand::TakeHarnessTraceTurns { respond_to } => {
-                            let result = session.chat_state_handle.take_harness_trace_turns().await;
+                        SessionCommand::TakeHarnessTraceTurns { prompt_id, respond_to } => {
+                            let result = session.chat_state_handle.take_harness_trace_turns(prompt_id).await;
                             let _ = respond_to.send(result);
                         }
                         SessionCommand::TakeStreamingCapture { prompt_id, respond_to } => {
@@ -2582,14 +2626,6 @@ pub(super) async fn run_session(
                         finish_session_exit_feedback(&session).await;
                         return;
                     };
-                    // Flush any buffered turn deltas before `handle_completion`
-                    // emits the durable `TurnCompleted`, so the terminal lands
-                    // in updates.jsonl strictly after the turn's last
-                    // `session/update` delta. Mirrors the Cancel / Shutdown /
-                    // FlushComplete arms.
-                    if let Some(notification) = replay_buffer.flush() {
-                        session.emit_buffered(notification).await;
-                    }
                     let (turn_succeeded, suppress_goal_continuation, infra_pause_message) =
                         SessionActor::post_turn_goal_degradation_plan(&result);
                     // A `RemovedFromQueue` completion never started a turn, so
@@ -2601,11 +2637,19 @@ pub(super) async fn run_session(
                             ..
                         })
                     );
-                    if turn_ran && turn_succeeded {
-                        session.queue_memory_extraction().await;
-                    }
                     let completed_prompt_id = prompt_id.clone();
-                    let owned_completion = session.handle_completion(prompt_id, result).await;
+                    let owned_completion = session.handle_completion(prompt_id, result, async {
+                        // Persist the last deltas before the durable TurnCompleted.
+                        if let Some(notification) = replay_buffer.flush() {
+                            session.emit_buffered(notification).await;
+                        }
+                        if turn_ran && turn_succeeded {
+                            session.queue_memory_extraction().await;
+                        }
+                    }).await;
+                    if !owned_completion || !turn_ran {
+                        continue;
+                    }
                     // Drain any monitor events that were routed to the mid-turn buffer
                     // but arrived after the turn ended (race between is_turn_active and buffer push).
                     session.drain_monitor_buffer_to_pending().await;
@@ -2624,10 +2668,9 @@ pub(super) async fn run_session(
                     //
                     // INVARIANT: this flush must only ever see interjections
                     // aimed at the turn that just completed. That holds
-                    // because this arm runs in the same serialized actor loop
-                    // as `SessionCommand::Interject` (no live turn's buffer
-                    // can be stolen mid-stream), and both cancel paths drain
-                    // the buffer before their completion arrives.
+                    // because this arm claims the completed prompt before
+                    // touching the buffer and shares the actor loop with
+                    // `SessionCommand::Interject`.
                     if session.flush_stranded_interjections().await > 0 {
                         tracing::info!("Flushed stranded interjection(s) into prompt turns");
                     }
@@ -2653,16 +2696,23 @@ pub(super) async fn run_session(
                     // spawned so the actor loop keeps accepting commands.
                     // `turn_succeeded` keeps cancelled/errored/refused turns
                     // from triggering a fresh model call (a user who hit
-                    // Ctrl+C wants model activity to stop), and
-                    // `owned_completion` keeps a stale completion — a turn
-                    // the Cancel path already finalized — from summarizing
-                    // work the user aborted.
-                    if turn_ran && turn_succeeded && owned_completion {
+                    // Ctrl+C wants model activity to stop).
+                    if turn_succeeded {
                         session.restart_turn_summary(completed_prompt_id);
                         // Early-session auto-title refresh (turns 3 and 6),
                         // then frozen. Same success gating as the turn summary.
                         session.maybe_refresh_title();
                     }
+                }
+                // Process queued edit/release commands before the deadline if
+                // both are ready. The timer owns no task beyond this session.
+                _ = async {
+                    match session.front_edit_hold_deadline().await {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
                 }
         }
     }

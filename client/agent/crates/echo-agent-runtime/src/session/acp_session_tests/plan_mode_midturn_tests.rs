@@ -200,3 +200,37 @@ async fn midturn_reentry_after_delivery_buffers_no_duplicate_reminder() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn cancel_completes_deferred_exit_without_waiting_for_the_aborted_task() {
+    use crate::session::plan_mode::PlanModeState;
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (actor, _gateway_rx) = build_actor().await;
+            fake_running_turn(&actor).await;
+
+            actor
+                .handle_session_mode(acp::SessionModeId::new("plan"))
+                .await;
+            actor.flush_pending_skill_reminders().await;
+            actor
+                .handle_session_mode(acp::SessionModeId::new("default"))
+                .await;
+            assert_eq!(actor.plan_mode.lock().state(), PlanModeState::ExitPending);
+
+            actor
+                .cancel_running_task(crate::session::CancelOptions {
+                    trigger: Some(crate::session::CancelTrigger::CtrlC),
+                    user_initiated: true,
+                    ..Default::default()
+                })
+                .await;
+
+            let plan_mode = actor.plan_mode.lock();
+            assert_eq!(plan_mode.state(), PlanModeState::Inactive);
+            assert!(plan_mode.has_pending_exit_reminder());
+        })
+        .await;
+}

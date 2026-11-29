@@ -81,7 +81,7 @@ import {
   sessionContinue,
   type ContinuationRequest,
   setAgentMode,
-  togglePlanMode,
+  setPlanMode,
   providersList,
   flattenModels,
   filterModelsByRuntimeCatalog,
@@ -93,7 +93,9 @@ import {
   internalReload,
   invalidateAgentKnowledgeSourceSync,
   KNOWLEDGE_MCP_SERVER_NAME,
+  replayPendingAgentInteractions,
   subscribeAgentEvents,
+  type AgentEventHandlers,
   type InitResult,
   type WorkspaceInfo,
 } from "./lib/agent-client";
@@ -111,7 +113,7 @@ import {
 import { useSubagentStore } from "./stores/subagent-store";
 import { readTurnIdentity } from "./lib/execution-turn";
 import { groupCreate, groupDelete, groupList, groupSend, resolveGroupForSession } from "./features/groups/group-client";
-import { useGroupEvents, useGroupStore } from "./features/groups/group-store";
+import { useGroupEvents, useGroupStore, type GroupSelectionResult } from "./features/groups/group-store";
 import {
   checkQuota,
   consumeQuotaAlert,
@@ -196,7 +198,7 @@ type SessionSelectionIntent =
   | { kind: "return"; point: SubagentReturnPoint }
   | { kind: "project-work-item"; projectId: string };
 
-class SessionNavigationSupersededError extends Error {
+class SessionNavigationSupersededError extends TrayActionCancelled {
   constructor() {
     super("任务打开已被新的导航操作取代");
     this.name = "SessionNavigationSupersededError";
@@ -255,6 +257,14 @@ function extractMarkdownBody(raw: string): string {
 function findSessionSummary(sessionId: string): SessionSummary | undefined {
   return useSessionsStore.getState().independent
     .find((entry) => entry.sessionId === sessionId);
+}
+
+function requireSelectedGroup(result: GroupSelectionResult) {
+  if (!result) throw new SessionNavigationSupersededError();
+  if ("error" in result) throw new Error(result.error);
+  const current = useGroupStore.getState().current;
+  if (current?.id !== result.group.id) throw new SessionNavigationSupersededError();
+  return current;
 }
 
 export default function App({ uiRestoreDeferred = false }: { uiRestoreDeferred?: boolean } = {}) {
@@ -322,7 +332,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const runtimeRecoveryRequested = useRef(false);
   const [recoverySessionId] = useState(readRecoverySessionId);
   const rendererRestoreChecked = useRef(false);
-  const rendererHistoryPending = useRef(false);
+  const rendererRestoreSelection = useRef<number>();
+  const rendererHistoryPending = useRef<string | null>(null);
   const runtimeRecoveryAttempts = useRef<number[]>([]);
   const runtimeRecoverySuppressed = useRef(false);
   const [runtimeAutoRetry, setRuntimeAutoRetry] = useState<number | null>(null);
@@ -716,8 +727,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   }, [sessionsStore]);
 
   useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    let disposed = false;
+    const subscription = new AbortController();
+    const { signal } = subscription;
     setInitError(null);
 
     // 开发环境保留最小化控制台遥测；生产环境不把事件属性写进 DevTools。
@@ -748,48 +759,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     reportEvent("app_started", "info");
 
     (async () => {
-      const selectionAtStart = selectionGenerationRef.current;
+      const restoreSelection = rendererRestoreSelection.current ??= selectionGenerationRef.current;
+      let runtimeInitialized = false;
       try {
-        const result = await agentInit();
-        if (disposed) return;
-        // A new document has no React/Zustand selection. Restore identity from
-        // its checkpoint only after native recovery, never on an ordinary boot
-        // and never over a newer user navigation. Do not replay the prompt.
-        if (recoverySessionId && !rendererRestoreChecked.current && !runtimeRecoveryRequested.current) {
-          const recovery = await invoke<RendererRecoveryStatus | null>("desktop_recovery_status").catch(() => null);
-          if (disposed) return;
-          if ((recovery?.phase === "restored" || recovery?.phase === "recovering")
-              && selectionGenerationRef.current === selectionAtStart
-              && !sessionsStore.getState().currentSessionId) {
-            const entry = await agentFindSessionSummary(recoverySessionId);
-            if (disposed) return;
-            if (selectionGenerationRef.current === selectionAtStart && !sessionsStore.getState().currentSessionId) {
-              if (entry && !entry.archived && !sessionsStore.getState().deletedSessionIds.includes(entry.sessionId)) {
-                sessionsStore.getState().mergeSessions([entry]);
-                sessionsStore.getState().setCurrent(entry.sessionId);
-                rendererHistoryPending.current = true;
-                runtimeRecoveryRequested.current = true;
-              } else {
-                saveRecoverySessionId(null);
-                enqueueToast("界面已恢复，原任务已删除、归档或无法访问，请从任务列表选择其他任务。", [], 8000);
-              }
-            }
-          }
-          rendererRestoreChecked.current = true;
-        }
-        // EchoAgent rejects an empty cwd, so every session needs an absolute
-        // execution directory. It does not determine sidebar ownership: all
-        // sessions enter the catalog and explicit project references determine
-        // whether the sidebar presents one under 任务 or 项目.
-        if (disposed) return;
-        setNewSessionTargetCwd(result.cwd);
-        sessionsStore.getState().setHomeCwd(result.cwd);
-        if (!runtimeRecoveryRequested.current) {
-          setInit(result);
-          authReadyRef.current = result.auth.ready;
-        }
-
-        const stopListening = await subscribeAgentEvents({
+        const handlers: AgentEventHandlers = {
           onUpdate: (u) => {
             const updateType = (u as { sessionUpdate?: string; type?: string }).sessionUpdate
               ?? (u as { type?: string }).type;
@@ -997,7 +970,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   const candidate = prepareExistingProjectTurn(p.sessionId, body);
                   const prepared = candidate instanceof Promise ? await candidate : candidate;
                   const latest = sessionStore.getState().transcripts[p.sessionId];
-                  if (sessionsStore.getState().deletedSessionIds.includes(p.sessionId)
+                  if (signal.aborted || sessionsStore.getState().deletedSessionIds.includes(p.sessionId)
                     || latest?.streamingMessageId || latest?.pendingSendNowPromptId
                     || latest?.control || pendingSessionInteractionStatus(p.sessionId)) {
                     retry();
@@ -1018,6 +991,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   prepared.setPending(false);
                 } catch (error) {
                   retry();
+                  if (signal.aborted) return;
                   useMessageQueueStore.getState().pauseQueued(p.sessionId);
                   if (sessionStore.getState().sessionId === p.sessionId) {
                     sessionStore.getState().setError(friendlyError(error));
@@ -1244,6 +1218,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             }
           },
           onAgentDied: ({ reason }) => {
+            // Invalidate this subscription and any startup or model work
+            // already waiting for a receipt from the retired Runtime.
+            subscription.abort();
+            modelCatalogGenerationRef.current += 1;
+            setModelCatalogLoading(false);
             console.error('[EchoAgent] Agent thread died:', reason);
             // A replacement Runtime has no loaded sessions, even though the
             // renderer retains their transcripts and catalog entries.
@@ -1323,21 +1302,63 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             sessionStore.getState().setError(msg, e.promptId ? { sessionId: e.sessionId, promptId: e.promptId } : undefined);
             reportEvent("turn_error", "error", { sessionId: e.sessionId, kind: e.kind });
           },
-        });
-        if (disposed) {
-          stopListening();
-          return;
+        };
+        // Native initialization can emit recovered task events before returning.
+        await subscribeAgentEvents(handlers, signal);
+        if (signal.aborted) return;
+        const result = await agentInit();
+        runtimeInitialized = true;
+        if (signal.aborted) return;
+        // A new document has no React/Zustand selection. Restore identity from
+        // its checkpoint only after native recovery, never on an ordinary boot
+        // and never over a newer user navigation. Do not replay the prompt.
+        if (recoverySessionId && !rendererRestoreChecked.current) {
+          const recovery = await invoke<RendererRecoveryStatus | null>("desktop_recovery_status").catch(() => null);
+          if (signal.aborted) return;
+          if ((recovery?.phase === "restored" || recovery?.phase === "recovering")
+              && selectionGenerationRef.current === restoreSelection
+              && !sessionsStore.getState().currentSessionId) {
+            const entry = await agentFindSessionSummary(recoverySessionId);
+            if (signal.aborted) return;
+            if (selectionGenerationRef.current === restoreSelection && !sessionsStore.getState().currentSessionId) {
+              if (entry && !entry.archived && !sessionsStore.getState().deletedSessionIds.includes(entry.sessionId)) {
+                sessionsStore.getState().mergeSessions([entry]);
+                sessionsStore.getState().setCurrent(entry.sessionId);
+                rendererHistoryPending.current = entry.sessionId;
+                runtimeRecoveryRequested.current = true;
+              } else {
+                saveRecoverySessionId(null);
+                enqueueToast("界面已恢复，原任务已删除、归档或无法访问，请从任务列表选择其他任务。", [], 8000);
+              }
+            }
+          }
+          rendererRestoreChecked.current = true;
         }
-        unlisten = stopListening;
+        // EchoAgent rejects an empty cwd, so every session needs an absolute
+        // execution directory. It does not determine sidebar ownership: all
+        // sessions enter the catalog and explicit project references determine
+        // whether the sidebar presents one under 任务 or 项目.
+        if (signal.aborted) return;
+        setNewSessionTargetCwd(result.cwd);
+        sessionsStore.getState().setHomeCwd(result.cwd);
+        if (!runtimeRecoveryRequested.current) {
+          setInit(result);
+          authReadyRef.current = result.auth.ready;
+        }
+        // Retry a partial history replay from scratch, then restore live
+        // interactions into the new projection. A resident Runtime will keep
+        // an existing approval parked without emitting a second request.
+        const pendingHistoryId = rendererHistoryPending.current;
+        if (pendingHistoryId && pendingHistoryId === sessionsStore.getState().currentSessionId) {
+          sessionStore.getState().dropSessionCache(pendingHistoryId, { preservePlanInteractions: true });
+        }
+        await replayPendingAgentInteractions(handlers, signal);
+        if (signal.aborted) return;
 
         if (runtimeRecoveryRequested.current) {
           const sessionId = sessionsStore.getState().currentSessionId;
           const entry = sessionId ? findSessionSummary(sessionId) : undefined;
           if (entry && !sessionsStore.getState().deletedSessionIds.includes(entry.sessionId)) {
-            // A failed first replay may have populated only part of history.
-            // Refetch that projection on retry instead of suppressing it as a
-            // complete cached transcript. All input remains in durable drafts.
-            if (rendererHistoryPending.current) sessionStore.getState().dropSessionCache(entry.sessionId);
             sessionStore.getState().setSession(entry.sessionId);
             let loadedModel: string | null;
             let historyLoaded = false;
@@ -1347,32 +1368,34 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
               loadedModel = attachment.modelId;
               activePromptId = attachment.activePromptId;
               historyLoaded = true;
-              rendererHistoryPending.current = false;
+              if (!signal.aborted && rendererHistoryPending.current === entry.sessionId) rendererHistoryPending.current = null;
             } finally {
-              const status = findSessionSummary(entry.sessionId)?.status;
-              const pendingInteraction = pendingSessionInteractionStatus(entry.sessionId);
-              const adopted = activePromptId && sessionStore.getState().adoptRecoveredTurn(entry.sessionId, activePromptId);
-              const knownIdle = activePromptId === null && !pendingInteraction;
-              if (adopted && !pendingInteraction) {
-                sessionsStore.getState().upsert({ sessionId: entry.sessionId, status: "working" });
-              } else if (!agentSessionLoadInFlight(entry.sessionId)
-                && (knownIdle || !isAgentOwnedActiveStatus(status))) {
-                sessionStore.getState().finalizeIncompleteReplay(entry.sessionId, historyLoaded && status === "completed");
-                const transcript = sessionStore.getState().transcripts[entry.sessionId];
-                if (knownIdle && isAgentOwnedActiveStatus(status) && !transcript?.streamingMessageId && !transcript?.control) {
-                  const latest = transcript?.messages.slice().reverse().find(message => message.role === "assistant");
-                  const terminal = latest?.complete && latest.stopReason
-                    ? terminalSessionStatus({
-                      stopReason: latest.stopReason,
-                      cancelTrigger: latest.cancelTrigger,
-                      cancellationCategory: latest.cancellationCategory,
-                    }) : "stopped";
-                  sessionsStore.getState().upsert({ sessionId: entry.sessionId, status: terminal === "working" ? "stopped" : terminal });
+              if (!signal.aborted && !sessionsStore.getState().deletedSessionIds.includes(entry.sessionId)) {
+                const status = findSessionSummary(entry.sessionId)?.status;
+                const pendingInteraction = pendingSessionInteractionStatus(entry.sessionId);
+                const adopted = activePromptId && sessionStore.getState().adoptRecoveredTurn(entry.sessionId, activePromptId);
+                const knownIdle = activePromptId === null && !pendingInteraction;
+                if (adopted && !pendingInteraction) {
+                  sessionsStore.getState().upsert({ sessionId: entry.sessionId, status: "working" });
+                } else if (!agentSessionLoadInFlight(entry.sessionId)
+                  && (knownIdle || !isAgentOwnedActiveStatus(status))) {
+                  sessionStore.getState().finalizeIncompleteReplay(entry.sessionId, historyLoaded && status === "completed");
+                  const transcript = sessionStore.getState().transcripts[entry.sessionId];
+                  if (knownIdle && isAgentOwnedActiveStatus(status) && !transcript?.streamingMessageId && !transcript?.control) {
+                    const latest = transcript?.messages.slice().reverse().find(message => message.role === "assistant");
+                    const terminal = latest?.complete && latest.stopReason
+                      ? terminalSessionStatus({
+                        stopReason: latest.stopReason,
+                        cancelTrigger: latest.cancelTrigger,
+                        cancellationCategory: latest.cancellationCategory,
+                      }) : "stopped";
+                    sessionsStore.getState().upsert({ sessionId: entry.sessionId, status: terminal === "working" ? "stopped" : terminal });
+                  }
                 }
+                if (!agentSessionLoadInFlight(entry.sessionId)) sessionStore.getState().clearReplaySuppression(entry.sessionId);
               }
-              if (!agentSessionLoadInFlight(entry.sessionId)) sessionStore.getState().clearReplaySuppression(entry.sessionId);
             }
-            if (disposed) return;
+            if (signal.aborted) return;
             if (sessionsStore.getState().currentSessionId === entry.sessionId && !sessionsStore.getState().deletedSessionIds.includes(entry.sessionId)) {
               sessionsStore.getState().upsert({ sessionId: entry.sessionId, currentModelId: loadedModel ?? entry.currentModelId });
               setSessionRestore(pending => pending?.sessionId === entry.sessionId && pending.error !== undefined ? null : pending);
@@ -1391,13 +1414,12 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         void refreshSessionCatalog();
         void refreshModels(result.defaultModelId);
       } catch (e) {
-        if (!disposed) setInitError(friendlyError(e));
+        if (signal.aborted) return;
+        if (!runtimeInitialized) subscription.abort();
+        setInitError(friendlyError(e));
       }
     })();
-    return () => {
-      disposed = true;
-      if (unlisten) unlisten();
-    };
+    return () => subscription.abort();
   }, [
     initAttempt,
     recoverySessionId,
@@ -2387,15 +2409,32 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       try {
         ownerId = await resolveGroupForSession(sessionId, useGroupStore.getState().groups);
       } catch (error) {
-        if (selectionGenerationRef.current !== generation) return;
+        if (selectionGenerationRef.current !== generation) {
+          if (strict) throw new SessionNavigationSupersededError();
+          return;
+        }
         showToast(`暂时无法确认会话归属，请稍后重试：${friendlyError(error)}`, 6000);
         if (strict) throw error;
         return;
       }
-      if (selectionGenerationRef.current !== generation) return;
+      if (selectionGenerationRef.current !== generation) {
+        if (strict) throw new SessionNavigationSupersededError();
+        return;
+      }
       if (ownerId) {
-        await useGroupStore.getState().select(ownerId);
-        if (selectionGenerationRef.current === generation) handleNavigate("专家团");
+        const group = await useGroupStore.getState().select(ownerId);
+        if (selectionGenerationRef.current !== generation) {
+          if (strict) throw new SessionNavigationSupersededError();
+          return;
+        }
+        try {
+          requireSelectedGroup(group);
+        } catch (error) {
+          if (strict) throw error;
+          if (!(error instanceof SessionNavigationSupersededError)) showToast(friendlyError(error), 6000);
+          return;
+        }
+        handleNavigate("专家团");
         return;
       }
     }
@@ -2547,10 +2586,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     };
     ensureCurrentNavigation();
     if (useGroupStore.getState().groups.find(group => group.id === groupId)?.archived) throw new Error("专家团已归档");
-    await useGroupStore.getState().select(groupId);
+    const group = await useGroupStore.getState().select(groupId);
     ensureCurrentNavigation();
-    const group = useGroupStore.getState();
-    if (group.current?.id !== groupId || group.current.archived || group.error) throw new Error(group.error || "专家团已删除、归档或暂时无法打开");
+    if (requireSelectedGroup(group).archived) throw new Error("专家团已归档");
     navigateNow("专家团");
   };
   useDesktopTray(Boolean(init?.ok), async (action) => {
@@ -2609,6 +2647,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
               else if (open.sessionId) await notificationNavigatorRef.current(open.sessionId);
               else if (open.automationId) await notificationAutomationNavigatorRef.current(open.automationId);
               else throw new Error("通知缺少关联任务");
+              if (disposed) return;
               setSettingsOpen(false);
               if (open.requestId && open.sessionId) {
                 const permissionState = usePermissionStore.getState();
@@ -2622,7 +2661,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                 void notificationMarkRead(notificationId).catch(() => {});
               }
             } catch (error) {
-              showToast(`打开通知关联任务失败：${friendlyError(error)}`, 6000);
+              if (!disposed && !(error instanceof SessionNavigationSupersededError)) {
+                showToast(`打开通知关联任务失败：${friendlyError(error)}`, 6000);
+              }
             }
           }
         }
@@ -2919,7 +2960,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           : normalized === "off"
             ? false
             : !current;
-        await togglePlanMode(sessionId, enabled);
+        await setPlanMode(sessionId, enabled);
         showToast(enabled ? "已请求开启计划模式" : "已请求关闭计划模式");
         return true;
       }
@@ -3224,7 +3265,18 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         await groupSend(group.id, { id: crypto.randomUUID(), text: prompt, memberIds: [], discussion: false, attachments, replyTo: null });
         identity.assertCurrent();
         if (selectionGenerationRef.current === selection) {
-          await useGroupStore.getState().select(group.id); identity.assertCurrent(); handleNavigate("专家团");
+          const selectedGroup = await useGroupStore.getState().select(group.id);
+          identity.assertCurrent();
+          if (selectionGenerationRef.current === selection) {
+            try {
+              requireSelectedGroup(selectedGroup);
+              handleNavigate("专家团");
+            } catch (error) {
+              if (!(error instanceof SessionNavigationSupersededError)) {
+                showToast(`执行已提交，暂时无法打开专家团：${friendlyError(error)}`);
+              }
+            }
+          }
         }
         return group.id;
       }
@@ -3257,9 +3309,16 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       if (claimed && (sessionId || groupId)) showActionToast("任务已接手，请检查已有执行后继续", [{ label: "打开已有执行", onClick: () => {
         void (async () => {
           identity.assertCurrent();
-          if (groupId) { await useGroupStore.getState().select(groupId); identity.assertCurrent(); handleNavigate("专家团"); }
+          if (groupId) {
+            const generation = selectionGenerationRef.current;
+            const selectedGroup = await useGroupStore.getState().select(groupId);
+            identity.assertCurrent();
+            if (selectionGenerationRef.current !== generation) return;
+            requireSelectedGroup(selectedGroup);
+            handleNavigate("专家团");
+          }
           else if (sessionId) await handleSelectSession(sessionId, cwd, false, true);
-        })().catch(error => showToast(friendlyError(error)));
+        })().catch(error => { if (!(error instanceof SessionNavigationSupersededError)) showToast(friendlyError(error)); });
       } }]);
       throw new Error(`${claimed ? "任务已接手，执行启动未确认；可打开已有执行检查后继续。" : claimAttempted ? "接手结果未确认，请刷新项目核对负责人后重试。" : "任务尚未接手。"}${friendlyError(error)}`);
     }
@@ -3280,7 +3339,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     const groups = await groupList();
     assertCurrent();
     if (groups.some(group => group.id === current.sessionId)) {
-      await useGroupStore.getState().select(current.sessionId); assertCurrent(); handleNavigate("专家团"); return;
+      const group = await useGroupStore.getState().select(current.sessionId);
+      assertCurrent();
+      requireSelectedGroup(group);
+      handleNavigate("专家团");
+      return;
     }
     const local = await agentFindSessionSummary(current.sessionId);
     assertCurrent();

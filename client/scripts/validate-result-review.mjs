@@ -167,7 +167,7 @@ if (import.meta.main) {
   const { createUiReviewServer, reviewChromium, reviewOutput } = await import("./ui-review-runtime.mjs");
   const output = reviewOutput("/private/tmp/echo-result-review");
   const server = await createUiReviewServer();
-  const browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  const browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   try {
     const page = await browser.newPage(); page.setDefaultNavigationTimeout(60000);
     const errors = []; page.on("pageerror", error => errors.push(error.message));

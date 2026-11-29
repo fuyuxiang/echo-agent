@@ -9,7 +9,7 @@ const server = await createUiReviewServer(0, { fixture: '/scripts/fixtures/docum
 const report = { baseline, evidenceLevel: 'real TipTap and production document save controller / simulated IPC', cases: [], passed: false };
 let browser;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const theme of ['light', 'dark']) {
     const context = await browser.newContext({ viewport: { width: 1024, height: 680 } });
     const page = await context.newPage(); page.setDefaultNavigationTimeout(90000); page.setDefaultTimeout(20000);

@@ -9,7 +9,7 @@ const server = await createUiReviewServer(0, { fixture: "/scripts/fixtures/model
 const evidence = [];
 let browser;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const width of [1280, 768, 350]) for (const theme of ["light", "dark"]) for (const font of [16, 22]) {
     const page = await browser.newPage({ viewport: { width, height: 800 } });
     page.setDefaultNavigationTimeout(60000);

@@ -11,7 +11,7 @@ function fixture() {
   const handlers = {}, commands = [], detached = [], sockets = [], focused = [];
   const timers = new Map();
   let timerId = 0;
-  let pendingAttach, pendingDetach;
+  let pendingAttach, pendingDetach, pendingCreate, pendingUpdate;
   let autoOpen = true;
   const tabIds = new Set([1, 2]);
   class Socket {
@@ -35,7 +35,16 @@ function fixture() {
         return { id, url: 'https://example.invalid/', title: `tab ${id}` };
       },
       query: async () => [...tabIds].map(id => ({ id, url: 'https://example.invalid/' })),
-      update: async id => ({ id, windowId: 7, url: 'https://example.invalid/' }),
+      create: async ({ url }) => {
+        if (pendingCreate) await pendingCreate;
+        const id = 3;
+        tabIds.add(id);
+        return { id, url };
+      },
+      update: async id => {
+        if (pendingUpdate) await pendingUpdate;
+        return { id, windowId: 7, url: 'https://example.invalid/', title: `tab ${id}` };
+      },
       remove: async id => {
         handlers.detach({ tabId: id }, 'target_closed');
         tabIds.delete(id);
@@ -77,6 +86,8 @@ function fixture() {
   return { handlers, commands, detached, sockets, pair, requestPair, message, timers, focused,
     deferAttach: value => pendingAttach = value,
     deferDetach: value => pendingDetach = value,
+    deferCreate: value => pendingCreate = value,
+    deferUpdate: value => pendingUpdate = value,
     deferOpen: () => { autoOpen = false; },
   };
 }
@@ -141,6 +152,42 @@ test('a paused task can reveal only its authorized tab without attaching a debug
   assert.match(s.sent.find(value => value.id === 'type').error, /paused/);
   assert.deepEqual(f.focused, [[7, true]]);
   assert.equal(f.commands.length, 0);
+});
+
+test('a tab admitted before pause stays paired and completes before pause is acknowledged', async () => {
+  const f = fixture(), s = await f.pair();
+  let resolveCreate;
+  f.deferCreate(new Promise(resolve => { resolveCreate = resolve; }));
+  s.message({ id: 'new-tab', method: 'Echo.newTab', params: { url: 'about:blank' } });
+  await tick();
+  s.message({ id: 'pause', method: 'Echo.pause' });
+  await tick();
+  assert.equal(s.sent.some(value => value.id === 'pause'), false);
+  resolveCreate();
+  await tick();
+  s.message({ id: 'tabs', method: 'Echo.tabs' });
+  await tick();
+  assert.deepEqual(s.sent.slice(-3).map(value => value.id), ['new-tab', 'pause', 'tabs']);
+  assert.equal(s.sent.at(-3).result?.id, '3');
+  assert.equal(s.sent.at(-2).result.paused, true);
+  assert.deepEqual(s.sent.at(-1).result.map(tab => tab.id), ['1', '3']);
+});
+
+test('a tab selection admitted before pause reports the completed activation', async () => {
+  const f = fixture(), s = await f.pair([1, 2]);
+  let resolveUpdate;
+  f.deferUpdate(new Promise(resolve => { resolveUpdate = resolve; }));
+  s.message({ id: 'select', method: 'Echo.selectTab', targetId: '2' });
+  await tick();
+  s.message({ id: 'pause', method: 'Echo.pause' });
+  await tick();
+  assert.equal(s.sent.some(value => value.id === 'pause'), false);
+  resolveUpdate();
+  await tick();
+  assert.equal(s.sent.at(-2).id, 'select');
+  assert.equal(s.sent.at(-2).result?.id, '2');
+  assert.equal(s.sent.at(-2).result.title, 'tab 2');
+  assert.deepEqual(s.sent.at(-1), { id: 'pause', result: { paused: true } });
 });
 
 test('replacement pairing revokes old commands and disconnect preserves user tabs', async () => {

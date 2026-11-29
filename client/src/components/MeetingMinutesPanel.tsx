@@ -112,6 +112,7 @@ export function MeetingMinutesPanel({
   const [selected, setSelected] = useState<MeetingRecord | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [records, setRecords] = useState<MeetingRecord[]>([]);
+  const listRefreshRef = useRef(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
@@ -193,28 +194,34 @@ export function MeetingMinutesPanel({
     }
   }, []);
 
-  const refreshList = useCallback(async (preferId?: string | null, expectedSelectedId?: string) => {
+  const refreshList = useCallback(async (preferId?: string | null, expectedSelectedId?: string | null) => {
+    const request = ++listRefreshRef.current;
     try {
       const next = await meetingList();
+      if (request !== listRefreshRef.current) return;
       setRecords(next);
       setLoadError(null);
-      if (expectedSelectedId !== undefined && selectedIdRef.current !== expectedSelectedId) return;
-      const target = preferId === null ? next[0]?.id : preferId ?? selectedIdRef.current ?? next[0]?.id;
+      const currentId = selectedIdRef.current;
+      const ownsSelection = expectedSelectedId === undefined || currentId === expectedSelectedId;
+      if (currentId && !ownsSelection) return;
+      const requested = ownsSelection ? preferId : null;
+      const target = requested === null ? next[0]?.id : requested ?? currentId ?? next[0]?.id;
       if (target) {
         const record = next.find((item) => item.id === target) ?? await meetingGet(target);
-        if (expectedSelectedId !== undefined && selectedIdRef.current !== expectedSelectedId) return;
-        if (!selectedIdRef.current) setTab(record.minutes ? "minutes" : "transcript");
+        if (request !== listRefreshRef.current || selectedIdRef.current !== currentId) return;
+        if (!currentId) setTab(record.minutes ? "minutes" : "transcript");
         selectedIdRef.current = record.id;
         setSelectedId(record.id);
         applyRecord(record);
         void refreshJobState(record);
       } else {
+        selectedIdRef.current = null;
         setSelectedId(null);
         setSelected(null);
         setDraftTranscript([]);
       }
     } catch (error) {
-      setLoadError(errorText(error));
+      if (request === listRefreshRef.current) setLoadError(errorText(error));
     }
   }, [applyRecord, refreshJobState]);
 
@@ -260,15 +267,29 @@ export function MeetingMinutesPanel({
     return () => window.clearInterval(timer);
   }, [activeJobs[selectedId ?? ""], applyRecord, busy, refreshJobState, selected?.id, selected?.status, selectedId, recorder.processingIds, editingMinutes, editingTranscript]);
 
+  const resetRecordInteraction = () => {
+    setEditingMinutes(false);
+    setEditingTranscript(false);
+    setMenu(null);
+    setQuery("");
+    setPlayPosition(-1);
+    setSeekRequest(undefined);
+    tabTouched.current = false;
+  };
+
   const chooseRecord = async (record: MeetingRecord) => {
     setShowCreate(false);
-    setEditingMinutes(false);
-    setEditingTranscript(false); setMenu(null); setQuery(""); setPlayPosition(-1); setSeekRequest(undefined); tabTouched.current = false;
+    resetRecordInteraction();
     selectedIdRef.current = record.id;
     setSelectedId(record.id);
     applyRecord(record);
     void refreshJobState(record);
     setTab(record.minutes ? "minutes" : "transcript");
+  };
+
+  const applyUpdatedRecord = (record: MeetingRecord) => {
+    setRecords(current => current.map(item => item.id === record.id ? record : item));
+    if (selectedIdRef.current === record.id) applyRecord(record);
   };
 
   const retryTranscription = async () => {
@@ -378,7 +399,7 @@ export function MeetingMinutesPanel({
       meetingDrafts.savedTranscript(record, submitted);
       await refreshList(record.id, record.id);
       onToast?.("校对已保存，请重新生成会议纪要");
-      setEditingTranscript(false);
+      if (selectedIdRef.current === record.id) setEditingTranscript(false);
       return record;
     } catch (error) {
       await refreshList(selected.id, selected.id);
@@ -443,9 +464,14 @@ export function MeetingMinutesPanel({
     try {
       await meetingDelete(selected.id);
       meetingDrafts.remove(selected.id);
-      setSelectedId(null);
-      setSelected(null);
-      await refreshList(null);
+      setRecords(current => current.filter(record => record.id !== selected.id));
+      if (selectedIdRef.current === selected.id) {
+        selectedIdRef.current = null;
+        setSelectedId(null);
+        setSelected(null);
+        resetRecordInteraction();
+      }
+      await refreshList(undefined, null);
     } catch (error) {
       onToast?.(`删除失败：${errorText(error)}`);
     }
@@ -586,9 +612,9 @@ export function MeetingMinutesPanel({
             {hasTranscriptDraft && <span className="meeting-muted">原文尚有校对草稿，请保存原文并更新纪要后再导出纪要。</span>}
           </div>}
           {menu === "more" && <div className="meeting-workbench__menu" aria-label="更多录音操作">
-            <button type="button" disabled={readOnly} onClick={() => { const next = window.prompt("录音名称", selected.title); if (next?.trim()) void meetingUpdate(selected.id, { title: next.trim() }).then(record => { applyRecord(record); void refreshList(record.id, record.id); }).catch(error => onToast?.(errorText(error))); }}>重命名</button>
+            <button type="button" disabled={readOnly} onClick={() => { const next = window.prompt("录音名称", selected.title); if (next?.trim()) void meetingUpdate(selected.id, { title: next.trim() }).then(record => { applyUpdatedRecord(record); void refreshList(record.id, record.id); }).catch(error => onToast?.(errorText(error))); }}>重命名</button>
             <button type="button" disabled={readOnly || hasTranscriptDraft || needsTranscription || !selected.transcript.length} onClick={() => void regenerate()}>{selected.minutes ? "重新生成纪要" : "生成会议纪要"}</button>
-            {selected.previousMinutes && <button type="button" disabled={readOnly || hasMinutesDraft} onClick={() => void meetingRestoreMinutes(selected.id).then(applyRecord).catch(error => onToast?.(errorText(error)))}>恢复上次纪要</button>}
+            {selected.previousMinutes && <button type="button" disabled={readOnly || hasMinutesDraft} onClick={() => void meetingRestoreMinutes(selected.id).then(applyUpdatedRecord).catch(error => onToast?.(errorText(error)))}>恢复上次纪要</button>}
             <button type="button" className="meeting-error-text" disabled={readOnly} onClick={() => void removeMeeting()}><Trash2 size={14} />删除录音</button>
           </div>}
           {!recordingThis && <nav className="meeting-tabs" aria-label="会议内容">

@@ -121,6 +121,10 @@ pub enum ChatStateCommand {
         reply: oneshot::Sender<()>,
     },
 
+    /// Start accounting as soon as a prompt is promoted, even if it fails
+    /// before a conversation turn begins.
+    ClearPromptUsage,
+
     /// Increment prompt_index (called at start of each user turn).
     IncrementPromptIndex,
 
@@ -198,20 +202,26 @@ pub enum ChatStateCommand {
     /// Restore from a snapshot.
     RestoreSnapshot(Box<ChatStateSnapshot>),
 
-    /// Start capturing turn messages. Clears any previous buffer.
-    BeginTurnCapture,
+    /// Capture turn messages while this prompt's trace consumer is registered.
+    BeginTurnCapture { prompt_id: String },
 
-    /// Append synthetic `task` pairs for a harness-spawned subagent (goal
-    /// planner / verifier skeptic) to the in-progress harness trace phase.
-    /// Accumulated independently of the live `conversation` and of
-    /// `turn_capture`; sealed into a standalone trace turn by
-    /// `FlushHarnessTraceTurn`.
-    AppendHarnessTraceItems { items: Vec<ConversationItem> },
+    /// End live capture before another turn starts.
+    ClearTurnCapture,
 
-    /// Seal the harness items accumulated since the last flush into one
-    /// standalone trace turn. Issued once per harness phase (after the planner,
-    /// after each verifier panel). No-op when nothing was recorded.
-    FlushHarnessTraceTurn,
+    /// Register an in-flight trace request before exposing its prompt to the actor.
+    BeginPromptTrace { prompt_id: String },
+
+    /// Remove undelivered capture when the request goes away.
+    DiscardPromptTrace { prompt_id: String },
+
+    /// Record a goal-role tool/result pair in its owning prompt's current phase.
+    AppendHarnessTraceItems {
+        prompt_id: String,
+        items: Vec<ConversationItem>,
+    },
+
+    /// Seal one phase of the specified prompt into a standalone trace turn.
+    FlushHarnessTraceTurn { prompt_id: String },
 
     /// Repair dangling tool calls after a harness-initiated halt.
     RepairDanglingAfterHarnessHalt { class: &'static str },
@@ -306,9 +316,9 @@ pub enum ChatStateCommand {
         reply: oneshot::Sender<ModelMetadata>,
     },
 
-    /// Take the accumulated turn messages and end the capture.
-    /// Returns `None` if no capture was active.
+    /// Take this prompt's active or sealed conversation messages once.
     TakeTurnMessages {
+        prompt_id: String,
         reply: oneshot::Sender<Option<TurnCapture>>,
     },
 
@@ -317,6 +327,7 @@ pub enum ChatStateCommand {
     /// as its own sibling `turn_{N}` artifact. Seals a trailing un-flushed
     /// accumulator before draining.
     TakeHarnessTraceTurns {
+        prompt_id: String,
         reply: oneshot::Sender<Vec<Vec<ConversationItem>>>,
     },
 
@@ -511,10 +522,17 @@ mod tests {
         let (tx, _rx) = oneshot::channel();
         let _ = ChatStateCommand::GetLastModelMetadata { reply: tx };
 
-        let _ = ChatStateCommand::BeginTurnCapture;
+        let prompt_id = "prompt".to_string();
+        let _ = ChatStateCommand::BeginTurnCapture {
+            prompt_id: prompt_id.clone(),
+        };
+        let _ = ChatStateCommand::ClearTurnCapture;
 
         let (tx, _rx) = oneshot::channel();
-        let _ = ChatStateCommand::TakeTurnMessages { reply: tx };
+        let _ = ChatStateCommand::TakeTurnMessages {
+            prompt_id,
+            reply: tx,
+        };
 
         // Narrow targeted queries
         let (tx, _rx) = oneshot::channel();

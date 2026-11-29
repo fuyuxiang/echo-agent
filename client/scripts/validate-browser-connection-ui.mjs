@@ -7,7 +7,7 @@ const output=reviewOutput(mkdtempSync(join(tmpdir(),'echo-browser-connection-ui-
 const server=await createUiReviewServer(0,{fixture:'/scripts/fixtures/browser-connection-review.tsx'});
 let browser;
 try {
-  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
+  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
   for(const [width,height,theme] of [[1024,768,'light'],[1024,768,'dark'],[390,844,'light']]){
     const page=await browser.newPage({viewport:{width,height}}),errors=[];
     page.setDefaultTimeout(20000);page.on('pageerror',error=>errors.push(error.message));

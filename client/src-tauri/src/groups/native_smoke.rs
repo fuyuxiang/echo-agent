@@ -229,10 +229,7 @@ paths = ["{relative_plugin}"]
     crate::team_mcp::serve();
     let handle = tokio::time::timeout(
         std::time::Duration::from_secs(60),
-        tokio::task::spawn_blocking({
-            let cwd = workspace.path().to_path_buf();
-            move || crate::harness::agent_runtime::spawn_agent_runtime(cwd)
-        }),
+        tokio::task::spawn_blocking(crate::harness::agent_runtime::spawn_agent_runtime),
     )
     .await
     .unwrap()

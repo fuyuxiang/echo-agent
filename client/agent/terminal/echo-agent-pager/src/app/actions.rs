@@ -231,6 +231,7 @@ pub enum Action {
     QueueEditShared {
         id: String,
         new_text: String,
+        lease_id: Option<uuid::Uuid>,
     },
     /// Hold a server-authoritative row out of combine-on-promote while editing.
     QueueHoldEditShared {
@@ -1737,25 +1738,28 @@ pub enum Effect {
     /// Clear the caller's server-owned queued prompts: fire-and-forget
     /// `echo.agent/queue/clear`.
     QueueClear { session_id: acp::SessionId },
-    /// Replace the text of a server-owned queued prompt in place: fire-and-forget
-    /// `echo.agent/queue/edit`. The session actor's serialized mailbox makes this
-    /// last-writer-wins for concurrent edits; the rebroadcast of
-    /// `echo.agent/queue/changed` is the truth signal.
+    /// Replace the text of a server-owned queued prompt in place, with
+    /// last-writer-wins ordering in the session actor. When the Runtime supports
+    /// acknowledging the edit, hold a copy of the draft until it responds.
     QueueEdit {
         session_id: acp::SessionId,
         id: String,
         new_text: String,
+        lease_id: Option<uuid::Uuid>,
+        draft: Option<super::agent_view::PromptStashEntry>,
     },
     /// Hold a server-owned row out of combine-on-promote while the composer
     /// edits it: fire-and-forget `echo.agent/queue/hold_edit`.
     QueueHoldEdit {
         session_id: acp::SessionId,
         id: String,
+        lease_id: Option<uuid::Uuid>,
     },
     /// Release a previous [`Self::QueueHoldEdit`]: `echo.agent/queue/release_edit`.
     QueueReleaseEdit {
         session_id: acp::SessionId,
         id: String,
+        lease_id: Option<uuid::Uuid>,
     },
     /// Interject a server-owned queued prompt into the running turn:
     /// fire-and-forget `echo.agent/queue/interject`. The session actor atomically
@@ -2331,6 +2335,10 @@ impl TaskResult {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum TaskResult {
+    QueueEditSaveFinished {
+        session_id: acp::SessionId,
+        rejected_draft: Option<super::agent_view::PromptStashEntry>,
+    },
     /// A `command` status line finished.
     StatusLineCommandFinished {
         id: crate::app::status_line::RunId,

@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   retryTranscription: vi.fn(),
   meetingGet: vi.fn(),
   meetingUpdate: vi.fn(),
+  meetingDelete: vi.fn(),
+  meetingRestoreMinutes: vi.fn(),
   meetingJobActive: vi.fn(),
   meetingProcess: vi.fn(),
   meetingMinutesTarget: vi.fn(),
@@ -26,6 +28,8 @@ vi.mock("@/lib/meeting-minutes", () => ({
   meetingCaptureSupport: mocks.captureSupport,
   meetingGet: mocks.meetingGet,
   meetingUpdate: mocks.meetingUpdate,
+  meetingDelete: mocks.meetingDelete,
+  meetingRestoreMinutes: mocks.meetingRestoreMinutes,
   meetingJobActive: mocks.meetingJobActive,
   meetingProcess: mocks.meetingProcess,
   meetingMinutesTarget: mocks.meetingMinutesTarget,
@@ -204,6 +208,144 @@ describe("meeting content preservation", () => {
     expect(screen.getByRole("heading", { name: "历史会议" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "第 1 段转写" })).toHaveValue("校对草稿");
   });
+
+  it.each(["重命名", "恢复上次纪要", "删除录音"] as const)("%s完成时保留此前已切换的另一场会议", async (action) => {
+    const original = { ...historic, previousMinutes: "# 上一次纪要" };
+    const first = { ...historic, id: "first", title: "列表第一场" };
+    const other = { ...historic, id: "other", title: "切换后的会议", minutes: "# 另一场纪要" };
+    const updated = action === "重命名" ? { ...original, title: "更新的名称" }
+      : { ...original, minutes: original.previousMinutes };
+    mocks.meetingList.mockResolvedValueOnce([original, first, other]).mockResolvedValue([
+      ...(action === "删除录音" ? [] : [updated]), first, other,
+    ]);
+    const mutation = action === "重命名" ? mocks.meetingUpdate
+      : action === "恢复上次纪要" ? mocks.meetingRestoreMinutes : mocks.meetingDelete;
+    let finish!: () => void;
+    mutation.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(action === "删除录音" ? undefined : updated);
+    }));
+    const prompt = vi.spyOn(window, "prompt").mockReturnValue(updated.title);
+    try {
+      render(<MeetingMinutesPanel />);
+      await screen.findByRole("heading", { name: original.title });
+      fireEvent.click(screen.getByRole("button", { name: "更多录音操作" }));
+      fireEvent.click(screen.getByRole("button", { name: action }));
+      expect(mutation).toHaveBeenCalledWith(original.id, ...(action === "重命名" ? [{ title: updated.title }] : []));
+      fireEvent.click(screen.getByRole("button", { name: new RegExp(other.title) }));
+      await screen.findByRole("heading", { name: other.title });
+      await act(async () => finish());
+      expect(screen.getByRole("heading", { name: other.title })).toBeVisible();
+      expect(screen.getByRole("heading", { name: "另一场纪要" })).toBeVisible();
+      if (action === "删除录音") expect(screen.queryByRole("button", { name: new RegExp(original.title) })).toBeNull();
+      if (action === "重命名") expect(screen.getByRole("button", { name: new RegExp(updated.title) })).toBeVisible();
+    } finally {
+      prompt.mockRestore();
+    }
+  });
+
+  it.each([true, false])("连续重命名后保留最新列表和详情（旧列表先返回=%s）", async (olderFirst) => {
+    const older = { ...historic, title: "第一次命名" };
+    const latest = { ...historic, title: "第二次命名" };
+    let publishOlder!: () => void;
+    let publishLatest!: () => void;
+    mocks.meetingList.mockResolvedValueOnce([historic])
+      .mockImplementationOnce(() => new Promise(resolve => { publishOlder = () => resolve([older]); }))
+      .mockImplementationOnce(() => new Promise(resolve => { publishLatest = () => resolve([latest]); }));
+    mocks.meetingUpdate.mockResolvedValueOnce(older).mockResolvedValueOnce(latest);
+    const prompt = vi.spyOn(window, "prompt").mockReturnValueOnce(older.title).mockReturnValueOnce(latest.title);
+    try {
+      render(<MeetingMinutesPanel />);
+      await screen.findByRole("heading", { name: historic.title });
+      fireEvent.click(screen.getByRole("button", { name: "更多录音操作" }));
+      fireEvent.click(screen.getByRole("button", { name: "重命名" }));
+      await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(2));
+      const renameAgain = screen.getByRole("button", { name: "重命名" });
+      expect(renameAgain).toBeEnabled();
+      fireEvent.click(renameAgain);
+      await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(3));
+      await act(async () => (olderFirst ? publishOlder() : publishLatest()));
+      expect(screen.getByRole("button", { name: new RegExp(latest.title) })).toBeVisible();
+      expect(screen.getByRole("heading", { name: latest.title })).toBeVisible();
+      await act(async () => (olderFirst ? publishLatest() : publishOlder()));
+      expect(screen.getByRole("button", { name: new RegExp(latest.title) })).toBeVisible();
+      expect(screen.getByRole("heading", { name: latest.title })).toBeVisible();
+    } finally {
+      prompt.mockRestore();
+    }
+  });
+
+  it("相继删除两场会议且回执乱序时，打开列表中剩余的会议", async () => {
+    const second = { ...historic, id: "second", title: "第二场会议" };
+    const remaining = { ...historic, id: "remaining", title: "剩余的会议" };
+    let finishFirstDelete!: () => void;
+    let finishSecondDelete!: () => void;
+    let finishOlderList!: () => void;
+    mocks.meetingDelete
+      .mockImplementationOnce(() => new Promise(resolve => { finishFirstDelete = () => resolve(undefined); }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishSecondDelete = () => resolve(undefined); }));
+    mocks.meetingList.mockResolvedValueOnce([historic, second, remaining])
+      .mockImplementationOnce(() => new Promise(resolve => { finishOlderList = () => resolve([remaining]); }))
+      .mockResolvedValueOnce([remaining]);
+    render(<MeetingMinutesPanel />);
+    await screen.findByRole("heading", { name: historic.title });
+    const deleteSelected = () => {
+      fireEvent.click(screen.getByRole("button", { name: "更多录音操作" }));
+      fireEvent.click(screen.getByRole("button", { name: "删除录音" }));
+    };
+    deleteSelected();
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(second.title) }));
+    expect(screen.getByRole("heading", { name: second.title })).toBeVisible();
+    deleteSelected();
+    expect(mocks.meetingDelete).toHaveBeenNthCalledWith(1, historic.id);
+    expect(mocks.meetingDelete).toHaveBeenNthCalledWith(2, second.id);
+
+    await act(async () => finishSecondDelete());
+    expect(finishOlderList).toBeTypeOf("function");
+    await act(async () => finishFirstDelete());
+    await act(async () => finishOlderList());
+    expect(screen.getByRole("heading", { name: remaining.title })).toBeVisible();
+    expect(screen.getByRole("button", { name: new RegExp(remaining.title) })).toHaveAttribute("aria-current", "true");
+  });
+
+  it("旧会议校对保存后不会关闭新打开的校对编辑器", async () => {
+    const other = { ...historic, id: "other", title: "另一场待校对会议" };
+    const recording = { ...historic, id: "recording", title: "新录音", status: "recording", minutes: undefined };
+    const saved = { ...historic, transcript: [{ ...historic.transcript[0], text: "已保存的校对" }] };
+    let publishSavedList!: () => void;
+    mocks.meetingList.mockResolvedValueOnce([historic, other])
+      .mockImplementationOnce(() => new Promise(resolve => { publishSavedList = () => resolve([saved, other]); }))
+      .mockResolvedValue([recording, saved, other]);
+    mocks.meetingUpdate.mockResolvedValueOnce(saved);
+    mocks.recorderStart.mockImplementationOnce(async () => {
+      mocks.listener?.({ meeting: recording, active: true, paused: false, level: 0, error: null, source: "microphone" });
+      return recording;
+    });
+
+    render(<MeetingMinutesPanel />);
+    await screen.findByRole("heading", { name: historic.title });
+    fireEvent.click(screen.getByRole("tab", { name: "转写原文" }));
+    fireEvent.click(screen.getByRole("button", { name: "校对原文" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "第 1 段转写" }), { target: { value: saved.transcript[0].text } });
+    fireEvent.click(screen.getByRole("button", { name: "保存校对" }));
+    await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(screen.getByRole("button", { name: "新建录音" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始录音" }));
+    await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(3));
+    await screen.findByRole("heading", { name: recording.title });
+    fireEvent.click(screen.getByRole("button", { name: "展开录音列表" }));
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(other.title) }));
+    fireEvent.click(screen.getByRole("tab", { name: "转写原文" }));
+    const edit = screen.getByRole("button", { name: "校对原文" });
+    expect(edit).toBeEnabled();
+    fireEvent.click(edit);
+    fireEvent.change(screen.getByRole("textbox", { name: "第 1 段转写" }), { target: { value: "另一场校对草稿" } });
+
+    await act(async () => publishSavedList());
+    expect(screen.getByRole("heading", { name: other.title })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "第 1 段转写" })).toHaveValue("另一场校对草稿");
+  });
+
   it("corrects one passage and applies a group rename only on an explicit action", async () => {
     const record = { ...historic, transcript: [
       { id: 0, start: 0, end: 1, text: "第一段", speaker: "" },

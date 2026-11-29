@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ProjectDetailView } from "../ProjectDetailView";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { usePermissionModeStore } from "@/stores/permission-mode-store";
+import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 import { filesystemPickDirectory, projectAssetsUse } from "@/lib/agent-client";
+import * as organizationClient from "@/lib/org-client";
 import type { StartProjectConversation } from "@/lib/project-context";
 
 vi.mock("@/lib/agent-client", () => ({
@@ -59,6 +61,34 @@ async function send() {
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
 }
+
+it("共享资料预览绑定打开时的组织账号，切换账号不会重新读取旧资料", () => {
+  const project = { ...baseProject, sharedProjects: { alice: "team-project" } };
+  resetStores(project);
+  resetOrgSessionMirror();
+  useOrgSessionStore.getState().setSession({ loggedIn: true, accountId: "alice", accountGeneration: 7 });
+  const preview = vi.spyOn(organizationClient, "orgPreviewDocument").mockImplementation(() => new Promise(() => {}));
+  const view = render(<ProjectDetailView project={project} initialTab="asset" onBack={vi.fn()} picker={picker} checkedSnapshot={{
+    boundary: useOrgSessionStore.getState().boundaryRevision,
+    snapshot: {
+      id: "team-project", name: project.name, goal: "", scopeId: "team", ownerId: "alice", revision: 1, updatedAt: 0,
+      role: "viewer", members: [], tasks: [], decisions: [], events: [],
+      assets: [{ id: "old-document", familyId: "family", title: "共享资料.md", version: 1,
+        status: "ready", ftsStatus: "ready", byteSize: 12, currentDocumentId: "old-document", updatedAt: 0 }],
+    },
+  }} />);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "共享资料.md" }));
+    expect(screen.getByRole("dialog", { name: "预览：共享资料.md" })).toBeVisible();
+    act(() => useOrgSessionStore.getState().setSession({ loggedIn: true, accountId: "bob", accountGeneration: 8 }));
+    expect(screen.queryByRole("dialog", { name: "预览：共享资料.md" })).toBeNull();
+    expect(preview).toHaveBeenCalledExactlyOnceWith("old-document", false, "txt", "共享资料.md", 7);
+  } finally {
+    view.unmount();
+    preview.mockRestore();
+    resetOrgSessionMirror();
+  }
+});
 
 it("shows a task-start failure in the inline detail and lets the user choose a working directory before retrying",async()=>{
  const project:ProjectMeta={...baseProject,tasks:[{id:"task",title:"待执行的工作",status:"pending",scope:"personal",source:"manual"}]};resetStores(project);

@@ -43,7 +43,9 @@ macOS 宿主和 Runtime 库分别运行完整测试，避免两个 Cargo 工作�
 
 Rust 缓存在失败后仍保存已完成的依赖编译，供后续修复复用；失败测试会照常执行并报告，不把缓存命中作为验收结果。
 
-UI 检查在固定的 Ubuntu 24.04、Node 22.23.4 和 Playwright 1.55.0 下，分别运行设计、主题、主题生命周期、对比度及栅格采样五套检查。`UI behavior, themes and rendered contrast` 汇总状态要求全部通过。失败时先查看对应 `UI / ...` 作业及 `ui-contract-evidence-*` artifact；主题检查的 `failure.json` 包含窗口、字号、主题、当前场景和浏览器错误，`failure.png` 保留失败画面。macOS 本地通过不代表 Linux 字体和浏览器采样也通过。
+本机排查 `pnpm test` 时，区分用例断言失败、用例超时和 Vitest worker 启动超时。若后两者在资源争用时一同出现，等其他全量测试与编译结束后，使用原配置完整复跑并保留 JUnit。单个测试文件通过只用于定位。
+
+UI 检查在固定的 Ubuntu 24.04、Node 22.23.4 和 Playwright 1.55.0 下，分别运行设计、选择器、主题、主题生命周期、对比度及栅格采样六套检查。`UI behavior, themes and rendered contrast` 汇总状态要求全部通过。失败时先查看对应 `UI / ...` 作业及 `ui-contract-evidence-*` artifact；主题检查的 `failure.json` 包含窗口、字号、主题、当前场景和浏览器错误，`failure.png` 保留失败画面。macOS 本地通过不代表 Linux 字体和浏览器采样也通过。
 
 
 Rust 宿主及 Runtime 测试通过 `NATIVE_TEST_OUTPUT` 保存每次子进程的完整 `stdout.log`、`stderr.log`，并上传 `native-test-results-*`。测试失败详情通常位于 stdout，编译警告通常位于 stderr，排查时应同时查看。公开错误注释分别截取两条输出的末尾，避免警告覆盖断言，或超长注释在真正的错误前被平台截断。

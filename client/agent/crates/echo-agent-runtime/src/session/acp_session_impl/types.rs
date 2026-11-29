@@ -225,10 +225,16 @@ pub(crate) enum DrainPurpose {
     MidTurn,
 }
 
+pub(crate) struct DeferredGoalCompletion {
+    pub(crate) input:
+        echo_agent_tools::implementations::echo_agent_build::update_goal::UpdateGoalInput,
+    pub(crate) prompt_id: Option<String>,
+}
+
 /// Origin of a drain entry. `Pending` entries had their acks resolved
 /// at defer time; `Channel` entries still carry a live oneshot.
 pub(crate) enum DrainSource {
-    Pending(echo_agent_tools::implementations::echo_agent_build::update_goal::UpdateGoalInput),
+    Pending(DeferredGoalCompletion),
     Channel(echo_agent_tools::implementations::echo_agent_build::update_goal::UpdateGoalEnvelope),
 }
 

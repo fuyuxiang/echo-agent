@@ -648,6 +648,7 @@ pub(crate) async fn spawn_session_actor(
     let queue_exit_reminder_on_approved_exit = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let tools_notification_handle = crate::tools::notification_bridge::spawn_notification_bridge(
         crate::tools::notification_bridge::NotificationBridgeConfig {
+            chat_state_handle: chat_state_handle.clone(),
             gateway: gateway.clone(),
             session_id: session_info.id.clone(),
             hunk_tracker_handle: hunk_tracker_handle_for_bridge.clone(),

@@ -10,6 +10,9 @@ import {
 } from "@/lib/org-client";
 import type { SkillInfo } from "@/lib/types";
 import { useModalFocus } from "@/lib/use-modal-focus";
+import { useOrgSessionStore } from "@/stores/org-session-store";
+
+const accountChangedMessage = "组织账号或权限已改变，请重新打开上传窗口";
 
 function scopeLabel(scope: OrgScope): string {
   return scope.kind === "team" ? `团队 · ${scope.name}` : `全组织 · ${scope.name}`;
@@ -25,6 +28,16 @@ export function UploadSkillModal({
   onClose: () => void;
   onToast?: (message: string) => void;
 }) {
+  const [account] = useState(() => {
+    const { session, boundaryRevision } = useOrgSessionStore.getState();
+    return {
+      boundary: boundaryRevision,
+      generation: session?.accountGeneration,
+      isCurrent: () => useOrgSessionStore.getState().boundaryRevision === boundaryRevision,
+    };
+  });
+  const accountChanged = useOrgSessionStore(state => state.boundaryRevision !== account.boundary);
+  const [expectedGeneration, setExpectedGeneration] = useState<number>();
   const [scopes, setScopes] = useState<OrgScope[]>([]);
   const [scopeId, setScopeId] = useState("");
   const [loading, setLoading] = useState(true);
@@ -40,23 +53,27 @@ export function UploadSkillModal({
     (async () => {
       try {
         const session = await orgSession();
+        if (!alive || !account.isCurrent()) return;
+        if (account.generation !== undefined && session.accountGeneration !== undefined
+            && account.generation !== session.accountGeneration) throw new Error(accountChangedMessage);
         if (!session.loggedIn) throw new Error("请先在「组织」中登录组织账号");
         if (session.bootstrap?.policy.allowSkillSubmission === false) {
           throw new Error("当前组织策略不允许上传 Skill");
         }
         const available = (await orgListScopes()).filter((scope) => scope.kind !== "personal");
-        if (!alive) return;
+        if (!alive || !account.isCurrent()) return;
+        setExpectedGeneration(account.generation ?? session.accountGeneration);
         setScopes(available);
         setScopeId(available.find((scope) => scope.kind === "team")?.id ?? available[0]?.id ?? "");
         if (available.length === 0) setError("当前账号没有可用的团队或组织共享范围");
       } catch (reason) {
-        if (alive) setError(String(reason).replace(/^Error:\s*/, ""));
+        if (alive && account.isCurrent()) setError(String(reason).replace(/^Error:\s*/, ""));
       } finally {
         if (alive) setLoading(false);
       }
     })();
     return () => { alive = false; };
-  }, []);
+  }, [account]);
 
   const selectedScope = useMemo(
     () => scopes.find((scope) => scope.id === scopeId),
@@ -64,17 +81,18 @@ export function UploadSkillModal({
   );
 
   const submit = async () => {
-    if (!skill.path || !scopeId) return;
+    if (!skill.path || !scopeId || !account.isCurrent()) return;
     setBusy(true);
     setError("");
     try {
-      const result = await orgSubmitSkill(skill.path, scopeId);
+      const result = await orgSubmitSkill(skill.path, scopeId, undefined, expectedGeneration);
+      if (!account.isCurrent()) return;
       onToast?.(result.state === "pending"
         ? `技能“${name}”已提交，可在组织的“我的提交”中查看处理进度`
         : `技能“${name}”已上传到${selectedScope?.name ?? "组织"}`);
       onClose();
     } catch (reason) {
-      setError(String(reason).replace(/^Error:\s*/, ""));
+      if (account.isCurrent()) setError(String(reason).replace(/^Error:\s*/, ""));
     } finally {
       setBusy(false);
     }
@@ -100,7 +118,7 @@ export function UploadSkillModal({
             <span title={skill.path}>{skill.path}</span>
           </div>
 
-          {loading ? (
+          {!accountChanged && (loading ? (
             <div className="ec-loading">正在读取组织共享范围…</div>
           ) : scopes.length > 0 ? (
             <label className="sk-upload-field">
@@ -109,9 +127,9 @@ export function UploadSkillModal({
                 {scopes.map((scope) => <option key={scope.id} value={scope.id}>{scopeLabel(scope)}</option>)}
               </Select>
             </label>
-          ) : null}
+          ) : null)}
 
-          {error && <div className="sk-install-error" role="alert">{error}</div>}
+          {(accountChanged || error) && <div className="sk-install-error" role="alert">{accountChanged ? accountChangedMessage : error}</div>}
 
           <div className="sk-upload-note">
             上传内容会经过服务器安全检查，并按组织策略发布到所选范围。执行技能仍受客户端权限控制。
@@ -121,7 +139,7 @@ export function UploadSkillModal({
           <button
             type="button"
             className="um-btn um-btn--primary sk-install-submit"
-            disabled={loading || busy || !skill.path || !scopeId}
+            disabled={accountChanged || loading || busy || !skill.path || !scopeId}
             onClick={() => void submit()}
           >
             <Upload size={15} />{busy ? "正在上传…" : "提交分享"}

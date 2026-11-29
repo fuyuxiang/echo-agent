@@ -43,6 +43,33 @@ pub struct ChatStateActor {
 }
 
 impl ChatStateActor {
+    fn seal_current_turn_capture(&mut self) {
+        if let Some(capture) = self.state.turn_capture.take()
+            && let Some(trace) = self.state.prompt_traces.get_mut(&capture.prompt_id)
+        {
+            trace.messages = Some(Self::finish_turn_capture(&self.state.conversation, capture));
+        }
+    }
+
+    fn finish_turn_capture(
+        conversation: &[ConversationItem],
+        capture: state::TurnCaptureState,
+    ) -> TurnCapture {
+        let mut messages = capture.pre_replacement_messages;
+        messages.extend_from_slice(Self::turn_tail(conversation, capture.turn_start_offset));
+        TurnCapture {
+            messages,
+            compaction_occurred: capture.compaction_occurred,
+        }
+    }
+
+    fn harness_trace_stages(&mut self, prompt_id: &str) -> Option<&mut state::HarnessTraceState> {
+        self.state
+            .prompt_traces
+            .get_mut(prompt_id)
+            .and_then(|trace| trace.stages.as_mut())
+    }
+
     /// Send an event to subscribers, logging if the channel is closed.
     fn send_event(&self, event: ChatStateEvent) {
         if self.event_tx.send(event).is_err() {
@@ -206,6 +233,10 @@ impl ChatStateActor {
                 self.mark_usage_incomplete(prompt, session);
                 let _ = reply.send(());
             }
+            ChatStateCommand::ClearPromptUsage => {
+                self.state.prompt_usage = None;
+                self.state.last_turn_usage = None;
+            }
             ChatStateCommand::IncrementPromptIndex => {
                 self.increment_prompt_index();
             }
@@ -287,18 +318,40 @@ impl ChatStateActor {
             ChatStateCommand::RestoreSnapshot(snapshot) => {
                 self.restore_snapshot(*snapshot);
             }
-            ChatStateCommand::BeginTurnCapture => {
-                self.state.turn_capture = Some(state::TurnCaptureState {
-                    turn_start_offset: self.state.conversation.len(),
-                    pre_replacement_messages: Vec::new(),
-                    compaction_occurred: false,
-                });
+            ChatStateCommand::BeginTurnCapture { prompt_id } => {
+                self.seal_current_turn_capture();
+                if self.state.prompt_traces.contains_key(&prompt_id) {
+                    self.state.turn_capture = Some(state::TurnCaptureState {
+                        prompt_id,
+                        turn_start_offset: self.state.conversation.len(),
+                        pre_replacement_messages: Vec::new(),
+                        compaction_occurred: false,
+                    });
+                }
             }
-            ChatStateCommand::AppendHarnessTraceItems { items } => {
-                self.state.harness_trace_buffer.extend(items);
+            ChatStateCommand::ClearTurnCapture => {
+                self.seal_current_turn_capture();
             }
-            ChatStateCommand::FlushHarnessTraceTurn => {
-                self.state.seal_harness_trace_turn();
+            ChatStateCommand::BeginPromptTrace { prompt_id } => {
+                self.state.prompt_traces.entry(prompt_id).or_default();
+            }
+            ChatStateCommand::DiscardPromptTrace { prompt_id } => {
+                if self.state.prompt_traces.remove(&prompt_id).is_some() {
+                    let _ = self
+                        .state
+                        .turn_capture
+                        .take_if(|capture| capture.prompt_id == prompt_id);
+                }
+            }
+            ChatStateCommand::AppendHarnessTraceItems { prompt_id, items } => {
+                if let Some(stages) = self.harness_trace_stages(&prompt_id) {
+                    stages.pending.extend(items);
+                }
+            }
+            ChatStateCommand::FlushHarnessTraceTurn { prompt_id } => {
+                if let Some(stages) = self.harness_trace_stages(&prompt_id) {
+                    stages.seal();
+                }
             }
             ChatStateCommand::RepairDanglingAfterHarnessHalt { class } => {
                 self.repair_dangling_after_harness_halt(class);
@@ -382,7 +435,7 @@ impl ChatStateActor {
                 self.truncate_to_prompt_index(target_prompt_index);
                 self.state.turn_capture = None;
                 self.state.prompt_usage = None;
-                // `harness_trace_buffer` / `harness_trace_turns` intentionally
+                // Harness phases intentionally
                 // survive a rewind: the goal planner / verifier subagents
                 // genuinely ran, so their sealed trace turns stay uploadable as
                 // siblings even when the live turn that triggered them is undone.
@@ -400,26 +453,33 @@ impl ChatStateActor {
             ChatStateCommand::GetLastModelMetadata { reply } => {
                 let _ = reply.send(self.get_last_model_metadata());
             }
-            ChatStateCommand::TakeTurnMessages { reply } => {
-                let result = self.state.turn_capture.take().map(|cap| {
-                    let mut messages = cap.pre_replacement_messages;
-                    messages.extend(
-                        Self::turn_tail(&self.state.conversation, cap.turn_start_offset)
-                            .iter()
-                            .cloned(),
-                    );
-                    TurnCapture {
-                        messages,
-                        compaction_occurred: cap.compaction_occurred,
-                    }
-                });
+            ChatStateCommand::TakeTurnMessages { prompt_id, reply } => {
+                let capture = self
+                    .state
+                    .turn_capture
+                    .take_if(|capture| capture.prompt_id == prompt_id);
+                let result = capture
+                    .map(|cap| Self::finish_turn_capture(&self.state.conversation, cap))
+                    .or_else(|| {
+                        self.state
+                            .prompt_traces
+                            .get_mut(&prompt_id)
+                            .and_then(|trace| trace.messages.take())
+                    });
                 let _ = reply.send(result);
             }
-            ChatStateCommand::TakeHarnessTraceTurns { reply } => {
-                // Defensive seal: a phase that recorded items but never flushed
-                // still rides its own turn rather than stranding.
-                self.state.seal_harness_trace_turn();
-                let _ = reply.send(std::mem::take(&mut self.state.harness_trace_turns));
+            ChatStateCommand::TakeHarnessTraceTurns { prompt_id, reply } => {
+                let turns = self
+                    .state
+                    .prompt_traces
+                    .get_mut(&prompt_id)
+                    .and_then(|trace| trace.stages.take())
+                    .map(|mut stages| {
+                        stages.seal();
+                        stages.sealed
+                    })
+                    .unwrap_or_default();
+                let _ = reply.send(turns);
             }
 
             // ─── Narrow targeted queries ──────────────────────────────────

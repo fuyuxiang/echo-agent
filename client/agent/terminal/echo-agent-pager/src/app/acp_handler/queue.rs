@@ -149,6 +149,7 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
         "received echo.agent/queue/changed broadcast",
     );
 
+    let queue_acknowledges_edits = changed.preserves_prompt_ids;
     let rekeyed_echo_ids = app.apply_queue_changed(changed);
 
     // Mirror the reconciled shared queue into the owning agent so the queue
@@ -166,6 +167,7 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
             .map(|p| p.prompt_id.clone());
         if let Some(agent) = app.agents.get_mut(&aid) {
             agent.shared_queue = snapshot;
+            agent.queue_acknowledges_edits = queue_acknowledges_edits;
             // A re-keyed echo's id is dead everywhere (only its content
             // matched the broadcast): drop it from the optimistic set and
             // any send-now parked on it — the row is visible under its new
@@ -204,9 +206,8 @@ pub(super) fn handle_queue_changed(notif: &acp::ExtNotification, app: &mut AppVi
             // Cleanup hook: if the user is editing a server-origin row and
             // that row is no longer in the broadcast (started draining,
             // removed by another client, etc.), exit editing mode so the
-            // composer isn't stranded on a ghost row. Don't dispatch any
-            // follow-up Action — the broadcast already reconciled the
-            // queue state for every other client.
+            // composer keeps any unsaved changes as a draft. The broadcast
+            // has already reconciled the queue for every client.
             let stranded_server_id = match &agent.prompt_mode {
                 super::super::agent_view::PromptMode::EditingQueued {
                     server_id: Some(sid),

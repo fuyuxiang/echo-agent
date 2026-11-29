@@ -50,7 +50,8 @@ impl AgentView {
             .as_deref()
             .map(|s| crate::views::session_title::sanitize_display_text(s).into_owned());
 
-        match (self.prompt_stash.is_some(), title) {
+        let stashed = self.prompt_stash.is_some() || !self.recovered_queue_edits.is_empty();
+        match (stashed, title) {
             (true, Some(title)) => Some(format!("{STASH_CAPTION} · {title}")),
             (true, None) => Some(STASH_CAPTION.to_owned()),
             (false, title) => title,
@@ -108,7 +109,11 @@ impl AgentView {
         if !self.composer_is_idle_and_empty() {
             return;
         }
-        let Some(entry) = self.prompt_stash.take_if(|e| e.cause == StashCause::Chord) else {
+        let entry = self
+            .prompt_stash
+            .take_if(|e| e.cause == StashCause::Chord)
+            .or_else(|| self.recovered_queue_edits.pop_front());
+        let Some(entry) = entry else {
             return;
         };
 
@@ -155,13 +160,43 @@ impl AgentView {
             return InputOutcome::Changed;
         }
 
-        let Some(entry) = self.prompt_stash.take() else {
+        let Some(entry) = self
+            .prompt_stash
+            .take()
+            .or_else(|| self.recovered_queue_edits.pop_front())
+        else {
             return InputOutcome::Unchanged;
         };
 
         self.restore_stash_entry(entry);
         self.note_stash_change_in_minimal("Stashed draft restored.");
         InputOutcome::Changed
+    }
+
+    pub(in crate::app) fn recover_queue_edit(
+        &mut self,
+        prompt: StashedPrompt,
+        input_mode: PromptInputMode,
+    ) {
+        let entry = PromptStashEntry {
+            prompt,
+            input_mode,
+            cause: StashCause::Chord,
+        };
+        let card_owns_composer = self.plan_approval_view.is_some()
+            || self.permission_stashed_prompt.is_some()
+            || self.question_view.is_some()
+            || self.elicitation_view.is_some();
+        let message = if !card_owns_composer && self.composer_is_idle_and_empty() {
+            self.restore_stash_entry(entry);
+            self.set_active_pane(super::AgentPane::Prompt, true);
+            "Queue edit could not be confirmed. Edits kept in the composer."
+        } else {
+            self.recovered_queue_edits.push_back(entry);
+            "Queue edit could not be confirmed. Use the stash key in an empty composer to recover your edits."
+        };
+        self.show_toast(message);
+        self.note_stash_change_in_minimal(message);
     }
 
     /// Minimal mode draws no prompt border and never renders toasts, so a scrollback line is the only surface left.

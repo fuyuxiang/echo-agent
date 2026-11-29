@@ -155,9 +155,12 @@ impl RejectReason {
     }
 }
 
-/// Item posted across the goal-update channel: the model's input
-/// paired with the oneshot the tool will await for its reply.
-pub type UpdateGoalEnvelope = (UpdateGoalInput, tokio::sync::oneshot::Sender<UpdateGoalAck>);
+/// A goal tool call stamped before delivery to the asynchronous goal drainer.
+pub struct UpdateGoalEnvelope {
+    pub input: UpdateGoalInput,
+    pub prompt_id: Option<String>,
+    pub respond_to: tokio::sync::oneshot::Sender<UpdateGoalAck>,
+}
 
 /// Wrap an `UpdateGoalInput` in an envelope whose ack receiver is
 /// discarded. Test-only helper; `pub` is needed for cross-crate test
@@ -165,7 +168,11 @@ pub type UpdateGoalEnvelope = (UpdateGoalInput, tokio::sync::oneshot::Sender<Upd
 #[doc(hidden)]
 pub fn envelope_for_test(input: UpdateGoalInput) -> UpdateGoalEnvelope {
     let (ack_tx, _ack_rx) = tokio::sync::oneshot::channel();
-    (input, ack_tx)
+    UpdateGoalEnvelope {
+        input,
+        prompt_id: None,
+        respond_to: ack_tx,
+    }
 }
 
 /// Handle for the `update_goal` tool to send commands to the session.
@@ -247,6 +254,7 @@ impl echo_agent_tool_runtime::Tool for UpdateGoalTool {
         ctx: echo_agent_tool_runtime::ToolCallContext,
         input: UpdateGoalInput,
     ) -> Result<UpdateGoalOutput, echo_agent_tool_runtime::ToolError> {
+        use super::task::types::CurrentPromptIdResource;
         use crate::types::tool_metadata::shared_resources;
         let resources = shared_resources(&ctx)?;
 
@@ -258,9 +266,10 @@ impl echo_agent_tool_runtime::Tool for UpdateGoalTool {
 
         // Clone the sender out of resources so we don't hold the
         // resources mutex across the channel write.
-        let sender = {
+        let (sender, prompt_id) = {
             let res = resources.lock().await;
-            res.get::<GoalUpdateHandle>()
+            let sender = res
+                .get::<GoalUpdateHandle>()
                 .ok_or_else(|| {
                     echo_agent_tool_runtime::ToolError::custom(
                         "goal_not_active",
@@ -268,14 +277,25 @@ impl echo_agent_tool_runtime::Tool for UpdateGoalTool {
                     )
                 })?
                 .0
-                .clone()
+                .clone();
+            let prompt_id = res
+                .get::<CurrentPromptIdResource>()
+                .map(|prompt| prompt.0.clone())
+                .filter(|id| !id.is_empty());
+            (sender, prompt_id)
         };
-        sender.send((input, ack_tx)).map_err(|_| {
-            echo_agent_tool_runtime::ToolError::custom(
-                "goal_channel_closed",
-                "Goal update channel closed — the session may be shutting down",
-            )
-        })?;
+        sender
+            .send(UpdateGoalEnvelope {
+                input,
+                prompt_id,
+                respond_to: ack_tx,
+            })
+            .map_err(|_| {
+                echo_agent_tool_runtime::ToolError::custom(
+                    "goal_channel_closed",
+                    "Goal update channel closed — the session may be shutting down",
+                )
+            })?;
 
         // Block the tool reply on the actor's verdict-aware ack.
         // An `Err` here means the actor dropped the sender without

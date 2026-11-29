@@ -981,7 +981,8 @@ describe("SettingsPanel", () => {
         }],
       }],
     });
-    const onRestoreSession = vi.fn().mockResolvedValue(undefined);
+    let finishRestore!: () => void;
+    const onRestoreSession = vi.fn(() => new Promise<void>(resolve => { finishRestore = resolve; }));
     const onOpenSession = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();
     render(
@@ -1003,7 +1004,13 @@ describe("SettingsPanel", () => {
     expect(screen.getByLabelText("1 个已归档会话")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "恢复并打开" }));
-    await waitFor(() => expect(onRestoreSession).toHaveBeenCalledWith("archived", false, "/workspace"));
+    expect(onRestoreSession).toHaveBeenCalledWith("archived", false, "/workspace");
+    fireEvent.click(screen.getByRole("button", { name: "通用" }));
+    expect(screen.getByRole("heading", { name: "已归档会话", level: 2 })).toBeVisible();
+    expect(screen.getByText("正在处理，请等待完成后再关闭或切换页面。")).toBeVisible();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onOpenSession).not.toHaveBeenCalled();
+    await act(async () => { finishRestore(); });
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onOpenSession).toHaveBeenCalledWith("archived", "/workspace");
   });

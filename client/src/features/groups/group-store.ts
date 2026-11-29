@@ -17,6 +17,7 @@ import { useSessionsStore } from "@/stores/sessions-store";
 
 export interface GroupDraftOptions { targets: string[]; discussion: boolean; replyTo: string | null; newTopic?: boolean; requestId?: string | null; newRound?: boolean; sourceAttachments?: { requestId: string; paths: string[] } }
 export interface GroupCreationSource { sessionId: string; team: Pick<RuntimeTeamInfo, "teamId" | "description" | "members" | "roles"> & Partial<RuntimeTeamInfo>; referenceText?: string }
+export type GroupSelectionResult = { group: Group } | { error: string } | undefined;
 interface GroupState {
   groups: Group[]; currentId: string | null; current: Group | null; error: string | null; loading: boolean;
   createFrom: GroupCreationSource | null;
@@ -31,7 +32,8 @@ interface GroupState {
   retryCleanup: () => Promise<void>;
   forget: (id: string, sessionIds?: string[]) => boolean;
   remove: (id: string, stopWork: boolean) => Promise<void>;
-  refresh: () => Promise<void>; select: (id: string | null) => Promise<void>;
+  refresh: () => Promise<void>;
+  select: (id: string | null, options?: { refreshIfPending?: boolean }) => Promise<GroupSelectionResult>;
   fromTeam: (sessionId: string, team: RuntimeTeamInfo, referenceText?: string) => void;
   setDraft: (id: string, text: string) => void;
   clearCreationDraft: () => void;
@@ -39,6 +41,7 @@ interface GroupState {
   setDraftOptions: (id: string, options: GroupDraftOptions) => void;
 }
 let listGeneration = 0, selectionGeneration = 0;
+let pendingSelection: { id: string; refreshRequested: boolean } | undefined;
 const deletedGroups = new Set<string>();
 const pendingCleanup = new Map<string, string[]>();
 let cleanupRunning: Promise<void> | null = null;
@@ -202,27 +205,47 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       set({ groups: groups.filter(group => !deletedGroups.has(group.id)), error: null });
     } catch (error) { if (generation === listGeneration) set({ error: String(error).replace(/^Error:\s*/, "") }); }
   },
-  select: async (id) => {
-    if (id && deletedGroups.has(id)) return;
+  select: async (id, options) => {
+    if (id && deletedGroups.has(id)) return { error: "专家团已删除" };
+    if (id && options?.refreshIfPending && pendingSelection?.id === id && get().currentId === id) {
+      pendingSelection.refreshRequested = true;
+      return;
+    }
     const generation = ++selectionGeneration;
+    const selection = id ? { id, refreshRequested: false } : undefined;
+    pendingSelection = selection;
     set({ currentId: id, ...(get().current?.id === id ? {} : { current: null }), loading: !!id, createFrom: null, createTemplate: null });
     if (!id) return;
     try {
       const current = await groupSnapshot(id);
+      if (deletedGroups.has(id)) return { error: "专家团已删除" };
+      if (generation !== selectionGeneration) return;
       if (!current || current.id !== id || !Array.isArray(current.messages) || !Array.isArray(current.members)) throw new Error("专家团记录未返回有效数据，请稍后重试");
-      if (generation === selectionGeneration) {
-        const previous = get().current;
-        current.publicSeq ??= groupPublicSeq(current);
-        if (previous?.id === current.id) {
-          const messages = new Map(previous.messages.map(message => [message.id, message]));
-          current.messages = current.messages.map(message => {
-            const old = messages.get(message.id);
-            return old && JSON.stringify(old) === JSON.stringify(message) ? old : message;
-          });
-        }
-        set({ current, loading: false, error: null });
+      const previous = get().current;
+      current.publicSeq ??= groupPublicSeq(current);
+      if (previous?.id === current.id) {
+        const messages = new Map(previous.messages.map(message => [message.id, message]));
+        current.messages = current.messages.map(message => {
+          const old = messages.get(message.id);
+          return old && JSON.stringify(old) === JSON.stringify(message) ? old : message;
+        });
       }
-    } catch (error) { if (generation === selectionGeneration) set({ loading: false, error: String(error).replace(/^Error:\s*/, "") }); }
+      set({ current, loading: false, error: null });
+      return { group: current };
+    } catch (cause) {
+      if (deletedGroups.has(id)) return { error: "专家团已删除" };
+      if (generation !== selectionGeneration) return;
+      const error = String(cause).replace(/^Error:\s*/, "");
+      set({ loading: false, error });
+      return { error };
+    } finally {
+      if (pendingSelection === selection) {
+        pendingSelection = undefined;
+        // A change during a read may not be in that snapshot. Refresh after
+        // the open has a result so live updates cannot supersede the open.
+        if (selection?.refreshRequested && selectionGeneration === generation) void get().select(id);
+      }
+    }
   },
   fromTeam: (sessionId, team, referenceText) => {
     const existing = get().groups.find(group => group.sourceSessionId === sessionId && group.sourceTeamId === team.teamId);
@@ -278,7 +301,7 @@ export function useGroupEvents(ready: boolean) {
         if (closed) return;
         const state = useGroupStore.getState();
         void state.refresh();
-        if (state.currentId && dirty.has(state.currentId)) void state.select(state.currentId);
+        if (state.currentId && dirty.has(state.currentId)) void state.select(state.currentId, { refreshIfPending: true });
         dirty.clear();
       }, 100);
     }).then(stop => {
@@ -288,7 +311,7 @@ export function useGroupEvents(ready: boolean) {
       // permanently if the native side has no further events to deliver.
       const state = useGroupStore.getState();
       void state.refresh();
-      if (state.currentId) void state.select(state.currentId);
+      if (state.currentId) void state.select(state.currentId, { refreshIfPending: true });
     }).catch(async error => {
       if (closed) return;
       await useGroupStore.getState().refresh();

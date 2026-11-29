@@ -8,7 +8,7 @@ const { mocks } = vi.hoisted(() => ({
   mocks: {
     capturedPlan: null as Plan | null,
     setPlan: (..._a: unknown[]) => {},
-    togglePlanMode: (..._a: unknown[]) => {},
+    setPlanMode: (..._a: unknown[]) => {},
     resolvePlanApproval: vi.fn(),
     planApproval: null as null | {
       requestId: string;
@@ -20,7 +20,7 @@ const { mocks } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/agent-client", () => ({
-  setPlanMode: (...args: unknown[]) => mocks.togglePlanMode(...args),
+  setPlanMode: (...args: unknown[]) => mocks.setPlanMode(...args),
   agentResolvePlanApproval: mocks.resolvePlanApproval,
 }));
 
@@ -32,9 +32,9 @@ const setPlan = vi.fn((p: Plan | null, options?: Parameters<typeof originalSetPl
   mocks.capturedPlan = p;
   originalSetPlan(p, options);
 });
-const togglePlanMode = vi.fn();
+const setPlanMode = vi.fn();
 mocks.setPlan = setPlan as unknown as typeof mocks.setPlan;
-mocks.togglePlanMode = togglePlanMode as unknown as typeof mocks.togglePlanMode;
+mocks.setPlanMode = setPlanMode as unknown as typeof mocks.setPlanMode;
 const capturedPlan = () => mocks.capturedPlan;
 const initialPlan = (): Plan => ({
   entries: [
@@ -54,7 +54,7 @@ describe("PlanPanel 编辑器(对齐 EchoAgent plan-editor)", () => {
   beforeEach(() => {
     setPlan.mockClear();
     mocks.capturedPlan = null;
-    togglePlanMode.mockReset();
+    setPlanMode.mockReset();
     mocks.resolvePlanApproval.mockReset();
     mocks.planApproval = null;
     useSessionStore.getState().reset();
@@ -510,11 +510,11 @@ describe("PlanPanel 编辑器(对齐 EchoAgent plan-editor)", () => {
   ])("计划模式迟到$outcome不向离开的会话或卸载界面发提示", async ({ outcome, unmountView }) => {
     let resolveMode!: () => void;
     let rejectMode!: (error: Error) => void;
-    togglePlanMode.mockImplementationOnce(() => new Promise<void>((resolve, reject) => { resolveMode = resolve; rejectMode = reject; }));
+    setPlanMode.mockImplementationOnce(() => new Promise<void>((resolve, reject) => { resolveMode = resolve; rejectMode = reject; }));
     const onToast = vi.fn();
     const view = render(<PlanPanel sessionId="s1" onToast={onToast} />);
     fireEvent.click(screen.getByRole("button", { name: "计划模式" }));
-    expect(togglePlanMode).toHaveBeenCalledWith("s1", true);
+    expect(setPlanMode).toHaveBeenCalledWith("s1", true);
     if (unmountView) view.unmount();
     else {
       act(() => focusSession("s2"));
@@ -528,7 +528,7 @@ describe("PlanPanel 编辑器(对齐 EchoAgent plan-editor)", () => {
   });
 
   it("当前会话计划模式失败仍显示可理解错误", async () => {
-    togglePlanMode.mockRejectedValueOnce(new Error("模式服务不可用"));
+    setPlanMode.mockRejectedValueOnce(new Error("模式服务不可用"));
     const onToast = vi.fn();
     render(<PlanPanel sessionId="s1" onToast={onToast} />);
     fireEvent.click(screen.getByRole("button", { name: "计划模式" }));

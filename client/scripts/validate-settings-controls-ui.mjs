@@ -88,7 +88,7 @@ async function inspect(page, context) {
   }
 }
 try {
-  browser = await (await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"});
+  browser = await (await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
   for (const [width,height,theme,font] of variants) {
     const page = await browser.newPage({viewport:{width,height}});
     page.setDefaultNavigationTimeout(60000);

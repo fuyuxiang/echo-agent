@@ -71,6 +71,16 @@ impl SessionCreations {
         }
     }
 
+    pub fn contains_session(&self, session_id: &str) -> bool {
+        uuid::Uuid::parse_str(session_id).is_ok_and(|id| {
+            self.0
+                .lock()
+                .unwrap()
+                .values()
+                .any(|ticket| ticket.id == id)
+        })
+    }
+
     pub fn clear(&self) {
         self.0.lock().unwrap().clear();
     }

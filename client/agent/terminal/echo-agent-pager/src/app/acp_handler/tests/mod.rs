@@ -455,7 +455,9 @@ pub(super) fn queue_changed_running_ex(
                 })
         })
         .collect();
-    let mut params = serde_json::json!({ "sessionId": session_id, "entries": entries });
+    let mut params = serde_json::json!({
+        "sessionId": session_id, "entries": entries, "preservesPromptIds": true,
+    });
     if let Some(r) = running {
         params["runningPromptId"] = serde_json::Value::String(r.to_string());
     }

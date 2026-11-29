@@ -2236,7 +2236,7 @@ url = "https://fixture.example/mcp"
         .unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let cwd = workspace.path().to_path_buf();
-        let runtime = crate::harness::agent_runtime::spawn_agent_runtime(cwd.clone()).unwrap();
+        let runtime = crate::harness::agent_runtime::spawn_agent_runtime().unwrap();
         let mut rx = runtime.rx;
         let receiver = tokio::spawn(async move {
             while let Some(message) = rx.recv().await {

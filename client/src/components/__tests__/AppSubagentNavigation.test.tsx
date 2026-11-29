@@ -54,6 +54,7 @@ vi.mock("@/lib/agent-client", async (original) => ({
     (await (await import("@/lib/agent-client")).agentListAllSessions(true)).find(entry => entry.sessionId === sessionId) ?? null),
   agentRecoverSession: vi.fn(async () => ({ modelId: "model-a" })),
   internalReload: vi.fn(async () => {}), subscribeAgentEvents: vi.fn(async () => () => {}),
+  replayPendingAgentInteractions: vi.fn(async () => {}),
 }));
 
 import App from "@/App";
@@ -110,6 +111,39 @@ describe("子代理任务层级导航", () => {
     expect(useGroupStore.getState().currentId).toBe("historical-group");
     expect(client.agentRecoverSession).not.toHaveBeenCalledWith("old-group-session",expect.anything());
   });
+  it("打开专家团期间收到同一个专家团的更新时，先完成打开，再刷新数据", async () => {
+    const group = { id: "active-group-review", members: [], messages: [], works: [], revision: 1 };
+    let onGroupChanged!: () => void;
+    let finishOpening!: () => void;
+    let finishRefreshing!: () => void;
+    const snapshots = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { finishOpening = () => resolve(group); }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishRefreshing = () => resolve({ ...group, revision: 2 }); }));
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "group://changed") onGroupChanged = () => handler({ payload: { groupId: group.id } } as never);
+      return () => {};
+    });
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (["notification_take_pending_opens", "group_list", "group_cleanup_pending"].includes(command)) return [];
+      if (command === "group_owner") return group.id;
+      if (command === "group_snapshot") return snapshots();
+      return null;
+    });
+    await start();
+    const listReads = vi.mocked(invoke).mock.calls.filter(([command]) => command === "group_list").length;
+    fireEvent.click(screen.getByRole("button", { name: "打开历史群会话" }));
+    await waitFor(() => expect(snapshots).toHaveBeenCalledTimes(1));
+    await act(async () => onGroupChanged());
+    await waitFor(() => expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "group_list")).toHaveLength(listReads + 1));
+    expect(snapshots).toHaveBeenCalledTimes(1);
+
+    await act(async () => finishOpening());
+    expect(await screen.findByTestId("active-group")).toBeVisible();
+    expect(snapshots).toHaveBeenCalledTimes(2);
+    await act(async () => finishRefreshing());
+    expect(useGroupStore.getState().current?.revision).toBe(2);
+    expect(screen.queryByText(/专家团已删除或暂时无法打开/)).toBeNull();
+  });
   it("归属查询失败时保留当前页面，允许重试且不按普通会话加载", async () => {
     vi.mocked(invoke).mockImplementation(async(command) => {
       if(command === "group_owner") throw new Error("归属数据库暂不可读");
@@ -120,6 +154,48 @@ describe("子代理任务层级导航", () => {
     await screen.findByText(/暂时无法确认会话归属/);
     expect(client.agentRecoverSession).not.toHaveBeenCalled();
     expect(screen.getByText("首页")).toBeInTheDocument();
+  });
+  it("专家团尚未载入时保留当前任务并让关联通知保持未读", async () => {
+    const group = { id: "historical-group", members: [], messages: [], works: [] };
+    const snapshot = vi.fn().mockRejectedValueOnce(new Error("专家团暂时不可读")).mockResolvedValue(group);
+    let onNotificationOpen!: () => void;
+    let pending: Array<{ id: string; sessionId: string; requestId: string }> = [];
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "notification://opened") onNotificationOpen = () => handler({} as never);
+      return () => {};
+    });
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "notification_take_pending_opens") {
+        const opens = pending;
+        pending = [];
+        return opens;
+      }
+      if (command === "group_list") return [];
+      if (command === "group_owner") {
+        return (args as { sessionId: string }).sessionId === "old-group-session" ? group.id : null;
+      }
+      if (command === "group_snapshot") return snapshot();
+      return null;
+    });
+    await start();
+    fireEvent.click(screen.getByRole("button", { name: "打开母任务" }));
+    expect(await screen.findByTestId("active-task")).toHaveTextContent("母任务");
+
+    const open = async () => {
+      pending = [{ id: "42", sessionId: "old-group-session", requestId: "member-approval" }];
+      await act(async () => onNotificationOpen());
+    };
+    await open();
+    expect(screen.getByTestId("active-task")).toHaveTextContent("母任务");
+    expect(screen.queryByTestId("active-group")).toBeNull();
+    expect(screen.getByText(/专家团暂时不可读/)).toBeVisible();
+    expect(invoke).not.toHaveBeenCalledWith("notification_mark_read", { id: 42 });
+
+    await open();
+    expect(await screen.findByTestId("active-group")).toHaveTextContent("群聊视图");
+    expect(invoke).toHaveBeenCalledWith("notification_mark_read", { id: 42 });
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    expect(client.agentRecoverSession).not.toHaveBeenCalledWith("old-group-session", expect.anything());
   });
   it("快速切换时忽略晚到的群归属查询，不覆盖新任务", async () => {
     let resolveOwner!: (group: string) => void;

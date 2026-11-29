@@ -250,9 +250,9 @@ interface SessionState {
    *  streamed, mark the in-flight message complete, and clear its streaming
    *  flag. Defaults to the focused session. Does NOT talk to the backend. */
   stopStreaming: (sessionId?: string) => void;
-  /** Drop a session's cached transcript so the next focus reloads it from
-   *  EchoAgent (used after a rewind that rewrites backend history). */
-  dropSessionCache: (id: string) => void;
+  /** Drop the cached transcript for deletion or history reload. History-only
+   *  reloads keep live approvals and their dismissal records. */
+  dropSessionCache: (id: string, options?: { preservePlanInteractions?: boolean }) => void;
   /** Re-enable replay ingestion for a session once its agentLoadSession call
    *  has finished (so a *new* turn's updates aren't suppressed). */
   clearReplaySuppression: (id?: string) => void;
@@ -361,28 +361,6 @@ function toolNameFromMeta(meta: Record<string, unknown> | undefined): string | u
   const value = identity as Record<string, unknown>;
   return value.version === 1 && typeof value.name === "string" && value.name.trim()
     ? boundedString(value.name,4_096) : undefined;
-}
-
-// Side-channel update listeners: keyed by session id. The inspiration panel
-// registers one to accumulate EchoAgent's streamed JSON output for a side session.
-// When present, applyUpdate forwards matching updates to the listener IN
-// ADDITION to (not instead of) routing them into that session's transcript —
-// but the inspiration session is never focused, so the transcript stays inert.
-const foreignUpdateListeners = new Map<string, (u: SessionUpdate) => void>();
-
-/** Register a side-channel listener for a specific session id. Returns an
- *  unsubscribe function. */
-export function registerForeignUpdateListener(
-  sessionId: string,
-  cb: (u: SessionUpdate) => void,
-): () => void {
-  foreignUpdateListeners.set(sessionId, cb);
-  return () => {
-    // Only delete if still ours (avoids clobbering a re-registration).
-    if (foreignUpdateListeners.get(sessionId) === cb) {
-      foreignUpdateListeners.delete(sessionId);
-    }
-  };
 }
 
 /**
@@ -1399,15 +1377,23 @@ export const useSessionStore = create<SessionState>((set, get) => {
       });
     },
 
-    dropSessionCache: (id) =>
+    dropSessionCache: (id, options) =>
       set((s) => {
         if (!Object.prototype.hasOwnProperty.call(s.transcripts, id)) return {};
+        const cached = s.transcripts[id];
         const transcripts = { ...s.transcripts };
-        delete transcripts[id];
-        // If we just dropped the focused session, refresh the mirror to empty
-        // (a subsequent setSession+load will refill it from EchoAgent).
+        const retained = options?.preservePlanInteractions && (cached.planApprovals.length || cached.closedPlanApprovalRequestIds?.length)
+          ? {
+            ...EMPTY_TRANSCRIPT,
+            control: readPersistedSessionControl(id),
+            planApprovals: cached.planApprovals,
+            closedPlanApprovalRequestIds: cached.closedPlanApprovalRequestIds,
+          }
+          : undefined;
+        if (retained) transcripts[id] = retained;
+        else delete transcripts[id];
         if (id === s.sessionId) {
-          return { transcripts, ...mirrorOf(undefined) };
+          return { transcripts, ...mirrorOf(retained) };
         }
         return { transcripts };
       }),
@@ -1419,7 +1405,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
         const active = cached.messages.find(message => message.id === cached.streamingMessageId);
         // A failed cold replay is visible until retry, but is not a complete
         // cache. An admitted live turn still owns its existing projection.
-        if (!active || active.replayed) get().dropSessionCache(id);
+        if (!active || active.replayed) get().dropSessionCache(id, { preservePlanInteractions: true });
       }
       if (!get().transcripts[id]) return;
       applyToTranscript(id, (t) => ({
@@ -1522,7 +1508,6 @@ export const useSessionStore = create<SessionState>((set, get) => {
           messages,
           streamingMessageId: null,
           pendingSendNowPromptId: null,
-          planApprovals: [],
         };
       });
     },
@@ -1566,15 +1551,9 @@ export const useSessionStore = create<SessionState>((set, get) => {
     },
 
     applyUpdate: (u) => {
-      const foreignSid = (u as { __sessionId?: string }).__sessionId;
-      // Side-channel (inspiration panel) still gets a copy when registered.
-      if (foreignSid) {
-        const cb = foreignUpdateListeners.get(foreignSid);
-        if (cb) cb(u);
-      }
       // Route into the transcript this update belongs to. No attribution and
       // no focused session → nowhere to put it, drop (don't pollute).
-      const target = foreignSid ?? get().sessionId;
+      const target = (u as { __sessionId?: string }).__sessionId ?? get().sessionId;
       if (!target) return false;
       const previousTranscript = get().transcripts[target];
 

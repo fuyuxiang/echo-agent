@@ -34,7 +34,7 @@ function document(id: string, title: string, scopeId: string, scopeName: string)
 
 function mockWorkspace() {
   api.orgSession.mockResolvedValue({
-    loggedIn: true, organizationMemoryEnabled: true, serverUrl: "https://memory.example.com",
+    loggedIn: true, accountGeneration: 7, organizationMemoryEnabled: true, serverUrl: "https://memory.example.com",
     user: { id: "u1", username: "alice", displayName: "Alice", role: "member", clearance: 1 },
     bootstrap: {
       apiVersion: 1,
@@ -365,6 +365,29 @@ describe("OrganizationMemoryPanel", () => {
     expect(api.orgNewDocumentVersion).not.toHaveBeenCalled();
   });
 
+  it("选择本机文档新版本后使用打开选择器时的账号代次", async () => {
+    agentClientMocks.filesystemPickFiles.mockResolvedValueOnce(["/workspace/new.md"]);
+    api.orgNewDocumentVersion.mockResolvedValueOnce({ docId: "d1", version: 2, status: "parsing" });
+    render(<OrganizationMemoryPanel />);
+    await screen.findByLabelText("组织知识概况");
+    fireEvent.click(screen.getByRole("button", { name: /^文档/ }));
+    documentAction("新版本");
+    await waitFor(() => expect(api.orgNewDocumentVersion).toHaveBeenCalledWith("d1", "/workspace/new.md", 7));
+  });
+
+  it("选择本机 Skill ZIP 后使用同一组织账号上传", async () => {
+    agentClientMocks.filesystemPickFiles.mockResolvedValueOnce(["/workspace/skill.zip"]);
+    api.orgSubmitSkill.mockResolvedValueOnce({ submissionId: "skill-submission", state: "approved" });
+    render(<OrganizationMemoryPanel />);
+    await screen.findByLabelText("组织知识概况");
+    fireEvent.click(screen.getByRole("button", { name: /^Skills/ }));
+    fireEvent.click(screen.getByRole("button", { name: "提交 Skill" }));
+    const dialog = screen.getByRole("dialog", { name: "提交 Skill" });
+    fireEvent.change(within(dialog).getByLabelText("Skill 提交范围"), { target: { value: teamScope.id } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "选择文件" }));
+    await waitFor(() => expect(api.orgSubmitSkill).toHaveBeenCalledWith("/workspace/skill.zip", teamScope.id, undefined, 7));
+  });
+
   it("查看范围只过滤列表，不改变写入目标", async () => {
     render(<OrganizationMemoryPanel cwd="/workspace/payments" />);
     await screen.findByRole("button", { name: "组织账号：Alice" });
@@ -458,7 +481,7 @@ describe("OrganizationMemoryPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /^文档/ }));
     fireEvent.click(screen.getByRole("button", { name: "查看" }));
     expect(await screen.findByText("文档中的实际内容")).toBeInTheDocument();
-    expect(api.orgFetchDocument).toHaveBeenCalledWith("office-1", null, "0:199");
+    expect(api.orgFetchDocument).toHaveBeenCalledWith("office-1", null, "0:199", 7);
     expect(api.orgPreviewDocument).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "下载原件" })).toBeInTheDocument();
   });
@@ -477,6 +500,27 @@ describe("OrganizationMemoryPanel", () => {
     expect(within(dialog).getByText("暂时无法在线预览")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "下载原件" })).toBeInTheDocument();
     expect(api.orgPreviewDocument).not.toHaveBeenCalled();
+  });
+
+  it("原件预览失败时以同一组织会话读取索引、续页和下载", async () => {
+    api.orgPreviewDocument.mockRejectedValueOnce(new Error("原件暂时无法预览"));
+    api.orgFetchDocument.mockResolvedValueOnce({ text: "索引首页", chunks: [{ seq: 0, text: "索引首页" }], hasMore: true, nextSeq: 0 })
+      .mockResolvedValueOnce({ text: "索引后续内容", chunks: [{ seq: 1, text: "索引后续内容" }], hasMore: false });
+    api.orgDownloadDocument.mockResolvedValueOnce(null);
+    render(<OrganizationMemoryPanel />);
+    await screen.findByRole("button", { name: "组织账号：Alice" });
+    fireEvent.click(screen.getByRole("button", { name: /^文档/ }));
+    const row = screen.getByText("个人文档").closest("article")!;
+    fireEvent.click(within(row).getByRole("button", { name: "查看" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "查看文档 个人文档.md" });
+    expect(api.orgPreviewDocument).toHaveBeenCalledWith("d1", false, "md", "个人文档.md", 7);
+    expect(api.orgFetchDocument).toHaveBeenNthCalledWith(1, "d1", null, "0:199", 7);
+    fireEvent.click(within(dialog).getByRole("button", { name: "加载后续内容" }));
+    expect(await within(dialog).findByText(/索引后续内容/)).toBeInTheDocument();
+    expect(api.orgFetchDocument).toHaveBeenNthCalledWith(2, "d1", null, "1:200", 7);
+    fireEvent.click(within(dialog).getByRole("button", { name: "下载原件" }));
+    expect(api.orgDownloadDocument).toHaveBeenCalledWith("d1", false, "个人文档.md", 7);
   });
 
   it("组织上下文不可用时禁用发起对话但保留管理页", async () => {
@@ -685,10 +729,10 @@ describe("OrganizationMemoryPanel", () => {
     const row = screen.getByText("报告").closest(".org-document-submissions__row") as HTMLElement;
     fireEvent.click(within(row).getByRole("button", { name: "查看" }));
     expect(await screen.findByRole("dialog", { name: "查看文档 报告.md" })).toBeInTheDocument();
-    expect(api.orgPreviewDocument).toHaveBeenCalledWith("submission-1", true, "md", "报告.md");
+    expect(api.orgPreviewDocument).toHaveBeenCalledWith("submission-1", true, "md", "报告.md", 7);
     fireEvent.click(screen.getByRole("button", { name: "关闭预览" }));
     fireEvent.click(within(row).getByRole("button", { name: "下载" }));
-    await waitFor(() => expect(api.orgDownloadDocument).toHaveBeenCalledWith("submission-1", true, "报告.md"));
+    await waitFor(() => expect(api.orgDownloadDocument).toHaveBeenCalledWith("submission-1", true, "报告.md", 7));
     fireEvent.click(within(row).getByRole("button", { name: "删除" }));
     fireEvent.click(screen.getByRole("button", { name: "确认移除" }));
     await waitFor(() => expect(api.orgRemoveOwnSubmission).toHaveBeenCalledWith("submission-1"));
@@ -725,10 +769,10 @@ describe("OrganizationMemoryPanel", () => {
     expect(api.orgSubmitDocument).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "开始上传" }));
     await waitFor(() => expect(api.orgSubmitDocument).toHaveBeenCalledWith(
-      "/workspace/docs/nested/b.txt", teamScope.id, "b.txt", undefined, "folder-nested",
+      "/workspace/docs/nested/b.txt", teamScope.id, "b.txt", undefined, "folder-nested", 7,
     ));
-    expect(api.orgImportDocumentFolders).toHaveBeenCalledWith(teamScope.id, ["docs", "docs/nested", "docs/empty"], null);
-    expect(api.orgSubmitDocument).toHaveBeenCalledWith("/workspace/docs/a.md", teamScope.id, "a.md", undefined, "folder-root");
+    expect(api.orgImportDocumentFolders).toHaveBeenCalledWith(teamScope.id, ["docs", "docs/nested", "docs/empty"], null, 7);
+    expect(api.orgSubmitDocument).toHaveBeenCalledWith("/workspace/docs/a.md", teamScope.id, "a.md", undefined, "folder-root", 7);
   });
   it("目录进入、面包屑返回和跨目录搜索保留范围，旧文档显示在根目录", async () => {
     const original = api.orgLibraryQuery.getMockImplementation()!;
@@ -784,13 +828,13 @@ describe("OrganizationMemoryPanel", () => {
     await waitFor(()=>expect(within(screen.getByRole("navigation",{name:"文档目录"})).getByRole("button",{name:"团队资料"})).toHaveAttribute("aria-current","page"));
     fireEvent.click(screen.getByRole("button",{name:"上传文档"}));
     fireEvent.click(within(screen.getByRole("dialog",{name:"选择上传位置"})).getByRole("button",{name:/^选择文件$/}));
-    await waitFor(()=>expect(api.orgSubmitDocument).toHaveBeenCalledWith("/workspace/a.md",teamScope.id,undefined,undefined,folder.id));
+    await waitFor(()=>expect(api.orgSubmitDocument).toHaveBeenCalledWith("/workspace/a.md",teamScope.id,undefined,undefined,folder.id,7));
     await waitFor(()=>expect(screen.getByRole("button",{name:"上传文档"})).toBeEnabled());
     fireEvent.click(screen.getByRole("button",{name:"上传文档"}));
     const dialog=screen.getByRole("dialog",{name:"选择上传位置"});
     fireEvent.change(within(dialog).getByLabelText("文档上传范围"),{target:{value:personalScope.id}});
     fireEvent.click(within(dialog).getByRole("button",{name:/^选择文件$/}));
-    await waitFor(()=>expect(api.orgSubmitDocument).toHaveBeenCalledWith("/workspace/a.md",personalScope.id,undefined));
+    await waitFor(()=>expect(api.orgSubmitDocument).toHaveBeenCalledWith("/workspace/a.md",personalScope.id,undefined,undefined,null,7));
   });
 
   it("空文件夹可上传并保留目录，不伪造文件上传成功数量", async () => {

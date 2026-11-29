@@ -1646,15 +1646,6 @@ async fn auth_snapshot(inner: &Arc<OrgInner>) -> Result<(String, String, Account
     ))
 }
 
-async fn authenticated_response(
-    inner: &Arc<OrgInner>,
-    method: Method,
-    path: &str,
-    body: Option<Value>,
-) -> Result<AuthenticatedHttpResponse, String> {
-    authenticated_response_for_context(inner, method, path, body, None).await
-}
-
 async fn authenticated_response_for_context(
     inner: &Arc<OrgInner>,
     method: Method,
@@ -1899,6 +1890,15 @@ pub(crate) async fn mcp_json(
     result
 }
 
+pub(crate) async fn knowledge_result_account_id(
+    expected_generation: u64,
+) -> Result<String, String> {
+    let state = shared_state();
+    Ok(project_operation_context(&state.inner, expected_generation)
+        .await?
+        .account_id)
+}
+
 pub(crate) async fn mcp_ask(input: Value, expected_generation: u64) -> Result<Value, String> {
     let result = mcp_ask_inner(input, expected_generation).await;
     if result
@@ -2115,8 +2115,13 @@ fn is_organization_capability_failure(error: &str) -> bool {
     .any(|marker| error.contains(marker))
 }
 
-async fn require_policy(inner: &Arc<OrgInner>, key: &str) -> Result<AccountContext, String> {
-    let (bootstrap, request_context) = update_bootstrap_with_context(inner, None).await?;
+async fn require_policy(
+    inner: &Arc<OrgInner>,
+    key: &str,
+    expected_context: Option<&AccountContext>,
+) -> Result<AccountContext, String> {
+    let (bootstrap, request_context) =
+        update_bootstrap_with_context(inner, expected_context).await?;
     if bootstrap
         .get("policy")
         .and_then(|policy| policy.get(key))
@@ -2698,6 +2703,31 @@ async fn project_operation_context(
     let context = active_account_context(inner).await?;
     if context.generation != generation {
         return Err("组织账号已改变，请重新发起本次操作".into());
+    }
+    Ok(context)
+}
+
+async fn optional_account_context(
+    inner: &Arc<OrgInner>,
+    expected_generation: Option<u64>,
+) -> Result<Option<AccountContext>, String> {
+    match expected_generation {
+        Some(generation) => project_operation_context(inner, generation).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+async fn knowledge_operation_context(
+    inner: &Arc<OrgInner>,
+    expected_generation: Option<u64>,
+    expected_account_id: Option<&str>,
+) -> Result<AccountContext, String> {
+    let context = match expected_generation {
+        Some(generation) => project_operation_context(inner, generation).await?,
+        None => active_account_context(inner).await?,
+    };
+    if expected_account_id.is_some_and(|expected| expected != context.account_id) {
+        return Err("此结果属于其他组织账号，请切换回原账号后重试".into());
     }
     Ok(context)
 }
@@ -3520,6 +3550,7 @@ pub async fn org_fetch_document(
     page: Option<u32>,
     range: Option<String>,
     expected_generation: Option<u64>,
+    expected_account_id: Option<String>,
 ) -> Result<Value, String> {
     validate_resource_id(&doc_id, "organization document id")?;
     if range.as_ref().is_some_and(|value| {
@@ -3534,10 +3565,12 @@ pub async fn org_fetch_document(
     if let Some(range) = range {
         body["range"] = json!(range);
     }
-    let context = match expected_generation {
-        Some(generation) => project_operation_context(&state.inner, generation).await?,
-        None => active_account_context(&state.inner).await?,
-    };
+    let context = knowledge_operation_context(
+        &state.inner,
+        expected_generation,
+        expected_account_id.as_deref(),
+    )
+    .await?;
     authenticated_json_for_context(
         &state.inner,
         Method::POST,
@@ -3587,8 +3620,10 @@ pub async fn org_preview_document(
     submission: bool,
     source_type: String,
     file_name: String,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     validate_resource_id(&resource_id, "organization document id")?;
+    let expected_context = optional_account_context(&state.inner, expected_generation).await?;
     let path = if submission {
         format!(
             "/api/v1/document-submissions/{}/raw",
@@ -3597,7 +3632,14 @@ pub async fn org_preview_document(
     } else {
         format!("/api/v1/docs/{}/raw", urlencoding::encode(&resource_id))
     };
-    let authenticated = authenticated_response(&state.inner, Method::GET, &path, None).await?;
+    let authenticated = authenticated_response_for_context(
+        &state.inner,
+        Method::GET,
+        &path,
+        None,
+        expected_context.as_ref(),
+    )
+    .await?;
     if !authenticated.response.status().is_success() {
         return Err(response_data(authenticated.response)
             .await
@@ -3711,42 +3753,51 @@ pub async fn org_download_document(
     {
         return Err("文档超过下载大小上限".into());
     }
-    let temporary = parent.join(format!(".echo-download-{}.tmp", Uuid::new_v4()));
-    let result = async {
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .await
-            .map_err(|error| format!("创建下载文件失败：{error}"))?;
-        let mut stream = authenticated.response.bytes_stream();
-        let mut total = 0_u64;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|error| format!("文档下载中断：{error}"))?;
-            total = total.saturating_add(chunk.len() as u64);
-            if total > MAX_DOCUMENT_DOWNLOAD_BYTES {
-                return Err("文档超过下载大小上限".into());
-            }
-            file.write_all(&chunk)
-                .await
-                .map_err(|error| format!("写入下载文件失败：{error}"))?;
+    let (file, temporary) = tempfile::Builder::new()
+        .prefix(".echo-download-")
+        .suffix(".tmp")
+        .tempfile_in(&parent)
+        .map_err(|error| format!("创建下载文件失败：{error}"))?
+        .into_parts();
+    let mut file = tokio::fs::File::from_std(file);
+    let mut stream = authenticated.response.bytes_stream();
+    let mut total = 0_u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| format!("文档下载中断：{error}"))?;
+        total = total.saturating_add(chunk.len() as u64);
+        if total > MAX_DOCUMENT_DOWNLOAD_BYTES {
+            return Err("文档超过下载大小上限".into());
         }
-        file.flush()
+        file.write_all(&chunk)
             .await
-            .map_err(|error| format!("保存下载文件失败：{error}"))?;
-        drop(file);
-        require_account_context(&state.inner, &authenticated.context).await?;
-        tokio::fs::rename(&temporary, &destination)
-            .await
-            .map_err(|error| format!("完成下载失败：{error}"))?;
-        Ok::<(), String>(())
+            .map_err(|error| format!("写入下载文件失败：{error}"))?;
     }
-    .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&temporary).await;
-    }
-    result?;
+    file.flush()
+        .await
+        .map_err(|error| format!("保存下载文件失败：{error}"))?;
+    drop(file);
+    publish_document_download(
+        &state.inner,
+        &authenticated.context,
+        temporary,
+        &destination,
+    )
+    .await?;
     Ok(Some(destination.to_string_lossy().into_owned()))
+}
+
+async fn publish_document_download(
+    inner: &OrgInner,
+    context: &AccountContext,
+    temporary: tempfile::TempPath,
+    destination: &Path,
+) -> Result<(), String> {
+    // Account transitions acquire this same lock. Keep it through the short
+    // rename so logout cannot overtake the last identity check.
+    let session = inner.session.lock().await;
+    require_account_context_locked(inner, &session, context)?;
+    crate::paths::replace_file_atomically(&temporary, destination)
+        .map_err(|error| format!("完成下载失败：{error}"))
 }
 
 #[derive(Serialize)]
@@ -3900,12 +3951,16 @@ pub async fn org_new_document_version(
     filesystem: State<'_, crate::shell_fs::FilesystemAccess>,
     doc_id: String,
     file_path: String,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     validate_resource_id(&doc_id, "organization document id")?;
     if file_path.len() > 4_096 || file_path.contains('\0') {
         return Err("document path is invalid or too long".into());
     }
-    let request_context = active_account_context(&state.inner).await?;
+    let request_context = match expected_generation {
+        Some(generation) => project_operation_context(&state.inner, generation).await?,
+        None => active_account_context(&state.inner).await?,
+    };
     let path = filesystem.require_authorized_file(Path::new(&file_path))?;
     let name = path
         .file_name()
@@ -4144,6 +4199,7 @@ fn require_authorized_skill_upload_source(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn org_submit_document(
     state: State<'_, OrgState>,
     filesystem: State<'_, crate::shell_fs::FilesystemAccess>,
@@ -4152,6 +4208,7 @@ pub async fn org_submit_document(
     title: Option<String>,
     tags: Option<Vec<String>>,
     folder_id: Option<String>,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     if file_path.len() > 4_096 || file_path.contains('\0') {
         return Err("document path is invalid or too long".into());
@@ -4174,7 +4231,9 @@ pub async fn org_submit_document(
     }) {
         return Err("organization document tags are invalid or too large".into());
     }
-    let (bootstrap, request_context) = update_bootstrap_with_context(&state.inner, None).await?;
+    let expected_context = optional_account_context(&state.inner, expected_generation).await?;
+    let (bootstrap, request_context) =
+        update_bootstrap_with_context(&state.inner, expected_context.as_ref()).await?;
     let is_personal = bootstrap
         .get("scopes")
         .and_then(Value::as_array)
@@ -4231,6 +4290,7 @@ pub async fn org_import_document_folders(
     scope_id: String,
     parent_folder_id: Option<String>,
     paths: Vec<String>,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     validate_resource_id(&scope_id, "organization scope id")?;
     if let Some(id) = parent_folder_id.as_deref() {
@@ -4242,13 +4302,16 @@ pub async fn org_import_document_folders(
     for path in &paths {
         validate_bounded_text(path, "organization folder path", 1024, true)?;
     }
-    authenticated_json(
+    let expected_context = optional_account_context(&state.inner, expected_generation).await?;
+    let (value, _) = authenticated_json_with_expected_context(
         &state.inner,
         Method::POST,
         "/api/v1/document-folders/import",
         Some(json!({"scopeId":scope_id,"parentFolderId":parent_folder_id,"paths":paths})),
+        expected_context.as_ref(),
     )
-    .await
+    .await?;
+    Ok(value)
 }
 
 #[tauri::command]
@@ -4341,7 +4404,7 @@ pub async fn org_publish_skill(
 ) -> Result<Value, String> {
     validate_resource_id(&skill_id, "organization Skill id")?;
     validate_resource_id(&target_scope_id, "organization target scope id")?;
-    let request_context = require_policy(&state.inner, "allowSkillSubmission").await?;
+    let request_context = require_policy(&state.inner, "allowSkillSubmission", None).await?;
     authenticated_json_for_context(
         &state.inner,
         Method::POST,
@@ -4357,6 +4420,8 @@ pub async fn org_qa_feedback(
     state: State<'_, OrgState>,
     qa_event_id: String,
     feedback: String,
+    expected_generation: Option<u64>,
+    expected_account_id: Option<String>,
 ) -> Result<Value, String> {
     validate_resource_id(&qa_event_id, "organization QA event id")?;
     validate_bounded_text(
@@ -4365,7 +4430,13 @@ pub async fn org_qa_feedback(
         MAX_FEEDBACK_CHARS,
         false,
     )?;
-    authenticated_json(
+    let context = knowledge_operation_context(
+        &state.inner,
+        expected_generation,
+        expected_account_id.as_deref(),
+    )
+    .await?;
+    authenticated_json_for_context(
         &state.inner,
         Method::POST,
         &format!(
@@ -4373,6 +4444,7 @@ pub async fn org_qa_feedback(
             urlencoding::encode(&qa_event_id)
         ),
         Some(json!({ "feedback": feedback })),
+        &context,
     )
     .await
 }
@@ -4384,6 +4456,7 @@ pub async fn org_submit_skill(
     file_path: String,
     scope_id: String,
     version: Option<String>,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     if file_path.len() > 4_096 || file_path.contains('\0') {
         return Err("Skill path is invalid or too long".into());
@@ -4392,7 +4465,13 @@ pub async fn org_submit_skill(
     if let Some(version) = version.as_deref() {
         validate_bounded_text(version, "organization Skill version", 256, false)?;
     }
-    let request_context = require_policy(&state.inner, "allowSkillSubmission").await?;
+    let expected_context = optional_account_context(&state.inner, expected_generation).await?;
+    let request_context = require_policy(
+        &state.inner,
+        "allowSkillSubmission",
+        expected_context.as_ref(),
+    )
+    .await?;
     let path = require_authorized_skill_upload_source(&filesystem, &file_path)?;
     let is_zip = path.is_file()
         && path
@@ -6807,6 +6886,55 @@ mod tests {
         assert!(!account_context_matches(&old_request, 7, None));
     }
 
+    #[tokio::test]
+    async fn document_download_preserves_existing_file_when_revoked_or_cancelled() {
+        let inner = test_org_inner("https://memory.example.com");
+        let folder = tempfile::tempdir().unwrap();
+        let destination = folder.path().join("document.txt");
+        std::fs::write(&destination, b"existing document").unwrap();
+        let stage = || {
+            let temporary = tempfile::NamedTempFile::new_in(folder.path()).unwrap();
+            std::fs::write(temporary.path(), b"downloaded document").unwrap();
+            temporary.into_temp_path()
+        };
+
+        let stale = active_account_context(&inner).await.unwrap();
+        {
+            let _session = inner.session.lock().await;
+            inner.account_generation.fetch_add(1, Ordering::SeqCst);
+        }
+        assert!(
+            publish_document_download(&inner, &stale, stage(), &destination)
+                .await
+                .unwrap_err()
+                .contains("organization account changed")
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), b"existing document");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+
+        let active = active_account_context(&inner).await.unwrap();
+        let session = inner.session.lock().await;
+        let cancelled = tokio::spawn({
+            let inner = inner.clone();
+            let active = active.clone();
+            let temporary = stage();
+            let destination = destination.clone();
+            async move { publish_document_download(&inner, &active, temporary, &destination).await }
+        });
+        tokio::task::yield_now().await;
+        cancelled.abort();
+        assert!(cancelled.await.unwrap_err().is_cancelled());
+        drop(session);
+        assert_eq!(std::fs::read(&destination).unwrap(), b"existing document");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+
+        publish_document_download(&inner, &active, stage(), &destination)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"downloaded document");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
     #[test]
     fn late_model_response_cannot_overwrite_a_newer_sync() {
         assert!(require_current_model_epoch(8, 8).is_ok());
@@ -7159,6 +7287,124 @@ mod tests {
             account_generation: AtomicU64::new(0),
             reporting: Mutex::new(ClientReportingState::default()),
         })
+    }
+
+    #[tokio::test]
+    async fn organization_local_resource_commands_reject_a_stale_account_at_entry() {
+        let inner = test_org_inner("http://127.0.0.1:1");
+        let generation = active_account_context(&inner).await.unwrap().generation;
+        inner.account_generation.fetch_add(1, Ordering::SeqCst);
+        let app = tauri::test::mock_builder()
+            .manage(OrgState { inner })
+            .manage(crate::shell_fs::FilesystemAccess::new())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let expected = Some(generation);
+        let id = Uuid::now_v7().to_string();
+        let source = "unselected-source.txt";
+        let results = [
+            org_new_document_version(
+                app.state(),
+                app.state(),
+                id.clone(),
+                source.into(),
+                expected,
+            )
+            .await,
+            org_submit_document(
+                app.state(),
+                app.state(),
+                source.into(),
+                id.clone(),
+                None,
+                None,
+                None,
+                expected,
+            )
+            .await,
+            org_import_document_folders(
+                app.state(),
+                id.clone(),
+                None,
+                vec!["selected-folder".into()],
+                expected,
+            )
+            .await,
+            org_submit_skill(
+                app.state(),
+                app.state(),
+                source.into(),
+                id.clone(),
+                None,
+                expected,
+            )
+            .await,
+            org_preview_document(
+                app.state(),
+                id.clone(),
+                false,
+                "text".into(),
+                source.into(),
+                expected,
+            )
+            .await,
+            org_qa_feedback(app.state(), id, "helpful".into(), expected, None).await,
+        ];
+        for result in results {
+            assert_eq!(result.unwrap_err(), "组织账号已改变，请重新发起本次操作");
+        }
+    }
+
+    #[tokio::test]
+    async fn knowledge_actions_require_the_original_account_even_with_a_current_generation() {
+        let inner = test_org_inner("http://127.0.0.1:1");
+        let origin = active_account_context(&inner).await.unwrap();
+        // A fresh login to the same account may still use its saved results.
+        let generation = inner.account_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        assert_eq!(
+            knowledge_operation_context(&inner, Some(generation), Some(&origin.account_id))
+                .await
+                .unwrap()
+                .account_id,
+            origin.account_id
+        );
+        inner
+            .session
+            .lock()
+            .await
+            .profile
+            .as_mut()
+            .unwrap()
+            .server_url = "http://127.0.0.1:2".into();
+        let generation = inner.account_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let app = tauri::test::mock_builder()
+            .manage(OrgState { inner })
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let id = Uuid::now_v7().to_string();
+        let document = org_fetch_document(
+            app.state(),
+            id.clone(),
+            None,
+            None,
+            Some(generation),
+            Some(origin.account_id.clone()),
+        )
+        .await;
+        let feedback = org_qa_feedback(
+            app.state(),
+            id,
+            "helpful".into(),
+            Some(generation),
+            Some(origin.account_id),
+        )
+        .await;
+        for result in [document, feedback] {
+            assert_eq!(
+                result.unwrap_err(),
+                "此结果属于其他组织账号，请切换回原账号后重试"
+            );
+        }
     }
 
     fn project_run_fixture(account_id: String) -> ProjectSessionBinding {

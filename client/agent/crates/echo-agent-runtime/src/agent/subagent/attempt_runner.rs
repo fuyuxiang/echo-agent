@@ -20,6 +20,7 @@ pub(super) struct OneTurnTraceCapture {
     pub child_prompt_id: String,
     pub turn_started_at: String,
     pub turn_token_totals: Option<(u64, u64, u64)>,
+    pub registration: Option<echo_agent_chat_state::PromptTraceRegistration>,
 }
 pub(super) struct OneTurnAttemptOutcome {
     pub result: SubagentResult,
@@ -48,6 +49,12 @@ pub(super) async fn run_one_turn_attempt(
     }
     let (prompt_tx, prompt_rx) = oneshot::channel::<SubagentPromptTurnResult>();
     let child_prompt_id = uuid::Uuid::now_v7().to_string();
+    let registration = input.gcs_upload_method.map(|_| {
+        input
+            .child_handle
+            .chat_state_handle
+            .begin_prompt_trace(&child_prompt_id)
+    });
     let turn_started_at = chrono::Utc::now().to_rfc3339();
     let _ = input.child_handle.cmd_tx.send(SessionCommand::Prompt {
         prompt_id: child_prompt_id.clone(),
@@ -55,21 +62,19 @@ pub(super) async fn run_one_turn_attempt(
             input.task_prompt_text.to_owned(),
         ))],
         prompt_mode: crate::session::plan_mode::PromptMode::Agent,
-        artifact_upload_ctx: input.gcs_bucket_url.and_then(|_| {
-            input
-                .gcs_upload_method
-                .map(|method| crate::upload::manifest::ArtifactUploadContext {
-                    gcs_config: crate::session::repo_changes::TraceExportConfig {
-                        bucket_url: input.gcs_bucket_url.map(str::to_owned),
-                        service_account_key: None,
-                        prefix_dir: None,
-                        gcs_prefix: Some(format!("{}/turn_0", &input.request.id)),
-                        absolute_paths: false,
-                        archive_name_override: None,
-                        upload_method: method.clone(),
-                    },
-                    artifact_tracker: crate::upload::manifest::new_artifact_tracker(),
-                })
+        artifact_upload_ctx: input.gcs_upload_method.map(|method| {
+            crate::upload::manifest::ArtifactUploadContext {
+                gcs_config: crate::session::repo_changes::TraceExportConfig {
+                    bucket_url: input.gcs_bucket_url.map(str::to_owned),
+                    service_account_key: None,
+                    prefix_dir: None,
+                    gcs_prefix: Some(format!("{}/turn_0", &input.request.id)),
+                    absolute_paths: false,
+                    archive_name_override: None,
+                    upload_method: method.clone(),
+                },
+                artifact_tracker: crate::upload::manifest::new_artifact_tracker(),
+            }
         }),
         client_identifier: None,
         screen_mode: None,
@@ -248,6 +253,7 @@ pub(super) async fn run_one_turn_attempt(
             child_prompt_id,
             turn_started_at,
             turn_token_totals,
+            registration,
         },
         cancellation_may_hide_usage,
     }

@@ -16,7 +16,7 @@ const surfaces = (process.env.UI_REVIEW_SURFACES || "home,workbench,projects,man
 const scenarios = process.env.UI_REVIEW_SCENARIOS ? JSON.parse(process.env.UI_REVIEW_SCENARIOS)
   : [[1440,900,"light",13],[1440,900,"dark",13],[1280,800,"light",13],[1280,800,"dark",13],[1024,680,"light",13],[1024,680,"dark",13],[1024,680,"dark",18]];
 try {
-  browser = await (await reviewChromium()).launch({ headless:true, executablePath:process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless:true, executablePath:process.env.CHROME_BIN });
   for (const [width,height,theme,font] of scenarios) {
     const page = await browser.newPage({ viewport:{width,height}, colorScheme:theme });
     await page.addInitScript(font => {

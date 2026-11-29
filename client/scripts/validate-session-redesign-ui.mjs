@@ -11,7 +11,7 @@ const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review?s
 const evidence = [];
 let browser;
 try {
-  browser = await (await reviewChromium()).launch({headless:true, executablePath:process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"});
+  browser = await (await reviewChromium()).launch({headless:true, executablePath:process.env.CHROME_BIN});
   const page = await browser.newPage();
   page.setDefaultNavigationTimeout(60000);
   const errors = []; page.on("pageerror", error => errors.push(error.message));

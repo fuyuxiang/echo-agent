@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OfficePreview, SpreadsheetSheet } from '@/lib/office-preview';
 import { useModalFocus } from '@/lib/use-modal-focus';
@@ -93,21 +93,23 @@ describe('document workbench ownership and controls', () => {
     for (const [index, address] of ['A5000', 'B4000'].entries()) sheets[index].cells.set(address, { address, row: index ? 4000 : 5000, column: index ? 2 : 1, text: '远处目标', value: '远处目标', style: {} });
     mocks.load.mockResolvedValue({ ...documentModel(), kind: 'sheet', sheets, pages: sheets.map(sheet => ({ label: sheet.name, text: '', width: 1000, height: 700 })) });
     render(<OfficeWorkbench filename="book.xlsx" content="bytes" />);
-    await screen.findByRole('grid'); fireEvent.click(screen.getByRole('button', { name: '搜索文档' }));
+    const canvas = await screen.findByRole('grid');
+    const selectedCell = (name: string) => within(screen.getByRole('grid')).getByRole('gridcell', { name, selected: true });
+    fireEvent.click(screen.getByRole('button', { name: '搜索文档' }));
     fireEvent.change(screen.getByRole('textbox', { name: '搜索文档内容' }), { target: { value: '远处目标' } });
     fireEvent.click(await screen.findByRole('button', { name: /一月 · A5000/ }));
     expect(screen.getByRole('textbox', { name: '跳转到单元格' })).toHaveValue('A5000');
-    expect(screen.getByRole('gridcell', { name: 'A5000：远处目标' })).toHaveAttribute('aria-selected', 'true');
-    const canvas = screen.getByRole('grid'), scrollTop = canvas.scrollTop;
+    expect(selectedCell('A5000：远处目标')).toBeInTheDocument();
+    const scrollTop = canvas.scrollTop;
     fireEvent.click(screen.getByRole('button', { name: '全屏预览' }));
     expect(screen.getByRole('grid')).toBe(canvas); expect(canvas.scrollTop).toBe(scrollTop);
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull(); expect(screen.getByRole('grid')).toBe(canvas);
     expect(screen.getByRole('textbox', { name: '跳转到单元格' })).toHaveValue('A5000');
     fireEvent.click(screen.getByRole('button', { name: /二月 · B4000/ }));
-    expect(screen.getByRole('gridcell', { name: 'B4000：远处目标' })).toHaveAttribute('aria-selected', 'true');
+    expect(selectedCell('B4000：远处目标')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /一月 · A5000/ }));
-    expect(screen.getByRole('gridcell', { name: 'A5000：远处目标' })).toHaveAttribute('aria-selected', 'true');
+    expect(selectedCell('A5000：远处目标')).toBeInTheDocument();
   }, 15000);
   it('gives fullscreen ownership of keyboard input above an existing modal', async () => {
     mocks.load.mockResolvedValue(documentModel()); const close = vi.fn();

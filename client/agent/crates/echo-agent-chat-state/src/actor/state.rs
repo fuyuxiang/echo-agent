@@ -1,6 +1,6 @@
 //! Internal state types for the ChatStateActor.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use echo_agent_sampling_types::{
     ConversationItem, DanglingToolCallReason, SamplingConfig, TokenUsage, ToolSpec,
@@ -179,21 +179,40 @@ pub(crate) struct ChatState {
     /// Lifetime session billing (not persisted).
     pub session_usage: UsageLedger,
     /// Offset-based turn capture state. `Some` = capture active, `None` = inactive.
-    /// Cleared on `TakeTurnMessages` (consumed), `BeginTurnCapture` (new turn),
-    /// and `TruncateToPromptIndex` (rewind abandons the turn).
+    /// Sealed at the next prompt's promotion, consumed by a matching
+    /// `TakeTurnMessages`, or cleared on `TruncateToPromptIndex` (rewind).
     pub(super) turn_capture: Option<TurnCaptureState>,
-    /// Accumulator for the in-progress harness-subagent trace phase (the goal
-    /// planner at `setup_goal`, or one verifier skeptic panel). Synthetic
-    /// `task` pairs recorded via `AppendHarnessTraceItems` land here;
-    /// `FlushHarnessTraceTurn` seals the accumulated items into one entry of
-    /// `harness_trace_turns`. Independent of `turn_capture` (the planner runs
-    /// ahead of `BeginTurnCapture`) and never enters the live `conversation`.
-    pub(super) harness_trace_buffer: Vec<ConversationItem>,
-    /// Sealed harness trace turns awaiting drain by the agent, which uploads
-    /// each as its own sibling `turn_{N}` artifact so orchestrators can
-    /// discover harness subagents via their `<subagent_result>` footer.
-    /// Drained by `TakeHarnessTraceTurns` at the end of the user-facing turn.
-    pub(super) harness_trace_turns: Vec<Vec<ConversationItem>>,
+    /// Captures are retained while their prompt's trace request is alive.
+    pub(super) prompt_traces: HashMap<String, PromptTraceState>,
+}
+
+pub(super) struct PromptTraceState {
+    pub(super) stages: Option<HarnessTraceState>,
+    pub(super) messages: Option<crate::types::TurnCapture>,
+}
+
+impl Default for PromptTraceState {
+    fn default() -> Self {
+        Self {
+            stages: Some(HarnessTraceState::default()),
+            messages: None,
+        }
+    }
+}
+
+/// Scratch data for the stages owned by one prompt, separate from model context.
+#[derive(Default)]
+pub(super) struct HarnessTraceState {
+    pub(super) pending: Vec<ConversationItem>,
+    pub(super) sealed: Vec<Vec<ConversationItem>>,
+}
+
+impl HarnessTraceState {
+    pub(super) fn seal(&mut self) {
+        if !self.pending.is_empty() {
+            self.sealed.push(std::mem::take(&mut self.pending));
+        }
+    }
 }
 
 /// Tracks which conversation items belong to the current turn without
@@ -209,6 +228,7 @@ pub(crate) struct ChatState {
 /// `pre_replacement_messages` before the old vec is dropped, and reset
 /// the offset to the new vec's length.
 pub(super) struct TurnCaptureState {
+    pub prompt_id: String,
     /// Index into `conversation` where this turn's messages start.
     pub turn_start_offset: usize,
     /// Messages saved from before a conversation replacement (compaction,
@@ -264,19 +284,7 @@ impl ChatState {
             prompt_usage: None,
             session_usage: UsageLedger::default(),
             turn_capture: None,
-            harness_trace_buffer: Vec::new(),
-            harness_trace_turns: Vec::new(),
-        }
-    }
-
-    /// Seal the items accumulated since the last flush into one harness trace
-    /// turn. No-op when nothing was recorded since the last seal. Shared by the
-    /// explicit `FlushHarnessTraceTurn` (one call per harness phase) and the
-    /// defensive seal in `TakeHarnessTraceTurns`.
-    pub(super) fn seal_harness_trace_turn(&mut self) {
-        if !self.harness_trace_buffer.is_empty() {
-            let turn = std::mem::take(&mut self.harness_trace_buffer);
-            self.harness_trace_turns.push(turn);
+            prompt_traces: HashMap::new(),
         }
     }
 }

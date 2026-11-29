@@ -10,7 +10,7 @@ const server = await createUiReviewServer(0);
 const evidence = [];
 let browser;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const [width, height, font] of [[1280, 850, 16], [1024, 680, 22], [390, 844, 22]]) for (const theme of ["light", "dark"]) {
     const page = await browser.newPage({ viewport: { width, height } });
     page.setDefaultNavigationTimeout(60000);

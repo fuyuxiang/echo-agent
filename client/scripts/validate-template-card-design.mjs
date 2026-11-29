@@ -23,7 +23,7 @@ const presentation=async page=>page.locator(".template-card").first().evaluate(c
   };
 });
 try {
-  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"});
+  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
   for(const [width,height] of [[1024,768],[1280,800],[1440,1080],[1920,1080]]) {
     for(const font of [13,18]) for(const theme of ["light","dark"]) {
       const page=await browser.newPage({viewport:{width,height}});

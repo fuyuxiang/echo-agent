@@ -9,7 +9,7 @@ const output = reviewOutput(`/private/tmp/echo-product-${baseline ? "before" : "
 const baselineRevision = process.env.UI_REVIEW_BASELINE_REVISION || "f6ccbd59f0807113990222fd1cfab3f75276f376";
 console.log(`Starting ${baseline ? "historical" : "current"} product acceptance; output: ${output}`);
 const server = await createUiReviewServer(0, { baseline, baselineRevision, currentFixtures:true, fixture:"/scripts/fixtures/product-experience-review.tsx" });
-const browser = await (await reviewChromium()).launch({headless:true, executablePath:process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"});
+const browser = await (await reviewChromium()).launch({headless:true, executablePath:process.env.CHROME_BIN});
 const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 const evidence = [], flows = [], errors = [];
 const inspect = async (page, id, condition) => {

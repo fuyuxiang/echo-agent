@@ -917,24 +917,26 @@ export function Sidebar({
           className="sidebar__conv-select"
         >
           <span className="sidebar__conv-line">
-            <span className="sidebar__conv-heading">
-              {(s.continuation || s.sessionKind === "fork") ? <span className="sidebar__continuation-icon" role="img" aria-label="接续对话"
-                title={s.continuation ? `接续自 ${allSessions.find(row => row.sessionId === s.continuation?.parentSessionId)?.title || s.continuation.parentTitle}` : "接续对话"}><GitFork size={13} aria-hidden="true" /></span>
-                : <FileTextIcon className="sidebar__conv-type" size={15} />}
-              <span className="sidebar__conv-title">{sessionTitle}</span>
-              {s.pinned && <PinFilledIcon size="sm" className="sidebar__conv-pin" />}
-              {s.status !== "awaiting_permission" && <SessionStatusIndicator status={s.status} />}
+            {(s.continuation || s.sessionKind === "fork") ? <span className="sidebar__conv-leading sidebar__continuation-icon" role="img" aria-label="接续对话"
+              title={s.continuation ? `接续自 ${allSessions.find(row => row.sessionId === s.continuation?.parentSessionId)?.title || s.continuation.parentTitle}` : "接续对话"}><GitFork size={13} aria-hidden="true" /></span>
+              : <span className="sidebar__conv-leading sidebar__conv-type" aria-hidden="true"><FileTextIcon size={15} /></span>}
+            <span className="sidebar__conv-content">
+              <span className="sidebar__conv-heading">
+                <span className="sidebar__conv-title">{sessionTitle}</span>
+                {s.pinned && <PinFilledIcon size="sm" className="sidebar__conv-pin" />}
+                {s.status !== "awaiting_permission" && <SessionStatusIndicator status={s.status} />}
+              </span>
+              {s.status === "awaiting_permission" && <span className="sidebar__approval-status" role="img" aria-label="等待审批" title={updated ? `等待审批 · ${updated}` : "等待审批"}>等待审批</span>}
+              {/* The actionable state takes precedence over relative time. The
+                  timestamp stays in the accessible row label and hover hint. */}
+              {updated && s.updatedAt && s.status !== "awaiting_permission" && (
+                <time
+                  className="sidebar__conv-time"
+                  dateTime={s.updatedAt}
+                  title={`最后更新：${new Date(s.updatedAt).toLocaleString("zh-CN", { hour12: false })}`}
+                >{updated}</time>
+              )}
             </span>
-            {s.status === "awaiting_permission" && <span className="sidebar__approval-status" role="img" aria-label="等待审批" title={updated ? `等待审批 · ${updated}` : "等待审批"}>等待审批</span>}
-            {/* The actionable state takes precedence over relative time. The
-                timestamp stays in the accessible row label and hover hint. */}
-            {updated && s.updatedAt && s.status !== "awaiting_permission" && (
-              <time
-                className="sidebar__conv-time"
-                dateTime={s.updatedAt}
-                title={`最后更新：${new Date(s.updatedAt).toLocaleString("zh-CN", { hour12: false })}`}
-              >{updated}</time>
-            )}
           </span>
         </button>
         <button

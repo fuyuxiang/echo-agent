@@ -11,9 +11,7 @@ const server = await createUiReviewServer(0, { freezeMotion: false });
 let browser, page;
 const errors = [], evidence = [];
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, ...(process.env.CHROME_BIN
-    ? { executablePath: process.env.CHROME_BIN } : process.platform === "darwin"
-      ? { executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" } : {}) });
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   const stage = value => page.evaluate(async value => {
     const { useSessionStore } = await import("/src/stores/session-store.ts");
     const store = useSessionStore.getState();

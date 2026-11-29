@@ -41,6 +41,7 @@ vi.mock("@/lib/agent-client", async original => ({
   agentFindSessionSummary: vi.fn(async (sessionId: string) =>
     (await (await import("@/lib/agent-client")).agentListAllSessions(true)).find(entry => entry.sessionId === sessionId) ?? null),
   agentRecoverSession: vi.fn(async () => ({ modelId: 'model-a' })), subscribeAgentEvents: vi.fn(async () => () => {}),
+  replayPendingAgentInteractions: vi.fn(async () => {}),
   internalReload: vi.fn(async () => {}),
 }));
 

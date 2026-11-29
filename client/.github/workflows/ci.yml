@@ -86,7 +86,7 @@ jobs:
       - run: node scripts/release-version.mjs check
       - name: Check release script syntax
         run: |
-          for script in scripts/build.sh scripts/prepare-update-artifacts.sh scripts/publish-update.sh scripts/publish-all-updates.sh; do
+          for script in scripts/build.sh scripts/prepare-update-artifacts.sh scripts/publish-all-updates.sh deploy/update-server/install.sh; do
             bash -n "$script" || exit "$?"
           done
       - run: python3 -m unittest discover -s deploy/update-server -p 'test_*.py'

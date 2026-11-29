@@ -7,7 +7,7 @@ const output=reviewOutput(mkdtempSync(join(tmpdir(),'echo-computer-task-ui-')));
 const server=await createUiReviewServer(0,{fixture:'/scripts/fixtures/computer-task-review.tsx'});
 let browser;
 try {
-  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
+  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
   const evidence=[];
   for (const [width,height,theme] of [[1024,680,'light'],[1024,680,'dark'],[1440,900,'light']]) {
     const page=await browser.newPage({viewport:{width,height}}), errors=[];

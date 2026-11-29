@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use super::agent_runtime::{AgentHandle, InitOutcome};
-use super::session_creation::SessionCreations;
+use super::session_creation::{SessionCreationKey, SessionCreations};
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct RuntimeModelState {
@@ -55,9 +55,8 @@ pub struct HarnessState {
     /// carry the generation that produced them so a retired Runtime can never
     /// invalidate its replacement.
     pub(crate) init_generation: std::sync::atomic::AtomicU64,
-    /// Sessions created by a `new_session` request whose caller had already
-    /// timed out. The Runtime completes and persists these regardless, so they
-    /// are tracked here and reclaimed instead of leaking as ghost sessions.
+    /// Successful Runtime creations that finished after their caller timed out.
+    /// The next matching retry may claim them until the session is opened or deleted.
     orphaned_sessions: Mutex<Vec<OrphanedSession>>,
     pub(super) session_creations: SessionCreations,
     /// Native-authoritative workspace binding for every session admitted into
@@ -66,17 +65,11 @@ pub struct HarnessState {
     pub(super) session_workspaces: Mutex<HashMap<String, PathBuf>>,
 }
 
-/// A session the Runtime finished creating after its caller stopped waiting.
-/// `cwd`, model and permission mode are kept so a retry only adopts a session
-/// that matches what it would have asked for.
+/// A fully prepared Runtime session that has not been claimed by a caller.
 #[derive(Debug, Clone)]
 pub(crate) struct OrphanedSession {
     pub(crate) session_id: String,
-    pub(crate) cwd: String,
-    pub(crate) model_id: Option<String>,
-    pub(crate) permission_mode: String,
-    pub(crate) profile_key: Option<String>,
-    pub(crate) project_id: Option<String>,
+    pub(crate) key: SessionCreationKey,
 }
 
 impl HarnessState {
@@ -102,8 +95,7 @@ impl HarnessState {
             .is_some_and(|current| current.same_channel(sender))
     }
 
-    /// Record a session that arrived after its caller stopped waiting. The
-    /// Runtime already persisted it, so the id is kept for reclamation.
+    /// Keep a late result for retry.
     pub(crate) fn record_orphaned_session(&self, orphan: OrphanedSession) {
         let mut orphaned = self.orphaned_sessions.lock().unwrap();
         if !orphaned
@@ -119,21 +111,27 @@ impl HarnessState {
     /// already created instead of leaving it behind and making another.
     pub(crate) fn take_orphaned_session(
         &self,
-        cwd: &str,
-        model_id: Option<&str>,
-        permission_mode: &str,
-        profile_key: Option<&str>,
-        project_id: Option<&str>,
-    ) -> Option<String> {
+        key: &SessionCreationKey,
+    ) -> Option<OrphanedSession> {
         let mut orphaned = self.orphaned_sessions.lock().unwrap();
-        let index = orphaned.iter().position(|candidate| {
-            candidate.cwd == cwd
-                && candidate.model_id.as_deref() == model_id
-                && candidate.permission_mode == permission_mode
-                && candidate.profile_key.as_deref() == profile_key
-                && candidate.project_id.as_deref() == project_id
-        })?;
-        Some(orphaned.remove(index).session_id)
+        let index = orphaned
+            .iter()
+            .position(|candidate| candidate.key == *key)?;
+        Some(orphaned.remove(index))
+    }
+
+    pub(crate) fn forget_orphaned_session(&self, session_id: &str) {
+        self.orphaned_sessions
+            .lock()
+            .unwrap()
+            .retain(|creation| creation.session_id != session_id);
+    }
+
+    pub(crate) fn require_session_creation_finished(&self, session_id: &str) -> Result<(), String> {
+        if self.session_creations.contains_session(session_id) {
+            return Err("任务仍在创建中，请稍后重试".into());
+        }
+        Ok(())
     }
 
     pub(crate) fn clear_orphaned_sessions(&self) {
@@ -156,11 +154,16 @@ impl HarnessState {
         project_id: Option<&str>,
     ) -> Result<(), String> {
         crate::meta::bind_session_scope(session_id, cwd, project_id)?;
+        self.remember_bound_session_workspace(session_id, cwd);
+        Ok(())
+    }
+
+    /// Publish a scope already persisted by the caller to the live binding map.
+    pub(super) fn remember_bound_session_workspace(&self, session_id: &str, cwd: &Path) {
         self.session_workspaces
             .lock()
             .unwrap()
             .insert(session_id.to_string(), cwd.to_path_buf());
-        Ok(())
     }
 
     pub(crate) fn session_workspace(&self, session_id: &str) -> Result<PathBuf, String> {
@@ -284,10 +287,8 @@ impl HarnessState {
         }
     }
 
-    /// Invalidate the command-facing runtime only when `tx` is still the
-    /// currently installed agent. An older agent can finish joining after a
-    /// user has already restarted a replacement; it must not poison the new
-    /// runtime's readiness state.
+    /// Drop an exited worker only when `tx` is still the installed agent.
+    /// A retiring worker must instead be quarantined until its save ACK.
     /// Returns whether the teardown applied. Callers use the result to decide
     /// whether to emit a user-visible "agent died" event: an event from a
     /// retired Runtime would make the frontend mark its healthy replacement
@@ -308,28 +309,17 @@ impl HarnessState {
         // Keep the sender guard through the synchronous state changes so an
         // initialization cannot publish a replacement between identity check
         // and teardown of its handle/readiness.
-        if let Some(handle) = self.handle.lock().unwrap().take() {
-            handle.cancel.cancel();
-        }
-        if let Some(scheduler) = self.automation_scheduler.lock().unwrap().take() {
-            scheduler.abort();
-        }
-        crate::automations::clear_runtime_sessions();
-        self.clear_orphaned_sessions();
-        self.clear_session_workspaces();
-        crate::agent_admin::clear_runtime_capabilities();
-        self.init_outcome.lock().unwrap().take();
-        self.mark_runtime_models_failed(error);
-        crate::harness::permission_config::mark_runtime_permission_mode_offline(None);
+        self.handle.lock().unwrap().take();
+        self.revoke_runtime_state(error.into());
         true
     }
 
-    /// Remove a dead gateway from readiness immediately, while keeping its
-    /// worker handle and LocalSet available for final persistence/retry.
-    pub(super) fn quarantine_gateway_if_current(
+    /// Revoke a retiring Runtime immediately. Keep its worker handle so that
+    /// exit and reinitialization must still wait for final session persistence.
+    pub(crate) fn quarantine_runtime_if_current(
         &self,
         tx: &echo_agent_acp::AcpAgentTx,
-        error: String,
+        error: impl Into<String>,
     ) -> bool {
         let mut current_tx = self.tx.lock().unwrap();
         if !current_tx
@@ -344,12 +334,22 @@ impl HarnessState {
         if let Some(handle) = self.handle.lock().unwrap().as_ref() {
             handle.cancel.cancel();
         }
+        self.revoke_runtime_state(error.into());
+        true
+    }
+
+    fn revoke_runtime_state(&self, error: String) {
         if let Some(scheduler) = self.automation_scheduler.lock().unwrap().take() {
             scheduler.abort();
         }
+        crate::automations::clear_runtime_sessions();
+        self.clear_orphaned_sessions();
+        self.clear_session_workspaces();
+        crate::agent_admin::clear_runtime_capabilities();
         self.init_outcome.lock().unwrap().take();
+        crate::harness::permission_config::mark_runtime_permission_mode_offline(Some(
+            error.clone(),
+        ));
         self.mark_runtime_models_failed(error);
-        crate::harness::permission_config::mark_runtime_permission_mode_offline(None);
-        true
     }
 }

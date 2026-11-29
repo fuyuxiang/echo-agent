@@ -63,6 +63,17 @@ fn make_test_config_full_raw() -> (
     let gateway = echo_agent_acp::AcpAgentGatewaySender::new(gateway_tx);
     let (session_cmd_tx, session_cmd_rx) = mpsc::unbounded_channel();
     let (persistence_tx, persistence_rx) = mpsc::unbounded_channel();
+    let (chat_events, _) = mpsc::unbounded_channel();
+    let chat_state_handle = echo_agent_chat_state::ChatStateActor::spawn(
+        Vec::new(),
+        serde_json::from_value(serde_json::json!({
+            "base_url": "", "model": "test", "context_window": 128000,
+        }))
+        .unwrap(),
+        Box::new(echo_agent_chat_state::NullChatPersistence),
+        chat_events,
+        tokio_util::sync::CancellationToken::new(),
+    );
     let config = NotificationBridgeConfig {
         gateway,
         session_id: acp::SessionId::new("test-session"),
@@ -83,6 +94,7 @@ fn make_test_config_full_raw() -> (
             crate::session::plan_mode::PromptMode::Agent,
         )),
         session_cmd_tx,
+        chat_state_handle,
         task_completion_reservations:
             echo_agent_tools::reminders::task_completion::TaskCompletionReservations::default(),
         task_wake_suppressed:
@@ -325,10 +337,20 @@ async fn task_completed_notification_stamps_will_wake() {
         Some(true),
         "an auto-woken completion must stamp will_wake: true"
     );
-    assert!(
-        trace_rx.try_recv().is_ok(),
-        "accepted admission must request a synthetic-turn trace"
-    );
+    let trace = trace_rx
+        .try_recv()
+        .expect("accepted admission must request a synthetic-turn trace");
+    let chat = &config.chat_state_handle;
+    chat.begin_turn_capture(&trace.prompt_id);
+    chat.push_user_message(echo_agent_sampling_types::ConversationItem::user("synthetic wake"));
+    chat.clear_turn_capture();
+    chat.push_user_message(echo_agent_sampling_types::ConversationItem::user("successor"));
+    let capture = chat
+        .take_turn_messages(trace.prompt_id.clone())
+        .await
+        .expect("the trace request retains its capture across successor promotion");
+    assert_eq!(capture.messages.len(), 1);
+    assert_eq!(capture.messages[0].text_content(), "synthetic wake");
 
     let (config, mut gateway_rx, mut persistence_rx, mut cmd_rx) = make_test_config_full();
     let (trace_tx, mut trace_rx) = mpsc::unbounded_channel();
@@ -469,6 +491,7 @@ async fn timed_out_monitor_admission_queues_one_fallback_and_late_actor_drops_pr
         completion_kind: crate::session::commands::PromptCompletionKind::RemovedFromQueue,
         structured_output: None,
         usage: None,
+        last_model_usage: None,
         tool_overrides: None,
     }));
 

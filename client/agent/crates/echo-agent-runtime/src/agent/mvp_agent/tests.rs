@@ -4489,6 +4489,39 @@ fn named_cancel_reports_stale_only_for_opted_in_desktop_callers() {
     });
 }
 
+#[test]
+fn invalid_prompt_metadata_does_not_touch_the_session_turn() {
+    use acp::Agent as _;
+    run_local_for_bridge_test(|| async {
+        let agent = build_minimal_agent_for_tests();
+        let sid = acp::SessionId::new("sess-invalid-prompt-meta");
+        let (handle, _tx, mut cmd_rx) = make_live_session_handle(&sid, None);
+        agent.insert_resident(&sid, handle);
+        for key in ["outputSchema", "toolOverrides"] {
+            let mut meta = serde_json::Map::new();
+            meta.insert(key.into(), serde_json::json!("invalid"));
+            let prompt = agent.prompt(
+                acp::PromptRequest::new(sid.clone(), vec![acp::ContentBlock::from("hi")])
+                    .meta(Some(meta)),
+            );
+            let error = tokio::select! {
+                result = prompt => result.expect_err("invalid metadata must be rejected"),
+                _ = cmd_rx.recv() => panic!("invalid metadata reached the session actor"),
+            };
+            assert_eq!(error.code, acp::Error::invalid_params().code);
+            assert!(
+                error
+                    .data
+                    .as_ref()
+                    .and_then(|value| value.as_str())
+                    .is_some_and(|message| message.starts_with(key))
+            );
+            assert!(cmd_rx.try_recv().is_err());
+            assert_eq!(agent.session_turn_number(&sid), None);
+        }
+    });
+}
+
 /// Regression (post-cancel slot hang, first bad release 0.2.101; see
 /// `dispatch_lock`). SDK e2e shape:
 /// `test_cancel_ends_in_flight_turn_and_frees_slot` (echo-agent-agent-sdk).
@@ -4630,6 +4663,47 @@ async fn drive_close(agent: &MvpAgent, session_id: &str) -> Result<acp::ExtRespo
         ))
         .await
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn queue_edit_request_returns_the_session_actors_save_outcome() {
+    use acp::Agent as _;
+    let agent = build_minimal_agent_for_tests();
+    let sid = acp::SessionId::new("sess-queue-edit-ack");
+    let (handle, _tx, mut cmd_rx) = make_live_session_handle(&sid, None);
+    agent.insert_resident(&sid, handle);
+    let lease = uuid::Uuid::new_v4();
+    for applied in [true, false] {
+        let params = serde_json::json!({
+            "sessionId": sid.0.as_ref(), "id": "p1", "newText": "edited",
+            "leaseId": lease, "clientIdentifier": "echo-agent-tui",
+        });
+        let request = acp::ExtRequest::new(
+            "echo.agent/queue/edit",
+            serde_json::value::to_raw_value(&params).unwrap().into(),
+        );
+        let respond = async {
+            let Some(SessionCommand::EditQueuedPrompt {
+                id, new_text, editor, lease_id, responds_to: Some(response),
+            }) = cmd_rx.recv().await else {
+                panic!("expected acknowledged edit command");
+            };
+            assert_eq!(id, "p1");
+            assert_eq!(new_text, "edited");
+            assert_eq!(editor.as_deref(), Some("echo-agent-tui"));
+            assert_eq!(lease_id, Some(lease));
+            response.send(applied).unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(agent.ext_method(request), respond)
+        })
+        .await
+        .expect("request reaches the session actor and returns its outcome");
+        let result = result.unwrap();
+        let body: serde_json::Value = serde_json::from_str(result.0.get()).unwrap();
+        assert_eq!(body.get("applied").and_then(serde_json::Value::as_bool), Some(applied));
+    }
+}
+
 /// Every method `parse_queue_edit_command` accepts must be forwarded from
 /// `ext_notification` to that session's mailbox. Parser-only coverage misses
 /// a dispatch drop.
@@ -4733,6 +4807,8 @@ async fn ext_notification_forwards_each_queue_method_to_session_actor() {
                     id,
                     new_text,
                     editor,
+                    lease_id: None,
+                    responds_to: None,
                 },
             ) => {
                 assert_eq!(id, "p-edit");
@@ -4753,10 +4829,10 @@ async fn ext_notification_forwards_each_queue_method_to_session_actor() {
                 assert_eq!(owner.as_deref(), Some("echo-agent-tui"));
                 assert_eq!(new_text.as_deref(), Some("now"));
             }
-            ("echo.agent/queue/hold_edit", SessionCommand::HoldEdit { id }) => {
+            ("echo.agent/queue/hold_edit", SessionCommand::HoldEdit { id, lease_id: None }) => {
                 assert_eq!(id, "p-hold");
             }
-            ("echo.agent/queue/release_edit", SessionCommand::ReleaseEdit { id }) => {
+            ("echo.agent/queue/release_edit", SessionCommand::ReleaseEdit { id, lease_id: None }) => {
                 assert_eq!(id, "p-release");
             }
             (method, _) => {

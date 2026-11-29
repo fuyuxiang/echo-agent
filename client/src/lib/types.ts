@@ -18,6 +18,8 @@ import type { WorkflowBinding } from "./workflow-skills";
 export interface TextContent {
   type: "text";
   text: string;
+  /** Added by the desktop projection of a native organization knowledge receipt. */
+  organizationAccountId?: string;
 }
 
 export interface ThoughtContent {

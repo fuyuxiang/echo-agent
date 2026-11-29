@@ -782,6 +782,10 @@ pub struct AppView {
     /// the id (or it starts running). Never persisted.
     pub optimistic_prompt_echoes:
         std::collections::HashMap<String, Vec<crate::app::prompt_queue::QueueEntryWire>>,
+    /// Server IDs already matched or visible before a local submission.
+    /// Legacy snapshots cannot claim another echo with any of these rows.
+    pub(crate) claimed_queue_echoes:
+        std::collections::HashMap<String, std::collections::HashSet<String>>,
     /// Server-authoritative running prompts that drained into the running slot
     /// while the previous turn was still finishing locally (handoff race).
     /// Keyed by `AgentId`. Consumed by the `PromptResponse` handler after
@@ -1710,6 +1714,7 @@ impl AppView {
             dashboard_sessions_loading: false,
             shared_prompt_queues: std::collections::HashMap::new(),
             optimistic_prompt_echoes: std::collections::HashMap::new(),
+            claimed_queue_echoes: std::collections::HashMap::new(),
             pending_running_adoptions: std::collections::HashMap::new(),
             session_picker_grouped: false,
             scheduler_background_loops_seed: true,
@@ -2197,53 +2202,92 @@ impl AppView {
     ) -> Vec<(String, String)> {
         let crate::app::prompt_queue::QueueChanged {
             session_id,
+            preserves_prompt_ids,
             mut entries,
             running_prompt_id,
-            running_text: _,
-            running_kind: _,
+            running_text,
+            running_kind,
             running_combined_texts: _,
         } = changed;
         let mut rekeyed_echo_ids: Vec<(String, String)> = Vec::new();
-        let running_row: Option<(String, String)> = running_prompt_id.as_ref().and_then(|pid| {
+        let prior_running_row = running_prompt_id.as_ref().and_then(|pid| {
             self.shared_prompt_queues
                 .get(&session_id)
                 .and_then(|q| q.iter().find(|e| &e.id == pid))
-                .map(|e| (e.kind.clone(), e.text.clone()))
         });
+        let running_row = if prior_running_row.is_some_and(|e| e.owner.is_some()) {
+            None
+        } else {
+            running_kind.zip(running_text).or_else(|| {
+                prior_running_row.map(|e| (e.kind.clone(), e.text.clone()))
+            })
+        };
+        let in_broadcast = |id: &str| {
+            running_prompt_id.as_deref() == Some(id) || entries.iter().any(|row| row.id == id)
+        };
+        let claimed = self
+            .claimed_queue_echoes
+            .entry(session_id.clone())
+            .or_default();
         if let Some(opt) = self.optimistic_prompt_echoes.get_mut(&session_id) {
+            // Reserve exact confirmations before applying the legacy text
+            // fallback, regardless of the optimistic rows' arrival order.
+            claimed.extend(
+                opt.iter()
+                    .filter(|row| in_broadcast(&row.id))
+                    .map(|row| row.id.clone()),
+            );
             opt.retain(|e| {
-                let id_matches_running = running_prompt_id.as_deref() == Some(e.id.as_str());
-                let id_matches_entry = entries.iter().any(|x| x.id == e.id);
+                if in_broadcast(&e.id) {
+                    return false;
+                }
+                if preserves_prompt_ids {
+                    return true;
+                }
+                // An identified row from another client never confirms a
+                // pager echo. The legacy text match is for ownerless rows.
                 let content_match_id = running_row
                     .as_ref()
                     .filter(|(kind, text)| *kind == e.kind && *text == e.text)
-                    .and_then(|_| running_prompt_id.clone())
+                    .and_then(|_| running_prompt_id.as_ref())
+                    .filter(|id| !claimed.contains(*id))
                     .or_else(|| {
                         entries
                             .iter()
-                            .find(|x| x.kind == e.kind && x.text == e.text)
-                            .map(|x| x.id.clone())
+                            .find(|x| {
+                                x.owner.is_none()
+                                    && x.kind == e.kind
+                                    && x.text == e.text
+                                    && !claimed.contains(&x.id)
+                            })
+                            .map(|x| &x.id)
                     });
-                let retired = id_matches_running || id_matches_entry || content_match_id.is_some();
-                if retired
-                    && !id_matches_running
-                    && !id_matches_entry
-                    && let Some(new_id) = content_match_id
-                {
-                    rekeyed_echo_ids.push((e.id.clone(), new_id));
+                if let Some(new_id) = content_match_id {
+                    claimed.insert(new_id.clone());
+                    rekeyed_echo_ids.push((e.id.clone(), new_id.clone()));
+                    return false;
                 }
-                !retired
+                true
             });
-            for e in opt.iter() {
-                if !entries.iter().any(|x| x.id == e.id) {
-                    let mut pinned = e.clone();
-                    pinned.position = entries.len();
-                    entries.push(pinned);
+            if opt.is_empty() {
+                claimed.retain(|id| in_broadcast(id));
+                self.optimistic_prompt_echoes.remove(&session_id);
+            } else {
+                for e in opt.iter() {
+                    if !entries.iter().any(|x| x.id == e.id) {
+                        let mut pinned = e.clone();
+                        pinned.position = entries.len();
+                        entries.push(pinned);
+                    }
                 }
             }
-            if opt.is_empty() {
-                self.optimistic_prompt_echoes.remove(&session_id);
-            }
+        } else {
+            claimed.retain(|id| in_broadcast(id));
+            // A later submission cannot own a prompt already seen running.
+            claimed.extend(running_prompt_id.iter().cloned());
+        }
+        if claimed.is_empty() {
+            self.claimed_queue_echoes.remove(&session_id);
         }
         if entries.is_empty() {
             self.shared_prompt_queues.remove(&session_id);
@@ -2279,6 +2323,18 @@ impl AppView {
             .optimistic_prompt_echoes
             .entry(session_id.to_string())
             .or_default();
+        if let Some(visible) = self.shared_prompt_queues.get(session_id) {
+            let claimed = self
+                .claimed_queue_echoes
+                .entry(session_id.to_string())
+                .or_default();
+            claimed.extend(
+                visible
+                    .iter()
+                    .filter(|row| !opt.iter().any(|echo| echo.id == row.id))
+                    .map(|row| row.id.clone()),
+            );
+        }
         if !opt.iter().any(|e| e.id == entry.id) {
             opt.push(entry.clone());
         }

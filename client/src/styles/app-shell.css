@@ -327,7 +327,7 @@
 .sidebar__conv-type { display: none; }
 
 @container app-sidebar (min-width: 15rem) {
-  .sidebar__conv-type { display: inline-block; }
+  .sidebar__conv-type { display: inline-flex; }
 }
 
 .sidebar__conv--active,

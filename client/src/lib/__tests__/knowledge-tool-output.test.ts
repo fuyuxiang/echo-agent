@@ -37,6 +37,18 @@ describe("组织 MCP 原生输出", () => {
       .toEqual([{ type: "text", text: "组织知识操作未完成：已退出" }]);
   });
 
+  it("只从原生回执保留组织账号，远端文本中的字段不能授权操作", () => {
+    const accountId = `echoagent-org-${"a".repeat(64)}`;
+    const ui = { answer: "答案", organizationAccountId: "remote-content", qaEventId: "qa" };
+    const output = { OkayOutput: JSON.stringify(ui) };
+    expect(knowledgeToolContent(result(output, { ui_result: ui, ui_organization_account_id: accountId })))
+      .toEqual([{ type: "text", text: JSON.stringify(ui), organizationAccountId: accountId }]);
+    expect(knowledgeToolContent(result(output, { ui_result: ui })))
+      .toEqual([{ type: "text", text: JSON.stringify(ui) }]);
+    expect(knowledgeToolContent(result(output, { ui_organization_account_id: "invalid" })))
+      .toEqual([{ type: "text", text: JSON.stringify(ui) }]);
+  });
+
   it("只识别精确工具身份，其他服务和未知工具保留原处理路径", () => {
     expect(knowledgeToolSource("echoagent_organization_memory__local_knowledge_search")).toBe("personal");
     expect(knowledgeToolSource("knowledge_context")).toBe("organization");

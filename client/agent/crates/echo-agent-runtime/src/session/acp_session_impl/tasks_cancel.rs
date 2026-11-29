@@ -351,6 +351,7 @@ impl SessionActor {
             completion_kind: PromptCompletionKind::Rewound,
             structured_output: None,
             usage: None,
+            last_model_usage: None,
             tool_overrides: self.effective_tool_overrides(),
         }));
         // The rewind cleared the barrier when it claimed/popped; wakes flow.
@@ -413,6 +414,7 @@ impl SessionActor {
                 let turn_epoch = self.turn_report.epoch();
                 if let Some(task) = state.running_task.take_if(|t| t.prompt_id == requested) {
                     self.abort_turn_task(&task, turn_epoch);
+                    self.complete_deferred_plan_exit();
                 }
                 if let Some(gate) = &self.tool_context.task_wake_suppressed {
                     gate.set(false);
@@ -562,7 +564,14 @@ impl SessionActor {
         }
 
         let total_tokens = self.chat_state_handle.get_total_tokens().await;
-        let (running_task, pending_inputs, rewound_input, had_queued_user_prompt, turn_epoch) = {
+        let (
+            running_task,
+            pending_inputs,
+            rewound_input,
+            had_queued_user_prompt,
+            turn_epoch,
+            last_model_usage_reply,
+        ) = {
             let mut state = self.state.lock().await;
             debug_assert!(
                 pinned_prompt_id.is_none()
@@ -604,6 +613,7 @@ impl SessionActor {
             {
                 if let Some(task) = state.running_task.take() {
                     self.abort_turn_task(&task, turn_epoch);
+                    self.complete_deferred_plan_exit();
                 }
                 if let Some(gate) = &self.tool_context.task_wake_suppressed {
                     gate.set(false);
@@ -658,6 +668,15 @@ impl SessionActor {
                     turn_stopped: false,
                 };
             }
+            let last_model_usage_reply = if rewound_input.is_none()
+                && (running_task.is_some() || pinned_prompt_id.is_some())
+            {
+                self.complete_deferred_plan_exit();
+                // Queue the read before a successor can clear prompt usage.
+                Some(self.chat_state_handle.get_last_turn_usage())
+            } else {
+                None
+            };
 
             // Decide which queued inputs get resolved with `Cancelled` now vs.
             // preserved for the post-cancel drain:
@@ -741,7 +760,12 @@ impl SessionActor {
                 rewound_input,
                 had_queued_user_prompt,
                 turn_epoch,
+                last_model_usage_reply,
             )
+        };
+        let mut last_model_usage = match last_model_usage_reply {
+            Some(reply) => reply.await,
+            None => None,
         };
         // Authoritative cancel identity: the task actually torn down. The pin
         // is only a fallback for windows where a cancel raced ahead of the
@@ -931,6 +955,11 @@ impl SessionActor {
                     structured_output: None,
                     usage: if is_running_turn {
                         cancelled_usage.clone()
+                    } else {
+                        None
+                    },
+                    last_model_usage: if is_running_turn {
+                        last_model_usage.take()
                     } else {
                         None
                     },

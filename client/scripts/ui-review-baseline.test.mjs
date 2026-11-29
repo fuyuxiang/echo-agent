@@ -1,26 +1,39 @@
 import { afterEach, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { preprocessCSS, resolveConfig } from "vite";
+import { dirname, join } from "node:path";
+import { createServer, preprocessCSS, resolveConfig } from "vite";
 import { createUiReviewBaseline } from "./ui-review-baseline.mjs";
 
 const cleanups = [];
 afterEach(() => { while (cleanups.length) cleanups.pop()(); });
 
-it("compiles nested CSS imports from HEAD and preserves the HEAD fixture entry order", async () => {
-  const root = mkdtempSync(join(tmpdir(), "echo-baseline-test-"));
+function createRepository() {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "echo-baseline-test-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const write = (name, text) => { const file=join(root,name); mkdirSync(join(file,".."),{recursive:true}); writeFileSync(file,text); };
+  const write = (name, text) => {
+    const file = join(root, name);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
   const git = (...args) => execFileSync("git", args, { cwd: root, stdio: "pipe" });
+  const commit = (message) => {
+    git("add", ".");
+    git("-c", "user.name=UI Review", "-c", "user.email=ui-review@example.invalid", "commit", "-qm", message);
+  };
+  git("init", "-q");
+  return { root, write, git, commit };
+}
+
+it("compiles nested CSS imports from HEAD and preserves the HEAD fixture entry order", async () => {
+  const { root, write, git, commit } = createRepository();
   write("src/styles/index.css", '@import "./nested.css"; .head-entry { color: red; }');
   write("src/styles/nested.css", '@import "../theme/tokens.css"; .head-nested { color: blue; }');
   write("src/theme/tokens.css", ':root { --baseline-only: green; }');
   write("scripts/fixtures/review.tsx", 'import "../../src/styles/index.css"; export const version = "head";');
   write("index.html", '<!doctype html><html data-source="head"></html>');
-  git("init", "-q"); git("add", ".");
-  git("-c", "user.name=UI Review", "-c", "user.email=ui-review@example.invalid", "commit", "-qm", "Baseline fixture");
+  commit("Baseline fixture");
   const originalRevision = git("rev-parse", "HEAD").toString().trim();
   write("src/styles/index.css", '.working-entry { color: black; }');
   write("src/styles/nested.css", '.working-nested { color: black; }');
@@ -51,11 +64,67 @@ it("compiles nested CSS imports from HEAD and preserves the HEAD fixture entry o
   expect(sharedFixture.plugin.load(join(root,"src/styles/index.css"))).not.toContain("working");
   baseline.close(); expect(existsSync(baseline.directory)).toBe(false);
   // A saved review must remain reproducible after the fixes are committed.
-  git("add", ".");
-  git("-c", "user.name=UI Review", "-c", "user.email=ui-review@example.invalid", "commit", "-qm", "Updated fixture");
+  commit("Updated fixture");
   const pinned = createUiReviewBaseline(root, { revision: originalRevision, currentFixtures: true });
   cleanups.push(pinned.close);
   expect(pinned.revision).toBe(originalRevision);
   expect(pinned.plugin.load(join(root,"src/styles/index.css"))).toContain(".head-entry");
   expect(pinned.plugin.load(join(root,"scripts/fixtures/review.tsx"))).toBeNull();
+});
+
+it.each([false, true])("transforms deleted archived TypeScript modules with currentFixtures=%s", async (currentFixtures) => {
+  const { root, write, commit } = createRepository();
+  const fixture = 'export { DeletedView, deletedValue, styles, Worker } from "../../src/barrel";';
+  write("scripts/fixtures/review.tsx", `${fixture} export const fixture = "committed fixture";`);
+  write("src/barrel.ts", `
+    export { DeletedView } from "./deleted/View";
+    export { deletedValue } from "@/deleted";
+    export { default as styles } from "@/styles/content.css?raw";
+    export { default as Worker } from "@/worker.ts?worker";
+  `);
+  write("src/deleted/View.tsx", 'export const DeletedView = <span>archived view</span>;');
+  write("src/deleted/index.ts", 'export const deletedValue = "archived alias";');
+  write("src/styles/content.css", ".archived-raw { color: red; }");
+  write("src/worker.ts", 'self.postMessage("worker body");');
+  write("index.html", "<!doctype html>");
+  commit("Baseline fixture");
+  rmSync(join(root, "src/deleted"), { recursive: true });
+  write("src/barrel.ts", 'export const current = "current barrel";');
+  write("src/styles/content.css", ".current-raw { color: blue; }");
+  write("src/worker.ts", 'self.postMessage("current worker body");');
+  write("scripts/fixtures/review.tsx", `${fixture} export const fixture = "current fixture";`);
+
+  const baseline = createUiReviewBaseline(root, { currentFixtures });
+  cleanups.push(baseline.close);
+  const server = await createServer({
+    root,
+    configFile: false,
+    logLevel: "silent",
+    plugins: [baseline.plugin],
+    resolve: { alias: { "@": join(root, "src") } },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false, preTransformRequests: false, fs: { allow: [root, baseline.directory] } },
+  });
+  try {
+    const entry = await server.transformRequest("/scripts/fixtures/review.tsx");
+    expect(entry.code).toContain(currentFixtures ? "current fixture" : "committed fixture");
+    expect(entry.code).toContain("/src/barrel.ts");
+    const barrel = await server.transformRequest("/src/barrel.ts");
+    expect(barrel.code).toContain("/src/deleted/View.tsx");
+    expect(barrel.code).toContain("/src/deleted/index.ts");
+    expect((await server.transformRequest("/src/deleted/View.tsx")).code).toContain("archived view");
+    expect((await server.transformRequest("/src/deleted/index.ts")).code).toContain("archived alias");
+    const cssRequest = barrel.code.match(/"([^"]+\/content\.css\?[^"]*raw[^"]*)"/)?.[1];
+    expect(cssRequest).toBeDefined();
+    expect((await server.transformRequest(cssRequest)).code).toContain(".archived-raw");
+    const workerRequest = barrel.code.match(/"([^"]+\/worker\.ts\?worker)"/)?.[1];
+    expect(workerRequest).toBeDefined();
+    const wrapper = await server.transformRequest(workerRequest);
+    const workerEntry = wrapper.code.match(/"([^"]+\/worker\.ts\?worker_file&type=module)"/)?.[1];
+    expect(workerEntry).toBeDefined();
+    expect((await server.transformRequest(workerEntry)).code).toContain('postMessage("worker body")');
+    expect(existsSync(join(root, "src/deleted"))).toBe(false);
+  } finally {
+    await server.close();
+  }
 });

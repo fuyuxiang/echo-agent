@@ -725,17 +725,6 @@ pub(crate) fn mark_session_permission_mode_synced(session_id: &str, mode: &str) 
     );
 }
 
-fn mark_session_permission_mode_failed(session_id: &str, applied_mode: &str, error: String) {
-    session_permission_sync().lock().unwrap().insert(
-        session_id.to_string(),
-        RuntimePermissionSync {
-            state: PermissionRuntimeSyncState::Failed,
-            applied_mode: Some(applied_mode.into()),
-            error: Some(error),
-        },
-    );
-}
-
 pub(crate) fn forget_session_permission_mode(session_id: &str) {
     session_permission_sync().lock().unwrap().remove(session_id);
 }
@@ -976,9 +965,7 @@ pub async fn permission_mode_set(
             mark_session_permission_mode_synced(&session_id, &previous_mode);
             return Err(format!("{error}；当前任务已恢复原权限"));
         }
-        mark_session_permission_mode_failed(&session_id, &previous_mode, error.clone());
-        if state.mark_runtime_dead_if_current(tx, &error) {
-            mark_runtime_permission_mode_offline(Some(error.clone()));
+        if state.quarantine_runtime_if_current(tx, &error) {
             let _ = app.emit("agent://agent-died", serde_json::json!({ "reason": error }));
         }
         return Err("权限同步与回滚均未获确认，Agent 已安全停止".into());
@@ -993,8 +980,7 @@ pub async fn permission_mode_set(
                 mark_session_permission_mode_synced(&session_id, &previous_mode);
                 return Err(format!("权限模式无法保存：{error}；已恢复原权限"));
             }
-            if state.mark_runtime_dead_if_current(tx, &error) {
-                mark_runtime_permission_mode_offline(Some(error.clone()));
+            if state.quarantine_runtime_if_current(tx, &error) {
                 let _ = app.emit("agent://agent-died", serde_json::json!({ "reason": error }));
             }
             return Err("权限模式无法保存且回滚失败，Agent 已安全停止".into());

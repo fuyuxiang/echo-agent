@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import JSZip from "jszip";
@@ -6,7 +6,11 @@ import { Composer } from "../Composer";
 import { AttachmentList } from "../AttachmentList";
 import { saveDraftAttachments } from "@/lib/draft-attachments";
 import { attachmentSizeLabel, loadAttachmentPreview } from "@/lib/attachment-preview";
-const engines = vi.hoisted(() => ({ load: vi.fn() }));
+import type { OfficePreview } from "@/lib/office-preview";
+const engines = vi.hoisted(() => ({
+  load: vi.fn(),
+  renderPdf: vi.fn<NonNullable<OfficePreview["renderPdf"]>>(),
+}));
 vi.mock("@/lib/office-preview-loaders", () => ({ loadOfficePreview: engines.load }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -22,13 +26,20 @@ async function native(command: string, args: Record<string, unknown> = {}): Prom
   throw new Error(`Unexpected command ${command}`);
 }
 
+beforeAll(async () => {
+  // Keep cold transforms of the nested production lazy modules out of the interaction timeout.
+  await Promise.all([import("../FilePreview"), import("../office/OfficeWorkbench")]);
+}, 60_000);
+
 beforeEach(() => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
   localStorage.clear();
   vi.mocked(invoke).mockReset().mockImplementation(native as typeof invoke);
-  engines.load.mockReset().mockImplementation(async (filename: string, content: string) => ({
+  engines.renderPdf.mockReset().mockResolvedValue(undefined);
+  engines.load.mockReset().mockImplementation(async (filename: string, content: string): Promise<OfficePreview> => ({
     kind: filename.endsWith('.pdf') ? 'pdf' : 'docx', pages: [{ label: '第 1 页', text: content, width: 595, height: 842 }], notes: [],
     pageVisual: async () => ({ width: 595, height: 842 }), pageText: async () => content, dispose: vi.fn(),
+    ...(filename.endsWith('.pdf') ? { renderPdf: engines.renderPdf } : {}),
   }));
 });
 
@@ -164,7 +175,9 @@ describe("attachment previews", () => {
     render(<AttachmentList paths={["/draft/document.pdf"]} />);
     fireEvent.click(screen.getByRole("button", { name: "预览附件 document.pdf" }));
     const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByRole('img', { name: '第 1 页 PDF' })).toBeInTheDocument();
+    const canvas = await within(dialog).findByRole('img', { name: '第 1 页 PDF' });
+    expect(canvas).toBeInstanceOf(HTMLCanvasElement);
+    expect(engines.renderPdf).toHaveBeenCalledWith(0, canvas, expect.any(Number), expect.any(AbortSignal));
     expect(engines.load).toHaveBeenCalledWith('document.pdf', 'data:application/pdf;base64,full-original', expect.any(AbortSignal));
   });
 

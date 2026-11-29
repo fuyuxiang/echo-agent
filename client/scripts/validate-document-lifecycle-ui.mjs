@@ -11,7 +11,7 @@ const copyPath = '/review/家庭亲子作息表-可编辑副本.docx';
 let browser;
 try {
   browser = await (await reviewChromium()).launch({ headless: true,
-    executablePath: process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' });
+    executablePath: process.env.CHROME_BIN });
   for (const theme of ['light', 'dark']) for (const font of [13, 18]) {
     const context = await browser.newContext({ viewport: { width: 1024, height: 680 }, colorScheme: theme });
     const page = await context.newPage();

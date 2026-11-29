@@ -203,8 +203,7 @@ pub(crate) async fn set_permission_mode(
     {
         if error.rollback_failed {
             if let Some(tx) = tx.as_ref() {
-                if state.mark_runtime_dead_if_current(tx, &error.message) {
-                    config::mark_runtime_permission_mode_offline(Some(error.message.clone()));
+                if state.quarantine_runtime_if_current(tx, &error.message) {
                     let _ = app.emit("agent://agent-died", json!({"reason":error.message}));
                 }
             }

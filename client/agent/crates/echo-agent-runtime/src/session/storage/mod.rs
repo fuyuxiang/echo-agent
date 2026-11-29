@@ -139,6 +139,8 @@ pub(crate) mod chat_rebuild {
     use std::path::Path;
 
     use agent_client_protocol as acp;
+    use echo_agent_tools::types::output::ToolOutput;
+    use serde::Deserialize;
 
     use super::{CHAT_HISTORY_FILE, SessionUpdate, UPDATES_FILE, UpdatesIterator};
     use crate::sampling::{AssistantItem, ContentPart, ConversationItem, ToolCall};
@@ -451,7 +453,7 @@ pub(crate) mod chat_rebuild {
         }
     }
 
-    /// Extract displayable text from a completed ToolCallUpdate.
+    /// Extract model-facing text from a completed ToolCallUpdate.
     fn extract_tool_result_text(fields: &acp::ToolCallUpdateFields) -> String {
         if let Some(content) = &fields.content {
             let text: String = content
@@ -470,6 +472,21 @@ pub(crate) mod chat_rebuild {
             }
         }
         if let Some(raw) = &fields.raw_output {
+            if raw.get("type").and_then(serde_json::Value::as_str) == Some("MCP")
+                && (raw.get("ui_result").is_some()
+                    || raw.get("ui_organization_account_id").is_some())
+            {
+                // History can be rebuilt from the UI event stream. Keep its
+                // presentation receipt out of recovered model context as well.
+                let mut model_output = raw.clone();
+                if let Some(fields) = model_output.as_object_mut() {
+                    fields.remove("ui_result");
+                    fields.remove("ui_organization_account_id");
+                }
+                return ToolOutput::deserialize(&model_output)
+                    .map(|output| output.to_prompt_format())
+                    .unwrap_or_else(|_| model_output.to_string());
+            }
             return raw.to_string();
         }
         String::new()

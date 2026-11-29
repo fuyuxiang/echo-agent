@@ -110,6 +110,61 @@ class PublishingTests(unittest.TestCase):
             self.assertEqual((stable / "current").readlink(), Path("generations/initial"))
             self.assertFalse((stable / "current" / f"{target}.json").exists())
 
+    def test_failed_artifact_write_leaves_no_partial_upload_and_can_be_retried(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stable = self.initialize_root(root)
+            target = "windows-x86_64"
+            artifact = root / MODULE.artifact_name("1.2.3", target)
+            signature = root / f"{artifact.name}.sig"
+            artifact.write_bytes(b"signed fixture")
+            signature.write_text("A" * 100, encoding="utf-8")
+            arguments = [
+                "--version", "1.2.3", "--target", target,
+                "--artifact", str(artifact), "--signature", str(signature),
+                "--root", str(root / "updates"),
+            ]
+
+            with mock.patch.object(MODULE.os, "fsync", side_effect=OSError("simulated disk error")):
+                self.assertEqual(self.invoke(arguments), 2)
+            self.assertEqual((stable / "current").readlink(), Path("generations/initial"))
+            self.assertEqual(list((stable.parent / "releases" / "1.2.3").iterdir()), [])
+
+            self.assertEqual(self.invoke(arguments), 0)
+            manifest = json.loads((stable / "current" / f"{target}.json").read_text())
+            self.assertEqual(manifest["sha256"], MODULE.sha256_file(artifact))
+
+    def test_retry_write_failure_preserves_the_downloadable_checksum(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stable = self.initialize_root(root)
+            target = "windows-x86_64"
+            artifact = root / MODULE.artifact_name("1.2.3", target)
+            signature = root / f"{artifact.name}.sig"
+            artifact.write_bytes(b"signed fixture")
+            signature.write_text("A" * 100, encoding="utf-8")
+            arguments = [
+                "--version", "1.2.3", "--target", target,
+                "--artifact", str(artifact), "--signature", str(signature),
+                "--root", str(root / "updates"),
+            ]
+            self.assertEqual(self.invoke(arguments), 0)
+            generation = (stable / "current").readlink()
+            checksum = stable.parent / "releases" / "1.2.3" / f"{artifact.name}.sha256"
+            expected = checksum.read_text(encoding="utf-8")
+            write_text = Path.write_text
+
+            def interrupt_write(path, data, *args, **kwargs):
+                if checksum.name in path.name:
+                    write_text(path, data[:8], *args, **kwargs)
+                    raise OSError("simulated checksum write failure")
+                return write_text(path, data, *args, **kwargs)
+
+            with mock.patch.object(Path, "write_text", new=interrupt_write):
+                self.assertEqual(self.invoke(arguments), 2)
+            self.assertEqual(checksum.read_text(encoding="utf-8"), expected)
+            self.assertEqual((stable / "current").readlink(), generation)
+
     def test_batch_switches_all_targets_at_once_and_failure_keeps_old_generation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -161,6 +216,18 @@ class PublishingTests(unittest.TestCase):
                 json.loads((stable / "current" / f"{target}.json").read_text())["version"] == "1.2.4"
                 for target in MODULE.TARGETS
             ))
+
+    def test_failed_manifest_switch_discards_only_the_unpublished_generation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            stable = self.initialize_root(Path(directory))
+            manifests = {"windows-x86_64": {"version": "1.2.3"}}
+            with mock.patch.object(MODULE.os, "symlink", side_effect=OSError("simulated disk error")):
+                with self.assertRaisesRegex(OSError, "simulated disk error"):
+                    MODULE.publish_generation(stable, manifests)
+            self.assertEqual((stable / "current").readlink(), Path("generations/initial"))
+            self.assertEqual([path.name for path in (stable / "generations").iterdir()], ["initial"])
+            MODULE.publish_generation(stable, manifests)
+            self.assertEqual(MODULE.current_manifests(stable), manifests)
 
 
 if __name__ == "__main__":
