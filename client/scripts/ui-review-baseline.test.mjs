@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createServer, preprocessCSS, resolveConfig } from "vite";
+import { pathToFileURL } from "node:url";
+import { createServer, normalizePath, preprocessCSS, resolveConfig } from "vite";
 import { createUiReviewBaseline } from "./ui-review-baseline.mjs";
 
 const cleanups = [];
@@ -72,6 +73,45 @@ it("compiles nested CSS imports from HEAD and preserves the HEAD fixture entry o
   expect(pinned.plugin.load(join(root,"scripts/fixtures/review.tsx"))).toBeNull();
 });
 
+it("keeps Vite filesystem URLs inside the archived source tree", async () => {
+  const { root, write, commit } = createRepository();
+  write("src/deleted module/index.ts", 'export const value = "archived module";');
+  write("scripts/fixtures/review.tsx", 'export const fixture = "head";');
+  write("index.html", "<!doctype html>");
+  commit("Baseline fixture");
+  rmSync(join(root, "src/deleted module"), { recursive: true });
+
+  const baseline = createUiReviewBaseline(root);
+  cleanups.push(baseline.close);
+  const worktreeFile = join(root, "src/deleted module/index.ts");
+  const archivedFile = join(baseline.directory, "src/deleted module/index.ts");
+  const fsUrl = path => `/@fs/${normalizePath(path).replace(/^\//, "")}`;
+  const options = { isEntry: false };
+  const resolvedWorktreeId = `${normalizePath(worktreeFile)}?import`;
+  const worktreeRequests = [fsUrl(worktreeFile), pathToFileURL(worktreeFile).href];
+  const archivedIds = [normalizePath(archivedFile), fsUrl(archivedFile), pathToFileURL(archivedFile).href];
+  if (process.platform === "win32") {
+    worktreeRequests.push(`/${normalizePath(worktreeFile)}`);
+    archivedIds.push(`/${normalizePath(archivedFile)}`);
+    // Vite may return a different drive-letter case after a native realpath.
+    archivedIds.push(archivedIds[0].replace(/^([a-z]):/i, (_, drive) =>
+      `${drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()}:`));
+  }
+  for (const request of worktreeRequests) {
+    expect(baseline.plugin.resolveId(`${request}?import`, undefined, options)).toBe(resolvedWorktreeId);
+    expect(baseline.plugin.load(`${request}?import`)).toContain("archived module");
+  }
+
+  const meta = { source: "fixture" };
+  const resolveArchived = id => baseline.plugin.resolveId.call({ resolve: async () => ({ id: `${id}?import`, meta }) },
+    "./deleted module", pathToFileURL(join(root, "src/barrel.ts")).href, options);
+  for (const id of archivedIds) {
+    expect(await resolveArchived(id)).toEqual({ id: resolvedWorktreeId, meta });
+  }
+  expect(await resolveArchived(pathToFileURL(worktreeFile).href)).toBeNull();
+  expect(await resolveArchived(`${normalizePath(baseline.directory)}-other/src/escape.ts`)).toBeNull();
+});
+
 it.each([false, true])("transforms deleted archived TypeScript modules with currentFixtures=%s", async (currentFixtures) => {
   const { root, write, commit } = createRepository();
   const fixture = 'export { DeletedView, deletedValue, styles, Worker } from "../../src/barrel";';
@@ -108,10 +148,15 @@ it.each([false, true])("transforms deleted archived TypeScript modules with curr
   try {
     const entry = await server.transformRequest("/scripts/fixtures/review.tsx");
     expect(entry.code).toContain(currentFixtures ? "current fixture" : "committed fixture");
-    expect(entry.code).toContain("/src/barrel.ts");
-    const barrel = await server.transformRequest("/src/barrel.ts");
+    const barrelRequest = entry.code.match(/"([^"]*\/src\/barrel\.ts(?:\?[^"]*)?)"/)?.[1];
+    expect(barrelRequest).toMatch(/\/src\/barrel\.ts(?:\?|$)/);
+    const barrel = await server.transformRequest(barrelRequest);
+    expect(barrel.code).not.toContain("current barrel");
     expect(barrel.code).toContain("/src/deleted/View.tsx");
     expect(barrel.code).toContain("/src/deleted/index.ts");
+    const directBarrel = await server.transformRequest("/src/barrel.ts");
+    expect(directBarrel.code).not.toContain("current barrel");
+    expect(directBarrel.code).toContain("/src/deleted/View.tsx");
     expect((await server.transformRequest("/src/deleted/View.tsx")).code).toContain("archived view");
     expect((await server.transformRequest("/src/deleted/index.ts")).code).toContain("archived alias");
     const cssRequest = barrel.code.match(/"([^"]+\/content\.css\?[^"]*raw[^"]*)"/)?.[1];

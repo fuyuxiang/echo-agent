@@ -1,18 +1,39 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { normalizePath } from "vite";
 
 const viteAssetQuery = /[?&](raw|url|worker|sharedworker)([=&]|$)/;
+const sourceDirectory = /^(src|scripts\/fixtures)\//;
+const typescriptFile = /\.tsx?$/;
+const viteFilePrefix = "/@fs/";
+
+function filesystemPath(file) {
+  if (file.startsWith("file://")) return fileURLToPath(file);
+  const viteFile = file.startsWith(viteFilePrefix);
+  const path = viteFile ? file.slice(viteFilePrefix.length) : file;
+  if (process.platform === "win32" && /^\/[a-z]:[/\\]/i.test(path)) return path.slice(1);
+  if (isAbsolute(path)) return path;
+  return viteFile ? `/${path}` : null;
+}
+
+function pathWithin(directory, path) {
+  const relativePath = relative(directory, path);
+  if (!relativePath || isAbsolute(relativePath)) return null;
+  const name = normalizePath(relativePath);
+  return name !== ".." && !name.startsWith("../") ? name : null;
+}
 
 /** CSS @import reads files outside Vite's load hooks. A physical HEAD snapshot
  * keeps nested styles and assets consistent. HEAD fixtures retain entry order. */
 export function createUiReviewBaseline(root = process.cwd(), { currentFixtures = false, revision: requestedRevision = "HEAD" } = {}) {
   root = resolve(root);
   const directory = mkdtempSync(join(realpathSync(tmpdir()), "echo-ui-review-head-"));
-  const archivePrefix = `${normalizePath(directory)}/`;
   const rootPrefix = `${normalizePath(root)}/`;
+  const requestPath = file => file.startsWith("/") && sourceDirectory.test(file.slice(1))
+    ? resolve(root, file.slice(1)) : filesystemPath(file);
   const close = () => rmSync(directory, { recursive: true, force: true });
   try {
     const revision = execFileSync("git", ["rev-parse", "--verify", `${requestedRevision}^{commit}`], { cwd: root, encoding: "utf8" }).trim();
@@ -21,11 +42,11 @@ export function createUiReviewBaseline(root = process.cwd(), { currentFixtures =
     });
     execFileSync("tar", ["-x", "-C", directory], { input: archive });
     const sourcePath = (path) => {
-      const name = relative(root, path);
+      const name = pathWithin(root, path);
+      if (!name || !sourceDirectory.test(name)) return null;
       // New acceptance scenarios can exercise HEAD production components with
       // exactly the same controlled data and interactions as the working tree.
-      if (currentFixtures && /^scripts[/\\]fixtures[/\\]/.test(name)) return null;
-      return /^(src|scripts[/\\]fixtures)[/\\]/.test(name) ? name : null;
+      return currentFixtures && name.startsWith("scripts/fixtures/") ? null : name;
     };
     return {
       directory, revision, close,
@@ -42,9 +63,8 @@ export function createUiReviewBaseline(root = process.cwd(), { currentFixtures =
           const [file] = source.split("?", 1);
           const stylesheet = file.endsWith(".css");
           if (!stylesheet && viteAssetQuery.test(source)) return null;
-          const path = /^\/(src|scripts\/fixtures)\//.test(file) ? resolve(root, file.slice(1))
-            : isAbsolute(file) ? file
-            : file.startsWith(".") && importer ? resolve(dirname(importer.split("?")[0]), file) : null;
+          const importerPath = file.startsWith(".") && importer && requestPath(importer.split("?", 1)[0]);
+          const path = requestPath(file) ?? (importerPath ? resolve(dirname(importerPath), file) : null);
           const name = path && sourcePath(path);
           if (!name) return null;
           const original = normalizePath(join(directory, name));
@@ -53,18 +73,26 @@ export function createUiReviewBaseline(root = process.cwd(), { currentFixtures =
             if (!existsSync(original)) throw new Error(`Baseline stylesheet is absent from ${revision}: ${name}`);
             return original + query;
           }
+          if (typescriptFile.test(name) && statSync(original, { throwIfNoEntry: false })?.isFile()) {
+            const archivedName = pathWithin(directory, realpathSync(original));
+            if (archivedName && typescriptFile.test(archivedName)) return rootPrefix + archivedName + query;
+          }
           // Let Vite resolve extensions and directory entries against the archive.
           // Worktree module IDs keep relative imports and dependencies anchored to the project.
           return this.resolve(original + query, importer, { ...options, skipSelf: true }).then((archived) => {
-            if (!archived?.id.startsWith(archivePrefix) || !/\.tsx?$/.test(archived.id.split("?", 1)[0])) return null;
-            return { ...archived, id: rootPrefix + archived.id.slice(archivePrefix.length) };
+            if (!archived || archived.external) return null;
+            const [resolvedFile] = archived.id.split("?", 1);
+            const resolvedPath = filesystemPath(resolvedFile);
+            const archivedName = resolvedPath && pathWithin(directory, resolvedPath);
+            if (!archivedName || !typescriptFile.test(archivedName)) return null;
+            return { ...archived, id: rootPrefix + archivedName + archived.id.slice(resolvedFile.length) };
           });
         },
         load(id) {
           if (viteAssetQuery.test(id)) return null;
-          const path = id.split("?")[0];
-          const name = sourcePath(path);
-          if (!name || !/\.(tsx?|css)$/.test(path)) return null;
+          const path = requestPath(id.split("?", 1)[0]);
+          const name = path && sourcePath(path);
+          if (!name || !/\.(tsx?|css)$/.test(name)) return null;
           const original = join(directory, name);
           if (!existsSync(original)) throw new Error(`Baseline source is absent from ${revision}: ${name}`);
           return readFileSync(original, "utf8");
