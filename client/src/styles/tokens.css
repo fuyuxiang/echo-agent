@@ -114,6 +114,7 @@ body[data-vscode-theme-name="IDE Light"] {
   --echo-text-disable: var(--echo-color-text-disabled);
   --echo-text-white: var(--echo-palette-white-100);
   --echo-text-muted: var(--echo-color-text-tertiary);
+  --echo-execution-summary-fg: #6E6E6E;
   --echo-text-link: var(--echo-color-text-link-default);
   --echo-text-on-primary: var(--echo-button-primary-fg);
   --echo-text-default: var(--echo-text-strong);
@@ -360,6 +361,7 @@ body.vscode-dark {
   --echo-text-disable: var(--echo-color-text-disabled);
   --echo-text-white: var(--echo-palette-white-100);
   --echo-text-muted: var(--echo-color-text-tertiary);
+  --echo-execution-summary-fg: #A8A8A8;
   --echo-text-link: var(--echo-color-text-link-default);
   --echo-text-on-primary: var(--echo-button-primary-fg);
   --echo-bg-primary: var(--echo-surface-content);

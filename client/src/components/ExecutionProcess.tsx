@@ -2,7 +2,7 @@ import type { AutomationStatus } from "@/lib/automation-client";
 import { ComputerExecutionDetails } from "./ComputerExecutionDetails";
 import { computerTaskLabel, computerTaskRunning } from "@/lib/computer-task";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { Markdown, type MarkdownConfig } from "./markdown/index";
 import { ToolCallCard } from "./ToolCallCard";
 import { ToolActivityIcon } from "./ToolActivityIcon";
@@ -11,7 +11,7 @@ import { ExecutionActivity } from "./ExecutionActivity";
 import { executionActivities, executionActivityLabel, type ExecutionActivity as Activity } from "@/lib/execution-activity";
 import { executionToolStates, type ToolExecutionState } from "@/lib/tool-execution-state";
 import { documentProgressSummary } from "@/lib/document-progress";
-import { executionProgressText } from "@/lib/execution-process-preview";
+import { executionProgressEntries, previewExcerpt } from "@/lib/execution-process-preview";
 import { executionStages, executionStageState, stageOperationSummary } from "@/lib/execution-stages";
 import { useTheme } from "./ThemeProvider";
 import { useVisibleMotion } from "./WaitingIndicator";
@@ -31,6 +31,8 @@ import {
   type ReasoningDisclosureChoice,
 } from "@/lib/execution-disclosure";
 
+const LIVE_PROGRESS_ROWS = 12;
+
 interface ExecutionProcessProps {
   sessionId?: string;
   cwd?: string;
@@ -41,6 +43,7 @@ interface ExecutionProcessProps {
   settled?: boolean;
   autoExpand?: boolean;
   onReview?: () => void;
+  readingLiveProgress?: boolean;
   startedAt?: number;
   completedAt?: number;
   lastActivityAt?: number;
@@ -143,7 +146,7 @@ function hasRecordSelection(body: HTMLDivElement): boolean {
 
 /** Task progress first; one disclosure for the complete chronological record. */
 export function ExecutionProcess({
-  sessionId, messageId, cwd, automationStatus, parts, active: messageActive, settled, autoExpand = false, onReview, startedAt, completedAt,
+  sessionId, messageId, cwd, automationStatus, parts, active: messageActive, settled, autoExpand = false, onReview, readingLiveProgress, startedAt, completedAt,
   lastActivityAt, stopReason, cancelTrigger, cancellationCategory, agentResult,
   resultNotice, hasFinalAnswer = false, generatingAnswer = false, waitingReason: requestedWaitingReason, markdownConfig, findQuery, onOpenTool,
   knowledgeTrace, memorySources, onOpenKnowledgePath, revealRequest = 0,
@@ -163,7 +166,9 @@ export function ExecutionProcess({
   const bodyRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLButtonElement>(null);
+  const revealToggledHeader = useRef(false);
   const previewRef = useRef<HTMLDivElement>(null);
+  const shownWhileRunning = useRef(new Set<string>());
   const [heldActivities, setHeldActivities] = useState<Activity[]>([]);
   const restoreReadingTop = useRef(getExecutionReadingPosition(sessionId, messageId));
   const [reviewing, setReviewing] = useState(restoreReadingTop.current !== undefined);
@@ -176,7 +181,7 @@ export function ExecutionProcess({
   const hasUnfinishedTools = summary.unfinishedToolCount > 0;
   const finalAnswerStarted = hasFinalAnswer && !waitingReason && !hasUnfinishedTools
     && knowledgeTrace?.personal?.state !== "searching";
-  const shouldOpenAutomatically = active && autoExpand && (Boolean(waitingReason) || !finalAnswerStarted);
+  const shouldOpenAutomatically = active && autoExpand;
   const savedChoice = getExecutionDisclosureChoice(sessionId, messageId);
   const reasoningChoices = getExecutionReasoningChoices(sessionId, messageId);
   const [open, setOpen] = useState(savedChoice ?? (reviewing || shouldOpenAutomatically));
@@ -292,6 +297,16 @@ export function ExecutionProcess({
   }, [alignRecords, expanded, knowledgeTrace, parts, searchMatch]);
 
   useLayoutEffect(() => {
+    if (!revealToggledHeader.current) return;
+    revealToggledHeader.current = false;
+    const frame = window.requestAnimationFrame(() => {
+      headerRef.current?.scrollIntoView?.({ block: "nearest" });
+      onReview?.();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [expanded, onReview]);
+
+  useLayoutEffect(() => {
     const body = bodyRef.current;
     const content = contentRef.current;
     if ((!active && restoreReadingTop.current === undefined) || !expanded || searchMatch
@@ -306,25 +321,25 @@ export function ExecutionProcess({
   const onlyReasoning = parts.some(part => part.kind === "thought" && part.text.trim())
     && parts.every(part => part.kind === "thought" || part.kind === "text" && !part.text.trim());
   const currentStage = stages[stages.length - 1];
-  const progress = useMemo(() => executionProgressText(currentStage?.progress ?? []), [currentStage]);
-  const activities = useMemo(() => executionActivities(parts, heldActivities), [parts, heldActivities]);
-  const latestActivity = activities[activities.length - 1];
-  const currentActivity = [...activities].reverse().find(activity => activity.tools.some(tool =>
-    toolStates.get(tool.toolCallId)?.state === "in_progress")) ?? latestActivity;
-  const recentActivities = activities.filter(activity => activity === currentActivity || activity === latestActivity
-    || heldActivities.some(held => held.id === activity.id));
-  const otherRunningCount = activities.filter(activity => !recentActivities.includes(activity))
-    .flatMap(activity => activity.tools).filter(tool => toolStates.get(tool.toolCallId)?.state === "in_progress").length;
+  const activities = useMemo(() => executionActivities(parts, heldActivities, shownWhileRunning.current), [parts, heldActivities]);
+  useLayoutEffect(() => {
+    if (!active || expanded) return;
+    // A row already shown running stays in place once its receipt arrives.
+    for (const [id, execution] of toolStates) {
+      if (execution.state === "in_progress") shownWhileRunning.current.add(id);
+    }
+  }, [active, expanded, toolStates]);
+  const currentActivityId = [...activities].reverse().find(activity =>
+    activity.tools.some(tool => toolStates.get(tool.toolCallId)?.state === "in_progress"))?.id;
   const recoveredById = new Map(summary.recoveredTools.map(item => [item.failedToolCallId, item.successfulToolCallId]));
   const recoveredIds = new Set(recoveredById.keys());
   const uncertainToolCount = summary.pendingToolCount;
   const failedToolCount = summary.unresolvedToolCount;
   const recovered = summary.state === "complete" && recoveredIds.size > 0;
   const inlineLive = active && !waitingReason && !nativeTask && !currentStage?.planned;
-  // A tool can start a new stream between two progress updates. Keep showing
-  // the latest public update in the same place until there is new text.
-  const previewProgress = useMemo(() => progress || (active && !currentStage?.planned ? executionProgressText(parts) : ""),
-    [active, currentStage?.planned, parts, progress]);
+  const progressEntries = useMemo(() => executionProgressEntries(parts), [parts]);
+  const latestProgress = progressEntries[progressEntries.length - 1];
+  const progressByIndex = useMemo(() => new Map(progressEntries.map(({ index, text }) => [index, text])), [progressEntries]);
   const thinking = inlineLive && !finalAnswerStarted && knowledgeTrace?.personal?.state !== "searching"
     && !hasUnfinishedTools && !failedToolCount && !uncertainToolCount;
   const thinkingDotRef = useVisibleMotion(thinking);
@@ -354,12 +369,11 @@ export function ExecutionProcess({
   const timeLabel = duration && (!active || !inlineLive || expanded || longWait || startedAt != null && now - startedAt >= 1000)
     ? `${active ? "已用时" : "用时"} ${duration}` : null;
   const waitingFor = knowledgeTrace?.personal?.state === "searching" ? "知识库" : hasUnfinishedTools ? "操作" : "模型";
-  const description = !inlineLive && title && previewProgress.startsWith(title)
-    ? previewProgress.slice(title.length).replace(/^[。！？!?\s]+/, "") : previewProgress;
-  const showPreview = !expanded && active && !finalAnswerStarted;
-  // A focused action or selected text must not disappear at the answer boundary.
+  const showedLivePreview = useRef(false);
+  const showPreview = !expanded && (active || readingLiveProgress && showedLivePreview.current);
+  // Let an in-progress selection or focused action finish before folding.
   const [retainedPreview, setRetainedPreview] = useState(false);
-  const [readingDescription, setReadingDescription] = useState<string>();
+  const [readingDescriptions, setReadingDescriptions] = useState<ReadonlyMap<number, string>>(() => new Map());
   const updatePreviewInteraction = useCallback((focused?: EventTarget | null) => {
     const preview = previewRef.current;
     if (!preview) return;
@@ -376,19 +390,50 @@ export function ExecutionProcess({
       ? previous : held);
     const focusedInside = target instanceof Node && preview.contains(target);
     setRetainedPreview(selecting || focusedInside);
-    const excerpt = preview.querySelector(".execution-process__excerpt");
-    setReadingDescription(previous => excerpt && range?.intersectsNode(excerpt) ? previous ?? description : undefined);
+    const selectedDescriptions = new Map(Array.from(preview.querySelectorAll<HTMLElement>("[data-execution-progress-index]"))
+      .filter(row => range?.intersectsNode(row))
+      .map(row => {
+        const index = Number(row.dataset.executionProgressIndex);
+        return [index, readingDescriptions.get(index) ?? progressByIndex.get(index) ?? ""] as const;
+      }));
+    setReadingDescriptions(previous => previous.size === selectedDescriptions.size
+      && [...selectedDescriptions].every(([index, text]) => previous.get(index) === text) ? previous : selectedDescriptions);
     if (selecting || focusedInside) onReview?.();
-  }, [activities, description, onReview]);
+  }, [activities, onReview, progressByIndex, readingDescriptions]);
   useEffect(() => {
     if (expanded || !showPreview && !retainedPreview) return;
     const update = () => updatePreviewInteraction();
     document.addEventListener("selectionchange", update);
     return () => document.removeEventListener("selectionchange", update);
   }, [expanded, retainedPreview, showPreview, updatePreviewInteraction]);
-  const previewDescription = readingDescription ?? description;
-  const showProgress = (showPreview || retainedPreview) && Boolean(previewDescription);
-  const progressAnnouncement = showProgress && messageActive && !waitingReason ? description : "";
+  const previewDescriptions = new Map(progressByIndex);
+  for (const [index, text] of readingDescriptions) previewDescriptions.set(index, text);
+  const allPreviewRows = showPreview || retainedPreview ? [
+    ...activities.map(activity => ({ kind: "activity" as const, index: activity.index, activity })),
+    ...Array.from(previewDescriptions, ([index, text]) => ({ kind: "progress" as const, index, text })).filter(row => row.text),
+  ].sort((a, b) => a.index - b.index) : [];
+  const previewRowKey = (row: typeof allPreviewRows[number]) => row.kind === "activity" ? `tool:${row.activity.id}` : `progress:${row.index}`;
+  const previousWindow = useRef(new Set<string>());
+  const rowKeys = allPreviewRows.map(previewRowKey);
+  const readerWindow = new Set(readingLiveProgress ? rowKeys.filter(key => previousWindow.current.has(key)) : []);
+  if (currentActivityId && readerWindow.size < LIVE_PROGRESS_ROWS) readerWindow.add(`tool:${currentActivityId}`);
+  const available = LIVE_PROGRESS_ROWS - readerWindow.size;
+  if (available > 0) {
+    for (const key of rowKeys.filter(key => !readerWindow.has(key)).slice(-available)) readerWindow.add(key);
+  }
+  const previewRows = allPreviewRows.filter(row => readerWindow.has(previewRowKey(row))
+    || (row.kind === "activity" ? heldActivities.some(held => row.activity.id === held.id) : readingDescriptions.has(row.index)));
+  useLayoutEffect(() => {
+    if (expanded || !showPreview && !retainedPreview) {
+      showedLivePreview.current = false;
+      previousWindow.current = new Set();
+    } else if (previewRows.length) {
+      showedLivePreview.current = true;
+      previousWindow.current = new Set(previewRows.map(previewRowKey));
+    }
+  });
+  const progressAnnouncement = showPreview && messageActive && !waitingReason && !finalAnswerStarted && latestProgress
+    ? previewExcerpt(latestProgress.text) : "";
   const [announcedProgress, setAnnouncedProgress] = useState("");
   useEffect(() => {
     if (!progressAnnouncement) {
@@ -407,8 +452,9 @@ export function ExecutionProcess({
   const metrics = meta.filter(Boolean).join(" · ");
   const changeOpen = (next: boolean) => {
     userToggled.current = true;
+    revealToggledHeader.current = true;
     if (!next) updateReviewing(false);
-    setReadingDescription(undefined);
+    setReadingDescriptions(new Map());
     setRetainedPreview(false);
     setHeldActivities([]);
     setCollapsedSearch(!next && searchMatch ? findQuery : undefined);
@@ -437,11 +483,36 @@ export function ExecutionProcess({
         : nativeTask && ["paused", "stopped"].includes(nativeTask.phase) ? "stopped"
     : !active && summary.state === "complete" && resultNotice?.tone === "warning" ? "attention" : summary.state;
   const disclosureLabel = expanded ? "收起过程" : active ? "展开过程" : "查看过程";
+  const DisclosureIcon = compactOverview ? ChevronRight : ChevronDown;
+  const quietLiveStatus = showPreview && previewRows.length > 0 && state === "running"
+    && !nativeTask && !toolAttention && !longWait;
   return <section className={`execution-process execution-process--${state}${recovered ? " execution-process--recovered" : ""}${compactOverview ? " execution-process--compact" : ""}`}
     aria-label="任务进展">
-    <button ref={headerRef} type="button" className="msg-progress-row execution-process__header"
+    {!expanded && (showPreview || retainedPreview) && previewRows.length > 0 && <div ref={previewRef} className="execution-process__live" data-chat-reading="true"
+      onFocusCapture={event => updatePreviewInteraction(event.target)}
+      onBlurCapture={event => updatePreviewInteraction(event.relatedTarget)}>
+      <ol className="execution-process__activities" role="list" aria-label="执行进展">
+        {previewRows.map(row => row.kind === "activity"
+          ? <ExecutionActivity key={`tool:${row.activity.id}`} activity={row.activity}
+            current={row.activity.id === currentActivityId}
+            onOpenTool={onOpenTool} executionEnded={!active} execution={toolStates} onOpenRecords={() => {
+              changeOpen(true);
+              headerRef.current?.focus({ preventScroll: true });
+            }} />
+          : <li key={`progress:${row.index}`} className="execution-process__excerpt"
+            data-execution-progress-index={row.index} aria-label={row.index === latestProgress?.index ? "当前阶段进展" : undefined}>
+            {row.text.length > 480
+              ? <p>{previewExcerpt(row.text) || "查看过程以阅读完整进展。"}</p>
+              : <Markdown complete={!messageActive || row.index < parts.length - 1} theme={theme}
+                config={markdownConfig}>{row.text}</Markdown>}
+          </li>)}
+      </ol>
+    </div>}
+    <button ref={headerRef} type="button"
+      className={`msg-progress-row execution-process__header${quietLiveStatus ? " execution-process__header--quiet" : ""}`}
       data-chat-reading="true"
       aria-label={[title, timeLabel, disclosureLabel].filter(Boolean).join(" · ")}
+      title={compactOverview || quietLiveStatus ? disclosureLabel : undefined}
       aria-expanded={expanded} aria-controls={expanded ? bodyId : undefined}
       aria-describedby={expanded && summary.description ? `${bodyId}-summary`
         : !expanded && (nativeContinuation || toolAttention) ? `${bodyId}-attention` : undefined}
@@ -450,32 +521,14 @@ export function ExecutionProcess({
         <span ref={thinkingDotRef} className={`execution-process__status${thinking ? " waiting-indicator" : ""}`} aria-hidden="true" />
         <span className="execution-process__heading">
           <span className="execution-process__title" role={!finalAnswerStarted || generatingAnswer ? "status" : undefined}>{title}</span>
-          {timeLabel && <span className="execution-process__meta">{timeLabel}</span>}
+          {timeLabel && !quietLiveStatus && <span className="execution-process__meta">{timeLabel}</span>}
         </span>
       </>}
-      {compactOverview && <span className="execution-process__meta">{timeLabel ?? "过程"}</span>}
-      <ChevronDown className="execution-process__chevron" size={12} strokeWidth={1.8} aria-hidden="true" />
+      {compactOverview && <span className="execution-process__meta">{timeLabel ?? "执行记录"}</span>}
+      <DisclosureIcon className="execution-process__chevron" size={12} strokeWidth={1.8} aria-hidden="true" />
     </button>
     {active && <div className="sr-only" aria-live="polite" aria-atomic="true" aria-label="当前阶段进展播报">
       {progressAnnouncement ? announcedProgress : ""}
-    </div>}
-    {!expanded && (showPreview || retainedPreview) && (showProgress || recentActivities.length > 0) && <div ref={previewRef} className="execution-process__live" data-chat-reading="true"
-      onFocusCapture={event => updatePreviewInteraction(event.target)}
-      onBlurCapture={event => updatePreviewInteraction(event.relatedTarget)}>
-      {showProgress && <div className="execution-process__excerpt" data-stage-id={currentStage?.id} aria-label="当前阶段进展">
-        <p>{previewDescription}</p>
-      </div>}
-      {recentActivities.length > 0 && <ol className="execution-process__activities" aria-label="最近执行进展">
-        {recentActivities.map(activity => <ExecutionActivity key={activity.id} activity={activity}
-          onOpenTool={onOpenTool} executionEnded={!active} execution={toolStates} onOpenRecords={() => {
-            changeOpen(true);
-            headerRef.current?.focus({ preventScroll: true });
-          }} />)}
-      </ol>}
-      {otherRunningCount > 0 && <button type="button" className="execution-process__more"
-        onClick={() => { changeOpen(true); headerRef.current?.focus({ preventScroll: true }); }}>
-        另有 {otherRunningCount} 项操作进行中
-      </button>}
     </div>}
     {!expanded && active && documentSummary && <p className="execution-process__metrics">{metrics}</p>}
     {!expanded && knowledgeTrace && <KnowledgeTrace trace={knowledgeTrace} active={active} compact onOpenPath={onOpenKnowledgePath} />}

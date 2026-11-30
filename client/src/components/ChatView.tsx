@@ -1,11 +1,11 @@
-import { documentEditPrompt, documentSession, type DocumentEditContext } from "@/lib/document-workspace";
+import { documentEditFromPrompt, documentEditPrompt, documentSession, type DocumentEditContext } from "@/lib/document-workspace";
 import { useSessionWorkspace } from "@/lib/use-session-workspace";
 import { isManagedTaskWorkspace } from "@/lib/display-path";
 import { SessionWorkspaceDirectory, SessionWorkspaceWarning } from "./SessionWorkspace";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
 import { Play } from "lucide-react";
 import { TasksPanel } from "./TasksPanel";
-import { executionSource, resolveExecutionTurn, turnPresentation } from "@/lib/execution-turn";
+import { executionSource, resolveExecutionTurn, turnPresentation, validPromptIndex } from "@/lib/execution-turn";
 import { useSessionStore, type ChatMessage, type ToolCallView } from "@/stores/session-store";
 import { usePromptPrediction } from "@/lib/use-prompt-prediction";
 import { executionContinuationPrompt, getExecutionNotice } from "@/lib/execution-notice";
@@ -478,7 +478,9 @@ export function ChatView({
     return entry?.expertAvatar;
   });
 
-  const [editingMessage, setEditingMessage] = useState<{ sessionId: string; messageId: string }>();
+  const [editingMessage, setEditingMessage] = useState<{
+    sessionId: string; messageId: string; requestId: string; recoveryQueueItemId?: string;
+  }>();
   const [composerInsertText, setComposerInsertText] = useState<string | undefined>(undefined);
   const [composerInsertNonce, setComposerInsertNonce] = useState(0);
   useLayoutEffect(() => {
@@ -721,14 +723,6 @@ export function ChatView({
   const [documentEdit, setDocumentEdit] = useState<DocumentEditContext | null>(null);
   const activeDocumentEdit = documentEdit?.sessionId === sessionId ? documentEdit : null;
   useEffect(() => { setDocumentEdit(null); }, [sessionId]);
-  const sendDocumentMessage = async (text: string, attachments: string[] = []) => {
-    if (!activeDocumentEdit) return onSend(text, attachments);
-    await documentSession(activeDocumentEdit.sessionId, activeDocumentEdit.path).flush();
-    if (useSessionStore.getState().sessionId !== activeDocumentEdit.sessionId) return false;
-    const accepted = await onSend(text, attachments, undefined, documentEditPrompt(activeDocumentEdit, text));
-    if (accepted !== false) setDocumentEdit(null);
-    return accepted;
-  };
 
   // ---- Phase 2/3: tool detail + artifacts side panel ----
   const panelOpen = workspaceView !== null;
@@ -842,6 +836,7 @@ export function ChatView({
     scrollRef,
     contentRef,
     following,
+    readingHistory,
     pauseFollowing,
     scrollToBottom,
   } = useStickToBottom({
@@ -849,16 +844,104 @@ export function ChatView({
     streaming,
     sessionId,
   });
-  const inlineSendDisabled = retryBlocked || taskRunning || replacingTurn || cancellationPending
-    || continuationPending || !apiReady;
-  const sendEditedMessage = async (messageId: string, text: string, attachments: string[]) => {
-    const current = useSessionStore.getState();
-    if (!sessionId || current.sessionId !== sessionId || inlineSendDisabled || historyIsBusy(current)
-      || cancelRequests.current.has(sessionId) || useContinuationStore.getState().pending[sessionId]
-      || !current.messages.some((message) => message.id === messageId && message.role === "user")) return false;
-    const accepted = await onSend(text, attachments);
+  const sendAndFollow = async (send: typeof onSend, ...args: Parameters<typeof onSend>) => {
+    const accepted = await send(...args);
     if (accepted !== false && useSessionStore.getState().sessionId === sessionId) scrollToBottom();
     return accepted;
+  };
+  const sendDocumentMessage = async (text: string, attachments: string[] = []) => {
+    if (!activeDocumentEdit) return sendAndFollow(onSend, text, attachments);
+    await documentSession(activeDocumentEdit.sessionId, activeDocumentEdit.path).flush();
+    if (useSessionStore.getState().sessionId !== activeDocumentEdit.sessionId) return false;
+    const accepted = await sendAndFollow(onSend, text, attachments, undefined, documentEditPrompt(activeDocumentEdit, text));
+    if (accepted !== false) setDocumentEdit(null);
+    return accepted;
+  };
+  const sendQueuedMessage = streaming ? onSendNow : onSend;
+  const inlineSendDisabled = retryBlocked || taskRunning || replacingTurn || cancellationPending
+    || continuationPending || !apiReady;
+  const sendSavedEdit = async (getRecovery: () => string | undefined) => {
+    if (!sessionId || !onPrepareRetry || !onRetrySend || inlineSendDisabled) return false;
+    const history = useSessionStore.getState().messages;
+    const canSend = () => canExecuteHistory() && !retryBlockedRef.current
+      && !cancelRequests.current.has(sessionId) && useSessionStore.getState().messages === history;
+    if (!canSend() || retryingSessionsRef.current.has(sessionId)) return false;
+
+    retryingSessionsRef.current.add(sessionId);
+    setRetryingSessions(new Set(retryingSessionsRef.current));
+    setHistoryAction(null);
+    try {
+      if (await onPrepareRetry(sessionId) === false) return false;
+      if (!canSend()) throw new Error("对话已有变化，请重新打开这条消息再编辑。");
+      const queue = useMessageQueueStore.getState();
+      const recovery = getRecovery();
+      if (!recovery) return false;
+      const item = queue.getQueue(sessionId).find(row => row.id === recovery);
+      if (item?.status !== "paused" || item.recovery === "failed" || item.recovery === "uncertain") return false;
+      let continuation;
+      if (item.pendingConversationEdit) {
+        if (!cwd || !onForked) throw new Error("无法确认新对话的工作目录，请重新打开当前任务。");
+        continuation = await sessionContinue(sessionId, cwd, { ...item.pendingConversationEdit, beforePrompt: true });
+      }
+      const targetId = continuation?.session.sessionId ?? sessionId;
+      if (continuation && !queue.moveConversationEdit(sessionId, targetId, recovery)) {
+        throw new Error("新对话已创建，编辑稿未能转入。请检查当前对话的待发送队列后重试。");
+      }
+      try {
+        if (continuation) {
+          await onForked?.(targetId, sessionId, cwd, continuation.session);
+          if (continuation.warnings.length) onToast?.(continuation.warnings.join("。"));
+        }
+        if (await onRetrySend({ sessionId: targetId, displayText: item.text, promptText: item.text, attachments: item.attachments ?? [], kind: "edit",
+          recoveryQueueItemId: recovery, branchCwd: continuation?.session.cwd ?? (continuation ? cwd : undefined) }) === false) {
+          throw new Error("任务状态已变化，未能启动回复。");
+        }
+      } catch (error) {
+        onToast?.(`${friendlyError(error)} 编辑稿已保存在${continuation ? "新对话" : "当前对话"}的待发送队列中。`);
+        return true;
+      }
+      if (useSessionStore.getState().sessionId === targetId) scrollToBottom();
+      return true;
+    } finally {
+      retryingSessionsRef.current.delete(sessionId);
+      setRetryingSessions(new Set(retryingSessionsRef.current));
+    }
+  };
+  const sendEditedMessage = async (messageId: string, text: string, attachments: string[]) => {
+    if (!sessionId || editingMessage?.sessionId !== sessionId || editingMessage.messageId !== messageId) return false;
+    const source = useSessionStore.getState().messages.find(message => message.id === messageId && message.role === "user");
+    if (!source) return false;
+    return sendSavedEdit(() => {
+      const queue = useMessageQueueStore.getState();
+      const recovery = editingMessage.recoveryQueueItemId;
+      if (recovery) {
+        const saved = queue.getQueue(sessionId).find(item => item.id === recovery);
+        if (saved?.status !== "paused" || saved.recovery || !queue.update(sessionId, recovery, text, attachments)) {
+          throw new Error("编辑稿状态已变化，请先检查当前对话的待发送队列。");
+        }
+        return recovery;
+      }
+      const document = documentEditFromPrompt(sessionId, source.agentText);
+      const destination = !document && cwd && onForked && source.promptId && validPromptIndex(source.promptIndex)
+        ? { requestId: editingMessage.requestId, targetPromptIndex: source.promptIndex, sourcePromptId: source.promptId }
+        : undefined;
+      const id = queue.enqueue(sessionId, text, attachments, document, "paused", destination);
+      setEditingMessage(current => current?.requestId === editingMessage.requestId
+        ? { ...current, recoveryQueueItemId: id } : current);
+      return id;
+    });
+  };
+  const resumeEditedMessage = async (id: string) => {
+    if (!sessionId) return false;
+    try {
+      const accepted = await sendSavedEdit(() => useMessageQueueStore.getState()
+        .getQueue(sessionId).find(item => item.id === id && item.pendingConversationEdit)?.id);
+      if (accepted) setEditingMessage(current => current?.recoveryQueueItemId === id ? undefined : current);
+      return accepted;
+    } catch (error) {
+      onToast?.(friendlyError(error));
+      return false;
+    }
   };
   const transitionWorkspace = useCallback((next: WorkspaceView | null) => {
     closeQuestionHistory();
@@ -1200,6 +1283,7 @@ export function ChatView({
                   );
                 }
                 const m = node.message;
+                const editedDocument = sessionId && m.role === "user" ? documentEditFromPrompt(sessionId, m.agentText) : undefined;
                 const workflowEntry = m.promptId && !workflowSources?.[m.promptId]
                   ? workflowCaptures.get(m.promptId) : undefined;
                 const turn = m.role === "assistant" ? resolveExecutionTurn(m) : undefined;
@@ -1245,10 +1329,14 @@ export function ChatView({
                       onOpenTool={handleOpenTool}
                       onOpenArtifact={handleSelectArtifact}
                       findQuery={findOpen ? findQuery : undefined}
-                      edit={sessionId && m.role === "user" && !m.continuationOf && m.complete && !inheritedIds.has(m.id) ? {
+                      edit={sessionId && onPrepareRetry && onRetrySend && m.role === "user"
+                        && !m.continuationOf && m.complete && !inheritedIds.has(m.id) ? {
                         active: editingMessage?.sessionId === sessionId && editingMessage.messageId === m.id,
                         sendDisabled: inlineSendDisabled,
-                        onOpen: () => { pauseFollowing(); setEditingMessage({ sessionId, messageId: m.id }); },
+                        document: editedDocument,
+                        createsConversation: Boolean(cwd && onForked && m.promptId && validPromptIndex(m.promptIndex)
+                          && !editedDocument),
+                        onOpen: () => { pauseFollowing(); setEditingMessage({ sessionId, messageId: m.id, requestId: crypto.randomUUID() }); },
                         onClose: () => setEditingMessage((current) => (
                           current?.sessionId === sessionId && current.messageId === m.id ? undefined : current
                         )),
@@ -1261,6 +1349,7 @@ export function ChatView({
                       continuationDisabled={continuationDisabled || replacingTurn}
                       continuationDisabledReason={continuationPending ? "正在创建新对话，请稍候" : continuationDisabled || replacingTurn ? "请等待当前执行和待处理操作结束后再继续" : undefined}
                       onReviewProcess={pauseFollowing}
+                      readingLiveProgress={readingHistory && isLastAssistant}
                       runtimeError={isLastAssistant ? inlineRuntimeError : undefined}
                       suppressStoppedNotice={isLastAssistant && Boolean(taskFeedback)}
                       turnFeedback={m.id === feedbackTarget ? taskFeedback : undefined}
@@ -1446,7 +1535,8 @@ export function ChatView({
               streaming={streaming}
               sendNowPending={sendNowPending}
               awaitingQuestion={draftOnly || !workspace.available || workspace.busy || awaitingQuestion || awaitingDecision || awaitingPlan || replacingTurn || cancellationPending || continuationPending}
-              onSendNow={streaming ? onSendNow : onSend}
+              onSendNow={sendQueuedMessage && ((...args) => sendAndFollow(sendQueuedMessage, ...args))}
+              onSendConversationEdit={!inlineSendDisabled && onForked ? resumeEditedMessage : undefined}
             />
           )}
           {activeDocumentEdit && <div className="chatview__document-context">
@@ -1630,7 +1720,7 @@ export function ChatView({
           cwd={cwd} capture={workflowDialog.capture} correction={workflowDialog.correction} modelId={modelId}
           onToast={onToast} autoExtract onClose={() => setWorkflowDialog(undefined)} />)}
       {sessionId && historyAction && !historyDisabled && !replacingTurn && <RewindBar key={`rewind:${sessionId}`} sessionId={sessionId}
-        minPromptIndex={origin ? origin.promptIndex + 1 : undefined}
+        minPromptIndex={origin ? origin.promptIndex + Number(!origin.beforePrompt) : undefined}
         canExecute={canExecuteHistory}
         action={historyAction} onActionDone={() => { if (useSessionStore.getState().sessionId === sessionId) setHistoryAction(null); }} onRewound={onRewound}
         onToast={onToast} />}

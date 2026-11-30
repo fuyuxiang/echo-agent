@@ -38,6 +38,30 @@ describe("draft and outbox recovery", () => {
     expect(Object.keys((await import("../durable-ui-state")).useStorageHealth.getState().errors)).toContain("echoagent.outbox.v1");
   });
 
+  it("restores a historical edit with its original destination and transfers it only after the branch exists", async () => {
+    const { useMessageQueueStore } = await import("@/stores/message-queue-store");
+    const edit = { requestId: "new-session", targetPromptIndex: 1, sourcePromptId: "original-prompt" };
+    const id = useMessageQueueStore.getState().enqueue("source", "edited", ["/work/a.txt"], undefined, "paused", edit);
+    vi.resetModules();
+    const recovered = (await import("@/stores/message-queue-store")).useMessageQueueStore.getState();
+    expect(recovered.getQueue("source")).toMatchObject([{ id, status: "paused", recovery: "queued", pendingConversationEdit: edit }]);
+    expect(recovered.setStatus("source", id, "queued")).toBe(false);
+    expect(recovered.claimById("source", id, "prompt", "paused")).toBeNull();
+    expect(recovered.moveConversationEdit("source", "other-session", id)).toBe(false);
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("disk full"); });
+    expect(recovered.moveConversationEdit("source", "new-session", id)).toBe(false);
+    expect(recovered.getQueue("source")).toHaveLength(1);
+    expect(recovered.getQueue("new-session")).toEqual([]);
+    write.mockRestore();
+    expect(recovered.moveConversationEdit("source", "new-session", id)).toBe(true);
+    vi.resetModules();
+    const afterMove = (await import("@/stores/message-queue-store")).useMessageQueueStore.getState();
+    expect(afterMove.getQueue("source")).toEqual([]);
+    const [item] = afterMove.getQueue("new-session");
+    expect(item).toMatchObject({ id, text: "edited", attachments: ["/work/a.txt"], status: "paused" });
+    expect(item.pendingConversationEdit).toBeUndefined();
+  });
+
   it("preserves corrupt persisted state instead of replacing it with an empty queue", async () => {
     const raw = "{broken";
     localStorage.setItem("echoagent.outbox.v1", raw);

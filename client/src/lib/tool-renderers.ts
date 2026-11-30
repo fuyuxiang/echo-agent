@@ -15,6 +15,7 @@ export type ToolRenderer =
   | "edit" // edit / write
   | "read" // read_file / list_dir / grep
   | "search" // web_search / web_fetch / built-in search_web
+  | "browser" // operations on the task's browser tab
   | "weather" // built-in weather_forecast
   | "task" // task / 子代理派发（EchoAgent 原生子代理工具 kind=task）
   | "defer-execute" // 延迟/批量执行(defer)
@@ -71,15 +72,46 @@ function toolTargetName(tool: ToolCallView): string | undefined {
   const raw = tool.rawInput;
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     const input = raw as Record<string, unknown>;
-    if ((tool.toolName === "use_tool" || input.variant === "UseTool")
+    if ((tool.toolName === "use_tool" || tool.title === "use_tool" || input.variant === "UseTool")
       && typeof input.tool_name === "string" && input.tool_name.trim()) return input.tool_name.trim();
   }
   return tool.toolName;
 }
 
+const browserLabels = new Map<string, string>([
+  ["browser_start", "打开任务浏览器"], ["browser_navigate", "打开网页"],
+  ["browser_snapshot", "读取网页"], ["browser_continue", "继续读取网页"],
+  ["browser_wait_for", "等待网页内容"], ["browser_screenshot", "截取网页画面"],
+  ["browser_click", "点击网页控件"], ["browser_type", "在网页中输入"],
+  ["browser_select", "选择网页选项"], ["browser_upload", "在网页中上传文件"],
+  ["browser_key", "使用网页快捷键"], ["browser_scroll", "滚动网页"],
+  ["browser_hover", "查看网页控件"], ["browser_drag", "拖动网页控件"],
+  ["browser_tabs", "操作网页标签"], ["browser_downloads", "查看浏览器下载"],
+]);
+
+function browserOperation(tool: ToolCallView) {
+  const raw = tool.rawInput as Record<string, unknown> | undefined;
+  const input = raw?.tool_input && typeof raw.tool_input === "object"
+    ? raw.tool_input as Record<string, unknown> : raw;
+  for (const name of [toolTargetName(tool), tool.title, tool.kind]) {
+    const operation = name?.trim().toLowerCase().replace(/^echoagent-automation__/, "");
+    if (operation === "automation_begin" && input?.mode === "browser_use") return "准备使用浏览器";
+    if (!operation) continue;
+    const label = browserLabels.get(operation);
+    if (!label) continue;
+    if (operation === "browser_navigate" && typeof input?.url === "string" && /^https?:\/\//i.test(input.url)) {
+      try {
+        return `${label} ${new URL(input.url).host}`;
+      } catch { /* A malformed address remains available in the operation details. */ }
+    }
+    return label;
+  }
+}
+
 /** Shared by the activity heading and tool card, including real MCP calls. */
 export function detectToolCallRenderer(tool: ToolCallView): ToolRenderer {
   if (isToolDiscovery(tool)) return "default";
+  if (browserOperation(tool)) return "browser";
   const name = toolTargetName(tool);
   if (name) {
     const renderer = detectToolRenderer(name);
@@ -109,6 +141,8 @@ export function rendererLabel(renderer: ToolRenderer): string {
       return "文件读取";
     case "search":
       return "网络搜索";
+    case "browser":
+      return "网页操作";
     case "weather":
       return "天气查询";
     case "task":
@@ -236,6 +270,8 @@ export function summarizeTool(tc: ToolCallView, renderer: ToolRenderer): string 
       const query = liveInfoArgs?.query;
       return typeof query === "string" ? query.slice(0, 80) : tc.title;
     }
+    case "browser":
+      return browserOperation(tc) ?? "网页操作";
     case "weather": {
       const location = liveInfoArgs?.location;
       return typeof location === "string" ? location.slice(0, 80) : tc.title;

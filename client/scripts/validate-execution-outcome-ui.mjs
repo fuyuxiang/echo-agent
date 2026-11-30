@@ -101,6 +101,7 @@ try {
         assert.equal(geometry.color, null, "a normal answer has a quiet process disclosure");
         assert(Math.abs(geometry.buttonWidth - geometry.width) < 1, "the entire elapsed-time row can be clicked");
         assert.doesNotMatch(await header.textContent(), /查看过程|收起过程/);
+        assert.equal(await header.getAttribute("title"), "查看过程");
       }
       await page.screenshot({ path: join(output, `${scenario}-${width}-${theme}.png`) });
       if (scenario === "failed") await header.click();

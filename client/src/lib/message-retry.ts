@@ -9,13 +9,12 @@ import { partitionAssistantParts } from "@/lib/execution-process";
  */
 export type MessageRetryKind = "regenerate" | "reexecute" | "retry";
 
-export interface MessageRetrySendRequest {
+export type MessageRetrySendRequest = {
   sessionId: string;
   displayText: string;
   promptText: string;
   attachments: string[];
-  kind: MessageRetryKind;
-}
+} & ({ kind: MessageRetryKind } | { kind: "edit"; recoveryQueueItemId: string; branchCwd?: string });
 
 export function messageRetryKind(message: ChatMessage): MessageRetryKind {
   if (message.parts.some((part) => part.kind === "tool_call")) return "reexecute";

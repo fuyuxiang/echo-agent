@@ -75,6 +75,15 @@ try {
     assert.equal(await process.locator(".execution-process__activity").count(), 2, "adjacent completed reads are summarized");
     assert.match(await process.locator(".execution-process__excerpt").textContent(), /资料来源已经确认/);
     assert.match(await process.getByRole("button", { name: /文件读取 · 10 次操作/ }).textContent(), /10 次操作/);
+    assert.equal(await process.locator(".execution-process__activity > button").count(), 2,
+      "single and grouped operations remain clickable");
+    assert.equal(await process.locator(".execution-process__activity > button .lucide-chevron-right").count(), 0,
+      "operation rows do not repeat disclosure arrows");
+    assert(await process.locator(".execution-process__activities").evaluate(list => {
+      const row = list.querySelector("button").getBoundingClientRect();
+      const box = list.getBoundingClientRect();
+      return list.scrollWidth <= list.clientWidth + 1 && row.left >= box.left && row.right <= box.right;
+    }), "live operations stay within the reading column at every supported layout");
     const liveGeometry = await process.locator(".execution-process__live").evaluate(el => ({
       height: el.clientHeight, scrollHeight: el.scrollHeight, overflow: getComputedStyle(el).overflowY,
     }));
@@ -214,7 +223,8 @@ try {
     await stage("answer");
     await process.getByRole("status").filter({ hasText: "正在生成回复" }).waitFor();
     assert.equal(await page.locator(".msg__writing").count(), 0, "the progress header is the only generation indicator");
-    assert.equal(await process.locator(".execution-process__excerpt").count(), 0);
+    assert.match(await process.locator(".execution-process__excerpt").textContent(), /资料来源已经确认/,
+      "starting the answer keeps the earlier progress visible");
     assert.equal(await page.locator(".msg--assistant [role=status]").count(), 1);
     await stage("long-answer");
     // Inspecting and collapsing a long record is deliberate reading intent.
@@ -228,10 +238,13 @@ try {
     });
     await stage("complete");
     await page.locator(".execution-process--compact").waitFor();
+    assert.equal(await process.locator(".execution-process__live").count(), 0, "the complete turn folds the whole live stream");
     assert.equal(await page.locator(".execution-process--running, .msg__writing").count(), 0);
     assert.equal(await process.locator(".execution-process__title, .execution-process__metrics").count(), 0);
     assert.equal(await header.getAttribute("aria-expanded"), "false");
-    assert.match(await header.textContent(), /^用时 \d+ 分 \d+ 秒$/);
+    assert.match(await header.locator(".execution-process__meta").textContent(), /^用时 \d+ 分 \d+ 秒$/);
+    assert.doesNotMatch(await header.textContent(), /查看过程|收起过程/);
+    assert.equal(await header.getAttribute("title"), "查看过程");
     assert.match(await header.getAttribute("aria-label"), /查看过程$/);
     evidence.push({ width, height, theme, font, geometry });
   }

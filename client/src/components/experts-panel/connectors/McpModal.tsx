@@ -258,7 +258,7 @@ export function McpModal({
       ) : error && servers.length === 0 ? null : servers.length === 0 ? (
         <CapabilityEmptyState icon={<McpIcon size="lg" />}
           title={embedded ? "还没有已配置的连接器" : "暂无 MCP 服务"}
-          description={embedded ? "点击「配置连接器」连接外部工具与服务，配置可随时保存。" : "点击「配置 MCP」连接外部工具与服务，配置可随时保存。"} />
+          description="通过连接器可在任务中使用外部工具与服务。" />
       ) : filtered.length === 0 ? (
         <CapabilityEmptyState icon={<McpIcon size="lg" />}
           title={`没有找到与「${search}」匹配的连接器`} onClear={() => setSearch("")} />
@@ -414,10 +414,6 @@ export function McpModal({
         <button type="button" className="capability-button capability-button--primary" disabled={mutating !== null} onClick={() => setEditing(true)}>
           <ConfigureIcon size="sm" /><span>配置连接器</span>
         </button>
-      </>}
-      summary={<>
-        {servers.length === 0 && (loading || error) && <span>{loading ? "正在读取连接器…" : "连接器列表未加载"}</span>}
-        <span>配置会保存到本机，有活动任务时立即应用。</span>
       </>}>
       {listContent}
       {dialog}

@@ -73,16 +73,58 @@ describe("BrowserPreview", () => {
   it("keeps input locked until the native panel acknowledges takeover", async () => {
     const pause = vi.fn(async () => true);
     const page = { url: remote, shared: true };
-    const locked = { ...empty, inputLocked: true, tabs: [{ id: 1, url: remote, title: "Preview" }], activeId: 1 };
-    vi.mocked(invoke).mockImplementation(async (command, params) => command === "browser_panel"
-      && (params as { action: { kind: string } }).action.kind === "view" ? { ...locked, inputLocked: false } : locked);
+    const locked = { ...empty, inputLocked: true, tabs: [{ id: 1, url: remote, title: "Preview", navigationRevision: 1 }], activeId: 1 };
+    vi.mocked(invoke).mockImplementation(async (_command, params) => {
+      const kind = (params as { action: { kind: string } }).action.kind;
+      if (kind === "capture") return { ...locked, image: "cHJldmlldw==", captureTarget: { tabId: 1, url: remote, navigationRevision: 1 } };
+      return kind === "view" ? { ...locked, inputLocked: false } : locked;
+    });
     const { rerender } = render(<BrowserPreview sessionId="session" active agentWorking taskPage={page} onTakeOver={pause} />);
     expect(await screen.findByRole("button", { name: "Preview" })).toBeDisabled();
+    expect(await screen.findByRole("img", { name: "当前网页的只读预览" })).toHaveAttribute("src", "data:image/png;base64,cHJldmlldw==");
     click("暂停并接手");
     await waitFor(() => expect(call("view")).toHaveLength(1));
     rerender(<BrowserPreview sessionId="session" active taskPage={page} onTakeOver={pause} />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Preview" })).toBeEnabled());
+    expect(screen.queryByRole("img", { name: "当前网页的只读预览" })).toBeNull();
     expect(call("open")).toHaveLength(0);
+  });
+
+  it("drops the previous page image after navigation and explains when the new tab cannot be previewed", async () => {
+    const landing = { id: 1, url: remote, title: "搜索结果", navigationRevision: 1 };
+    const destination = { ...landing, title: "报道", navigationRevision: 2 };
+    const locked = { ...empty, inputLocked: true, activeId: 1 };
+    let tab = landing;
+    vi.mocked(invoke).mockImplementation(async (_command, params) => {
+      const kind = (params as { action: { kind: string } }).action.kind;
+      if (kind === "capture" && tab === destination) throw new Error("页面截图暂不可用");
+      return { ...locked, tabs: [tab], ...(kind === "capture" ? { image: "cHJldmlldw==",
+        captureTarget: { tabId: tab.id, url: tab.url, navigationRevision: tab.navigationRevision } } : {}) };
+    });
+    render(<BrowserPreview sessionId="session" active />);
+    await screen.findByRole("img", { name: "当前网页的只读预览" });
+    tab = destination;
+    await screen.findByRole("button", { name: "报道" }, { timeout: 3000 });
+    expect(screen.queryByRole("img", { name: "当前网页的只读预览" })).toBeNull();
+    expect(await screen.findByText("暂时无法预览，接手后可查看当前网页。")).toBeVisible();
+    expect(address()).toHaveValue(destination.url);
+  });
+
+  it("marks the last frame as stale on failure and clears the warning after a fresh capture", async () => {
+    const locked = { ...empty, inputLocked: true, tabs: [{ id: 1, url: remote, title: "Preview", navigationRevision: 1 }], activeId: 1 };
+    let captureCount = 0;
+    vi.mocked(invoke).mockImplementation(async (_command, params) => {
+      if ((params as { action: { kind: string } }).action.kind !== "capture") return locked;
+      if (++captureCount === 2) throw new Error("截图失败");
+      return { ...locked, image: "cHJldmlldw==", captureTarget: { tabId: 1, url: remote, navigationRevision: 1 } };
+    });
+    render(<BrowserPreview sessionId="session" active />);
+    await screen.findByRole("img", { name: "当前网页的只读预览" });
+    expect(await screen.findByRole("img", { name: "已过期的网页预览" }, { timeout: 2500 })).toBeVisible();
+    expect(screen.getByText(/预览已过期/)).toBeVisible();
+    expect(screen.getByText(/更新于/)).toBeVisible();
+    await screen.findByRole("img", { name: "当前网页的只读预览" }, { timeout: 2500 });
+    expect(screen.queryByText(/预览已过期/)).toBeNull();
   });
 
   it("explains the account-wide impact before closing public tabs and clearing data", async () => {

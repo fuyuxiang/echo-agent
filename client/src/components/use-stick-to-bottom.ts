@@ -39,6 +39,8 @@ interface StickToBottomRefs {
   contentRef: RefObject<HTMLDivElement>;
   /** Whether new transcript content is currently allowed to follow the bottom. */
   following: boolean;
+  /** The user scrolled the transcript to inspect earlier content. */
+  readingHistory: boolean;
   /** Preserve the reader's current viewport and cancel pending alignment. */
   pauseFollowing: () => void;
   /** Return to the latest content and resume automatic following. */
@@ -63,12 +65,14 @@ export function useStickToBottom({
   const contentRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
   const [following, setFollowing] = useState(true);
+  const readingHistoryRef = useRef(false);
+  const [readingHistory, setReadingHistory] = useState(false);
   const frameRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
   const lastScrollRangeRef = useRef(0);
   const touchYRef = useRef<number | null>(null);
   const previousSessionRef = useRef(sessionId);
-  type ReadingPosition = { top: number; following: boolean; anchor?: { id: string; offset: number } };
+  type ReadingPosition = { top: number; following: boolean; readingHistory: boolean; anchor?: { id: string; offset: number } };
   const positions = useRef(new Map<string | null, ReadingPosition>());
   const rememberPosition = useCallback(() => {
     const viewport = scrollRef.current;
@@ -76,7 +80,7 @@ export function useStickToBottom({
     const edge = viewport.getBoundingClientRect().top;
     const row = Array.from(contentRef.current?.querySelectorAll<HTMLElement>("[data-msg-id]") ?? [])
       .find(node => node.getBoundingClientRect().bottom > edge);
-    positions.current.set(previousSessionRef.current, { top: viewport.scrollTop, following: followRef.current,
+    positions.current.set(previousSessionRef.current, { top: viewport.scrollTop, following: followRef.current, readingHistory: readingHistoryRef.current,
       anchor: row ? { id: row.dataset.msgId!, offset: row.getBoundingClientRect().top - edge } : undefined });
     if (positions.current.size > 50) positions.current.delete(positions.current.keys().next().value!);
   }, []);
@@ -101,11 +105,18 @@ export function useStickToBottom({
     frameRef.current = null;
   }, []);
 
+  const updateReadingHistory = useCallback((next: boolean) => {
+    if (readingHistoryRef.current === next) return;
+    readingHistoryRef.current = next;
+    setReadingHistory(next);
+  }, []);
+
   const updateFollowing = useCallback((next: boolean) => {
+    if (next) updateReadingHistory(false);
     if (followRef.current === next) return;
     followRef.current = next;
     setFollowing(next);
-  }, []);
+  }, [updateReadingHistory]);
 
   const pauseFollowing = useCallback(() => {
     updateFollowing(false);
@@ -166,11 +177,12 @@ export function useStickToBottom({
       cancelScheduledAlignment();
       const saved = positions.current.get(sessionId);
       updateFollowing(saved?.following ?? true);
+      updateReadingHistory(saved?.readingHistory ?? false);
       if (saved && scrollRef.current) scrollRef.current.scrollTop = saved.top;
     }
     if (followRef.current) alignToBottom();
     else restoreReadingAnchor();
-  }, [alignToBottom, cancelScheduledAlignment, contentVersion, restoreReadingAnchor, sessionId, streaming, updateFollowing]);
+  }, [alignToBottom, cancelScheduledAlignment, contentVersion, restoreReadingAnchor, sessionId, streaming, updateFollowing, updateReadingHistory]);
 
   useEffect(() => {
     const scrollElement = scrollRef.current;
@@ -186,12 +198,12 @@ export function useStickToBottom({
       // Reflow can shrink the scroll range and clamp the viewport to its new
       // bottom before ResizeObserver runs. That is not a request to stop
       // following. Wheel/touch intent still pauses immediately, even here.
-      const clampedToBottom = followRef.current
-        && scrollRange < lastScrollRangeRef.current
+      const clampedToBottom = scrollRange < lastScrollRangeRef.current
         && nextScrollTop >= scrollRange - 0.5;
       // A decrease is an unambiguous attempt to inspect earlier content. Stop
       // following immediately, including for tiny scrollbar/trackpad moves.
       if (nextScrollTop < lastScrollTopRef.current - 0.5 && !clampedToBottom) {
+        if (!isNearScrollBottom(scrollElement, threshold)) updateReadingHistory(true);
         pauseFollowing();
       } else if (nextScrollTop > lastScrollTopRef.current && isNearScrollBottom(scrollElement, threshold)) {
         // An unchanged position can be a late scroll event from a prior alignment.
@@ -291,7 +303,7 @@ export function useStickToBottom({
       contentElement.removeEventListener("load", handleLateLayout, true);
       resizeObserver?.disconnect();
     };
-  }, [alignToBottom, pauseFollowing, rememberPosition, restoreReadingAnchor, sessionId, threshold, updateFollowing]);
+  }, [alignToBottom, pauseFollowing, rememberPosition, restoreReadingAnchor, sessionId, threshold, updateFollowing, updateReadingHistory]);
 
   useEffect(() => cancelScheduledAlignment, [cancelScheduledAlignment]);
 
@@ -299,6 +311,7 @@ export function useStickToBottom({
     scrollRef,
     contentRef,
     following,
+    readingHistory,
     pauseFollowing,
     scrollToBottom,
   };

@@ -96,6 +96,8 @@ pub struct SessionContinuation {
     pub prompt_index: u32,
     pub prompt_id: Option<String>,
     pub inherited_turn_count: u32,
+    #[serde(default)]
+    pub before_prompt: bool,
     pub temporary_title: String,
     pub created_at: String,
 }
@@ -336,7 +338,7 @@ fn validate_continuation(id: &str, origin: &SessionContinuation) -> Result<(), S
             .prompt_id
             .as_deref()
             .is_some_and(|id| !valid_session_id(id))
-        || origin.inherited_turn_count == 0
+        || origin.inherited_turn_count == 0 && !(origin.before_prompt && origin.prompt_index == 0)
         || chrono::DateTime::parse_from_rfc3339(&origin.created_at).is_err()
     {
         return Err("接续对话来源格式无效".into());
@@ -1115,6 +1117,7 @@ mod tests {
             prompt_index: 1,
             prompt_id: Some("p1".into()),
             inherited_turn_count: 2,
+            before_prompt: false,
             temporary_title: "原对话 · 新方向".into(),
             created_at: "2026-11-03T00:00:00Z".into(),
         };

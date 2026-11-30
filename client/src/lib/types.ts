@@ -445,6 +445,7 @@ export interface SessionContinuation {
   promptIndex: number;
   promptId?: string | null;
   inheritedTurnCount: number;
+  beforePrompt?: boolean;
   temporaryTitle: string;
   createdAt: string;
 }

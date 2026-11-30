@@ -702,6 +702,7 @@ export function InputAddMenu({
         if (event.key === "Tab") close();
       }}>
       <button
+        type="button"
         className="echo-composer__add"
         onClick={handleTriggerClick}
         disabled={triggerDisabled}

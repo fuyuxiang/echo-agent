@@ -767,6 +767,8 @@ pub struct CopySessionOptions {
     pub new_model_id: Option<String>,
     /// Truncate copied history to this prompt index (0-based, inclusive).
     pub target_prompt_index: Option<usize>,
+    /// When a target is supplied, exclude that turn from the copied history.
+    pub before_prompt: bool,
     /// When true, skip `transform_conversation_cwd` during copy.
     ///
     /// Set for forks where the child should see the original project path
@@ -828,6 +830,7 @@ impl Default for CopySessionOptions {
             parent_session_id: None,
             new_model_id: None,
             target_prompt_index: None,
+            before_prompt: false,
             skip_cwd_transform: false,
             prompt_display_cwd: None,
             session_kind: None,
@@ -946,12 +949,12 @@ impl UserRunTurnTracker {
     }
 }
 
-/// How many items to keep for `target_prompt_index` (0-based, inclusive):
+/// How many items to keep for the requested number of user turns:
 /// the scan cuts at the opening chunk of the next counted turn. Unmarked
 /// user runs count as turns only before the first `_meta.promptIndex`.
 fn truncate_for_prompt_by<T>(
     items: &[T],
-    target_prompt_index: usize,
+    prompt_count: usize,
     classify: impl Fn(&T) -> RewindStep,
 ) -> usize {
     let mut user_turn_count = 0;
@@ -962,7 +965,7 @@ fn truncate_for_prompt_by<T>(
             RewindStep::UserChunk { prompt_index } => {
                 if tracker.on_user_chunk(prompt_index) {
                     user_turn_count += 1;
-                    if user_turn_count > target_prompt_index + 1 {
+                    if user_turn_count > prompt_count {
                         return i;
                     }
                 }
@@ -2583,7 +2586,7 @@ mod tests {
             agent_chunk("A2"),
         ];
         // Keep through P1 (indices 0,1); cut at start of P2 run.
-        let cut = truncate_for_prompt_by(&updates, 1, rewind_step_for_update);
+        let cut = truncate_for_prompt_by(&updates, 2, rewind_step_for_update);
         assert_eq!(cut, 6);
         assert!(matches!(
             &updates[cut],
@@ -2600,17 +2603,22 @@ mod tests {
         let updates: Vec<_> = (0..6)
             .map(|i| user_chunk(&format!("P{i}"), Some(i)))
             .collect();
-        // Target 2 keeps turns 0 and 1; cut at P2 (index 2).
+        // An edit of the first prompt copies no user turn.
         assert_eq!(
-            truncate_for_prompt_by(&updates, 1, rewind_step_for_update),
+            truncate_for_prompt_by(&updates, 0, rewind_step_for_update),
+            0
+        );
+        // Keeping two turns cuts at P2 (index 2).
+        assert_eq!(
+            truncate_for_prompt_by(&updates, 2, rewind_step_for_update),
             2
         );
         assert_eq!(
-            truncate_for_prompt_by(&updates, 2, rewind_step_for_update),
+            truncate_for_prompt_by(&updates, 3, rewind_step_for_update),
             3
         );
         assert_eq!(
-            truncate_for_prompt_by(&updates, 5, rewind_step_for_update),
+            truncate_for_prompt_by(&updates, 6, rewind_step_for_update),
             6
         );
     }
@@ -2632,16 +2640,16 @@ mod tests {
         ];
         // Target 1 keeps old0+old1; cut at new2.
         assert_eq!(
-            truncate_for_prompt_by(&updates, 1, rewind_step_for_update),
+            truncate_for_prompt_by(&updates, 2, rewind_step_for_update),
             4
         );
         // Target 2 keeps through A2 (and phantom run does not add a turn); cut at new3.
         assert_eq!(
-            truncate_for_prompt_by(&updates, 2, rewind_step_for_update),
+            truncate_for_prompt_by(&updates, 3, rewind_step_for_update),
             8
         );
         assert_eq!(
-            truncate_for_prompt_by(&updates, 0, rewind_step_for_update),
+            truncate_for_prompt_by(&updates, 1, rewind_step_for_update),
             2
         );
     }

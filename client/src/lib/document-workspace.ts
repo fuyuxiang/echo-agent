@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { normalizeDocument, type DocumentNode } from './document-model';
+import { documentText, normalizeDocument, type DocumentNode } from './document-model';
 import { ARTIFACT_CATALOG_EVENT } from './artifact-catalog';
 import type { DocumentExportReceipt } from './document-export';
 
@@ -265,8 +265,43 @@ export function documentSession(sessionId:string,path:string,recoverMissingOnly=
   if(!session){session=new DocumentSession(sessionId,path,recoverMissingOnly);sessions.set(key,session);}
   return session;
 }
+const documentEditInstructions = '请使用 echoagent-office 的 office_document_read 读取最新可编辑稿，再使用 office_document_update 修订原文档。保留未要求修改的内容、表格和格式；使用读取到的 expectedRevision，遇到版本冲突先重新读取并尊重用户的新修改。不要用 shell 或重新生成另一份文件替代本次修订。';
+
 export function documentEditPrompt(context:DocumentEditContext,instruction:string) {
-  return `${instruction}\n\n当前修改的文档：${context.title}\n文档路径：${context.path}\n发起修改时版本：${context.revision}\n${context.selectedText?`用户选中的内容：\n${context.selectedText}\n`:''}请使用 echoagent-office 的 office_document_read 读取最新可编辑稿，再使用 office_document_update 修订原文档。保留未要求修改的内容、表格和格式；使用读取到的 expectedRevision，遇到版本冲突先重新读取并尊重用户的新修改。不要用 shell 或重新生成另一份文件替代本次修订。`;
+  return `${instruction}\n\n当前修改的文档：${context.title}\n文档路径：${context.path}\n发起修改时版本：${context.revision}\n${context.selectedText?`用户选中的内容：\n${context.selectedText}\n`:''}${documentEditInstructions}`;
+}
+
+/** Older messages store the document context in the original Runtime prompt. */
+export function documentEditFromPrompt(sessionId: string, prompt: string | undefined): DocumentEditContext | undefined {
+  if (!prompt?.endsWith(documentEditInstructions)) return;
+  const context = prompt.slice(0, -documentEditInstructions.length);
+  const heading = '\n\n当前修改的文档：';
+  let start = context.lastIndexOf(heading);
+  while (start >= 0) {
+    const fields = /^\n\n当前修改的文档：([^\n]*)\n文档路径：([^\n]+)\n发起修改时版本：(\d+)\n(?:用户选中的内容：\n([\s\S]+)\n)?$/.exec(context.slice(start));
+    const revision = Number(fields?.[3]);
+    if (fields && Number.isSafeInteger(revision) && revision > 0) {
+      return { sessionId, title: fields[1], path: fields[2], revision, selectedText: fields[4] ?? '' };
+    }
+    start = start === 0 ? -1 : context.lastIndexOf(heading, start - 1);
+  }
+}
+
+export async function refreshDocumentEdit(context: DocumentEditContext): Promise<DocumentEditContext> {
+  await documentSession(context.sessionId, context.path).flush();
+  const opened = await invoke<OpenDocument>('document_workspace_open', { sessionId: context.sessionId, path: context.path });
+  const document = opened?.document;
+  if (!document || opened.sourceMissing || document.externalChange) {
+    throw new Error('文档当前无法编辑，请在工作区打开文档并检查状态后重试。');
+  }
+  if (context.selectedText && document.revision !== context.revision) {
+    const text = documentText(document.document);
+    const offset = text.indexOf(context.selectedText);
+    if (offset < 0 || text.indexOf(context.selectedText, offset + 1) >= 0) {
+      throw new Error('文档已更新，请在文档中重新选择内容后发送。');
+    }
+  }
+  return { ...context, path: opened.path, title: document.title, revision: document.revision };
 }
 
 export function forgetDocumentSessions(sessionId:string) {

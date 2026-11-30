@@ -1253,7 +1253,7 @@ export function Sidebar({
       <nav className="sidebar__nav" aria-label="主导航">
         <button
           type="button"
-          className="sidebar__nav-item"
+          className="sidebar__nav-item sidebar__nav-item--new-task"
           onClick={onNewSession}
         >
           <EchoNewTaskIcon size={18} />
@@ -1428,22 +1428,9 @@ export function Sidebar({
                   >
                     <button
                       type="button"
+                      className="sidebar__node-open"
                       title={open && onOpenProject ? `在项目页查看会话 · ${proj.name}` : undefined}
                       onClick={() => onOpenProject?.(proj.id)}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                        flex: 1,
-                        minWidth: 0,
-                        padding: 0,
-                        border: 0,
-                        background: "transparent",
-                        color: "inherit",
-                        font: "inherit",
-                        textAlign: "left",
-                        cursor: "pointer",
-                      }}
                     >
                       <ProjectNodeIcon />
                       <span className="sidebar__node-name">{proj.name}</span>
@@ -1454,13 +1441,12 @@ export function Sidebar({
                       aria-label={`在${proj.name}中新建对话`}
                       data-tip="新建对话"
                       onClick={() => onOpenProjectDraft?.(proj.id)}
-                      style={{ border: 0, padding: 0, background: "transparent" }}
                     >
                       <AddIcon size="sm" />
                     </button>
                     <button
                       type="button"
-                      className="sidebar__node-action"
+                      className="sidebar__node-action sidebar__node-action--disclosure"
                       aria-label={`${open ? "收起" : "展开"}${proj.name}对话`}
                       aria-expanded={open}
                       aria-controls={open ? `sidebar-project-conversations-${proj.id}` : undefined}
@@ -1469,7 +1455,6 @@ export function Sidebar({
                         if (!open) setCatalogSection("projects");
                         setExpandedProjects(prev => ({ ...prev, [proj.id]: !open }));
                       }}
-                      style={{ border: 0, padding: 0, background: "transparent" }}
                     >
                       <ChevronDownIcon
                         size="sm"

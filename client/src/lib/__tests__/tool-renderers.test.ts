@@ -58,6 +58,21 @@ describe("detectToolRenderer", () => {
 });
 
 describe("Runtime tool identity", () => {
+  it("keeps browser preparation, navigation and reading recognizable before and after the wrapped update", () => {
+    const navigation = tc("other", {
+      tool_name: "echoagent-automation__browser_navigate",
+      tool_input: { url: "https://example.com/review?hidden=1" },
+    }, "use_tool");
+    expect(detectToolCallRenderer(navigation)).toBe("browser");
+    expect(summarizeTool(navigation, "browser")).toBe("打开网页 example.com");
+    const snapshot = tc("other", undefined, "echoagent-automation__browser_snapshot");
+    expect(detectToolCallRenderer(snapshot)).toBe("browser");
+    expect(summarizeTool(snapshot, "browser")).toBe("读取网页");
+    const begin = (mode: string) => tc("other", { tool_input: { mode } }, "echoagent-automation__automation_begin");
+    expect(summarizeTool(begin("browser_use"), "browser")).toBe("准备使用浏览器");
+    expect(detectToolCallRenderer(begin("computer_use"))).toBe("default");
+  });
+
   it.each([
     { title: "echoagent-live-info__weather_forecast" },
     { toolName: "echoagent-live-info__weather_forecast" },

@@ -1,5 +1,6 @@
 import { toolExecutionState, type ToolExecutionState } from "@/lib/tool-execution-state";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { CircleAlert } from "lucide-react";
 import type { ToolCallView } from "@/stores/session-store";
 import { documentProgressCount, documentProgressLabel } from "@/lib/document-progress";
 import { isOfficeCreateTool, officeInputFromToolCall, officeReceiptFromToolCall } from "@/lib/document-export";
@@ -26,6 +27,7 @@ type ToolCallCardProps = {
   executionEnded?: boolean;
   appearance?: "record" | "activity";
   activityLabel?: string;
+  activityKind?: string;
   activityIcon?: ReactNode;
   executionState?: ToolExecutionState;
 };
@@ -57,7 +59,7 @@ function toolImageSource(image: ImageToolContent): string | null {
  * Details (command/diff/output) open in the side drawer via `onOpen`.
  */
 export function ToolCallCard({ tc, onOpen, showStatusLabel = false, executionEnded = false,
-  appearance = "record", activityLabel, activityIcon, executionState }: ToolCallCardProps) {
+  appearance = "record", activityLabel, activityKind, activityIcon, executionState }: ToolCallCardProps) {
   if (isSilentOrganizationSkip(tc)) return (
     <button type="button" className="toolcall toolcall--compact" data-tool-call-id={tc.toolCallId} onClick={() => onOpen?.(tc)}
       title="本轮组织知识检索不可用，回答未包含该来源。点击查看原因；可在组织页面重新连接。">
@@ -67,6 +69,7 @@ export function ToolCallCard({ tc, onOpen, showStatusLabel = false, executionEnd
   );
 
   const { state, label: statusLabel } = executionState ?? toolExecutionState(tc, executionEnded);
+  const compactActivity = appearance === "activity" && !showStatusLabel;
   const pendingResult = state === "pending";
   const statusCls = pendingResult ? "toolcall--pending" :
     state === "completed"
@@ -96,13 +99,14 @@ export function ToolCallCard({ tc, onOpen, showStatusLabel = false, executionEnd
   const renderer = detectToolCallRenderer(tc);
   const specialized =
     renderer !== "default" && renderer !== "unknown";
-  const kindLabel = officeTool ? "文档" : specialized
+  const kindLabel = officeTool ? "文档" : renderer === "browser" ? rendererLabel(renderer) : specialized
     ? `${rendererIcon(renderer)} ${rendererLabel(renderer)}`
     : "工具";
   const summary = tc.documentProgress ? documentProgressLabel(tc.documentProgress)
     : officeTool ? shortTitle : specialized ? summarizeTool(tc, renderer) : shortTitle;
   const visibleTitle = tc.documentProgress?.source ?? (officeTool ? summary : activityLabel ?? summary);
   const accessibleTitle = appearance === "activity" && !tc.documentProgress ? visibleTitle : summary;
+  const accessibleKind = officeTool ? "办公文档" : renderer === "browser" ? "网页操作" : tc.kind;
 
   return (
     <button
@@ -110,20 +114,22 @@ export function ToolCallCard({ tc, onOpen, showStatusLabel = false, executionEnd
       className={`toolcall toolcall--compact ${statusCls}${appearance === "activity" ? " toolcall--activity" : ""}`}
       data-tool-call-id={tc.toolCallId}
       onClick={() => onOpen?.(tc)}
-      title={`${officeTool ? "办公文档" : tc.kind}: ${appearance === "activity" ? accessibleTitle : officeTool ? officeTitle : tc.title}（${statusLabel}，点击查看详情）`}
-      aria-label={`${officeTool ? "办公文档" : tc.kind} ${accessibleTitle} ${statusLabel}`}
+      title={`${accessibleKind}: ${appearance === "activity" || renderer === "browser" ? accessibleTitle : officeTool ? officeTitle : tc.title}（${statusLabel}，点击查看详情）`}
+      aria-label={`${accessibleKind} ${accessibleTitle} ${statusLabel}`}
     >
       {appearance === "activity"
         ? <span className="toolcall__activity-icon" aria-hidden="true">{activityIcon}</span>
         : <span className="toolcall__kind">{kindLabel}</span>}
+      {activityKind && <span className="toolcall__activity-kind" aria-hidden="true">{activityKind}</span>}
       <span className="toolcall__title">{visibleTitle}</span>
       {tc.documentProgress && <span className="toolcall__document-count" aria-hidden="true">
         {documentProgressCount(tc.documentProgress)}
       </span>}
-      {(showStatusLabel || appearance === "activity" && state !== "completed") && <span className="toolcall__status-label" aria-hidden="true">{statusLabel}</span>}
-      <span className={"toolcall__status-mark toolcall__status-mark--" + state}>
-        {statusMark}
-      </span>
+      {(showStatusLabel || compactActivity && pendingResult) && <span className="toolcall__status-label" aria-hidden="true">{statusLabel}</span>}
+      {(!compactActivity || state === "completed" || state === "failed") &&
+        <span className={"toolcall__status-mark toolcall__status-mark--" + state} aria-hidden="true">
+          {compactActivity && state === "failed" ? <CircleAlert size={13} strokeWidth={1.7} /> : statusMark}
+        </span>}
     </button>
   );
 }

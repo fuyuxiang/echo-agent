@@ -98,6 +98,87 @@ export async function validateWorkbenchTransitions(page, base, output) {
     await openView("网页预览"); await assertAnchor();
     await page.getByRole("button",{name:"关闭面板",exact:true}).click(); await assertAnchor();
   }
+  await page.goto(`${base}&state=files&followSend=1`);
+  await atBottom();
+  await page.locator(".chatview__scroll").evaluate(el => {
+    el.scrollTop = 120;
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+    el.dispatchEvent(new Event("scroll"));
+  });
+  await jump.waitFor();
+  const composer = page.getByRole("textbox", { name: "输入问题或任务", exact: true });
+  const prompt = "翻看历史后发送的新问题";
+  await composer.fill(prompt);
+  await composer.press("Enter");
+  await page.locator(".msg--user").getByText(prompt, { exact: true }).waitFor();
+  await jump.waitFor({ state: "hidden" });
+  await atBottom();
+  await page.evaluate(async () => {
+    const { useSessionStore } = await import("/src/stores/session-store.ts");
+    useSessionStore.getState().applyUpdate({
+      __sessionId: "review-conversation",
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "这是新问题的回复。" },
+      _meta: { promptId: "review-follow-send" },
+    });
+  });
+  await page.locator(".msg--assistant").getByText("这是新问题的回复。", { exact: true }).waitFor();
+  await atBottom();
+  assert.equal(await jump.count(), 0, "the accepted send resumes following for streamed replies");
+  await page.screenshot({ path: join(output, "follow-after-manual-send.png") });
+
+  for (const [width, height, theme] of [[1280, 800, "light"], [1024, 680, "dark"]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(`${base}&state=files&inlineEdit=1&theme=${theme}`);
+    await page.locator(".session-header").waitFor();
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      const messages = ["先确认我所在的城市。", "北京天气怎么样？", "周末有出行建议吗？"].flatMap((text, promptIndex) => [
+        { id: `edit-user-${promptIndex}`, role: "user", promptId: `edit-turn-${promptIndex}`, promptIndex, complete: true, parts: [{ kind: "text", text }] },
+        { id: `edit-reply-${promptIndex}`, role: "assistant", promptId: `edit-turn-${promptIndex}`, promptIndex, complete: true, parts: [{ kind: "text", text: ["当前城市为北京。", "这是北京的天气预报。", "建议临近出发时核对天气。 "][promptIndex] }] },
+      ]);
+      useSessionStore.getState().setMessages(messages);
+    });
+    const draft = page.getByRole("textbox", { name: "输入问题或任务", exact: true });
+    await draft.fill("底部另有一份草稿");
+    await page.locator('[data-msg-id="edit-user-1"]').getByRole("button", { name: "编辑消息" }).click();
+    const edit = page.getByRole("form", { name: "编辑消息" });
+    const edited = "查一下北京明天的天气，并只列出气温和降水概率。";
+    await edit.getByRole("textbox").fill(edited);
+    assert.ok((await edit.boundingBox()).width < width);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await page.screenshot({ path: join(output, `edit-message-${theme}.png`) });
+    const send = edit.getByRole("button", { name: "在新对话中发送", exact: true });
+    await edit.getByText("新对话会沿用这条消息之前的内容，原对话可随时返回。").waitFor();
+    await send.click();
+    await page.locator(".msg--user").getByText(edited, { exact: true }).waitFor();
+    assert.equal(await page.getByRole("alertdialog").count(), 0);
+    assert.equal(await page.locator('[data-msg-id="edit-user-1"], [data-msg-id="edit-user-2"]').count(), 0);
+    const requests = await page.evaluate(() => window.workbenchCalls.filter(call =>
+      ["session_continue", "rewind_execute", "review_reload", "review_replace", "review_send"].includes(call.command)));
+    assert.deepEqual(requests.map(call => call.command), ["session_continue", "review_replace"]);
+    assert.deepEqual(requests[0].args, { sessionId: "review-conversation", cwd: requests[0].args.cwd,
+      requestId: requests[1].args.sessionId, targetPromptIndex: 1, sourcePromptId: "edit-turn-1", beforePrompt: true });
+    const histories = await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      const { useMessageQueueStore } = await import("/src/stores/message-queue-store.ts");
+      const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
+      const { sessionId, messages, transcripts } = useSessionStore.getState();
+      const promptId = "review-edited-prompt";
+      useSessionStore.getState().markComplete({ sessionId, promptId, stopReason: "end_turn" });
+      useMessageQueueStore.getState().settleSending(sessionId, "consume", promptId);
+      return { sourceIds: transcripts["review-conversation"].messages.map(message => message.id),
+        childIds: messages.slice(0, 2).map(message => message.id),
+        sourceDraft: useSessionsStore.getState().drafts["review-conversation"] };
+    });
+    assert.deepEqual(histories.sourceIds, ["edit-user-0", "edit-reply-0", "edit-user-1", "edit-reply-1", "edit-user-2", "edit-reply-2"]);
+    assert.deepEqual(histories.childIds, ["edit-user-0", "edit-reply-0"]);
+    assert.equal(histories.sourceDraft, "底部另有一份草稿");
+  }
+  console.log("Message edits send in a new conversation and preserve the source history and composer draft.");
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`${base}&state=files`);
   await openView("任务产物");
   await page.getByRole("complementary", {name:"工作区面板"}).getByRole("button", { name: /^report\.md/ }).click();
   const reportTab = page.getByRole("tab", { name: /report\.md/ });
@@ -142,5 +223,5 @@ export async function validateWorkbenchTransitions(page, base, output) {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await page.screenshot({ path: join(output, `session-sidebar-${width}-${theme}.png`) });
   }
-  console.log("Workbench transitions passed: live history invalidation, rewind boundary, empty-session resources, fresh reading snapshots, 8 unified tool-mode layouts and 4 session sidebar layouts.");
+  console.log("Workbench transitions passed: live history invalidation, rewind boundary, empty-session resources, fresh reading snapshots, follow after manual send, 8 unified tool-mode layouts and 4 session sidebar layouts.");
 }

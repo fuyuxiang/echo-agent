@@ -245,7 +245,7 @@ describe("统一扩展管理的真实页面交互", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("文件不可写");
     expect(input).toHaveValue(draft);
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回连接器列表" }));
     const confirmation = await screen.findByRole("alertdialog", { name: "放弃未保存的修改？" });
     fireEvent.click(within(confirmation).getByRole("button", { name: "取消" }));
     expect(input).toHaveValue(draft);

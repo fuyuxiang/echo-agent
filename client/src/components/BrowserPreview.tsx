@@ -56,9 +56,11 @@ type Action = Open
     | "editBegin" | "editSelection" | "editEnd" | "editUndo" | "editRedo" | "clearBrowsingData" | "openDownloads" };
 
 type DeviceViewport = { width: number; height: number };
+type CaptureTarget = { tabId: number; url: string; navigationRevision: number };
+type TaskFrame = CaptureTarget & { sessionId: string; image?: string; updatedAt?: number; stale: boolean };
 
 interface PanelView {
-  tabs: { id: number; title: string; url: string; artifactPath?: string; canUndo?: boolean; canRedo?: boolean }[];
+  tabs: { id: number; title: string; url: string; navigationRevision?: number; artifactPath?: string; canUndo?: boolean; canRedo?: boolean }[];
   activeId: number | null;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -69,6 +71,7 @@ interface PanelView {
   device?: DeviceViewport | null;
   findMatch?: boolean;
   image?: string;
+  captureTarget?: CaptureTarget;
   history?: { title: string; url: string }[];
   canClearBrowsingData?: boolean;
   profileTabCount?: number;
@@ -111,6 +114,8 @@ export function BrowserPreview({
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<boolean | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [takingOver, setTakingOver] = useState(false);
+  const [taskFrame, setTaskFrame] = useState<TaskFrame>();
   const [editTab, setEditTab] = useState<number | null>(null);
   const [selection, setSelection] = useState<ArtifactSelection>();
   const [change, setChange] = useState<ArtifactChange>({});
@@ -131,6 +136,10 @@ export function BrowserPreview({
   const ready = Boolean(sessionId && active && "__TAURI_INTERNALS__" in window
     && (webAvailable || panelCapabilities?.artifacts));
   const showTask = Boolean(taskPage && !selected && !permission);
+  const observedTabId = view?.inputLocked && shownUrl ? selected?.id : undefined;
+  const navigationRevision = selected?.navigationRevision;
+  const visibleTaskFrame = ready && sessionId === taskFrame?.sessionId && observedTabId === taskFrame?.tabId
+    && shownUrl === taskFrame?.url && navigationRevision === taskFrame?.navigationRevision ? taskFrame : undefined;
   const layoutSync = useRef<() => void>(() => {});
 
   const callHost = useCallback((action: Action): Promise<PanelView | null> => {
@@ -221,6 +230,49 @@ export function BrowserPreview({
     return () => { current = false; clearInterval(timer); };
   }, [callHost, ready, taskPage?.shared, view?.activeId]);
 
+  useEffect(() => {
+    if (!ready || !sessionId || observedTabId == null || navigationRevision === undefined || takingOver) {
+      if (!ready || observedTabId == null) setTaskFrame(undefined);
+      return;
+    }
+    let current = true;
+    let timer: number;
+    const key = { sessionId, tabId: observedTabId, url: shownUrl, navigationRevision };
+    const failed = () => {
+      if (!current) return;
+      setTaskFrame(previous => previous?.sessionId === key.sessionId && previous.tabId === key.tabId
+        && previous.url === key.url && previous.navigationRevision === key.navigationRevision
+        ? { ...previous, stale: true } : { ...key, stale: true });
+    };
+    const refresh = async () => {
+      if (document.visibilityState !== "hidden") {
+        // The native tab stays input-locked. Reuse its read-only capture and
+        // ignore frames that came back after the active tab or URL changed.
+        try {
+          const next = await callHost({ kind: "capture" });
+          const captured = next?.captureTarget;
+          if (current && next?.inputLocked && next.image && captured?.tabId === key.tabId
+            && captured.url === key.url && captured.navigationRevision === key.navigationRevision) {
+            setTaskFrame({ ...key, image: next.image, updatedAt: Date.now(), stale: false });
+          } else failed();
+        } catch {
+          failed();
+        }
+      }
+      if (current) timer = window.setTimeout(refresh, 1200);
+    };
+    void refresh();
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [callHost, navigationRevision, observedTabId, ready, sessionId, shownUrl, takingOver]);
+
+  useEffect(() => {
+    if (!visibleTaskFrame?.updatedAt || visibleTaskFrame.stale) return;
+    const timer = window.setTimeout(() => {
+      setTaskFrame(previous => previous === visibleTaskFrame ? { ...previous, stale: true } : previous);
+    }, Math.max(0, visibleTaskFrame.updatedAt + 5000 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [visibleTaskFrame]);
+
   const run = useCallback(async (action: Action) => {
     setBusy(true);
     setError("");
@@ -301,7 +353,8 @@ export function BrowserPreview({
   }, [active, busy, onRequestHandled, onShowArtifactSource, open, panelCapabilities?.artifacts, ready, request, run, sharedBusy, webAvailable]);
 
   async function revealTask() {
-    if (!sessionId) return;
+    if (!sessionId || takingOver) return;
+    setTakingOver(true);
     setError("");
     try {
       if ((agentWorking || view?.inputLocked) && await onTakeOver?.() === false) {
@@ -311,11 +364,14 @@ export function BrowserPreview({
       if (taskPage?.shared || view?.inputLocked) {
         const next = await command({ kind: "view" });
         if (next) setView(next);
+        layoutSync.current();
         return;
       }
       await invoke("automation_focus_browser", { sessionId });
     } catch (cause) {
       setError(friendlyError(cause));
+    } finally {
+      setTakingOver(false);
     }
   }
 
@@ -495,9 +551,14 @@ export function BrowserPreview({
         <span>已授权本地端口 {view?.developmentEndpoints.join("、")}</span>
         <button type="button" disabled={busy || sharedBusy} onClick={() => void run({ kind: "revokeDevelopment" })}>撤销全部端口授权</button>
       </div>}
-      {(sharedBusy || taskPage && !taskPage.shared) && <div className="browser-preview__status browser-preview__status-actions">
-        <span title={taskPage?.url ?? undefined}>{sharedBusy ? "Agent 正在操作网页" : taskPage?.title || taskPage?.url || "Agent 网页任务"}</span>
-        <button type="button" onClick={() => void revealTask()}>{sharedBusy ? "暂停并接手" : agentWorking ? "暂停并打开任务浏览器" : "打开任务浏览器"}</button>
+      {(sharedBusy || taskPage && !taskPage.shared) && <div className="browser-preview__status browser-preview__status-actions browser-preview__task-state">
+        <span title={shownUrl || taskPage?.url || undefined}>{sharedBusy ? "Agent 正在浏览" : taskPage?.title || taskPage?.url || "任务浏览器"}
+          {visibleTaskFrame?.updatedAt && <small className="browser-preview__frame-time">
+            {visibleTaskFrame.stale && <span role="status">预览已过期 · </span>}
+            更新于 <time dateTime={new Date(visibleTaskFrame.updatedAt).toISOString()}>{new Date(visibleTaskFrame.updatedAt).toLocaleTimeString("zh-CN", { hour12: false })}</time>
+          </small>}
+        </span>
+        <button type="button" disabled={takingOver} onClick={() => void revealTask()}>{takingOver ? "正在接手…" : sharedBusy ? "暂停并接手" : agentWorking ? "暂停并打开任务浏览器" : "打开任务浏览器"}</button>
       </div>}
       {artifactPath && <div className="browser-preview__status browser-preview__status-actions browser-preview__tools" role="group" aria-label="HTML 产物编辑">
         {onShowArtifactSource && <button type="button" onClick={() => onShowArtifactSource(artifactPath)}>查看源码</button>}
@@ -529,7 +590,12 @@ export function BrowserPreview({
           onClick={() => onEditArtifact({ path: artifactPath, tag: selection.tag, id: selection.id, label: selection.label })}>让 Agent 修改</button>}
       </form>}
       <div className="browser-preview__surface" ref={viewport}>
-        {sharedBusy && <p className="browser-preview__empty" role="status">Agent 正在使用此标签。暂停后可在同一网页继续操作。</p>}
+        {sharedBusy && (visibleTaskFrame?.image
+          ? <img className="browser-preview__task-frame" src={`data:image/png;base64,${visibleTaskFrame.image}`}
+            alt={visibleTaskFrame.stale ? "已过期的网页预览" : "当前网页的只读预览"} draggable={false} />
+          : <p className="browser-preview__empty" role="status">{takingOver ? "等待 Agent 暂停…"
+            : visibleTaskFrame?.stale ? "暂时无法预览，接手后可查看当前网页。"
+              : observedTabId == null ? "等待 Agent 打开网页…" : "正在载入网页预览…"}</p>)}
         {(!selected || !shownUrl) && !sharedBusy && !showTask && !busy && !permission && !error && (
           <p className="browser-preview__empty">{webAvailable ? "输入网址以打开网页。" : "当前系统支持在系统浏览器中打开网址。"}</p>
         )}

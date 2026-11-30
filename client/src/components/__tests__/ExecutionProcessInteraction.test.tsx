@@ -12,18 +12,29 @@ describe("execution record control and result consistency", () => {
     kind: "tool_call", toolCall: { toolCallId: id, kind, title: id, status, content: [] },
   });
 
-  it("summarizes parallel work without growing the compact list and keeps all operations reachable", () => {
+  it("shows parallel operations and keeps earlier completed operations in the same stream", () => {
     render(<ThemeProvider><ExecutionProcess active parts={[
       action("slow-a", "in_progress"), action("slow-b", "in_progress"),
       ...["one", "two", "three", "four"].map(id => action(id)),
     ]} /></ThemeProvider>);
-    expect(screen.queryByRole("button", { name: "bash slow-a 运行中" })).toBeNull();
+    expect(screen.getByRole("button", { name: "bash slow-a 运行中" })).toBeVisible();
     expect(screen.getByRole("button", { name: "bash slow-b 运行中" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "bash one 完成" })).toBeNull();
-    expect(screen.getByRole("list", { name: "最近执行进展" }).children).toHaveLength(2);
-    fireEvent.click(screen.getByRole("button", { name: "另有 1 项操作进行中" }));
+    expect(screen.getByRole("button", { name: "bash one 完成" })).toBeVisible();
+    expect(screen.getByRole("list", { name: "执行进展" }).children).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: /展开过程$/ }));
     expect(screen.getByRole("button", { name: "bash slow-a 运行中" })).toBeVisible();
     expect(screen.getByRole("region", { name: "执行过程详情" }).querySelectorAll(".toolcall")).toHaveLength(6);
+  });
+
+  it("updates a visible operation in place when it finishes next to completed reads", () => {
+    const past = action("past", "completed", "read_file");
+    const view = (status: "in_progress" | "completed") => <ThemeProvider><ExecutionProcess active
+      parts={[past, action("current", status, "read_file")]} /></ThemeProvider>;
+    const { rerender } = render(view("in_progress"));
+    const current = screen.getByRole("button", { name: "read_file current 运行中" });
+    rerender(view("completed"));
+    expect(screen.getByRole("button", { name: "read_file current 完成" })).toBe(current);
+    expect(screen.getByRole("button", { name: "read_file past 完成" })).toBeVisible();
   });
 
   it("keeps a focused group unchanged through appended reads, completion, and release", () => {
@@ -39,14 +50,14 @@ describe("execution record control and result consistency", () => {
     rerender(view(more, false));
     expect(group).toHaveFocus();
     act(() => group.blur());
-    expect(screen.queryByRole("list", { name: "最近执行进展" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "执行进展" })).toBeNull();
   });
 
   it.each([false, true])("preserves selected operation text while new records arrive (grouped: %s)", grouped => {
     const parts = grouped ? [action("a", "completed", "read_file"), action("b", "completed", "read_file")] : [action("selected")];
-    const view = (updatedParts: MessagePart[], hasFinalAnswer = false) => <ThemeProvider><ExecutionProcess active parts={updatedParts} hasFinalAnswer={hasFinalAnswer} /></ThemeProvider>;
+    const view = (updatedParts: MessagePart[], hasFinalAnswer = false, active = true) => <ThemeProvider><ExecutionProcess active={active} parts={updatedParts} hasFinalAnswer={hasFinalAnswer} /></ThemeProvider>;
     const { rerender } = render(view(parts));
-    const row = screen.getByRole("list", { name: "最近执行进展" }).firstElementChild!;
+    const row = screen.getByRole("list", { name: "执行进展" }).firstElementChild!;
     const label = row.querySelector(grouped ? "button > span" : ".toolcall__title")!;
     const selection = document.getSelection()!;
     const range = document.createRange(); range.selectNodeContents(label); selection.addRange(range);
@@ -58,9 +69,11 @@ describe("execution record control and result consistency", () => {
     expect(selection.toString()).toBe(selected);
     rerender(view(more, true));
     expect(selection.toString()).toBe(selected);
+    rerender(view(more, true, false));
+    expect(selection.toString()).toBe(selected);
     selection.removeAllRanges();
     fireEvent(document, new Event("selectionchange"));
-    expect(screen.queryByRole("list", { name: "最近执行进展" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "执行进展" })).toBeNull();
   });
 
   it.each(["等待你补充信息", "等待你批准操作", "等待你确认计划"])("keeps compact progress and keyboard focus while %s", waitingReason => {
@@ -83,8 +96,8 @@ describe("execution record control and result consistency", () => {
       ...["oldest", "second", "third", "latest"].map(id => action(id))];
     const { rerender } = render(<ThemeProvider><ExecutionProcess active parts={parts} onOpenTool={onOpenTool} /></ThemeProvider>);
     expect(screen.getByLabelText("当前阶段进展")).toHaveTextContent("正在核对资料来源。");
-    expect(screen.getByRole("list", { name: "最近执行进展" }).children).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "bash oldest 完成" })).toBeNull();
+    expect(screen.getByRole("list", { name: "执行进展" }).querySelectorAll(".execution-process__activity")).toHaveLength(4);
+    expect(screen.getByRole("button", { name: "bash oldest 完成" })).toBeVisible();
     expect(screen.queryByText("不应出现在默认进展中的分析原文")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "bash latest 完成" }));
     expect(onOpenTool).toHaveBeenCalledWith(expect.objectContaining({ toolCallId: "latest" }));
@@ -94,7 +107,7 @@ describe("execution record control and result consistency", () => {
     expect(screen.getByText("不应出现在默认进展中的分析原文")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: / · 收起过程$/ }));
     rerender(<ThemeProvider><ExecutionProcess active={false} parts={parts} stopReason="end_turn" /></ThemeProvider>);
-    expect(screen.queryByRole("list", { name: "最近执行进展" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "执行进展" })).toBeNull();
     expect(screen.queryByLabelText("当前阶段进展")).toBeNull();
   });
 
@@ -106,7 +119,7 @@ describe("execution record control and result consistency", () => {
     fireEvent.click(screen.getByRole("button", { name: / · 收起过程$/ }));
     const parts = [action("failed", "failed"), ...["a", "b", "c"].map(id => action(id))];
     rerender(<ThemeProvider><ExecutionProcess active parts={parts} /></ThemeProvider>);
-    expect(screen.queryByRole("button", { name: "bash failed 失败" })).toBeNull();
+    expect(screen.getByRole("button", { name: "bash failed 失败" })).toBeVisible();
     expect(screen.queryByRole("note")).toBeNull();
     const disclosure = screen.getByRole("button", { name: /展开过程$/ });
     expect(disclosure).not.toHaveAttribute("aria-describedby");
@@ -131,12 +144,12 @@ describe("execution record control and result consistency", () => {
     expect(focused).toHaveAttribute("aria-label", "read_file focused 结果待确认");
     expect(focused).not.toHaveClass("toolcall--run");
     act(() => focused.blur());
-    expect(screen.queryByRole("list", { name: "最近执行进展" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "执行进展" })).toBeNull();
   });
 
-  it("keeps selected public progress readable when the answer starts and retires it after selection clears", () => {
+  it("keeps selected public progress readable through completion until selection clears", () => {
     const parts: MessagePart[] = [{ kind: "text", phase: "commentary", stageTitle: "核对资料", text: "正在比较资料来源。" }];
-    const view = (hasFinalAnswer: boolean, updatedParts = parts) => <ThemeProvider><ExecutionProcess active hasFinalAnswer={hasFinalAnswer} parts={updatedParts} /></ThemeProvider>;
+    const view = (hasFinalAnswer: boolean, updatedParts = parts, active = true) => <ThemeProvider><ExecutionProcess active={active} hasFinalAnswer={hasFinalAnswer} parts={updatedParts} /></ThemeProvider>;
     const { rerender } = render(view(false));
     const text = screen.getByLabelText("当前阶段进展").querySelector("p")!;
     const selection = document.getSelection()!;
@@ -146,6 +159,9 @@ describe("execution record control and result consistency", () => {
     expect(text).toHaveTextContent("正在比较资料来源。");
     expect(selection.toString()).toBe("正在比较资料来源。");
     rerender(view(true));
+    expect(text).toBeVisible();
+    expect(selection.toString()).toBe("正在比较资料来源。");
+    rerender(view(true, parts, false));
     expect(text).toBeVisible();
     expect(selection.toString()).toBe("正在比较资料来源。");
     selection.removeAllRanges();
@@ -195,12 +211,15 @@ describe("execution record control and result consistency", () => {
     const entry = screen.getByRole("button", { name: "用时 14 秒 · 查看过程" });
     expect(entry).toHaveAttribute("aria-expanded", "false");
     expect(entry).toHaveTextContent(/^用时 14 秒$/);
+    expect(entry).toHaveAttribute("title", "查看过程");
     expect(screen.getByText("北京天气晴。")).toBeVisible();
     expect(screen.queryByText("部分操作未完成")).toBeNull();
     expect(screen.queryByText("已完成 1 项操作 · 1 项失败")).toBeNull();
     entry.focus();
     await user.keyboard("{Enter}");
     expect(entry).toHaveAccessibleName("用时 14 秒 · 收起过程");
+    expect(entry).toHaveTextContent(/^用时 14 秒$/);
+    expect(entry).toHaveAttribute("title", "收起过程");
     expect(screen.getByText("已完成 1 项操作 · 1 项失败")).toBeVisible();
     await user.click(screen.getByRole("button", { name: /首个天气来源.*失败/ }));
     expect(onOpenTool).toHaveBeenCalledWith(expect.objectContaining({ toolCallId: "首个天气来源" }));
@@ -264,8 +283,8 @@ describe("execution record control and result consistency", () => {
   });
 
   it.each(["button", "ArrowDown"])("returns keyboard focus to the header if following resumes via %s", action => {
-    const view = (hasFinalAnswer: boolean) => <ThemeProvider><ExecutionProcess
-      active autoExpand hasFinalAnswer={hasFinalAnswer} parts={[{ kind: "thought", text: "检查资料。" }]} /></ThemeProvider>;
+    const view = (hasFinalAnswer: boolean, active = true) => <ThemeProvider><ExecutionProcess
+      active={active} autoExpand hasFinalAnswer={hasFinalAnswer} parts={[{ kind: "thought", text: "检查资料。" }]} /></ThemeProvider>;
     const { rerender } = render(view(false));
     const body = screen.getByRole("region", { name: "执行过程详情" });
     Object.defineProperties(body, { clientHeight: { value: 150 }, scrollHeight: { value: 400 } });
@@ -277,8 +296,10 @@ describe("execution record control and result consistency", () => {
     expect(body).toHaveFocus();
 
     rerender(view(true));
+    expect(body).toBeVisible();
+    rerender(view(true, false));
     expect(screen.queryByRole("region", { name: "执行过程详情" })).toBeNull();
-    expect(screen.getByRole("button", { name: /展开过程$/ })).toHaveFocus();
+    expect(screen.getByRole("button", { name: /查看过程$/ })).toHaveFocus();
   });
 
   it("restores an execution's expanded analysis and scroll position after remounting", () => {
@@ -304,15 +325,17 @@ describe("execution record control and result consistency", () => {
     expect(screen.queryByRole("region", { name: "执行过程详情" })).toBeNull();
   });
 
-  it.each(["等待你补充信息", "等待你批准操作", "等待你确认计划"])("%s 时保留过程，处理后随正文收起", waitingReason => {
+  it.each(["等待你补充信息", "等待你批准操作", "等待你确认计划"])("%s 前后持续保留过程，回合结束才收起", waitingReason => {
     const parts = [{ kind: "thought" as const, text: "检查输入。" }];
-    const view = (reason?: string) => <ThemeProvider><ExecutionProcess
-      active autoExpand hasFinalAnswer parts={parts} waitingReason={reason} /></ThemeProvider>;
+    const view = (reason?: string, active = true) => <ThemeProvider><ExecutionProcess
+      active={active} autoExpand hasFinalAnswer parts={parts} waitingReason={reason} /></ThemeProvider>;
     const { rerender } = render(view());
-    expect(screen.queryByRole("region", { name: "执行过程详情" })).toBeNull();
+    expect(screen.getByRole("region", { name: "执行过程详情" })).toBeVisible();
     rerender(view(waitingReason));
     expect(screen.getByRole("region", { name: "执行过程详情" })).toBeVisible();
     rerender(view());
+    expect(screen.getByRole("region", { name: "执行过程详情" })).toBeVisible();
+    rerender(view(undefined, false));
     expect(screen.queryByRole("region", { name: "执行过程详情" })).toBeNull();
   });
 

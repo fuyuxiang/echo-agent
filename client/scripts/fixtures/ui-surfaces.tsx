@@ -472,9 +472,10 @@ Object.assign(window, {
           if (query.get("rejectContinuation") === "1" && calls === 1) throw new Error("隔离验收：临时复制失败");
           const source = useSessionsStore.getState().independent.find(row => row.sessionId === args.sessionId)!;
           const index = args.targetPromptIndex ?? 2;
-          return { session:{sessionId:args.requestId,title:`${source.title} · 新方向`,cwd:args.cwd,currentModelId:source.currentModelId,
+          const title = `${source.title} · ${args.beforePrompt ? "编辑重发" : "新方向"}`;
+          return { session:{sessionId:args.requestId,title,cwd:args.cwd,currentModelId:source.currentModelId,
             parentSessionId:args.sessionId,continuation:{parentSessionId:args.sessionId,parentTitle:source.title,promptIndex:index,promptId:args.sourcePromptId,
-              inheritedTurnCount:index+1,temporaryTitle:`${source.title} · 新方向`,createdAt:new Date().toISOString()}},warnings:[]};
+              inheritedTurnCount:index+Number(!args.beforePrompt),beforePrompt:args.beforePrompt,temporaryTitle:title,createdAt:new Date().toISOString()}},warnings:[]};
         }
         case "rewind_points": return [{promptIndex: 0, promptPreview: "评审投影仪性能与内存泄漏"}];
         case "rewind_preview": return { revision: "a".repeat(64), cleanFiles: [], conflicts: [] };
@@ -790,6 +791,7 @@ function ConversationLayoutFixture() {
   const sessionId = useSessionStore((state) => state.sessionId);
   const entry = useSessionsStore(state => state.independent.find(item => item.sessionId === sessionId));
   const layout = useAppSidebarLayout();
+  const inlineEdit = query.get("inlineEdit") === "1";
   const defaultWorkspace = "/Users/review/Documents/EchoAgent";
   const workspace = query.get("workspace") === "automatic"
     ? `${defaultWorkspace}/Tasks/c2856c21-0e33-43a3-8541-bc06cebcdc89`
@@ -807,7 +809,10 @@ function ConversationLayoutFixture() {
           if (sessionId) {
             const transcript = useSessionStore.getState();
             transcript.resumeSession(sessionId);
-            if (continuationOf) transcript.pushUser(text, attachments, sessionId, promptTextOverride, continuationOf);
+            if (continuationOf || query.get("followSend") === "1") {
+              transcript.pushUser(text, attachments, sessionId, promptTextOverride, continuationOf);
+            }
+            if (query.get("followSend") === "1") transcript.startStreaming(sessionId, "review-follow-send");
           }
           return true;
         }} onSendNow={async (text, attachments, queueItemId) => {
@@ -824,6 +829,19 @@ function ConversationLayoutFixture() {
           navigation={{ sidebarCollapsed: layout.collapsed, onToggleSidebar: () => layout.setCollapsed(!layout.collapsed), onNewTask: () => { (window as any).workbenchNewTask = true; } }}
           onNewTask={() => { (window as any).workbenchNewTask = true; }}
           onReloadWorkspace={async () => { (window as any).workspaceReloaded = true; }}
+          onPrepareRetry={inlineEdit ? async () => true : undefined}
+          onRetrySend={inlineEdit ? async request => {
+            if (request.kind !== "edit") return false;
+            (window as any).workbenchCalls.push({command:"review_replace",args:request});
+            const promptId = "review-edited-prompt";
+            const queue = useMessageQueueStore.getState();
+            if (!queue.claimById(request.sessionId, request.recoveryQueueItemId, promptId, "paused")) return false;
+            const transcript = useSessionStore.getState();
+            transcript.pushUser(request.displayText, request.attachments, request.sessionId, request.promptText);
+            transcript.startStreaming(request.sessionId, promptId);
+            queue.acknowledgePrompt(request.sessionId, promptId);
+            return true;
+          } : undefined}
           onRewound={query.get("continuation") === "1" ? async id => {
             (window as any).workbenchCalls.push({command:"review_reload",args:{sessionId:id}});
             if (query.get("delayRefresh") === "1") await new Promise<void>(resolve => { (window as any).releaseRefresh = resolve; });
@@ -839,7 +857,8 @@ function ConversationLayoutFixture() {
             if (!summary) return;
             const source = useSessionStore.getState().transcripts[sourceId]?.messages ?? useSessionStore.getState().messages;
             let inherited = true;
-            const copied = source.filter(message => {if (message.role === "user") inherited = (message.promptIndex ?? 0) <= (summary.continuation?.promptIndex ?? 2); return inherited;});
+            const lastInherited = (summary.continuation?.promptIndex ?? 2) - Number(Boolean(summary.continuation?.beforePrompt));
+            const copied = source.filter(message => {if (message.role === "user") inherited = (message.promptIndex ?? 0) <= lastInherited; return inherited;});
             useSessionsStore.getState().upsert(summary);
             useSessionsStore.getState().setCurrent(id);
             useSessionStore.getState().setSession(id);
@@ -864,6 +883,11 @@ function HomeReviewFixture() {
   const [searchOpen, setSearchOpen] = useState(false);
   const layout = useAppSidebarLayout();
   const [cwd, setCwd] = useState(query.has("automaticWorkspace") ? "" : "/review/EchoAgent");
+  const state = query.get("state");
+  const noModel = state === "no-model";
+  const sendError = state === "error"
+    ? `无法创建会话。工作目录：/review/${"归档交付资料".repeat(30)}/project-report-with-a-long-file-name.md`
+    : null;
   return <div className={"app" + (query.get("platform") === "mac" ? " app--macos" : "")}><SidebarLayoutContext.Provider value={layout.context}>
     <ReviewWindowChrome />
     <div ref={layout.bodyRef} style={layout.style} className={"app__body" + (layout.collapsed ? " app__body--collapsed" : "") + (layout.resizing ? " app__body--sidebar-resizing" : "")}>
@@ -874,7 +898,7 @@ function HomeReviewFixture() {
           <SessionNavigation sidebarCollapsed={layout.collapsed} onToggleSidebar={layout.context.toggleSidebar}
             onNewTask={() => { (window as any).workbenchNewTask = true; }} />
         </header>
-        <HomePage onSend={() => {}} streaming={false} apiReady={query.get("state") !== "unconfigured"} creatingSession={query.get("state") === "loading"} sendError={query.get("state") === "error" ? "会话创建失败，请重试" : null} onOpenSettings={() => {}} onPlaceholder={() => {}} models={[{ id: "review/model", label: "评审模型", providerId: "review", providerKind: "custom" }]} modelId="review/model" onModelChange={() => {}} cwd={cwd} automaticWorkspace={!cwd} defaultWorkspaceCwd="/review/EchoAgent" workspaces={[{cwd:"/review/EchoAgent",sessionCount:1},{cwd:"/review/Other",sessionCount:1}]} onSelectWorkspace={setCwd} />
+        <HomePage onSend={() => {}} streaming={false} apiReady={state !== "unconfigured" && !noModel} creatingSession={state === "loading"} sendError={sendError} onOpenSettings={() => {}} onPlaceholder={() => {}} models={noModel ? [] : [{ id: "review/model", label: "评审模型", providerId: "review", providerKind: "custom" }]} modelId="review/model" onModelChange={() => {}} cwd={cwd} automaticWorkspace={!cwd} defaultWorkspaceCwd="/review/EchoAgent" workspaces={[{cwd:"/review/EchoAgent",sessionCount:1},{cwd:"/review/Other",sessionCount:1}]} onSelectWorkspace={setCwd} />
       </main>
     </div>
     <SearchOverlay open={searchOpen} onClose={() => setSearchOpen(false)} onSelect={() => setSearchOpen(false)} />

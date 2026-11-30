@@ -208,6 +208,8 @@ pub(crate) struct View {
     find_match: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_target: Option<CaptureTarget>,
     history: Vec<HistoryEntry>,
     can_clear_browsing_data: bool,
     profile_tab_count: usize,
@@ -227,10 +229,34 @@ struct TabView {
     id: u32,
     title: String,
     url: String,
+    navigation_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     artifact_path: Option<String>,
     can_undo: bool,
     can_redo: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureTarget {
+    tab_id: u32,
+    url: String,
+    navigation_revision: u64,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl View {
+    fn capture_target(&self) -> Option<CaptureTarget> {
+        let tab = self
+            .tabs
+            .iter()
+            .find(|tab| Some(tab.id) == self.active_id)?;
+        Some(CaptureTarget {
+            tab_id: tab.id,
+            url: tab.url.clone(),
+            navigation_revision: tab.navigation_revision,
+        })
+    }
 }
 
 #[tauri::command]
@@ -300,7 +326,7 @@ pub(crate) async fn browser_panel(
 
 #[cfg(any(target_os = "macos", windows))]
 mod desktop {
-    use super::{Action, Bounds, DeviceViewport, HistoryEntry, TabView, View};
+    use super::{Action, Bounds, CaptureTarget, DeviceViewport, HistoryEntry, TabView, View};
     use crate::automation::browser::parse_navigation_url;
     use crate::automation::network_proxy::{
         development_url_endpoint, resolve_allowed_destinations, BrowserNetworkProxy,
@@ -312,6 +338,7 @@ mod desktop {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::path::{Component, Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tauri::{Manager, WebviewWindow};
@@ -545,6 +572,24 @@ mod desktop {
             ui(&self.window, move || {
                 on_panel(&scope, |panel| {
                     Ok(view_for_profile(&profile, panel.as_deref()))
+                })
+            })
+            .await
+        }
+
+        async fn capture_target(&self) -> Result<CaptureTarget, String> {
+            self.profile.check()?;
+            let scope = self.profile.scope(&self.session);
+            ui(&self.window, move || {
+                on_panel(&scope, |panel| {
+                    let tab = panel
+                        .and_then(|panel| panel.tab())
+                        .ok_or("网页标签已关闭")?;
+                    Ok(CaptureTarget {
+                        tab_id: tab.id,
+                        url: tab.displayed_url(),
+                        navigation_revision: tab.navigation_revision.load(Ordering::Relaxed),
+                    })
                 })
             })
             .await
@@ -1016,6 +1061,7 @@ mod desktop {
         id: u32,
         webview: WebView,
         title: Arc<Mutex<String>>,
+        navigation_revision: Arc<AtomicU64>,
         file_name: Option<String>,
         artifact: Option<PathBuf>,
         edits: Arc<tokio::sync::Mutex<super::artifact_editor::History>>,
@@ -1025,6 +1071,15 @@ mod desktop {
         public_profile: bool,
         opener: Option<u32>,
         _close_handler: Option<native_browser_engine::PopupCloseHandler>,
+    }
+
+    impl Tab {
+        fn displayed_url(&self) -> String {
+            self.file_name
+                .as_ref()
+                .cloned()
+                .unwrap_or_else(|| self.webview.url().unwrap_or_else(|_| "about:blank".into()))
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1110,9 +1165,6 @@ mod desktop {
                     .tabs
                     .iter()
                     .map(|tab| {
-                        let url = tab.file_name.as_ref().cloned().unwrap_or_else(|| {
-                            tab.webview.url().unwrap_or_else(|_| "about:blank".into())
-                        });
                         let title = tab
                             .title
                             .lock()
@@ -1120,8 +1172,9 @@ mod desktop {
                             .unwrap_or_default();
                         TabView {
                             id: tab.id,
-                            url,
+                            url: tab.displayed_url(),
                             title,
+                            navigation_revision: tab.navigation_revision.load(Ordering::Relaxed),
                             artifact_path: tab
                                 .artifact
                                 .as_ref()
@@ -1207,6 +1260,8 @@ mod desktop {
                 return Err("已打开 24 个网页标签，请关闭一些标签后重试".into());
             }
             let title = Arc::new(Mutex::new(String::new()));
+            let navigation_revision = Arc::new(AtomicU64::new(0));
+            let page_load_revision = Arc::clone(&navigation_revision);
             let pending_title = Arc::clone(&title);
             let downloads = self.downloads.clone();
             let artifact = file.is_some();
@@ -1366,6 +1421,7 @@ mod desktop {
                     true
                 })
                 .with_on_page_load_handler(move |event, url| {
+                    page_load_revision.fetch_add(1, Ordering::Relaxed);
                     if matches!(event, wry::PageLoadEvent::Finished) && public_profile {
                         let title = history_title
                             .lock()
@@ -1466,6 +1522,7 @@ mod desktop {
             self.tabs.push(Tab {
                 id,
                 title,
+                navigation_revision,
                 webview,
                 file_name,
                 artifact: artifact_path,
@@ -1578,7 +1635,15 @@ mod desktop {
             if matches!(action, Action::ClearBrowsingData) {
                 return browser.clear_browsing_data().await;
             }
-            let id = browser.active().await?.id;
+            let capture_target = if matches!(action, Action::Capture) {
+                Some(browser.capture_target().await?)
+            } else {
+                None
+            };
+            let id = match &capture_target {
+                Some(target) => target.tab_id.to_string(),
+                None => browser.active().await?.id,
+            };
             if !matches!(action, Action::Find { .. } | Action::Capture) {
                 return browser.edit_artifact(&id, action).await;
             }
@@ -1613,11 +1678,15 @@ mod desktop {
                 _ => unreachable!(),
             };
             let mut view = browser.panel_view().await?;
-            if matches!(action, Action::Capture) {
+            if let Some(capture_target) = capture_target {
+                if view.capture_target().as_ref() != Some(&capture_target) {
+                    return Err("网页已切换或重新加载，请获取新的预览".into());
+                }
                 view.image = payload["data"].as_str().map(str::to_owned);
                 if view.image.is_none() {
                     return Err("网页截图未生成".into());
                 }
+                view.capture_target = Some(capture_target);
             } else {
                 view.find_match = payload["result"]["value"].as_bool();
             }

@@ -1,6 +1,6 @@
 import { bindTeamProjectSession, canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, teamProjectRequest, type OpenTeamExecution, type TeamProjectSnapshot, type StartTeamWork } from "@/lib/team-project-client";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
-import { documentEditPrompt, forgetDocumentSessions } from "@/lib/document-workspace";
+import { documentEditPrompt, forgetDocumentSessions, refreshDocumentEdit, type DocumentEditContext } from "@/lib/document-workspace";
 import { findModelDisplayName } from "@/lib/model-presentation";
 import { SessionNavigation } from "./components/SessionHeader";
 import { PageChromeProvider } from "./components/PageToolbar";
@@ -973,7 +973,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   p.sessionId, "retry", queuedPromptId,
                 );
                 try {
-                  const body = next.documentEdit ? documentEditPrompt(next.documentEdit, next.text) : next.text;
+                  const body = next.documentEdit ? documentEditPrompt(await refreshDocumentEdit(next.documentEdit), next.text) : next.text;
                   const candidate = prepareExistingProjectTurn(p.sessionId, body);
                   const prepared = candidate instanceof Promise ? await candidate : candidate;
                   const latest = sessionStore.getState().transcripts[p.sessionId];
@@ -1474,7 +1474,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     ? activeSessionModelId !== undefined
     : newSessionModelId !== undefined;
   const chatReady = !!init?.auth.ready && !!activeSessionModelId && !modelSwitching && !sessionNotReady;
-  const runtimeSetupHint = init?.auth.reason ?? "请先在「设置 → 模型」检查可用模型和连接";
+  const runtimeSetupHint = init?.auth.reason ?? "模型连接不可用";
   const chatSetupHint = sessionLoading
     ? "正在恢复会话…"
     : sessionRestoreError !== undefined
@@ -1482,7 +1482,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     : modelSwitching
     ? "正在切换模型…"
     : models.length === 0
-      ? "请先在「设置 → 模型」配置模型"
+      ? "暂无可用模型"
       : !activeSessionModelId
         ? currentEntry?.currentModelId
           ? `此会话使用的模型「${findModelDisplayName(models, currentEntry.currentModelId)}」当前不可用，请在右下角选择模型`
@@ -1851,6 +1851,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     const queuePromptId = queueItemId ? createAgentPromptId() : undefined;
     let sendText = text;
     let sendAttachments = attachments;
+    let queuedDocument: DocumentEditContext | undefined;
     if (queueItemId && queuePromptId) {
       const claimed = useMessageQueueStore.getState().claimById(
         sessionId,
@@ -1860,13 +1861,14 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       if (!claimed) return false;
       sendText = claimed.text;
       sendAttachments = claimed.attachments ?? [];
-      if (claimed.documentEdit) promptTextOverride = documentEditPrompt(claimed.documentEdit, claimed.text);
+      queuedDocument = claimed.documentEdit;
     }
     preparingProjectTurns.current.add(sessionId);
     const retry = () => {
       if (queuePromptId) useMessageQueueStore.getState().settleSending(sessionId, "retry", queuePromptId);
     };
     try {
+      if (queuedDocument) promptTextOverride = documentEditPrompt(await refreshDocumentEdit(queuedDocument), sendText);
       const candidate = prepareExistingProjectTurn(sessionId, promptTextOverride ?? sendText);
       const prepared = candidate instanceof Promise ? await candidate : candidate;
       const current = sessionStore.getState();
@@ -1891,6 +1893,12 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       else retry();
       return accepted;
     } catch (error) {
+      if (queuedDocument && queuePromptId) {
+        const detail = friendlyError(error);
+        useMessageQueueStore.getState().holdSending(sessionId, queuePromptId, false, detail);
+        showToast(detail, 6000);
+        return false;
+      }
       retry();
       if (sessionStore.getState().sessionId === sessionId) sessionStore.getState().setError(friendlyError(error));
       if (findSessionSummary(sessionId)) sessionsStore.getState().upsert({ sessionId, status: "failed" });
@@ -1933,22 +1941,58 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     }
   };
 
-  const handleRetrySend = ({
-    sessionId,
-    displayText,
-    promptText,
-    attachments,
-  }: MessageRetrySendRequest): boolean => {
-    if (useContinuationStore.getState().pending[sessionId]) return false;
-    const accepted = beginAgentTurn({
-      sessionId,
-      promptText,
-      displayText,
-      attachments,
-      allowBackgroundSession: true,
-    });
-    if (!accepted) showToast("原会话状态已变化，请返回该会话重试");
-    return accepted;
+  const handleRetrySend = async (request: MessageRetrySendRequest): Promise<boolean> => {
+    const { sessionId, displayText, promptText, attachments } = request;
+    const blocked = (preparingEdit = false) => {
+      const transcript = sessionStore.getState().transcripts[sessionId];
+      return Boolean(useContinuationStore.getState().pending[sessionId] || !preparingEdit && preparingProjectTurns.current.has(sessionId)
+        || transcript?.streamingMessageId || transcript?.pendingSendNowPromptId
+        || transcript?.control?.phase === "pausing" || transcript?.control?.phase === "stopping"
+        || pendingSessionInteractionStatus(sessionId) || sessionsStore.getState().deletedSessionIds.includes(sessionId));
+    };
+    if (blocked()) return false;
+    if (request.kind !== "edit") {
+      return beginAgentTurn({ sessionId, promptText, displayText, attachments, allowBackgroundSession: true });
+    }
+    const queue = useMessageQueueStore.getState();
+    const promptId = createAgentPromptId();
+    const claimed = queue.claimById(sessionId, request.recoveryQueueItemId, promptId, "paused");
+    if (!claimed) throw new Error("无法认领编辑稿，请检查待发送队列。");
+    preparingProjectTurns.current.add(sessionId);
+    try {
+      if (request.branchCwd) {
+        if (sessionStore.getState().sessionId !== sessionId) await agentLoadSession(sessionId, request.branchCwd);
+        await agentPrepareSend(sessionId, request.branchCwd);
+      }
+      const body = claimed.documentEdit
+        ? documentEditPrompt(await refreshDocumentEdit(claimed.documentEdit), claimed.text)
+        : claimed.text;
+      const prepared = await prepareExistingProjectTurn(sessionId, body);
+      if (blocked(true)) {
+        queue.holdSending(sessionId, promptId, false);
+        return false;
+      }
+      const accepted = beginAgentTurn({
+        sessionId,
+        promptText: prepared.promptText,
+        displayText: claimed.text,
+        attachments: claimed.attachments,
+        promptId,
+        allowBackgroundSession: true,
+        onRejected: (error) => {
+          prepared.setPending(true);
+          queue.holdSending(sessionId, promptId, true, friendlyError(error));
+        },
+      });
+      if (accepted) prepared.setPending(false);
+      else queue.holdSending(sessionId, promptId, false);
+      return accepted;
+    } catch (error) {
+      queue.holdSending(sessionId, promptId, false, friendlyError(error));
+      throw error;
+    } finally {
+      preparingProjectTurns.current.delete(sessionId);
+    }
   };
 
   /**
@@ -1989,6 +2033,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     let sendText = text;
     let promptText = text;
     let sendAttachments = attachments;
+    let queuedDocument: DocumentEditContext | undefined;
     if (queueItemId) {
       const claimed = useMessageQueueStore.getState().claimById(
         sessionId,
@@ -1998,7 +2043,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       if (!claimed) return false;
       sendText = claimed.text;
       sendAttachments = claimed.attachments ?? [];
-      promptText = claimed.documentEdit ? documentEditPrompt(claimed.documentEdit, claimed.text) : claimed.text;
+      queuedDocument = claimed.documentEdit;
+      promptText = claimed.text;
     }
     const hold = (message: string) => {
       if (!queueItemId) return;
@@ -2009,6 +2055,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     preparingProjectTurns.current.add(sessionId);
     let prepared: Awaited<ReturnType<typeof prepareExistingProjectTurn>>;
     try {
+      if (queuedDocument) promptText = documentEditPrompt(await refreshDocumentEdit(queuedDocument), sendText);
       const candidate = prepareExistingProjectTurn(sessionId, promptText);
       prepared = candidate instanceof Promise ? await candidate : candidate;
       const latest = sessionStore.getState();

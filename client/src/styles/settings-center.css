@@ -24,12 +24,17 @@
 
 .settings-navigation__item:hover {
   color: var(--echo-text-strong);
-  background: var(--ui-surface);
+  background: var(--echo-bg-hover);
 }
 
 .settings-navigation__item--active {
-  color: var(--echo-text-strong);
-  background: var(--echo-bg-hover);
+  color: var(--echo-control-selected-fg);
+  background: var(--echo-control-selected-bg);
+}
+
+.settings-navigation__item--active:hover {
+  color: var(--echo-control-selected-fg);
+  background: var(--echo-control-selected-bg-hover);
 }
 
 .settings-navigation__item--active .settings-navigation__icon {
@@ -119,9 +124,13 @@
 }
 
 .settings-view-tabs__item--active {
-  background: var(--ui-surface);
-  color: var(--echo-text-strong);
-  box-shadow: 0 1px 3px rgba(7, 14, 13, 0.08);
+  background: var(--echo-control-selected-bg);
+  color: var(--echo-control-selected-fg);
+}
+
+.settings-view-tabs__item--active:hover {
+  background: var(--echo-control-selected-bg-hover);
+  color: var(--echo-control-selected-fg);
 }
 
 .settings-view-tabs__item:focus-visible {
@@ -180,9 +189,9 @@
   padding: 0 10px;
   color: var(--echo-text-weak);
   font-size: 0.6875rem;
-  font-weight: 650;
+  font-weight: 500;
   line-height: 18px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0;
 }
 
 .settings-navigation__list {
@@ -201,12 +210,12 @@
   gap: 10px;
   border-radius: var(--echo-radius-control);
   font-size: 0.8125rem;
-  font-weight: 520;
+  font-weight: 500;
 }
 
 .settings-navigation__item--active {
   box-shadow: none;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .settings-navigation__label {

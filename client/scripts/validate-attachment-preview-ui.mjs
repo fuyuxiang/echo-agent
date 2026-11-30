@@ -72,7 +72,7 @@ try {
       await page.getByRole("dialog").waitFor();
       await page.keyboard.press("Escape");
       await input.fill("当前任务的独立草稿");
-      await page.getByRole("button", { name: "编辑后作为新消息发送", exact: true }).click();
+      await page.getByRole("button", { name: "编辑消息", exact: true }).click();
       const inlineEdit = page.getByRole("form", { name: "编辑消息" });
       const inlineField = inlineEdit.getByRole("textbox", { name: "编辑消息内容" });
       assert.equal(await inlineField.inputValue(), "逐项核对内容，关闭预览后继续编辑。");
@@ -95,7 +95,10 @@ try {
       await page.keyboard.press("Escape");
       await inlineField.fill("从原消息修改后发送");
       await inlineEdit.getByRole("button", { name: "作为新消息发送", exact: true }).click();
-      await page.getByText("从原消息修改后发送", { exact: true }).waitFor();
+      const userMessage = page.locator(".msg--user");
+      await userMessage.getByText("从原消息修改后发送", { exact: true }).waitFor();
+      assert.equal(await userMessage.count(), 1);
+      assert.equal(await userMessage.getByRole("button", { name: "打开附件 界面截图.png" }).count(), 1);
       assert.equal(await input.inputValue(), "当前任务的独立草稿");
       await page.getByRole("button", { name: "切换任务", exact: true }).click();
       const nextAttachment = page.locator(".echo-composer").getByRole("button", { name: "预览附件 另一任务.txt" });

@@ -1,16 +1,9 @@
 import type { MessagePart } from "@/stores/session-store";
 
-/** A bounded view of real events, never an inferred plan or progress percentage. */
-export function executionProgressText(parts: MessagePart[]): string {
-  // Public progress and internal analysis have different audiences. Never use
-  // thoughts, tool output, or a final answer as the default progress summary.
-  for (let index = parts.length - 1; index >= 0; index--) {
-    const part = parts[index];
-    if (part.kind !== "text" || part.phase === "final_answer" || part.phase === "partial_answer") continue;
-    const excerpt = previewExcerpt(part.text);
-    if (excerpt) return excerpt;
-  }
-  return "";
+/** Public commentary in event order, with source positions for interleaving operations. */
+export function executionProgressEntries(parts: MessagePart[]) {
+  return parts.flatMap((part, index) => part.kind === "text" && part.text.trim()
+    && part.phase !== "final_answer" && part.phase !== "partial_answer" ? [{ index, text: part.text }] : []);
 }
 
 export function previewExcerpt(text: string): string {

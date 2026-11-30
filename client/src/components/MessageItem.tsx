@@ -46,6 +46,7 @@ import { executionContinuationPrompt, getExecutionNotice } from "@/lib/execution
 import { executionToolStates } from "@/lib/tool-execution-state";
 import { computerTaskRunning } from "@/lib/computer-task";
 import { formatMessageTime } from "@/lib/message-time";
+import { friendlyError } from "@/lib/error-format";
 import {
   messageRetryKind,
   messageRetryLabel,
@@ -99,6 +100,8 @@ function speechText(markdown: string): string {
 type MessageEdit = {
   active: boolean;
   sendDisabled: boolean;
+  createsConversation?: boolean;
+  document?: { title: string; selectedText: string };
   onOpen: () => void;
   onClose: () => void;
   onSend: (text: string, attachments: string[]) => boolean | void | Promise<boolean | void>;
@@ -118,6 +121,10 @@ function InlineMessageEditor({ initialText, initialAttachments, cwd, edit, onCan
   const input = useRef<HTMLTextAreaElement>(null);
   const inFlight = useRef(false);
   const editDisabled = edit.sendDisabled || (!text.trim() && attachments.length === 0);
+  const sendDescription = edit.createsConversation ? "新对话会沿用这条消息之前的内容，原对话可随时返回。新任务与原对话共用工作目录。"
+    : edit.document ? `作为新消息提交对「${edit.document.title}」的${edit.document.selectedText ? "选中内容修改" : "全文修改"}。`
+    : "将修改后的内容追加到当前对话。";
+  const descriptionId = useId();
 
   useLayoutEffect(() => {
     const field = input.current;
@@ -153,8 +160,8 @@ function InlineMessageEditor({ initialText, initialAttachments, cwd, edit, onCan
       const accepted = await edit.onSend(text.trim() || "请分析附件。", attachments);
       if (accepted === false) setError("发送未完成，请重试。");
       else edit.onClose();
-    } catch {
-      setError("发送失败，请重试。");
+    } catch (error) {
+      setError(friendlyError(error));
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -177,15 +184,17 @@ function InlineMessageEditor({ initialText, initialAttachments, cwd, edit, onCan
     }}>
     <AttachmentList paths={attachments} cwd={cwd} onRemove={sending ? undefined
       : (path) => setAttachments((files) => files.filter((file) => file !== path))} />
-    <textarea ref={input} className="msg__inline-edit-input" aria-label="编辑消息内容" rows={1}
+    <textarea ref={input} className="msg__inline-edit-input" aria-label="编辑消息内容" aria-describedby={descriptionId} rows={1}
       placeholder="补充消息内容…" value={text} readOnly={sending}
       onChange={(event) => { setText(event.target.value); setError(""); }} />
+    <p className="msg__inline-edit-description" id={descriptionId}>{sendDescription}</p>
     <div className="msg__inline-edit-footer">
       {error && <span className="msg__inline-edit-error" role="alert">{error}</span>}
       <div className="msg__inline-edit-actions">
-        <Button variant="ghost" size="compact" disabled={sending} onClick={onCancel}>取消</Button>
-        <Button type="submit" variant="primary" size="compact" disabled={editDisabled}
-          loading={sending} aria-keyshortcuts="Meta+Enter Control+Enter">作为新消息发送</Button>
+        <Button variant="secondary" size="compact" disabled={sending} onClick={onCancel}>取消</Button>
+        <Button type="submit" variant="primary" className="msg__inline-edit-send" size="compact" disabled={editDisabled}
+          loading={sending} aria-describedby={descriptionId}
+          aria-keyshortcuts="Meta+Enter Control+Enter">{edit.createsConversation ? "在新对话中发送" : "作为新消息发送"}</Button>
       </div>
     </div>
   </form>;
@@ -231,6 +240,7 @@ export const MessageItem = memo(function MessageItem({
   authorName,
   autoExpandProcess = false,
   onReviewProcess,
+  readingLiveProgress,
   runtimeError,
   suppressStoppedNotice = false,
   onContinueExecution,
@@ -253,6 +263,7 @@ export const MessageItem = memo(function MessageItem({
   waitingReason?: string;
   autoExpandProcess?: boolean;
   onReviewProcess?: () => void;
+  readingLiveProgress?: boolean;
   runtimeError?: string;
   suppressStoppedNotice?: boolean;
   onContinueExecution?: (prompt: string) => boolean | void | Promise<boolean | void>;
@@ -525,7 +536,7 @@ export const MessageItem = memo(function MessageItem({
                   type="button"
                   className="msg__action-btn"
                   onClick={edit.onOpen}
-                  data-tip="编辑后作为新消息发送" title="编辑后作为新消息发送" aria-label="编辑后作为新消息发送"
+                  data-tip="编辑消息" title="编辑消息" aria-label="编辑消息"
                 >
                   <Pencil size={14} />
                 </button>
@@ -568,6 +579,7 @@ export const MessageItem = memo(function MessageItem({
                 settled={isExecutionSettled(message)}
                 autoExpand={autoExpandProcess}
                 onReview={onReviewProcess}
+                readingLiveProgress={readingLiveProgress}
                 startedAt={message.startedAt}
                 completedAt={message.completedAt}
                 lastActivityAt={message.lastActivityAt}

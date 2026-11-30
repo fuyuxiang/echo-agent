@@ -69,8 +69,16 @@ fn collect_prompt_ids(value: &serde_json::Value, ids: &mut HashSet<String>) {
     }
 }
 
-fn continuation_title(source: &str, rows: &[SessionSummary]) -> String {
-    let base = format!("{} · 新方向", source.chars().take(100).collect::<String>());
+fn continuation_title(source: &str, rows: &[SessionSummary], before_prompt: bool) -> String {
+    let suffix = if before_prompt {
+        "编辑重发"
+    } else {
+        "新方向"
+    };
+    let base = format!(
+        "{} · {suffix}",
+        source.chars().take(100).collect::<String>()
+    );
     if !rows.iter().any(|row| row.title == base) {
         return base;
     }
@@ -91,6 +99,7 @@ pub async fn session_continue(
     target_prompt_index: Option<u32>,
     source_prompt_id: Option<String>,
     request_id: String,
+    before_prompt: Option<bool>,
 ) -> Result<ContinuationResult, String> {
     continue_session(
         &state,
@@ -99,10 +108,12 @@ pub async fn session_continue(
         target_prompt_index,
         source_prompt_id,
         request_id,
+        before_prompt.unwrap_or(false),
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn continue_session(
     state: &HarnessState,
     session_id: String,
@@ -110,9 +121,11 @@ async fn continue_session(
     target_prompt_index: Option<u32>,
     source_prompt_id: Option<String>,
     request_id: String,
+    before_prompt: bool,
 ) -> Result<ContinuationResult, String> {
     if !uuid::Uuid::parse_str(&request_id).is_ok_and(|id| id.to_string() == request_id)
         || request_id == session_id
+        || before_prompt && (target_prompt_index.is_none() || source_prompt_id.is_none())
         || source_prompt_id
             .as_ref()
             .is_some_and(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control))
@@ -158,6 +171,7 @@ async fn continue_session(
         if origin.parent_session_id != session_id
             || target_prompt_index.is_some_and(|index| index != origin.prompt_index)
             || origin.prompt_id != source_prompt_id
+            || origin.before_prompt != before_prompt
         {
             return Err("接续重试请求与原请求不一致".into());
         }
@@ -191,8 +205,12 @@ async fn continue_session(
             parent_title: source.title.clone(),
             prompt_index: index,
             prompt_id: source_prompt_id,
-            inherited_turn_count: points.iter().filter(|p| p.prompt_index <= index).count() as u32,
-            temporary_title: continuation_title(&source.title, &rows),
+            inherited_turn_count: points
+                .iter()
+                .filter(|p| p.prompt_index < index || !before_prompt && p.prompt_index == index)
+                .count() as u32,
+            before_prompt,
+            temporary_title: continuation_title(&source.title, &rows, before_prompt),
             created_at: chrono::Utc::now().to_rfc3339(),
         }
     };
@@ -209,6 +227,7 @@ async fn continue_session(
             new_cwd: cwd.clone(),
             new_session_id: Some(request_id.clone()),
             target_prompt_index: Some(origin.prompt_index as usize),
+            before_prompt,
             fresh_continuation: true,
             source_prompt_id: origin.prompt_id.clone(),
             ..Default::default()
@@ -503,7 +522,7 @@ mod tests {
                         let request: ForkSessionRequest =
                             serde_json::from_str(arguments.request.params.get()).unwrap();
                         assert!(request.fresh_continuation);
-                        assert_eq!(request.target_prompt_index, Some(0));
+                        assert!(matches!(request.target_prompt_index, Some(0 | 1)));
                         if let Err(error) =
                             echo_agent_runtime::session::fork::fork_session(request, "test", None)
                                 .await
@@ -536,6 +555,7 @@ mod tests {
             Some(0),
             Some("p0".into()),
             request.clone(),
+            false,
         )
         .await;
         assert!(busy.err().unwrap().contains("正在执行任务或清理"));
@@ -548,6 +568,7 @@ mod tests {
             Some(0),
             Some("p1".into()),
             stale.clone(),
+            false,
         )
         .await;
         assert!(stale_result
@@ -564,7 +585,8 @@ mod tests {
             cwd.clone(),
             Some(0),
             Some("p0".into()),
-            request.clone()
+            request.clone(),
+            false,
         )
         .await
         .is_err());
@@ -575,6 +597,7 @@ mod tests {
             Some(0),
             Some("p0".into()),
             request.clone(),
+            false,
         )
         .await
         .unwrap();
@@ -583,11 +606,41 @@ mod tests {
         assert_eq!(result.session.continuation.unwrap().inherited_turn_count, 1);
         let child = Info {
             id: acp::SessionId::new(request),
-            cwd,
+            cwd: cwd.clone(),
         };
         let data = storage.load_session(&child).await.unwrap();
         let history = serde_json::to_string(&data.chat_history).unwrap();
         assert!(history.contains("answer-0") && !history.contains("answer-1"));
+        for index in 0..2 {
+            let id = uuid::Uuid::now_v7().to_string();
+            let edit = || {
+                continue_session(
+                    &state,
+                    "original".into(),
+                    cwd.clone(),
+                    Some(index),
+                    Some(format!("p{index}")),
+                    id.clone(),
+                    true,
+                )
+            };
+            assert!(edit().await.is_err(), "the fork receipt was lost");
+            let edited = edit().await.unwrap();
+            let origin = edited.session.continuation.unwrap();
+            assert!(origin.before_prompt);
+            assert_eq!(origin.inherited_turn_count, index);
+            let edited_info = Info {
+                id: acp::SessionId::new(id),
+                cwd: cwd.clone(),
+            };
+            let data = storage.load_session(&edited_info).await.unwrap();
+            let chat = serde_json::to_string(&data.chat_history).unwrap();
+            let replay = format!("{:?}", data.updates);
+            assert_eq!(chat.contains("answer-0"), index == 1);
+            assert_eq!(replay.contains("answer-0"), index == 1);
+            assert!(!chat.contains("answer-1") && !replay.contains("answer-1"));
+        }
+        assert_eq!(forks.load(std::sync::atomic::Ordering::SeqCst), 3);
         assert_eq!(
             storage
                 .load_session(&source)

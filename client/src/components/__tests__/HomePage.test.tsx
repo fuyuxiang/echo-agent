@@ -119,11 +119,13 @@ describe("HomePage", () => {
 
   it("模型确实不可用时在首页提供可操作的连接提示", () => {
     const onOpenSettings = vi.fn();
-    render(<HomePage {...base} apiReady={false} onOpenSettings={onOpenSettings} />);
+    render(<HomePage {...base} apiReady={false} models={[]} onModelChange={vi.fn()} onOpenSettings={onOpenSettings} />);
 
     expect(screen.getByRole("heading", { name: "今天想完成什么？" })).toBeInTheDocument();
     expect(screen.getByRole("textbox")).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: /暂无可用模型/ }));
+    expect(screen.getByRole("status")).toHaveTextContent("暂无可用模型");
+    expect(screen.queryByText(/^(未配置模型|配置模型)$/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "打开模型设置" }));
     expect(onOpenSettings).toHaveBeenCalledOnce();
   });
 

@@ -118,6 +118,35 @@ try {
     await page.waitForFunction(() => document.querySelector(".echo-composer__input").value === "");
     assert.equal(await input.getAttribute("placeholder"), initialHint);
     assert.equal(await page.getByRole("button", { name: "发送", exact: true }).isEnabled(), false);
+
+    if (width === 1024 && font === 18) {
+      await page.goto(`${url}&state=no-model`, { waitUntil: "networkidle" });
+      await applyFont();
+      await page.getByRole("button", { name: "打开模型设置", exact: true }).waitFor();
+      assert.equal(await page.locator(".echo-composer__input").isVisible(), false);
+      assert.equal(await page.locator(".model-selector__trigger").count(), 0);
+      await inspect("no-model");
+
+      await page.goto(url, { waitUntil: "networkidle" });
+      await applyFont();
+      await input.fill("会话创建失败后保留的任务草稿");
+      await page.goto(`${url}&state=error`, { waitUntil: "networkidle" });
+      await applyFont();
+      assert.equal(await input.inputValue(), "会话创建失败后保留的任务草稿");
+      const alert = page.getByRole("alert").filter({ hasText: "创建任务失败" });
+      await alert.waitFor();
+      const detail = alert.locator("summary");
+      await detail.focus();
+      await page.keyboard.press("Enter");
+      assert(await alert.locator("details").evaluate(element => element.open));
+      assert(await alert.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
+      assert(await page.getByRole("button", { name: "发送", exact: true }).isEnabled());
+      await inspect("long-error");
+
+      await page.goto(`${url}&state=no-model`, { waitUntil: "networkidle" });
+      assert.equal(await input.inputValue(), "会话创建失败后保留的任务草稿");
+      assert(await input.isDisabled());
+    }
     assert.deepEqual(errors, []);
     await page.close();
   }

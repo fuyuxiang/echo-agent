@@ -10,6 +10,7 @@ import { useStorageHealth } from "@/lib/durable-ui-state";
 import { AudioLines, ListPlus, Pause, Square, Globe2, Mic, Monitor, X, type LucideIcon } from "lucide-react";
 import { ChevronDownIcon, SendPlaneIcon } from "@/foundation/components/Icon/icons";
 import { ModelSelector, type ModelOption } from "./ModelSelector";
+import { Button } from "./Button";
 import { ThumbImg } from "./experts-panel/shared/ThumbImg";
 import { ContextUsagePill } from "./ContextUsagePill";
 import { estimateSendCost } from "@/lib/token-estimate";
@@ -125,7 +126,7 @@ export function Composer({
   onDismissPrediction,
   apiReady: sessionApiReady = true,
   draftOnly = false,
-  setupHint = "请先在「设置 → 模型」检查可用模型和连接",
+  setupHint = "暂无可用模型",
   onOpenSettings,
   onToast,
   showMeta = false,
@@ -1227,7 +1228,7 @@ export function Composer({
     });
   };
 
-  const showModelPicker = !!onModelChange && !!models;
+  const showModelPicker = Boolean(onModelChange && models && (models.length > 0 || modelLoading || apiReady || !openSetup));
   const homeLayout = showMeta && !compact;
   const knowledgePicker = <KnowledgePicker
     sessionId={knowledgeSessionId}
@@ -1305,19 +1306,9 @@ export function Composer({
         }}
       >
         {!apiReady && (
-          <div
-            className="echo-composer__setup-hint"
-            role={openSetup ? "button" : "status"}
-            tabIndex={openSetup ? 0 : undefined}
-            onClick={openSetup}
-            onKeyDown={(event) => {
-              if (openSetup && (event.key === "Enter" || event.key === " ")) {
-                event.preventDefault();
-                openSetup();
-              }
-            }}
-          >
-            {setupHint}
+          <div className="echo-composer__setup-hint">
+            <span role="status">{setupHint}</span>
+            {openSetup && <Button size="compact" onClick={openSetup}>打开模型设置</Button>}
           </div>
         )}
 
@@ -1400,7 +1391,7 @@ export function Composer({
           </div>
         )}
 
-        <div className="echo-composer__editor">
+        <div className="echo-composer__editor" data-empty={text.length === 0 || undefined}>
         <textarea
           ref={ref}
           className="echo-composer__input"
@@ -1675,7 +1666,7 @@ export function Composer({
                 models={models!}
                 onModelChange={onModelChange!}
               />
-            ) : onOpenSettings ? (
+            ) : onOpenSettings && (apiReady || !openSetup) ? (
               <button
                 type="button"
                 className="echo-composer__model"
@@ -1686,7 +1677,7 @@ export function Composer({
               >
                 {modelSummary ?? "模型设置"} <ChevronDownIcon size="sm" />
               </button>
-            ) : <span className="echo-composer__model-summary">{modelSummary ?? "自动选择"}</span>}
+            ) : (apiReady || !openSetup) && <span className="echo-composer__model-summary">{modelSummary ?? "自动选择"}</span>}
             <button
               className={
                 "echo-composer__tool" + (listening ? " echo-composer__tool--active" : "")

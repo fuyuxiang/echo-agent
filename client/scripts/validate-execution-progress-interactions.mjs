@@ -43,43 +43,184 @@ export async function validateExecutionProgressInteractions(page, base, output) 
     const running = { ...tool("check-workspace", "in_progress", "read_file"), streamId: "workspace" };
     const completed = { ...running, toolCall: { ...running.toolCall, status: "completed" } };
     const header = page.locator(".execution-process__header");
-    const excerpt = page.locator(".execution-process__excerpt p");
+    const excerpt = page.getByLabel("当前阶段进展", { exact: true }).locator("p");
     await set([thought]);
     await header.getByText("正在思考", { exact: true }).waitFor();
     assert.deepEqual(await statusGeometry(".execution-process__title"), waiting, "waiting and thinking share the same text baseline and style");
 
     await set([thought, running, progress]);
     assert.equal(await excerpt.textContent(), progress.text);
-    assert.deepEqual(await statusGeometry(".execution-process__title"), waiting, "visible progress does not move the status row");
+    const readerStatus = await statusGeometry(".execution-process__title");
     const progressGeometry = await statusGeometry(".execution-process__excerpt p");
-    assert(progressGeometry.y > waiting.y, "public progress stays below the status row");
-    assert.deepEqual(progressGeometry.font, waiting.font, "public progress uses the same typography and color");
+    assert.equal(readerStatus.x, progressGeometry.x, "the quiet status aligns with the prose");
+    assert.deepEqual(readerStatus.font.slice(0, 4), waiting.font.slice(0, 4));
+    assert.notEqual(readerStatus.font[4], waiting.font[4], "the ordinary status has muted emphasis");
+    assert(progressGeometry.y < readerStatus.y, "the current status follows the live entries");
+    assert(parseFloat(progressGeometry.font[1]) > parseFloat(waiting.font[1]), "public updates lead the lighter operation rows");
+    assert.notEqual(progressGeometry.font[4], waiting.font[4], "public and operational content have distinct emphasis");
     assert.deepEqual((await statusGeometry(".toolcall--activity .toolcall__title")).font, waiting.font, "tool labels also share the baseline typography");
     await page.screenshot({ path: join(output, `steady-progress-${theme}.png`) });
 
     await set([thought, completed, progress]);
     await header.getByText("正在生成回复", { exact: true }).waitFor();
-    assert.deepEqual(await statusGeometry(".execution-process__title"), waiting);
+    assert.deepEqual((await statusGeometry(".execution-process__title")).font, readerStatus.font);
     assert.equal(await page.locator(".msg__writing").count(), 0);
     await set([thought, completed, progress, { ...tool("check-sources", "in_progress"), streamId: "sources" }]);
     assert.equal(await excerpt.textContent(), progress.text, "changing tool streams keeps the latest public progress in place");
-    assert.deepEqual(await statusGeometry(".execution-process__title"), waiting);
+    assert.deepEqual((await statusGeometry(".execution-process__title")).font, readerStatus.font);
+
+    const nextProgress = { ...progress, streamId: "next-update", text: "资料已找到，接下来核对日期。" };
+    await set([thought, progress, completed, nextProgress, { ...tool("check-date", "in_progress"), streamId: "dates" }]);
+    const orderedRows = await page.getByRole("list", { name: "执行进展" }).locator(":scope > li").allTextContents();
+    assert.equal(orderedRows[0], progress.text);
+    assert.match(orderedRows[1], /check-workspace/);
+    assert.equal(orderedRows[2], nextProgress.text);
+    assert.match(orderedRows[3], /check-date/);
+    const current = page.locator(".execution-process__activity--current > button");
+    assert.match(await current.textContent(), /运行命令.*check-date/);
+    assert.doesNotMatch(await current.textContent(), /运行中/);
+    assert.match(await current.getAttribute("aria-label"), /运行中$/);
+    assert.equal(await header.locator(".execution-process__meta").count(), 0);
+    assert.equal(await header.locator(".execution-process__chevron").isVisible(), true);
+    const currentIcon = current.locator(".toolcall__activity-icon");
+    assert.equal(await currentIcon.evaluate(el => getComputedStyle(el).animationName), "none");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    assert.equal(await currentIcon.evaluate(el => getComputedStyle(el).animationName), "execution-activity-highlight");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.screenshot({ path: join(output, `ordered-progress-${theme}.png`) });
 
     const answer = { kind: "text", phase: "final_answer", text: "资料已核对。以下是整理后的结果。" };
     await set([thought, completed, progress, answer]);
     await header.getByText("正在生成回复", { exact: true }).waitFor();
+    assert.equal(await page.getByText(progress.text, { exact: true }).count(), 1, "unclassified public text remains readable");
+    assert.equal(await page.locator(".execution-process__live").count(), 1, "the earlier operation remains in the live transcript");
+    await page.mouse.move(0, 0);
     await set([thought, completed, progress, answer], true);
     await page.locator(".execution-process--compact").waitFor();
-    assert.deepEqual(await statusGeometry(".execution-process__meta"), waiting, "elapsed time stays on the same baseline after completion");
-    assert.equal(await header.locator(".execution-process__chevron").count(), 1);
+    const elapsed = await statusGeometry(".execution-process__meta");
+    assert.equal(elapsed.y, waiting.y, "elapsed time keeps the vertical status baseline");
+    assert.deepEqual(elapsed.font.slice(0, 4), waiting.font.slice(0, 4));
+    assert.match(elapsed.font[4], /^rgb\((\d+), \1, \1\)$/, "the elapsed time uses a neutral gray in both themes");
+    const alignment = await header.evaluate(el => {
+      const time = el.querySelector(".execution-process__meta");
+      const answer = el.closest(".msg__body").querySelector(".markdown-body > div > p");
+      const arrow = el.querySelector(".execution-process__chevron");
+      return { offset: time.getBoundingClientRect().left - answer.getBoundingClientRect().left,
+        arrowColor: getComputedStyle(arrow).color };
+    });
+    assert(Math.abs(alignment.offset) <= 0.5, "elapsed time aligns with the answer text");
+    assert.equal(alignment.arrowColor, elapsed.font[4]);
+    assert.equal(await header.getAttribute("title"), "查看过程");
+    const summaryText = (await header.textContent()).trim();
+    assert.match(summaryText, /^用时 \d+ 秒$/);
+    const arrow = header.locator(".lucide-chevron-right");
+    assert.equal(await arrow.count(), 1);
+    await header.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await header.getAttribute("aria-expanded"), "true");
+    assert.equal(await header.getAttribute("title"), "收起过程");
+    assert.equal((await header.textContent()).trim(), summaryText);
+    assert.notEqual(await arrow.evaluate(el => getComputedStyle(el).transform), "none");
+    await page.keyboard.press("Enter");
+    assert.equal(await header.getAttribute("aria-expanded"), "false");
   }
   await page.setViewportSize({ width: 1280, height: 800 });
 
   await reset();
+  const weatherIntro = { kind: "text", text: "我来查一下北京的实时天气。", streamId: "weather-discovery" };
+  const discovery = { kind: "tool_call", streamId: "weather-discovery", toolCall: {
+    toolCallId: "weather-tools", kind: "other", toolName: "search_tool", title: 'Search tools: "weather"',
+    status: "completed", content: [],
+  } };
+  await set([weatherIntro, discovery]);
+  const discoveryRow = await page.locator('[data-tool-call-id="weather-tools"]').elementHandle();
+  const forecast = { kind: "tool_call", streamId: "weather-query", toolCall: {
+    toolCallId: "weather-query", kind: "other", toolName: "use_tool", title: "echoagent-live-info__weather_forecast",
+    rawInput: { variant: "UseTool", tool_name: "echoagent-live-info__weather_forecast", tool_input: { location: "北京" } },
+    status: "in_progress", content: [],
+  } };
+  await set([weatherIntro, discovery, forecast]);
+  const weatherTimeline = page.getByRole("list", { name: "执行进展", exact: true });
+  const weatherRows = await weatherTimeline.locator(":scope > li").allTextContents();
+  assert.equal(weatherRows[0], weatherIntro.text);
+  assert.match(weatherRows[1], /查找可用工具/);
+  assert.match(weatherRows[2], /查询天气.*北京/);
+  assert.doesNotMatch(weatherRows[2], /运行中/);
+  assert(await discoveryRow.evaluate(el => el.isConnected), "the new query retains the earlier discovery row");
+  await page.screenshot({ path: join(output, "weather-running.png") });
+  const receipt = { ...forecast, toolCall: { ...forecast.toolCall, status: "completed" } };
+  const weatherAnswer = { kind: "text", phase: "final_answer", text: "北京当前天气。", streamId: "weather-answer" };
+  await set([weatherIntro, discovery, receipt, weatherAnswer]);
+  assert.equal(await weatherTimeline.locator(":scope > li").count(), 3, "the weather process stays visible while the answer streams");
+  await set([weatherIntro, discovery, receipt, weatherAnswer], true);
+  await weatherTimeline.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: /查看过程$/ }).waitFor();
+  await page.screenshot({ path: join(output, "weather-complete.png") });
+  await page.getByRole("button", { name: /查看过程$/ }).click();
+  assert.equal(await page.getByRole("region", { name: "执行过程详情" }).locator(".toolcall").count(), 2);
+
+  await reset();
+  const search = { kind: "text", phase: "commentary", text: "我先查找资料，核对本体论的定义和出处。" };
+  const failedSearch = { kind: "tool_call", toolCall: {
+    toolCallId: "search-invalid", kind: "web_search", title: "本体 是什么", status: "failed",
+    failureCode: "invalid_arguments", content: [{ type: "text", text: "本次搜索缺少查询参数。" }],
+  } };
+  const retry = { kind: "tool_call", toolCall: {
+    toolCallId: "search-retry", kind: "web_search", title: "本体论 定义与出处", status: "in_progress", content: [],
+  } };
+  await set([search, failedSearch, retry]);
+  const failedRow = page.getByRole("button", { name: /本体 是什么 参数不完整或无效$/ });
+  assert.doesNotMatch(await failedRow.textContent(), /参数不完整或无效/);
+  assert.equal(await failedRow.locator(".toolcall__status-mark--failed").count(), 1);
+  await page.screenshot({ path: join(output, "quiet-search-progress.png") });
+  await failedRow.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator(".tool-detail__status").innerText(), "参数不完整或无效");
+  await page.getByText("本次搜索缺少查询参数。", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "关闭面板", exact: true }).click();
+
+  await page.setViewportSize({ width: 1024, height: 680 });
+  await reset();
+  const firstUpdate = { kind: "text", phase: "commentary", streamId: "first-update",
+    text: "我先核对项目资料。\n\n- 核对配置\n- 整理校验结果" };
+  const middle = Array.from({ length: 14 }, (_, index) => [
+    tool("operation-" + index), { kind: "text", phase: "commentary", text: "已核对第 " + (index + 1) + " 项资料。", streamId: "update-" + index },
+  ]).flat();
+  const recentUpdate = { ...firstUpdate, streamId: "recent-update", text: "已汇总项目资料。\n\n- 核对配置\n- 整理校验结果" };
+  await set([firstUpdate, ...middle, recentUpdate]);
+  const scroll = page.locator(".chatview__scroll");
+  await scroll.evaluate(element => {
+    element.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+    element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+    element.dispatchEvent(new Event("scroll"));
+  });
+  const returnToLatest = page.getByRole("button", { name: "回到最新消息", exact: true });
+  await returnToLatest.waitFor();
+  const readTop = await scroll.evaluate(el => el.scrollTop);
+  const original = await page.getByText("已汇总项目资料。", { exact: true }).elementHandle();
+  const live = page.getByRole("list", { name: "执行进展", exact: true });
+  const additional = { kind: "text", phase: "commentary", text: "所有资料已核对，正在整理结果。", streamId: "last-update" };
+  await set([firstUpdate, ...middle, recentUpdate, additional]);
+  assert.equal(await live.locator(":scope > li").count(), 12, "live progress stays bounded while reading");
+  assert(await original.evaluate(el => el.isConnected), "appending updates keeps the earlier prose node");
+  assert.equal(await live.getByText("核对配置", { exact: true }).count(), 1, "Markdown paragraphs and lists stay readable");
+  assert(Math.abs(await scroll.evaluate(el => el.scrollTop) - readTop) <= 1, "new entries do not move a reader reviewing earlier output");
+  const threaded = { kind: "text", phase: "final_answer", text: "这是完整结果。" };
+  await set([firstUpdate, ...middle, recentUpdate, additional, threaded]);
+  assert.equal(await live.locator(":scope > li").count(), 12, "streaming the final answer keeps the reader's window");
+  await returnToLatest.click();
+  await set([firstUpdate, ...middle, recentUpdate, additional, threaded], true);
+  await live.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: /查看过程$/ }).click();
+  assert.equal(await page.getByRole("region", { name: "执行过程详情" }).locator(".toolcall").count(), 14);
+  await page.getByRole("region", { name: "执行过程详情" }).getByText("我先核对项目资料。", { exact: true }).waitFor();
+
+  await reset();
   await set([tool("slow-a", "in_progress"), tool("slow-b", "in_progress"), ...later]);
-  assert.equal(await page.locator(".execution-process__live .toolcall--run").count(), 1,
-    "parallel work has one featured operation and a visible summary");
-  await page.getByRole("button", { name: "另有 1 项操作进行中", exact: true }).click();
+  assert.equal(await page.locator(".execution-process__live .toolcall--run").count(), 2,
+    "all parallel operations stay visible, with just one receiving the current highlight");
+  assert.equal(await page.locator(".execution-process__activity--current").count(), 1);
+  await page.locator(".execution-process__header").click();
   assert.equal(await page.locator(".execution-process__body .toolcall--run").count(), 2);
 
   await reset();
@@ -113,7 +254,7 @@ export async function validateExecutionProgressInteractions(page, base, output) 
     });
     await set([...parts, ...later]);
     assert.equal(await page.evaluate(() => document.getSelection().toString()), selected);
-    await set([...parts, ...later, { kind: "text", phase: "final_answer", text: "已整理结果。" }]);
+    await set([...parts, ...later, { kind: "text", phase: "final_answer", text: "已整理结果。" }], true);
     assert.equal(await page.evaluate(() => document.getSelection().toString()), selected);
     await page.evaluate(() => {
       document.getSelection().removeAllRanges();
@@ -267,6 +408,33 @@ export async function validateExecutionProgressInteractions(page, base, output) 
     assert.match(await row.getAttribute("title"), new RegExp(`${directory}/config.ts`));
   }
   await page.screenshot({ path: join(output, "full-record-file-paths.png") });
+
+  await page.setViewportSize({ width: 1024, height: 680 });
+  await reset();
+  const longProgress = Array.from({ length: 80 }, (_, index) => tool(`long-operation-${index}`));
+  const ending = { kind: "text", phase: "final_answer", text: "核对完成，以下是结果。" };
+  await set([...longProgress, ending]);
+  const longLive = page.locator(".execution-process__live");
+  const longScroll = page.locator(".chatview__scroll");
+  assert.equal(await longLive.locator(".execution-process__activity").count(), 12);
+  const readingRows = await longLive.locator("[data-tool-call-id]").evaluateAll(rows => rows.map(row => row.dataset.toolCallId));
+  const longReadingTop = await longScroll.evaluate(element => {
+    element.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+    element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+    element.dispatchEvent(new Event("scroll"));
+    return element.scrollTop;
+  });
+  assert(longReadingTop > 0);
+  const resumeLongProgress = page.getByRole("button", { name: "回到最新消息", exact: true });
+  await resumeLongProgress.waitFor();
+  await set([...longProgress, tool("late-operation"), ending], true);
+  assert.deepEqual(await longLive.locator("[data-tool-call-id]").evaluateAll(rows => rows.map(row => row.dataset.toolCallId)), readingRows);
+  assert.ok(Math.abs(await longScroll.evaluate(element => element.scrollTop) - longReadingTop) <= 2);
+  await resumeLongProgress.click();
+  await longLive.waitFor({ state: "detached" });
+  await page.locator(".execution-process__header").click();
+  assert.equal(await page.locator(".execution-process__body .toolcall").count(), 81);
+
   await page.goto(`${base}/__ui-review?surface=execution&state=error&theme=light`);
   await page.locator(".execution-notice").waitFor();
   assert.equal(await page.locator(".chatview__error-banner").count(), 0, "owned runtime errors have one recovery surface");

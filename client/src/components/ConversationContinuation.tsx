@@ -13,15 +13,17 @@ export function ConversationOrigin({ session, catalog, deleted, expanded, onTogg
   const deletedParent = deleted.includes(parentId);
   const missing = session.parentMissing || deletedParent;
   const title = parent?.title || origin?.parentTitle || "原对话";
+  const sourceLabel = origin?.beforePrompt ? "编辑自" : "接续自";
+  const sourcePosition = origin?.beforePrompt ? `第 ${origin.promptIndex + 1} 条提问` : origin ? `第 ${origin.inheritedTurnCount} 轮的接续位置` : undefined;
   return <div className="conversation-origin">
-    <div className="conversation-origin__source"><GitFork size={16} aria-hidden="true" /><span>接续自</span>
+    <div className="conversation-origin__source"><GitFork size={16} aria-hidden="true" /><span>{sourceLabel}</span>
       {onOpen && !missing ? <button type="button" className="conversation-origin__link" onClick={() => onOpen(parentId, origin ? {promptIndex:origin.promptIndex, promptId:origin.promptId ?? undefined} : undefined)}
-        title={`返回“${title}”${origin ? `，定位到第 ${origin.inheritedTurnCount} 轮的接续位置` : ""}`}>{title}</button> : <span>{title}</span>}
-      {origin && <span className="conversation-origin__meta">· 接续至第 {origin.inheritedTurnCount} 轮</span>}
+        title={`返回“${title}”${sourcePosition ? `，定位到${sourcePosition}` : ""}`}>{title}</button> : <span>{title}</span>}
+      {origin && <span className="conversation-origin__meta">· {origin.beforePrompt ? sourcePosition : `接续至第 ${origin.inheritedTurnCount} 轮`}</span>}
       {missing && <span className="conversation-origin__meta">· {deletedParent ? "原对话已删除" : "原对话不可用"}</span>}
       {parent?.archived && <span className="conversation-origin__meta">· 已归档</span>}
     </div>
-    {origin && <button type="button" className="conversation-origin__history" aria-expanded={expanded} aria-controls="conversation-inherited-history" onClick={onToggle}>
+    {origin && origin.inheritedTurnCount > 0 && <button type="button" className="conversation-origin__history" aria-expanded={expanded} aria-controls="conversation-inherited-history" onClick={onToggle}>
       {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}已继承 {origin.inheritedTurnCount} 轮上下文 · {expanded ? "收起" : "展开"}
     </button>}
     {origin && <p className="conversation-origin__workspace">聊天记录独立保存；文件保持当前状态，与原对话共用工作目录。</p>}

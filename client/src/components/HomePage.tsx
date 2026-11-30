@@ -132,9 +132,9 @@ export function HomePage({
             setupHint={
               modelLoading
                 ? "正在同步可用模型…"
-                : setupHint ?? (models?.length
-                  ? "当前模型不可用 · 检查连接"
-                  : "暂无可用模型 · 打开模型设置")
+                : models?.length
+                  ? setupHint ?? "当前模型不可用"
+                  : "暂无可用模型"
             }
             onOpenSettings={modelLoading ? undefined : onOpenSettings}
             onPlaceholder={onPlaceholder}
@@ -174,8 +174,8 @@ export function HomePage({
           )}
           {!creatingSession && sendError && (
             <div className="home__send-error" role="alert">
-              创建任务失败。请重试。
-              <details><summary>查看原因</summary>{sendError}</details>
+              <span>创建任务失败。输入已保留，可以再次发送。</span>
+              <details><summary>查看原因</summary><p>{sendError}</p></details>
             </div>
           )}
         </section>

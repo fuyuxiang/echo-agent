@@ -10,6 +10,7 @@ import { useQuestionStore } from "@/stores/question-store";
 import { usePermissionStore } from "@/stores/permission-store";
 import type { SessionControl } from "@/lib/session-control";
 import type { Plan } from "@/lib/types";
+import { documentEditPrompt } from "@/lib/document-workspace";
 
 const automationState = vi.hoisted(() => ({ status: null as import("@/lib/automation-client").AutomationStatus | null,
   approvals: [] as import("@/lib/automation-client").AutomationApproval[], error: null as string | null }));
@@ -287,25 +288,142 @@ describe("ChatView pause/yield/resume 闭环", () => {
     expect(screen.queryByRole("menuitem", { name: "从这次任务提炼" })).toBeNull();
   });
 
-  it("原地编辑历史消息时保留底部草稿，并通过当前会话发送", async () => {
-    const onSend = vi.fn().mockResolvedValue(true);
+  it.each([0, 1])("从轮次 %s 之前创建新对话并保留原对话和草稿", async (promptIndex) => {
+    const queue = useMessageQueueStore.getState();
+    const child = { sessionId: "edited-task", cwd: "/workspace", title: "编辑重发" };
+    vi.mocked(sessionContinue).mockImplementationOnce(async (_source, _cwd, request) => {
+      child.sessionId = request.requestId;
+      return { session: child, warnings: [] };
+    });
+    queue.clear(child.sessionId);
+    const send = baseProps.onRetrySend.mockImplementationOnce(request => {
+      expect(baseProps.onForked).toHaveBeenCalledWith(child.sessionId, "s1", "/workspace", child);
+      if (request.kind === "edit") {
+        expect(queue.claimById(child.sessionId, request.recoveryQueueItemId, "edit-prompt", "paused")).toMatchObject({ text: "修改后的问题" });
+        queue.settleSending(child.sessionId, "consume", "edit-prompt");
+      }
+      return true;
+    });
     setStore({ messages: [
-      { id: "original", role: "user", complete: true, parts: [{ kind: "text", text: "原始问题" }] },
-      { id: "reply", role: "assistant", complete: true, parts: [{ kind: "text", text: "原有回复" }] },
+      { id: "original", role: "user", complete: true, promptIndex, promptId: "original-prompt", parts: [{ kind: "text", text: "原始问题" }] },
+      { id: "reply", role: "assistant", complete: true, promptId: "original-prompt", parts: [{ kind: "text", text: "原有回复" }] },
+      { id: "later", role: "user", complete: true, promptIndex: promptIndex + 1, promptId: "later-prompt", parts: [{ kind: "text", text: "后续追问" }] },
     ] });
-    render(<ThemeProvider><ChatView {...baseProps} onSend={onSend} cwd="/workspace" /></ThemeProvider>);
+    render(<ThemeProvider><ChatView {...baseProps} cwd="/workspace" /></ThemeProvider>);
     const composer = screen.getByRole("textbox", { name: "输入问题或任务" });
     fireEvent.change(composer, { target: { value: "底部独立草稿" } });
-    fireEvent.click(screen.getByRole("button", { name: "编辑后作为新消息发送" }));
+    fireEvent.click(within(document.querySelector('[data-msg-id="original"]') as HTMLElement).getByRole("button", { name: "编辑消息" }));
     const editor = screen.getByRole("form", { name: "编辑消息" });
-    expect(editor.closest("[data-msg-id]")).toHaveAttribute("data-msg-id", "original");
     fireEvent.change(within(editor).getByRole("textbox"), { target: { value: "修改后的问题" } });
-    expect(composer).toHaveValue("底部独立草稿");
-    fireEvent.click(within(editor).getByRole("button", { name: "作为新消息发送" }));
+    const submit = within(editor).getByRole("button", { name: "在新对话中发送" });
+    expect(submit).toHaveAccessibleDescription(/原对话可随时返回/);
+    fireEvent.click(submit);
     await waitFor(() => expect(editor).not.toBeInTheDocument());
-    expect(onSend).toHaveBeenCalledWith("修改后的问题", []);
-    expect(screen.getByText("原有回复")).toBeInTheDocument();
+    expect(sessionContinue).toHaveBeenCalledExactlyOnceWith("s1", "/workspace", {
+      requestId: expect.any(String), targetPromptIndex: promptIndex, sourcePromptId: "original-prompt", beforePrompt: true,
+    });
+    expect(rewindExecute).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledExactlyOnceWith({ sessionId: child.sessionId, displayText: "修改后的问题", promptText: "修改后的问题",
+      attachments: [], kind: "edit", recoveryQueueItemId: expect.any(String), branchCwd: "/workspace" });
+    expect(screen.getByText("原有回复")).toBeVisible();
+    expect(screen.getByText("后续追问")).toBeVisible();
     expect(composer).toHaveValue("底部独立草稿");
+    expect(queue.getQueue(child.sessionId)).toEqual([]);
+  });
+
+  it("新对话未能发送时保留编辑内容和附件供人工恢复", async () => {
+    const queue = useMessageQueueStore.getState();
+    const child = { sessionId: "failed-edit", cwd: "/workspace", title: "编辑重发" };
+    vi.mocked(sessionContinue).mockImplementationOnce(async (_source, _cwd, request) => {
+      child.sessionId = request.requestId;
+      return { session: child, warnings: [] };
+    });
+    baseProps.onRetrySend.mockRejectedValueOnce(new Error("发送失败"));
+    queue.clear(child.sessionId);
+    setStore({ messages: [{ id: "original", role: "user", complete: true, promptIndex: 0, promptId: "p0",
+      attachments: ["/workspace/天气.csv"], parts: [{ kind: "text", text: "原始问题" }] }] });
+    render(<ThemeProvider><ChatView {...baseProps} cwd="/workspace" /></ThemeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "编辑消息" }));
+    const editor = screen.getByRole("form", { name: "编辑消息" });
+    fireEvent.change(within(editor).getByRole("textbox"), { target: { value: "编辑稿" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "在新对话中发送" }));
+    await waitFor(() => expect(baseProps.onToast).toHaveBeenCalledWith(expect.stringContaining("已保存在新对话的待发送队列")));
+    expect(queue.getQueue(child.sessionId)).toEqual([expect.objectContaining({ text: "编辑稿", attachments: ["/workspace/天气.csv"], status: "paused" })]);
+    expect(queue.claimNext(child.sessionId, "automatic")).toBeNull();
+    expect(screen.getByText("原始问题")).toBeVisible();
+    queue.clear(child.sessionId);
+  });
+
+  it("原轮次失效时保留编辑框，重试复用同一个接续请求", async () => {
+    const queue = useMessageQueueStore.getState();
+    queue.clear("s1");
+    vi.mocked(sessionContinue).mockRejectedValueOnce(new Error("该历史轮次已被替换")).mockRejectedValueOnce(new Error("请刷新"));
+    setStore({ messages: [{ id: "original", role: "user", complete: true, promptIndex: 0, promptId: "p0",
+      parts: [{ kind: "text", text: "原始问题" }] }] });
+    render(<ThemeProvider><ChatView {...baseProps} cwd="/workspace" /></ThemeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "编辑消息" }));
+    const editor = screen.getByRole("form", { name: "编辑消息" });
+    const field = within(editor).getByRole("textbox");
+    fireEvent.change(field, { target: { value: "还在修改的问题" } });
+    const submit = within(editor).getByRole("button", { name: "在新对话中发送" });
+    fireEvent.click(submit);
+    expect(await within(editor).findByRole("alert")).toHaveTextContent("该历史轮次已被替换");
+    expect(field).toHaveValue("还在修改的问题");
+    expect(queue.getQueue("s1")).toEqual([expect.objectContaining({ status: "paused", text: "还在修改的问题" })]);
+    fireEvent.click(submit);
+    expect(await within(editor).findByRole("alert")).toHaveTextContent("请刷新");
+    expect(vi.mocked(sessionContinue).mock.calls[0][2]).toEqual(vi.mocked(sessionContinue).mock.calls[1][2]);
+    expect(rewindExecute).not.toHaveBeenCalled();
+    expect(baseProps.onRetrySend).not.toHaveBeenCalled();
+    expect(queue.getQueue("s1")).toHaveLength(1);
+    queue.clear("s1");
+  });
+
+  it("恢复队列中的历史编辑稿时只发送到原先指定的新对话", async () => {
+    const queue = useMessageQueueStore.getState();
+    const child = { sessionId: "resume-edit", cwd: "/workspace", title: "编辑后续任务" };
+    queue.clear("s1");
+    queue.clear(child.sessionId);
+    const destination = { requestId: child.sessionId, targetPromptIndex: 0, sourcePromptId: "p0" };
+    const id = queue.enqueue("s1", "离开前保存的编辑稿", [], undefined, "paused", destination);
+    vi.mocked(sessionContinue).mockResolvedValueOnce({ session: child, warnings: [] });
+    setStore({ messages: [{ id: "original", role: "user", complete: true, promptIndex: 0, promptId: "p0",
+      parts: [{ kind: "text", text: "原始问题" }] }] });
+    render(<ThemeProvider><ChatView {...baseProps} cwd="/workspace" /></ThemeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: /待发送 1 条/ }));
+    const outbox = screen.getByRole("list", { name: "待发送队列" });
+    expect(within(outbox).queryByRole("button", { name: "恢复" })).toBeNull();
+    fireEvent.click(within(outbox).getByRole("button", { name: "在新对话中发送" }));
+    await waitFor(() => expect(baseProps.onRetrySend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: child.sessionId, displayText: "离开前保存的编辑稿", recoveryQueueItemId: id,
+    })));
+    expect(sessionContinue).toHaveBeenCalledExactlyOnceWith("s1", "/workspace", { ...destination, beforePrompt: true });
+    expect(baseProps.onSend).not.toHaveBeenCalled();
+    expect(screen.getByText("原始问题")).toBeVisible();
+    expect(queue.getQueue("s1")).toEqual([]);
+    queue.clear(child.sessionId);
+  });
+
+  it("编辑文档提问时在原任务保留文档和选区", async () => {
+    const queue = useMessageQueueStore.getState();
+    queue.clear("s1");
+    const document = { sessionId: "s1", title: "工作计划", path: "/workspace/plan.docx", revision: 2, selectedText: "本周目标" };
+    setStore({ messages: [{ id: "original", role: "user", complete: true, promptIndex: 0, promptId: "p0",
+      agentText: documentEditPrompt(document, "精简目标"), parts: [{ kind: "text", text: "精简目标" }] }] });
+    render(<ThemeProvider><ChatView {...baseProps} cwd="/workspace" /></ThemeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "编辑消息" }));
+    const editor = screen.getByRole("form", { name: "编辑消息" });
+    fireEvent.change(within(editor).getByRole("textbox"), { target: { value: "补全本周目标" } });
+    const submit = within(editor).getByRole("button", { name: "作为新消息发送" });
+    expect(submit).toHaveAccessibleDescription(/「工作计划」的选中内容修改/);
+    fireEvent.click(submit);
+    await waitFor(() => expect(baseProps.onRetrySend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: "s1", displayText: "补全本周目标",
+    })));
+    expect(queue.getQueue("s1")).toEqual([expect.objectContaining({ documentEdit: document, text: "补全本周目标" })]);
+    expect(sessionContinue).not.toHaveBeenCalled();
+    expect(rewindExecute).not.toHaveBeenCalled();
+    queue.clear("s1");
   });
 
   it("后台接续失败保留主回复的分支入口，不暴露重跑原问题的操作", () => {
@@ -860,6 +978,23 @@ describe("ChatView pause/yield/resume 闭环", () => {
     const jumpButton = screen.getByRole("button", { name: "回到最新消息" });
     fireEvent.click(jumpButton);
     await waitFor(() => expect(screen.queryByRole("button", { name: "回到最新消息" })).toBeNull());
+  });
+
+  it.each([true, false])("浏览历史时主动发送，受理结果为 %s", async (accepted) => {
+    let resolveSend!: (value: boolean) => void;
+    baseProps.onSend.mockImplementationOnce(() => new Promise<boolean>(resolve => { resolveSend = resolve; }));
+    renderChat();
+    sessionItem("对话目录");
+    fireEvent.click(within(screen.getByRole("dialog", { name: "历史提问" })).getByRole("button", { name: /hi/ }));
+    const jumpButton = screen.getByRole("button", { name: "回到最新消息" });
+    const input = screen.getByRole("textbox", { name: "输入问题或任务" });
+    fireEvent.change(input, { target: { value: "继续查询" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(baseProps.onSend).toHaveBeenCalledWith("继续查询", []);
+    expect(jumpButton).toBeVisible();
+    await act(async () => resolveSend(accepted));
+    expect(input).toHaveValue(accepted ? "" : "继续查询");
+    expect(jumpButton.isConnected).toBe(!accepted);
   });
 
   it("切换会话后清空历史提问浮层和旧查询", async () => {

@@ -130,10 +130,7 @@ fn for_each_jsonl_line_capped<R: BufRead>(
 /// filtering and the `target_prompt_index` cut, holding one classification per
 /// line instead of the lines. As in replay, an unparseable line classifies as
 /// [`RewindStep::Other`] (ending a user run) and is skipped later at parse.
-fn surviving_line_indexes<R: BufRead>(
-    reader: R,
-    target_prompt_index: usize,
-) -> io::Result<Vec<usize>> {
+fn surviving_line_indexes<R: BufRead>(reader: R, prompt_count: usize) -> io::Result<Vec<usize>> {
     struct LineRecord {
         index: usize,
         step: RewindStep,
@@ -145,7 +142,7 @@ fn surviving_line_indexes<R: BufRead>(
         Ok(ControlFlow::Continue(()))
     })?;
     let mut records = filter_rewind_by(records, |record| record.step);
-    let keep = truncate_for_prompt_by(&records, target_prompt_index, |record| record.step);
+    let keep = truncate_for_prompt_by(&records, prompt_count, |record| record.step);
     records.truncate(keep);
     Ok(records.into_iter().map(|record| record.index).collect())
 }
@@ -244,7 +241,7 @@ fn copy_updates_streaming(
     source: &Path,
     target: &Path,
     target_session_id: &acp::SessionId,
-    target_prompt_index: Option<usize>,
+    prompt_count: Option<usize>,
 ) -> io::Result<CopiedUpdates> {
     let mut writer = UpdateLineWriter::try_new(target, source, target_session_id)?;
     let mut file = match std::fs::File::open(source) {
@@ -253,15 +250,15 @@ fn copy_updates_streaming(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return writer.finish(),
         Err(error) => return Err(error),
     };
-    match target_prompt_index {
+    match prompt_count {
         None => {
             for_each_jsonl_line(BufReader::new(file), |_, line| {
                 writer.copy_line(line)?;
                 Ok(ControlFlow::Continue(()))
             })?;
         }
-        Some(target_idx) => {
-            let survivors = surviving_line_indexes(BufReader::new(&mut file), target_idx)?;
+        Some(count) => {
+            let survivors = surviving_line_indexes(BufReader::new(&mut file), count)?;
             file.seek(io::SeekFrom::Start(0))?;
             let mut survivors = survivors.into_iter().peekable();
             for_each_jsonl_line(BufReader::new(file), |index, line| {
@@ -297,7 +294,15 @@ impl JsonlStorageAdapter {
         let mut chat_to_copy: Vec<ConversationItem> =
             self.read_chat_history_sync(self.chat_file(source_info), chat_format_version)?;
 
-        if let Some(target_idx) = options.target_prompt_index {
+        let prompt_count = options
+            .target_prompt_index
+            .map(|index| {
+                index
+                    .checked_add(usize::from(!options.before_prompt))
+                    .ok_or_else(|| io::Error::other("历史轮次超出范围"))
+            })
+            .transpose()?;
+        if let Some(count) = prompt_count {
             let updates = self.updates_file(source_info);
             if options.fresh_title
                 && crate::session::helpers::replay::find_latest_compaction_checkpoint(&updates)?
@@ -308,9 +313,9 @@ impl JsonlStorageAdapter {
                 let replay = crate::session::helpers::replay::replay_to_prompt_with_context(
                     &updates,
                     &self.session_dir(source_info),
-                    target_idx + 1,
+                    count,
                 )?;
-                if replay.prompt_index_reached != target_idx + 1 {
+                if replay.prompt_index_reached != count {
                     return Err(io::Error::other(
                         "无法完整恢复所选历史轮次，请刷新会话后重试",
                     ));
@@ -334,8 +339,7 @@ impl JsonlStorageAdapter {
                     chat_to_copy = prefix;
                 }
             } else {
-                // +1: the cut keeps the target prompt inclusive.
-                let keep = conversation_truncate_for_prompt(&chat_to_copy, target_idx + 1);
+                let keep = conversation_truncate_for_prompt(&chat_to_copy, count);
                 chat_to_copy.truncate(keep);
             }
         }
@@ -379,7 +383,9 @@ impl JsonlStorageAdapter {
         }
 
         let title_source_prompt_index = if options.fresh_title {
-            Some(
+            Some(if options.before_prompt {
+                prompt_count.ok_or_else(|| io::Error::other("缺少编辑的历史轮次"))?
+            } else {
                 crate::session::persistence::title_recovery_scope::next_title_prompt_index(
                     options.target_prompt_index,
                     chat_to_copy.iter().filter_map(|item| match item {
@@ -388,8 +394,8 @@ impl JsonlStorageAdapter {
                         }
                         _ => None,
                     }),
-                )?,
-            )
+                )?
+            })
         } else {
             source_summary.title_source_prompt_index
         };
@@ -422,7 +428,7 @@ impl JsonlStorageAdapter {
                 &self.updates_file(source_info),
                 &self.updates_file(target_info),
                 &target_info.id,
-                options.target_prompt_index,
+                prompt_count,
             )?
         };
         if options.fresh_title && !options.copy_plan_state {

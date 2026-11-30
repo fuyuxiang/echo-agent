@@ -85,7 +85,7 @@ describe("unified compact process presentation", () => {
     const { container, rerender } = render(view());
     expect(container.querySelector(".execution-process--running")).not.toBeNull();
     expect(screen.queryByText("本轮没有生成回复")).toBeNull();
-    expect(screen.getByRole("button", { name: "other 读取应用界面 运行中" })).toBeVisible();
+    expect(screen.getByRole("button", { name: `${mode === "browser_use" ? "网页操作 读取网页" : "other 读取应用界面"} 运行中` })).toBeVisible();
     rerender(view("等待你批准操作"));
     expect(screen.getByRole("status")).toHaveTextContent("等待你批准操作");
     expect(container.querySelector(".execution-process--waiting")).not.toBeNull();
@@ -99,7 +99,7 @@ describe("unified compact process presentation", () => {
     expect(container.querySelector(".execution-process--attention")).not.toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("操作结果尚未确认");
     fireEvent.click(screen.getByRole("button", { name: /查看过程$/ }));
-    expect(screen.getByRole("button", { name: "other 读取应用界面 结果待确认" })).toBeVisible();
+    expect(screen.getByRole("button", { name: `${mode === "browser_use" ? "网页操作 读取网页" : "other 读取应用界面"} 结果待确认` })).toBeVisible();
     expect(container.querySelector(".toolcall--ok, .toolcall--run")).toBeNull();
   });
 
@@ -144,7 +144,7 @@ describe("unified compact process presentation", () => {
     expect(screen.getByText("正在生成回复")).toBeVisible();
     expect(container.querySelector(".execution-process--running")).not.toBeNull();
     expect(container.querySelector(".execution-process__title")).toHaveTextContent("正在生成回复");
-    expect(container.querySelector(".execution-process__live")).toBeNull();
+    expect(container.querySelector(".execution-process__live")).toBeVisible();
   });
 
   it("keeps native user waiting distinct from an idle operation timeout", () => {

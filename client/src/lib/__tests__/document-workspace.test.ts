@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DocumentSession, type EditableDocument } from '../document-workspace';
+import { DocumentSession, documentEditFromPrompt, documentEditPrompt, forgetDocumentSessions, refreshDocumentEdit, type EditableDocument } from '../document-workspace';
 import type { DocumentNode } from '../document-model';
 const native=vi.hoisted(()=>({invoke:vi.fn()}));
 vi.mock('@tauri-apps/api/core',()=>({invoke:native.invoke}));
@@ -19,6 +19,22 @@ beforeEach(()=>{
   });
 });
 afterEach(()=>{vi.clearAllTimers();vi.useRealTimers();});
+
+it('restores a document instruction from history and validates the selected passage against the current revision', async () => {
+  const context = { sessionId: 's', path: server.path, title: server.title, revision: 1, selectedText: '第一段\n第二段' };
+  const prompt = documentEditPrompt(context, '精简这两段');
+  expect(documentEditFromPrompt('s', `知识来源\n\n${prompt}`)).toEqual(context);
+  const quotedHeading = { ...context, selectedText: '第一段\n\n当前修改的文档：这是原文中的标题' };
+  expect(documentEditFromPrompt('s', documentEditPrompt(quotedHeading, '精简这两段'))).toEqual(quotedHeading);
+  expect(documentEditFromPrompt('s', '精简这两段')).toBeUndefined();
+  server = { ...server, revision: 2, exportedRevision: 2, document: {
+    type: 'doc', content: [...text('第一段').content!, ...text('第二段').content!],
+  } };
+  await expect(refreshDocumentEdit(context)).resolves.toEqual({ ...context, revision: 2 });
+  server = { ...server, revision: 3, exportedRevision: 3, document: text('选区已经被改写') };
+  await expect(refreshDocumentEdit(context)).rejects.toThrow('重新选择');
+  forgetDocumentSessions('s');
+});
 async function open(){const session=new DocumentSession('s',server.path);await vi.waitFor(()=>expect(session.snapshot().record?.revision).toBe(1));return session;}
 describe('document save and recovery workflow',()=>{
   it('exports the saved revision of a missing original without publishing or flushing a newer local draft',async()=>{

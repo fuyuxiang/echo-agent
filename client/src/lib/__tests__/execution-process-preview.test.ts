@@ -1,12 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { executionProgressText } from "../execution-process-preview";
+import { executionProgressEntries, previewExcerpt } from "../execution-process-preview";
 import type { MessagePart, ToolCallView } from "@/stores/session-store";
 
 const tool = (id: string, status: ToolCallView["status"] = "completed"): MessagePart => ({
   kind: "tool_call", toolCall: { toolCallId: id, kind: "read_file", title: id, status, content: [] },
 });
+const executionProgressText = (parts: MessagePart[]) =>
+  executionProgressEntries(parts).map(({ text }) => previewExcerpt(text)).filter(Boolean).pop() ?? "";
 
 describe("live execution preview", () => {
+  it("retains each public update and its source position without truncating Markdown", () => {
+    const first = "开始核对。\n\n- 第一个来源";
+    const second = "继续核对。".repeat(250);
+    expect(executionProgressEntries([
+      { kind: "text", phase: "commentary", text: first },
+      tool("read"),
+      { kind: "thought", text: "分析详情" },
+      { kind: "text", phase: "commentary", text: second },
+      { kind: "text", phase: "final_answer", text: "结果" },
+    ])).toEqual([{ index: 0, text: first }, { index: 3, text: second }]);
+  });
   it("同段进展保留结果与下一步的上下文", () => {
     expect(executionProgressText([{ kind: "text", text: "官方票价已核实。正在补齐开放时间。" }])).toBe("官方票价已核实。正在补齐开放时间。");
   });

@@ -30,6 +30,9 @@ pub struct ForkSessionRequest {
     pub new_model_id: Option<String>,
     #[serde(default)]
     pub target_prompt_index: Option<usize>,
+    /// Cut immediately before the identified turn when copying an edited prompt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before_prompt: bool,
     /// Desktop continuations start fresh execution state and generate their own title.
     #[serde(default)]
     pub fresh_continuation: bool,
@@ -173,6 +176,16 @@ pub async fn fork_session(
     auth_manager: Option<std::sync::Arc<crate::auth::AuthManager>>,
 ) -> io::Result<ForkSessionResponse> {
     let t0 = std::time::Instant::now();
+    if request.before_prompt
+        && (!request.fresh_continuation
+            || request.target_prompt_index.is_none()
+            || request
+                .source_prompt_id
+                .as_ref()
+                .is_none_or(|id| id.is_empty()))
+    {
+        return Err(io::Error::other("编辑接续缺少原轮次标识"));
+    }
 
     let root_dir = echo_agent_home();
     let storage = JsonlStorageAdapter::with_root(root_dir.clone());
@@ -202,6 +215,7 @@ pub async fn fork_session(
         parent_session_id: Some(request.source_session_id.clone()),
         new_model_id: request.new_model_id.clone(),
         target_prompt_index: request.target_prompt_index,
+        before_prompt: request.before_prompt,
         fresh_title: request.fresh_continuation,
         copy_plan_state: !request.fresh_continuation,
         copy_plan_mode_state: !request.fresh_continuation,

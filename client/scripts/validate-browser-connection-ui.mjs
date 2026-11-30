@@ -17,7 +17,8 @@ try {
     await panel.getByText('当前使用任务独立浏览器',{exact:true}).waitFor();
     await panel.getByRole('button',{name:'连接已登录浏览器',exact:true}).click();
     await panel.getByRole('textbox',{name:'浏览器连接地址',exact:true}).waitFor();
-    assert.match(await panel.textContent(),/网页自身的请求沿用原浏览器的网络权限/);
+    assert.match(await panel.textContent(),/扩展连接已登录的 Chrome 或 Edge 标签，并沿用原浏览器的网络权限/);
+    assert.match(await panel.textContent(),/页面自身的请求不受此开关限制/);
     assert.match(await panel.getByRole('checkbox').getAttribute('type'),/checkbox/);
     await panel.getByRole('button',{name:'使用会话内置浏览器',exact:true}).scrollIntoViewIfNeeded();
     assert.equal(await panel.evaluate(el=>el.scrollWidth>el.clientWidth+1),false,'connection settings overflow their column');

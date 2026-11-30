@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { Composer } from "../Composer";
 import * as agentClient from "@/lib/agent-client";
 
@@ -182,7 +183,8 @@ describe("Composer", () => {
     const onOpenSettings = vi.fn();
     render(<Composer {...base} apiReady={false} onOpenSettings={onOpenSettings} />);
     expect(screen.getByRole("textbox")).toBeDisabled();
-    fireEvent.click(screen.getByText(/请先在「设置 → 模型」检查可用模型和连接/));
+    expect(screen.getByRole("status")).toHaveTextContent("暂无可用模型");
+    fireEvent.click(screen.getByRole("button", { name: "打开模型设置" }));
     expect(onOpenSettings).toHaveBeenCalled();
   });
 
@@ -194,10 +196,13 @@ describe("Composer", () => {
     expect(screen.queryByText("请选择模型")).toBeNull();
   });
 
-  it("配置提示支持键盘打开设置", () => {
+  it("配置按钮支持键盘打开设置", async () => {
     const onOpenSettings = vi.fn();
     render(<Composer {...base} apiReady={false} onOpenSettings={onOpenSettings} />);
-    fireEvent.keyDown(screen.getByRole("button", { name: "请先在「设置 → 模型」检查可用模型和连接" }), { key: "Enter" });
+    const user = userEvent.setup();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "打开模型设置" })).toHaveFocus();
+    await user.keyboard("{Enter}");
     expect(onOpenSettings).toHaveBeenCalledOnce();
   });
 

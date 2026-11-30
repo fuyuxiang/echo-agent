@@ -70,7 +70,7 @@ describe("compact process and actionable result notices", () => {
   });
   it("历史缺少结束时间不把现在与旧开始时间的差伪装成执行耗时", () => {
     render(<ThemeProvider><MessageItem message={{ ...failed, completedAt: undefined }} streaming={false} /></ThemeProvider>);
-    expect(screen.getByRole("button", { name: "查看过程" })).toHaveTextContent(/^过程$/);
+    expect(screen.getByRole("button", { name: "查看过程" })).toHaveTextContent(/^执行记录$/);
   });
   it("缺权限在对应回复说明影响并打开设置，不提供重复执行入口", () => {
     const settings = vi.fn();

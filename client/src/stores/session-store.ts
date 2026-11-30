@@ -1639,7 +1639,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
             || !tr.messages.slice(userIndex + 1).some((message) => message.role === "assistant"
               && message.promptId === updatePromptId)) return tr;
           const messages = [...tr.messages];
-          messages[userIndex] = { ...user, promptIndex: chunk.promptIndex,
+          messages[userIndex] = { ...user, promptIndex: chunk.promptIndex, promptId: updatePromptId,
             agentText: chunk.agentText ?? user.agentText,
             attachments: mergePaths(user.attachments, chunk.attachments),
             sentAt: user.sentAt ?? chunk.sentAt };

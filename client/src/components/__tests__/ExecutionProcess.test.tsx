@@ -23,7 +23,7 @@ describe("assistant execution process", () => {
     expect(screen.getByText("语义索引正在后台生成")).toBeVisible();
   });
 
-  it("直接展示当前公开进展，旧阶段仍可在记录中找回", () => {
+  it("按事件顺序显示最近的公开进展，展开后保留各阶段的全文", () => {
     const initial: ChatMessage = { id: "stage-matched-progress", role: "assistant", complete: false, parts: [
       { kind: "text", text: "已经拿到官方票价。", streamId: "1" }, tool("tickets"),
       { kind: "text", text: "继续核对索道信息。\n\n票价已核实，正在读取官方开放时间。", streamId: "2" }, tool("hours", "in_progress", "2"),
@@ -33,11 +33,15 @@ describe("assistant execution process", () => {
     const entry = screen.getByRole("button", { name: /正在读取项目文件.*展开过程/ });
     expect(entry).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByLabelText("当前阶段进展")).toHaveTextContent("票价已核实，正在读取官方开放时间。");
-    expect(screen.queryByText("已经拿到官方票价。")).toBeNull();
+    expect(Array.from(screen.getByRole("list", { name: "执行进展" }).children, row => row.textContent)).toEqual([
+      "已经拿到官方票价。", expect.stringContaining("tickets"),
+      expect.stringContaining("继续核对索道信息。"), expect.stringContaining("hours"),
+    ]);
     fireEvent.click(entry);
     expect(container.querySelectorAll(".execution-process__stage")).toHaveLength(2);
     expect(container.querySelectorAll(".toolcall")).toHaveLength(2);
     expect(container.querySelector(".execution-process__body")).toHaveTextContent("已经拿到官方票价。");
+    expect(container.querySelector(".execution-process__body")).toHaveTextContent("继续核对索道信息。");
     rerender(view(initial, "等待你批准操作"));
     expect(screen.getByRole("status")).toHaveTextContent("等待你批准操作");
     expect(container.querySelector(".execution-process__stage--current")).toHaveAttribute("data-stage-state", "等待确认");
@@ -66,12 +70,12 @@ describe("assistant execution process", () => {
     expect(screen.getByLabelText("当前阶段进展")).toHaveTextContent(commentary.text);
     expect(entry).not.toHaveTextContent(commentary.text);
     expect(entry.querySelector(".waiting-indicator")).toBeNull();
-    expect(screen.getByRole("list", { name: "最近执行进展" })).toBeVisible();
+    expect(screen.getByRole("list", { name: "执行进展" })).toBeVisible();
 
     const completedSearch = { ...search, toolCall: { ...search.toolCall, status: "completed" as const } };
     rerender(view([thought, commentary, completedSearch], true));
     expect(entry).toHaveTextContent("已检索资料");
-    expect(screen.queryByText(commentary.text)).toBeNull();
+    expect(screen.getByText(commentary.text)).toBeVisible();
     rerender(view([thought, commentary, completedSearch], true, false, true));
     expect(entry).toHaveTextContent("正在生成回复");
 
@@ -88,7 +92,7 @@ describe("assistant execution process", () => {
     const view = (parts: ChatMessage["parts"]) => <ThemeProvider><ExecutionProcess active parts={parts} onOpenTool={onOpenTool} /></ThemeProvider>;
     const { container, rerender } = render(view([tool("focused", "in_progress"), tool("second")]));
     expect(screen.queryByRole("region", { name: "执行过程详情" })).toBeNull();
-    expect(screen.getByRole("list", { name: "最近执行进展" }).children).toHaveLength(2);
+    expect(screen.getByRole("list", { name: "执行进展" }).children).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: / · (展开|查看|收起)过程$/ }));
     expect(container.querySelector(".execution-process__footer")).toBeNull();
     const target = screen.getByRole("button", { name: "read focused 运行中" });
@@ -190,7 +194,7 @@ describe("assistant execution process", () => {
     expect(screen.getAllByRole("status")).toHaveLength(1);
     expect(screen.getByRole("status")).toHaveTextContent("正在生成回复");
     expect(container.querySelector(".msg__writing")).toBeNull();
-    expect(screen.queryByLabelText("当前阶段进展")).toBeNull();
+    expect(screen.getByLabelText("当前阶段进展")).toHaveTextContent("核对资料。");
     rerender(view({ ...message, complete: true, stopReason: "end_turn" }));
     expect(screen.getByRole("status")).toHaveTextContent("本次处理已结束");
     expect(screen.queryByLabelText("当前阶段进展")).toBeNull();
@@ -449,7 +453,7 @@ describe("assistant execution process", () => {
     );
     expect(screen.getByText("这是正式答案的第一部分。")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: /正在生成回复/ }))
-      .toHaveAttribute("aria-expanded", "false"));
+      .toHaveAttribute("aria-expanded", "true"));
   });
 
   it("规划文本之后继续思考和并行工具时保持运行中与默认展开", () => {
@@ -489,7 +493,7 @@ describe("assistant execution process", () => {
     expect(container.querySelector(".execution-process--running")).toBeInTheDocument();
   });
 
-  it("所有工具完成也需等真正的尾部答复才自动折叠过程", async () => {
+  it("工具已完成且正在生成答复时仍保留过程，收到回合终态后再折叠", async () => {
     const preface: ChatMessage = {
       id: "preface-before-finished-tool",
       role: "assistant", complete: false,
@@ -509,8 +513,12 @@ describe("assistant execution process", () => {
       ...preface.parts, { kind: "text", text: "这是工具完成后的最终答复。" },
     ] }} streaming /></ThemeProvider>);
     expect(screen.getByText("这是工具完成后的最终答复。")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole("button", { name: /正在生成回复/ })).toHaveAttribute("aria-expanded", "false"));
+    await waitFor(() => expect(screen.getByRole("button", { name: /正在生成回复/ })).toHaveAttribute("aria-expanded", "true"));
     expect(container.querySelector(".execution-process--running")).toBeInTheDocument();
+    rerender(<ThemeProvider><MessageItem autoExpandProcess message={{ ...preface, complete: true, stopReason: "end_turn", parts: [
+      ...preface.parts, { kind: "text", text: "这是工具完成后的最终答复。" },
+    ] }} streaming={false} /></ThemeProvider>);
+    expect(screen.getByRole("button", { name: /查看过程$/ })).toHaveAttribute("aria-expanded", "false");
   });
 
   it("已有文本之后的新思考不被当作最终答复，用户选择保持不变", () => {
@@ -645,7 +653,7 @@ describe("assistant execution process", () => {
     expect(container.querySelector(".execution-process__outcome-detail")).toBeNull();
     const header = screen.getByRole("button", { name: "查看过程" });
     expect(header).toHaveAttribute("aria-expanded","false");
-    expect(header).toHaveTextContent(/^过程$/);
+    expect(header).toHaveTextContent(/^执行记录$/);
     fireEvent.click(header);
     expect(screen.getByText(/1 次中间失败已由后续同一操作的重试恢复/)).toBeVisible();
     fireEvent.click(screen.getByRole("button",{name:/web_fetch .*失败/}));

@@ -39,6 +39,13 @@ vi.mock("../ChatView", () => ({ ChatView: (props: ComponentProps<typeof import("
   <button onClick={() => {const id=useSessionStore.getState().sessionId; if(id) void props.onPrepareRetry?.(id);}}>预检重试</button>
   <button onClick={() => void props.onForked?.("fork", "source", "/workspace")}>接收真实fork结果</button>
   <button onClick={() => void props.onSend("继续分叉")}>分叉下一轮</button>
+  <button onClick={() => {
+    const sessionId = useSessionStore.getState().sessionId;
+    if (!sessionId) return;
+    const recoveryQueueItemId = useMessageQueueStore.getState().enqueue(sessionId, "已保存的编辑稿", ["/workspace/report.md"], undefined, "paused");
+    void props.onRetrySend?.({ sessionId, kind: "edit", displayText: "旧显示文本", promptText: "旧提示",
+      attachments: [], recoveryQueueItemId, branchCwd: "/workspace" });
+  }}>发送接续编辑稿</button>
   <button onClick={() => void props.onClientSlashCommand?.({ name: "flush", args: "" })}>提取任务记忆</button>
   <button onClick={() => void props.onClientSlashCommand?.({ name: "dream", args: "" })}>整理任务记忆</button>
   <button onClick={() => void props.onClientSlashCommand?.({ name: "remember", args: `workspace ${"🧠工作偏好".repeat(25)}` })}>记住长文本</button>
@@ -70,6 +77,7 @@ import App from "@/App";
 import * as client from "@/lib/agent-client";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useSessionStore } from "@/stores/session-store";
+import { useMessageQueueStore } from "@/stores/message-queue-store";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
 
 const catalog = [
@@ -275,6 +283,23 @@ describe("App deletion feedback", () => {
 });
 
 describe("project fork continuation", () => {
+  it("发送认领的编辑稿，原对话保留，派发结果未知时暂停新对话的队列", async () => {
+    await start();
+    completeFork();
+    await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe("fork"));
+    vi.mocked(client.agentSend).mockRejectedValueOnce(new Error("派发结果未知"));
+    useMessageQueueStore.getState().clear("fork");
+    fireEvent.click(screen.getByRole("button", { name: "发送接续编辑稿" }));
+    await waitFor(() => expect(client.agentSend).toHaveBeenCalledWith("fork", "已保存的编辑稿",
+      ["/workspace/report.md"], "已保存的编辑稿", expect.any(String)));
+    await waitFor(() => expect(useMessageQueueStore.getState().getQueue("fork")).toEqual([
+      expect.objectContaining({ status: "paused", recovery: "uncertain", text: "已保存的编辑稿" }),
+    ]));
+    expect(useSessionStore.getState().transcripts.source?.messages).toEqual([
+      expect.objectContaining({ id: "original-user" }),
+    ]);
+    useMessageQueueStore.getState().clear("fork");
+  });
   it("首次回放期间再次打开同一接续会话，保留共同加载成功的历史", async () => {
     await start();
     let finish!: (model: string) => void;

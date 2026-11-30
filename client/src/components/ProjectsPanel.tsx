@@ -16,6 +16,7 @@ import { modelChoiceLabel } from "@/lib/model-presentation";
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type ReactNode,
@@ -28,7 +29,7 @@ import { CapabilitySearch, CapabilityEmptyState } from "./experts-panel/shared/C
 import { ManagementToolbar } from "./PageToolbar";
 import { flushProjectPersistence, useProjectsStore, type ProjectMeta, type ProjectTab, type RefItem } from "@/stores/projects-store";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { FolderOpen } from "lucide-react";
+import { ChevronRight, FolderOpen } from "lucide-react";
 import {
   TEMPLATE_OPTIONS,
   getTemplate,
@@ -442,7 +443,7 @@ export function ProjectsPanel({
               const visibility = shared ? `已共享 · ${PROJECT_ROLE_LABELS[shared.role] ?? "成员"}`
                 : sharedId ? "已共享 · 本机记录" : "仅自己";
               return <ProjectCard key={key} name={name} local={local} visibility={visibility}
-                description={shared?.goal || local?.description || local?.instructions || "集中管理任务、资料与交付成果"}
+                description={shared?.goal || local?.description || local?.instructions}
                 onEnter={() => enter()} onStart={start} opening={attempt?.opening}
                 connectionNotice={attempt?.error ? <ProjectConnectionNotice error={attempt.error} openingProject
                   loading={attempt.opening} onRetry={() => enter(attempt.focusDraft)} onOpenOrganization={onOpenOrganization} /> : undefined}
@@ -516,7 +517,7 @@ function ProjectCard({
   connectionNotice,
 }: {
   name: string;
-  description: string;
+  description?: string;
   visibility: string;
   local?: ProjectMeta;
   onEnter: () => void;
@@ -528,24 +529,29 @@ function ProjectCard({
   opening?: boolean;
   connectionNotice?: ReactNode;
 }) {
+  const detailsId = useId();
   return (
     <ResourceRow className={connectionNotice ? "project-card2 project-card2--connection-notice" : "project-card2"}>
-      <button type="button" className="project-card2__main resource-row__main" disabled={opening} onClick={onEnter}>
+      <button type="button" className="project-card2__main resource-row__main" disabled={opening} onClick={onEnter}
+        aria-busy={opening} aria-label={`${opening ? "正在连接" : "打开项目"} ${name}`} aria-describedby={detailsId}>
         <ResourceIcon><ProjectGlyph /></ResourceIcon>
         <span className="project-card2__body">
           <span className="project-card2__name resource-row__title">{name}</span>
-          <span className="resource-row__description resource-clamp">{description}</span>
-          <span className="resource-row__meta">
-            <span>{visibility}</span>
-            {local && <><span>{local.tasks.length} 个任务</span><span>{local.assets.length} 份资料</span></>}
+          <span id={detailsId}>
+            {description && <span className="resource-row__description resource-clamp">{description}</span>}
+            <span className="resource-row__meta">
+              <span>{visibility}</span>
+              {local && <><span>{local.tasks.length} 个任务</span><span>{local.assets.length} 份资料</span></>}
+            </span>
+            {local && <span className="project-card2__sub resource-row__meta">{addedLabel(local.createdAt)}</span>}
           </span>
-          {local && <span className="project-card2__sub resource-row__meta">{addedLabel(local.createdAt)}</span>}
+        </span>
+        <span className="project-card2__open-indicator" aria-hidden="true">
+          {opening ? "正在连接…" : <ChevronRight size={16} />}
         </span>
       </button>
-      <div className="resource-row__actions">
-        <button type="button" className="capability-button" onClick={onEnter} disabled={opening} aria-busy={opening}
-          aria-label={`${opening ? "正在连接" : "打开项目"} ${name}`}>{opening ? "正在连接…" : "进入项目"}</button>
-        {(onStart || onRename || onDelete || onDeleteShared) && <ActionMenu label={`${name} 更多操作`} menuLabel={`${name} 操作菜单`}
+      {(onStart || onRename || onDelete || onDeleteShared) && <div className="resource-row__actions">
+        <ActionMenu label={`${name} 更多操作`} menuLabel={`${name} 操作菜单`}
           trigger={<MoreDotsIcon size="sm" />} triggerClassName="resource-more" busy={opening}
           menuClassName="topbar-actions__menu resource-menu">
           {({ close, triggerRef }) => <>
@@ -561,8 +567,8 @@ function ProjectCard({
             {onDeleteShared && <button type="button" role="menuitem" className="topbar-actions__item resource-action--danger"
               onClick={() => { close(true); onDeleteShared(triggerRef.current); }}>删除共享项目</button>}
           </>}
-        </ActionMenu>}
-      </div>
+        </ActionMenu>
+      </div>}
       {connectionNotice && <div className="project-card2__feedback">{connectionNotice}</div>}
     </ResourceRow>
   );

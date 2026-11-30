@@ -76,7 +76,7 @@ describe("MessageItem user attachments", () => {
   it("在原消息中编辑，发送时保留原有附件", async () => {
     const onSendEdit = vi.fn();
     renderMessage(onSendEdit);
-    fireEvent.click(screen.getByRole("button", { name: "编辑后作为新消息发送" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑消息" }));
     const field = screen.getByRole("textbox", { name: "编辑消息内容" });
     expect(field).toHaveValue("请优化这份方案");
     expect(field).toHaveFocus();
@@ -93,7 +93,7 @@ describe("MessageItem user attachments", () => {
   it("失败时保留编辑内容，取消后恢复消息和焦点", async () => {
     const onSendEdit = vi.fn().mockResolvedValue(false);
     renderMessage(onSendEdit);
-    fireEvent.click(screen.getByRole("button", { name: "编辑后作为新消息发送" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑消息" }));
     const field = screen.getByRole("textbox", { name: "编辑消息内容" });
     fireEvent.change(field, { target: { value: "还需要核对数据" } });
     fireEvent.keyDown(field, { key: "Enter", ctrlKey: true, isComposing: true });
@@ -103,7 +103,7 @@ describe("MessageItem user attachments", () => {
     expect(field).toHaveValue("还需要核对数据");
     fireEvent.keyDown(field, { key: "Escape" });
     expect(screen.getByText("请优化这份方案")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "编辑后作为新消息发送" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "编辑消息" })).toHaveFocus();
   });
 
   it("图片附件懒加载缩略图，点击后预览原图", async () => {

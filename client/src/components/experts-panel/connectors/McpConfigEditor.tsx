@@ -133,16 +133,16 @@ export function McpConfigEditor({
       {dialog}
   </>;
   const actions = <>
-    <button type="button" className={embedded ? "capability-button" : "um-btn um-btn--grey"} onClick={doBack} disabled={saving}>取消</button>
+    {embedded ? <button type="button" className="capability-button" disabled={saving} onClick={doBack}>
+      <ChevronLeftIcon size="sm" /><span>返回连接器列表</span>
+    </button> : <button type="button" className="um-btn um-btn--grey" onClick={doBack} disabled={saving}>取消</button>}
     <button type="button" className={embedded ? "capability-button capability-button--primary" : "um-btn um-btn--primary"}
       disabled={!hasChanges || saving || loading || Boolean(loadError)} onClick={() => void doSave()}>
       {saving ? "保存中…" : "保存"}
     </button>
   </>;
-  if (embedded) return <CapabilityPage title="配置连接器" className="capability-page--connector-editor" actions={actions}
-    summary={<button type="button" className="mcp-editor-back" disabled={saving} onClick={doBack}>
-      <ChevronLeftIcon size="sm" /><span>返回连接器列表</span>
-    </button>}>
+  if (embedded) return <CapabilityPage title="配置连接器" className="capability-page--connector-editor"
+    description="保存后会立即应用到活动任务。" actions={actions}>
     {contentBody}
   </CapabilityPage>;
 

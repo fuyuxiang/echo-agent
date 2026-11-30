@@ -4,6 +4,7 @@ import type { MessagePart, ToolCallView } from "@/stores/session-store";
 
 export interface ExecutionActivity {
   id: string;
+  index: number;
   tools: ToolCallView[];
   renderer: ToolRenderer;
   label: string;
@@ -58,14 +59,15 @@ const groupLabels: Partial<Record<ToolRenderer, string>> = { read: "文件读取
 
 /** Only adjacent, confirmed operations of the same kind may be summarized.
  * The full record is untouched, including repeats, retries and commentary. */
-export function executionActivities(parts: MessagePart[], heldActivities: readonly ExecutionActivity[] = []): ExecutionActivity[] {
+export function executionActivities(parts: MessagePart[], heldActivities: readonly ExecutionActivity[] = [],
+  shownWhileRunning?: ReadonlySet<string>): ExecutionActivity[] {
   const activities: ExecutionActivity[] = [];
   // Preserve the identity and membership of rows being read. Their receipts
   // still update, while new calls remain free to form their own groups.
   const heldByTool = new Map(heldActivities.flatMap(activity => activity.tools.map(tool => [tool.toolCallId, activity] as const)));
   const retained = new Map<string, ExecutionActivity>();
   let previousKey: string | undefined;
-  for (const part of parts) {
+  for (const [index, part] of parts.entries()) {
     if (part.kind !== "tool_call") {
       if (part.text.trim()) previousKey = undefined;
       continue;
@@ -75,7 +77,7 @@ export function executionActivities(parts: MessagePart[], heldActivities: readon
     if (held) {
       let activity = retained.get(held.id);
       if (!activity) {
-        activity = { ...held, tools: [] };
+        activity = { ...held, index, tools: [] };
         retained.set(held.id, activity);
         activities.push(activity);
       }
@@ -87,7 +89,7 @@ export function executionActivities(parts: MessagePart[], heldActivities: readon
     const outcome = computerOutcome(tool);
     const operation = operationKey(tool);
     const groupable = renderer === "read" ? /^(read_file|read)$/.test(operation) : Boolean(groupLabels[renderer]);
-    const key = tool.status === "completed" && !tool.documentProgress && !outcome
+    const key = tool.status === "completed" && !shownWhileRunning?.has(tool.toolCallId) && !tool.documentProgress && !outcome
       && groupable && !isToolDiscovery(tool) ? operation : undefined;
     const previous = activities[activities.length - 1];
     if (key && key === previousKey && previous?.renderer === renderer) {
@@ -95,7 +97,7 @@ export function executionActivities(parts: MessagePart[], heldActivities: readon
       // Count actual calls, rather than claiming distinct files or web results.
       previous.label = `${groupLabels[renderer]} · ${previous.tools.length} 次操作`;
     } else {
-      activities.push({ id: tool.toolCallId, tools: [tool], renderer, label: executionActivityLabel(tool) });
+      activities.push({ id: tool.toolCallId, index, tools: [tool], renderer, label: executionActivityLabel(tool) });
     }
     previousKey = key;
   }

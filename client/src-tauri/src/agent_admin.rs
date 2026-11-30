@@ -1720,7 +1720,10 @@ async fn request_rewind(
         crate::meta::read_state()
             .session_continuations
             .get(session_id)
-            .is_some_and(|origin| target <= origin.prompt_index)
+            .is_some_and(|origin| {
+                target < origin.prompt_index
+                    || !origin.before_prompt && target == origin.prompt_index
+            })
     }) {
         return Err("继承的历史仅供查看，请返回原对话回溯，或从该位置接续新对话".into());
     }

@@ -48,19 +48,20 @@ export function continuationTargets(messages: ChatMessage[]): Map<string, Contin
 /** Missing prompt ids on old transcripts fall back to their saved turn count. */
 export function inheritedMessageIds(messages: ChatMessage[], origin?: SessionContinuation): Set<string> {
   const ids = new Set<string>();
-  if (!origin) return ids;
+  if (!origin || origin.inheritedTurnCount === 0) return ids;
+  const lastInherited = origin.promptIndex - Number(Boolean(origin.beforePrompt));
   let turn = 0;
   let inherited = true;
   let boundarySeen = false;
   for (const message of messages) {
     if (message.role === "user") turn += 1;
     const nativeIndex = message.promptIndex;
-    if (validPromptIndex(nativeIndex)) inherited = nativeIndex <= origin.promptIndex;
+    if (validPromptIndex(nativeIndex)) inherited = nativeIndex <= lastInherited;
     else if (message.role === "user") inherited = !boundarySeen && turn <= origin.inheritedTurnCount;
     if (inherited) ids.add(message.id);
     // Native turn counts include hidden wakes. Once the source boundary was
     // seen, a new optimistic human message cannot be part of copied history.
-    if (validPromptIndex(nativeIndex) && nativeIndex >= origin.promptIndex
+    if (validPromptIndex(nativeIndex) && nativeIndex >= lastInherited
       || origin.promptId && message.promptId === origin.promptId) boundarySeen = true;
   }
   return ids;

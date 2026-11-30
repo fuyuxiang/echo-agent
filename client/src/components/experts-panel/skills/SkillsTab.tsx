@@ -293,7 +293,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, cwd }: Props) {
           <div className="capability-loading" role="status">正在读取已安装技能…</div>
         ) : error && skills.length === 0 ? null : skills.length === 0 ? (
           <CapabilityEmptyState icon={<PuzzlePieceIcon size="lg" />} title="还没有已安装的技能"
-            description="点击「添加技能」安装本地技能，或在组织页面安装共享技能" />
+            description="支持本地文件，也可从组织页面安装共享技能" />
         ) : visible.length === 0 ? (
           <CapabilityEmptyState icon={<PuzzlePieceIcon size="lg" />} title={`没有找到与「${search}」匹配的技能`} onClear={() => setSearch("")} />
         ) : (

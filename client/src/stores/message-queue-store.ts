@@ -30,6 +30,12 @@ export interface QueueTerminalPolicy {
   failed: boolean;
 }
 
+export interface PendingConversationEdit {
+  requestId: string;
+  targetPromptIndex: number;
+  sourcePromptId: string;
+}
+
 export interface QueueItem {
   /** 稳定 id(用于 React key 与操作寻址)。 */
   id: string;
@@ -38,6 +44,7 @@ export interface QueueItem {
   /** Local paths that must travel with this queued prompt. */
   attachments?: string[];
   documentEdit?: DocumentEditContext;
+  pendingConversationEdit?: PendingConversationEdit;
   status: QueueItemStatus;
   recovery?: "queued" | "uncertain" | "failed";
   sendError?: string;
@@ -54,11 +61,14 @@ type StoredQueueMap = Record<string, Array<QueueItem & { coding?: unknown }>>;
 interface QueueState {
   queues: QueueMap;
   /** 入队一条(追加到末尾,默认 queued)。返回新 item 的 id。 */
-  enqueue: (sessionId: string, text: string, attachments?: string[], documentEdit?: DocumentEditContext) => string;
+  enqueue: (sessionId: string, text: string, attachments?: string[], documentEdit?: DocumentEditContext, status?: EditableQueueItemStatus,
+    pendingConversationEdit?: PendingConversationEdit) => string;
   /** 编辑某条文本。 */
-  update: (sessionId: string, id: string, text: string) => boolean;
+  update: (sessionId: string, id: string, text: string, attachments?: string[]) => boolean;
   /** 删除某条。 */
   remove: (sessionId: string, id: string) => boolean;
+  /** Move an undispatched edit to its newly created conversation in one write. */
+  moveConversationEdit: (from: string, to: string, id: string) => boolean;
   /** 移动某条到新位置(0-based)。越界则 clamp。 */
   reorder: (sessionId: string, from: number, to: number) => boolean;
   /** 暂停 / 恢复。 */
@@ -69,7 +79,7 @@ interface QueueState {
    *  dispatch the same long-running request twice. */
   claimNext: (sessionId: string, promptId?: string) => QueueItem | null;
   /** Atomically reserve a specific row selected by the user. */
-  claimById: (sessionId: string, id: string, promptId: string) => QueueItem | null;
+  claimById: (sessionId: string, id: string, promptId: string, status?: EditableQueueItemStatus) => QueueItem | null;
   /** Native admission, scoped by both session and prompt; never inferred from an optimistic bubble. */
   acknowledgePrompt: (sessionId: string, promptId: string) => void;
   /** Settle the exact row owned by a terminal Agent event. Consumed items
@@ -104,6 +114,10 @@ function validQueues(value: unknown): value is StoredQueueMap {
       isRetiredQueueRow(sessionId, item) || (item && typeof item.id === "string" && typeof item.text === "string"
       && ["queued", "paused", "sending", "accepted"].includes(item.status) && Number.isFinite(item.createdAt)
       && (item.promptId === undefined || typeof item.promptId === "string")
+      && (item.pendingConversationEdit === undefined || (item.pendingConversationEdit && item.status === "paused" && !item.documentEdit
+        && typeof item.pendingConversationEdit.requestId === "string" && item.pendingConversationEdit.requestId.length > 0
+        && typeof item.pendingConversationEdit.sourcePromptId === "string" && item.pendingConversationEdit.sourcePromptId.length > 0
+        && Number.isSafeInteger(item.pendingConversationEdit.targetPromptIndex) && item.pendingConversationEdit.targetPromptIndex >= 0))
       && (item.documentEdit === undefined || (item.documentEdit
         && item.documentEdit.sessionId === sessionId
         && typeof item.documentEdit.path === "string" && item.documentEdit.path.length > 0
@@ -147,16 +161,18 @@ function commitQueues(queues: QueueMap, set: (state: { queues: QueueMap }) => vo
 
 export const useMessageQueueStore = create<QueueState>((set, get) => ({
   queues: restoredQueues(),
-  enqueue: (sessionId, text, attachments = [], documentEdit) => {
+  enqueue: (sessionId, text, attachments = [], documentEdit, status = "queued", pendingConversationEdit) => {
     if (sessionId.startsWith("coding:")) throw new Error("旧版队列已归档");
     if (documentEdit && documentEdit.sessionId !== sessionId) throw new Error("文档修改上下文与任务不一致");
+    if (pendingConversationEdit && (documentEdit || status !== "paused")) throw new Error("新对话编辑稿需要先完成转入");
     const id = newId();
     const item: QueueItem = {
       id,
       text,
       attachments: [...new Set(attachments)],
       ...(documentEdit ? {documentEdit} : {}),
-      status: "queued",
+      ...(pendingConversationEdit ? {pendingConversationEdit} : {}),
+      status,
       createdAt: Date.now(),
     };
     const queues = { ...get().queues, [sessionId]: [...queueOf(get().queues, sessionId), item] };
@@ -164,12 +180,13 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
     set({ queues });
     return id;
   },
-  update: (sessionId, id, text) => {
+  update: (sessionId, id, text, attachments) => {
     const { queues } = get();
     const q = queueOf(queues, sessionId);
     if (!q.some((it) => it.id === id)) return true;
     if (q.some(it => it.id === id && isQueueItemInFlight(it))) return false;
-    return commitQueues({ ...queues, [sessionId]: q.map((it) => it.id === id ? { ...it, text } : it) }, set);
+    return commitQueues({ ...queues, [sessionId]: q.map((it) => it.id === id
+      ? { ...it, text, ...(attachments ? { attachments: [...new Set(attachments)] } : {}) } : it) }, set);
   },
   remove: (sessionId, id) => {
     const q = queueOf(get().queues, sessionId);
@@ -180,6 +197,18 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
     if (next.length === 0) delete queues[sessionId];
     else queues[sessionId] = next;
     return commitQueues(queues, set);
+  },
+  moveConversationEdit: (from, to, id) => {
+    const { queues } = get();
+    const original = queueOf(queues, from);
+    const target = queueOf(queues, to);
+    const item = original.find(row => row.id === id);
+    if (from === to || target.some(row => row.id === id) || item?.pendingConversationEdit?.requestId !== to
+      || item.status !== "paused" || item.recovery === "uncertain" || item.recovery === "failed") return false;
+    const next = { ...queues, [from]: original.filter(row => row.id !== id),
+      [to]: [...target, { ...item, pendingConversationEdit: undefined, recovery: undefined }] };
+    if (!next[from].length) delete next[from];
+    return commitQueues(next, set);
   },
   reorder: (sessionId, from, to) => {
     const { queues } = get();
@@ -197,7 +226,7 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
     const { queues } = get();
     const q = queueOf(queues, sessionId);
     if (!q.some((it) => it.id === id)) return true;
-    if (q.some(it => it.id === id && isQueueItemInFlight(it))) return false;
+    if (q.some(it => it.id === id && (isQueueItemInFlight(it) || it.pendingConversationEdit))) return false;
     return commitQueues({ ...queues, [sessionId]: q.map((it) => it.id === id
       ? { ...it, status, promptId: undefined, recovery: undefined, sendError: undefined } : it) }, set);
   },
@@ -205,7 +234,7 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
     let claimed: QueueItem | null = null;
     set((s) => {
       const q = queueOf(s.queues, sessionId);
-      const idx = q.findIndex((it) => it.status === "queued");
+      const idx = q.findIndex((it) => it.status === "queued" && !it.pendingConversationEdit);
       if (idx === -1) return s;
       const next = [...q];
       claimed = { ...next[idx], status: "sending", ...(promptId ? { promptId } : {}) };
@@ -215,11 +244,11 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
     });
     return claimed;
   },
-  claimById: (sessionId, id, promptId) => {
+  claimById: (sessionId, id, promptId, status = "queued") => {
     let claimed: QueueItem | null = null;
     set((s) => {
       const q = queueOf(s.queues, sessionId);
-      const idx = q.findIndex((it) => it.id === id && it.status === "queued");
+      const idx = q.findIndex((it) => it.id === id && it.status === status && !it.pendingConversationEdit);
       if (idx === -1) return s;
       const next = [...q];
       claimed = { ...next[idx], status: "sending", promptId };

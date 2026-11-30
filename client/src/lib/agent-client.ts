@@ -1603,6 +1603,7 @@ export interface ContinuationRequest {
   requestId: string;
   targetPromptIndex?: number;
   sourcePromptId?: string;
+  beforePrompt?: boolean;
 }
 export interface ContinuationResult { session: SessionSummary; warnings: string[]; }
 const pendingContinuations = new Map<string, Promise<ContinuationResult>>();
@@ -1618,6 +1619,7 @@ export function sessionContinue(sessionId: string, cwd: string, request: Continu
     sessionId, cwd, requestId: request.requestId,
     targetPromptIndex: request.targetPromptIndex ?? null,
     sourcePromptId: request.sourcePromptId ?? null,
+    ...(request.beforePrompt ? { beforePrompt: true } : {}),
   }).finally(() => { if (pendingContinuations.get(sessionId) === promise) {
     pendingContinuations.delete(sessionId);
     useContinuationStore.getState().setPending(sessionId,false);

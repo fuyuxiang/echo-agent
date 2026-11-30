@@ -15,7 +15,7 @@
 .project-section__title {
   font-size: var(--echo-content-title-size);
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: 0;
 }
 .resources-panel__search-input,
 .um-search-input {
@@ -47,6 +47,19 @@
   transform: none;
   border-color: var(--ui-brand-line);
   box-shadow: none;
+}
+
+.project-card2__body { flex: 1; }
+.project-card2__open-indicator {
+  display: inline-flex;
+  flex: none;
+  color: var(--echo-text-medium);
+  font-size: var(--echo-caption-size);
+}
+
+.project-management :is(.project-card2, .resource-template) .resource-icon {
+  background: var(--echo-surface-conversation);
+  color: var(--echo-icon-secondary);
 }
 
 .project-card2__glyph {

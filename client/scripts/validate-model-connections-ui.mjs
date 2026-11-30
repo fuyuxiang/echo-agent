@@ -52,20 +52,20 @@ try {
     await page.screenshot({ path: join(output, `failure-${width}-${theme}.png`) });
     await row.hover();
     await test.click();
-    await row.getByRole("status").filter({ hasText: /[0-9]+\.[0-9]s/ }).waitFor();
+    await row.getByRole("status").filter({ hasText: /[0-9]+\.[0-9] 秒/ }).waitFor();
     const success = await row.getByRole("status").textContent();
-    assert.match(success, /([0-9]+\.[0-9])s/);
-    assert.ok(Number(success.match(/([0-9]+\.[0-9])s/)[1]) >= 1.1);
+    assert.match(success, /([0-9]+\.[0-9]) 秒/);
+    assert.ok(Number(success.match(/([0-9]+\.[0-9]) 秒/)[1]) >= 1.1);
     assert.doesNotMatch(await row.textContent(), /429/);
     for (const [connection, name, providerId, modelId] of [["研发团队", "团队模型", "test-org", "team-a"]]) {
       const team = page.getByRole("region", { name: connection, exact: true });
       await team.locator(".provider-card__model").first().hover();
       await team.getByRole("button", { name: `测试模型 ${name}`, exact: true }).click();
-      await team.getByRole("status").filter({ hasText: /[0-9.]+s|不足 0\.1s/ }).waitFor();
+      await team.getByRole("status").filter({ hasText: /[0-9]+\.[0-9] 秒/ }).waitFor();
       assert.equal(await team.getByRole("button", { name: `编辑模型 ${name}`, exact: true }).count(), 0);
       assert.ok(await page.evaluate(({providerId,modelId}) => window.modelTestCalls.some(call => call.providerId === providerId && call.modelId === modelId), {providerId,modelId}));
     }
-    assert.match(await row.getByRole("status").textContent(), /[0-9.]+s|不足 0\.1s/);
+    assert.match(await row.getByRole("status").textContent(), /[0-9]+\.[0-9] 秒/);
     const layout = await page.locator(".model-connections").evaluate(root => ({
       fits: root.scrollWidth <= root.clientWidth + 1,
       pageFits: document.documentElement.scrollWidth <= innerWidth + 1,
