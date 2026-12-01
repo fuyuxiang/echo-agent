@@ -1,7 +1,7 @@
 import type { ChatMessage, ToolCallView } from "@/stores/session-store";
 import type { DiffContent } from "@/lib/types";
 import { isOfficeCreateTool, officeReceiptFromToolCall } from "@/lib/document-export";
-import { artifactFileKey, artifactFilePath } from "./artifact-file-key";
+import { artifactFileKey, artifactFilePath, isWindowsArtifactPath } from "./artifact-file-key";
 
 /** A file produced by a successful tool call in the current transcript. */
 export interface SessionArtifact {
@@ -49,19 +49,19 @@ export function collectSessionArtifacts(messages: ChatMessage[], cwd?: string, c
         return !previous?.producedAt || (producedAt !== undefined && producedAt >= previous.producedAt);
       };
       if (isDeletionTool(tc)) {
-        for (const path of extractSourcePaths(tc, ["Delete", "Remove", "Unlink"])) {
+        for (const path of extractSourcePaths(tc, cwd, ["Delete", "Remove", "Unlink"])) {
           const key = artifactFileKey(path, cwd);
           if (supersedes(key)) byPath.delete(key);
         }
         continue;
       }
       if (isMoveTool(tc)) {
-        for (const path of extractSourcePaths(tc)) {
+        for (const path of extractSourcePaths(tc, cwd)) {
           const key = artifactFileKey(path, cwd);
           if (supersedes(key)) byPath.delete(key);
         }
       }
-      for (const path of extractPathsFromToolCall(tc)) {
+      for (const path of extractPathsFromToolCall(tc, cwd)) {
         const key = artifactFileKey(path, cwd);
         if (!supersedes(key)) continue;
         byPath.set(key, {
@@ -82,15 +82,19 @@ export function collectSessionArtifacts(messages: ChatMessage[], cwd?: string, c
   return Array.from(byPath.values());
 }
 
-function extractPathsFromToolCall(tc: ToolCallView): string[] {
-  const out = new Set<string>();
+function extractPathsFromToolCall(tc: ToolCallView, cwd?: string): string[] {
+  const out = new Map<string, string>();
+  const add = (path: string) => {
+    const key = artifactFileKey(path, cwd);
+    if (!out.has(key)) out.set(key, path);
+  };
 
   // The bundled Office tool returns a structured receipt after the native
   // worker has validated and committed the file. Its input has no path.
   if (isOfficeCreateTool(tc)) {
     const receipt = officeReceiptFromToolCall(tc);
-    if (receipt && looksLikePath(receipt.path)) out.add(receipt.path);
-    return [...out];
+    if (receipt && looksLikePath(receipt.path, cwd)) add(receipt.path);
+    return [...out.values()];
   }
 
   // A declared read/delete operation is never a viewable output, even if a
@@ -100,15 +104,15 @@ function extractPathsFromToolCall(tc: ToolCallView): string[] {
   for (const c of tc.content) {
     if (c.type === "diff") {
       const d = c as DiffContent;
-      if (d.diff?.path && looksLikePath(d.diff.path)) out.add(d.diff.path);
+      if (d.diff?.path && looksLikePath(d.diff.path, cwd)) add(d.diff.path);
     }
   }
 
   // Diffs are semantic proof of a write. For all other fields, be
   // conservative: shell/read/search tools often carry paths but do not expose
   // a reliable machine-readable output manifest.
-  if (isCommandTool(tc.kind)) return [...out];
-  if (!isOutputProducingTool(tc)) return [...out];
+  if (isCommandTool(tc.kind)) return [...out.values()];
+  if (!isOutputProducingTool(tc)) return [...out.values()];
 
   // Write-like tool inputs may carry their destination in one of these fields.
   if (tc.rawInput && typeof tc.rawInput === "object") {
@@ -121,7 +125,7 @@ function extractPathsFromToolCall(tc: ToolCallView): string[] {
       ];
     for (const key of destinationKeys) {
       const v = o[key];
-      if (typeof v === "string" && looksLikePath(v)) out.add(v);
+      if (typeof v === "string" && looksLikePath(v, cwd)) add(v);
     }
     // Explicit output arrays are safe; generic `files`/`paths` arrays are
     // commonly source inputs and must not be promoted to artifacts.
@@ -129,7 +133,7 @@ function extractPathsFromToolCall(tc: ToolCallView): string[] {
       const v = o[key];
       if (Array.isArray(v)) {
         for (const item of v) {
-          if (typeof item === "string" && looksLikePath(item)) out.add(item);
+          if (typeof item === "string" && looksLikePath(item, cwd)) add(item);
         }
       }
     }
@@ -143,11 +147,11 @@ function extractPathsFromToolCall(tc: ToolCallView): string[] {
     ]);
     if (m?.[1]) {
       const candidate = cleanTitlePath(m[1]);
-      if (looksLikePath(candidate)) out.add(candidate);
+      if (looksLikePath(candidate, cwd)) add(candidate);
     }
   }
 
-  return [...out];
+  return [...out.values()];
 }
 
 const READ_ONLY_TOOL = /(?:^|[_\s-])(read|open|view|list|search|find|grep|glob|stat|inspect|browse)(?:$|[_\s-])/i;
@@ -194,26 +198,26 @@ function isTransferTool(tc: ToolCallView): boolean {
     || /^(?:copy|move|rename)$/i.test(tc.title.trim().split(/\s+/, 1)[0] ?? "");
 }
 
-function extractSourcePaths(tc: ToolCallView, titleActions: string[] = []): string[] {
+function extractSourcePaths(tc: ToolCallView, cwd?: string, titleActions: string[] = []): string[] {
   const paths = new Set<string>();
   if (tc.rawInput && typeof tc.rawInput === "object") {
     const input = tc.rawInput as Record<string, unknown>;
     for (const key of ["path", "file", "file_path", "filepath", "source", "src", "from"]) {
       const value = input[key];
-      if (typeof value === "string" && looksLikePath(value)) paths.add(value);
+      if (typeof value === "string" && looksLikePath(value, cwd)) paths.add(value);
     }
     for (const key of ["paths", "files", "sources"]) {
       const value = input[key];
       if (!Array.isArray(value)) continue;
       for (const item of value) {
-        if (typeof item === "string" && looksLikePath(item)) paths.add(item);
+        if (typeof item === "string" && looksLikePath(item, cwd)) paths.add(item);
       }
     }
   }
   const titlePath = extractTitlePath(tc.title, titleActions);
   if (titlePath?.[1]) {
     const candidate = cleanTitlePath(titlePath[1]);
-    if (looksLikePath(candidate)) paths.add(candidate);
+    if (looksLikePath(candidate, cwd)) paths.add(candidate);
   }
   return [...paths];
 }
@@ -245,9 +249,10 @@ export function mergeSessionArtifacts(items: SessionArtifact[], cwd?: string): S
   return [...byPath.values()];
 }
 
-function looksLikePath(s: string): boolean {
-  if (!s || s.length < 2 || s.length > 512) return false;
-  if (s.includes("\n")) return false;
+function looksLikePath(s: string, cwd?: string): boolean {
+  if (!s || s.length < 2 || s.length > 32_767 || s.includes("\n")) return false;
+  const resolved = artifactFilePath(s, cwd);
+  if (isWindowsArtifactPath(resolved) ? resolved.length > 32_767 : s.length > 512) return false;
   // Windows drive, UNC, unix absolute, home, or relative with extension/slash
   return (
     /^[A-Za-z]:[\\/]/.test(s) ||

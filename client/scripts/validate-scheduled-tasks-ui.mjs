@@ -390,6 +390,48 @@ try {
   await legacyEditor.waitFor({ state: "hidden" });
   assert.deepEqual(await legacy.evaluate(() => window.scheduledReview.snapshot().tasks.find(task => task.id === "news").cwds), ["/review/Reports,2026"]);
   await legacy.close();
+  for (const [width, theme] of [[1280, "light"], [1024, "dark"]]) {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?theme=${theme}&unreadReview`);
+    const more = page.getByRole("button", { name: /更多/ });
+    const moreDot = more.locator(".sidebar__automation-status");
+    await moreDot.waitFor();
+    const moreBounds = await moreDot.boundingBox();
+    assert(moreBounds && moreBounds.width === moreBounds.height && moreBounds.width > 0);
+    await more.hover();
+    const nav = page.getByRole("menuitem", { name: "定时任务" });
+    const dot = nav.locator(".sidebar__automation-status");
+    await dot.waitFor();
+    const bounds = await dot.boundingBox();
+    assert(bounds && bounds.width === bounds.height && bounds.width > 0);
+    assert.equal(await nav.getAttribute("aria-description"), "有未读的定时任务完成结果");
+    await nav.screenshot({ path: join(output, `unread-run-${width}-${theme}.png`) });
+    await nav.focus();
+    await page.keyboard.press("Enter");
+    await page.mouse.move(width - 10, 790);
+    await nav.waitFor({ state: "hidden" });
+    const unreadHeading = page.getByText("未读运行结果", { exact: true });
+    await unreadHeading.waitFor();
+    assert(await unreadHeading.evaluate(element => element === document.activeElement));
+    const unreadRun = page.locator(".atm-inbox-row").filter({ has: page.getByText("未读", { exact: true }) });
+    await unreadRun.waitFor();
+    if (theme === "dark") {
+      await unreadRun.hover();
+      await unreadRun.getByRole("button", { name: "归档", exact: true }).click();
+      assert.equal(await page.evaluate(() => window.scheduledReview.snapshot().records[0].archived), true);
+      assert.equal(await page.evaluate(() => window.scheduledReview.calls.filter(call => call.command === "notification_mark_read").length), 0);
+    } else {
+      await unreadRun.click();
+      await page.getByRole("heading", { name: "今日简报", exact: true }).waitFor();
+      await page.getByRole("button", { name: "运行记录", exact: true }).click();
+      assert.equal(await page.evaluate(() => window.scheduledReview.calls.filter(call => call.command === "notification_mark_read").length), 1);
+    }
+    await page.getByText("没有未读的运行结果", { exact: true }).waitFor();
+    await moreDot.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "查看全部记录", exact: true }).click();
+    await page.locator(".atm-inbox-row").waitFor();
+    await page.close();
+  }
   writeFileSync(
     join(output, "evidence.json"),
     JSON.stringify(evidence, null, 2),

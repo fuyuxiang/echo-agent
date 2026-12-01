@@ -4,8 +4,59 @@ import {
   findToolCall,
 } from "../session-artifacts";
 import type { ChatMessage } from "@/stores/session-store";
+import { artifactFileKey, artifactFilePath } from "../artifact-file-key";
 
 describe("session-artifacts", () => {
+  it.each([
+    String.raw`\\?\C:\项目`,
+    String.raw`\\?\UNC\server\share\项目`,
+  ])("joins relative output paths with Windows separators under %s", (cwd) => {
+    const [artifact] = collectSessionArtifacts([
+      toolMessage("edit", "Write file", "completed", { path: "./结果/report.txt" }),
+    ], cwd);
+    expect(artifact.path).toBe(`${cwd}\\结果\\report.txt`);
+    expect(artifact.id).toBe(artifactFileKey(artifact.path));
+    expect(artifactFilePath(`${cwd}/结果/report.txt`)).toBe(artifact.path);
+    expect(artifactFilePath("C:result.txt", cwd)).toBe("C:result.txt");
+  });
+
+  it("keeps a structured Windows output path beyond the old path-length limit", () => {
+    const path = `${String.raw`\\?\C:\work`}\\${"nested-directory\\".repeat(30)}result.txt`;
+    expect(path.length).toBeGreaterThan(512);
+    const message = toolMessage("edit", "Write file", "completed");
+    const part = message.parts[0];
+    if (part.kind === "tool_call") part.toolCall.content = [{ type: "diff", diff: { path, old: "", new: "result" } }];
+    expect(collectSessionArtifacts([message])[0]?.path).toBe(path);
+  });
+
+  it.each([String.raw`\\?\C:\work`, String.raw`\\?\UNC\host\share\work`])(
+    "keeps equivalent absolute and relative long paths under %s",
+    (cwd) => {
+      const relative = `${"nested-directory\\".repeat(32)}result.txt`;
+      const absolute = artifactFilePath(relative, cwd);
+      expect(relative.length).toBeGreaterThan(512);
+      const written = toolMessage("write", "Write file", "completed", { path: relative });
+      const absoluteWritten = toolMessage("write", "Write file", "completed", { path: absolute.replaceAll("\\", "/") });
+      const removed = toolMessage("delete", "Delete file", "completed", { path: relative });
+      expect(collectSessionArtifacts([written, absoluteWritten], cwd)).toEqual([expect.objectContaining({ path: absolute })]);
+      expect(collectSessionArtifacts([absoluteWritten, removed], cwd)).toEqual([]);
+      expect(collectSessionArtifacts([written], "/work")).toEqual([]);
+    },
+  );
+
+  it("preserves the structured path when arguments describe the same Windows output", () => {
+    const cwd = String.raw`\\?\C:\项目`;
+    const path = String.raw`C:\项目\结果.txt`;
+    const message = toolMessage("edit", "Write file", "completed", { path: "结果.txt" });
+    const part = message.parts[0];
+    if (part.kind === "tool_call") part.toolCall.content = [{ type: "diff", diff: { path, old: "", new: "result" } }];
+    expect(collectSessionArtifacts([message], cwd)).toEqual([expect.objectContaining({ path })]);
+    expect(artifactFileKey(String.raw`\\?\UNC\server\share\结果.txt`))
+      .toBe(artifactFileKey(String.raw`\\server\share\结果.txt`));
+    expect(artifactFileKey(String.raw`\\?\C:\项目\结果.txt.`)).not.toBe(artifactFileKey(path));
+    expect(artifactFileKey(String.raw`\\?\C:\项目\子目录\..\结果.txt`)).not.toBe(artifactFileKey(path));
+  });
+
   it("registers only validated Office tool receipts as output files", () => {
     const good = toolMessage("mcp_tool", "office_create", "completed");
     const bad = toolMessage("mcp_tool", "office_create", "completed");

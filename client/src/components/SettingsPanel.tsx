@@ -191,7 +191,7 @@ export function SettingsPanel({
   onRestoreSession?: (sessionId: string, archived: boolean, cwd?: string) => Promise<void>;
   onDeleteSession?: (sessionId: string, cwd?: string) => Promise<void>;
   onOpenSession?: (sessionId: string, cwd?: string) => void | Promise<void>;
-  onOpenAutomation?: (automationId: string) => void | Promise<void>;
+  onOpenAutomation?: (automationId: string, recordId?: string) => void | Promise<void>;
   onOpenOrganization?: () => void;
   onToast?: (message: string) => void;
 }) {

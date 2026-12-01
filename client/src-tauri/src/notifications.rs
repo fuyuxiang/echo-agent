@@ -633,6 +633,9 @@ pub struct NotifyMessage {
     pub request_id: Option<String>,
     #[serde(default)]
     pub automation_id: Option<String>,
+    /// Set by the scheduler for desktop navigation. Never part of a channel payload.
+    #[serde(skip)]
+    pub automation_record_id: Option<String>,
     #[serde(default)]
     pub notification_id: Option<u64>,
     /// Generic title used on the desktop when task titles are hidden.
@@ -650,6 +653,23 @@ pub struct NotificationOpen {
     pub session_id: Option<String>,
     pub request_id: Option<String>,
     pub automation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automation_record_id: Option<String>,
+}
+
+impl From<&NotifyMessage> for NotificationOpen {
+    fn from(message: &NotifyMessage) -> Self {
+        Self {
+            id: message
+                .notification_id
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| uuid::Uuid::now_v7().to_string()),
+            session_id: message.session_id.clone(),
+            request_id: message.request_id.clone(),
+            automation_id: message.automation_id.clone(),
+            automation_record_id: message.automation_record_id.clone(),
+        }
+    }
 }
 
 static PENDING_OPENS: OnceLock<Mutex<VecDeque<NotificationOpen>>> = OnceLock::new();
@@ -1106,6 +1126,7 @@ fn normalize_message(message: NotifyMessage) -> NotifyMessage {
         }),
         request_id: message.request_id,
         automation_id: message.automation_id,
+        automation_record_id: message.automation_record_id,
         notification_id: message.notification_id,
         hidden_title: message.hidden_title.map(|title| normalize_title(&title)),
         background_only: message.background_only,
@@ -1158,15 +1179,7 @@ async fn show_desktop_notification(app: &AppHandle, message: &NotifyMessage) -> 
             .show()
             .map_err(|error| format!("system notification: {error}"));
     }
-    let target = NotificationOpen {
-        id: message
-            .notification_id
-            .map(|id| id.to_string())
-            .unwrap_or_else(|| uuid::Uuid::now_v7().to_string()),
-        session_id: message.session_id.clone(),
-        request_id: message.request_id.clone(),
-        automation_id: message.automation_id.clone(),
-    };
+    let target = NotificationOpen::from(message);
     let app = app.clone();
     // Acknowledge OS submission before reporting success. Waiting for a click
     // stays on the blocking worker and never holds up task completion.
@@ -1582,6 +1595,7 @@ mod tests {
             session_id: Some("session-1".into()),
             request_id: Some("permission-2".into()),
             automation_id: None,
+            automation_record_id: None,
         });
         drop(pending);
 
@@ -1590,6 +1604,26 @@ mod tests {
         assert_eq!(opens[0].session_id.as_deref(), Some("session-1"));
         assert_eq!(opens[0].request_id.as_deref(), Some("permission-2"));
         assert!(notification_take_pending_opens().is_empty());
+    }
+
+    #[test]
+    fn desktop_automation_click_keeps_the_run_without_the_inbox() {
+        let message = normalize_message(NotifyMessage {
+            title: "Result".into(),
+            notification_id: Some(42),
+            session_id: Some("reused-session".into()),
+            automation_id: Some("automation-1".into()),
+            automation_record_id: Some("run-7".into()),
+            ..Default::default()
+        });
+        assert!(serde_json::to_value(&message)
+            .unwrap()
+            .get("automationRecordId")
+            .is_none());
+        let target = serde_json::to_value(NotificationOpen::from(&message)).unwrap();
+        assert_eq!(target["id"], "42");
+        assert_eq!(target["automationId"], "automation-1");
+        assert_eq!(target["automationRecordId"], "run-7");
     }
 
     #[test]

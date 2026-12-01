@@ -377,6 +377,45 @@ describe("ToolSidePanel navigation collapse", () => {
     expect(screen.queryByRole("button", { name: "用系统应用打开" })).not.toBeInTheDocument();
   });
 
+  it("offers a reload for a missing original without sending an OS request", async () => {
+    const path = String.raw`\\?\C:\work\result.txt`;
+    let exists = false;
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === "read_text_file") {
+        if (!exists) throw new Error("路径不存在：result.txt");
+        return "restored text";
+      }
+      if (command === "path_stat") return { absolute: path, kind: "missing", exists: false };
+      return undefined;
+    });
+    renderPanel("artifacts", [artifact(path)]);
+    fireEvent.click(screen.getByRole("button", { name: /^result\.txt/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("路径不存在");
+    expect(screen.queryByRole("button", { name: "用系统应用打开" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "更多文件操作" }));
+    expect(screen.getByRole("menuitem", { name: "复制文件路径" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "在文件夹中显示" })).not.toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    exists = true;
+    fireEvent.click(screen.getByRole("button", { name: "重新读取文件" }));
+    expect(await screen.findByText("restored text")).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith("open_path", expect.anything());
+  });
+
+  it("allows OS fallback when an authorized file exists and the app cannot read the preview", async () => {
+    const path = "C:\\work\\result.txt";
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === "read_text_file") throw new Error("暂时无法读取内容");
+      if (command === "path_stat") return { absolute: path, kind: "file", exists: true };
+      return undefined;
+    });
+    renderPanel("artifacts", [artifact(path)]);
+    fireEvent.click(screen.getByRole("button", { name: /^result\.txt/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法读取内容");
+    fireEvent.click(screen.getByRole("button", { name: "用系统应用打开" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_path", expect.objectContaining({ path })));
+  });
+
   it("retries the preview after the user authorizes the exact external file", async () => {
     let textReads = 0;
     vi.mocked(invoke).mockImplementation(async (command) => {

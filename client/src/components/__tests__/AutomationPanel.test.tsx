@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { AutomationPanel } from "../AutomationPanel";
 import { automationEditorDirty, useAutomationEditorStore } from "@/stores/automation-editor-store";
 import { AutomationPermissionConfirmDialog } from "../automation/AutomationPermissionConfirmDialog";
-import type { AutomationSnapshot } from "@/lib/types";
+import type { AutomationSnapshot, NotificationEntry } from "@/lib/types";
 import { ModelManagementContext } from "@/lib/model-management";
 
 // ---- mock Tauri IPC 层 ----
@@ -39,6 +39,8 @@ vi.mock("@/lib/agent-client", () => ({
   skillsList: vi.fn(async () => []),
   agentsList: vi.fn(async () => []),
   mcpList: vi.fn(async () => []),
+  notificationList: vi.fn(async () => []),
+  notificationMarkRead: vi.fn(async () => {}),
   flattenModels: vi.fn((catalog: { models?: unknown[] }) => catalog.models ?? []),
   filterModelsByRuntimeCatalog: vi.fn((options: unknown[]) => options),
 }));
@@ -60,6 +62,8 @@ import {
   automationsSnapshot,
   desktopPreferencesGet,
   mcpList,
+  notificationList,
+  notificationMarkRead,
   providersList,
   skillsList,
 } from "@/lib/agent-client";
@@ -91,6 +95,8 @@ beforeEach(() => {
   vi.mocked(skillsList).mockReset().mockResolvedValue([]);
   vi.mocked(agentsList).mockReset().mockResolvedValue([]);
   vi.mocked(mcpList).mockReset().mockResolvedValue([]);
+  vi.mocked(notificationList).mockReset().mockResolvedValue([]);
+  vi.mocked(notificationMarkRead).mockReset().mockResolvedValue(undefined);
 });
 
 function openAdvanced() {
@@ -458,13 +464,13 @@ describe("自动化编辑流程与通知导航", () => {
 
   it("通知打开目标记录且保留草稿，用户可恢复编辑，重复通知仍可重新导航", async () => {
     beginRunnableEditor(); useAutomationEditorStore.getState().setDraft(d => d && ({ ...d, name: "保留的输入" }));
-    const { rerender } = render(<AutomationPanel notificationAutomationId="job-b" notificationAutomationSequence={1} />);
+    const { rerender } = render(<AutomationPanel navigation={{ kind: "task", automationId: "job-b", sequence: 1 }} />);
     expect(await screen.findByRole("heading", { name: "最近运行结果" })).toBeInTheDocument();
     expect(screen.getByRole("status", { name: "保留的自动化草稿" })).toHaveTextContent("保留的输入");
     expect(screen.getByText("未找到关联任务或运行记录，可能已被删除或清理。")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
     expect(screen.getByDisplayValue("保留的输入")).toBeInTheDocument();
-    rerender(<AutomationPanel notificationAutomationId="job-b" notificationAutomationSequence={2} />);
+    rerender(<AutomationPanel navigation={{ kind: "task", automationId: "job-b", sequence: 2 }} />);
     expect(screen.getByRole("heading", { name: "最近运行结果" })).toBeInTheDocument();
     expect(automationsSave).not.toHaveBeenCalled();
   });
@@ -880,6 +886,99 @@ describe("AutomationPanel（有任务/有记录）", () => {
     pushToWeChat: false,
     createdAt: new Date().toISOString(),
   };
+
+  it("打开通知指定的运行，结果可读后才清除该次未读状态", async () => {
+    const old = { id: "old", automationId: baseAutomation.id, automationName: baseAutomation.name,
+      status: "success", sessionId: "reused", archived: false, startedAt: "2026-10-01T00:00:00Z" };
+    const recent = { ...old, id: "new", startedAt: "2026-10-02T00:00:00Z" };
+    snapshot = { automations: [baseAutomation], records: [recent, old] };
+    const oldEntry: NotificationEntry = { id: 11, automationId: old.automationId, dedupeKey: "automation-terminal:old",
+      kind: "session_complete", at: old.startedAt, title: "已完成", severity: "info", read: false };
+    let releaseFirstRead!: (entries: NotificationEntry[]) => void;
+    vi.mocked(notificationList)
+      .mockImplementationOnce(() => new Promise(resolve => { releaseFirstRead = resolve; }))
+      .mockResolvedValue([{ ...oldEntry, id: 12, dedupeKey: "automation-terminal:new" }, oldEntry]);
+    let finish!: (result: Awaited<ReturnType<typeof automationRunResult>>) => void;
+    vi.mocked(automationRunResult).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+
+    const view = (refreshSignal: number) => <AutomationPanel
+      navigation={{ kind: "task", automationId: old.automationId, recordId: old.id, sequence: 1 }} refreshSignal={refreshSignal} />;
+    const { rerender } = render(view(0));
+    await waitFor(() => expect(automationRunResult).toHaveBeenCalledWith(old.id));
+    expect(notificationMarkRead).not.toHaveBeenCalled();
+    await act(async () => finish({ text: "指定运行结果", truncated: false }));
+    expect(await screen.findByText("指定运行结果")).toBeVisible();
+    await waitFor(() => expect(notificationList).toHaveBeenCalledTimes(1));
+    rerender(view(1));
+    await act(async () => releaseFirstRead([]));
+    await waitFor(() => expect(notificationMarkRead).toHaveBeenCalledExactlyOnceWith(oldEntry.id));
+    expect(automationRunResult).not.toHaveBeenCalledWith(recent.id);
+  });
+
+  it("保留运行中预览，等终态请求成功后才标记已读", async () => {
+    const run = { id: "live", automationId: baseAutomation.id, automationName: baseAutomation.name,
+      status: "running", sessionId: "reused", archived: false, startedAt: "2026-10-01T00:00:00Z" };
+    snapshot = { automations: [baseAutomation], records: [run] };
+    vi.mocked(automationRunResult).mockResolvedValue({ text: "正在整理资料", truncated: false });
+    const view = (refreshSignal: number) => <AutomationPanel
+      navigation={{ kind: "task", automationId: run.automationId, recordId: run.id, sequence: 1 }} refreshSignal={refreshSignal} />;
+    const { rerender } = render(view(0));
+    expect(await screen.findByText("正在整理资料")).toBeVisible();
+    const entry: NotificationEntry = { id: 23, automationId: run.automationId, dedupeKey: "automation-terminal:live",
+      kind: "session_complete", at: run.startedAt, title: "已完成", severity: "info", read: false };
+    vi.mocked(notificationList).mockResolvedValue([entry]);
+    let finish!: (result: Awaited<ReturnType<typeof automationRunResult>>) => void;
+    vi.mocked(automationRunResult).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    snapshot = { ...snapshot, records: [{ ...run, status: "success", finishedAt: "2026-10-01T00:00:01Z" }] };
+    rerender(view(1));
+    expect(await screen.findByText("正在读取最终结果…")).toBeVisible();
+    expect(screen.getByText("正在整理资料")).toBeVisible();
+    expect(notificationMarkRead).not.toHaveBeenCalled();
+    await act(async () => finish({ text: "最终运行结果", truncated: false }));
+    expect(await screen.findByText("最终运行结果")).toBeVisible();
+    await waitFor(() => expect(notificationMarkRead).toHaveBeenCalledExactlyOnceWith(entry.id));
+  });
+
+  it("指定运行已删除时说明原因，并让用户主动选择其他运行", async () => {
+    const remaining = { id: "remaining", automationId: baseAutomation.id, automationName: baseAutomation.name,
+      status: "success", sessionId: "reused", archived: false, startedAt: "2026-10-02T00:00:00Z" };
+    snapshot = { automations: [baseAutomation], records: [remaining] };
+    vi.mocked(automationRunResult).mockResolvedValue({ text: "另一轮的结果", truncated: false });
+    render(<AutomationPanel navigation={{
+      kind: "task", automationId: remaining.automationId, recordId: "deleted", sequence: 1,
+    }} />);
+    expect(await screen.findByText("这次运行已被删除或暂时无法查看。")).toBeVisible();
+    expect(automationRunResult).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "查看运行历史" }));
+    expect(screen.getByRole("heading", { name: /运行历史/ })).toHaveFocus();
+    fireEvent.click(within(screen.getByRole("region", { name: "运行历史" })).getByRole("button", { name: /已完成/ }));
+    expect(await screen.findByText("另一轮的结果")).toBeVisible();
+  });
+
+  it("未读入口只列出待查看的记录，查看后返回仍能找到其他未读", async () => {
+    const first = { id: "run-1", automationId: baseAutomation.id, automationName: "日报",
+      status: "success", archived: false, startedAt: "2026-10-01T00:00:00Z" };
+    const second = { ...first, id: "run-2", automationId: "weekly", automationName: "周报" };
+    const archived = { ...first, id: "archived", automationName: "旧记录", archived: true };
+    snapshot = { automations: [baseAutomation], records: [first, second, archived] };
+    vi.mocked(notificationList).mockResolvedValue([first, second, archived].map((record, index) => ({
+      id: index + 1, automationId: record.automationId, dedupeKey: `automation-terminal:${record.id}`,
+      kind: "session_complete", at: record.startedAt, title: "已完成", severity: "info", read: false,
+    })));
+
+    const { rerender } = render(<AutomationPanel navigation={{ kind: "unread", sequence: 1 }} />);
+    expect(await screen.findByText("日报")).toBeVisible();
+    expect(screen.getAllByText("未读")).toHaveLength(2);
+    expect(screen.queryByText("旧记录")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /日报.*未读/ }));
+    await waitFor(() => expect(notificationMarkRead).toHaveBeenCalledExactlyOnceWith(1));
+    fireEvent.click(screen.getByRole("button", { name: "运行记录" }));
+    expect(screen.queryByText("日报")).not.toBeInTheDocument();
+    expect(screen.getByText("周报")).toBeVisible();
+    expect(screen.getByText("未读运行结果")).toHaveFocus();
+    rerender(<AutomationPanel />);
+    expect(screen.getByRole("tab", { name: "任务" })).toHaveAttribute("aria-selected", "true");
+  });
 
   it("危险操作确认弹窗默认聚焦取消、圈定 Tab 并在 Escape 后恢复触发器", async () => {
     snapshot = { automations: [baseAutomation], records: [] };

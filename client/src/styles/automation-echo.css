@@ -459,6 +459,11 @@
 }
 .atm-row-main { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 28%; }
 .atm-row-main-inbox { max-width: 50%; }
+.atm-row-unread {
+  flex: none;
+  color: var(--echo-text-medium);
+  font-size: .75rem;
+}
 .atm-row-meta {
   display: flex;
   align-items: center;

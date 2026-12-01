@@ -2016,6 +2016,7 @@ pub(crate) fn publish_automation_completion(app: &AppHandle, completion: Automat
                             },
                             session_id: completion.event.session_id.clone(),
                             automation_id: Some(completion.event.automation_id.clone()),
+                            automation_record_id: Some(record_id.clone()),
                             notification_id: fact.local_notification_id,
                             hidden_title: Some("自动化运行结果".into()),
                             ..Default::default()

@@ -58,7 +58,7 @@ beforeEach(() => {
   mocks.register.mockReset().mockReturnValue({ id: "copy", path: record.path });
   mocks.invoke.mockReset().mockImplementation(async (command, args) => {
     if (command === "read_text_file") return base.content;
-    if (command === "path_stat") return { absolute: args.path };
+    if (command === "path_stat") return { path: args.path, absolute: args.path, exists: true, kind: "file" };
     return [];
   });
 });
@@ -69,9 +69,9 @@ describe("document actions after navigation", () => {
     const session = sessionFor(draft);
     const opened = { document: draft, path: record.path, fileSha256: "", byteSize: 0, sourceMissing: true };
     Object.assign(session.snapshot(), { opened, draft: markdownToDocument("# 未保存的内容") });
-    mocks.invoke.mockImplementation(async (command) => {
+    mocks.invoke.mockImplementation(async (command, args) => {
       if (command === "session_export_authorize") throw new Error("导出文件已移动、删除或内容已变化");
-      if (command === "path_stat") throw new Error("路径不存在");
+      if (command === "path_stat") return { path: args.path, absolute: args.path, exists: false, kind: "missing" };
       if (command === "document_workspace_open") return opened;
       return null;
     });

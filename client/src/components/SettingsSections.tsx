@@ -1,4 +1,5 @@
 import { Select } from "@/components/Select";
+import { automationNotificationRunId } from "@/lib/automation-notifications";
 import { PageHeading } from "./PageHeading";
 /**
  * Settings 面板的各个真实分区。
@@ -1032,7 +1033,7 @@ export function NotificationCenterSettingsPanel({
   onClose,
 }: {
   onOpenSession?: (sessionId: string) => void | Promise<void>;
-  onOpenAutomation?: (automationId: string) => void | Promise<void>;
+  onOpenAutomation?: (automationId: string, recordId?: string) => void | Promise<void>;
   onToast?: (message: string) => void;
   onClose?: () => void;
 }) {
@@ -1131,17 +1132,24 @@ export function NotificationCenterSettingsPanel({
     }
   };
 
-  const openRelatedAutomation = async (automationId: string, notificationId: number) => {
-    if (!onOpenAutomation) return;
+  const openRelatedAutomation = async (entry: NotificationEntry) => {
+    if (!onOpenAutomation || !entry.automationId) return;
     setSessionOpenError(null);
     try {
-      await onOpenAutomation(automationId);
-      void notificationMarkRead(notificationId).catch(() => {});
+      const runId = automationNotificationRunId(entry);
+      if (runId) await onOpenAutomation(entry.automationId, runId);
+      else {
+        await onOpenAutomation(entry.automationId);
+        void notificationMarkRead(entry.id).catch(() => {});
+      }
       onClose?.();
     } catch (openError) {
       setSessionOpenError(String(openError).replace(/^Error:\s*/, ""));
     }
   };
+
+  const opensAutomationResult = (entry: NotificationEntry) => Boolean(onOpenAutomation && entry.automationId
+    && (!entry.sessionId || automationNotificationRunId(entry)));
 
   const filtered = entries.filter(
     (entry) => matchesNotificationFilter(entry, filter),
@@ -1234,7 +1242,7 @@ export function NotificationCenterSettingsPanel({
                 ) : <p className="notification-row__description">{entry.body}</p>)}
                 <div className="notification-row__meta">
                   <span>{formatTime(entry.at)}</span>
-                  {entry.sessionId && (
+                  {entry.sessionId && !opensAutomationResult(entry) && (
                     onOpenSession ? (
                       <button type="button" className="notification-row__session notification-row__session--link"
                         onClick={() => void openRelatedSession(entry.sessionId!, entry.requestId, entry.id)} disabled={mutating}>
@@ -1242,9 +1250,9 @@ export function NotificationCenterSettingsPanel({
                       </button>
                     ) : <span className="notification-row__session">会话 #{entry.sessionId.slice(0, 8)}</span>
                   )}
-                  {!entry.sessionId && entry.automationId && onOpenAutomation && (
+                  {opensAutomationResult(entry) && (
                     <button type="button" className="notification-row__session notification-row__session--link"
-                      onClick={() => void openRelatedAutomation(entry.automationId!, entry.id)} disabled={mutating}>
+                      onClick={() => void openRelatedAutomation(entry)} disabled={mutating}>
                       打开自动化记录
                     </button>
                   )}

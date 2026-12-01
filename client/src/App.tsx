@@ -2,6 +2,7 @@ import { bindTeamProjectSession, canEditTeamProject, captureTeamProjectOperation
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
 import { documentEditPrompt, forgetDocumentSessions, refreshDocumentEdit, type DocumentEditContext } from "@/lib/document-workspace";
 import { findModelDisplayName } from "@/lib/model-presentation";
+import type { AutomationNavigation } from "@/lib/automation-notifications";
 import { SessionNavigation } from "./components/SessionHeader";
 import { PageChromeProvider } from "./components/PageToolbar";
 import { invoke } from "@tauri-apps/api/core";
@@ -312,7 +313,7 @@ function prepareExistingProjectTurn(sessionId: string, body: string) {
 
 function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const notificationNavigatorRef = useRef<(sessionId: string) => Promise<void>>(async () => {});
-  const notificationAutomationNavigatorRef = useRef<(automationId: string) => Promise<void>>(async () => {});
+  const notificationAutomationNavigatorRef = useRef<(automationId: string, recordId?: string) => Promise<void>>(async () => {});
   const [init, setInit] = useState<InitResult | null>(null);
   useEffect(() => {
     if (init?.ok && "__TAURI_INTERNALS__" in window) {
@@ -350,8 +351,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const [trustRequest, setTrustRequest] = useState<{ cwd?: string; reason?: string } | null>(null);
   const [taskRefreshSignal, setTaskRefreshSignal] = useState(0);
   const [automationRefreshSignal, setAutomationRefreshSignal] = useState(0);
-  const [notificationAutomationOpen, setNotificationAutomationOpen] = useState<{ id: string; sequence: number } | null>(null);
-  const notificationAutomationSequenceRef = useRef(0);
+  const [automationNavigation, setAutomationNavigation] = useState<AutomationNavigation>();
+  const automationNavigationSequenceRef = useRef(0);
   const automationAdmissionsRef = useRef(new Set<string>());
   const automationSessionRunsRef = useRef(new Map<string, { recordId: string; promptId?: string }>());
   const [commandRefreshKey, setCommandRefreshKey] = useState(0);
@@ -1597,7 +1598,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     return undefined;
   };
   const navigateNow = (label: string) => {
-    setNotificationAutomationOpen(null);
+    setAutomationNavigation(undefined);
     setCapabilityVisit(null);
     if (label === "个人记忆" || label === "资料库" || label === "更多") {
       openSettings("memory");
@@ -2676,12 +2677,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     const frame = requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".home textarea")?.focus());
     return () => cancelAnimationFrame(frame);
   }, [trayNewRequest, currentSessionId, placeholderView]);
-  notificationAutomationNavigatorRef.current = async (automationId) => {
-    selectionGenerationRef.current += 1;
-    setNotificationAutomationOpen({ id: automationId, sequence: ++notificationAutomationSequenceRef.current });
-    setPlaceholderView("自动化");
-    sessionsStore.getState().setCurrent(null);
-    sessionStore.getState().reset();
+  notificationAutomationNavigatorRef.current = async (automationId, recordId) => {
+    navigate("自动化", () => setAutomationNavigation({
+      kind: "task", automationId, recordId, sequence: ++automationNavigationSequenceRef.current,
+    }));
   };
 
   useEffect(() => {
@@ -2696,13 +2695,18 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       try {
         while (dirty && !disposed) {
           dirty = false;
-          const opens = await invoke<Array<{ id: string; sessionId?: string; requestId?: string; automationId?: string }>>(
+          const opens = await invoke<Array<{
+            id: string; sessionId?: string | null; requestId?: string | null;
+            automationId?: string | null; automationRecordId?: string | null;
+          }>>(
             "notification_take_pending_opens",
           );
           for (const open of opens) {
             if (disposed) return;
             try {
-              if (open.automationId && !open.requestId) await notificationAutomationNavigatorRef.current(open.automationId);
+              const notificationId = /^\d+$/.test(open.id) ? Number(open.id) : NaN;
+              const recordId = open.automationId && !open.requestId ? open.automationRecordId ?? undefined : undefined;
+              if (open.automationId && !open.requestId) await notificationAutomationNavigatorRef.current(open.automationId, recordId);
               else if (open.sessionId) await notificationNavigatorRef.current(open.sessionId);
               else if (open.automationId) await notificationAutomationNavigatorRef.current(open.automationId);
               else throw new Error("通知缺少关联任务");
@@ -2715,8 +2719,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                 if (closed) showToast("这项请求已处理", 5000);
                 else if (!pending) showToast("正在加载待确认的操作", 5000);
               }
-              const notificationId = Number(open.id);
-              if (/^\d+$/.test(open.id) && Number.isSafeInteger(notificationId)) {
+              if (!recordId && Number.isSafeInteger(notificationId)) {
                 void notificationMarkRead(notificationId).catch(() => {});
               }
             } catch (error) {
@@ -3433,8 +3436,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     onToast: showToast,
     workspaces,
     sessionId: currentSessionId ?? undefined,
-    notificationAutomationId: notificationAutomationOpen?.id,
-    notificationAutomationSequence: notificationAutomationOpen?.sequence,
+    automationNavigation,
     projectModels: models,
     projectDefaultModelId: newSessionModelId,
     onProjectNavigate: handleProjectNavigation,
@@ -3483,6 +3485,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           onNewSession={handleNewSession}
           onSelect={handleSelectSession}
           onNavigate={handleNavigate}
+          onOpenUnreadAutomations={() => navigate("自动化", () => setAutomationNavigation({
+            kind: "unread", sequence: ++automationNavigationSequenceRef.current,
+          }))}
           onOpenSettings={() => openSettings("general")}
           onOpenSearch={openSearch}
           onPlaceholder={handlePlaceholder}
@@ -3730,7 +3735,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             sessionHistory={historyControls(true)}
             onDeleteSession={handleDeleteSession}
             onOpenSession={(sessionId) => handleSelectSession(sessionId, undefined, false, true)}
-            onOpenAutomation={(automationId) => notificationAutomationNavigatorRef.current(automationId)}
+            onOpenAutomation={(automationId, recordId) => notificationAutomationNavigatorRef.current(automationId, recordId)}
             onToast={showToast}
           />
         </Suspense>

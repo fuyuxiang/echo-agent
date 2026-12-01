@@ -1,5 +1,6 @@
 import { isRemovedModelId, withoutRemovedModels } from "./retired-models";
 import { isPrivateMemoryLookup } from "./private-memory-lookup";
+import { AUTOMATION_RECORDS_CHANGED, NOTIFICATION_READ_STATE_CHANGED } from "./automation-notifications";
 /**
  * agent-client — typed wrappers over the EchoAgent Tauri commands and events.
  *
@@ -1845,11 +1846,13 @@ export async function automationRunResult(id: string): Promise<AutomationRunResu
 /** Archive / unarchive a run record. */
 export async function automationRecordsArchive(id: string, archived: boolean): Promise<void> {
   await invoke<void>("automation_records_archive", { id, archived });
+  window.dispatchEvent(new Event(AUTOMATION_RECORDS_CHANGED));
 }
 
 /** Delete a run record. */
 export async function automationRecordsDelete(id: string): Promise<void> {
   await invoke<void>("automation_records_delete", { id });
+  window.dispatchEvent(new Event(AUTOMATION_RECORDS_CHANGED));
 }
 
 // ---------- agent / assistant defaults (~/.echo-agent/config.toml) ----------
@@ -1971,16 +1974,19 @@ export async function notificationList(): Promise<NotificationEntry[]> {
 /** Mark a notification as read. */
 export async function notificationMarkRead(id: number): Promise<void> {
   await invoke<void>("notification_mark_read", { id });
+  window.dispatchEvent(new Event(NOTIFICATION_READ_STATE_CHANGED));
 }
 
 /** Mark all as read. */
 export async function notificationMarkAllRead(): Promise<void> {
   await invoke<void>("notification_mark_all_read");
+  window.dispatchEvent(new Event(NOTIFICATION_READ_STATE_CHANGED));
 }
 
 /** Clear all notifications. */
 export async function notificationClear(): Promise<void> {
   await invoke<void>("notification_clear");
+  window.dispatchEvent(new Event(NOTIFICATION_READ_STATE_CHANGED));
 }
 
 // ---------- export ----------

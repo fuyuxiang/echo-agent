@@ -550,6 +550,15 @@ Object.assign(window, {
         case "backup_last_error": return null;
         case "backup_has_deferred_ui":
         case "backup_has_legacy_ui": return false;
+        case "filesystem_pick_files":
+          if (query.get("backupReview") === "many") return Array.from({ length: 64 }, (_, index) => `/review/EchoAgent/成果-${index + 1}.md`);
+          if (query.has("backupReview")) return ["/review/EchoAgent/项目交付说明.md"];
+          return [];
+        case "backup_export":
+          if (query.get("backupReview") === "many" && args.artifactPaths?.length === 63
+            && !args.artifactPaths.includes("/review/EchoAgent/成果-64.md")) return "/review/EchoAgent.zip";
+          if (query.has("backupReview") && args.artifactPaths?.[0] === "/review/EchoAgent/项目交付说明.md") return "/review/EchoAgent.zip";
+          throw new Error("Fixture expected the selected artifact");
         case "desktop_preferences_save": closeToTray = args.closeToTray; return { closeToTray, showNotificationTaskTitle: notificationTitlePreview };
         case "desktop_notification_preview_save": notificationTitlePreview = args.showTaskTitle; return { closeToTray, showNotificationTaskTitle: notificationTitlePreview };
         case "notification_list": return notificationEntries;
@@ -947,7 +956,8 @@ function Fixture() {
   if (surface === "search") return <SearchOverlay open onClose={() => {}} onSelect={() => {}} />;
   if (surface === "automation-flow") return <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
     <div style={{ padding: 8 }}><button type="button" onClick={() => setAutomationNotificationSequence(sequence => sequence + 1)}>模拟任务通知</button></div>
-    <AutomationPanel cwd="/review/EchoAgent" notificationAutomationId={automationNotificationSequence ? "review-notified-task" : undefined} notificationAutomationSequence={automationNotificationSequence} />
+    <AutomationPanel cwd="/review/EchoAgent" navigation={automationNotificationSequence
+      ? { kind: "task", automationId: "review-notified-task", sequence: automationNotificationSequence } : undefined} />
   </div>;
   if (surface === "collapsed-project" || surface === "collapsed-capabilities") {
     const project = {

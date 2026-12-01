@@ -54,6 +54,7 @@ export function DataSettingsPanel({ navigation, recoveryRequested = false, legac
   const [feedback, setFeedback] = useState<Partial<Record<DataAction, Feedback>>>({});
   const [busy, setBusy] = useState<DataAction | null>(null);
   const [backupArtifacts, setBackupArtifacts] = useState<string[]>([]);
+  const chooseArtifactsRef = useRef<HTMLButtonElement>(null);
   const actionInFlight = useRef(false);
   const [hasRecoveryArchive, setHasRecoveryArchive] = useState(false);
   const [legacyArchive, setLegacyArchive] = useState<"available" | "empty" | "error">();
@@ -171,9 +172,35 @@ export function DataSettingsPanel({ navigation, recoveryRequested = false, legac
       desc="备份会话和项目资料，换机或重装后可从备份恢复。">
       {dialog}
       <SettingsGroup title="备份与恢复" settingId="backups">
+        <DataActionRow title="工作区成果" icon={<Folder size={17} aria-hidden="true" />}
+          description={backupArtifacts.length ? (
+            <details className="data-settings__backup-selection">
+              <summary>已选择 {backupArtifacts.length} 个文件</summary>
+              <ul className="data-settings__backup-files" aria-label="将收录的成果">
+                {backupArtifacts.map(path => <li key={path}><span title={path}>{attachmentBasename(path)}</span>
+                  <button type="button" className="settings-btn settings-btn--ghost settings-btn--compact"
+                    aria-label={`移除 ${attachmentBasename(path)}`} aria-description={path} disabled={busy !== null}
+                    onClick={event => {
+                      const row = event.currentTarget.closest("li");
+                      const adjacent = row?.nextElementSibling ?? row?.previousElementSibling;
+                      (adjacent?.querySelector("button") ?? chooseArtifactsRef.current)?.focus();
+                      setBackupArtifacts(files => files.filter(file => file !== path));
+                    }}>移除</button></li>)}
+              </ul>
+            </details>
+          ) : "可选。先选择要随备份携带的工作区成果。"}
+          feedback={feedback["export-files"]}
+          action={<button ref={chooseArtifactsRef} type="button" className="settings-btn" disabled={busy !== null}
+            onClick={() => void runAction("export-files", "选择成果失败：", async () => {
+              const paths = await filesystemPickFiles({ title: "选择要备份的成果", multiple: true, maxFiles: 64 });
+              const selected = [...new Set([...backupArtifacts, ...paths])];
+              if (selected.length > 64) throw new Error("一次最多备份 64 个外部成果");
+              setBackupArtifacts(selected);
+            })}>选择成果</button>} />
         <DataActionRow title="创建备份" icon={<Download size={17} aria-hidden="true" />}
-          description={<><p>把会话、项目资料、文档版本和记忆保存为 ZIP 文件。</p>
-            <p><strong>API Key 和组织登录凭据需另行准备。工作目录中的成果请先选择要收录的文件。</strong></p></>}
+          description={<><p>把会话、项目资料、文档版本和记忆保存为 ZIP 文件。{backupArtifacts.length > 0
+            ? `本次还将收录 ${backupArtifacts.length} 个工作区成果。` : "当前选择了 0 个工作区成果。"}</p>
+            <p><strong>API Key 和组织登录凭据需另行准备。</strong></p></>}
           feedback={feedback.export}
           action={<button type="button" className="settings-btn settings-btn--primary" disabled={busy !== null}
             aria-busy={busy === "export"} onClick={() => void runAction("export", "备份未生成。", async () => {
@@ -183,21 +210,6 @@ export function DataSettingsPanel({ navigation, recoveryRequested = false, legac
                 return `备份已保存到 ${path}`;
               }
             })}>{busy === "export" ? "正在导出…" : "导出备份"}</button>} />
-        <DataActionRow title="工作区成果" icon={<Folder size={17} aria-hidden="true" />}
-          description={backupArtifacts.length ? <ul className="data-settings__backup-files" aria-label="将收录的成果">
-            {backupArtifacts.map(path => <li key={path}><span title={path}>{attachmentBasename(path)}</span>
-              <button type="button" className="settings-btn settings-btn--ghost settings-btn--compact"
-                aria-label={`移除 ${attachmentBasename(path)}`} aria-description={path} disabled={busy !== null}
-                onClick={() => setBackupArtifacts(files => files.filter(file => file !== path))}>移除</button></li>)}
-            </ul> : "可选。选择要在换机后继续使用的成果原件。"}
-          feedback={feedback["export-files"]}
-          action={<button type="button" className="settings-btn" disabled={busy !== null}
-            onClick={() => void runAction("export-files", "选择成果失败：", async () => {
-              const paths = await filesystemPickFiles({ title: "选择要备份的成果", multiple: true, maxFiles: 64 });
-              const selected = [...new Set([...backupArtifacts, ...paths])];
-              if (selected.length > 64) throw new Error("一次最多备份 64 个外部成果");
-              setBackupArtifacts(selected);
-            })}>选择成果</button>} />
         <DataActionRow title="从备份恢复" icon={<ArchiveRestore size={17} aria-hidden="true" />}
           description="选择并检查备份文件。确认恢复后会替换同名记录并重启应用。"
           feedback={feedback.restore ?? (lastRestoreError ? { message: lastRestoreError, error: true } : undefined)}

@@ -9,7 +9,7 @@ import { SidebarLayoutContext, useAppSidebarLayout } from "@/lib/sidebar-layout"
 import { PageChromeProvider, PageToolbar } from "../PageToolbar";
 import { loadSidebarMenuLayout, SIDEBAR_MENU_STORAGE_KEY } from "@/lib/sidebar-menu";
 import type { SessionStatus } from "@/lib/types";
-import { agentDeleteSession, agentSetSessionPinned, automationsSnapshot } from "@/lib/agent-client";
+import { agentDeleteSession, agentSetSessionPinned, automationsSnapshot, notificationList } from "@/lib/agent-client";
 import { persistSessionStatus } from "@/lib/session-status-persistence";
 
 vi.mock("@/lib/session-status-persistence", () => ({ persistSessionStatus: vi.fn() }));
@@ -20,6 +20,7 @@ vi.mock("@/lib/agent-client", () => ({
   agentSetSessionPinned: vi.fn((_id: string, pinned: boolean) => Promise.resolve(pinned)),
   agentSetSessionArchived: vi.fn((_id: string, archived: boolean) => Promise.resolve(archived)),
   automationsSnapshot: vi.fn().mockResolvedValue({ automations: [], records: [] }),
+  notificationList: vi.fn().mockResolvedValue([]),
   projectsLoad: vi.fn().mockResolvedValue([]),
   projectsSave: vi.fn().mockResolvedValue(undefined),
 }));
@@ -111,15 +112,27 @@ describe("Sidebar", () => {
     await waitFor(() => expect(onArchiveSession).toHaveBeenCalledExactlyOnceWith("done", true, "/projects/design", true));
   });
 
-  it("定时任务导航展示最后一次已结束运行的可访问状态", async () => {
-    vi.mocked(automationsSnapshot).mockResolvedValueOnce({ automations: [], records: [
+  it("定时任务导航提示未读结果，已读后清除并提示后续结果", async () => {
+    const records: Awaited<ReturnType<typeof automationsSnapshot>>["records"] = [
       { id: "later", automationId: "a", automationName: "计划", status: "running", startedAt: "2026-11-02T00:00:00Z", archived: false },
       { id: "failed", automationId: "a", automationName: "计划", status: "failed", startedAt: "2026-11-01T00:00:00Z", archived: false },
-    ] });
-    render(<Sidebar {...base} defaultWorkspaceCwd="/home" automationRefreshSignal={1} />);
+    ];
+    const failed = { id: 1, kind: "error", at: "2026-11-01T00:00:00Z", title: "失败", severity: "error",
+      automationId: "a", dedupeKey: "automation-terminal:failed", read: false };
+    vi.mocked(automationsSnapshot).mockResolvedValueOnce({ automations: [], records });
+    vi.mocked(notificationList).mockResolvedValueOnce([failed]);
+    const view = render(<Sidebar {...base} defaultWorkspaceCwd="/home" automationRefreshSignal={1} />);
     await userEvent.hover(screen.getByRole("button", { name: /更多/ }));
     const schedule = await screen.findByRole("menuitem", { name: "定时任务" });
-    await waitFor(() => expect(schedule).toHaveAttribute("aria-description", "最近一次定时任务失败"));
+    await waitFor(() => expect(schedule).toHaveAttribute("aria-description", "有未读的定时任务失败结果"));
+    vi.mocked(automationsSnapshot).mockResolvedValueOnce({ automations: [], records });
+    vi.mocked(notificationList).mockResolvedValueOnce([{ ...failed, read: true }]);
+    window.dispatchEvent(new Event("echo:notification-read-state-changed"));
+    await waitFor(() => expect(schedule).not.toHaveAttribute("aria-description"));
+    vi.mocked(automationsSnapshot).mockResolvedValueOnce({ automations: [], records: [{ ...records[0], status: "success" }, records[1]] });
+    vi.mocked(notificationList).mockResolvedValueOnce([{ ...failed, id: 2, dedupeKey: "automation-terminal:later" }]);
+    view.rerender(<Sidebar {...base} defaultWorkspaceCwd="/home" automationRefreshSignal={2} />);
+    await waitFor(() => expect(schedule).toHaveAttribute("aria-description", "有未读的定时任务完成结果"));
   });
 
   it("重试部分失败的批量删除时跳过已经完成的任务", async () => {

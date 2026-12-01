@@ -89,6 +89,7 @@ import {
   memoryConfigSave,
   memoryList,
   notificationList,
+  notificationMarkRead,
   openExternalUrl,
   permissionList,
   permissionSave,
@@ -604,6 +605,23 @@ describe("SettingsPanel", () => {
     render(<ThemeProvider><SettingsPanel open initialSection="agent-mail" onOpenAutomation={onOpenAutomation} onClose={() => {}} /></ThemeProvider>);
     fireEvent.click(await screen.findByRole("button", { name: "打开自动化记录" }));
     await waitFor(() => expect(onOpenAutomation).toHaveBeenCalledWith("automation-1"));
+  });
+
+  it("定时通知打开具体运行，即使运行有一个复用会话", async () => {
+    vi.mocked(notificationMarkRead).mockClear();
+    vi.mocked(notificationList).mockResolvedValueOnce([{
+      id: 12, kind: "session_complete", at: "2026-09-04T20:00:00+08:00",
+      title: "定时日报已完成", severity: "info", read: false, sessionId: "reused-session",
+      automationId: "automation-1", dedupeKey: "automation-terminal:run-12",
+    }]);
+    const onOpenSession = vi.fn();
+    const onOpenAutomation = vi.fn();
+    render(<ThemeProvider><SettingsPanel open initialSection="agent-mail" onOpenSession={onOpenSession}
+      onOpenAutomation={onOpenAutomation} onClose={() => {}} /></ThemeProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "打开自动化记录" }));
+    expect(onOpenAutomation).toHaveBeenCalledWith("automation-1", "run-12");
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(notificationMarkRead).not.toHaveBeenCalled();
   });
 
   it("关联会话打开失败时保留设置页并显示准确错误", async () => {

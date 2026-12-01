@@ -50,9 +50,16 @@ import {
   mcpList,
   providersList,
   flattenModels,
+  notificationList,
+  notificationMarkRead,
   skillsList,
   type WorkspaceInfo,
 } from "@/lib/agent-client";
+import {
+  NOTIFICATION_READ_STATE_CHANGED,
+  unreadAutomationResults,
+  type AutomationNavigation,
+} from "@/lib/automation-notifications";
 import type {
   AgentEntry,
   Automation,
@@ -112,14 +119,14 @@ interface AutomationPanelProps {
   defaultWorkspaceCwd?: string;
   /** Incremented when the native scheduler persists a lifecycle transition. */
   refreshSignal?: number;
-  notificationAutomationId?: string;
-  notificationAutomationSequence?: number;
+  navigation?: AutomationNavigation;
   onOpenSettings?: (section: "general" | "notifications") => void;
 }
 
 type TabKey = "tasks" | "records";
 type RecordFilter =
   | "all"
+  | "unread"
   | "success"
   | "failed"
   | "interrupted"
@@ -144,6 +151,7 @@ const REFERENCE_CATALOG_LABELS: Record<ReferenceCatalog, string> = {
 
 const RECORD_FILTERS: { key: RecordFilter; label: string }[] = [
   { key: "all", label: "全部" },
+  { key: "unread", label: "未读" },
   { key: "success", label: "成功" },
   { key: "failed", label: "失败" },
   { key: "interrupted", label: "中断或人工接管" },
@@ -276,28 +284,32 @@ export function AutomationPanel({
   cwd,
   defaultWorkspaceCwd,
   refreshSignal = 0,
-  notificationAutomationId,
-  notificationAutomationSequence,
+  navigation,
   onOpenSettings,
 }: AutomationPanelProps) {
   // ---------- 数据 ----------
   const [snapshot, setSnapshot] = useState<AutomationSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  const [checkedNavigationSequence, setCheckedNavigationSequence] = useState<number>();
   const [editorError, setEditorError] = useState<string | null>(null);
   const snapshotGenerationRef = useRef(0);
   const lastRefreshSignalRef = useRef(refreshSignal);
   const [runStartingIds, setRunStartingIds] = useState<Set<string>>(new Set());
-  const [activeTab, setActiveTab] = useState<TabKey>(
-    notificationAutomationId ? "records" : "tasks",
-  );
+  const navigationKind = navigation?.kind;
+  const navigationSequence = navigation?.sequence;
+  const previousNavigationKind = useRef(navigationKind);
+  const targetAutomationId = navigation?.kind === "task" ? navigation.automationId : null;
+  const targetRecordId = navigation?.kind === "task" ? navigation.recordId : undefined;
+  const [activeTab, setActiveTab] = useState<TabKey>(navigation ? "records" : "tasks");
   const [focusedAutomationId, setFocusedAutomationId] = useState<string | null>(
-    notificationAutomationId ?? null,
+    targetAutomationId,
   );
   const [searchQuery, setSearchQuery] = useState("");
-  const [filterStatus, setFilterStatus] = useState<RecordFilter>("all");
+  const [filterStatus, setFilterStatus] = useState<RecordFilter>(navigationKind === "unread" ? "unread" : "all");
   const [filterOpen, setFilterOpen] = useState(false);
   const filterRef = useRef<HTMLDivElement>(null);
+  const unreadHeading = useRef<HTMLSpanElement>(null);
   const [isBatchMode, setIsBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
@@ -305,10 +317,12 @@ export function AutomationPanel({
   );
   const [archivedGroupOpen, setArchivedGroupOpen] = useState(true);
   const [showTemplatePage, setShowTemplatePage] = useState(false);
-  const [detailId, setDetailId] = useState<string | null>(
-    notificationAutomationId ?? null,
-  );
-  const [detailRecordId, setDetailRecordId] = useState<string>();
+  const [detailId, setDetailId] = useState<string | null>(targetAutomationId);
+  const [detailRecordId, setDetailRecordId] = useState(targetRecordId);
+  const [unreadResults, setUnreadResults] = useState<ReturnType<typeof unreadAutomationResults>>();
+  const [unreadError, setUnreadError] = useState<string>();
+  const notificationRequest = useRef(0);
+  const markingResults = useRef(new Set<number>());
   const [taskFilter, setTaskFilter] = useState<TaskFilter>("all");
   const [statusUpdating, setStatusUpdating] = useState<Set<string>>(new Set());
   const [backgroundState, setBackgroundState] = useState<"enabled" | "disabled" | "unavailable">();
@@ -345,19 +359,72 @@ export function AutomationPanel({
     </div>
   ) : null;
   useLayoutEffect(() => {
-    if (!notificationAutomationId) return;
+    if (!navigationKind && !previousNavigationKind.current) return;
+    previousNavigationKind.current = navigationKind;
     useAutomationEditorStore.getState().suspend();
     setShowTemplatePage(false);
     setIsBatchMode(false);
     setSelectedIds(new Set());
     setConfirmState(null);
-    setFocusedAutomationId(notificationAutomationId);
-    setDetailId(notificationAutomationId);
-    setDetailRecordId(undefined);
-    setActiveTab("records");
-    setFilterStatus("all");
+    setFocusedAutomationId(targetAutomationId);
+    setDetailId(targetAutomationId);
+    setDetailRecordId(targetRecordId);
+    setActiveTab(navigationKind ? "records" : "tasks");
+    setFilterStatus(navigationKind === "unread" ? "unread" : "all");
+    setFilterOpen(false);
+    setCollapsedGroups(new Set());
     setSearchQuery("");
-  }, [notificationAutomationId, notificationAutomationSequence]);
+  }, [navigationKind, navigationSequence, targetAutomationId, targetRecordId]);
+
+  useEffect(() => {
+    if (navigationKind === "unread" && !detailId && activeTab === "records" && filterStatus === "unread") {
+      unreadHeading.current?.focus({ preventScroll: true });
+    }
+  }, [navigationKind, navigationSequence, detailId, activeTab, filterStatus]);
+
+  const refreshResultNotifications = useCallback(async () => {
+    const request = ++notificationRequest.current;
+    try {
+      const entries = await notificationList();
+      if (notificationRequest.current !== request) return;
+      setUnreadResults(unreadAutomationResults(entries));
+      setUnreadError(undefined);
+    } catch (error) {
+      if (notificationRequest.current === request) {
+        setUnreadError(String(error).replace(/^Error:\s*/, ""));
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshResultNotifications();
+    window.addEventListener(NOTIFICATION_READ_STATE_CHANGED, refreshResultNotifications);
+    window.addEventListener("focus", refreshResultNotifications);
+    return () => {
+      notificationRequest.current += 1;
+      window.removeEventListener(NOTIFICATION_READ_STATE_CHANGED, refreshResultNotifications);
+      window.removeEventListener("focus", refreshResultNotifications);
+    };
+  }, [refreshResultNotifications, refreshSignal]);
+
+  const markResultViewed = useCallback(async (recordId: string) => {
+    const entry = unreadResults?.get(recordId);
+    if (!entry || entry.automationId !== detailId || markingResults.current.has(entry.id)) return;
+    markingResults.current.add(entry.id);
+    try {
+      await notificationMarkRead(entry.id);
+      setUnreadResults(current => {
+        if (current?.get(recordId)?.id !== entry.id) return current;
+        const next = new Map(current);
+        next.delete(recordId);
+        return next;
+      });
+    } catch (error) {
+      onToast?.(`保存结果已读状态失败：${String(error).replace(/^Error:\s*/, "")}`);
+    } finally {
+      markingResults.current.delete(entry.id);
+    }
+  }, [detailId, onToast, unreadResults]);
 
   // ---------- 编辑态 ----------
   const editor = useAutomationEditorStore();
@@ -410,10 +477,13 @@ export function AutomationPanel({
       } finally {
         // The latest request owns loading even when a scheduler/focus refresh
         // superseded the initial foreground load.
-        if (snapshotGenerationRef.current === generation) setLoading(false);
+        if (snapshotGenerationRef.current === generation) {
+          setCheckedNavigationSequence(navigationSequence);
+          setLoading(false);
+        }
       }
     },
-    [onToast],
+    [onToast, navigationSequence],
   );
 
   useEffect(() => {
@@ -438,11 +508,12 @@ export function AutomationPanel({
     const timer = window.setInterval(
       () => {
         void refresh(true, false);
+        if (!hasUnfinishedRuns) void refreshResultNotifications();
       },
       hasUnfinishedRuns ? 2_000 : 15_000,
     );
     return () => window.clearInterval(timer);
-  }, [hasUnfinishedRuns, refresh]);
+  }, [hasUnfinishedRuns, refresh, refreshResultNotifications]);
 
   useEffect(() => {
     const refreshVisiblePanel = () => {
@@ -669,6 +740,7 @@ export function AutomationPanel({
             await automationsRun(saved.id);
             onToast?.("修改已保存，已安排运行；本次会真实执行任务");
             latest.close(generation);
+            setDetailRecordId(undefined);
             setDetailId(saved.id);
           } catch (error) {
             onToast?.(
@@ -677,6 +749,7 @@ export function AutomationPanel({
           }
         } else {
           latest.close(generation);
+          setDetailRecordId(undefined);
           setDetailId(saved.id);
           onToast?.(
             saved.status === "ACTIVE"
@@ -1070,7 +1143,9 @@ export function AutomationPanel({
     let items = [...completedItems, ...archivedItems];
     if (focusedAutomationId)
       items = items.filter((item) => item.automationId === focusedAutomationId);
-    if (filterStatus === "success")
+    if (filterStatus === "unread")
+      items = items.filter(item => !item.archived && unreadResults?.get(item.id)?.automationId === item.automationId);
+    else if (filterStatus === "success")
       items = items.filter((i) => i.status === "success" && !i.archived);
     else if (filterStatus === "failed")
       items = items.filter((i) => i.status === "failed" && !i.archived);
@@ -1101,6 +1176,7 @@ export function AutomationPanel({
     query,
     automationById,
     focusedAutomationId,
+    unreadResults,
   ]);
 
   const groupedRecords = useMemo(() => {
@@ -1314,11 +1390,18 @@ export function AutomationPanel({
   }
 
   if (detailId && snapshot) {
+    if (targetRecordId && detailId === targetAutomationId && detailRecordId === targetRecordId
+      && checkedNavigationSequence !== navigationSequence
+      && !snapshot.records.some(record => record.id === detailRecordId && record.automationId === detailId)) {
+      return <div className="automation-panel echo-agent-automation">
+        <div className="atm-panel-empty" role="status">正在查找本次运行…</div>
+      </div>;
+    }
     return (
       <div className="automation-panel echo-agent-automation">
         <AutomationTaskDetail
           onToast={onToast}
-          key={detailId}
+          key={`${detailId}:${detailId === targetAutomationId ? navigationSequence ?? "" : ""}`}
           task={automationById.get(detailId)}
           autoModelId={autoModelId}
           defaultWorkspaceCwd={defaultWorkspaceCwd}
@@ -1327,11 +1410,11 @@ export function AutomationPanel({
             (record) => record.automationId === detailId,
           )}
           initialRecordId={detailRecordId}
+          backLabel={activeTab === "records" ? "运行记录" : "任务列表"}
           starting={busyAutomationIds.has(detailId)}
           onBack={() => {
             setDetailId(null);
-            setFocusedAutomationId(null);
-            setActiveTab("tasks");
+            setDetailRecordId(undefined);
           }}
           onEdit={handleEdit}
           onRun={handleRunTest}
@@ -1343,6 +1426,7 @@ export function AutomationPanel({
           onDelete={handleRowDelete}
           onArchive={handleArchiveRecord}
           onOpenSession={onOpenSession}
+          onViewResult={markResultViewed}
           onBindingChanged={() => void refresh(true, false)}
           onSettings={
             onOpenSettings ? () => onOpenSettings("notifications") : undefined
@@ -1643,7 +1727,15 @@ export function AutomationPanel({
             className="atm-toolbar-btn"
             onClick={() => setFocusedAutomationId(null)}
           >
-            查看全部记录
+            清除任务筛选
+          </button>
+        </div>
+      )}
+      {activeTab === "records" && filterStatus === "unread" && (
+        <div className="atm-background-notice">
+          <span ref={unreadHeading} tabIndex={-1}>未读运行结果</span>
+          <button type="button" className="atm-toolbar-btn" onClick={() => setFilterStatus("all")}>
+            {focusedAutomationId ? "清除未读筛选" : "查看全部记录"}
           </button>
         </div>
       )}
@@ -1755,6 +1847,13 @@ export function AutomationPanel({
             )}
           </div>
         )
+      ) : filterStatus === "unread" && unreadError ? (
+        <div className="atm-panel-empty" role="alert">
+          <p>读取未读结果失败：{unreadError}</p>
+          <button type="button" className="atm-toolbar-btn" onClick={() => void refreshResultNotifications()}>重试</button>
+        </div>
+      ) : filterStatus === "unread" && !unreadResults ? (
+        <div className="atm-panel-empty" role="status">正在读取未读结果…</div>
       ) : allRecordsEmpty || filteredRecords.length === 0 ? (
         /* 截图 3：运行记录空态 */
         <div className="atm-empty-state atm-empty-state--records">
@@ -1763,7 +1862,7 @@ export function AutomationPanel({
               <AutomationEmptyRecordsIcon width={48} height={48} />
             </div>
             <div className="atm-empty-state-text">
-              {allRecordsEmpty ? "暂无运行记录" : "没有匹配的记录"}
+              {filterStatus === "unread" && !query ? "没有未读的运行结果" : allRecordsEmpty ? "暂无运行记录" : "没有匹配的记录"}
             </div>
           </div>
         </div>
@@ -1799,6 +1898,7 @@ export function AutomationPanel({
                     <InboxRow
                       key={item.id}
                       item={item}
+                      unread={unreadResults?.get(item.id)?.automationId === item.automationId}
                       retrying={runStartingIds.has(item.automationId)}
                       onArchive={handleArchiveRecord}
                       onRetry={handleRunTest}
@@ -1830,6 +1930,7 @@ export function AutomationPanel({
                   <InboxRow
                     key={item.id}
                     item={item}
+                    unread={unreadResults?.get(item.id)?.automationId === item.automationId}
                     archived
                     retrying={runStartingIds.has(item.automationId)}
                     onArchive={handleArchiveRecord}
@@ -1872,6 +1973,7 @@ export function AutomationPanel({
 function InboxRow({
   item,
   archived = false,
+  unread = false,
   retrying = false,
   onArchive,
   onRetry,
@@ -1880,6 +1982,7 @@ function InboxRow({
 }: {
   item: AutomationRunRecord;
   archived?: boolean;
+  unread?: boolean;
   retrying?: boolean;
   onArchive: (id: string) => void;
   onRetry: (automationId: string) => void;
@@ -1898,7 +2001,7 @@ function InboxRow({
   return (
     <div
       className={`atm-row atm-inbox-row${archived ? " atm-archived" : ""}${isUnfinished ? " atm-inbox-row--running" : ""}${item.sessionId ? " atm-inbox-row--openable" : ""}`}
-      title={item.error || (item.sessionId ? "打开本次自动化会话" : undefined)}
+      title={item.error || "查看本次运行结果"}
       role="button"
       tabIndex={0}
       onClick={() => onOpenRecord(item)}
@@ -1916,6 +2019,7 @@ function InboxRow({
         <div className="atm-row-content">
           <div className="atm-row-main atm-row-main-inbox">
             <span className="atm-row-name">{item.automationName}</span>
+            {unread && <span className="atm-row-unread">未读</span>}
           </div>
           <span
             className="atm-row-result-label"

@@ -712,7 +712,9 @@ type PreviewState =
   | { type: "ready"; content: string }
   | { type: "recovered" }
   | { type: "unauthorized"; message: string }
-  | { type: "error"; message: string; canOpen: boolean };
+  | { type: "error"; message: string; canOpen: boolean; unavailable: boolean };
+
+class ArtifactPathUnavailableError extends Error {}
 
 function ArtifactFilePreview({
   active, onEditDocument, documentAgentDisabled, onEditModeChange, onOpenArtifact,
@@ -750,13 +752,13 @@ function ArtifactFilePreview({
     setState({ type: "loading" });
     setSourceMissing(false);
     (async () => {
-      let authorized = false;
+      let receiptChecked = false;
       try {
         if (artifact) {
           if (!sessionId && artifact.kind === "document_export") throw new Error("会话信息不可用，请重新打开原会话");
           if (sessionId) await authorizeDocumentArtifact(sessionId, artifact);
         }
-        authorized = true;
+        receiptChecked = true;
         if (cancelled) return;
         const content = await loadPreviewContent(path, cwd, kind);
         if (!cancelled) setState({ type: "ready", content });
@@ -772,12 +774,23 @@ function ArtifactFilePreview({
             // Keep the original preview error when the host cannot open a saved draft.
           }
         }
-        if (!cancelled) {
-          const message = errorMessage(e);
-          setState(authorized && isUnauthorizedPathError(e)
-            ? { type: "unauthorized", message }
-            : { type: "error", message, canOpen: authorized && !isMissingPathError(message) });
+        if (cancelled) return;
+        let error = e;
+        let canOpen = false;
+        if (receiptChecked && !isUnauthorizedPathError(error) && !(error instanceof ArtifactPathUnavailableError)) {
+          try {
+            // A failed read does not establish that an authorized original still exists.
+            await resolveAuthorizedPath(path, cwd);
+            canOpen = true;
+          } catch (statError) {
+            if (isUnauthorizedPathError(statError) || statError instanceof ArtifactPathUnavailableError) error = statError;
+          }
         }
+        if (cancelled) return;
+        const message = errorMessage(error);
+        setState(receiptChecked && isUnauthorizedPathError(error)
+          ? { type: "unauthorized", message }
+          : { type: "error", message, canOpen, unavailable: error instanceof ArtifactPathUnavailableError });
       }
     })();
     return () => {
@@ -847,10 +860,12 @@ function ArtifactFilePreview({
       {state.type === "error" && (
         <div className="file-preview__err" role="alert">
           <p>无法在面板内预览：{state.message}</p>
-          {state.canOpen && (
+          {state.canOpen ? (
             <button type="button" className="file-preview__open" disabled={opening} onClick={() => void openWithSystem()}>
               {opening ? "正在打开…" : "用系统应用打开"}
             </button>
+          ) : state.unavailable && (
+            <button type="button" className="file-preview__open" onClick={reloadPreview}>重新读取文件</button>
           )}
         </div>
       )}
@@ -889,12 +904,9 @@ async function loadPreviewContent(
       maxBytes: 256 * 1024,
     });
   }
-  if (kind === "binary") {
-    // Validate existence and native authorization without decoding binary data.
-    await invoke("path_stat", { path, cwd: cwd ?? null });
-    return "";
-  }
   const absolutePath = await resolveAuthorizedPath(path, cwd);
+  // Validate existence and native authorization without decoding binary data.
+  if (kind === "binary") return "";
   const office = kind === "docx" || kind === "pptx" || (kind === "sheet" && /\.xlsx$/i.test(path));
   const base64 = await invoke<string>("read_file_base64", {
     path: absolutePath,
@@ -905,10 +917,12 @@ async function loadPreviewContent(
 }
 
 async function resolveAuthorizedPath(path: string, cwd?: string): Promise<string> {
-  const stat = await invoke<{ absolute: string }>("path_stat", {
+  const stat = await invoke<{ absolute: string; exists: boolean; kind: string }>("path_stat", {
     path,
     cwd: cwd ?? null,
   });
+  if (!stat.exists) throw new ArtifactPathUnavailableError(`路径不存在：${path}`);
+  if (stat.kind !== "file") throw new ArtifactPathUnavailableError(`成果路径不是文件：${path}`);
   return stat.absolute;
 }
 
@@ -927,10 +941,6 @@ function previewMimeType(path: string, kind: PreviewKind): string {
   };
   return byExtension[extension]
     ?? (kind === "image" ? "image/*" : "application/octet-stream");
-}
-
-function isMissingPathError(message: string): boolean {
-  return /路径不存在|不是文件|找不到|not found|does not exist/i.test(message);
 }
 
 // ---------- 工具函数 ----------

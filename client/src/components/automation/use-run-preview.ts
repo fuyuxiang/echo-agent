@@ -7,30 +7,33 @@ import { runBusy } from "./task-presentation";
 export function useRunPreview(run?: AutomationRunRecord) {
   const id = run?.id;
   const sessionId = run?.sessionId;
+  const finishedAt = run?.finishedAt;
   const busy = Boolean(run && runBusy(run));
   const [reload, setReload] = useState(0);
+  const owner = JSON.stringify([id, sessionId, run?.promptId]);
+  const version = JSON.stringify([owner, run?.status, finishedAt, busy, run?.completionPending, reload]);
   const [snapshot, setSnapshot] = useState<{
-    id?: string; result: AutomationRunResult | null; error: string; loading: boolean;
-  }>({ result: null, error: "", loading: false });
-  const previous = useRef<{ id?: string; busy: boolean }>({ busy: false });
+    owner?: string; version?: string; result: AutomationRunResult | null; error: string;
+  }>({ result: null, error: "" });
+  const previous = useRef<{ owner?: string; busy: boolean }>({ busy: false });
 
   useEffect(() => {
-    const wasBusy = previous.current.id === id && previous.current.busy;
-    previous.current = { id, busy };
+    const wasBusy = previous.current.owner === owner && previous.current.busy;
+    previous.current = { owner, busy };
     let active = true;
     let inFlight = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const finished = Date.parse(run?.finishedAt ?? "");
+    const finished = Date.parse(finishedAt ?? "");
     // A terminal event can precede the final disk flush. Reconcile that brief
     // handoff without polling old historical records indefinitely.
     let finalReads = !busy && (wasBusy || Number.isFinite(finished) && Date.now() - finished < 10_000) ? 2 : 0;
     if (!id || !sessionId) {
-      setSnapshot({ id, result: null, error: "", loading: false });
+      setSnapshot({ owner, version, result: null, error: "" });
       return;
     }
-    setSnapshot(current => current.id === id
-      ? { ...current, loading: !current.result }
-      : { id, result: null, error: "", loading: true });
+    setSnapshot(current => ({
+      owner, result: current.owner === owner ? current.result : null, error: "",
+    }));
 
     const schedule = () => {
       if (!active || !busy && finalReads <= 0) return;
@@ -48,15 +51,15 @@ export function useRunPreview(run?: AutomationRunRecord) {
       try {
         const result = await automationRunResult(id);
         if (active) setSnapshot(current => {
-          if (current.id === id && !current.error && !current.loading
+          if (current.version === version && !current.error
             && current.result?.text === result.text && current.result.truncated === result.truncated
             && JSON.stringify(current.result.progress) === JSON.stringify(result.progress)) return current;
-          return { id, result, error: "", loading: false };
+          return { owner, version, result, error: "" };
         });
       } catch (error) {
-        if (active) setSnapshot(current => ({ id,
-          result: current.id === id ? current.result : null,
-          error: String(error).replace(/^Error:\s*/, ""), loading: false }));
+        if (active) setSnapshot(current => ({ owner, version,
+          result: current.owner === owner ? current.result : null,
+          error: String(error).replace(/^Error:\s*/, "") }));
       } finally {
         inFlight = false;
         schedule();
@@ -72,12 +75,15 @@ export function useRunPreview(run?: AutomationRunRecord) {
       window.removeEventListener("focus", refreshVisible);
       document.removeEventListener("visibilitychange", refreshVisible);
     };
-  }, [id, sessionId, busy, run?.status, run?.finishedAt, reload]);
+  }, [id, sessionId, owner, version, busy, finishedAt]);
 
+  const sameRun = snapshot.owner === owner;
   return {
-    result: snapshot.id === id ? snapshot.result : null,
-    error: snapshot.id === id ? snapshot.error : "",
-    loading: snapshot.id === id && snapshot.loading,
+    result: sameRun ? snapshot.result : null,
+    error: snapshot.version === version ? snapshot.error : "",
+    loading: Boolean(id && sessionId && snapshot.version !== version),
+    terminalResultLoaded: Boolean(run && !busy && !run.completionPending &&
+      (!sessionId || (snapshot.version === version && snapshot.result && !snapshot.error))),
     retry: () => setReload(value => value + 1),
   };
 }

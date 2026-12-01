@@ -6,6 +6,7 @@ import { openExternalUrl, openLocalPath } from "@/lib/agent-client";
 import type { WorkspaceInfo } from "@/lib/agent-client";
 import type { ModelOption } from "./ModelSelector";
 import type { SlashCommandInvocation } from "@/lib/slash-commands";
+import type { AutomationNavigation } from "@/lib/automation-notifications";
 import { CapabilitySection } from "./CapabilitySection";
 
 const ProjectsPanel = lazy(() =>
@@ -99,8 +100,7 @@ interface PlaceholderPageProps {
   onDeleteSession?: (sessionId: string, cwd?: string) => Promise<void>;
   /** Native automation lifecycle refresh token. */
   automationRefreshSignal?: number;
-  notificationAutomationId?: string;
-  notificationAutomationSequence?: number;
+  automationNavigation?: AutomationNavigation;
 }
 
 /** EchoAgent 功能面板（项目/组织/专家能力/自动化/知识库/插件）。 */
@@ -136,8 +136,7 @@ export function PlaceholderPage({
   onArchiveSession,
   onDeleteSession,
   automationRefreshSignal,
-  notificationAutomationId,
-  notificationAutomationSequence,
+  automationNavigation,
   onOpenAutomationSettings,
   onOpenRetrievalSettings,
 }: PlaceholderPageProps) {
@@ -201,8 +200,7 @@ export function PlaceholderPage({
           cwd={cwd}
           defaultWorkspaceCwd={defaultWorkspaceCwd}
           refreshSignal={automationRefreshSignal}
-          notificationAutomationId={notificationAutomationId}
-          notificationAutomationSequence={notificationAutomationSequence}
+          navigation={automationNavigation}
         />
       </DeferredPanel>
     );

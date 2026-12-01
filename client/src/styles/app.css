@@ -6759,7 +6759,7 @@ button.diff__path {
   overflow: hidden;
 }
 /* Label text takes remaining space; sub-label stays right-aligned. */
-.sidebar__nav-item > span:not(.sidebar__nav-sub) {
+.sidebar__nav-item > span:not(.sidebar__nav-sub, .sidebar__automation-status) {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -6883,6 +6883,7 @@ button.diff__path {
 }
 .sidebar__automation-status[data-result="success"] { background: var(--echo-status-success); }
 .sidebar__automation-status[data-result="failed"] { background: var(--echo-color-text-error-default); }
+.sidebar__nav-sub + .sidebar__automation-status { margin-inline-start: 0; }
 .sidebar__more-divider {
   height: 1px;
   margin: 6px 8px;

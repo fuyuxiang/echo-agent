@@ -51,6 +51,45 @@ try {
       await page.close();
     }
   }
+  for (const [width, height, theme] of [[1280, 800, "light"], [1024, 680, "dark"]]) {
+    const page = await browser.newPage({ viewport: { width, height }, colorScheme: theme });
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=data&theme=${theme}&backupReview`);
+    const group = page.locator('[data-setting-id="backups"]');
+    const choose = group.getByRole("button", { name: "选择成果", exact: true });
+    const save = group.getByRole("button", { name: "导出备份", exact: true });
+    await choose.focus();
+    assert(await choose.evaluate(button => button === document.activeElement));
+    assert((await choose.boundingBox()).y < (await save.boundingBox()).y);
+    await page.keyboard.press("Enter");
+    await group.getByText("本次还将收录 1 个工作区成果。", { exact: false }).waitFor();
+    assert(await group.getByText("API Key 和组织登录凭据需另行准备。", { exact: true }).isVisible());
+    assert(await group.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
+    await page.screenshot({ path: join(output, `backup-scope-${width}-${theme}.png`) });
+    await save.click();
+    await group.getByText("备份已保存到 /review/EchoAgent.zip", { exact: true }).waitFor();
+    await page.close();
+  }
+  const backup = await browser.newPage({ viewport: { width: 1024, height: 680 }, colorScheme: "dark" });
+  await backup.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=data&theme=dark&backupReview=many`);
+  const saveBackup = backup.getByRole("button", { name: "导出备份", exact: true });
+  await backup.getByRole("button", { name: "选择成果", exact: true }).click();
+  const selection = backup.locator("summary").filter({ hasText: "已选择 64 个文件" });
+  await selection.waitFor();
+  assert(await saveBackup.evaluate(button => button.getBoundingClientRect().bottom < innerHeight));
+  await selection.focus();
+  await backup.keyboard.press("Enter");
+  const files = backup.getByRole("list", { name: "将收录的成果" });
+  assert.equal(await files.getByRole("listitem").count(), 64);
+  assert(await files.evaluate(list => list.scrollHeight > list.clientHeight));
+  assert(await saveBackup.evaluate(button => button.getBoundingClientRect().bottom < innerHeight));
+  await files.getByRole("button", { name: "移除 成果-64.md", exact: true }).focus();
+  await backup.keyboard.press("Enter");
+  assert(await files.getByRole("button", { name: "移除 成果-63.md", exact: true })
+    .evaluate(button => button === document.activeElement));
+  await backup.getByText("本次还将收录 63 个工作区成果。", { exact: false }).waitFor();
+  await saveBackup.click();
+  await backup.getByText("备份已保存到 /review/EchoAgent.zip", { exact: true }).waitFor();
+  await backup.close();
   assert.equal(results.length, 12, "Every catalog and layout combination must run");
   console.log(`Settings actions passed: ${results.length} empty/populated layouts, navigation, no overlap, corner click and cancel. Evidence: ${output}`);
 } finally {

@@ -57,7 +57,8 @@ try {
     await menu("查找当前会话"); await page.getByRole("textbox",{name:"查找",exact:true}).fill("蓝牙"); await page.locator(".find-hit-active").first().waitFor(); await page.keyboard.press("Escape");
     await category("成果");
     const panel=page.getByRole("complementary",{name:"工作区面板"});
-    assert.deepEqual(await panel.getByRole("tablist",{name:"工作区分类"}).getByRole("tab").allTextContents(),["成果","文件","变更","任务","网页"]);
+    const tabs = panel.getByRole("tablist", { name: "工作区分类" }).getByRole("tab");
+    assert.deepEqual((await tabs.allTextContents()).map(label => label.replace(/\d+$/, "")), ["成果", "文件", "变更", "任务", "网页"]);
     await panel.getByRole("button",{name:/^report\.md/}).click();
     await page.getByRole("button",{name:"查看关联工具",exact:true}).waitFor();
     await panel.getByRole("button",{name:"关闭标签 report.md",exact:true}).click();
@@ -148,6 +149,41 @@ try {
   const touchTargets = await touch.locator(".msg__actions--latest .msg__action-btn").evaluateAll(items=>items.map(item=>({width:item.getBoundingClientRect().width,height:item.getBoundingClientRect().height})));
   assert(touchTargets.every(item=>item.width>=36 && item.height>=36));
   await touch.screenshot({path:join(output,"touch-reduced-motion.png")}); await touch.close();
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(`${base}&state=files&theme=dark`);
+  await page.getByRole("button", { name: "展开工作区", exact: true }).waitFor();
+  await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__.invoke;
+    window.previewFallbackCalls = [];
+    window.reviewOriginalRestored = false;
+    window.__TAURI_INTERNALS__.invoke = (command, args) => {
+      if (!window.reviewOriginalRestored && command === "read_text_file" && args.path.endsWith("/report.md")) {
+        return Promise.reject(new Error("路径不存在：report.md"));
+      }
+      if (!window.reviewOriginalRestored && command === "path_stat" && args.path.endsWith("/report.md")) {
+        return Promise.resolve({ absolute: args.path, exists: false, kind: "missing" });
+      }
+      if (command === "open_path" || command === "reveal_in_folder") {
+        window.previewFallbackCalls.push({ command, path: args.path });
+        return Promise.resolve();
+      }
+      return native(command, args);
+    };
+  });
+  await category("成果");
+  await page.getByRole("button", { name: /^report\.md/ }).click();
+  const preview = page.locator(".artifact-file-preview");
+  await preview.getByRole("alert").getByText(/路径不存在/).waitFor();
+  assert.equal(await preview.getByRole("button", { name: "用系统应用打开", exact: true }).count(), 0);
+  await preview.getByRole("button", { name: "更多文件操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "复制文件路径", exact: true }).waitFor();
+  assert.equal(await page.getByRole("menuitem", { name: "在文件夹中显示", exact: true }).count(), 0);
+  await page.keyboard.press("Escape");
+  await page.screenshot({ path: join(output, "missing-artifact-fallback.png") });
+  await page.evaluate(() => { window.reviewOriginalRestored = true; });
+  await preview.getByRole("button", { name: "重新读取文件", exact: true }).click();
+  await preview.getByRole("alert").getByText(/路径不存在/).waitFor({ state: "hidden" });
+  assert.deepEqual(await page.evaluate(() => window.previewFallbackCalls), []);
   assert.deepEqual(errors,[]);
   writeFileSync(join(output,"evidence.json"),JSON.stringify({evidence,errors},null,2));
   console.log(JSON.stringify({ok:true,output,layouts:evidence.length,errors},null,2));

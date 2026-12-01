@@ -28,14 +28,16 @@ vi.mock("../HomePage", () => ({ HomePage: () => <div>首页</div> }));
 vi.mock("../PlaceholderPage", () => ({ PlaceholderPage: ({
   label,
   onStartProjectConversation,
+  automationNavigation,
 }: {
   label: string;
   onStartProjectConversation?: import("@/lib/project-context").StartProjectConversation;
+  automationNavigation?: import("@/lib/automation-notifications").AutomationNavigation;
 }) => label === "项目" ? (
   <button onClick={() => void onStartProjectConversation?.("project-1", "执行项目任务", "model-a", { cwd: "/workspace", expectedPermissionMode: "ask" })}>
     执行项目任务
   </button>
-) : null }));
+) : label === "自动化" ? <div data-testid="automation-navigation">{JSON.stringify(automationNavigation)}</div> : null }));
 vi.mock("../TasksPanel", () => ({ TasksPanel: () => null }));
 vi.mock("../SecondarySidebar", () => ({ SecondarySidebar: () => null }));
 vi.mock("../TopbarActions", () => ({ TopbarActions: () => null }));
@@ -1928,6 +1930,32 @@ describe("自动化会话模型同步", () => {
     await act(async () => onNotificationOpen?.());
     await waitFor(() => expect(client.agentLoadSession).toHaveBeenCalledWith("auto-1", "/workspace"));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("notification_mark_read", { id: 42 }));
+  });
+
+  it("通知历史已清空时，系统通知仍打开准确的定时任务运行", async () => {
+    let onNotificationOpen: (() => void) | undefined;
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "notification://opened") onNotificationOpen = () => handler({} as never);
+      return () => {};
+    });
+    let pending: Array<{ id: string; sessionId: string; automationId: string; automationRecordId: string }> = [];
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === "notification_list") return [];
+      if (command !== "notification_take_pending_opens") return null;
+      const opens = pending;
+      pending = [];
+      return opens;
+    });
+    await start();
+    pending = [{ id: "42", sessionId: "reused-session", automationId: "automation-1", automationRecordId: "run-7" }];
+    await act(async () => onNotificationOpen?.());
+    const navigation = await screen.findByTestId("automation-navigation");
+    expect(JSON.parse(navigation.textContent!)).toMatchObject({
+      kind: "task", automationId: "automation-1", recordId: "run-7",
+    });
+    expect(invoke).not.toHaveBeenCalledWith("notification_list");
+    expect(invoke).not.toHaveBeenCalledWith("notification_mark_read", expect.anything());
+    expect(client.agentLoadSession).not.toHaveBeenCalled();
   });
 });
 

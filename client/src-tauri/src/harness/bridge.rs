@@ -1422,10 +1422,10 @@ async fn handle_client_message(
                                 level: "warn".into(),
                                 session_id: Some(notify_session),
                                 request_id: Some(notify_request),
-                                automation_id: None,
                                 notification_id,
                                 hidden_title: Some("任务需要授权".into()),
                                 background_only: true,
+                                ..Default::default()
                             },
                         )
                         .await;
@@ -2123,11 +2123,9 @@ fn chat_completion_notice(
             body: Some(body.into()),
             level: level.into(),
             session_id: Some(session_id),
-            request_id: None,
-            automation_id: None,
-            notification_id: None,
             hidden_title: Some(hidden_title),
             background_only: true,
+            ..Default::default()
         },
     )
 }

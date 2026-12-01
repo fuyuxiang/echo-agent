@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PageToolbar } from "../PageToolbar";
 import {
   ArrowLeft,
@@ -16,6 +16,7 @@ import { useRunPreview } from "./use-run-preview";
 import { Markdown } from "@/components/Markdown";
 import { modelDisplayName } from "@/lib/model-presentation";
 import { createMarkdownHostConfig } from "@/lib/markdown-host";
+import { useModalPresence } from "@/lib/use-modal-focus";
 import { WorkflowCaptureAction, WorkflowTaskBinding } from "../workflow-skills/WorkflowSkills";
 import {
   describeSchedule,
@@ -45,6 +46,7 @@ export function AutomationTaskDetail({
   records,
   starting,
   initialRecordId,
+  backLabel = "任务列表",
   onBack,
   onEdit,
   onRun,
@@ -56,6 +58,7 @@ export function AutomationTaskDetail({
   onDelete,
   onArchive,
   onOpenSession,
+  onViewResult,
   onBindingChanged,
   onSettings,
   onToast,
@@ -67,6 +70,7 @@ export function AutomationTaskDetail({
   records: AutomationRunRecord[];
   starting: boolean;
   initialRecordId?: string;
+  backLabel?: string;
   onBack: () => void;
   onEdit: (task: Automation) => void;
   onRun: (id: string) => void;
@@ -78,6 +82,7 @@ export function AutomationTaskDetail({
   onDelete: (id: string) => void;
   onArchive: (id: string) => void;
   onOpenSession?: (sessionId: string, cwd?: string) => void;
+  onViewResult?: (recordId: string) => void;
   onBindingChanged?: () => void;
   onSettings?: () => void;
   onToast?: (message: string) => void;
@@ -85,11 +90,25 @@ export function AutomationTaskDetail({
   const taskCwd = task?.cwds[0] || defaultWorkspaceCwd;
   const runs = orderedRuns(records);
   const latestId = runs[0]?.id;
-  const [selectedId, setSelectedId] = useState(initialRecordId ?? latestId);
+  const [selectedId, setSelectedId] = useState(initialRecordId);
   const [stopping, setStopping] = useState(false);
   const [cleaningId, setCleaningId] = useState<string>();
-  const selected = runs.find((run) => run.id === selectedId) ?? runs[0];
-  const { result, error: resultError, loading, retry } = useRunPreview(selected);
+  const historyHeading = useRef<HTMLHeadingElement>(null);
+  const resultHeading = useRef<HTMLHeadingElement>(null);
+  const modalOpen = useModalPresence();
+  const selected = selectedId === undefined ? runs[0] : runs.find(run => run.id === selectedId);
+  const requestedRunMissing = selectedId !== undefined && !selected;
+  const { result, error: resultError, loading, terminalResultLoaded, retry } = useRunPreview(selected);
+  const viewableResultId = terminalResultLoaded ? selected?.id : undefined;
+  useEffect(() => {
+    if (modalOpen || !viewableResultId || !onViewResult) return;
+    const markVisibleResult = () => {
+      if (document.visibilityState !== "hidden") onViewResult(viewableResultId);
+    };
+    markVisibleResult();
+    document.addEventListener("visibilitychange", markVisibleResult);
+    return () => document.removeEventListener("visibilitychange", markVisibleResult);
+  }, [viewableResultId, onViewResult, modalOpen]);
   const pendingCleanup = runs.find(runNeedsCleanup);
   const markdownConfig = useMemo(() => {
     const { onApplyCode: _apply, ...reading } = createMarkdownHostConfig({
@@ -103,15 +122,15 @@ export function AutomationTaskDetail({
   const busy = starting || runs.some(runBusy) || needsCleanup;
   const needsModel = Boolean(task && taskNeedsModelSelection(task));
   useEffect(() => {
-    setSelectedId(initialRecordId ?? latestId);
-  }, [initialRecordId, latestId]);
+    setSelectedId(initialRecordId);
+  }, [initialRecordId]);
   const name = task?.name ?? runs[0]?.automationName ?? "定时任务";
   return (
     <div className="atm-task-detail">
       <PageToolbar className="atm-task-detail__toolbar">
         <button type="button" className="atm-toolbar-btn" data-settings-return-focus="background" onClick={onBack}>
           <ArrowLeft size={16} />
-          任务列表
+          {backLabel}
         </button>
         {task && (
           <div className="atm-task-detail__actions">
@@ -227,12 +246,19 @@ export function AutomationTaskDetail({
         className="atm-run-result"
         aria-label="本次运行结果"
       >
-        <h2>
+        <h2 ref={resultHeading} tabIndex={-1}>
           {selected && selected.id !== latestId
             ? "历史运行结果"
-            : "最近运行结果"}
+            : requestedRunMissing ? "本次运行结果" : "最近运行结果"}
         </h2>
-        {!selected ? (
+        {requestedRunMissing ? (
+          <div className="atm-detail-empty">
+            <AlertCircle size={22} aria-hidden="true" />
+            <p role="status">这次运行已被删除或暂时无法查看。</p>
+            {runs.length > 0 && <button type="button" className="atm-toolbar-btn"
+              onClick={() => historyHeading.current?.focus()}>查看运行历史</button>}
+          </div>
+        ) : !selected ? (
           <div className="atm-detail-empty">
             <Clock3 size={22} />
             <p>还没有运行记录</p>
@@ -311,6 +337,9 @@ export function AutomationTaskDetail({
                 <p>读取执行内容失败：{resultError}。已显示的内容会保留。</p>
                 <button type="button" className="atm-toolbar-btn" onClick={retry}>重新读取结果</button>
               </div>
+            )}
+            {loading && result && !runBusy(selected) && (
+              <p className="atm-task-detail__muted" role="status">正在读取最终结果…</p>
             )}
             {loading && !result ? (
               <p className="atm-task-detail__muted" role="status">
@@ -479,7 +508,7 @@ export function AutomationTaskDetail({
         )}
       </section>
       <section className="atm-task-history" aria-label="运行历史">
-        <h2>
+        <h2 ref={historyHeading} tabIndex={-1}>
           运行历史 <span>{runs.length}</span>
         </h2>
         {runs.map((run) => (
@@ -488,7 +517,10 @@ export function AutomationTaskDetail({
             className={`atm-task-history__row${run.id === selected?.id ? " is-selected" : ""}`}
             key={run.id}
             aria-pressed={run.id === selected?.id}
-            onClick={() => setSelectedId(run.id)}
+            onClick={() => {
+              setSelectedId(run.id);
+              resultHeading.current?.focus();
+            }}
           >
             <span>
               {formatRunTime(run.startedAt)} ·{" "}

@@ -3,8 +3,10 @@
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AutomationPanel } from "../../src/components/AutomationPanel";
+import { Sidebar } from "../../src/components/Sidebar";
 import { buildDraft } from "../../src/components/automation/schedule-utils";
-import type { Automation, AutomationRunRecord } from "../../src/lib/types";
+import type { AutomationNavigation } from "../../src/lib/automation-notifications";
+import type { Automation, AutomationRunRecord, NotificationEntry } from "../../src/lib/types";
 import "../../src/styles/index.css";
 
 const params = new URLSearchParams(location.search);
@@ -74,6 +76,9 @@ let records: AutomationRunRecord[] = [
     notificationDelivery: "通知投递未全部成功，请检查通知渠道",
   },
 ];
+const unreadReview = params.has("unreadReview");
+const notifications: NotificationEntry[] = unreadReview ? [{ id: 1, kind: "session_complete", title: "结果已生成",
+  at: records[0].startedAt, severity: "info", read: false, automationId: "news", dedupeKey: "automation-terminal:old" }] : [];
 const cleanupState = params.get("state")?.replace(/^cleanup-/, "");
 if (cleanupState && ["running", "failed", "completed", "saving"].includes(cleanupState)) {
   records[0] = {
@@ -123,6 +128,11 @@ Object.assign(window, {
           return;
         case "automations_snapshot":
           return structuredClone({ automations: tasks, records });
+        case "notification_list":
+          return structuredClone(notifications);
+        case "notification_mark_read":
+          for (const entry of notifications) if (entry.id === args.id) entry.read = true;
+          return;
         case "desktop_preferences_get":
           return { closeToTray: true, showNotificationTaskTitle: true };
         case "notify_desktop_status":
@@ -287,6 +297,7 @@ Object.assign(window, {
 });
 function Review() {
   const [message, setMessage] = useState("");
+  const [navigation, setNavigation] = useState<AutomationNavigation>();
   return (
     <main
       style={{
@@ -294,9 +305,13 @@ function Review() {
         background: "var(--echo-bg-primary)",
         color: "var(--echo-text-strong)",
         display: "flex",
-        flexDirection: "column",
+        flexDirection: unreadReview ? "row" : "column",
       }}
     >
+      {unreadReview && <Sidebar automationRefreshSignal={0} activeNav="自动化" onNewSession={() => {}}
+        onSelect={() => {}} onNavigate={() => setNavigation(undefined)}
+        onOpenUnreadAutomations={() => setNavigation(current => ({ kind: "unread", sequence: (current?.sequence ?? 0) + 1 }))}
+        onOpenSettings={() => {}} onOpenSearch={() => {}} onPlaceholder={() => {}} />}
       {message && (
         <div
           data-testid="review-feedback"
@@ -307,6 +322,7 @@ function Review() {
       )}
       <AutomationPanel
         cwd="/review/EchoAgent"
+        navigation={navigation}
         onToast={setMessage}
         onOpenSession={(id) => setMessage(`已打开会话：${id}`)}
         onOpenSettings={(section) => setMessage(`已打开设置：${section}`)}

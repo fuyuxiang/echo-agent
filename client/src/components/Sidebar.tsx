@@ -20,7 +20,9 @@ import {
   agentSetSessionPinned,
   agentSetSessionArchived,
   automationsSnapshot,
+  notificationList,
 } from "@/lib/agent-client";
+import { AUTOMATION_RECORDS_CHANGED, NOTIFICATION_READ_STATE_CHANGED, unreadAutomationResults } from "@/lib/automation-notifications";
 import type { SessionSummary, SessionStatus } from "@/lib/types";
 import { GitFork } from "lucide-react";
 import { isWaitingForUser } from "@/lib/turn-status";
@@ -142,10 +144,10 @@ function taskWorkspaceLabel(cwd: string, managedRoot?: string) {
 }
 
 const automationResultLabels: Readonly<Partial<Record<string, string>>> = {
-  success: "最近一次定时任务已完成",
-  failed: "最近一次定时任务失败",
-  interrupted: "最近一次定时任务中断",
-  stopped: "最近一次定时任务已停止",
+  success: "有未读的定时任务完成结果",
+  failed: "有未读的定时任务失败结果",
+  interrupted: "有未读的定时任务中断结果",
+  stopped: "有未读的定时任务停止结果",
 };
 
 function AutomationNavStatus({ status }: { status: string }) {
@@ -463,6 +465,7 @@ function MoreDropdown({
   };
 
   const isActive = activeNav === "更多" || items.some(id => isSidebarMenuItemActive(id, activeNav));
+  const moreAutomationStatus = items.includes("automation") ? automationStatus : undefined;
 
   return (
     <div
@@ -485,6 +488,7 @@ function MoreDropdown({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? "sidebar-more-menu" : undefined}
+        aria-description={moreAutomationStatus ? automationResultLabels[moreAutomationStatus] : undefined}
         onClick={openMenu}
         onKeyDown={(event) => {
           if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
@@ -499,6 +503,7 @@ function MoreDropdown({
         <EchoMoreNavIcon size={18} />
         <span>更多</span>
         {items.length > 0 && items.every(id => id === "knowledge" || id === "automation") && <span className="sidebar__nav-sub">知识与工具</span>}
+        {moreAutomationStatus && <AutomationNavStatus status={moreAutomationStatus} />}
       </button>
       {open && (
         <div
@@ -554,6 +559,7 @@ export function Sidebar({
   onNewSession,
   onSelect,
   onNavigate,
+  onOpenUnreadAutomations,
   onOpenSettings,
   onToggleCollapse,
   onOpenSearch,
@@ -575,6 +581,7 @@ export function Sidebar({
   onNewSession: () => void;
   onSelect: (sessionId: string, cwd?: string) => void;
   onNavigate: (label: string) => void;
+  onOpenUnreadAutomations?: () => void;
   onOpenSettings: () => void;
   /** Collapse the sidebar; the window-owned control also restores it. */
   onToggleCollapse?: () => void;
@@ -612,22 +619,42 @@ export function Sidebar({
   const [customizingMenu, setCustomizingMenu] = useState(false);
   const [automationStatus, setAutomationStatus] = useState<string>();
   useEffect(() => {
-    if (!defaultWorkspaceCwd || automationRefreshSignal === undefined) return;
-    let active = true;
-    const timer = window.setTimeout(async () => {
+    if (automationRefreshSignal === undefined) return;
+    let request = 0;
+    const refresh = async () => {
+      const current = ++request;
       try {
-        const snapshot = await automationsSnapshot();
-        if (!active || !snapshot) return;
+        const [snapshot, entries] = await Promise.all([automationsSnapshot(), notificationList()]);
+        if (current !== request || !snapshot) return;
+        const unread = unreadAutomationResults(entries);
         const latest = snapshot.records
-          .filter(record => !record.archived && Object.prototype.hasOwnProperty.call(automationResultLabels, record.status))
+          .filter(record => !record.archived && unread.get(record.id)?.automationId === record.automationId
+            && Object.prototype.hasOwnProperty.call(automationResultLabels, record.status))
           .sort((a, b) => Date.parse(b.finishedAt || b.startedAt) - Date.parse(a.finishedAt || a.startedAt))[0];
         setAutomationStatus(latest?.status);
       } catch {
         // The navigation still works if the run catalog is temporarily unavailable.
       }
-    }, 250);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [automationRefreshSignal, defaultWorkspaceCwd]);
+    };
+    const timer = window.setTimeout(refresh, 250);
+    window.addEventListener(NOTIFICATION_READ_STATE_CHANGED, refresh);
+    window.addEventListener(AUTOMATION_RECORDS_CHANGED, refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      request++;
+      window.clearTimeout(timer);
+      window.removeEventListener(NOTIFICATION_READ_STATE_CHANGED, refresh);
+      window.removeEventListener(AUTOMATION_RECORDS_CHANGED, refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [automationRefreshSignal]);
+  const navigateMenu = (label: string) => {
+    if (label === SIDEBAR_MENU_ITEMS.automation.route && automationStatus && onOpenUnreadAutomations) {
+      onOpenUnreadAutomations();
+    } else {
+      onNavigate(label);
+    }
+  };
   const menuReturnFocus = useRef<HTMLButtonElement | null>(null);
   const now = useSidebarTime();
   const independent = useSessionsStore((s) => s.independent);
@@ -1272,7 +1299,7 @@ export function Sidebar({
                 "sidebar__nav-item" +
                 (isSidebarMenuItemActive(id, activeNav) ? " sidebar__nav-item--active" : "")
               }
-              onClick={() => onNavigate(route)}
+              onClick={() => navigateMenu(route)}
             >
               <Icon size={18} />
               <span>{label}</span>
@@ -1280,7 +1307,7 @@ export function Sidebar({
             </button>
           );
         })}
-        <MoreDropdown onNavigate={onNavigate} activeNav={activeNav} items={menuLayout.more} automationStatus={automationStatus}
+        <MoreDropdown onNavigate={navigateMenu} activeNav={activeNav} items={menuLayout.more} automationStatus={automationStatus}
           onCustomize={returnFocus => { menuReturnFocus.current = returnFocus; setCustomizingMenu(true); }} />
       </nav>
       {customizingMenu && <SidebarMenuCustomizer layout={menuLayout} returnFocus={menuReturnFocus.current}

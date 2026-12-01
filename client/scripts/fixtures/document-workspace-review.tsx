@@ -35,7 +35,10 @@ const review={calls,records,replaceMarkdown:(text:string)=>{markdownContent=text
 Object.assign(window,{documentReview:review,__TAURI_INTERNALS__:{transformCallback:()=>1,unregisterCallback:()=>{},invoke:async(command:string,args:any={})=>{
   calls.push({command,args});
   const record=records[args.path ?? path];
-  if(command==='path_stat')return {absolute:args.path};
+  if(command==='path_stat') {
+    const exists=!(missing && args.path===path);
+    return {path:args.path,absolute:args.path,exists,kind:exists?'file':'missing'};
+  }
   if(command==='session_export_authorize') {
     if(missing && args.path===path)throw new Error('导出文件已移动、删除或内容已变化');
     return;

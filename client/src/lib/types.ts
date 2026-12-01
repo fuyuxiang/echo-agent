@@ -969,6 +969,7 @@ export type NotificationKind =
 
 export interface NotificationEntry {
   id: number;
+  dedupeKey?: string;
   kind: NotificationKind | string;
   at: string;
   title: string;
