@@ -91,10 +91,74 @@ fn fixture_report(app: tauri::AppHandle, value: Value) -> Result<(), String> {
 #[tauri::command]
 fn fixture_finish(app: tauri::AppHandle) -> Result<(), String> {
     record(&app, json!({"complete":true}))?;
-    host_watchdog::finish_exit();
-    EXIT_IN_PROGRESS.store(true, Ordering::Release);
-    app.exit(0);
+    #[cfg(target_os = "macos")]
+    app.run_on_main_thread(terminate_from_appkit)
+        .map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        host_watchdog::finish_exit();
+        EXIT_IN_PROGRESS.store(true, Ordering::Release);
+        app.exit(0);
+    }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn terminate_from_appkit() {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject, sel};
+    // Use AppKit's terminate: action, as Dock Quit does, once the command
+    // callback has returned to the native event loop.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![&*app, performSelector: sel!(terminate:),
+            withObject: Option::<&AnyObject>::None, afterDelay: 0.0_f64];
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install_native_quit(app: &tauri::AppHandle) -> Result<(), &'static str> {
+    let app = app.clone();
+    let confirmed_once = std::sync::atomic::AtomicBool::new(false);
+    crate::macos_quit::install(move || {
+        let proceed = confirmed_once.swap(true, Ordering::AcqRel);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let result = app.get_webview_window("main")
+                .ok_or_else(|| "Missing fixture WebView".to_string())
+                .and_then(|window| window.eval(format!(
+                    "void window.__TAURI_INTERNALS__.invoke('fixture_native_quit_prepared', {{ proceed: {proceed} }})"
+                )).map_err(|error| error.to_string()));
+            if let Err(error) = result {
+                let _ = record(&app, json!({"error":error}));
+                let _ = app.run_on_main_thread(|| crate::macos_quit::reply(false));
+            }
+        });
+        true
+    })
+}
+
+#[tauri::command]
+fn fixture_native_quit_prepared(app: tauri::AppHandle, proceed: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        record(&app, json!({"appKitQuitConfirmed":proceed}))?;
+        app.run_on_main_thread(move || {
+            if proceed {
+                host_watchdog::finish_exit();
+                EXIT_IN_PROGRESS.store(true, Ordering::Release);
+            }
+            crate::macos_quit::reply(proceed);
+            if !proceed {
+                terminate_from_appkit();
+            }
+        })
+        .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, proceed);
+        Err("AppKit quit is available on macOS".into())
+    }
 }
 #[tauri::command]
 async fn fixture_fail(
@@ -207,6 +271,8 @@ pub fn run() {
     });
     let app = builder
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            install_native_quit(app.handle()).map_err(std::io::Error::other)?;
             record(app.handle(), json!({"nativeSetup":true})).map_err(std::io::Error::other)?;
             let handle = app.handle().clone();
             let profile = app.state::<Fixture>().profile.clone();
@@ -236,6 +302,7 @@ pub fn run() {
             fixture_window_geometry,
             fixture_report,
             fixture_finish,
+            fixture_native_quit_prepared,
             fixture_fail,
             webview_recovery::desktop_recovery_status,
             webview_recovery::desktop_renderer_heartbeat

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { AttachmentList } from "./AttachmentList";
 import { Composer } from "./Composer";
+import { WaitingIndicator } from "./WaitingIndicator";
 import type { ModelOption } from "./ModelSelector";
 import type { WorkspaceInfo } from "@/lib/agent-client";
 import type { AgentEntry } from "@/lib/types";
@@ -7,6 +9,7 @@ import { useSessionsStore, HOME_DRAFT_KEY } from "@/stores/sessions-store";
 import { usePendingExpertStore } from "@/stores/pending-expert-store";
 import type { SlashCommandInvocation } from "@/lib/slash-commands";
 import type { AutomationMode } from "@/lib/automation-client";
+import { stripInjectedUserContext } from "@/lib/user-message";
 
 function homePlaceholder(attachmentCount: number): string {
   if (attachmentCount === 0) return "描述你的任务";
@@ -23,6 +26,7 @@ export function HomePage({
   modelLoading = false,
   setupHint,
   creatingSession,
+  pendingTask,
   sendError,
   onOpenSettings,
   onPlaceholder,
@@ -50,6 +54,7 @@ export function HomePage({
   modelLoading?: boolean;
   setupHint?: string;
   creatingSession?: boolean;
+  pendingTask?: { text: string; attachments: string[] };
   sendError?: string | null;
   onOpenSettings: () => void;
   onPlaceholder: (label: string) => void;
@@ -76,6 +81,7 @@ export function HomePage({
   // 受控填充 Composer 的内容 + nonce（召唤专家后写入 quick prompt）。
   const [externalText, setExternalText] = useState("");
   const [externalTextNonce, setExternalTextNonce] = useState(0);
+  const [focusRequest, setFocusRequest] = useState(0);
   // 首页草稿(哨兵 key):用户离开首页再回来,未发送的字还在。
   const homeDraft = useSessionsStore((s) => s.drafts[HOME_DRAFT_KEY] ?? "");
   const setDraft = useSessionsStore((s) => s.setDraft);
@@ -83,6 +89,12 @@ export function HomePage({
   // Pending expert (set after "召唤" in the detail modal).
   const pendingExpert = usePendingExpertStore((s) => s.expert);
   const pendingHandledRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!creatingSession && sendError && document.activeElement === document.body) {
+      setFocusRequest((request) => request + 1);
+    }
+  }, [creatingSession, sendError]);
 
   // When a pending expert arrives with a quickPrompt, pre-fill the composer.
   useEffect(() => {
@@ -113,8 +125,8 @@ export function HomePage({
     setExternalTextNonce((n) => n + 1);
   };
 
-  return (
-    <div className="home">
+  return (<>
+    <div className="home" hidden={Boolean(pendingTask)}>
       <div className="home__inner">
         <header className="home__header">
           <h1 className="home__title">今天想完成什么？</h1>
@@ -127,6 +139,7 @@ export function HomePage({
             onSend={onSend}
             onCancel={() => {}}
             placeholder={homePlaceholder}
+            focusRequest={focusRequest}
             apiReady={apiReady}
             modelLoading={modelLoading}
             setupHint={
@@ -167,11 +180,6 @@ export function HomePage({
             activeExpertAvatar={pendingExpert?.avatarLocal}
             onDismissExpert={dismissPendingExpert}
           />
-          {creatingSession && (
-            <div className="home__send-status" role="status" aria-live="polite">
-              正在创建任务…
-            </div>
-          )}
           {!creatingSession && sendError && (
             <div className="home__send-error" role="alert">
               <span>创建任务失败。输入已保留，可以再次发送。</span>
@@ -181,5 +189,31 @@ export function HomePage({
         </section>
       </div>
     </div>
-  );
+    {pendingTask && (
+      <div className="chatview">
+        <div className="chatview__main">
+          <div className="chatview__scroll-shell">
+            <div className="chatview__scroll">
+              <div className="chatview__inner">
+                <div className="msg msg--user">
+                  <div>
+                    <div className={"msg__bubble" + (pendingTask.attachments.length ? " msg__bubble--with-attachments" : "")}>
+                      <AttachmentList paths={pendingTask.attachments} cwd={cwd} variant="message" />
+                      {stripInjectedUserContext(pendingTask.text)}
+                    </div>
+                  </div>
+                </div>
+                <div className="msg__loading">
+                  <div className="msg-progress-row">
+                    <WaitingIndicator />
+                    <span role="status">正在准备对话</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    )}
+  </>);
 }

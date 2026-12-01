@@ -6549,12 +6549,8 @@ button.diff__path {
   flex-direction: column;
   gap: 12px;
 }
-.home__send-status {
-  min-height: 20px;
-  padding: 0 4px;
-  font-size: 0.75rem;
-  line-height: 20px;
-  color: var(--echo-text-medium);
+.home[hidden] {
+  display: none;
 }
 /* 横向可滚动的 chip 列表(二级能力 / 三级模板) */
 /* 折叠态末尾的"更多"展开按钮 */

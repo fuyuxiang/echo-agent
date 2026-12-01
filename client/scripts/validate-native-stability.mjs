@@ -63,6 +63,14 @@ try {
   assert.equal(new Set(boots.slice(0,-2).map(row => row.pid)).size, 1, "Renderer recovery must retain the healthy native host");
   assert.notEqual(boots.at(-2).pid, boots[0].pid, "Host failure must be recovered by the external watcher");
   assert.notEqual(boots.at(-1).pid, boots.at(-2).pid, "Controlled restart must replace the native host");
+  if (process.platform === "darwin") {
+    const nativeQuit = rows.filter(row => typeof row.value.appKitQuitConfirmed === "boolean");
+    assert.deepEqual(nativeQuit.map(row => [row.pid, row.value.appKitQuitConfirmed]), [
+      [boots.at(-1).pid, false], [boots.at(-1).pid, true],
+    ], "AppKit Quit must allow cancellation and then exit the same host without recovery");
+    assert.equal(rows.filter(row => row.value.nativeSetup).length, 3,
+      "The watchdog must stay stopped after the AppKit quit");
+  }
   assert.ok(boots.every(row => row.value.draft === "恢复后保留草稿：中文、空格与附件说明"));
   assert.ok(boots.slice(1,-1).every(row => row.value.status.phase === "restored"));
   assert.equal(boots.at(-1).value.status.phase, "ready", "Controlled restart must not inherit a stale crash notice");

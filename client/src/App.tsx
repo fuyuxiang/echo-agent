@@ -404,6 +404,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const conversationNavigationSequence = useRef(0);
   const slashContinuationRequests = useRef(new Map<string, ContinuationRequest>());
   const [creatingSession, setCreatingSession] = useState(false);
+  const [pendingHomeTask, setPendingHomeTask] = useState<{
+    selection: number;
+    text: string;
+    attachments: string[];
+  } | null>(null);
   const [newTaskMode, setNewTaskMode] = useState<AutomationMode>("default");
   const [homeSendError, setHomeSendError] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
@@ -1727,6 +1732,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     let createdSessionId: string | null = null;
     setCreatingSession(true);
     setHomeSendError(null);
+    setPendingHomeTask({ selection: creation.selection, text, attachments });
     try {
       const permissionState = usePermissionModeStore.getState();
       const draftPermissionMode = permissionState.capabilityStatus?.locked
@@ -1808,6 +1814,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     } finally {
       newSessionPendingRef.current = false;
       setCreatingSession(false);
+      setPendingHomeTask(null);
     }
   };
 
@@ -2304,6 +2311,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
 
   const handleNewSession = () => {
     selectionGenerationRef.current += 1;
+    setPendingHomeTask(null);
     setCapabilityVisit(null);
     setPlaceholderView(null);
     sessionsStore.getState().setCurrent(null);
@@ -3643,6 +3651,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   modelLoading={modelCatalogLoading && models.length === 0}
                   setupHint={init.auth.reason}
                   creatingSession={creatingSession}
+                  pendingTask={pendingHomeTask?.selection === selectionGenerationRef.current ? pendingHomeTask : undefined}
                   sendError={homeSendError}
                   onOpenSettings={() => openSettings("model")}
                   onPlaceholder={handlePlaceholder}

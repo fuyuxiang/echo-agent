@@ -18,6 +18,9 @@ pub mod util {
 }
 #[path = "../../src-tauri/src/host_watchdog.rs"]
 mod host_watchdog;
+#[cfg(target_os = "macos")]
+#[path = "../../src-tauri/src/macos_quit.rs"]
+mod macos_quit;
 #[path = "../../src-tauri/src/native_review_scope.rs"]
 mod native_review_scope;
 #[path = "../../src-tauri/src/process_identity.rs"]

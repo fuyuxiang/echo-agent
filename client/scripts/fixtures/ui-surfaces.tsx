@@ -890,13 +890,27 @@ function ConversationLayoutFixture() {
 
 function HomeReviewFixture() {
   const [searchOpen, setSearchOpen] = useState(false);
+  const [pendingTask, setPendingTask] = useState<{ text: string; attachments: string[] }>();
+  const [submissionError, setSubmissionError] = useState<string | null>(null);
   const layout = useAppSidebarLayout();
   const [cwd, setCwd] = useState(query.has("automaticWorkspace") ? "" : "/review/EchoAgent");
   const state = query.get("state");
   const noModel = state === "no-model";
   const sendError = state === "error"
     ? `无法创建会话。工作目录：/review/${"归档交付资料".repeat(30)}/project-report-with-a-long-file-name.md`
-    : null;
+    : submissionError;
+  const send = (text: string, attachments: string[] = []) => {
+    if (state !== "deferred-send") return;
+    setSubmissionError(null);
+    setPendingTask({ text, attachments });
+    return new Promise<boolean>((resolve) => {
+      Object.assign(window, { failHomeReviewSend: () => {
+        setSubmissionError("工作目录暂不可用");
+        setPendingTask(undefined);
+        resolve(false);
+      } });
+    });
+  };
   return <div className={"app" + (query.get("platform") === "mac" ? " app--macos" : "")}><SidebarLayoutContext.Provider value={layout.context}>
     <ReviewWindowChrome />
     <div ref={layout.bodyRef} style={layout.style} className={"app__body" + (layout.collapsed ? " app__body--collapsed" : "") + (layout.resizing ? " app__body--sidebar-resizing" : "")}>
@@ -907,7 +921,7 @@ function HomeReviewFixture() {
           <SessionNavigation sidebarCollapsed={layout.collapsed} onToggleSidebar={layout.context.toggleSidebar}
             onNewTask={() => { (window as any).workbenchNewTask = true; }} />
         </header>
-        <HomePage onSend={() => {}} streaming={false} apiReady={state !== "unconfigured" && !noModel} creatingSession={state === "loading"} sendError={sendError} onOpenSettings={() => {}} onPlaceholder={() => {}} models={noModel ? [] : [{ id: "review/model", label: "评审模型", providerId: "review", providerKind: "custom" }]} modelId="review/model" onModelChange={() => {}} cwd={cwd} automaticWorkspace={!cwd} defaultWorkspaceCwd="/review/EchoAgent" workspaces={[{cwd:"/review/EchoAgent",sessionCount:1},{cwd:"/review/Other",sessionCount:1}]} onSelectWorkspace={setCwd} />
+        <HomePage onSend={send} streaming={false} apiReady={state !== "unconfigured" && !noModel} creatingSession={state === "loading" || Boolean(pendingTask)} pendingTask={pendingTask} sendError={sendError} onOpenSettings={() => {}} onPlaceholder={() => {}} models={noModel ? [] : [{ id: "review/model", label: "评审模型", providerId: "review", providerKind: "custom" }]} modelId="review/model" onModelChange={() => {}} cwd={cwd} automaticWorkspace={!cwd} defaultWorkspaceCwd="/review/EchoAgent" workspaces={[{cwd:"/review/EchoAgent",sessionCount:1},{cwd:"/review/Other",sessionCount:1}]} onSelectWorkspace={setCwd} />
       </main>
     </div>
     <SearchOverlay open={searchOpen} onClose={() => setSearchOpen(false)} onSelect={() => setSearchOpen(false)} />

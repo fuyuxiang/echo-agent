@@ -19,6 +19,7 @@ vi.mock("../HomePage", () => ({ HomePage: (props: ComponentProps<typeof import("
   <button onClick={() => props.onSelectWorkspace?.("")}>恢复默认目录</button>
   <button onClick={() => props.onSelectExpert?.({name:"Review",description:"review",scope:"user",path:"/fixture/agents/review.md",raw:"---\nname: Review\n---\nVerify the task"})}>输入菜单选择专家</button>
   <button onClick={() => void props.onSend("my unsent task")}>发送专家任务</button>
+  {props.pendingTask && <div role="status">{props.pendingTask.text}</div>}
   {props.sendError && <div role="alert">{props.sendError}</div>}
 </div> }));
 const teamProject = { id: "project", name: "Team", goal: "Deliver", scopeId: "scope", ownerId: "c", revision: 1, updatedAt: 0, role: "admin" as const, members: [], tasks: [{ id: "task", title: "Review", description: "Check interface", acceptance: "Pass", assigneeId: "other", assigneeName: "Other", status: "pending" as const, revision: 1, updatedAt: 0 }], decisions: [], assets: [], events: [] };
@@ -76,6 +77,25 @@ beforeEach(() => {
 async function start() { render(<App />); await screen.findByText("首页"); await waitFor(()=>expect(client.providersList).toHaveBeenCalled()); await act(async()=>{}); }
 
 describe("expert task persistent binding admission", () => {
+  it("先展示首页提交的内容，宿主确认后只发送一次", async () => {
+    let finishWorkspace!: (cwd: string) => void;
+    vi.mocked(client.agentPrepareTaskWorkspace).mockImplementationOnce(() => new Promise(resolve => { finishWorkspace = resolve; }));
+    await start();
+    const send = screen.getByRole("button", { name: "发送专家任务" });
+    fireEvent.click(send);
+    fireEvent.click(send);
+    expect(screen.getByText("my unsent task", { selector: '[role="status"]' })).toBeVisible();
+    expect(client.agentPrepareTaskWorkspace).toHaveBeenCalledTimes(1);
+    expect(client.agentNewSession).not.toHaveBeenCalled();
+    expect(client.agentSend).not.toHaveBeenCalled();
+    expect(useSessionsStore.getState().currentSessionId).toBeNull();
+
+    await act(async () => { finishWorkspace("/workspace/Tasks/new-task"); });
+    await screen.findByText("已进入会话");
+    expect(screen.queryByText("my unsent task", { selector: '[role="status"]' })).toBeNull();
+    expect(client.agentNewSession).toHaveBeenCalledTimes(1);
+    expect(client.agentSend).toHaveBeenCalledTimes(1);
+  });
   it("组织恢复请求持续等待时，个人模型任务仍可初始化并发送", async () => {
     vi.mocked(invoke).mockImplementation(async command => {
       if (command === "org_session") return new Promise(() => {});
@@ -123,6 +143,7 @@ describe("expert task persistent binding admission", () => {
     await waitFor(() => expect(client.agentNewSession).toHaveBeenCalled());
     fireEvent.click(screen.getByRole("button", { name: "打开历史 A" }));
     await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe("history-A"));
+    expect(screen.queryByText("my unsent task", { selector: '[role="status"]' })).toBeNull();
     await act(async () => { complete("late-new-session"); });
     await waitFor(() => expect(client.agentSend).toHaveBeenCalled());
     expect(vi.mocked(client.agentSend).mock.calls.slice(-1)[0]?.[0]).toBe("late-new-session");

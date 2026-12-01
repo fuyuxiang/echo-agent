@@ -35,6 +35,8 @@ mod knowledge_traces;
 mod legacy_workspace;
 mod live_info_mcp;
 mod logging;
+#[cfg(target_os = "macos")]
+mod macos_quit;
 mod mcp;
 mod meeting_capture;
 mod meeting_minutes;
@@ -392,9 +394,13 @@ pub(crate) async fn shutdown_application_for_exit(app: &tauri::AppHandle) -> Res
     shutdown_before_exit(app).await
 }
 
-pub(crate) fn complete_prepared_exit(app: tauri::AppHandle, restart: bool) {
+fn mark_application_exit_ready() {
     host_watchdog::finish_exit();
     EXIT_READY.store(true, Ordering::Release);
+}
+
+pub(crate) fn complete_prepared_exit(app: tauri::AppHandle, restart: bool) {
+    mark_application_exit_ready();
     if restart {
         app.restart();
     } else {
@@ -402,17 +408,43 @@ pub(crate) fn complete_prepared_exit(app: tauri::AppHandle, restart: bool) {
     }
 }
 
+async fn run_graceful_exit(app: &tauri::AppHandle) -> bool {
+    if prepare_application_exit(app).await.is_err() {
+        return false;
+    }
+    if let Err(error) = shutdown_before_exit(app).await {
+        abort_prepared_exit(app, error, true);
+        return false;
+    }
+    true
+}
+
 fn request_graceful_exit(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        if prepare_application_exit(&app).await.is_err() {
-            return;
+        if run_graceful_exit(&app).await {
+            complete_prepared_exit(app, false);
         }
-        if let Err(error) = shutdown_before_exit(&app).await {
-            abort_prepared_exit(&app, error, true);
-            return;
-        }
-        complete_prepared_exit(app, false);
     });
+}
+
+#[cfg(target_os = "macos")]
+fn request_native_quit(app: tauri::AppHandle) -> bool {
+    if EXIT_IN_PROGRESS.load(Ordering::Acquire) {
+        return false;
+    }
+    tracing::info!("AppKit requested application quit");
+    tauri::async_runtime::spawn(async move {
+        let ready = run_graceful_exit(&app).await;
+        if let Err(error) = app.run_on_main_thread(move || {
+            if ready {
+                mark_application_exit_ready();
+            }
+            macos_quit::reply(ready);
+        }) {
+            tracing::error!(%error, "could not reply to the AppKit quit request");
+        }
+    });
+    true
 }
 
 /// AppKit's predefined Quit invokes `terminate:` directly. Tao then delivers
@@ -745,6 +777,7 @@ pub fn run() {
         version = env!("CARGO_PKG_VERSION"),
         commit = env!("ECHOAGENT_BUILD_COMMIT"),
         build_time = env!("ECHOAGENT_BUILD_TIME"),
+        recovered = host_watchdog::restored(),
         log_dir = %logging::log_dir().display(),
         "EchoAgent process started"
     );
@@ -824,6 +857,13 @@ pub fn run() {
 
     let app = builder
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                if let Err(error) = macos_quit::install(move || request_native_quit(handle.clone())) {
+                    tracing::warn!(%error, "could not install the AppKit quit handler");
+                }
+            }
             retrieval_models::initialize_from_resources(app.handle());
             if let Err(error) = host_watchdog::start() {
                 tracing::warn!(%error, "host crash recovery could not start; renderer recovery remains available");
