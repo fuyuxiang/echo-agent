@@ -19,7 +19,7 @@ export function nativeLifecycleFolder({ pid, home, cwd, nonce, action }, run = e
     const p = ps[0]; if (p.name().toLowerCase() !== 'echoagent') throw new Error('Foreign application');
     const windows = () => p.windows().flatMap(w => [w,...w.sheets(),...w.sheets().flatMap(s => s.sheets())]);
     const texts = w => w.staticTexts().map(t => { let v=''; try { v=String(t.value()); } catch {} return v+' '+String(t.name()); }).join('\\n');
-    const picker = windows().find(w => w.role() === 'AXSheet' && texts(w).includes('选择 EchoAgent 可访问的文件夹'));
+    const picker = windows().find(w => w.role() === 'AXSheet' && texts(w).includes('选择 EchoPilot 可访问的文件夹'));
     if (!picker) return {waiting:true};
     p.frontmost = true; if (!p.frontmost()) throw new Error('Owned picker not frontmost');
     // The system remembers the last selected folder, including another test
@@ -38,7 +38,7 @@ export function nativeLifecycleFolder({ pid, home, cwd, nonce, action }, run = e
     if (!open) throw new Error('Owned knowledge picker Open absent');
     try { open.click(); } catch (error) {
       if (!/Invalid index|无效的索引|-1719/.test(String(error))) throw error;
-      delay(.2); if (windows().some(w => w.role() === 'AXSheet' && texts(w).includes('选择 EchoAgent 可访问的文件夹'))) throw error;
+      delay(.2); if (windows().some(w => w.role() === 'AXSheet' && texts(w).includes('选择 EchoPilot 可访问的文件夹'))) throw error;
     }
     return {performed:true,pid:${pid},action:${JSON.stringify(action)},path:${JSON.stringify(path)}};
   })())`;

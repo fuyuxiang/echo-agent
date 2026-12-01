@@ -353,7 +353,7 @@ export function AutomationPanel({
     <div className="atm-runtime-notice" role="status" aria-label="定时任务后台运行">
       <span>{backgroundState === "disabled"
         ? "后台运行未开启。关闭主窗口会停止本机定时任务；需要继续运行时，请最小化窗口或开启后台运行。"
-        : "暂时无法确认后台运行设置。为确保定时任务可以运行，请保持 EchoAgent 开启。"}</span>
+        : "暂时无法确认后台运行设置。为确保定时任务可以运行，请保持 EchoPilot 开启。"}</span>
       {onOpenSettings && <button type="button" className="atm-text-button" onClick={() => onOpenSettings("general")}>后台运行设置</button>}
       {backgroundState === "unavailable" && <button type="button" className="atm-text-button" onClick={() => setBackgroundRevision((value) => value + 1)}>重试读取</button>}
     </div>

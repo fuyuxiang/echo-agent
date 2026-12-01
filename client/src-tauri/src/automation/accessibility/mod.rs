@@ -1868,7 +1868,7 @@ pub fn capability() -> Capability {
                     .into(),
             )
         } else if authorization == "required" {
-            Some("请在系统设置中向实际运行的 EchoAgent 授予辅助功能权限".into())
+            Some("请在系统设置中为当前运行的系统应用「EchoAgent」授予辅助功能权限".into())
         } else {
             None
         },

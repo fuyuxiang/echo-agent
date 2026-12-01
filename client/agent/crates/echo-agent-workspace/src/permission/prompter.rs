@@ -855,6 +855,7 @@ impl AcpPrompter {
         access: &AccessKind,
         tool_call_update: &acp::ToolCallUpdate,
         protected_edit: Option<crate::permission::ProtectedEditReason>,
+        allow_edit_grant: bool,
     ) -> PromptOutcome {
         let tool_name = tool_name_for_access(access);
         // events.jsonl: `PermissionRequested` at prompt-start. The `Instant`
@@ -883,7 +884,11 @@ impl AcpPrompter {
                 .await
             }
             None => {
-                let permission_options = self.build_options(access);
+                let mut permission_options = self.build_options(access);
+                if !allow_edit_grant {
+                    permission_options
+                        .shift_remove(&acp::PermissionOptionId::new(ALLOW_EDITS_SESSION_OPTION_ID));
+                }
                 let req = acp::RequestPermissionRequest::new(
                     self.session_id.clone(),
                     tool_call_update.clone(),
@@ -2116,7 +2121,7 @@ mod tests {
             acp::ToolCallUpdateFields::default(),
         );
 
-        let outcome = prompter.request(&access, &tool_call_update, None).await;
+        let outcome = prompter.request(&access, &tool_call_update, None, true).await;
         assert!(
             matches!(outcome, PromptOutcome::Error(_)),
             "dropped gateway receiver should yield PromptOutcome::Error"
@@ -2166,7 +2171,7 @@ mod tests {
             acp::ToolCallId::new(Arc::from("tc-2")),
             acp::ToolCallUpdateFields::default(),
         );
-        let outcome = prompter.request(&access, &tool_call_update, None).await;
+        let outcome = prompter.request(&access, &tool_call_update, None, true).await;
         assert!(matches!(outcome, PromptOutcome::Error(_)));
     }
 }

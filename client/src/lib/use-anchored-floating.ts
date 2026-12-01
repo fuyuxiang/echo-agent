@@ -6,7 +6,7 @@ import {
   type RefObject,
 } from "react";
 
-export type FloatingPlacement = "top" | "bottom";
+export type FloatingPlacement = "top" | "bottom" | "right";
 export type FloatingAlignment = "start" | "center" | "end";
 export type FloatingWidth = number | "anchor" | "content";
 
@@ -20,6 +20,10 @@ interface FloatingLayout {
 
 interface AnchoredFloatingOptions {
   preferredPlacement?: FloatingPlacement;
+  /** Include this element when measuring the right edge for side placement. */
+  rightBoundaryRef?: RefObject<HTMLElement | null>;
+  /** Horizontal distance from the right edge. A negative value overlaps it. */
+  rightOffset?: number;
   align?: FloatingAlignment;
   width?: FloatingWidth;
   /** Cap content-sized menus without turning the cap into a fixed width. */
@@ -52,12 +56,14 @@ export function useAnchoredFloating(
 ): { style: CSSProperties; placement: FloatingPlacement | null } {
   const {
     preferredPlacement = "top",
+    rightBoundaryRef,
     align = "start",
     width = "content",
     maxWidth = Infinity,
     estimatedHeight = 240,
     maxHeight = Infinity,
     offset = 8,
+    rightOffset = offset,
     viewportMargin = 8,
     zIndex = "var(--echo-layer-popover)",
   } = options;
@@ -105,14 +111,37 @@ export function useAnchoredFloating(
       floating.scrollHeight || floating.offsetHeight || estimatedHeight,
       maxHeight,
     );
+    const updateLayout = (next: FloatingLayout) => setLayout((previous) => (
+      previous
+      && previous.left === next.left
+      && previous.top === next.top
+      && previous.width === next.width
+      && previous.maxHeight === next.maxHeight
+      && previous.placement === next.placement
+        ? previous
+        : next
+    ));
+
+    if (preferredPlacement === "right") {
+      const boundaryRight = rightBoundaryRef?.current?.getBoundingClientRect().right ?? rect.right;
+      const left = Math.max(viewportMargin, Math.max(rect.right, boundaryRight) + rightOffset);
+      const top = Math.max(viewportMargin, left < rect.right ? rect.bottom + offset : rect.top);
+      const availableHeight = viewportHeight - top - viewportMargin;
+      if (left + floatingWidth <= viewportWidth - viewportMargin && availableHeight > 0) {
+        updateLayout({ left, top, width: floatingWidth, maxHeight: availableHeight, placement: "right" });
+        return;
+      }
+    }
+
     const spaceAbove = Math.max(0, rect.top - offset - viewportMargin);
     const spaceBelow = Math.max(0, viewportHeight - rect.bottom - offset - viewportMargin);
-    const preferredSpace = preferredPlacement === "top" ? spaceAbove : spaceBelow;
-    const alternateSpace = preferredPlacement === "top" ? spaceBelow : spaceAbove;
+    const preferTop = preferredPlacement === "top";
+    const preferredSpace = preferTop ? spaceAbove : spaceBelow;
+    const alternateSpace = preferTop ? spaceBelow : spaceAbove;
     const placement: FloatingPlacement = preferredSpace >= measuredHeight
       || preferredSpace >= alternateSpace
-      ? preferredPlacement
-      : preferredPlacement === "top" ? "bottom" : "top";
+      ? (preferTop ? "top" : "bottom")
+      : (preferTop ? "bottom" : "top");
     const availableHeight = placement === "top" ? spaceAbove : spaceBelow;
     const renderedHeight = Math.min(measuredHeight, availableHeight);
 
@@ -129,17 +158,7 @@ export function useAnchoredFloating(
     const maxTop = Math.max(viewportMargin, viewportHeight - renderedHeight - viewportMargin);
     const top = Math.min(Math.max(viewportMargin, desiredTop), maxTop);
 
-    setLayout((previous) => {
-      const next = { left, top, width: floatingWidth, maxHeight: availableHeight, placement };
-      return previous
-        && previous.left === next.left
-        && previous.top === next.top
-        && previous.width === next.width
-        && previous.maxHeight === next.maxHeight
-        && previous.placement === next.placement
-        ? previous
-        : next;
-    });
+    updateLayout({ left, top, width: floatingWidth, maxHeight: availableHeight, placement });
   }, [
     align,
     anchorRef,
@@ -149,6 +168,8 @@ export function useAnchoredFloating(
     maxWidth,
     offset,
     preferredPlacement,
+    rightBoundaryRef,
+    rightOffset,
     viewportMargin,
     width,
   ]);
@@ -168,6 +189,7 @@ export function useAnchoredFloating(
       : new ResizeObserver(updatePosition);
     if (anchorRef.current) observer?.observe(anchorRef.current);
     if (floatingRef.current) observer?.observe(floatingRef.current);
+    if (rightBoundaryRef?.current) observer?.observe(rightBoundaryRef.current);
 
     return () => {
       window.cancelAnimationFrame(frame);
@@ -175,7 +197,7 @@ export function useAnchoredFloating(
       window.removeEventListener("scroll", updatePosition, true);
       observer?.disconnect();
     };
-  }, [anchorRef, floatingRef, open, updatePosition]);
+  }, [anchorRef, floatingRef, open, rightBoundaryRef, updatePosition]);
 
   return {
     placement: layout?.placement ?? null,

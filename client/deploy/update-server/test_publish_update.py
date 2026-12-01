@@ -73,6 +73,8 @@ class PublishingTests(unittest.TestCase):
             self.assertEqual(self.invoke(arguments), 0)
             manifest_path = stable / "current" / "windows-x86_64.json"
             original = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(original["notes"], "EchoPilot 1.2.3")
+            self.assertTrue(original["url"].endswith(f"/{artifact.name}"))
 
             artifact.write_bytes(b"second")
             self.assertEqual(self.invoke(arguments), 2)

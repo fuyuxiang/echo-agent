@@ -69,7 +69,7 @@ describe("TitleBar", () => {
 
   it("渲染品牌与三个菜单", () => {
     render(<TitleBar onPlaceholder={() => {}} />);
-    expect(screen.getByText("EchoAgent")).toBeInTheDocument();
+    expect(screen.getByText("EchoPilot")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "编辑" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "窗口" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "帮助" })).toBeInTheDocument();
@@ -118,11 +118,11 @@ describe("TitleBar", () => {
     expect(screen.queryByText("粘贴")).not.toBeInTheDocument();
   });
 
-  it("帮助菜单的'关于 EchoAgent'调用 onShowAbout", () => {
+  it("帮助菜单的'关于 EchoPilot'调用 onShowAbout", () => {
     const onShowAbout = vi.fn();
     render(<TitleBar onPlaceholder={() => {}} onShowAbout={onShowAbout} />);
     fireEvent.click(screen.getByRole("button", { name: "帮助" }));
-    fireEvent.click(screen.getByText("关于 EchoAgent"));
+    fireEvent.click(screen.getByText("关于 EchoPilot"));
     expect(onShowAbout).toHaveBeenCalled();
   });
 

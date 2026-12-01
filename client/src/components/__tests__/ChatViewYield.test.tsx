@@ -181,10 +181,6 @@ function workspaceItem(name: string) {
   fireEvent.click(screen.getByRole("tab", { name: target }));
 }
 function sessionItem(name: string) {
-  if (name === "对话目录") {
-    fireEvent.click(screen.getByRole("button", {name:/^对话目录，共/}));
-    return;
-  }
   fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name }));
 }
@@ -964,7 +960,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     });
     renderChat();
 
-    sessionItem("对话目录");
+    sessionItem("历史提问");
     const dialog = screen.getByRole("dialog", { name: "历史提问" });
     expect(within(dialog).getAllByRole("button").map((button) => button.textContent)).toEqual([
       "", "2后来的问题", "1最初的问题",
@@ -983,7 +979,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     let resolveSend!: (value: boolean) => void;
     baseProps.onSend.mockImplementationOnce(() => new Promise<boolean>(resolve => { resolveSend = resolve; }));
     renderChat();
-    sessionItem("对话目录");
+    sessionItem("历史提问");
     fireEvent.click(within(screen.getByRole("dialog", { name: "历史提问" })).getByRole("button", { name: /hi/ }));
     const jumpButton = screen.getByRole("button", { name: "回到最新消息" });
     const input = screen.getByRole("textbox", { name: "输入问题或任务" });
@@ -998,7 +994,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
 
   it("切换会话后清空历史提问浮层和旧查询", async () => {
     const { rerender } = renderChat();
-    sessionItem("对话目录");
+    sessionItem("历史提问");
     fireEvent.change(screen.getByRole("searchbox", { name: "筛选历史提问" }), { target: { value: "hi" } });
 
     setStore({
@@ -1007,7 +1003,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     });
     rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "历史提问" })).toBeNull());
-    sessionItem("对话目录");
+    sessionItem("历史提问");
     const dialog = screen.getByRole("dialog", { name: "历史提问" });
     expect(within(dialog).getByRole("searchbox", { name: "筛选历史提问" })).toHaveValue("");
     expect(within(dialog).getByRole("button", { name: /新会话的问题/ })).toBeInTheDocument();
@@ -1642,17 +1638,17 @@ describe("session workbench entry paths", () => {
     expect(screen.queryByRole("menuitem",{name:"导出整个会话…"})).toBeNull();
     expect(screen.queryByRole("menuitem",{name:"回溯…"})).toBeNull();
   });
-  it("仅附件提问的历史定位不依赖查找按钮，关闭后返回目录入口", async () => {
+  it("仅附件提问可从任务操作打开历史提问，关闭后返回菜单入口", async () => {
     setStore({messages:[{id:"attachment-question",role:"user",complete:true,parts:[],attachments:["/bound/report.docx"]}]});
     renderChat();
     expect(screen.queryByRole("button",{name:"查找当前会话"})).toBeNull();
-    sessionItem("对话目录");
+    sessionItem("历史提问");
     const history=screen.getByRole("dialog",{name:"历史提问"});
     expect(history).toBeVisible();
     expect(within(history).getByRole("button",{name:/report.docx/})).toBeVisible();
     fireEvent.keyDown(document,{key:"Escape"});
     expect(screen.queryByRole("dialog",{name:"历史提问"})).toBeNull();
-    await waitFor(()=>expect(screen.getByRole("button",{name:/^对话目录，共/})).toHaveFocus());
+    await waitFor(()=>expect(screen.getByRole("button",{name:"任务操作"})).toHaveFocus());
   });
   it("计划、网页预览和变更保持互斥，并提供相同关闭路径", () => {
     setStore({plan:{entries:[{content:"执行交付核验",status:"pending",priority:"high"}]}});

@@ -63,6 +63,7 @@ import type {
   NotificationKind,
   PermissionRule,
 } from "@/lib/types";
+import { displayAppUpdateNotes } from "@/lib/app-updater";
 import { APP_VERSION } from "@/lib/app-version";
 import {
   automationCapabilities,
@@ -357,6 +358,7 @@ export function HelpSettingsPanel() {
   const [resourceError, setResourceError] = useState("");
   const updateStatus = useUpdateStore((state) => state.status);
   const update = useUpdateStore((state) => state.update);
+  const releaseNotes = update && displayAppUpdateNotes(update);
   const checkedAt = useUpdateStore((state) => state.checkedAt);
   const updateError = useUpdateStore((state) => state.error);
   const updateErrorStage = useUpdateStore((state) => state.errorStage);
@@ -396,7 +398,7 @@ export function HelpSettingsPanel() {
         <div className="help-settings__version-row">
           <img className="help-settings__logo" src="/app-icon.png" alt="" width={40} height={40} draggable={false} />
           <div className="help-settings__identity">
-            <div className="help-settings__product"><h3>EchoAgent</h3><span>v{APP_VERSION}</span></div>
+            <div className="help-settings__product"><h3>EchoPilot</h3><span>v{APP_VERSION}</span></div>
             <p className="help-settings__status" role={updateStatus === "error" ? "alert" : "status"}>
               {updateStatus === "up-to-date" && <CheckCircle2 size={14} aria-hidden="true" />}
               {updateStatus === "error" && <AlertTriangle size={14} aria-hidden="true" />}
@@ -422,7 +424,12 @@ export function HelpSettingsPanel() {
         {(updateStatus === "downloading" || updateStatus === "installing") && <div className="settings-update-progress help-settings__progress" role="progressbar" aria-label="更新进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={updateStatus === "downloading" ? updateProgress : undefined}>
           <span style={updateStatus === "downloading" && updateProgress !== undefined ? { width: `${updateProgress}%` } : undefined} />
         </div>}
-        {updateStatus === "available" && update?.notes?.trim() && <details className="help-settings__details" key={`notes-${update.version}`}><summary>更新内容<ChevronDown size={14} aria-hidden="true" /></summary><p>{update.notes}</p></details>}
+        {updateStatus === "available" && update && releaseNotes?.trim() && (
+          <details className="help-settings__details" key={`notes-${update.version}`}>
+            <summary>更新内容<ChevronDown size={14} aria-hidden="true" /></summary>
+            <p>{releaseNotes}</p>
+          </details>
+        )}
         {updateStatus === "ready" && updateError && <p className="help-settings__error" role="alert">{updateError}</p>}
         {updateStatus === "error" && <div className="help-settings__error">
           <p>{updateErrorStage === "install" ? "重新检查更新后，可再次尝试安装。" : updateErrorStage === "download" ? "请检查网络连接后重新检查更新。" : "请确认已连接企业内网或 VPN，再重试。"}</p>
@@ -728,7 +735,7 @@ export function GeneralSettingsPanel() {
     try {
       const saved = await desktopPreferencesSave(enabled);
       setCloseToTray(saved.closeToTray);
-      setMsg(enabled ? "已开启后台运行。" : "已关闭后台运行，下次关闭窗口将退出 EchoAgent。");
+      setMsg(enabled ? "已开启后台运行。" : "已关闭后台运行，下次关闭窗口将退出 EchoPilot。");
     } catch (error) {
       setCloseToTray(previous);
       setMsg(`保存桌面偏好失败：${String(error).replace(/^Error:\s*/, "")}`);

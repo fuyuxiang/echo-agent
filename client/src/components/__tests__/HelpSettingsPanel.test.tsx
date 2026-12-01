@@ -23,7 +23,7 @@ beforeEach(() => {
 describe("帮助与更新", () => {
   it("集中展示产品、版本和检查状态，低频资料默认折叠", () => {
     render(<HelpSettingsPanel />);
-    expect(screen.getByRole("heading", { name: "EchoAgent" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "EchoPilot" })).toBeInTheDocument();
     expect(screen.getByText(`v${APP_VERSION}`)).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("当前已是最新版本");
     expect(screen.getByText(/17:29/)).not.toHaveTextContent("17:29:25");
@@ -38,12 +38,12 @@ describe("帮助与更新", () => {
   });
 
   it("后台下载独立于安装，更新说明可以按需展开", () => {
-    useUpdateStore.setState({ status: "available", update: { version: "0.3.12", mandatory: false, notes: "修复已知问题\n改进启动速度" } });
+    useUpdateStore.setState({ status: "available", update: { version: "0.3.12", mandatory: false, notes: "EchoAgent 0.3.12" } });
     render(<HelpSettingsPanel />);
     expect(screen.getByRole("status")).toHaveTextContent("发现新版本 v0.3.12");
-    expect(screen.getByText(/修复已知问题/)).not.toBeVisible();
+    expect(screen.getByText("EchoPilot 0.3.12", { exact: true })).not.toBeVisible();
     fireEvent.click(screen.getByText("更新内容"));
-    expect(screen.getByText(/修复已知问题/)).toBeVisible();
+    expect(screen.getByText("EchoPilot 0.3.12", { exact: true })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "在后台下载" }));
     expect(actions.download).toHaveBeenCalledExactlyOnceWith();
     expect(actions.install).not.toHaveBeenCalled();

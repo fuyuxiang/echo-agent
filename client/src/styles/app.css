@@ -6999,8 +6999,13 @@ button.diff__path {
   border: 1px solid var(--echo-bg-primary);
 }
 .task-filter-popover {
-  width: 220px;
+  width: 240px;
   padding: 8px;
+  border: 1px solid var(--echo-task-filter-border);
+  border-radius: var(--echo-radius-dialog);
+  background: var(--echo-surface-raised);
+  box-shadow: var(--echo-shadow-popover);
+  color: var(--echo-task-filter-text);
   animation: taskFilterFadeIn 0.14s ease-out;
 }
 @keyframes taskFilterFadeIn {
@@ -7020,8 +7025,8 @@ button.diff__path {
 .task-filter-menu__section-title {
   padding: 3px 8px;
   font-size: 0.8125rem;
-  line-height: 20px;
-  color: var(--echo-text-tertiary);
+  line-height: 1.54;
+  color: var(--echo-task-filter-heading);
   user-select: none;
 }
 .task-filter-menu__options {
@@ -7029,32 +7034,33 @@ button.diff__path {
   flex-direction: column;
   gap: 2px;
 }
-.task-filter-menu__option {
+.task-filter-menu__option,
+.task-filter-menu__reset {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 32px;
-  padding: 3px 8px;
+  min-height: 32px;
+  padding: 5px 8px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--echo-radius-control);
   background: none;
   font-size: 0.875rem;
-  line-height: 22px;
-  color: var(--echo-text-primary);
+  line-height: 1.57;
+  color: inherit;
   cursor: pointer;
   text-align: left;
 }
-.task-filter-menu__option:hover {
-  background: var(--echo-bg-hover, color-mix(in srgb, var(--echo-palette-black-100) 5%, transparent));
+.task-filter-menu__option:hover,
+.task-filter-menu__reset:hover:not(:disabled) {
+  background: var(--echo-task-filter-selected-bg);
 }
 .task-filter-menu__option--selected {
-  background: var(--echo-control-selected-bg);
-  color: var(--echo-control-selected-fg);
+  background: var(--echo-task-filter-selected-bg);
   font-weight: 600;
 }
-.task-filter-menu__option--selected:hover { background: var(--echo-control-selected-bg-hover); }
-.task-filter-menu__option--selected:active { background: var(--echo-control-selected-bg-active); }
+.task-filter-menu__option--selected:hover { background: var(--echo-task-filter-selected-bg-hover); }
+.task-filter-menu__option--selected:active { background: var(--echo-task-filter-selected-bg-active); }
 .task-filter-menu__option-label {
   flex: 1;
   overflow: hidden;
@@ -7062,7 +7068,7 @@ button.diff__path {
   white-space: nowrap;
 }
 .task-filter-menu__option-check {
-  color: var(--echo-control-selected-fg);
+  color: var(--echo-task-filter-check);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -7072,36 +7078,11 @@ button.diff__path {
 }
 .task-filter-menu__divider {
   height: 1px;
-  background: var(--echo-border-subtle, var(--echo-border-default));
-  margin: 0 -8px;
+  background: var(--echo-task-filter-divider);
 }
-.task-filter-menu__reset {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  height: 32px;
-  padding: 3px 8px;
-  border: none;
-  border-radius: 8px;
-  background: none;
-  font-size: 0.875rem;
-  line-height: 22px;
-  color: var(--echo-text-primary);
-  cursor: pointer;
-  text-align: left;
-}
-.task-filter-menu__reset:hover {
-  background: var(--echo-bg-hover, color-mix(in srgb, var(--echo-palette-black-100) 5%, transparent));
-}
-.task-filter-menu__reset--disabled {
+.task-filter-menu__reset:disabled {
   opacity: 0.4;
   cursor: not-allowed;
-}
-.task-filter-menu__reset--disabled:hover {
-  background: none;
-}
-.task-filter-menu__reset-label {
-  flex: 1;
 }
 .sidebar__task-tools {
   display: flex;

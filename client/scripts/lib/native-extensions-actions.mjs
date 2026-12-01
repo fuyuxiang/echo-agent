@@ -33,7 +33,7 @@ export function nativeExtensionsAction({ pid, home, cwd, nonce, node, action }, 
       }
       return {performed:true,pid:${pid},action:${JSON.stringify(action)}};
     }
-    const picker = windows().find(w => w.role() === 'AXSheet' && texts(w).includes('选择 EchoAgent 可访问的文件夹'));
+    const picker = windows().find(w => w.role() === 'AXSheet' && texts(w).includes('选择 EchoPilot 可访问的文件夹'));
     if (!picker) return {waiting:true};
     p.frontmost = true; if (!p.frontmost()) throw new Error('Owned picker not frontmost');
     // The system remembers the last selected folder, including another test
@@ -52,7 +52,7 @@ export function nativeExtensionsAction({ pid, home, cwd, nonce, node, action }, 
     if (!open) throw new Error('Owned Skill picker Open absent');
     try { open.click(); } catch (error) {
       if (!/Invalid index|无效的索引|-1719/.test(String(error))) throw error;
-      delay(.2); if (windows().some(w => w.role() === 'AXSheet' && texts(w).includes('选择 EchoAgent 可访问的文件夹'))) throw error;
+      delay(.2); if (windows().some(w => w.role() === 'AXSheet' && texts(w).includes('选择 EchoPilot 可访问的文件夹'))) throw error;
     }
     return {performed:true,pid:${pid},action:'skill-picker',path:${JSON.stringify(path)}};
   })())`;

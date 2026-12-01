@@ -1,12 +1,19 @@
+import { isTauri } from "@tauri-apps/api/core";
 import ReactDOM from "react-dom/client";
 import { restoreUiBeforeBootstrap } from "./lib/backup-client";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { GlobalTooltip } from "./components/GlobalTooltip";
 import { initializeTheme } from "./components/ThemeProvider";
+import { handleDesktopContextMenu } from "./lib/desktop-context-menu";
 import { applyFontSize, readFontSize } from "./lib/font-size";
 import { startRendererHealth } from "./lib/renderer-recovery";
 
 import "./styles/index.css";
+
+if (isTauri()) {
+  document.addEventListener("contextmenu", handleDesktopContextMenu);
+  import.meta.hot?.dispose(() => document.removeEventListener("contextmenu", handleDesktopContextMenu));
+}
 
 async function bootstrap() {
   const restored = await restoreUiBeforeBootstrap();

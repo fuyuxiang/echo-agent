@@ -884,7 +884,7 @@ pub async fn filesystem_pick_directory(
     let mut dialog = app
         .dialog()
         .file()
-        .set_title("选择 EchoAgent 可访问的文件夹")
+        .set_title("选择 EchoPilot 可访问的文件夹")
         .set_parent(&window);
     if let Some(suggested) = suggested_path {
         let path = PathBuf::from(suggested.trim());
@@ -927,7 +927,7 @@ pub async fn filesystem_pick_files(
     multiple: Option<bool>,
     max_files: Option<usize>,
 ) -> Result<Vec<String>, String> {
-    let title = title.unwrap_or_else(|| "选择 EchoAgent 附件".into());
+    let title = title.unwrap_or_else(|| "选择 EchoPilot 附件".into());
     if title.trim().is_empty() || title.chars().count() > 256 || title.chars().any(char::is_control)
     {
         return Err("文件选择器标题无效或过长".into());
@@ -1332,7 +1332,7 @@ pub async fn export_text_file(
     let (sender, receiver) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .set_title("导出 EchoAgent 文件")
+        .set_title("导出 EchoPilot 文件")
         .set_file_name(suggested_name)
         .add_filter(extension.to_ascii_uppercase(), &[extension.as_str()])
         .save_file(move |selection| {

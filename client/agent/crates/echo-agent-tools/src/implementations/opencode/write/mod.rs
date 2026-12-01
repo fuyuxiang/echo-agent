@@ -113,13 +113,17 @@ impl echo_agent_tool_runtime::Tool for WriteTool {
         let path = resolve_model_path(&cwd, display_cwd.as_deref(), &input.file_path);
 
         // ── Check if file exists and read old content ────────────
-        let (existed, old_content) = match fs.read_file(&path).await {
-            Ok(bytes) => (true, Some(String::from_utf8_lossy(&bytes).into_owned())),
-            Err(_) => (false, None),
+        let (created, old_content) = match fs.read_file(&path).await {
+            Ok(bytes) => (false, Some(String::from_utf8_lossy(&bytes).into_owned())),
+            Err(error) => (
+                error.io_error_kind() == Some(std::io::ErrorKind::NotFound),
+                None,
+            ),
         };
 
         // ── Create parent directories if needed ──────────────────
-        if let Some(parent) = path.parent()
+        if !crate::computer::local::workspace_edit::is_active()
+            && let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             tokio::fs::create_dir_all(parent).await.map_err(|e| {
@@ -147,7 +151,7 @@ impl echo_agent_tool_runtime::Tool for WriteTool {
             absolute_path: path.clone(),
             content: input.content.clone(),
             previous_content: old_content.clone(),
-            is_new_file: !existed,
+            is_new_file: created,
             is_deleted: false,
         });
 
@@ -164,7 +168,7 @@ impl echo_agent_tool_runtime::Tool for WriteTool {
             line_prefix: String::new(),
         }];
 
-        let tool_output_for_prompt = if existed {
+        let tool_output_for_prompt = if !created {
             format!("Wrote file successfully to {}.", path.display())
         } else {
             format!("The file {} has been created.", path.display())

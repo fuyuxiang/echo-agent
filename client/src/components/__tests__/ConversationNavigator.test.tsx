@@ -44,23 +44,19 @@ describe("conversation turn navigation", () => {
     ]);
   });
 
-  it("keeps the directory accessible for a single turn and hides it for an empty session", () => {
-    const directory = vi.fn();
-    const props = {scrollRef:createRef<HTMLDivElement>(),contentRef:createRef<HTMLDivElement>(),onSelect:vi.fn(),onDirectory:directory};
+  it("hides the navigation marks until there are two turns to navigate", () => {
+    const props = {scrollRef:createRef<HTMLDivElement>(),contentRef:createRef<HTMLDivElement>(),onSelect:vi.fn()};
     const view = render(<ConversationNavigator {...props} turns={turns.slice(0,1)} />);
-    const trigger = screen.getByRole("button",{name:"对话目录，共 1 轮"});
-    fireEvent.click(trigger);
-    expect(directory).toHaveBeenCalledWith(trigger);
-    expect(view.container.querySelector(".conversation-nav__mark")).toBeNull();
+    expect(screen.queryByRole("navigation")).toBeNull();
     view.rerender(<ConversationNavigator {...props} turns={[]} />);
-    expect(screen.queryByRole("button",{name:/对话目录/})).toBeNull();
+    expect(screen.queryByRole("navigation")).toBeNull();
   });
 
   it("windows a long conversation around the reading position; preview does not jump", async () => {
     const scrollRef = createRef<HTMLDivElement>(), contentRef = createRef<HTMLDivElement>();
-    const select = vi.fn(), directory = vi.fn();
+    const select = vi.fn();
     render(<><div ref={scrollRef}><div ref={contentRef}>{turns.map(turn => <div key={turn.id} data-msg-id={turn.id}>{turn.text}</div>)}</div></div>
-      <ConversationNavigator turns={turns} scrollRef={scrollRef} contentRef={contentRef} onSelect={select} onDirectory={directory} /></>);
+      <ConversationNavigator turns={turns} scrollRef={scrollRef} contentRef={contentRef} onSelect={select} /></>);
     const viewport = scrollRef.current!;
     Object.defineProperty(viewport,"clientHeight",{configurable:true,value:600});
     let offset = 1500;
@@ -70,15 +66,13 @@ describe("conversation turn navigation", () => {
     fireEvent.scroll(viewport);
     await waitFor(() => expect(screen.getByRole("button",{name:"第 17 轮：提问 17"})).toHaveAttribute("aria-current","step"));
     const nav = screen.getByRole("navigation",{name:"当前会话轮次导航"});
-    expect(nav.querySelectorAll(".conversation-nav__mark")).toHaveLength(11);
+    expect(within(nav).getAllByRole("button")).toHaveLength(11);
     const mark = within(nav).getByRole("button",{name:"第 16 轮：提问 16"});
     fireEvent.mouseEnter(mark);
     expect(screen.getByRole("group",{name:"第 16 轮预览"})).toHaveTextContent("公开回复 16");
     expect(select).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button",{name:"查看该轮"}));
     expect(select).toHaveBeenCalledWith("u15");
-    fireEvent.click(within(nav).getByRole("button",{name:"对话目录，共 30 轮"}));
-    expect(directory).toHaveBeenCalledWith(expect.any(HTMLButtonElement));
     offset=2500; fireEvent.scroll(viewport);
     await waitFor(() => expect(screen.getByRole("button",{name:"第 27 轮：提问 27"})).toHaveAttribute("aria-current","step"));
   });

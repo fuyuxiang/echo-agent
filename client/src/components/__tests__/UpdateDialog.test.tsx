@@ -12,12 +12,21 @@ vi.mock("@/lib/app-updater", async (importOriginal) => ({
 import { UpdateDialog } from "../UpdateDialog";
 import { useUpdateStore } from "@/stores/update-store";
 
-describe("UpdateDialog installation failures", () => {
+describe("UpdateDialog", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     useUpdateStore.setState({ status: "available", currentVersion: "0.3.11",
       update: { version: "0.3.12", mandatory: false }, downloaded: 0,
       total: undefined, error: undefined, errorStage: undefined });
+  });
+
+  it.each([
+    ["EchoAgent 0.3.12", "EchoPilot 0.3.12"],
+    ["此版本支持从 EchoAgent 0.3.11 升级。", "此版本支持从 EchoAgent 0.3.11 升级。"],
+  ])("将默认发布说明按当前品牌展示，并保留自定义说明（%s）", (notes, expected) => {
+    useUpdateStore.setState({ update: { version: "0.3.12", mandatory: false, notes } });
+    render(<UpdateDialog open onClose={() => {}} />);
+    expect(screen.getByText(expected, { exact: true })).toBeVisible();
   });
 
   it.each([

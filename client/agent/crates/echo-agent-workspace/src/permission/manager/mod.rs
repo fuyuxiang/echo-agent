@@ -1840,22 +1840,37 @@ fn spawn_permission_manager_with_pin(
                         }
                         _ => None,
                     };
-                    let protected_edit = match (&access, path_context.as_ref()) {
-                        (AccessKind::Edit(path), Some(context)) => {
-                            let resolved = resolve_model_path(
-                                &context.real_cwd,
-                                context.display_cwd.as_deref(),
-                                path,
-                            );
-                            edit_target_protection(&resolved)
+                    let desktop_edit = path_context
+                        .as_ref()
+                        .and_then(|context| context.edit.as_ref())
+                        .filter(|edit| {
+                            client_type == ClientType::Desktop
+                                && !auto_mode
+                                && !yolo_mode
+                                && !edit.targets.is_empty()
+                        });
+                    let protected_edit = if let Some(edit) = desktop_edit {
+                        edit.targets.iter().find_map(|path| {
+                            super::shell_access::desktop_edit_target_protection(path)
+                        })
+                    } else {
+                        match (&access, path_context.as_ref()) {
+                            (AccessKind::Edit(path), Some(context)) => {
+                                let resolved = resolve_model_path(
+                                    &context.real_cwd,
+                                    context.display_cwd.as_deref(),
+                                    path,
+                                );
+                                edit_target_protection(&resolved)
+                            }
+                            // Direct workspace callers predate per-request context and execute
+                            // against the manager cwd; the shell always supplies context.
+                            (AccessKind::Edit(path), None) => {
+                                let resolved = resolve_model_path(cwd.as_path(), None, path);
+                                edit_target_protection(&resolved)
+                            }
+                            _ => None,
                         }
-                        // Direct workspace callers predate per-request context and execute
-                        // against the manager cwd; the shell always supplies context.
-                        (AccessKind::Edit(path), None) => {
-                            let resolved = resolve_model_path(cwd.as_path(), None, path);
-                            edit_target_protection(&resolved)
-                        }
-                        _ => None,
                     };
 
                     // Evaluate managed policy (direct access + per-segment Bash command
@@ -1869,8 +1884,23 @@ fn spawn_permission_manager_with_pin(
                         request_cwd,
                         auto_mode,
                     );
-                    let policy_decision = preflight.policy_decision();
-                    let policy_forced_prompt = preflight.policy_forced_prompt();
+                    let mut policy_decision = preflight.policy_decision();
+                    if let (Some(edit), Some(policy)) = (desktop_edit, compiled_policy.as_ref()) {
+                        for path in &edit.targets {
+                            let decision = policy.evaluate_with_cwd(
+                                &AccessKind::Edit(path.to_string_lossy().into_owned()),
+                                Some(request_cwd),
+                            );
+                            if matches!(policy_decision, Some(Decision::Reject(_))) {
+                                break;
+                            }
+                            if matches!(decision, Some(Decision::Reject(_) | Decision::Ask)) {
+                                policy_decision = decision;
+                            }
+                        }
+                    }
+                    let policy_forced_prompt = matches!(policy_decision, Some(Decision::Ask));
+                    let desktop_manual_edit = desktop_edit.is_some_and(|edit| !edit.guarded);
                     // An `Ask` from either bash gate must block the YOLO/auto fast paths.
                     let shell_forced_prompt = preflight.shell_forced_prompt();
                     // Set when auto mode decides to prompt (needs-user fast path or
@@ -1908,11 +1938,28 @@ fn spawn_permission_manager_with_pin(
                         continue;
                     }
 
+                    if !policy_forced_prompt
+                        && protected_edit.is_none()
+                        && state.edit_policy != EditPolicy::Reject
+                        && prompt_policy == crate::permission::types::PromptPolicy::Ask
+                        && desktop_edit.is_some_and(|edit| edit.guarded)
+                    {
+                        let decision = Decision::Allow;
+                        let event =
+                            emit_event(&decision, true, false, None, Some(reasons::WORKSPACE_EDIT));
+                        let _ = respond_to.send(PermissionResolution {
+                            decision,
+                            event: Some(event),
+                        });
+                        continue;
+                    }
+
                     // Session always-allow grants win before the auto classifier.
                     // Ask floors fall through so managed Ask / shell-file Ask stay binding.
                     if !policy_forced_prompt
                         && !shell_forced_prompt
                         && protected_edit.is_none()
+                        && !desktop_manual_edit
                         && let Some((decision, reason)) = session_grant_pre_decision(
                             &access,
                             bash_evaluation.as_ref(),
@@ -2259,6 +2306,7 @@ fn spawn_permission_manager_with_pin(
                         }
                         Some(Decision::Allow)
                             if protected_edit.is_some()
+                                || desktop_manual_edit
                                 || auto_forced_prompt
                                 || (bash_request_floor_requires_prompt(
                                     bash_evaluation.as_ref(),
@@ -2346,7 +2394,11 @@ fn spawn_permission_manager_with_pin(
                             (d, reason)
                         }),
                         AccessKind::Edit(_) => {
-                            if allow_edits_for_session && protected_edit.is_none() {
+                            if allow_edits_for_session
+                                && protected_edit.is_none()
+                                && !desktop_manual_edit
+                                && (desktop_edit.is_none() || !policy_forced_prompt)
+                            {
                                 Some((Decision::Allow, reasons::PERSISTED_GRANT))
                             } else {
                                 match state.edit_policy {
@@ -2491,16 +2543,18 @@ fn spawn_permission_manager_with_pin(
                             && e.assessment
                                 .contains(ClassifierSecurityFinding::OpaqueShell)
                     });
-                    let prompt_trigger =
-                        preflight
-                            .prompt_trigger(auto_prompt_reason)
-                            .unwrap_or(if opaque_floor {
-                                reasons::OPAQUE_SHELL
-                            } else if bash_request_floor_requires_prompt(bash_evaluation.as_ref()) {
-                                reasons::BASH_REQUEST_FLOOR
-                            } else {
-                                reasons::NEEDS_USER
-                            });
+                    let prompt_trigger = if desktop_edit.is_some() && policy_forced_prompt {
+                        Some(reasons::POLICY_ASK)
+                    } else {
+                        preflight.prompt_trigger(auto_prompt_reason)
+                    }
+                    .unwrap_or(if opaque_floor {
+                        reasons::OPAQUE_SHELL
+                    } else if bash_request_floor_requires_prompt(bash_evaluation.as_ref()) {
+                        reasons::BASH_REQUEST_FLOOR
+                    } else {
+                        reasons::NEEDS_USER
+                    });
                     if respond_to.is_closed() {
                         tracing::info!(tool = %tool_name, "permission requester gone; prompt suppressed");
                         emit_event(
@@ -2527,7 +2581,7 @@ fn spawn_permission_manager_with_pin(
                             // (e.g. `curl … && sh` must not become two separate
                             // prompts for `curl …` then `sh`).
                             let prompt_outcome = tokio::select! {
-                                outcome = prompter.request(&access, &tool_call_update, protected_edit) => outcome,
+                                outcome = prompter.request(&access, &tool_call_update, protected_edit, true) => outcome,
                                 _ = respond_to.closed() => PromptOutcome::Cancelled,
                             };
 
@@ -2615,8 +2669,12 @@ fn spawn_permission_manager_with_pin(
                         }
                         _ => {
                             // Non-bash access kinds keep the single-prompt flow.
+                            let allow_edit_grant = desktop_edit.is_none()
+                                || !desktop_manual_edit
+                                    && protected_edit.is_none()
+                                    && !policy_forced_prompt;
                             let prompt_outcome = tokio::select! {
-                                outcome = prompter.request(&access, &tool_call_update, protected_edit) => outcome,
+                                outcome = prompter.request(&access, &tool_call_update, protected_edit, allow_edit_grant) => outcome,
                                 _ = respond_to.closed() => PromptOutcome::Cancelled,
                             };
                             // Wire string from the owner projection (never a
@@ -3158,6 +3216,7 @@ mod tests {
                 let context = RequestPathContext {
                     real_cwd: child.path().to_path_buf(),
                     display_cwd: Some(display.path().to_path_buf()),
+                    edit: None,
                 };
 
                 for displayed in [
@@ -3217,6 +3276,7 @@ mod tests {
                 let context = RequestPathContext {
                     real_cwd: child.path().to_path_buf(),
                     display_cwd: None,
+                    edit: None,
                 };
 
                 // Absolute parent-workspace file: the rule keys on identity

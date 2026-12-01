@@ -295,7 +295,8 @@ impl echo_agent_tool_runtime::Tool for HashlineEditTool {
             ));
         }
 
-        let (cwd, display_cwd, fs, scheme, hints_enabled) = {
+        use crate::{notification::FileWritten, types::resources::NotificationHandle};
+        let (cwd, display_cwd, fs, scheme, hints_enabled, notification_handle) = {
             let res = resources.lock().await;
             let cwd = match ctx.extensions.get::<echo_agent_tool_runtime::Cwd>() {
                 Some(dir) => dir.0.clone(),
@@ -312,7 +313,10 @@ impl echo_agent_tool_runtime::Tool for HashlineEditTool {
                 .build_scheme()
                 .map_err(echo_agent_tool_runtime::ToolError::invalid_arguments)?;
             let hints_enabled = res.get::<PathNotFoundHints>().is_some_and(|h| h.0);
-            (cwd, display_cwd, fs, scheme, hints_enabled)
+            let notifications = res
+                .get::<NotificationHandle>()
+                .map(|handle| handle.0.clone());
+            (cwd, display_cwd, fs, scheme, hints_enabled, notifications)
         };
 
         let display_dcwd = display_cwd_or_cwd(&cwd, display_cwd.as_deref());
@@ -331,6 +335,7 @@ impl echo_agent_tool_runtime::Tool for HashlineEditTool {
                     if input.edits.len() == 1
                         && let HashlineOp::Write { ref content } = input.edits[0]
                     {
+                        let created = matches!(fs.file_exists(&joined_path).await, Ok(false));
                         if let Err(e) = fs.write_file(&joined_path, content.as_bytes()).await {
                             let display_path = display_dcwd.join(&input.file_path);
                             return Ok(match e.io_error_kind() {
@@ -350,6 +355,16 @@ impl echo_agent_tool_runtime::Tool for HashlineEditTool {
                             });
                         }
                         let abs = crate::util::fs::canonicalize_with_timeout(joined_path).await;
+                        if let Some(handle) = &notification_handle {
+                            handle.send_file_written(FileWritten {
+                                tool_call_id: ctx.call_id.as_str().to_owned(),
+                                absolute_path: abs.clone(),
+                                content: content.clone(),
+                                previous_content: None,
+                                is_new_file: created,
+                                is_deleted: false,
+                            });
+                        }
                         let r = apply::apply_edits(content, &input.edits, &abs, &*scheme);
                         let edit_details = r.edit_details;
                         return Ok(to_search_replace(
@@ -423,6 +438,16 @@ impl echo_agent_tool_runtime::Tool for HashlineEditTool {
             ));
         }
 
+        if let (Some(handle), Some(content)) = (&notification_handle, &apply_result.new_content) {
+            handle.send_file_written(FileWritten {
+                tool_call_id: ctx.call_id.as_str().to_owned(),
+                absolute_path: path.clone(),
+                content: content.clone(),
+                previous_content: Some(old_content.clone()),
+                is_new_file: false,
+                is_deleted: false,
+            });
+        }
         let edit_details = apply_result.edit_details;
         Ok(to_search_replace(
             apply_result.output,

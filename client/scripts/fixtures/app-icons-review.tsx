@@ -32,7 +32,7 @@ function Review() {
       .tray-preview img {display:block;object-fit:contain}
       .mac-template {display:block;background:currentColor;mask:url('${macTray}') center/contain no-repeat}
     `}</style>
-    <header><img src="/app-icon.png" width={64} height={64} alt="EchoAgent" /><div><h1>EchoAgent</h1><p>应用图标 · 等待状态 · 模型 · 系统托盘</p></div></header>
+    <header><img src="/app-icon.png" width={64} height={64} alt="EchoPilot" /><div><h1>EchoPilot</h1><p>应用图标 · 等待状态 · 模型 · 系统托盘</p></div></header>
     <section data-testid="conversation"><h2>等待状态</h2>
       <MessageItem message={{ id: "icon-review", role: "assistant", complete, startedAt: Date.now(),
         parts: complete ? [{ kind: "text", text: "已完成，回复正文在这里。" }] : [] }}

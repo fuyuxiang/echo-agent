@@ -3,7 +3,7 @@ import { useState, useCallback, useRef, useEffect, useMemo, useContext, useLayou
 import { createPortal } from "react-dom";
 import { FolderClosed, ListChecks, SlidersHorizontal } from "lucide-react";
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
-import { useSessionsStore, selectHasFilter } from "@/stores/sessions-store";
+import { useSessionsStore, selectHasFilter, type TaskStatusFilter } from "@/stores/sessions-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { projectSessionTitle } from "@/lib/project-context";
 import { useOrgSessionStore } from "@/stores/org-session-store";
@@ -171,15 +171,12 @@ function ProjectNodeIcon() {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const STATUS_OPTIONS: { value: SessionStatus | null; label: string }[] = [
+const STATUS_OPTIONS: { value: TaskStatusFilter | null; label: string }[] = [
   { value: null,        label: "全部状态" },
   { value: "working",   label: "进行中" },
-  { value: "completed", label: "本轮结束" },
+  { value: "completed", label: "已完成" },
   { value: "failed",    label: "失败" },
-  { value: "paused",    label: "已暂停" },
-  { value: "stopped",   label: "已停止" },
-  { value: "awaiting_permission", label: "等待确认" },
-  { value: "pending",   label: "未开始" },
+  { value: "attention", label: "待处理" },
   { value: "planning",  label: "规划中" },
 ];
 
@@ -209,23 +206,21 @@ function getDateStart(date: string | null): number | null {
   return null;
 }
 
-/** "working" family: planning/running sessions also match 进行中. */
-function statusMatches(sessionStatus: SessionStatus | undefined, filter: SessionStatus): boolean {
+function statusMatches(sessionStatus: SessionStatus | undefined, filter: TaskStatusFilter): boolean {
   // Legacy rows without persisted lifecycle evidence remain visible under
   // "全部状态", but must not be presented as proven completion.
   if (!sessionStatus) return false;
   const s = sessionStatus;
-  if (filter === "working") return s === "working" || s === "planning";
-  if (filter === "paused") return s === "pausing" || s === "paused";
-  if (filter === "stopped") return s === "stopping" || s === "stopped";
-  if (filter === "awaiting_permission") return isWaitingForUser(s);
+  // Work stays in progress while the host handles a pause or stop request.
+  if (filter === "working") return s === "working" || s === "planning" || s === "pausing" || s === "stopping";
+  if (filter === "attention") return s === "pending" || s === "paused" || isWaitingForUser(s);
   return s === filter;
 }
 
 /** Apply status + date filters to a session list. */
 function filterSessions(
   sessions: SessionSummary[],
-  status: SessionStatus | null,
+  status: TaskStatusFilter | null,
   date: string | null,
 ): SessionSummary[] {
   const dateStart = getDateStart(date);
@@ -251,18 +246,18 @@ function TaskFilterMenu({
   onSelectDate,
   onClear,
 }: {
-  filterStatus: SessionStatus | null;
+  filterStatus: TaskStatusFilter | null;
   filterDate: string | null;
   hasFilter: boolean;
-  onSelectStatus: (s: SessionStatus | null) => void;
+  onSelectStatus: (s: TaskStatusFilter | null) => void;
   onSelectDate: (d: string | null) => void;
   onClear: () => void;
 }) {
   return (
     <div className="task-filter-menu">
       {/* 筛选状态 */}
-      <div className="task-filter-menu__section">
-        <div className="task-filter-menu__section-title">筛选状态</div>
+      <div className="task-filter-menu__section" role="group" aria-labelledby="task-filter-status-label">
+        <div className="task-filter-menu__section-title" id="task-filter-status-label">筛选状态</div>
         <div className="task-filter-menu__options">
           {STATUS_OPTIONS.map((opt) => {
             const selected = opt.value === null ? filterStatus === null : filterStatus === opt.value;
@@ -283,9 +278,10 @@ function TaskFilterMenu({
           })}
         </div>
       </div>
+      <div className="task-filter-menu__divider" role="separator" />
       {/* 筛选时间 */}
-      <div className="task-filter-menu__section">
-        <div className="task-filter-menu__section-title">筛选时间</div>
+      <div className="task-filter-menu__section" role="group" aria-labelledby="task-filter-date-label">
+        <div className="task-filter-menu__section-title" id="task-filter-date-label">筛选时间</div>
         <div className="task-filter-menu__options">
           {DATE_OPTIONS.map((opt) => {
             const selected = opt.value === null ? filterDate === null : filterDate === opt.value;
@@ -306,17 +302,17 @@ function TaskFilterMenu({
           })}
         </div>
       </div>
-      <div className="task-filter-menu__divider" />
+      <div className="task-filter-menu__divider" role="separator" />
       {/* 重置 */}
       <button
         type="button"
         role="menuitem"
         tabIndex={-1}
-        className={"task-filter-menu__reset" + (!hasFilter ? " task-filter-menu__reset--disabled" : "")}
-        onClick={() => { if (hasFilter) onClear(); }}
+        className="task-filter-menu__reset"
+        onClick={onClear}
         disabled={!hasFilter}
       >
-        <span className="task-filter-menu__reset-label">重置筛选条件</span>
+        重置筛选条件
       </button>
     </div>
   );
@@ -710,11 +706,12 @@ export function Sidebar({
   }, [catalog.active, catalog.previews.projects, catalog.ref, expandedProjects]);
 
   const [filterOpen, setFilterOpen] = useState(false);
+  const sidebarRef = useRef<HTMLElement>(null);
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
   const filterMenuRef = useRef<HTMLDivElement>(null);
   const pendingFilterFocus = useRef<"first" | "last" | null>(null);
   const { style: filterStyle, placement: filterPlacement } = useAnchoredFloating(filterTriggerRef, filterMenuRef, filterOpen, {
-    preferredPlacement: "bottom", align: "end", width: 220, offset: 4,
+    preferredPlacement: "right", rightBoundaryRef: sidebarRef, rightOffset: -44, align: "end", width: "content", offset: 4,
   });
 
   // The menu lives at the end of the document. Leave it when focus moves
@@ -745,12 +742,12 @@ export function Sidebar({
     pendingFilterFocus.current = null;
   }, [filterOpen, filterPlacement]);
 
-  const openFilter = (edge: "first" | "last" = "first") => {
+  const openFilter = (edge?: "first" | "last") => {
     if (filterOpen) {
-      focusMenuEdge(filterMenuRef.current, edge);
+      if (edge) focusMenuEdge(filterMenuRef.current, edge);
       return;
     }
-    pendingFilterFocus.current = edge;
+    pendingFilterFocus.current = edge ?? null;
     setFilterOpen(true);
   };
 
@@ -773,7 +770,6 @@ export function Sidebar({
   });
   const [batchBusy, setBatchBusy] = useState(false);
   const [focusMovedSessionId, setFocusMovedSessionId] = useState<string | null>(null);
-  const sidebarRef = useRef<HTMLElement>(null);
   const skipMenuFocusRestoreRef = useRef(false);
   const { requestConfirmation, dialog } = useAppDialog("sidebar-session-actions");
 
@@ -1247,7 +1243,7 @@ export function Sidebar({
       ) : (
         <div className={`sidebar__toolbar${IS_WINDOWS ? " sidebar__toolbar--branded" : ""}`} {...(IS_MACOS ? { "data-tauri-drag-region": true } : {})}>
           {IS_WINDOWS && (
-            <span className="sidebar__logo sidebar__toolbar-brand"><span className="sidebar__logo-echo">Echo</span><span className="sidebar__logo-agent">Agent</span></span>
+            <span className="sidebar__logo sidebar__toolbar-brand"><span className="sidebar__logo-echo">Echo</span><span className="sidebar__logo-agent">Pilot</span></span>
           )}
           <div className="sidebar__toolbar-actions" role="group" aria-label="侧边栏工具">
             {collapseSidebar && <button
@@ -1272,7 +1268,7 @@ export function Sidebar({
       {!registerWindowNavigation && !IS_WINDOWS && (
         <div className="sidebar__logo-row" {...(IS_MACOS ? { "data-tauri-drag-region": true } : {})}>
           <div className="sidebar__logo-col" {...(IS_MACOS ? { "data-tauri-drag-region": true } : {})}>
-            <span className="sidebar__logo"><span className="sidebar__logo-echo">Echo</span><span className="sidebar__logo-agent">Agent</span></span>
+            <span className="sidebar__logo"><span className="sidebar__logo-echo">Echo</span><span className="sidebar__logo-agent">Pilot</span></span>
           </div>
         </div>
       )}

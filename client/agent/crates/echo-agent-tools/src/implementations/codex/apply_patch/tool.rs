@@ -141,7 +141,8 @@ enum FileChange {
 async fn ensure_parent_dirs(
     path: &std::path::Path,
 ) -> Result<(), echo_agent_tool_runtime::ToolError> {
-    if let Some(parent) = path.parent()
+    if !crate::computer::local::workspace_edit::is_active()
+        && let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         tokio::fs::create_dir_all(parent).await.map_err(|e| {
@@ -152,6 +153,19 @@ async fn ensure_parent_dirs(
         })?;
     }
     Ok(())
+}
+
+async fn destination_version(
+    fs: &dyn AsyncFileSystem,
+    path: &std::path::Path,
+) -> (bool, Option<String>) {
+    match fs.read_file(path).await {
+        Ok(bytes) => (false, String::from_utf8(bytes).ok()),
+        Err(error) => (
+            error.io_error_kind() == Some(std::io::ErrorKind::NotFound),
+            None,
+        ),
+    }
 }
 
 /// Compute all file changes in memory without writing anything.
@@ -345,6 +359,7 @@ impl echo_agent_tool_runtime::Tool for ApplyPatchTool {
         for change in &changes {
             match change {
                 FileChange::Add { path, content } => {
+                    let (created, previous) = destination_version(fs.as_ref(), path).await;
                     // Create parent directories if needed.
                     ensure_parent_dirs(path).await?;
                     fs.write_file(path, content.as_bytes()).await.map_err(|e| {
@@ -358,8 +373,8 @@ impl echo_agent_tool_runtime::Tool for ApplyPatchTool {
                         tool_call_id: tool_call_id.clone(),
                         absolute_path: path.clone(),
                         content: content.clone(),
-                        previous_content: None,
-                        is_new_file: true,
+                        previous_content: previous,
+                        is_new_file: created,
                         is_deleted: false,
                     });
 
@@ -438,6 +453,7 @@ impl echo_agent_tool_runtime::Tool for ApplyPatchTool {
                     new_content,
                 } => {
                     // Create parent dirs for destination.
+                    let (created, previous) = destination_version(fs.as_ref(), dest_path).await;
                     ensure_parent_dirs(dest_path).await?;
                     fs.write_file(dest_path, new_content.as_bytes())
                         .await
@@ -453,8 +469,8 @@ impl echo_agent_tool_runtime::Tool for ApplyPatchTool {
                         tool_call_id: tool_call_id.clone(),
                         absolute_path: dest_path.clone(),
                         content: new_content.clone(),
-                        previous_content: None,
-                        is_new_file: true,
+                        previous_content: previous,
+                        is_new_file: created,
                         is_deleted: false,
                     });
                     fs.delete_file(source_path).await.map_err(|e| {

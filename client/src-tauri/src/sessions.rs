@@ -1413,7 +1413,7 @@ fn require_migrated_model_from_root(
                 .is_some_and(crate::providers::is_removed_model_id)
     }) {
         return Err(
-            "此任务的旧模型配置尚未完成升级，请重启 EchoAgent 后重新打开；已有对话和文件会保留。"
+            "此任务的旧模型配置尚未完成升级，请重启 EchoPilot 后重新打开；已有对话和文件会保留。"
                 .into(),
         );
     }

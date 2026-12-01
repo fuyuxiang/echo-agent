@@ -126,11 +126,11 @@ fn publish(app: &tauri::AppHandle, status: &RecoveryStatus) {
     let _ = app.emit("desktop://renderer-recovery", status);
     if let Some(tray) = app.tray_by_id("main-tray") {
         let _ = tray.set_tooltip(Some(if status.phase == "recovering" {
-            "EchoAgent - 正在恢复界面"
+            "EchoPilot - 正在恢复界面"
         } else if status.phase == "failed" {
-            "EchoAgent - 界面恢复失败，点击重试"
+            "EchoPilot - 界面恢复失败，点击重试"
         } else {
-            "EchoAgent - 后台运行中"
+            "EchoPilot - 后台运行中"
         }));
     }
 }
@@ -223,7 +223,7 @@ fn failed(app: &tauri::AppHandle, message: &str) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let handle = app.clone();
     app.dialog().message("界面自动恢复未完成，已有会话文件仍保留在本机。可重试恢复；正在执行的操作不会自动重放。若仍失败，请保留应用日志以便诊断。")
-        .title("EchoAgent 界面恢复")
+        .title("EchoPilot 界面恢复")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom("重试恢复".into(), "暂不重试".into()))
         .show(move |accepted| { if accepted { retry(&handle); } });

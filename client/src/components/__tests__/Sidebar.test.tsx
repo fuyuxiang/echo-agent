@@ -516,7 +516,7 @@ describe("Sidebar", () => {
     const search = screen.getByRole("button", { name: "搜索全部任务" });
     const filter = screen.getByRole("button", { name: "筛选任务" });
     const brand = container.querySelector(".window-sidebar-brand");
-    expect(brand).toHaveTextContent("EchoAgent");
+    expect(brand).toHaveTextContent("EchoPilot");
     expect(brand?.parentElement).toBe(toggle.parentElement);
     expect(search).toHaveClass("sidebar__task-search");
     expect(filter.closest(".sidebar__list-section--tasks .sidebar__section-head")).not.toBeNull();
@@ -1006,6 +1006,70 @@ describe("Sidebar", () => {
 
     expect(screen.queryByRole("menu", { name: "任务筛选" })).toBeNull();
     expect(trigger).toHaveFocus();
+  });
+
+  it("按菜单分组筛选任务，并可同时重置状态和时间", () => {
+    const states: [SessionStatus | undefined, string][] = [
+      ["working", "执行中的任务"],
+      ["planning", "制定计划的任务"],
+      ["pausing", "申请暂停的任务"],
+      ["stopping", "申请停止的任务"],
+      ["completed", "本周结束的任务"],
+      ["completed", "上月结束的任务"],
+      ["failed", "执行失败的任务"],
+      ["pending", "尚未开始的任务"],
+      ["awaiting_permission", "等待授权的任务"],
+      ["awaiting_answer", "等待回答的任务"],
+      ["awaiting_approval", "等待计划确认的任务"],
+      ["paused", "等待继续的任务"],
+      ["stopped", "已被停止的任务"],
+      [undefined, "缺少状态的历史任务"],
+    ];
+    useSessionsStore.getState().setIndependent(states.map(([status, title], index) => ({
+      sessionId: `filter-task-${index}`,
+      title,
+      status,
+      cwd: "/home",
+      updatedAt: new Date(Date.now() - (title === "上月结束的任务" ? 31 : 0) * 86_400_000).toISOString(),
+    })));
+    render(<Sidebar {...base} />);
+    fireEvent.click(screen.getByRole("button", { name: "筛选任务" }));
+
+    const menu = within(screen.getByRole("menu", { name: "任务筛选" }));
+    const statuses = within(menu.getByRole("group", { name: "筛选状态" }));
+    const dates = within(menu.getByRole("group", { name: "筛选时间" }));
+    const reset = menu.getByRole("menuitem", { name: "重置筛选条件" });
+    expect(statuses.getAllByRole("menuitemradio").map(item => item.textContent)).toEqual(
+      ["全部状态", "进行中", "已完成", "失败", "待处理", "规划中"],
+    );
+    expect(dates.getAllByRole("menuitemradio").map(item => item.textContent)).toEqual(
+      ["全部时间", "今天", "最近 7 天", "最近 30 天"],
+    );
+    expect(reset).toBeDisabled();
+
+    const visibleTasks = () => states.map(([, title]) => title)
+      .filter(title => screen.queryByText(title, { exact: true }));
+    for (const [name, titles] of [
+      ["进行中", ["执行中的任务", "制定计划的任务", "申请暂停的任务", "申请停止的任务"]],
+      ["已完成", ["本周结束的任务", "上月结束的任务"]],
+      ["失败", ["执行失败的任务"]],
+      ["待处理", ["尚未开始的任务", "等待授权的任务", "等待回答的任务", "等待计划确认的任务", "等待继续的任务"]],
+      ["规划中", ["制定计划的任务"]],
+    ] as const) {
+      const option = statuses.getByRole("menuitemradio", { name });
+      fireEvent.click(option);
+      expect(option).toHaveAttribute("aria-checked", "true");
+      expect(visibleTasks()).toEqual(titles);
+    }
+
+    fireEvent.click(statuses.getByRole("menuitemradio", { name: "已完成" }));
+    fireEvent.click(dates.getByRole("menuitemradio", { name: "最近 7 天" }));
+    expect(visibleTasks()).toEqual(["本周结束的任务"]);
+    expect(reset).toBeEnabled();
+    fireEvent.click(reset);
+    expect(visibleTasks()).toEqual(states.map(([, title]) => title));
+    expect(menu.getAllByRole("menuitemradio", { checked: true }).map(item => item.textContent)).toEqual(["全部状态", "全部时间"]);
+    expect(reset).toBeDisabled();
   });
 
   it("归档会话始终从侧边栏收起且不再提供归档范围筛选", () => {

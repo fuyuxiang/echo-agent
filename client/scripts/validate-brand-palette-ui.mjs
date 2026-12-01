@@ -33,6 +33,8 @@ async function inspectPalette(page) {
     const primaryFg = token("--echo-button-primary-fg");
     const states = [selected, token("--echo-control-selected-bg-hover"), token("--echo-control-selected-bg-active")];
     const primaryStates = [primary, token("--echo-button-primary-bg-hover"), token("--echo-button-primary-bg-active")];
+    const taskFilterStates = ["", "-hover", "-active"].map(suffix => token(`--echo-task-filter-selected-bg${suffix}`));
+    const taskFilterFg = token("--echo-task-filter-text");
     probe.remove();
     const close = (a, b) => a.every((channel, index) => Math.abs(channel - b[index]) <= 1);
     const luminance = color => color.slice(0, 3).map(channel => {
@@ -56,8 +58,13 @@ async function inspectPalette(page) {
     // State controls carry a distinct selected role, irrespective of brand hue.
     const selectedControls = controls.filter(control => control.selectedKind);
     const selectedCounts = Object.fromEntries(["project", "schedule", "sidebar"].map(kind => [kind, selectedControls.filter(control => control.selectedKind === kind).length]));
-    const drift = selectedControls.filter(control => !states.some(state => close(control.background, state)) || !close(control.color, selectedFg));
-    const branded = controls.filter(control => [...states, ...primaryStates].some(state => close(control.background, state)));
+    const drift = selectedControls.filter(control => {
+      const sidebar = control.selectedKind === "sidebar";
+      const allowedBackgrounds = sidebar ? taskFilterStates : states;
+      const foreground = sidebar ? taskFilterFg : selectedFg;
+      return !allowedBackgrounds.some(state => close(control.background, state)) || !close(control.color, foreground);
+    });
+    const branded = controls.filter(control => control.selectedKind === "sidebar" || [...states, ...primaryStates].some(state => close(control.background, state)));
     const unreadable = branded.filter(control => contrast(control.background, control.color) < 4.5);
     const switches = [...document.querySelectorAll(".echo-switch--checked,.sk-toggle input:checked + .sk-toggle-track,.skill-item-toggle input:checked + .skill-item-toggle-track")]
       .filter(el => el.checkVisibility()).map(el => {
@@ -134,8 +141,8 @@ try {
       writeFileSync(join(output, "evidence.json"), JSON.stringify(evidence, null, 2));
       await page.screenshot({ path: join(output, `${surface}-${theme}.png`) });
     }
-    // Real switch interactions retain their state and use the same surface as
-    // the selected task filter, including when the text size is enlarged.
+    // Real switch interactions retain their state and share the selected
+    // schedule filter palette when the text size is enlarged.
     await page.goto(`${routes}/scheduled-tasks-review?theme=${theme}`, { waitUntil: "networkidle" });
     const toggle = page.getByRole("switch", { name: "启用定时任务「每日 AI 新闻简报」", exact: true });
     await toggle.waitFor();

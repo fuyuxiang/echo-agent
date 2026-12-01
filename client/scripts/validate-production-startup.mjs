@@ -86,7 +86,8 @@ try {
   await page.locator(".app__main").waitFor({ state: "visible" });
   const brand = page.locator(".window-sidebar-brand");
   assert.equal(await brand.count(), 1, "Production shell must own exactly one window brand");
-  assert.equal(await brand.innerText(), "EchoAgent");
+  assert.equal(await brand.innerText(), "EchoPilot");
+  assert.equal(await page.title(), "EchoPilot");
   const toggle = page.locator(".window-sidebar-toggle");
   const anchor = await toggle.boundingBox();
   await toggle.click();
@@ -122,7 +123,9 @@ try {
     startup.on("pageerror", error => startupErrors.push(error.message));
     try {
       await startup.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "commit" });
-      await startup.locator(".echo-startup-fallback").waitFor({ state: "attached" });
+      const fallback = startup.locator(".echo-startup-fallback");
+      await fallback.waitFor({ state: "attached" });
+      assert.equal(await fallback.textContent(), "正在启动 EchoPilot…");
       const initial = await startup.evaluate(() => ({
         theme: document.documentElement.dataset.theme, scheme: document.documentElement.style.colorScheme,
         background: getComputedStyle(document.body).backgroundColor, mounted: !!document.querySelector(".window-sidebar-brand"),

@@ -278,6 +278,15 @@ impl<'de> Deserialize<'de> for EditPolicy {
 pub struct RequestPathContext {
     pub real_cwd: std::path::PathBuf,
     pub display_cwd: Option<std::path::PathBuf>,
+    pub edit: Option<WorkspaceEditRequest>,
+}
+
+/// Actual destinations from a typed desktop file tool. A guarded request
+/// carries a matching execution guard in the session's pending tool call.
+#[derive(Debug, Clone)]
+pub struct WorkspaceEditRequest {
+    pub targets: Vec<std::path::PathBuf>,
+    pub guarded: bool,
 }
 #[allow(clippy::large_enum_variant)]
 pub enum PermissionCommand {

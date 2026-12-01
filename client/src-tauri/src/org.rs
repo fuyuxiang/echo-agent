@@ -4743,12 +4743,12 @@ fn verify_installed_skill(public_key: &VerifyingKey, item: &InstalledSkill) -> R
     }
     let canonical_home = home
         .canonicalize()
-        .map_err(|error| format!("canonicalize EchoAgent home: {error}"))?;
+        .map_err(|error| format!("canonicalize EchoPilot home: {error}"))?;
     let canonical_managed = managed_root
         .canonicalize()
         .map_err(|error| format!("canonicalize organization Skills root: {error}"))?;
     if !canonical_managed.starts_with(&canonical_home) {
-        return Err("organization Skills root escaped the EchoAgent home".into());
+        return Err("organization Skills root escaped the EchoPilot home".into());
     }
     let entry = canonical.join("SKILL.md");
     let entry_metadata = std::fs::symlink_metadata(&entry)
@@ -5080,7 +5080,7 @@ fn quarantine_skill_state_unlocked() -> Result<Option<PathBuf>, String> {
 fn ensure_organization_skills_root() -> Result<(), String> {
     let home = crate::paths::echo_agent_home_dir();
     std::fs::create_dir_all(&home)
-        .map_err(|error| format!("create EchoAgent home for managed Skills: {error}"))?;
+        .map_err(|error| format!("create EchoPilot home for managed Skills: {error}"))?;
     crate::paths::harden_private_dir(&home)?;
     let skills = home.join("skills");
     ensure_private_directory_without_symlink(&skills, "Skills root")?;
@@ -5088,12 +5088,12 @@ fn ensure_organization_skills_root() -> Result<(), String> {
     ensure_private_directory_without_symlink(&organization, "organization Skills root")?;
     let canonical_home = home
         .canonicalize()
-        .map_err(|error| format!("canonicalize EchoAgent home: {error}"))?;
+        .map_err(|error| format!("canonicalize EchoPilot home: {error}"))?;
     let canonical_organization = organization
         .canonicalize()
         .map_err(|error| format!("canonicalize organization Skills root: {error}"))?;
     if !canonical_organization.starts_with(&canonical_home) {
-        return Err("organization Skills root escaped the EchoAgent home".into());
+        return Err("organization Skills root escaped the EchoPilot home".into());
     }
     Ok(())
 }

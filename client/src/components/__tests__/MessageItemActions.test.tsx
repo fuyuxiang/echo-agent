@@ -172,7 +172,7 @@ describe("assistant message actions", () => {
     const actions = screen.getByRole("group", { name: "回复操作" });
 
     expect(header).toBeNull();
-    expect(screen.getByText("EchoAgent", { exact: true })).toHaveClass("sr-only");
+    expect(screen.getByText("EchoPilot", { exact: true })).toHaveClass("sr-only");
     expect(body).not.toBeNull();
     expect(body!.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(actions).toHaveClass("msg__actions--footer", "msg__actions--latest");

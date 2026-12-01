@@ -2006,7 +2006,7 @@ pub(crate) fn publish_automation_completion(app: &AppHandle, completion: Automat
                         &app,
                         crate::notifications::NotifyMessage {
                             title: publication_title(&completion),
-                            body: Some("打开 EchoAgent 查看本次运行记录".into()),
+                            body: Some("打开 EchoPilot 查看本次运行记录".into()),
                             level: if completion.event.status == "failed" {
                                 "error".into()
                             } else if completion.event.status == "interrupted" {

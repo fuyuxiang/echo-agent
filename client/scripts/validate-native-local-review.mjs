@@ -93,7 +93,7 @@ export function verifyLocalReceiverAudit({ notifications, receiverUrl }) {
   for (const entry of notifications) {
     assert.equal(entry.method, 'POST');
     assert.equal(entry.payload?.title, '测试通知');
-    assert.equal(entry.payload.body, '来自 EchoAgent 的测试消息');
+    assert.equal(entry.payload.body, '来自 EchoPilot 的测试消息');
     assert.equal(entry.payload.level, 'info');
     assert.equal(entry.payload.sessionId, null);
     assert(Number.isFinite(Date.parse(entry.payload.timestamp)));

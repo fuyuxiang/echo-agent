@@ -565,7 +565,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
 
   useEffect(() => useUpdateStore.subscribe((next, previous) => {
     if (previous.status !== "downloading" || updateDialogOpen) return;
-    if (next.status === "ready") showToast(`EchoAgent ${next.update?.version ?? ""} 已下载，可在「帮助与更新」中安装`, 6000);
+    if (next.status === "ready") showToast(`EchoPilot ${next.update?.version ?? ""} 已下载，可在「帮助与更新」中安装`, 6000);
     if (next.status === "error") showToast(next.error ?? "下载更新失败，可在「帮助与更新」中重试", 6000, "error");
   }), [showToast, updateDialogOpen]);
 
@@ -3541,7 +3541,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             <div className="app__notice">正在准备任务执行环境…</div>
           ) : !init.ok ? (
             <div className="app__notice app__notice--err">
-              EchoAgent 尚未就绪：{init.auth.reason ?? "未知原因"}
+              EchoPilot 尚未就绪：{init.auth.reason ?? "未知原因"}
               <br />
               请在「设置 → 模型」检查可用模型和连接。
             </div>

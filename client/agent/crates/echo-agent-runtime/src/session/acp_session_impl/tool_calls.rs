@@ -1402,6 +1402,7 @@ impl SessionActor {
         let tool_call_display = self
             .send_tool_call_start(&tool_call_id, &call.function.name, tool_input.clone())
             .await;
+        let mut workspace_edit = None;
         let plan_file_auto_approve = if let AccessKind::Edit(ref path) = access_kind {
             self.plan_mode
                 .lock()
@@ -1484,13 +1485,19 @@ impl SessionActor {
                 !self.session_info.id.0.is_empty(),
                 "permission reverse-request must carry a non-empty sessionId (design §5.4)"
             );
+            let real_cwd = std::path::PathBuf::from(self.session_info.cwd.as_str());
+            let display_cwd = self
+                .display_cwd
+                .get()
+                .map(|cwd| std::path::PathBuf::from(cwd.as_str()));
+            let (edit, edit_guard) = self
+                .workspace_edit_request(&tool_input, &real_cwd, display_cwd.as_deref())
+                .await;
             let path_context = Some(
                 echo_agent_workspace::permission::types::RequestPathContext {
-                    real_cwd: std::path::PathBuf::from(self.session_info.cwd.as_str()),
-                    display_cwd: self
-                        .display_cwd
-                        .get()
-                        .map(|cwd| std::path::PathBuf::from(cwd.as_str())),
+                    real_cwd,
+                    display_cwd,
+                    edit,
                 },
             );
             let resolution = {
@@ -1514,6 +1521,13 @@ impl SessionActor {
                     .await
             };
             let manager_event = resolution.event;
+            if manager_event
+                .as_ref()
+                .and_then(|event| event.decision_reason.as_deref())
+                == Some(echo_agent_workspace::permission::reasons::WORKSPACE_EDIT)
+            {
+                workspace_edit = edit_guard.map(Arc::new);
+            }
             let decision = resolution.decision;
             self.events.permission_resolved(
                 &call.function.name,
@@ -1766,6 +1780,7 @@ impl SessionActor {
             concatenated_json_count,
             dispatch_target_name,
             is_read_only,
+            workspace_edit,
         };
         Ok(Ok(prepared))
     }

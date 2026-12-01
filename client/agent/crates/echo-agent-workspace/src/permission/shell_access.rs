@@ -456,6 +456,22 @@ pub(crate) fn edit_target_protection(path: &Path) -> Option<ProtectedEditReason>
         .then_some(ProtectedEditReason::Sensitive)
 }
 
+pub(crate) fn desktop_edit_target_protection(path: &Path) -> Option<ProtectedEditReason> {
+    edit_target_protection(path).or_else(|| {
+        path.iter()
+            .any(|part| {
+                let part = part.to_string_lossy().to_ascii_lowercase();
+                matches!(
+                    part.as_str(),
+                    ".git" | ".agents" | ".codex" | ".aws" | ".env"
+                ) || part.starts_with(".env.")
+                    || part.ends_with(".pem")
+                    || part.ends_with(".key")
+            })
+            .then_some(ProtectedEditReason::Sensitive)
+    })
+}
+
 fn protected_edit_reason(path: &Path) -> Option<ProtectedEditReason> {
     let components: Vec<String> = path
         .components()

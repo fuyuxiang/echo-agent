@@ -1,21 +1,18 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
-import { List } from "lucide-react";
+import { useEffect, useState, type RefObject } from "react";
 import { readingTurnIndex, type ConversationTurn } from "@/lib/conversation-navigation";
 
 /** Inside the transcript gutter, independent from the application's session sidebar. */
-export function ConversationNavigator({ turns, scrollRef, contentRef, onSelect, onDirectory }: {
+export function ConversationNavigator({ turns, scrollRef, contentRef, onSelect }: {
   turns: ConversationTurn[];
   scrollRef: RefObject<HTMLDivElement>;
   contentRef: RefObject<HTMLDivElement>;
   onSelect: (id: string) => void;
-  onDirectory: (trigger: HTMLButtonElement) => void;
 }) {
   const [readingId, setReadingId] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
-  const navRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const viewport = scrollRef.current;
-    if (!viewport) return;
+    if (!viewport || turns.length < 2) return;
     let frame = 0;
     const update = () => {
       frame = 0;
@@ -41,15 +38,15 @@ export function ConversationNavigator({ turns, scrollRef, contentRef, onSelect, 
       window.cancelAnimationFrame(frame);
     };
   }, [turns, scrollRef, contentRef]);
+  if (turns.length < 2) return null;
   const activeIndex = Math.max(0, turns.findIndex(turn => turn.id === readingId));
+  const activeId = turns[activeIndex].id;
   const start = Math.max(0, Math.min(activeIndex - 5, turns.length - 11));
-  const visible = turns.length > 1 ? turns.slice(start, start + 11) : [];
+  const visible = turns.slice(start, start + 11);
   const preview = turns.find(turn => turn.id === previewId);
-  if (turns.length === 0) return null;
-  return <>
-    <button type="button" className="conversation-directory-mobile" onClick={event => onDirectory(event.currentTarget)}><List size={14} />对话目录 <span>{turns.length}</span></button>
-    <nav className="conversation-nav" aria-label="当前会话轮次导航" ref={navRef}
-      onMouseLeave={() => { if (!navRef.current?.contains(document.activeElement)) setPreviewId(null); }}
+  return (
+    <nav className="conversation-nav" aria-label="当前会话轮次导航"
+      onMouseLeave={event => { if (!event.currentTarget.contains(document.activeElement)) setPreviewId(null); }}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setPreviewId(null); }}
       onKeyDown={event => {
         if (event.key === "Escape") { setPreviewId(null); return; }
@@ -62,9 +59,8 @@ export function ConversationNavigator({ turns, scrollRef, contentRef, onSelect, 
           : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
         buttons[next]?.focus();
       }}>
-      <button type="button" className="conversation-nav__directory" aria-label={`对话目录，共 ${turns.length} 轮`} data-tip="对话目录" onClick={event => onDirectory(event.currentTarget)}><List size={14} /></button>
       {visible.map(turn => <button key={turn.id} type="button" className="conversation-nav__mark" aria-label={`第 ${turn.order} 轮：${turn.preview}`}
-        aria-current={turn.id === readingId ? "step" : undefined}
+        aria-current={turn.id === activeId ? "step" : undefined}
         onMouseEnter={() => setPreviewId(turn.id)} onFocus={() => setPreviewId(turn.id)}
         onClick={() => { setPreviewId(null); onSelect(turn.id); }}><span /></button>)}
       {preview && <div className="conversation-nav__preview" role="group" aria-label={`第 ${preview.order} 轮预览`}>
@@ -74,5 +70,5 @@ export function ConversationNavigator({ turns, scrollRef, contentRef, onSelect, 
         <button type="button" onClick={() => { setPreviewId(null); onSelect(preview.id); }}>查看该轮 <span aria-hidden="true">→</span></button>
       </div>}
     </nav>
-  </>;
+  );
 }

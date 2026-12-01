@@ -133,6 +133,9 @@ where
 impl AsyncFileSystem for LocalFs {
     #[tracing::instrument(name = "fs.read_file", skip_all)]
     async fn read_file(&self, path: &Path) -> Result<Vec<u8>, ComputerError> {
+        if let Some(result) = super::workspace_edit::read_if_guarded(path) {
+            return result.map_err(ComputerError::from);
+        }
         match fs::read(path).await {
             Ok(data) => Ok(data),
             Err(e) => {
@@ -146,6 +149,9 @@ impl AsyncFileSystem for LocalFs {
 
     #[tracing::instrument(name = "fs.write_file", skip_all)]
     async fn write_file(&self, path: &Path, data: &[u8]) -> Result<(), ComputerError> {
+        if let Some(result) = super::workspace_edit::write_if_guarded(path, data) {
+            return result.map_err(ComputerError::from);
+        }
         // implicitly creates the missing directories if any
         if let Some(dir) = path.parent()
             && let Err(e) = fs::create_dir_all(dir).await
@@ -175,6 +181,7 @@ impl AsyncFileSystem for LocalFs {
 
     #[tracing::instrument(name = "fs.delete_file", skip_all)]
     async fn delete_file(&self, path: &Path) -> Result<(), ComputerError> {
+        super::workspace_edit::guard_delete()?;
         if let Err(e) = fs::remove_file(path).await {
             if is_permission_error(&e) {
                 echo_agent_sandbox::log_violation(&path.display().to_string(), "delete");

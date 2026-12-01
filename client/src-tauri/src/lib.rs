@@ -79,6 +79,7 @@ mod shell_fs;
 mod skill_installer;
 mod storage;
 mod team_mcp;
+mod text_input_menu;
 mod webview_recovery;
 mod weixin;
 #[cfg(any(windows, test))]
@@ -177,7 +178,7 @@ async fn prepare_recording_for_exit(app: &tauri::AppHandle) -> Result<(), String
         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
         let (sender, answer) = tokio::sync::oneshot::channel();
         app.dialog().message("界面尚未恢复，无法确认界面内的未保存修改。已写入本机的会话和录音会保留；可以取消退出并重试恢复，或保存现有录音后退出。")
-            .title("退出 EchoAgent")
+            .title("退出 EchoPilot")
             .kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::OkCancelCustom("保存现有录音并退出".into(), "取消退出".into()))
             .show(move |accepted| { let _ = sender.send(accepted); });
@@ -452,7 +453,7 @@ fn request_native_quit(app: tauri::AppHandle) -> bool {
 /// and Cmd+Q through the same save/child-process barrier as tray/window exit.
 #[cfg(target_os = "macos")]
 fn application_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    use tauri::menu::{AboutMetadata, Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
     let menu = Menu::default(app)?;
     let items = menu.items()?;
     let application = items
@@ -465,11 +466,27 @@ fn application_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<t
         .checked_sub(1)
         .filter(|index| matches!(application_items[*index], MenuItemKind::Predefined(_)))
         .ok_or_else(|| std::io::Error::other("macOS default Quit menu is missing"))?;
+    if !matches!(application_items.first(), Some(MenuItemKind::Predefined(_))) {
+        return Err(std::io::Error::other("macOS default About menu is missing").into());
+    }
+    let about = PredefinedMenuItem::about(
+        app,
+        Some("关于 EchoPilot"),
+        Some(AboutMetadata {
+            name: Some("EchoPilot".into()),
+            version: Some(app.package_info().version.to_string()),
+            copyright: app.config().bundle.copyright.clone(),
+            authors: app.config().bundle.publisher.clone().map(|name| vec![name]),
+            ..Default::default()
+        }),
+    )?;
+    application.remove_at(0)?;
+    application.insert(&about, 0)?;
     application.remove_at(quit_index)?;
     application.append(&MenuItem::with_id(
         app,
         "echoagent.app.quit",
-        "退出 EchoAgent",
+        "退出 EchoPilot",
         true,
         Some("CmdOrCtrl+Q"),
     )?)?;
@@ -696,8 +713,8 @@ fn bind_main_window_lifecycle(app: &tauri::AppHandle, window: &tauri::WebviewWin
                             if let Err(error) = app_handle
                                 .notification()
                                 .builder()
-                                .title("EchoAgent 已在后台运行")
-                                .body("从系统托盘选择“打开 EchoAgent”可恢复窗口；选择“退出 EchoAgent”可完全退出。")
+                                .title("EchoPilot 已在后台运行")
+                                .body("从系统托盘选择“打开 EchoPilot”可恢复窗口；选择“退出 EchoPilot”可完全退出。")
                                 .show()
                             {
                                 tracing::warn!(%error, "failed to show background residency notification");
@@ -950,6 +967,7 @@ pub fn run() {
         .manage(org::shared_state())
         .manage(weixin::WeixinState::default())
         .invoke_handler(tauri::generate_handler![
+            text_input_menu::desktop_open_text_input_menu,
             desktop_tray::desktop_tray_sync,
             desktop_tray::desktop_tray_pending_action,
             desktop_tray::desktop_tray_ack_action,

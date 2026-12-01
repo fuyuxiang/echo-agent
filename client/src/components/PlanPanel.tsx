@@ -416,7 +416,7 @@ export function PlanPanel({
         <TaskListIcon size="xl" color="var(--echo-text-tertiary)" />
         <p>计划模式已开启</p>
         <p className="plan-panel__hint">
-          描述任务后，EchoAgent 会先制定计划，待你批准后执行。
+          描述任务后，EchoPilot 会先制定计划，待你批准后执行。
         </p>
         {planApproval?.planContent && (
           <pre className="plan-panel__approval-content">{planApproval.planContent}</pre>

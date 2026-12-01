@@ -148,14 +148,14 @@ fn helper() -> Result<(), String> {
         #[cfg(target_os = "macos")]
         {
             let _ = Command::new("/usr/bin/osascript")
-                .args(["-e", "display dialog \"EchoAgent 短时间内多次异常退出，已停止自动重启。请手动重新打开应用；若仍失败，请保留应用日志以便诊断。\" with title \"EchoAgent 恢复提示\" buttons {\"知道了\"} default button 1 with icon caution"])
+                .args(["-e", "display dialog \"EchoPilot 短时间内多次异常退出，已停止自动重启。请手动重新打开应用；若仍失败，请保留应用日志以便诊断。\" with title \"EchoPilot 恢复提示\" buttons {\"知道了\"} default button 1 with icon caution"])
                 .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
         }
         #[cfg(windows)]
         {
             use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK};
-            let message: Vec<u16> = "EchoAgent 短时间内多次异常退出，已停止自动重启。请手动重新打开应用；若仍失败，请保留应用日志以便诊断。\0".encode_utf16().collect();
-            let title: Vec<u16> = "EchoAgent 恢复提示\0".encode_utf16().collect();
+            let message: Vec<u16> = "EchoPilot 短时间内多次异常退出，已停止自动重启。请手动重新打开应用；若仍失败，请保留应用日志以便诊断。\0".encode_utf16().collect();
+            let title: Vec<u16> = "EchoPilot 恢复提示\0".encode_utf16().collect();
             unsafe {
                 MessageBoxW(
                     std::ptr::null_mut(),

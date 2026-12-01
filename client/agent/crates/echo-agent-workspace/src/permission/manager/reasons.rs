@@ -15,6 +15,7 @@ pub const AUTO_CLASSIFIER_TIMEOUT: &str = "auto_classifier_timeout";
 pub const AUTO_CLASSIFIER_UNAVAILABLE: &str = "auto_classifier_unavailable";
 pub const AUTO_DENIAL_LIMIT: &str = "auto_denial_limit";
 pub const SANDBOX_AUTO: &str = "sandbox_auto";
+pub const WORKSPACE_EDIT: &str = "workspace_edit";
 pub const PERSISTED_GRANT: &str = "persisted_grant";
 pub const SESSION_GRANT: &str = "session_grant";
 pub const STATIC_ALLOWLIST: &str = "static_allowlist";
@@ -43,6 +44,7 @@ pub const ALL: &[&str] = &[
     AUTO_CLASSIFIER_UNAVAILABLE,
     AUTO_DENIAL_LIMIT,
     SANDBOX_AUTO,
+    WORKSPACE_EDIT,
     PERSISTED_GRANT,
     SESSION_GRANT,
     STATIC_ALLOWLIST,

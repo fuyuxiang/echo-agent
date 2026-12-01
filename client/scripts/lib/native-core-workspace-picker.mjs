@@ -29,7 +29,7 @@ export function confirmNativeReviewWorkspace({ pid, home, cwd, kind }, run = exe
     if (p.unixId() !== ${pid}) throw new Error('Owned PID changed during picker lookup');
     if (p.name().toLowerCase() !== 'echoagent') throw new Error('Owned PID is not EchoAgent');
     const panel = () => p.windows().flatMap(w => [w,...w.sheets()]).find(w =>
-      w.role() === 'AXSheet' && w.staticTexts().some(t => t.name() === '选择 EchoAgent 可访问的文件夹'));
+      w.role() === 'AXSheet' && w.staticTexts().some(t => t.name() === '选择 EchoPilot 可访问的文件夹'));
     const current = panel();
     if (!current) return {waiting:true};
     p.frontmost = true; delay(.3);

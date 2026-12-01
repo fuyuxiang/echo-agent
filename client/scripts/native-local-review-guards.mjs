@@ -50,7 +50,7 @@ guard('restart retains exact expectations', () => {
   assert.throws(() => check(r, { phase: 'restart', previousExpected: { ...expected, channelId: 'ch_1791814000001' } }));
 });
 const receiverUrl = `http://127.0.0.1:41234/echo-review/${nonce}`;
-const payload = { title: '测试通知', body: '来自 EchoAgent 的测试消息', level: 'info', sessionId: null, timestamp: new Date().toISOString() };
+const payload = { title: '测试通知', body: '来自 EchoPilot 的测试消息', level: 'info', sessionId: null, timestamp: new Date().toISOString() };
 const rawBody = JSON.stringify(payload), sha256 = createHash('sha256').update(rawBody).digest('hex');
 const notifications = [200, 403, 200, 200].map((status) => ({ method: 'POST', path: new URL(receiverUrl).pathname + (status === 403 ? '/fail' : ''),
   status, payload: { ...payload }, rawBody, bodySha256: sha256, contentType: 'application/json' }));

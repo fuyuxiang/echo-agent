@@ -790,7 +790,9 @@ impl FileStateTracker {
         before: Option<String>,
         after: Option<String>,
     ) {
-        let Ok(relative) = RelPathBuf::from_absolute(cwd, path) else {
+        let Ok(relative) =
+            RelPathBuf::from_absolute(dunce::simplified(cwd), dunce::simplified(path))
+        else {
             return;
         };
         let key = FlexiblePath::Relative(relative.clone());
@@ -872,6 +874,42 @@ impl FileStateTracker {
     pub async fn get_rewind_point(&self, prompt_index: usize) -> Option<RewindPoint> {
         let points = self.rewind_points.lock().await;
         points.get(&prompt_index).cloned()
+    }
+
+    /// A whole-file rewrite can reuse workspace approval when this task
+    /// created the file and every intervening version is attributable to it.
+    pub async fn is_unchanged_task_output(&self, path: &Path, root: &Path, current: &[u8]) -> bool {
+        let Ok(relative) =
+            RelPathBuf::from_absolute(dunce::simplified(root), dunce::simplified(path))
+        else {
+            return false;
+        };
+        self.ensure_historical_loaded().await;
+        let key = FlexiblePath::Relative(relative);
+        let points = self.rewind_points.lock().await;
+        let mut versions = points
+            .values()
+            .filter_map(|point| {
+                Some((
+                    point.prompt_index,
+                    point.file_snapshots.get(&key)?,
+                    point.after_snapshots.get(&key)?,
+                ))
+            })
+            .collect::<Vec<_>>();
+        versions.sort_unstable_by_key(|(index, _, _)| *index);
+        let mut task_output = None;
+        for (_, before, after) in versions {
+            task_output = if after.tool_verified
+                && (before.content.is_none()
+                    || task_output.is_some() && task_output == before.content.as_deref())
+            {
+                after.content.as_deref()
+            } else {
+                None
+            };
+        }
+        task_output.is_some_and(|text| text.as_bytes() == current)
     }
 
     /// Get the current prompt index being tracked

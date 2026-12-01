@@ -104,7 +104,7 @@ function Fixture() {
   const [collapsed, setCollapsed] = useState(query.get("collapsed") === "1");
   const [feedback, setFeedback] = useState("");
   return <div className="meeting-review-shell">
-    {!collapsed && <aside className="meeting-review-sidebar"><strong>EchoAgent</strong><span>新建任务</span><span>项目</span><span>录音转写</span></aside>}
+    {!collapsed && <aside className="meeting-review-sidebar"><strong>EchoPilot</strong><span>新建任务</span><span>项目</span><span>录音转写</span></aside>}
     <PageChromeProvider sidebarCollapsed={collapsed} macOS={query.get("platform") === "macos"} onToggleSidebar={() => setCollapsed(value => !value)} onNewTask={() => setFeedback("新建任务")}>
       <MeetingMinutesPanel onToast={setFeedback} onOpenModelSettings={() => setFeedback("默认纪要模型设置")} />
     </PageChromeProvider>

@@ -83,7 +83,7 @@ fn ensure_real_child_dir(parent: &Path, child: &Path, label: &str) -> Result<Pat
         .canonicalize()
         .map_err(|error| format!("解析{label}失败：{error}"))?;
     if canonical == parent || !canonical.starts_with(parent) {
-        return Err(format!("{label}超出 EchoAgent 项目数据目录"));
+        return Err(format!("{label}超出 EchoPilot 项目数据目录"));
     }
     crate::paths::harden_private_dir(&canonical)?;
     Ok(canonical)
@@ -91,10 +91,10 @@ fn ensure_real_child_dir(parent: &Path, child: &Path, label: &str) -> Result<Pat
 
 fn projects_root_at(data_home: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(data_home)
-        .map_err(|error| format!("创建 EchoAgent 数据目录失败：{error}"))?;
+        .map_err(|error| format!("创建 EchoPilot 数据目录失败：{error}"))?;
     let canonical_home = data_home
         .canonicalize()
-        .map_err(|error| format!("解析 EchoAgent 数据目录失败：{error}"))?;
+        .map_err(|error| format!("解析 EchoPilot 数据目录失败：{error}"))?;
     ensure_real_child_dir(&canonical_home, &data_home.join("projects"), "项目数据目录")
 }
 
@@ -1146,12 +1146,12 @@ pub fn project_assets_remove_all(project_id: String) -> Result<(), String> {
     }
     let canonical_home = data_home
         .canonicalize()
-        .map_err(|error| format!("解析 EchoAgent 数据目录失败：{error}"))?;
+        .map_err(|error| format!("解析 EchoPilot 数据目录失败：{error}"))?;
     let projects_root = projects_root_path
         .canonicalize()
         .map_err(|error| format!("解析项目目录失败：{error}"))?;
     if projects_root == canonical_home || !projects_root.starts_with(&canonical_home) {
-        return Err("拒绝从 EchoAgent 数据目录之外删除项目".into());
+        return Err("拒绝从 EchoPilot 数据目录之外删除项目".into());
     }
     let project_root = projects_root.join(&project_id);
     if !project_root.exists() {

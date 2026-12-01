@@ -97,7 +97,7 @@ pub(crate) fn reject_legacy_workbuddy_path(path: &Path) -> Result<(), String> {
             });
 
     if contains_legacy_component {
-        Err("已阻止读取 WorkBuddy 数据目录，请选择 EchoAgent 数据目录".into())
+        Err("已阻止读取 WorkBuddy 数据目录，请选择本应用的数据目录".into())
     } else {
         Ok(())
     }

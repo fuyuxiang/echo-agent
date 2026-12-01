@@ -29,7 +29,7 @@ const MENUS: Record<string, MenuItem[]> = {
   ],
   帮助: [
     { label: "检查更新…", update: true },
-    { label: "关于 EchoAgent", about: true },
+    { label: "关于 EchoPilot", about: true },
   ],
 };
 
@@ -252,8 +252,8 @@ export function TitleBar({
           <button
             className="titlebar__brand"
             onClick={() => onShowAbout?.()}
-            aria-label="EchoAgent"
-            title="关于 EchoAgent"
+            aria-label="EchoPilot"
+            title="关于 EchoPilot"
           >
             <img
               src={logoMarkUrl}
@@ -262,7 +262,7 @@ export function TitleBar({
               height={18}
               className="titlebar__brand-logo"
             />
-            <span>EchoAgent</span>
+            <span>EchoPilot</span>
           </button>
           {Object.keys(MENUS).map((name) => (
             <div key={name} className="titlebar__menu-wrap">

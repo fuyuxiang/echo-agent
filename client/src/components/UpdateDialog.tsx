@@ -1,4 +1,5 @@
 import { AlertTriangle, CheckCircle2, Download, Loader2, X } from "lucide-react";
+import { displayAppUpdateNotes } from "@/lib/app-updater";
 import { APP_VERSION } from "@/lib/app-version";
 import { useUpdateStore } from "@/stores/update-store";
 import { useModalFocus } from "@/lib/use-modal-focus";
@@ -63,13 +64,13 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
           <div>
             <h2 id="update-dialog-title">
               {status === "checking" && "正在检查更新"}
-              {status === "available" && `发现 EchoAgent ${update?.version ?? "新版本"}`}
+              {status === "available" && `发现 EchoPilot ${update?.version ?? "新版本"}`}
               {status === "downloading" && `正在下载 ${update?.version ?? "更新"}`}
-              {status === "ready" && `EchoAgent ${update?.version ?? "新版本"} 已下载`}
+              {status === "ready" && `EchoPilot ${update?.version ?? "新版本"} 已下载`}
               {status === "installing" && "正在安装更新"}
               {status === "up-to-date" && "已是最新版本"}
               {status === "error" && (errorStage === "install" ? "安装更新失败" : errorStage === "download" ? "下载更新失败" : "检查更新失败")}
-              {status === "idle" && "EchoAgent 版本更新"}
+              {status === "idle" && "EchoPilot 版本更新"}
             </h2>
             <p>当前版本 v{currentVersion ?? APP_VERSION}</p>
           </div>
@@ -87,7 +88,7 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
               )}
             </div>
             <div className="update-dialog__notes">
-              {update.notes?.trim() || "此版本包含稳定性和安全性改进。"}
+              {displayAppUpdateNotes(update)?.trim() || "此版本包含稳定性和安全性改进。"}
             </div>
           </div>
         )}
@@ -95,7 +96,7 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
         {(status === "downloading" || status === "installing") && (
           <div className="update-dialog__progress-wrap">
             <div className="update-dialog__progress-label">
-              <span>{status === "installing" ? "正在准备安装并重启…" : "下载期间可继续使用 EchoAgent。"}</span>
+              <span>{status === "installing" ? "正在准备安装并重启…" : "下载期间可继续使用 EchoPilot。"}</span>
               <span>
                 {progress !== undefined ? `${progress}%` : formatBytes(downloaded)}
               </span>
@@ -116,12 +117,12 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
         )}
 
         {status === "up-to-date" && (
-          <p className="update-dialog__message">EchoAgent v{currentVersion ?? APP_VERSION} 已是服务器上的最新稳定版。</p>
+          <p className="update-dialog__message">EchoPilot v{currentVersion ?? APP_VERSION} 已是服务器上的最新稳定版。</p>
         )}
         {status === "ready" && <p className="update-dialog__message">安装会重启应用。你可以等当前任务完成后再安装。</p>}
         {error && (status === "error" || status === "ready") && <p role="alert" className="update-dialog__error">{error}</p>}
         {status === "idle" && (
-          <p className="update-dialog__message">将从 EchoAgent 内网发布服务检查签名更新。</p>
+          <p className="update-dialog__message">将从内网发布服务检查签名更新。</p>
         )}
 
         <footer className="update-dialog__actions">

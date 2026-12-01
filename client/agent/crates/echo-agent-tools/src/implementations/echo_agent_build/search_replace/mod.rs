@@ -304,14 +304,14 @@ async fn handle_new_file_creation(
     hints_enabled: bool,
     empty_old_string_does_not_override: bool,
 ) -> Result<SearchReplaceOutput, echo_agent_tool_runtime::ToolError> {
-    let file_exists = match fs.read_file(path).await {
-        Ok(bytes) => !bytes.is_empty(),
-        Err(_) => false,
+    let (created, old_text) = match fs.read_file(path).await {
+        Ok(bytes) => (false, Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(error) => (
+            error.io_error_kind() == Some(std::io::ErrorKind::NotFound),
+            None,
+        ),
     };
-    let old_text = match fs.read_file(path).await {
-        Ok(bytes) => Some(String::from_utf8_lossy(&bytes).to_string()),
-        Err(_) => None,
-    };
+    let file_exists = old_text.as_ref().is_some_and(|text| !text.is_empty());
     if file_exists && empty_old_string_does_not_override {
         let old_string_name;
         {
@@ -359,28 +359,14 @@ async fn handle_new_file_creation(
             )),
         });
     }
-    if let Some(old_text) = old_text
-        && file_exists
-        && !empty_old_string_does_not_override
-    {
-        notification_handle.send_file_written(FileWritten {
-            tool_call_id: tool_call_id.to_string(),
-            absolute_path: path.to_path_buf(),
-            content: input.new_string.clone(),
-            previous_content: Some(old_text.clone()),
-            is_new_file: false,
-            is_deleted: false,
-        });
-    } else {
-        notification_handle.send_file_written(FileWritten {
-            tool_call_id: tool_call_id.to_string(),
-            absolute_path: path.to_path_buf(),
-            content: input.new_string.clone(),
-            previous_content: None,
-            is_new_file: true,
-            is_deleted: false,
-        });
-    }
+    notification_handle.send_file_written(FileWritten {
+        tool_call_id: tool_call_id.to_string(),
+        absolute_path: path.to_path_buf(),
+        content: input.new_string.clone(),
+        previous_content: old_text.clone(),
+        is_new_file: created,
+        is_deleted: false,
+    });
     let tool_output_for_prompt = format!(
         "The file {} has been created successfully.",
         &input.file_path

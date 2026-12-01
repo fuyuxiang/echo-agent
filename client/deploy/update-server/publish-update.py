@@ -268,7 +268,7 @@ def main() -> int:
                 )
                 manifests[target] = {
                     "version": version,
-                    "notes": target_notes or f"EchoAgent {version}",
+                    "notes": target_notes or f"EchoPilot {version}",
                     "pub_date": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
                     "mandatory": bool(args.mandatory),
                     "url": f"{args.base_url.rstrip('/')}/releases/{quote(version)}/{quote(artifact.name)}",

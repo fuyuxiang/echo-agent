@@ -1292,7 +1292,7 @@ fn manager() -> Result<&'static Arc<AutomationManager>, String> {
 }
 
 fn automation_service_unavailable_reason() -> String {
-    "自动化服务未就绪，请重启 EchoAgent 后重试".to_string()
+    "自动化服务未就绪，请重启 EchoPilot 后重试".to_string()
 }
 
 pub(super) async fn emergency_stop_all(reason: &'static str) {

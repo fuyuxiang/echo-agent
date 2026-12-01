@@ -166,7 +166,7 @@ fn build_menu(app: &tauri::AppHandle, state: &mut MenuState) -> tauri::Result<Me
     menu.append(&MenuItem::with_id(
         app,
         SHOW,
-        "打开 EchoAgent",
+        "打开 EchoPilot",
         true,
         None::<&str>,
     )?)?;
@@ -174,7 +174,7 @@ fn build_menu(app: &tauri::AppHandle, state: &mut MenuState) -> tauri::Result<Me
     menu.append(&MenuItem::with_id(
         app,
         QUIT,
-        "退出 EchoAgent",
+        "退出 EchoPilot",
         true,
         None::<&str>,
     )?)?;
@@ -305,7 +305,7 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .menu(&menu)
         .icon(icon()?)
         .icon_as_template(cfg!(target_os = "macos"))
-        .tooltip("EchoAgent")
+        .tooltip("EchoPilot")
         .show_menu_on_left_click(!cfg!(windows))
         .on_menu_event(|app, event| on_menu_event(app, event.id.as_ref()))
         .on_tray_icon_event(|tray, event| {
@@ -349,10 +349,10 @@ pub async fn confirm_active_exit(
     crate::show_main_window(app);
     app.dialog()
         .message(description)
-        .title("退出 EchoAgent？")
+        .title("退出 EchoPilot？")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            "退出 EchoAgent".into(),
+            "退出 EchoPilot".into(),
             "继续运行".into(),
         ))
         .show(move |accepted| {

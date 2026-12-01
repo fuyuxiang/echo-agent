@@ -292,7 +292,7 @@ export function NotifyChannelsPanel({ onToast, onOpenWeixin, sessionId }: { onTo
         </div>}
         {desktop?.policyError && <p className="settings-msg settings-msg--warn">{desktop.policyError}</p>}
         <SettingsDisclosure title="收不到桌面通知？" settingId="desktop-notification-help">
-          <p>在 macOS 的「系统设置 → 通知」或 Windows 的「设置 → 系统 → 通知」中允许 EchoAgent 发送通知，并检查勿扰模式。</p>
+          <p>在 macOS 的「系统设置 → 通知」或 Windows 的「设置 → 系统 → 通知」中找到系统应用「EchoAgent」，允许通知并检查勿扰模式。</p>
           <p>正在查看任务时，常规通知可能不会重复弹出。可以发送一条测试通知来检查系统是否显示。</p>
           <button type="button" className="settings-btn" disabled={!desktop?.enabled || desktopLoading || !!desktopError || mutating !== null}
             onClick={() => void runDesktopTest()}>{mutating === "desktop-test" ? "正在提交…" : "发送测试通知"}</button>

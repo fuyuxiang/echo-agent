@@ -883,7 +883,7 @@ export function AutomationEditPage({
           )}
 
           <p className="atm-form-help">
-            按{localTimeZoneLabel()}执行。电脑需保持开机且 EchoAgent 持续运行。
+            按{localTimeZoneLabel()}执行。电脑需保持开机且 EchoPilot 持续运行。
           </p>
           {runtimeNotice}
           <details className="atm-form-help atm-schedule-help">

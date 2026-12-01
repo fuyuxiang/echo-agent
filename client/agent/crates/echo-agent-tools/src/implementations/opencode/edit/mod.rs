@@ -244,7 +244,8 @@ impl echo_agent_tool_runtime::Tool for EditTool {
 async fn ensure_parent_dirs(
     path: &std::path::Path,
 ) -> Result<(), echo_agent_tool_runtime::ToolError> {
-    if let Some(parent) = path.parent()
+    if !crate::computer::local::workspace_edit::is_active()
+        && let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         tokio::fs::create_dir_all(parent).await.map_err(|e| {
@@ -266,12 +267,15 @@ async fn handle_new_file_creation(
     path: &std::path::Path,
 ) -> Result<SearchReplaceOutput, echo_agent_tool_runtime::ToolError> {
     // Check if file already exists and is non-empty.
-    let file_exists = match fs.read_file(path).await {
-        Ok(bytes) => !bytes.is_empty(),
-        Err(_) => false,
+    let (created, before) = match fs.read_file(path).await {
+        Ok(bytes) => (false, Some(bytes)),
+        Err(error) => (
+            error.io_error_kind() == Some(std::io::ErrorKind::NotFound),
+            None,
+        ),
     };
 
-    if file_exists {
+    if before.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
         return Ok(SearchReplaceOutput::FileAlreadyExists(
             "oldString is empty, which is only allowed when creating a new file or when the file is empty.".to_string(),
         ));
@@ -295,8 +299,8 @@ async fn handle_new_file_creation(
         tool_call_id: tool_call_id.to_string(),
         absolute_path: path.to_path_buf(),
         content: input.new_string.clone(),
-        previous_content: None,
-        is_new_file: true,
+        previous_content: before.map(|_| String::new()),
+        is_new_file: created,
         is_deleted: false,
     });
 

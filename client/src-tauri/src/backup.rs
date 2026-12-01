@@ -1708,7 +1708,7 @@ pub async fn backup_export(
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .set_title("备份 EchoAgent 数据")
+        .set_title("备份 EchoPilot 数据")
         .set_file_name("echoagent-backup.zip")
         .add_filter("ZIP", &["zip"])
         .save_file(move |path| {

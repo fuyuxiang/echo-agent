@@ -213,7 +213,7 @@ fn acquire_file_lock_at(path: &Path, label: &str) -> Result<std::fs::File, Strin
         }
     }
     Err(format!(
-        "等待其他 EchoAgent 实例保存{label}超时，请稍后重试"
+        "等待其他 EchoPilot 实例保存{label}超时，请稍后重试"
     ))
 }
 
@@ -296,7 +296,7 @@ fn normalize_severity(value: &str) -> &'static str {
 fn normalize_title(value: &str) -> String {
     let title = truncate_text(value.trim(), MAX_TITLE_CHARS, MAX_TITLE_BYTES, false);
     if title.is_empty() {
-        "EchoAgent 通知".into()
+        "EchoPilot 通知".into()
     } else {
         title
     }
@@ -1444,9 +1444,9 @@ pub async fn notify_desktop_test(
         title: "测试桌面提醒".into(),
         body: Some(
             if session_id.is_some() {
-                "来自 EchoAgent，点击返回当前任务"
+                "来自 EchoPilot，点击返回当前任务"
             } else {
-                "来自 EchoAgent。系统设置可能影响提醒的显示"
+                "来自 EchoPilot。系统设置可能影响提醒的显示"
             }
             .into(),
         ),
@@ -1476,7 +1476,7 @@ pub async fn notify_channel_test(app: AppHandle, id: String) -> Result<DeliveryR
         &app,
         NotifyMessage {
             title: "测试通知".into(),
-            body: Some("来自 EchoAgent 的测试消息".into()),
+            body: Some("来自 EchoPilot 的测试消息".into()),
             level: "info".into(),
             session_id: None,
             ..Default::default()

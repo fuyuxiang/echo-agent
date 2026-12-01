@@ -166,7 +166,7 @@ fn acquire_store_file_lock_at(path: &Path) -> Result<std::fs::File, String> {
             Err(error) => return Err(format!("锁定存储源配置失败：{error}")),
         }
     }
-    Err("等待其他 EchoAgent 实例保存存储源配置超时，请稍后重试".into())
+    Err("等待其他 EchoPilot 实例保存存储源配置超时，请稍后重试".into())
 }
 
 /// Serialize every operation that may quarantine or replace the provider
@@ -874,7 +874,7 @@ pub async fn storage_upload_file(
         &app,
         "允许上传本地文件？",
         format!(
-            "EchoAgent 将读取本地文件并上传到存储源。\n\n本地：{}\n远程：{}",
+            "EchoPilot 将读取本地文件并上传到存储源。\n\n本地：{}\n远程：{}",
             source.display(),
             path
         ),
@@ -930,7 +930,7 @@ pub async fn storage_download_file(
         &app,
         "允许写入本地文件？",
         format!(
-            "EchoAgent 将从存储源下载文件并写入以下位置：\n\n{}",
+            "EchoPilot 将从存储源下载文件并写入以下位置：\n\n{}",
             destination.display()
         ),
     )?;

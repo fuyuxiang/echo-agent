@@ -12,6 +12,7 @@ pub mod terminal;
 // See `computer::task_log` for the tests that run everywhere.
 #[cfg(all(test, unix))]
 mod terminal_snapshot_tests;
+pub mod workspace_edit;
 
 pub use cgroup::{CgroupMemoryConfig, PROCESS_OOM_EXIT_CODE};
 pub use file_system::LocalFs;

@@ -221,7 +221,27 @@ try {
       await menu.waitFor();
       const bounds = await menu.boundingBox();
       assert.ok(bounds.x >= 0 && bounds.y >= 32 && bounds.x + bounds.width <= width && bounds.y + bounds.height <= height, `${name}: filter menu clipped`);
+      const overlap = geometry.sidebar.right - bounds.x;
+      assert.ok(overlap >= 40 && overlap <= 48, `${name}: filter menu should overlap only the sidebar edge`);
+      const triggerBounds = await filter.boundingBox();
+      assert.ok(Math.abs(bounds.y - (triggerBounds.y + triggerBounds.height + 4)) <= 1, `${name}: filter menu should sit below its trigger`);
       assert.ok(await menu.getByRole("menuitemradio").first().evaluate(element => element === document.activeElement), `${name}: filter keyboard entry`);
+      if (width === 1280 && theme === "light" && platform === "mac") {
+        await filter.click({ trial: true });
+        await page.setViewportSize({ width: 420, height });
+        await page.waitForFunction(() => {
+          const trigger = document.querySelector(".task-filter-trigger").getBoundingClientRect();
+          const menu = document.getElementById("sidebar-task-filter-menu")?.getBoundingClientRect();
+          return menu && menu.top > trigger.bottom
+            && Math.abs(menu.left - Math.max(8, trigger.right - menu.width)) <= 1;
+        });
+        await page.setViewportSize({ width, height });
+        await page.waitForFunction(() => {
+          const sidebar = document.getElementById("app-sidebar").getBoundingClientRect();
+          const menu = document.getElementById("sidebar-task-filter-menu")?.getBoundingClientRect();
+          return menu && Math.abs(sidebar.right - menu.left - 44) <= 1;
+        });
+      }
       await menu.getByRole("menuitemradio", { name: "今天", exact: true }).click();
       assert.equal(await filter.locator(".task-filter-trigger__dot").count(), 1, `${name}: active filter indicator`);
       await page.keyboard.press("Escape");

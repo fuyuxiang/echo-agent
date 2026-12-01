@@ -1058,7 +1058,7 @@ function Fixture() {
     ) : <div style={{ padding: 48, fontSize: 32, fontWeight: 700 }}>今天想完成什么？</div>}</main>
   </div></div>;
   if (surface === "conversation" || surface === "queue") return <div className="app" style={{ display: "flex", flexDirection: "row", height: "100%" }}>
-    <aside style={{ width: "min(250px, 22vw)", flex: "none", borderRight: "1px solid var(--echo-border-default)", background: "var(--echo-bg-secondary)", padding: "24px 16px", boxSizing: "border-box" }}>EchoAgent</aside>
+    <aside style={{ width: "min(250px, 22vw)", flex: "none", borderRight: "1px solid var(--echo-border-default)", background: "var(--echo-bg-secondary)", padding: "24px 16px", boxSizing: "border-box" }}>EchoPilot</aside>
     <main className="app__main"><ChatView onSend={text => {
       setRecoverySent(text);
       if (query.has("recovery")) useSessionStore.getState().startStreaming("review-conversation", "recovery-followup");

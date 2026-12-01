@@ -157,6 +157,8 @@ mod tool_dispatch;
 use tool_dispatch::*;
 #[path = "acp_session_impl/mcp_snapshot.rs"]
 mod mcp_snapshot;
+#[path = "acp_session_impl/workspace_edits.rs"]
+mod workspace_edits;
 use mcp_snapshot::*;
 #[path = "acp_session_impl/tasks_cancel.rs"]
 mod tasks_cancel;
@@ -657,6 +659,7 @@ pub(crate) struct PreparedToolCall {
     dispatch_target_name: Option<String>,
     /// Read-only per `ToolKind`; decides whether the call takes the per-file lock.
     is_read_only: bool,
+    workspace_edit: Option<Arc<echo_agent_tools::computer::local::workspace_edit::WorkspaceEdit>>,
 }
 impl PreparedToolCall {
     /// The tool name hooks see: the resolved dispatch target, else the wire name.

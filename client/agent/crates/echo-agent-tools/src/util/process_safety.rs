@@ -660,7 +660,7 @@ fn evaluate(
         let (ids, tree) = termination_targets(&basename(&word.value), args)?;
         for pid in ids {
             if protected.iter().any(|process| process.pid == pid) {
-                return Err(format!("进程保护：PID {pid} 属于 EchoAgent 或系统关键进程，已阻止终止操作。请使用应用内的停止、重新连接或恢复功能。"));
+                return Err(format!("进程保护：PID {pid} 属于 EchoPilot 或系统关键进程，已阻止终止操作。请使用应用内的停止、重新连接或恢复功能。"));
             }
             if tree {
                 for process in &protected {

@@ -133,6 +133,12 @@ body[data-vscode-theme-name="IDE Light"] {
   --echo-control-selected-bg: #EEF0FD;
   --echo-control-selected-bg-hover: #E7EAFD;
   --echo-control-selected-fg: #4F5BD5;
+  --echo-task-filter-text: #191919;
+  --echo-task-filter-heading: #747474;
+  --echo-task-filter-border: #D9D9D9;
+  --echo-task-filter-divider: #F0F0F0;
+  --echo-task-filter-selected-bg: #F6F6F6;
+  --echo-task-filter-check: #009673;
   --echo-success: var(--echo-status-success);
   --echo-warning: var(--echo-status-warning);
   --echo-error: var(--echo-status-error);
@@ -378,6 +384,12 @@ body.vscode-dark {
   --echo-control-selected-bg: #292F52;
   --echo-control-selected-bg-hover: #343C63;
   --echo-control-selected-fg: #A5AEFF;
+  --echo-task-filter-text: var(--echo-text-primary);
+  --echo-task-filter-heading: var(--echo-text-tertiary);
+  --echo-task-filter-border: var(--echo-border-strong);
+  --echo-task-filter-divider: var(--echo-border-default);
+  --echo-task-filter-selected-bg: #363940;
+  --echo-task-filter-check: #45D7AF;
   --echo-success: var(--echo-status-success);
   --echo-warning: var(--echo-status-warning);
   --echo-error: var(--echo-status-error);
@@ -526,6 +538,11 @@ body.vscode-dark {
   --echo-radius-xl: 12px;
   --echo-radius-2xl: 16px;
   --echo-radius-full: 9999px;
+}
+
+body {
+  --echo-task-filter-selected-bg-hover: color-mix(in srgb, var(--echo-task-filter-selected-bg), var(--echo-task-filter-text) 3%);
+  --echo-task-filter-selected-bg-active: color-mix(in srgb, var(--echo-task-filter-selected-bg), var(--echo-task-filter-text) 6%);
 }
 
 /* EchoAgent foundation tokens. Maintained directly in this CSS file. */

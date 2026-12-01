@@ -1385,6 +1385,12 @@ export function ChatView({
         onStop: taskRunning ? () => { void cancelTask("stop"); } : undefined,
         stopping: cancellationPending,
         stopDisabled: sendNowPending || replacingTurn,
+        onMenuOpen: closeQuestionHistory,
+        onQuestionHistory: questions.length ? trigger => {
+          questionHistoryTriggerRef.current = trigger;
+          closeFind();
+          setQuestionHistoryOpen(true);
+        } : undefined,
         onRewind: hasContent || undoableEmptySession === sessionId ? () => setHistoryAction("rewind") : undefined,
         onFork: hasContent && onForked ? () => { void startContinuation(); } : undefined,
       }} historyDisabled={historyDisabled || replacingTurn || continuationPending || retryBlocked}
@@ -1452,7 +1458,7 @@ export function ChatView({
 
         <div className="chatview__scroll-shell">
           <ConversationNavigator key={sessionId} turns={historyExpanded ? conversationTurns : conversationTurns.filter(turn => !inheritedIds.has(turn.id))} scrollRef={scrollRef} contentRef={contentRef}
-            onSelect={jumpToQuestion} onDirectory={trigger => { questionHistoryTriggerRef.current = trigger; closeFind(); setQuestionHistoryOpen(true); }} />
+            onSelect={jumpToQuestion} />
           <div className="chatview__scroll" ref={scrollRef}>
             <div className="chatview__inner" ref={contentRef}>
               {sessionSummary && <ConversationOrigin session={sessionSummary} catalog={catalog} deleted={deletedSessions}

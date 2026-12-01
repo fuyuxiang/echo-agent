@@ -382,7 +382,6 @@
 }
 
 .sidebar__more-popover,
-.task-filter-popover,
 .context-menu {
   border: 1px solid var(--ui-line-strong);
   border-radius: var(--echo-radius-card);

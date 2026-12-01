@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { saveRecoverySessionId } from "@/lib/recovery-context";
 import { readDurable, writeDurable, isStringMap } from "@/lib/durable-ui-state";
-import type { SessionSummary, SessionStatus } from "@/lib/types";
+import type { SessionSummary } from "@/lib/types";
 import type { WorkspaceInfo } from "@/lib/agent-client";
 import {
   persistSessionControl,
@@ -17,6 +17,8 @@ import { saveDraftAttachments } from "@/lib/draft-attachments";
  * Used when the user is typing on HomePage before a session has been created.
  */
 export const HOME_DRAFT_KEY = "__home__";
+
+export type TaskStatusFilter = "working" | "completed" | "failed" | "attention" | "planning";
 
 // Status writes cross an async IPC boundary. Give every transition for one
 // session a monotonic timestamp so a slower earlier request cannot overwrite a
@@ -63,7 +65,7 @@ interface SessionsState {
   /** Search query for the session search overlay (empty = no filter). */
   query: string;
   /** Sidebar task filter: selected status (null = 全部状态). */
-  filterStatus: SessionStatus | null;
+  filterStatus: TaskStatusFilter | null;
   /** Sidebar task filter: selected date range (null = 全部时间). */
   filterDate: string | null;
   /**
@@ -90,7 +92,7 @@ interface SessionsState {
   setError: (e: string | null) => void;
   setCurrent: (id: string | null) => void;
   setQuery: (q: string) => void;
-  setFilterStatus: (s: SessionStatus | null) => void;
+  setFilterStatus: (s: TaskStatusFilter | null) => void;
   setFilterDate: (d: string | null) => void;
   clearFilters: () => void;
   /** Save the draft for one session id. Empty string deletes the entry so
@@ -107,7 +109,7 @@ interface SessionsState {
 
 /** Returns true when any sidebar task filter is active. */
 export function selectHasFilter(s: {
-  filterStatus: SessionStatus | null;
+  filterStatus: TaskStatusFilter | null;
   filterDate: string | null;
 }): boolean {
   return s.filterStatus !== null || s.filterDate !== null;

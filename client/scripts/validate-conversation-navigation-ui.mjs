@@ -32,10 +32,35 @@ try {
     assert.equal(geometry.overflow,false); assert.equal(geometry.headerHeight,52); assert.equal(geometry.composerOverflow,false);
     assert.deepEqual(geometry.actions.map(b=>b.label),["任务操作","展开工作区"]);
     for(const b of geometry.actions) assert(b.x>=0 && b.right<=width+1);
-    await page.screenshot({path:join(output,`${width}-${theme}-chat.png`)});
+    const nav = page.getByRole("navigation", {name:"当前会话轮次导航"});
+    if (width >= 1024) {
+      const marks = await nav.locator(":scope > button").evaluateAll(buttons => buttons.map(button => {
+        const mark = button.querySelector("span");
+        const {width, height, x, y} = mark.getBoundingClientRect();
+        return {width, height, x, y, color:getComputedStyle(mark).backgroundColor, current:button.getAttribute("aria-current") === "step"};
+      }));
+      assert(marks.length > 1);
+      assert(marks.every(({width, height, x}) => width === 8 && height === 2 && x === marks[0].x));
+      assert(marks.every(({y}, index) => !index || y - marks[index - 1].y === 14));
+      const current = marks.filter(mark => mark.current);
+      assert.equal(current.length, 1);
+      assert(marks.every(mark => mark.current || mark.color !== current[0].color));
+    } else if (width <= 600) {
+      assert.equal(await nav.isVisible(), false);
+      assert.equal(await page.getByRole("button", {name:/对话目录/}).count(), 0);
+    }
     if (width >= 1280) {
       const before = await page.locator(".chatview__scroll").evaluate(e => e.scrollTop);
-      await page.locator(".conversation-nav__mark").first().hover();
+      const marks = nav.locator(".conversation-nav__mark");
+      await marks.first().focus();
+      await page.keyboard.press("ArrowDown");
+      assert(await marks.nth(1).evaluate(mark => mark === document.activeElement));
+      assert.equal((await marks.nth(1).locator("span").boundingBox()).width, 8);
+      await page.keyboard.press("Escape");
+      assert.equal(await nav.locator(".conversation-nav__preview").count(), 0);
+      await marks.nth(1).evaluate(mark => mark.blur());
+      await marks.first().hover();
+      assert.equal((await marks.first().locator("span").boundingBox()).width, 8);
       const preview = page.locator(".conversation-nav__preview"); await preview.waitFor();
       assert.equal(await page.locator(".chatview__scroll").evaluate(e => e.scrollTop),before,"hover must not move the transcript");
       const action = preview.getByRole("button",{name:"查看该轮",exact:true});
@@ -48,7 +73,7 @@ try {
       await page.locator(".msg-wrap--jump-target").waitFor();
       await page.getByRole("button",{name:"回到最新消息"}).click();
     }
-    await page.locator(".conversation-nav__directory:visible, .conversation-directory-mobile:visible").click();
+    await menu("历史提问");
     const history=page.getByRole("dialog",{name:"历史提问"});
     assert(await history.getByRole("button").count()>1);
     await history.locator(".question-history__item").last().click();
@@ -142,10 +167,14 @@ try {
   }
   const touch = await browser.newPage({viewport:{width:1024,height:768},hasTouch:true});
   await touch.emulateMedia({reducedMotion:"reduce"}); await touch.goto(`${base}&state=complete`);
-  await touch.locator(".conversation-directory-mobile").waitFor();
+  const touchActions = touch.getByRole("button", {name:"任务操作", exact:true});
+  await touchActions.waitFor();
   assert.equal(await touch.getByRole("navigation",{name:"当前会话轮次导航"}).isVisible(),false);
-  await touch.locator(".conversation-directory-mobile").click(); await touch.getByRole("dialog",{name:"历史提问"}).waitFor();
+  await touchActions.tap();
+  await touch.getByRole("menuitem", {name:"历史提问", exact:true}).tap();
+  await touch.getByRole("dialog",{name:"历史提问"}).waitFor();
   await touch.keyboard.press("Escape");
+  assert(await touchActions.evaluate(button => button === document.activeElement));
   const touchTargets = await touch.locator(".msg__actions--latest .msg__action-btn").evaluateAll(items=>items.map(item=>({width:item.getBoundingClientRect().width,height:item.getBoundingClientRect().height})));
   assert(touchTargets.every(item=>item.width>=36 && item.height>=36));
   await touch.screenshot({path:join(output,"touch-reduced-motion.png")}); await touch.close();

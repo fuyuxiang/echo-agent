@@ -1,6 +1,6 @@
 import { modelDisplayName, modelSourceLabel } from "@/lib/model-presentation";
 /**
- * 关于 EchoAgent 对话框 - 显示版本、运行时和模型配置状态。
+ * 关于 EchoPilot 对话框 - 显示版本、运行时和模型配置状态。
  *
  * 从 agentInit() 的 InitResult 取 agentVersion，从 agentAuthStatus() 取模型状态。
  */
@@ -12,7 +12,7 @@ import { APP_VERSION } from "@/lib/app-version";
 import { isUpstreamBrandedModelId, stripUpstreamBrandedIds } from "@/lib/model-branding";
 import { useModalFocus } from "@/lib/use-modal-focus";
 const logoMarkUrl = "/app-icon.png";
-const RUNTIME_LABEL = "EchoAgent Runtime（内置）";
+const RUNTIME_LABEL = "EchoPilot Runtime（内置）";
 
 interface AboutDialogProps {
   open: boolean;
@@ -52,7 +52,7 @@ export function AboutDialog({ open, onClose, init, onCheckForUpdates }: AboutDia
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-label="关于 EchoAgent"
+        aria-label="关于 EchoPilot"
         tabIndex={-1}
       >
         <button className="about-dialog__close" onClick={onClose} aria-label="关闭" data-modal-initial-focus>
@@ -61,13 +61,13 @@ export function AboutDialog({ open, onClose, init, onCheckForUpdates }: AboutDia
         <div className="about-dialog__header">
           <img
             src={logoMarkUrl}
-            alt="EchoAgent"
+            alt="EchoPilot"
             className="about-dialog__logo"
             width={48}
             height={48}
           />
           <div>
-            <h2 className="about-dialog__title">EchoAgent</h2>
+            <h2 className="about-dialog__title">EchoPilot</h2>
             <p className="about-dialog__subtitle">
               开源桌面 Agent 工作台
             </p>

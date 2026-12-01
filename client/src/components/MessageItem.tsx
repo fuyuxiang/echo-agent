@@ -562,7 +562,7 @@ export const MessageItem = memo(function MessageItem({
         {!hideIdentity && (authorName ? <div className="msg__header">
           <span className="msg__avatar" aria-hidden="true">{authorName.slice(0, 1)}</span>
           <span className="msg__name">{authorName}</span>
-        </div> : <span className="sr-only">EchoAgent</span>)}
+        </div> : <span className="sr-only">EchoPilot</span>)}
         <div className="msg__body">
           {streaming && waitingForModel && !runtimeError && !message.complete && message.parts.length === 0 && !hasKnowledgeTrace && !automationStatus && (
             <LoadingRow key={`${sessionId}:${message.id}`} startedAt={message.startedAt} />

@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "EchoAgent",
+        "title": "EchoPilot",
         "url": "/",
         "width": 1280,
         "height": 800,

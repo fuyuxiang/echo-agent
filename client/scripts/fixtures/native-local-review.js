@@ -154,7 +154,7 @@ window.__echoNativeLocalReview = async ({ invoke, context, scope }) => {
     assert(audit.notifications.filter((item) => item.path === new URL(scope.receiverUrl).pathname + '/fail' && item.status === 403).length === failures,
       'HTTP 403 was retried or not delivered to the owned receiver');
     for (const item of audit.notifications) assert(item.payload?.title === '测试通知'
-      && item.payload.body === '来自 EchoAgent 的测试消息' && item.payload.level === 'info'
+      && item.payload.body === '来自 EchoPilot 的测试消息' && item.payload.level === 'info'
       && item.payload.sessionId === null && Number.isFinite(Date.parse(item.payload.timestamp)), 'Actual webhook payload differs from the production test message');
     return audit;
   };

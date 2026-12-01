@@ -74,7 +74,7 @@ describe("compact process and actionable result notices", () => {
   });
   it("缺权限在对应回复说明影响并打开设置，不提供重复执行入口", () => {
     const settings = vi.fn();
-    render(<ThemeProvider><MessageItem message={{ ...failed, parts: [], stopReason: "error", agentResult: "需要授予 EchoAgent 屏幕录制权限。" }} streaming={false} onOpenSecuritySettings={settings} onRetry={vi.fn()} /></ThemeProvider>);
+    render(<ThemeProvider><MessageItem message={{ ...failed, parts: [], stopReason: "error", agentResult: "需要授予系统应用「EchoAgent」屏幕录制权限。" }} streaming={false} onOpenSecuritySettings={settings} onRetry={vi.fn()} /></ThemeProvider>);
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.getByRole("alert")).toHaveTextContent("电脑操作需要系统权限");
     fireEvent.click(screen.getByRole("button", {name:"打开权限设置"}));

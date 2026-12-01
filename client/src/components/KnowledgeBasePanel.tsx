@@ -185,7 +185,7 @@ export function KnowledgeBasePanel({ onOpen, onToast, onOpenRetrievalSettings }:
   const addLocalFolder = async () => {
     if (sourceActionRef.current || openingRef.current) return;
     if (!isTauriAvailable()) {
-      reportFeedback("请在 EchoAgent 桌面应用中添加本地文件夹", true);
+      reportFeedback("请在 EchoPilot 桌面应用中添加本地文件夹", true);
       return;
     }
     sourceActionRef.current = true;

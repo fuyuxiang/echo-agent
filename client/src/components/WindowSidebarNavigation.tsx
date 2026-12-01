@@ -36,7 +36,7 @@ export function WindowSidebarNavigation({ collapsed, onToggle, onNewTask, onOpen
         <SidebarToggleIcon size="md" />
       </button>
       <span className="sidebar__logo window-sidebar-brand" hidden={collapsed} data-tauri-drag-region>
-        Echo<span>Agent</span>
+        Echo<span>Pilot</span>
       </span>
       <div ref={quickActionsRef} className="window-sidebar-quick-actions" hidden={!collapsed}>
         <button type="button" className="main-topbar__btn" aria-label="搜索全部任务"

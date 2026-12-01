@@ -122,9 +122,9 @@ impl TraySnapshot {
 
     pub fn tooltip(&self) -> String {
         if self.waiting_count + self.running_count > 0 {
-            format!("EchoAgent · {}", self.heading())
+            format!("EchoPilot · {}", self.heading())
         } else {
-            "EchoAgent".into()
+            "EchoPilot".into()
         }
     }
 }
@@ -270,7 +270,7 @@ mod tests {
     }
     #[test]
     fn no_fake_running_state_for_idle_or_new_install() {
-        assert_eq!(TraySnapshot::default().tooltip(), "EchoAgent");
+        assert_eq!(TraySnapshot::default().tooltip(), "EchoPilot");
         assert_eq!(TraySnapshot::default().heading(), "最近任务");
         assert_eq!(
             TraySnapshot {

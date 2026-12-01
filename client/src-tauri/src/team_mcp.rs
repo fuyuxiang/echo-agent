@@ -369,7 +369,7 @@ fn acquire_team_store_lock(path: &Path) -> Result<File, String> {
             Err(error) => return Err(format!("锁定团队状态失败：{error}")),
         }
     }
-    Err("等待其他 EchoAgent 实例保存团队状态超时，请稍后重试".into())
+    Err("等待其他 EchoPilot 实例保存团队状态超时，请稍后重试".into())
 }
 
 fn with_team_store_access_at<T>(

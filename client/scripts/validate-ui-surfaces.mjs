@@ -128,7 +128,8 @@ page.setDefaultNavigationTimeout(60000);
         continue;
       }
       if (surface === "conversation") {
-        await page.locator(".conversation-nav__directory:visible, .conversation-directory-mobile:visible").click();
+        await page.getByRole("button", { name: "任务操作", exact: true }).click();
+        await page.getByRole("menuitem", { name: "历史提问", exact: true }).click();
         const dialog = page.getByRole("dialog", { name: "历史提问" });
         await dialog.getByRole("searchbox", { name: "筛选历史提问" }).waitFor();
         const box = await dialog.boundingBox();

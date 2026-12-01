@@ -733,11 +733,11 @@ mod platform {
                 .or_else(|| match (screen_capture, input_control) {
                     (true, true) => None,
                     (false, false) => Some(
-                        "需要在“系统设置 > 隐私与安全性”中授予 EchoAgent 屏幕录制和辅助功能权限。"
+                        "需要在「系统设置 → 隐私与安全性」中为系统应用「EchoAgent」授予屏幕录制和辅助功能权限。"
                             .into(),
                     ),
-                    (false, true) => Some("需要授予 EchoAgent 屏幕录制权限。".into()),
-                    (true, false) => Some("需要授予 EchoAgent 辅助功能权限。".into()),
+                    (false, true) => Some("需要授予系统应用「EchoAgent」屏幕录制权限。".into()),
+                    (true, false) => Some("需要授予系统应用「EchoAgent」辅助功能权限。".into()),
                 });
         ComputerCapability {
             // Platform support and live user consent are separate. Keep the

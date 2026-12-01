@@ -151,37 +151,28 @@
 /* The gutter overlaps the preview edge, so mouse travel never leaves the nav. */
 .conversation-nav { position:absolute; z-index:21; left:4px; top:50%; transform:translateY(-50%); display:flex; flex-direction:column; align-items:flex-start; width:32px; max-height:calc(100% - 16px); }
 .conversation-nav button { font:inherit; cursor:pointer; }
-.conversation-nav__mark, .conversation-nav__directory { display:flex; align-items:center; justify-content:center; width:28px; height:17px; min-height:12px; flex:0 1 17px; border:0; background:transparent; color:var(--echo-text-medium); padding:0; border-radius:5px; }
-.conversation-nav__directory { height:28px; min-height:28px; margin-bottom:4px; opacity:.6; }
-.conversation-nav__directory:hover { opacity:1; background:var(--echo-bg-hover); }
-.conversation-nav__mark span { width:7px; height:2px; border-radius:2px; background:var(--echo-text-weak); opacity:.5; transition:width .15s, opacity .15s; }
-.conversation-nav__mark:hover span, .conversation-nav__mark:focus span { width:14px; opacity:1; }
-.conversation-nav__mark[aria-current=step] span { width:14px; background:var(--echo-text-strong); opacity:1; }
+.conversation-nav__mark { display:flex; align-items:center; justify-content:center; width:28px; height:14px; min-height:12px; flex:0 1 14px; border:0; background:transparent; padding:0; border-radius:5px; }
+.conversation-nav__mark span { width:8px; height:2px; border-radius:1px; background:var(--echo-text-weak); opacity:.76; transition:background-color .15s, opacity .15s; }
+.conversation-nav__mark:hover span, .conversation-nav__mark:focus-visible span { background:var(--echo-text-medium); opacity:1; }
+.conversation-nav__mark[aria-current=step] span { background:var(--echo-text-strong); opacity:1; }
 .conversation-nav button:focus-visible, .msg__exported-artifact:focus-visible { outline:2px solid var(--echo-brand); outline-offset:2px; }
 .conversation-nav__preview { position:absolute; left:30px; top:50%; transform:translateY(-50%); width:300px; max-width:calc(100cqw - 64px); max-height:min(320px, 65vh); overflow:auto; padding:14px; box-sizing:border-box; background:var(--echo-bg-primary); border:1px solid var(--echo-border-default); border-radius:12px; box-shadow:var(--echo-shadow-md); color:var(--echo-text-strong); font-size:.8125rem; line-height:1.6; }
 .conversation-nav__meta { display:block; color:var(--echo-text-medium); font-size:.6875rem; margin-bottom:6px; }
 .conversation-nav__preview strong { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; font-weight:600; overflow-wrap:anywhere; }
 .conversation-nav__preview p { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; margin:8px 0; color:var(--echo-text-medium); overflow-wrap:anywhere; }
 .conversation-nav__preview > button { border:0; background:transparent; color:var(--echo-text-link); padding:4px 0; font-size:.75rem; }
-.conversation-directory-mobile { display:none; }
 @container chat-main (min-width:601px) and (max-width:860px) {
   .chatview .chatview__inner, .chatview .chatview__footer { padding-left:40px; padding-right:24px; }
 }
 @container chat-main (max-width:600px) {
   .conversation-nav { display:none; }
-  .conversation-directory-mobile { position:absolute; z-index:21; left:12px; top:4px; display:inline-flex; align-items:center; gap:5px; min-height:30px; padding:4px 8px; border:1px solid var(--echo-border-default); border-radius:8px; background:var(--echo-bg-primary); color:var(--echo-text-medium); font:inherit; font-size:.6875rem; cursor:pointer; }
-  .chatview .chatview__inner { padding-top:40px; }
   .chatview .chatview__inner, .chatview .chatview__footer { padding-left:16px; padding-right:16px; }
 }
 @media (hover:none), (pointer:coarse) {
   .conversation-nav { display:none; }
-  .conversation-directory-mobile { position:absolute; z-index:21; left:12px; top:4px; display:inline-flex; align-items:center; gap:5px; min-height:36px; padding:4px 8px; border:1px solid var(--echo-border-default); border-radius:8px; background:var(--echo-bg-primary); color:var(--echo-text-medium); font:inherit; font-size:.75rem; }
-  .chatview .chatview__inner { padding-top:44px; }
-}
-@media (prefers-reduced-motion:reduce) { .conversation-nav__mark span { transition:none; } }
-@media (hover:none), (pointer:coarse) {
   .chatview .msg__action-btn { min-width:36px; min-height:36px; }
 }
+@media (prefers-reduced-motion:reduce) { .conversation-nav__mark span { transition:none; } }
 
 /* The fixed directory belongs with files, not the conversation title. */
 .session-workspace-directory { flex: none; padding: 12px 16px; display: grid; gap: 7px; border-bottom: 1px solid var(--echo-border-default); min-width: 0; }

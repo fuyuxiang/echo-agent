@@ -24,7 +24,7 @@ export const SKILL_CAPABILITY_PRESENTATION: Record<
   },
   configuration_required: {
     label: "待连接/授权",
-    help: "需先连接账号、配置连接器或授予系统权限；EchoAgent 不会把凭据交给模型。",
+    help: "需先连接账号、配置连接器或授予系统权限；EchoPilot 不会把凭据交给模型。",
   },
   invalid: {
     label: "能力清单异常",

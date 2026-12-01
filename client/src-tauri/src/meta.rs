@@ -244,7 +244,7 @@ fn validate_lifecycle(lifecycle: &SessionLifecycle) -> Result<(), String> {
 fn validate_state(state: &EchoAgentState) -> Result<(), String> {
     if state.version != STATE_VERSION {
         return Err(format!(
-            "unsupported EchoAgent state version: {}",
+            "unsupported EchoPilot state version: {}",
             state.version
         ));
     }
@@ -503,13 +503,13 @@ fn read_state_from(path: &Path, strict: bool) -> Result<EchoAgentState, String> 
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(format!(
-            "EchoAgent state must be a regular file: {}",
+            "EchoPilot state must be a regular file: {}",
             path.display()
         ));
     }
     if metadata.len() > MAX_STATE_BYTES {
         return Err(format!(
-            "EchoAgent state exceeds {} MiB",
+            "EchoPilot state exceeds {} MiB",
             MAX_STATE_BYTES / 1024 / 1024
         ));
     }
@@ -531,7 +531,7 @@ fn with_state_file_lock<T>(
 ) -> Result<T, String> {
     let _process_guard = state_transaction()
         .lock()
-        .map_err(|_| "EchoAgent state transaction lock is poisoned".to_string())?;
+        .map_err(|_| "EchoPilot state transaction lock is poisoned".to_string())?;
     let parent = path
         .parent()
         .ok_or_else(|| format!("state path has no parent: {}", path.display()))?;
@@ -575,7 +575,7 @@ fn with_state_file_lock<T>(
     }
     if !acquired {
         return Err(format!(
-            "timed out waiting for EchoAgent state lock {}",
+            "timed out waiting for EchoPilot state lock {}",
             lock_path.display()
         ));
     }
@@ -592,10 +592,10 @@ fn with_state_file_lock<T>(
 fn write_state_to(path: &Path, state: &EchoAgentState) -> Result<(), String> {
     validate_state(state)?;
     let body = serde_json::to_vec_pretty(state)
-        .map_err(|error| format!("serialize EchoAgent state: {error}"))?;
+        .map_err(|error| format!("serialize EchoPilot state: {error}"))?;
     if body.len() as u64 > MAX_STATE_BYTES {
         return Err(format!(
-            "EchoAgent state exceeds {} MiB",
+            "EchoPilot state exceeds {} MiB",
             MAX_STATE_BYTES / 1024 / 1024
         ));
     }

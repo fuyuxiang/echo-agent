@@ -20,14 +20,18 @@ pub(super) async fn dispatch_tool(
         session = %session_id,
         "dispatch_tool"
     );
-    workspace_ops
-        .call_tool(
-            &prepared.tool_name,
-            prepared.parsed_args.clone(),
-            &prepared.tool_call_id.0,
-            Some(session_id),
-        )
-        .await
+    let dispatch = workspace_ops.call_tool(
+        &prepared.tool_name,
+        prepared.parsed_args.clone(),
+        &prepared.tool_call_id.0,
+        Some(session_id),
+    );
+    match &prepared.workspace_edit {
+        Some(edit) => edit.clone().run(dispatch).await.map_err(|error| {
+            echo_agent_tool_runtime::ToolError::invalid_arguments(error.to_string())
+        })?,
+        None => dispatch.await,
+    }
 }
 
 /// First string-valued argument among `keys`, in priority order.

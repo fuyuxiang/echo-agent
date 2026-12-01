@@ -163,6 +163,160 @@ fn edit_toolset() -> Vec<ToolConfig> {
     ]
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn desktop_ask_runs_normal_workspace_writes_and_prompts_for_exceptions() {
+    use echo_agent_tools::implementations::codex::apply_patch::ApplyPatchTool;
+    use echo_agent_tools::implementations::opencode::write::WriteTool;
+    use echo_agent_tools::notification::{ToolNotification, ToolNotificationHandle};
+    use echo_agent_tools::types::resources::NotificationHandle;
+    use echo_agent_workspace::permission::types::{
+        PatternMode, PermissionConfig, PermissionRule, RuleAction, ToolFilter,
+    };
+
+    let local = tokio::task::LocalSet::new();
+    local.run_until(async {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let cwd = dunce::canonicalize(workspace.path()).unwrap();
+        let report = cwd.join("reports/report.txt");
+        let outside_file = dunce::canonicalize(outside.path()).unwrap().join("report.txt");
+        let (gateway_tx, mut gateway_rx) = tokio::sync::mpsc::unbounded_channel();
+        let gateway = AcpAgentGatewaySender::new(gateway_tx.clone());
+        let (persist_tx, _persist_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut actor = create_test_actor(0, 256_000, 85, gateway_tx, persist_tx).await;
+        actor.session_info.cwd = cwd.to_str().unwrap().into();
+        actor.client_identifier = Some("echo-agent-desktop".into());
+        let mut tools = edit_toolset();
+        tools.push(ToolConfig::for_tool::<WriteTool>());
+        tools.push(ToolConfig::for_tool::<ApplyPatchTool>());
+        *actor.agent.borrow_mut() = test_agent_with_tools(tools).await;
+        let (file_tx, mut file_rx) = tokio::sync::mpsc::unbounded_channel();
+        actor.tool_bridge_handle().update_resource(
+            NotificationHandle(ToolNotificationHandle::new(file_tx)),
+        ).await;
+        actor.workspace_ops.bind_local_session(
+            actor.session_info.id.0.as_ref(),
+            cwd.clone(),
+            actor.tool_context.hunk_tracker_handle.clone(),
+            actor.tool_bridge_handle().toolset(),
+            None,
+        ).unwrap();
+        let (permissions, mut events) = spawn_permission_manager(
+            actor.session_info.id.clone(),
+            gateway,
+            AbsPathBuf::new(cwd.clone()).unwrap(),
+            ClientType::Desktop,
+            Some(PermissionConfig::new(vec![
+                PermissionRule {
+                    action: RuleAction::Ask,
+                    tool: ToolFilter::Edit,
+                    pattern: Some(cwd.join("review.txt").display().to_string()),
+                    pattern_mode: PatternMode::Glob,
+                },
+                PermissionRule {
+                    action: RuleAction::Deny,
+                    tool: ToolFilter::Edit,
+                    pattern: Some(cwd.join("denied.txt").display().to_string()),
+                    pattern_mode: PatternMode::Glob,
+                },
+            ])),
+            vec![],
+            vec![],
+            false,
+            None,
+        );
+        actor.permissions = permissions;
+        let prompts = Arc::new(AtomicUsize::new(0));
+        let count = prompts.clone();
+        tokio::task::spawn_local(async move {
+            while let Some(msg) = gateway_rx.recv().await {
+                match msg {
+                    echo_agent_acp::AcpClientMessage::RequestPermission(args) => {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        assert!(!args.request.options.iter().any(|option| {
+                            option.option_id.0.as_ref()
+                                == echo_agent_workspace::permission::ALLOW_EDITS_SESSION_OPTION_ID
+                        }));
+                        let _ = args.response_tx.send(Ok(acp::RequestPermissionResponse::new(
+                            acp::RequestPermissionOutcome::Selected(acp::SelectedPermissionOutcome::new(
+                                acp::PermissionOptionId::new("reject-once"),
+                            )),
+                        )));
+                    }
+                    echo_agent_acp::AcpClientMessage::SessionNotification(args) => {
+                        let _ = args.response_tx.send(Ok(()));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let call = |id: &str, name: &str, args: serde_json::Value| ToolCallResponse {
+            id: id.into(),
+            kind: "function".into(),
+            function: crate::sampling::types::ToolCallFunction::new(name, args.to_string()),
+        };
+
+        for (id, old, new) in [("create", Some(""), "draft"), ("edit1", Some("draft"), "edited"), ("rewrite", None, "final")] {
+            let edit = if let Some(old) = old {
+                call(id, "search_replace", serde_json::json!({
+                    "file_path": report, "old_string": old, "new_string": new,
+                }))
+            } else {
+                call(id, "write", serde_json::json!({"file_path": report, "content": new}))
+            };
+            let prepared = prepare(&actor, edit).await.unwrap();
+            assert!(prepared.workspace_edit.is_some());
+                let result = super::tool_dispatch::dispatch_tool(
+                &actor.workspace_ops, &prepared, actor.session_info.id.0.as_ref(),
+            ).await.unwrap();
+            assert!(!result.output.is_error(), "file edit failed for {id}");
+            assert_eq!(std::fs::read_to_string(&report).unwrap(), new);
+            assert!(!events.recv().await.unwrap().user_prompted);
+            let written = std::iter::from_fn(|| file_rx.try_recv().ok())
+                .find_map(|event| match event {
+                    ToolNotification::FileWritten(written) => Some(written),
+                    _ => None,
+                }).expect("write must report the result for the task's file history");
+            actor.file_state_tracker.record_tool_write(
+                0, &written.absolute_path, &cwd, written.previous_content, Some(written.content),
+            ).await;
+        }
+        assert_eq!(prompts.load(Ordering::SeqCst), 0);
+
+        let user_file = cwd.join("user.txt");
+        std::fs::write(&user_file, "user").unwrap();
+        for (id, path) in [
+            ("external", &outside_file), ("overwrite", &user_file),
+            ("protected", &cwd.join(".env")), ("policy_ask", &cwd.join("review.txt")),
+        ] {
+            assert!(prepare(&actor, call(id, "write", serde_json::json!({
+                "file_path": path, "content": "replacement",
+            }))).await.is_err());
+            assert!(events.recv().await.unwrap().user_prompted);
+        }
+        let inside = cwd.join("safe.txt");
+        let patch = format!(
+            "*** Begin Patch\n*** Add File: {}\n+safe\n*** Add File: {}\n+external\n*** End Patch",
+            inside.display(), outside_file.display(),
+        );
+        assert!(prepare(&actor, call("mixed", "apply_patch", serde_json::json!({"patch": patch}))).await.is_err());
+        assert!(events.recv().await.unwrap().user_prompted);
+        let denied = cwd.join("denied.txt");
+        let patch = format!(
+            "*** Begin Patch\n*** Add File: {}\n+safe\n*** Add File: {}\n+denied\n*** End Patch",
+            inside.display(), denied.display(),
+        );
+        assert!(prepare(&actor, call("denied", "apply_patch", serde_json::json!({"patch": patch}))).await.is_err());
+        assert_eq!(events.recv().await.unwrap().decision_reason.as_deref(), Some("policy_deny"));
+        assert_eq!(prompts.load(Ordering::SeqCst), 5);
+        assert!(!outside_file.exists());
+        assert!(!inside.exists());
+        assert!(!denied.exists());
+        assert_eq!(std::fs::read_to_string(user_file).unwrap(), "user");
+        assert_eq!(std::fs::read_to_string(report).unwrap(), "final");
+    }).await;
+}
+
 async fn setup_actor(
     yolo: bool,
     park_until_hook: bool,

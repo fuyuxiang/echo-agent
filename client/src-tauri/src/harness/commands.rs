@@ -928,8 +928,8 @@ pub async fn agent_init(
         thread,
     } = tokio::task::spawn_blocking(agent_runtime::spawn_agent_runtime)
         .await
-        .map_err(|e| format!("spawn EchoAgent task: {e}"))?
-        .map_err(|e| format!("spawn EchoAgent runtime: {e}"))?;
+        .map_err(|e| format!("spawn EchoPilot task: {e}"))?
+        .map_err(|e| format!("spawn EchoPilot runtime: {e}"))?;
     crate::harness::permission_config::mark_runtime_permission_mode_starting(
         &launch_permission_mode,
     );

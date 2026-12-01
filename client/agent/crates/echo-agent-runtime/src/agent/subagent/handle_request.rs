@@ -261,7 +261,7 @@ pub(crate) async fn run_shell_child(
             || resume_source.as_ref().is_some_and(|source| source.worktree_path.is_some())
         {
             return child_run_output(
-                failure_result(&request, "Managed worktrees are unavailable in EchoAgent Desktop"),
+                failure_result(&request, "Managed worktrees are unavailable in EchoPilot Desktop"),
                 completion_data,
                 None,
             );

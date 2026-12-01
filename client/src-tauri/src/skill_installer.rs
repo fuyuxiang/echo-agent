@@ -426,7 +426,7 @@ fn install_prepared(
         if !target.join(INSTALL_MANIFEST).is_file() {
             let _ = fs::remove_dir_all(&stage);
             return Err(format!(
-                "目标目录已存在且不受 EchoAgent 管理：{}",
+                "目标目录已存在且不受 EchoPilot 管理：{}",
                 target.display()
             ));
         }
@@ -468,7 +468,7 @@ fn uninstall_path_in(requested: &Path, root: &Path, clear_config: bool) -> Resul
     if canonical.parent() != Some(canonical_root.as_path())
         || !canonical.join(INSTALL_MANIFEST).is_file()
     {
-        return Err("只能卸载由 EchoAgent 安装管理的本地技能".into());
+        return Err("只能卸载由 EchoPilot 安装管理的本地技能".into());
     }
     let name = read_manifest(&canonical).map(|m| m.name);
     // Persist the enable/disable cleanup first. If that write fails, keep the
