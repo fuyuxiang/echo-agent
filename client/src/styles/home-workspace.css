@@ -137,7 +137,7 @@
   margin: 0;
   border-radius: var(--echo-radius-control);
 }
-.echo-composer__context > :is(.echo-composer__automation-badge, .echo-composer__expert-badge) {
+.echo-composer__context > .echo-composer__expert-badge {
   max-width: 100%;
   border-radius: 6px;
 }

@@ -81,7 +81,6 @@ import {
   agentAuthStatus,
   sessionContinue,
   type ContinuationRequest,
-  setAgentMode,
   setPlanMode,
   providersList,
   flattenModels,
@@ -134,7 +133,6 @@ import {
 import { defaultHttpSender, exportEventsBatch, type OtlpConfig } from "./lib/otlp-exporter";
 import { IS_MACOS, IS_WINDOWS } from "./lib/platform";
 import { friendlyError, isTaskWorkspaceError } from "./lib/error-format";
-import type { AutomationMode } from "./lib/automation-client";
 import { applySessionScopedFailure } from "./lib/session-scoped-failure";
 import { isGlobalShortcutBlocked } from "./lib/keyboard-scope";
 import { useModalPresence } from "./lib/use-modal-focus";
@@ -409,7 +407,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     text: string;
     attachments: string[];
   } | null>(null);
-  const [newTaskMode, setNewTaskMode] = useState<AutomationMode>("default");
   const [homeSendError, setHomeSendError] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   /** Workspace selected for the next session; independent of the active session cwd. */
@@ -1726,7 +1723,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     if (!ensureQuotaAllowsSend()) return false;
     newSessionPendingRef.current = true;
     const creation = captureTaskCreation();
-    const requestedMode = newTaskMode;
     let cwd = newSessionTargetCwd;
     const pendingExpert = usePendingExpertStore.getState().expert;
     let createdSessionId: string | null = null;
@@ -1746,9 +1742,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       if (pendingExpert) modelId = (await agentSessionInfo(sessionId))?.model || modelId;
       taskWorkspaceRequestRef.current = crypto.randomUUID();
       createdSessionId = sessionId;
-      if (requestedMode !== "default") {
-        await setAgentMode(sessionId, requestedMode);
-      }
       if (pendingExpert) {
         const saved = await agentSetSessionExpert(sessionId, pendingExpert.expertId, pendingExpert.name, "local", pendingExpert.avatarLocal, pendingExpert.definitionPath, pendingExpert.definitionRaw);
         if (!saved) throw new Error("专家身份未能保存，请重试；本次消息尚未发送");
@@ -1795,7 +1788,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       });
       if (!accepted) return false;
       if (pending && usePendingExpertStore.getState().expert === pending) usePendingExpertStore.getState().clear();
-      if (foreground) setNewTaskMode("default");
       setHomeSendError(null);
       return true;
     } catch (e) {
@@ -1804,7 +1796,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         try {
           await agentDeleteSession(createdSessionId, cwd);
         } catch (cleanupError) {
-          console.warn("[EchoAgent] failed to clean up an unstarted automation session", cleanupError);
+          console.warn("[EchoAgent] failed to clean up an unstarted session", cleanupError);
         }
       }
       const error = friendlyError(e);
@@ -2317,7 +2309,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     sessionsStore.getState().setCurrent(null);
     sessionStore.getState().reset();
     usePermissionModeStore.getState().resetHomeMode();
-    setNewTaskMode("default");
     setCurrentModelId(resolveConfiguredModelId(models, newSessionModelOverrideRef.current, init?.auth.defaultModelId));
   };
   const handleStartOrganizationConversation = () => {
@@ -3670,8 +3661,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   onOpenOrganization={() => handleNavigate("组织")}
                   commandRefreshKey={commandRefreshKey}
                   onClientSlashCommand={handleClientSlashCommand}
-                  taskMode={newTaskMode}
-                  onTaskModeChange={setNewTaskMode}
                 />
               )}
             </Suspense>

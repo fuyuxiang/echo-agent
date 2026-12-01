@@ -35,7 +35,6 @@ Object.assign(window, {
 
 function Review() {
   const [feedback, setFeedback] = useState("");
-  const [mode, setMode] = useState<"default" | "browser_use" | "computer_use">("default");
   const record = (message: string) => { calls.push(message); setFeedback(message); };
   return <>
     <div style={{ position: "absolute", bottom: 32, left: 30 }}>
@@ -44,9 +43,7 @@ function Review() {
         onSelectSkill={name => record(`skill:${name}`)}
         onInstallSkill={() => record("install-skill")}
         onOpenCapability={destination => record(destination.route === "连接器" && destination.serverName ? `connector:${destination.serverName}` : destination.route)}
-        meetingMinutesAvailable onOpenMeetingMinutes={() => record("meeting")}
-        automationMode={mode} onAutomationModeChange={next => { setMode(next); record(`mode:${next}`); }}
-        automationCapabilities={{ browser: { available: true }, computer: { available: false, platform: "macos", screenCapture: false, inputControl: false, reason: "需要系统权限" } }} />
+        meetingMinutesAvailable onOpenMeetingMinutes={() => record("meeting")} />
     </div>
     <output data-testid="feedback">{feedback}</output>
     <GlobalTooltip />

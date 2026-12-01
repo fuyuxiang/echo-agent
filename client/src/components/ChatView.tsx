@@ -14,7 +14,7 @@ import { useContinuationStore } from "@/stores/continuation-store";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
 import { restoreKnowledgeTraces } from "@/lib/knowledge-traces-client";
 import { createMarkdownHostConfig, openLocalPath } from "@/lib/markdown-host";
-import { rewindExecute, rewindPoints, rewindUndoPreview, setAgentMode, sessionContinue, type ContinuationRequest } from "@/lib/agent-client";
+import { rewindExecute, rewindPoints, rewindUndoPreview, sessionContinue, type ContinuationRequest } from "@/lib/agent-client";
 import { continuationTargets, inheritedMessageIds, continuationAnchor, latestContinuationTarget } from "@/lib/session-continuation";
 import { ConversationOrigin, ContinuationLinks } from "./ConversationContinuation";
 import {
@@ -363,7 +363,6 @@ export function ChatView({
     return workspace.available && !workspace.busy && current.sessionId === sessionId && !modelLoadingRef.current && !historyIsBusy(current)
       && !useContinuationStore.getState().pending[sessionId ?? ""];
   }, [sessionId, workspace.available, workspace.busy]);
-  const [automationModeChanging, setAutomationModeChanging] = useState(false);
   const terminalMessage = [...messages].reverse().find(message => message.role === "assistant"
     && (!control?.promptId || message.promptId === control.promptId));
   const feedbackEntries = useFeedbackStore((state) => state.entries);
@@ -377,24 +376,6 @@ export function ChatView({
   // browser/computer session remains active. Its own status owns tool mode.
   const automationMode: AutomationMode = automation.status?.mode
     ?? (agentMode === "browser_use" || agentMode === "computer_use" ? agentMode : "default");
-  const handleAutomationModeChange = useCallback(async (nextMode: AutomationMode) => {
-    if (!sessionId || automationModeChanging || nextMode === automationMode) return;
-    setAutomationModeChanging(true);
-    try {
-      if (streaming) {
-        const stopped = await onCancel("pause");
-        if (stopped === false) throw new Error("暂停尚未确认，请稍后重试");
-      }
-      await setAgentMode(sessionId, nextMode === "default" ? "agent" : nextMode);
-      // Native automation status owns tool mode; this local projection also
-      // covers the initial status load and asynchronous acknowledgements.
-      useSessionStore.getState().setAgentMode(nextMode, sessionId);
-    } catch (error) {
-      onToast?.(`切换工具失败：${friendlyError(error)}`);
-    } finally {
-      setAutomationModeChanging(false);
-    }
-  }, [automationMode, automationModeChanging, onCancel, onToast, sessionId, streaming]);
   const continuingRef = useRef(new Set<string>());
   const [continuingSessions, setContinuingSessions] = useState(new Set<string>());
   const continuing = !!sessionId && continuingSessions.has(sessionId);
@@ -1602,8 +1583,6 @@ export function ChatView({
             externalTextNonce={composerInsertNonce}
             onSelectExpert={onSelectExpert}
             automationMode={automationMode}
-            automationModeDisabled={draftOnly || automationModeChanging}
-            onAutomationModeChange={handleAutomationModeChange}
             knowledgeSessionId={sessionId ?? undefined}
             onOpenKnowledgeBase={onOpenKnowledgeBase}
             onOpenMeetingMinutes={onOpenMeetingMinutes}

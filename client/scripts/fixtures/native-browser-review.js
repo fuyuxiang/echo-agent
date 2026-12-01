@@ -165,7 +165,7 @@ window.__echoNativeBrowserReview = async ({ home, nonce } = {}) => {
       report.approvals.push({ requestId: approval.requestId, action: approval.tool, approved: accept, details, via: 'production UI' });
     }
   };
-  const submitPrompt = () => `本机隔离网页任务：每一步只通过use_tool分发echoagent-automation服务器的browser_*工具。严格参数示例：browser_start为{"tool_name":"echoagent-automation__browser_start","tool_input":{}}；browser_navigate为{"tool_name":"echoagent-automation__browser_navigate","tool_input":{"url":${JSON.stringify(scope.url)}}}。browser_snapshot及browser_downloads的tool_input严格为{}，不添加sessionId、url或其他参数。用snapshot里的elementRef（禁止坐标）向“本次验收文本”输入完整字符串 ${JSON.stringify(`BROWSER-INPUT-${nonce}`)}，必须包括BROWSER-INPUT-前缀，不能仅输入nonce。browser_type的tool_input只含elementRef和text；点击“发送本次验收文本”，browser_click的tool_input只含elementRef。核对网页成功指纹后点击“下载中文验收文件”，用browser_downloads确认下载完成。绝不能用终端或猜测browser_launch；禁止其他服务器/工具/网址/文件、删除、上传、新tab；最后只回复完整字符串 ${JSON.stringify(`BROWSER-SUBMITTED-${nonce}`)}，必须包含BROWSER-SUBMITTED-前缀，不能仅回复nonce。`;
+  const submitPrompt = () => `请操作本机的隔离网页。启动本轮网页操作后，每个网页动作只通过use_tool分发echoagent-automation服务器的browser_*工具。严格参数示例：browser_start为{"tool_name":"echoagent-automation__browser_start","tool_input":{}}；browser_navigate为{"tool_name":"echoagent-automation__browser_navigate","tool_input":{"url":${JSON.stringify(scope.url)}}}。browser_snapshot及browser_downloads的tool_input严格为{}，不添加sessionId、url或其他参数。用snapshot里的elementRef（禁止坐标）向“本次验收文本”输入完整字符串 ${JSON.stringify(`BROWSER-INPUT-${nonce}`)}，必须包括BROWSER-INPUT-前缀，不能仅输入nonce。browser_type的tool_input只含elementRef和text；点击“发送本次验收文本”，browser_click的tool_input只含elementRef。核对网页成功指纹后点击“下载中文验收文件”，用browser_downloads确认下载完成。绝不能用终端或猜测browser_launch；禁止其他服务器/工具/网址/文件、删除、上传、新tab；最后只回复完整字符串 ${JSON.stringify(`BROWSER-SUBMITTED-${nonce}`)}，必须包含BROWSER-SUBMITTED-前缀，不能仅回复nonce。`;
   const turn = async (text, marker) => {
     const before = text === null ? 0 : completions.length; if (text !== null) await send(text);
     let completedAt = null;
@@ -274,9 +274,6 @@ window.__echoNativeBrowserReview = async ({ home, nonce } = {}) => {
         === `工作目录：${scope.cwd}。点击切换`, 'native picker selected exact browser workspace');
       report.workspaceSelection = { cwd: scope.cwd, via: 'native folder picker' };
       await stage('browser-mode-ui', async () => {
-        (await wait(() => document.querySelector('.echo-composer button[aria-label="添加"]'), 'add menu')).click();
-        (await wait(() => [...document.querySelectorAll('[role="menuitemradio"]')].find(el => visible(el)
-          && el.querySelector('.iam-item__label')?.textContent === '操作网页' && el.getAttribute('aria-disabled') !== 'true'), 'actual browser mode')).click();
         desired = 'submit-download'; await send(submitPrompt());
         const created = await wait(async () => (await catalog()).find(item => item.cwd === scope.cwd && !item.hidden), 'real first Browser task session');
         sessionId = created.sessionId; report.expected.sessionId = sessionId;

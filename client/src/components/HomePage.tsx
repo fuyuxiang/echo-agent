@@ -8,7 +8,6 @@ import type { AgentEntry } from "@/lib/types";
 import { useSessionsStore, HOME_DRAFT_KEY } from "@/stores/sessions-store";
 import { usePendingExpertStore } from "@/stores/pending-expert-store";
 import type { SlashCommandInvocation } from "@/lib/slash-commands";
-import type { AutomationMode } from "@/lib/automation-client";
 import { stripInjectedUserContext } from "@/lib/user-message";
 
 function homePlaceholder(attachmentCount: number): string {
@@ -45,8 +44,6 @@ export function HomePage({
   onOpenOrganization,
   commandRefreshKey,
   onClientSlashCommand,
-  taskMode,
-  onTaskModeChange,
 }: {
   onSend: (text: string, attachments?: string[]) => boolean | void | Promise<boolean | void>;
   streaming: boolean;
@@ -75,8 +72,6 @@ export function HomePage({
   onClientSlashCommand?: (
     invocation: SlashCommandInvocation,
   ) => boolean | void | Promise<boolean | void>;
-  taskMode?: AutomationMode;
-  onTaskModeChange?: (mode: AutomationMode) => void;
 }) {
   // 受控填充 Composer 的内容 + nonce（召唤专家后写入 quick prompt）。
   const [externalText, setExternalText] = useState("");
@@ -167,10 +162,6 @@ export function HomePage({
             onDraftChange={(t) => setDraft(HOME_DRAFT_KEY, t)}
             onSelectExpert={onSelectExpert}
             onToast={onToast}
-            automationMode={taskMode}
-            automationModeDisabled={Boolean(creatingSession) || streaming}
-            showAutomationModeBadge
-            onAutomationModeChange={onTaskModeChange}
             onOpenKnowledgeBase={onOpenKnowledgeBase}
             onOpenMeetingMinutes={onOpenMeetingMinutes}
             onOpenOrganization={onOpenOrganization}

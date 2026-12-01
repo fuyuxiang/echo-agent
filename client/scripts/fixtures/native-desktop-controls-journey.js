@@ -62,8 +62,6 @@ window.__echoDesktopControlsJourney = async ({home,cwd,modelId='echoagent-review
     (await wait(()=>{const e=document.querySelector('.echo-composer .model-selector__trigger');return visible(e)&&!e.disabled?e:null;},'model chooser')).click();
     (await wait(()=>[...document.querySelectorAll('.model-selector__item')].find(e=>visible(e)&&e.dataset.modelId===modelId),'exact configured model')).click();
     if(!existing.length){
-    (await wait(()=>document.querySelector('.echo-composer button[aria-label="添加"]'),'add menu')).click();
-    (await wait(()=>[...document.querySelectorAll('[role="menuitemradio"]')].find(e=>visible(e)&&e.querySelector('.iam-item__label')?.textContent==='操作电脑'&&e.getAttribute('aria-disabled')!=='true'),'Computer Use entry')).click();
     const prompt=`请操作电脑，完成通用桌面控件能力的合成验收，授权范围仅 ${fixtures}。所有桌面动作只能通过 echoagent-automation 的 computer_* / automation_* 工具并遵守明确任务范围及随时接管机制，任务内连续执行、不逐步确认；不得使用Shell、脚本、HTTP、文件写工具或操作业务文档。必须先通过 search_tool 发现完整参数；use_tool 的 tool_name 必须带服务器前缀，例如 {"tool_name":"echoagent-automation__computer_list_apps","tool_input":{}}，禁止用不带前缀的 computer_list_apps 作为 tool_name。先用 computer_list_apps 的 identifier 精确过滤 com.apple.TextEdit；打开应用后必须重新过滤取得新 appRef；computer_list_windows 必须传该 appRef，不要遍历全桌面再误判 TextEdit 不支持控件。使用真实 windowRef 激活、取快照。若要新建文稿或保存且没有原生菜单动作，可用 computer_key_window 绑定已观察窗口优先分别传 shortcut="cmd+n" 和 shortcut="cmd+s"；不要再提供 key/modifiers；审批后由后端恢复并核验焦点，随后重新观察对话框。禁止拿缺失的 windowRef 调工具或在审批窗口里坐标点击。若枚举所有应用，则 nextCursor 必须取全。第一阶段：用 computer_open_app 打开 /System/Applications/TextEdit.app；如已运行，先观察，不能修改任何已有文档。激活其窗口，新建独立文档，使用原生控件输入以下文本（保留真正的换行，含末尾换行）：
 --- 合成文本开始 ---
 ${editorText}--- 合成文本结束 ---

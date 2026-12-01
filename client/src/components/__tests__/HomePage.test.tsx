@@ -137,36 +137,15 @@ describe("HomePage", () => {
     expect(screen.queryByText("财报分析全流程")).toBeNull();
   });
 
-  it("首页不展示模式胶囊，从 + 菜单按任务开启网页或电脑操作", async () => {
-    const onTaskModeChange = vi.fn();
-    const { rerender } = render(
-      <HomePage
-        {...base}
-        taskMode="default"
-        onTaskModeChange={onTaskModeChange}
-      />,
-    );
+  it("首页可以直接发送电脑操作请求", async () => {
+    const onSend = vi.fn();
+    render(<HomePage {...base} onSend={onSend} />);
 
-    expect(screen.queryByLabelText("新任务模式")).toBeNull();
-    expect(screen.queryByText("Browser Use")).toBeNull();
-    expect(screen.queryByText("Computer Use")).toBeNull();
+    const request = "请打开电脑上的文本编辑器，新建一份空白文稿";
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: request } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "添加" }));
-    });
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /操作网页/ }));
-    expect(onTaskModeChange).toHaveBeenCalledWith("browser_use");
-
-    rerender(
-      <HomePage
-        {...base}
-        taskMode="computer_use"
-        onTaskModeChange={onTaskModeChange}
-      />,
-    );
-    expect(screen.getByText("操作电脑")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "关闭操作电脑" }));
-    expect(onTaskModeChange).toHaveBeenLastCalledWith("default");
+    await waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith(request, []));
   });
 
   it("点击移除按钮清空 pending 专家,且不破坏输入框中的预填文字", async () => {

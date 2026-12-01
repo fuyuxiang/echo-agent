@@ -34,7 +34,7 @@ describe("安全与权限设置", () => {
     const { container } = render(<SecuritySettingsPanel />);
     expect(await screen.findByText("已授权")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "浏览器操作状态" })).toHaveTextContent("已就绪");
-    expect(screen.getByText(/在对话中描述电脑任务/)).toBeVisible();
+    expect(screen.getByText("在对话中说明要在哪个网页或应用中完成什么操作。")).toBeVisible();
     expect(screen.queryByText(/移动鼠标不会暂停任务|可能发送给当前模型/)).not.toBeInTheDocument();
     expect(container.querySelectorAll("details[open]")).toHaveLength(0);
     openRules();

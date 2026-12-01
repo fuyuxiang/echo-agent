@@ -53,10 +53,8 @@ describe("Composer meeting history entry", () => {
     const onSelectExpert = vi.fn();
     const onSelectSkill = vi.fn();
     const openCapability = vi.fn();
-    const onAutomationModeChange = vi.fn();
     render(<ComposerCapabilityNavigation.Provider value={openCapability}><Composer {...base} apiReady={false} modelLoading models={[]}
-      onSelectExpert={onSelectExpert} onSelectSkill={onSelectSkill}
-      onAutomationModeChange={onAutomationModeChange} /></ComposerCapabilityNavigation.Provider>);
+      onSelectExpert={onSelectExpert} onSelectSkill={onSelectSkill} /></ComposerCapabilityNavigation.Provider>);
     expect(screen.getByRole("textbox")).toBeDisabled();
     const trigger = screen.getByRole("button", { name: "添加" });
     expect(trigger).toBeEnabled();
@@ -67,11 +65,6 @@ describe("Composer meeting history entry", () => {
       fireEvent.click(item);
       fireEvent.keyDown(item, { key: "ArrowRight" });
     }
-    for (const name of [/操作网页/, /操作电脑/]) {
-      const item = screen.getByRole("menuitemradio", { name });
-      expect(item).toBeDisabled();
-      fireEvent.click(item);
-    }
     expect(screen.queryByRole("menu", { name: /子菜单/ })).toBeNull();
     expect(mocks.agentsList).not.toHaveBeenCalled();
     expect(mocks.skillsList).not.toHaveBeenCalled();
@@ -80,7 +73,6 @@ describe("Composer meeting history entry", () => {
     expect(onSelectExpert).not.toHaveBeenCalled();
     expect(onSelectSkill).not.toHaveBeenCalled();
     expect(openCapability).not.toHaveBeenCalled();
-    expect(onAutomationModeChange).not.toHaveBeenCalled();
     const meeting = screen.getByRole("menuitem", { name: meetingLabel });
     expect(meeting).toBeEnabled();
     fireEvent.keyDown(meeting, { key: "Home" });

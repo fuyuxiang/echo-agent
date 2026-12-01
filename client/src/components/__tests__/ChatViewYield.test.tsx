@@ -909,16 +909,15 @@ describe("ChatView pause/yield/resume 闭环", () => {
     }
   });
 
-  it("已有任务也从输入框 + 菜单开启网页操作", async () => {
+  it("已有任务通过普通发送入口提交网页操作请求", async () => {
     renderChat();
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "添加" }));
-    });
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /操作网页/ }));
+    const request = "请打开 https://example.com 并查看网页标题";
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: request } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
 
-    await waitFor(() => expect(setAgentMode).toHaveBeenCalledWith("s1", "browser_use"));
-    expect(baseProps.onToast).not.toHaveBeenCalledWith("已启用操作网页");
+    await waitFor(() => expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith(request, []));
+    expect(setAgentMode).not.toHaveBeenCalled();
   });
 
   it("查询变化后首个真实命中立即定位，后续导航平滑滚动", async () => {
@@ -1340,32 +1339,6 @@ describe("ChatView pause/yield/resume 闭环", () => {
     );
     expect(screen.queryByText("任务已暂停，可继续执行")).toBeNull();
     expect(input).toHaveValue("暂停");
-  });
-
-  it("运行中切换网页工具先等待暂停确认，失败时不切换", async () => {
-    setStore({ streaming: true, streamingMessageId: "a1" });
-    baseProps.onCancel.mockResolvedValueOnce(false);
-    renderChat();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "添加" })));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /操作网页/ }));
-    await waitFor(() => expect(baseProps.onCancel).toHaveBeenCalledWith("pause"));
-    expect(setAgentMode).not.toHaveBeenCalled();
-  });
-
-  it("运行中切换网页工具在暂停确认后才生效，等待时保留原模式", async () => {
-    let confirmPause!: (value: boolean) => void;
-    baseProps.onCancel.mockImplementationOnce(() => new Promise<boolean>(resolve => { confirmPause = resolve; }));
-    setStore({ streaming: true, streamingMessageId: "a1" });
-    renderChat();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "添加" })));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /操作网页/ }));
-    await waitFor(() => expect(baseProps.onCancel).toHaveBeenCalledWith("pause"));
-    expect(setAgentMode).not.toHaveBeenCalled();
-    expect(storeState.agentMode).toBe("default");
-    await act(async () => confirmPause(true));
-    await waitFor(() => expect(setAgentMode).toHaveBeenCalledWith("s1", "browser_use"));
-    expect(storeState.agentMode).toBe("browser_use");
-    expect(baseProps.onSend).not.toHaveBeenCalled();
   });
 
   it("请求未进入 Runtime 时，原位清理失败轮次后重试", async () => {

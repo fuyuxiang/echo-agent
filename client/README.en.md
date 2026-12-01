@@ -69,7 +69,7 @@ Chat uses a configured personal model or a model provided by your organization. 
 
 ### Control your desktop through chat
 
-Describe the target app, action, and expected result directly. On macOS, for example: “Use the desktop to open TextEdit, create a plain-text document containing ‘Meeting notes’, and save it to the Desktop as ‘Meeting notes.txt’.” On Windows, specify Notepad. An explicit desktop request automatically selects Computer Use; you can also select it from the tools menu. Discussion, code review, and file-generation requests do not start desktop control merely because they mention an app.
+Describe the target app, action, and expected result directly. On macOS, for example: “Use the desktop to open TextEdit, create a plain-text document containing ‘Meeting notes’, and save it to the Desktop as ‘Meeting notes.txt’.” On Windows, specify Notepad. An explicit desktop request automatically selects Computer Use. Discussion, code review, and file-generation requests do not start desktop control merely because they mention an app.
 
 - Execution continues within the task without per-step approval. Send “停一下” or `/pause` to pause; send “continue saving” or `/resume` in the same chat to continue. The paused task also offers a “继续任务” (Continue task) button.
 - Add a save location, filename, or other requirement in the same chat. After an application restart, the task stays paused until you explicitly continue.

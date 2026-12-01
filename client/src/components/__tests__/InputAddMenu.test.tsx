@@ -45,14 +45,17 @@ describe("InputAddMenu", () => {
     expect(onOpenMeetingMinutes).toHaveBeenCalledTimes(1);
   });
 
-  it("未提供任务能力回调时不展示操作入口", async () => {
-    render(<InputAddMenu onPickFiles={vi.fn()} />);
+  it("主菜单只保留添加文件、会议和三个目录入口", async () => {
+    render(<InputAddMenu onPickFiles={vi.fn()} meetingMinutesAvailable onOpenMeetingMinutes={vi.fn()} />);
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "添加" }));
     });
-    expect(screen.queryByText("操作网页")).toBeNull();
-    expect(screen.queryByText("操作电脑")).toBeNull();
+    const menu = within(screen.getByRole("menu", { name: "添加内容" }));
+    expect(menu.getAllByRole("menuitem").map(item => item.textContent)).toEqual([
+      "添加文件", "会议录音与纪要", "专家", "技能", "连接器",
+    ]);
+    expect(menu.queryByRole("menuitemradio")).toBeNull();
   });
 
   it("鼠标打开菜单时保留触发器焦点，不强制高亮添加文件", async () => {
@@ -74,52 +77,6 @@ describe("InputAddMenu", () => {
     fireEvent.keyDown(screen.getByRole("menuitem", { name: "添加文件" }), { key: "Tab", shiftKey });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.getByRole("button", { name: "添加" })).toHaveAttribute("aria-expanded", "false");
-  });
-
-  it("在 + 菜单中用中文能力名按任务开启，不暴露内部模式名", async () => {
-    const onAutomationModeChange = vi.fn();
-    render(
-      <InputAddMenu
-        onPickFiles={vi.fn()}
-        automationMode="default"
-        automationCapabilities={{
-          browser: { available: true, browserName: "Chrome" },
-          computer: {
-            available: false,
-            platform: "macOS",
-            screenCapture: false,
-            inputControl: false,
-            reason: "需要系统权限",
-          },
-        }}
-        onAutomationModeChange={onAutomationModeChange}
-      />,
-    );
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "添加" }));
-    });
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /操作网页/ }));
-    expect(onAutomationModeChange).toHaveBeenCalledWith("browser_use");
-    expect(screen.queryByText("Browser Use")).toBeNull();
-    expect(screen.queryByText("Computer Use")).toBeNull();
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "添加" }));
-    });
-    expect(screen.getByRole("menuitemradio", { name: /操作电脑/ }))
-      .toHaveAttribute("aria-disabled", "true");
-  });
-
-  it("选择网页或电脑操作时可查看对应的数据提示", async () => {
-    render(<InputAddMenu onPickFiles={vi.fn()} onAutomationModeChange={vi.fn()} />);
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "添加" }));
-    });
-    expect(screen.getByRole("menuitemradio", { name: "操作网页" }))
-      .toHaveAccessibleDescription("操作时，相关网页内容可能发送给当前模型。");
-    expect(screen.getByRole("menuitemradio", { name: "操作电脑" }))
-      .toHaveAccessibleDescription("操作时，相关屏幕内容可能发送给当前模型。");
   });
 
   it("连接器子菜单只展示后端实际启用的 MCP 服务", async () => {

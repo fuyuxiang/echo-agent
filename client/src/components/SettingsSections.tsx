@@ -586,7 +586,7 @@ export function SecuritySettingsPanel() {
     <div className="security-settings">
     <SettingsSection title="安全与权限" desc="管理浏览器、电脑操作和工具权限。">
       <section className="security-settings__capabilities" data-setting-id="automation-permissions" aria-label="操作权限">
-        <header className="security-settings__capability-header"><div><h3>操作权限</h3><p>在对话中描述电脑任务，或从输入框的「+」菜单选择操作能力。</p></div>
+        <header className="security-settings__capability-header"><div><h3>操作权限</h3><p>在对话中说明要在哪个网页或应用中完成什么操作。</p></div>
           <button type="button" className="settings-btn settings-btn--ghost" aria-label={automationError ? "重试检查权限" : "重新检查权限"} disabled={automationLoading || automationBusy} onClick={() => void loadAutomationSupport()}><RefreshCw size={14} />{automationLoading ? "检查中…" : automationError ? "重试" : "刷新"}</button>
         </header>
         <div className="security-settings__capability" role="group" aria-label="浏览器操作状态">

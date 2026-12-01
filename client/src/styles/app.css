@@ -5036,45 +5036,6 @@ button.diff__path {
   outline: 2px solid var(--echo-focus-ring);
   outline-offset: 1px;
 }
-.echo-composer__automation-badge {
-  display: inline-flex;
-  min-width: 0;
-  height: 26px;
-  align-items: center;
-  gap: 5px;
-  padding: 0 4px 0 8px;
-  border: 1px solid color-mix(in srgb, var(--echo-brand) 24%, var(--echo-border-default));
-  border-radius: 999px;
-  background: var(--echo-brand-soft);
-  color: var(--echo-brand);
-  font-size: 0.75rem;
-  font-weight: 550;
-  white-space: nowrap;
-}
-.echo-composer__automation-badge-remove {
-  display: inline-flex;
-  width: 18px;
-  height: 18px;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: currentColor;
-  cursor: pointer;
-}
-.echo-composer__automation-badge-remove:hover:not(:disabled) {
-  background: var(--echo-brand-soft-hover);
-}
-.echo-composer__automation-badge-remove:disabled {
-  cursor: default;
-  opacity: .45;
-}
-.echo-composer__automation-badge-remove:focus-visible {
-  outline: 2px solid var(--echo-brand);
-  outline-offset: 1px;
-}
 .knowledge-picker {
   position: relative;
   flex: none;
@@ -5379,14 +5340,6 @@ button.diff__path {
   background: var(--echo-bg-hover);
   box-shadow: inset 3px 0 0 color-mix(in srgb, var(--echo-brand) 65%, transparent);
 }
-.iam-item--selected {
-  color: var(--echo-brand);
-  background: var(--echo-control-selected-bg);
-}
-.iam-item--selected:hover,
-.iam-item--selected:focus-visible {
-  background: var(--echo-control-selected-bg-hover);
-}
 .iam-item--disabled {
   cursor: not-allowed;
   opacity: .5;
@@ -5410,14 +5363,6 @@ button.diff__path {
   line-height: 1.5;
   color: var(--echo-text-strong);
   white-space: nowrap;
-}
-.iam-item--selected .iam-item__label,
-.iam-item--selected .iam-item__icon {
-  color: var(--echo-brand);
-}
-.iam-item__check {
-  flex: none;
-  color: var(--echo-brand);
 }
 .iam-item__chevron {
   display: flex;
