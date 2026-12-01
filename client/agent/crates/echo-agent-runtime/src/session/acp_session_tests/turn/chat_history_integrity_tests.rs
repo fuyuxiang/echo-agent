@@ -149,7 +149,16 @@ async fn mid_turn_user_injection_must_not_duplicate_tool_results_for_one_tool_us
 
             let mut actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
             actor.sampler_handle = sampler_handle;
+            actor.client_identifier = Some("echo-agent-desktop".to_string());
             *actor.agent.borrow_mut() = test_echo_agent_build_agent_with_todo().await;
+            let existing_system_prompt = "Existing desktop session instructions.";
+            assert_eq!(
+                actor
+                    .chat_state_handle
+                    .replace_system_head(existing_system_prompt)
+                    .await,
+                Some(true)
+            );
 
             let mut cfg = actor
                 .chat_state_handle
@@ -214,6 +223,25 @@ async fn mid_turn_user_injection_must_not_duplicate_tool_results_for_one_tool_us
             );
 
             let conv = actor.chat_state_handle.get_conversation().await;
+            assert_eq!(conv[0].text_content(), existing_system_prompt);
+            let requests: Vec<_> = server
+                .requests()
+                .into_iter()
+                .filter(|request| request.header("x-echo-agent-turn-idx").is_some())
+                .map(|request| request.body.expect("turn request body"))
+                .collect();
+            assert!(
+                requests.len() > 1,
+                "expected requests before and after tool calls"
+            );
+            for request in &requests {
+                let system = &request["input"][0];
+                assert_eq!(system["role"], "system");
+                let prompt = system["content"].as_str().expect("system prompt content");
+                assert!(prompt.starts_with(existing_system_prompt));
+                assert!(prompt.contains("response language explicitly requested by the user"));
+                assert!(prompt.contains("match the language of the user's current request"));
+            }
             let by_id = tool_results_by_call_id(&conv);
 
             assert!(

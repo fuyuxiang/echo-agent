@@ -5,6 +5,12 @@ use super::scoped_memory_lookup::ExactMemoryQuery;
 use crate::util::dual_clock::DualClock;
 use echo_agent_tools::implementations::echo_agent_build::LoopFireMode;
 use echo_agent_tools::types::tool::ToolKind;
+
+const DESKTOP_PROGRESS_LANGUAGE_INSTRUCTION: &str = "Write user-facing progress updates, \
+    including notes before and between tool calls, in the response language explicitly requested \
+    by the user. Otherwise, match the language of the user's current request. If the request \
+    has no clear language, use the established conversation language.";
+
 /// Synthetic tool the model calls to return its schema-constrained final answer
 /// on backends that can't constrain output natively (Messages API). Intercepted
 /// in the loop, never executed as a real tool.
@@ -2960,6 +2966,17 @@ impl SessionActor {
                 })),
             );
             let mut request = request;
+            // Apply to the outgoing request so resumed sessions also receive the instruction.
+            if self.client_identifier.as_deref() == Some("echo-agent-desktop")
+                && !self.startup_hints.is_subagent
+                && let Some(ConversationItem::System(system)) = request.items.first_mut()
+            {
+                system.content = format!(
+                    "{}\n\n{DESKTOP_PROGRESS_LANGUAGE_INSTRUCTION}",
+                    system.content
+                )
+                .into();
+            }
             if !self.startup_hints.is_subagent
                 && let Some(project_context) = self
                     .tool_context
