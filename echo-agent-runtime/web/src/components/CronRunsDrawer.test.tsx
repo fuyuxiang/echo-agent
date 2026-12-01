@@ -21,7 +21,7 @@ it("分别展示报告生成和投递状态，并给出恢复动作和下载入�
     report_file: "reports/daily.md", delivery_status: "awaiting_context", deliveries: [{ recovery_action: "send_message" }] }] });
   render(<CronRunsDrawer job={{ id: "j1", name: "日报" } as CronJob} onClose={() => {}} />);
   expect(await screen.findByText("报告生成: 已生成并保存")).toBeInTheDocument();
-  expect(screen.getByRole("status")).toHaveTextContent("恢复会话后会自动补发，无需重新运行任务");
+  expect(screen.getByRole("status")).toHaveTextContent("会优先回复当前消息，再尝试补发最新报告");
   expect(screen.getByRole("button", { name: "下载已保存的报告" })).toBeInTheDocument();
   expect(screen.getByText("错误").closest("details")).not.toHaveAttribute("open");
 });
@@ -32,4 +32,16 @@ it("未完成的草稿不显示完整报告下载", async () => {
   render(<CronRunsDrawer job={{ id: "j1", name: "日报" } as CronJob} onClose={() => {}} />);
   expect(await screen.findByText("报告生成: 未完成，草稿已保存")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "下载已保存的报告" })).not.toBeInTheDocument();
+});
+
+it("备用渠道已送达时展示两路结果并隐藏自动补发提示", async () => {
+  vi.spyOn(api, "apiFetch").mockResolvedValue({ runs: [{ run_id: "r4", ts: 1700000000000,
+    status: "delivery_pending", run_count: 1, generation_status: "ready", delivery_status: "awaiting_context",
+    deliveries: [{ recovery_action: "send_message" }],
+    fallback_delivery: { channel: "qqbot", status: "delivered" } }] });
+  render(<CronRunsDrawer job={{ id: "j1", name: "日报" } as CronJob} onClose={() => {}} />);
+  expect(await screen.findByText("报告已通过备用渠道送达")).toBeInTheDocument();
+  expect(screen.getByText("主渠道 · 等待恢复会话")).toBeInTheDocument();
+  expect(screen.getByText("备用渠道 qqbot · 渠道已确认")).toBeInTheDocument();
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });

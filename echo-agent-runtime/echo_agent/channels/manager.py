@@ -181,6 +181,17 @@ class ChannelManager:
                     logger.debug("send_reaction failed on {}: {}", event.channel, e)
 
     async def _filter_and_dispatch(self, event: OutboundEvent) -> SendResult | DeliveryResult | None:
+        if event.is_scheduled_backup:
+            # This is a standalone report. It must not settle another turn's
+            # typing or reactions, or fall through to a second transport.
+            event.metadata["_drop"] = True
+            outputs = self.bus.scheduled_outputs
+            if outputs is None or not outputs.can_retry_backup(event):
+                return SendResult(success=False, error="Backup delivery target is no longer eligible")
+            channel = self.get_channel(event.channel)
+            if channel is None or not channel.is_running:
+                return SendResult(success=False, error="Backup channel is offline")
+            return await channel.send(event)
         if event.metadata.get("_token_stream"):
             result = await self._handle_token_stream(event)
             if event.metadata.get("_drop"):

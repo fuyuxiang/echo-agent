@@ -530,6 +530,10 @@ class WeixinChannel(BaseChannel):
             return SendResult(False, error="Weixin login expired; scan the login QR code again",
                               error_code="weixin_login_required", recovery_action="relogin")
         state = self._delivery_recovery.chats.get(chat_id)
+        if state and state.get("awaiting_context"):
+            return SendResult(False, error=state.get("error") or "Weixin refused this conversation context",
+                              error_code="weixin_context_rejected", recovery_action="send_message",
+                              retry_attempts=state["attempts"])
         if state and state["retry_at_ms"] > self._delivery_recovery.now_ms():
             return SendResult(False, error="Weixin refused delivery; saved results will retry after cooldown",
                               error_code="weixin_send_cooldown", recovery_action="retry_later",
@@ -543,8 +547,12 @@ class WeixinChannel(BaseChannel):
         if self._login_required:
             return "login_required"
         if self._delivery_recovery.chats:
-            return "cooling_down" if any(s["retry_at_ms"] > self._delivery_recovery.now_ms()
-                                         for s in self._delivery_recovery.chats.values()) else "retrying"
+            states = self._delivery_recovery.chats.values()
+            if any(s.get("awaiting_context") for s in states):
+                return "awaiting_context"
+            if any(s["retry_at_ms"] > self._delivery_recovery.now_ms() for s in states):
+                return "cooling_down"
+            return "retrying"
         return "ready" if self._token_store._cache else "no_context"
 
     def delivery_recovery(self) -> DeliveryRecoverySummary:
@@ -553,20 +561,38 @@ class WeixinChannel(BaseChannel):
     def automatic_delivery_recovery(self, chat_id: str) -> bool:
         return not self._login_required and bool(self._token_store.get(self._account_id, chat_id))
 
-    def _send_failure(self, chat_id: str, response: dict[str, Any], error: str) -> SendResult:
+    def _send_failure(self, chat_id: str, response: dict[str, Any], error: str, context_received_ms: int) -> SendResult:
         if _is_session_expired(response):
             self._login_required = True
             self._delivery_recovery.login_required = True
             self._delivery_recovery.save()
             return SendResult(False, error=error, error_code="weixin_login_required", recovery_action="relogin")
         if any(str(response.get(key)) == "-2" for key in ("ret", "errcode")):
-            # Do not discard credentials or permanently block a conversation:
-            # -2 does not distinguish a temporary quota from stale context.
-            state = self._delivery_recovery.reject(chat_id)
-            return SendResult(False, error=error, error_code="weixin_context_rejected",
-                              recovery_action="retry_later", retry_at_ms=state["retry_at_ms"],
+            error_text = error.lower()
+            error_code = ("weixin_rate_limited" if any(label in error_text for label in
+                          ("rate limit", "frequency limit", "freq limit")) else "weixin_context_rejected")
+            if context_received_ms != self._delivery_recovery.context_received_ms.get(chat_id, 0):
+                return SendResult(False, error=error, error_code=error_code, recovery_action="retry_later")
+            state = self._delivery_recovery.reject(
+                chat_id, prepare_failed="prepare failed" in error_text, error=error,
+            )
+            return SendResult(False, error=error, error_code=error_code,
+                              recovery_action="send_message" if state.get("awaiting_context") else "retry_later",
+                              retry_at_ms=state["retry_at_ms"],
                               retry_attempts=state["attempts"])
         return SendResult(False, error=error)
+
+    @staticmethod
+    def _scheduled_send(event: OutboundEvent) -> bool:
+        origin = event.delivery_origin
+        return bool(event.metadata.get("scheduled_output") or event.metadata.get("scheduled_notice")
+                    or origin is not None and origin.unattended)
+
+    def _reply_priority_issue(self, chat_id: str, scheduled: bool) -> SendResult | None:
+        if scheduled and self.bus.weixin_reply_pending(chat_id):
+            return SendResult(False, error="Waiting for the current Weixin reply before sending scheduled output",
+                              error_code="weixin_reply_priority", recovery_action="retry_later")
+        return None
 
     def _spawn_msg_task(self, coro: Any) -> asyncio.Task:
         task = asyncio.create_task(coro)
@@ -636,12 +662,15 @@ class WeixinChannel(BaseChannel):
             return await self._send_text(chat_id, event.text or "", event=event)
 
         parts = []
+        scheduled = self._scheduled_send(event)
         for block in blocks:
             if block.type == ContentType.TEXT:
                 parts.extend(json.dumps(["text", chunk, ""], ensure_ascii=False) for chunk in self._split_text(block.text or ""))
             elif block.url:
                 parts.append(json.dumps([block.type.value, "", block.url], ensure_ascii=False))
         async def send_part(index, part):
+            if issue := self._reply_priority_issue(chat_id, scheduled):
+                return issue
             block_type, text, source = json.loads(part)
             block_type = ContentType(block_type)
             if block_type == ContentType.TEXT:
@@ -651,7 +680,8 @@ class WeixinChannel(BaseChannel):
             if source and block_type in (
                 ContentType.IMAGE, ContentType.FILE, ContentType.VIDEO,
             ):
-                return await self.send_file(chat_id, source, as_image=block_type == ContentType.IMAGE)
+                return await self.send_file(chat_id, source, as_image=block_type == ContentType.IMAGE,
+                                            scheduled=scheduled)
             return SendResult(success=False, error="unsupported Weixin content block")
         return await self.send_parts(event, parts, send_part, namespace="blocks", force_checkpoint=True)
 
@@ -661,13 +691,17 @@ class WeixinChannel(BaseChannel):
         if not self._send_session or not self._token:
             return SendResult(success=False, error="no session or no token")
         chunks = self._split_text(text)
+        event = event or OutboundEvent.text_reply(self.name, chat_id, text)
+        scheduled = self._scheduled_send(event)
+
         async def send_part(index, chunk):
+            if issue := self._reply_priority_issue(chat_id, scheduled):
+                return issue
             return await self._send_text_chunk(chat_id, chunk)
 
         async def before_send(index, chunk):
             if index > 0:
                 await asyncio.sleep(0.3)
-        event = event or OutboundEvent.text_reply(self.name, chat_id, text)
         return await self.send_parts(event, chunks, send_part, before_send=before_send)
 
     async def _send_text_chunk(self, chat_id: str, chunk: str, *, context_token: str | None = None) -> SendResult:
@@ -675,6 +709,7 @@ class WeixinChannel(BaseChannel):
             return issue
         if context_token is None:
             context_token = self._token_store.get(self._account_id, chat_id)
+        context_received_ms = self._delivery_recovery.context_received_ms.get(chat_id, 0)
         try:
             resp = await _send_message(
                 self._send_session,
@@ -689,12 +724,13 @@ class WeixinChannel(BaseChannel):
                 return SendResult(success=False, error=failure or "Weixin acknowledgement missing", delivery_unknown=True)
             if failure:
                 logger.warning("weixin send error: {}", failure)
-                return self._send_failure(chat_id, resp, failure)
+                return self._send_failure(chat_id, resp, failure, context_received_ms)
         except Exception as exc:
             error = self.safe_delivery_error(exc)
             logger.error("weixin send failed to {}: {}", chat_id[:8] if chat_id else "?", error)
             return SendResult(success=False, error=error, delivery_unknown=True)
-        self._delivery_recovery.accepted(chat_id)
+        if context_received_ms == self._delivery_recovery.context_received_ms.get(chat_id, 0):
+            self._delivery_recovery.accepted(chat_id)
         return SendResult(success=True, message_id=_server_message_id(resp))
 
     @staticmethod
@@ -710,6 +746,7 @@ class WeixinChannel(BaseChannel):
         *,
         caption: str = "",
         as_image: bool | None = None,
+        scheduled: bool = False,
     ) -> SendResult:
         """Send a local-path or http(s) file/image to *chat_id*.
 
@@ -730,7 +767,7 @@ class WeixinChannel(BaseChannel):
                 as_image = mime.startswith("image/")
             if caption:
                 await self._send_text(chat_id, caption)
-            return await self._send_file(chat_id, path, as_image=as_image)
+            return await self._send_file(chat_id, path, as_image=as_image, scheduled=scheduled)
         except Exception as exc:
             logger.error("weixin send_file failed to {}: {}", chat_id[:8] if chat_id else "?", exc)
             return SendResult(success=False, error=str(exc))
@@ -770,7 +807,7 @@ class WeixinChannel(BaseChannel):
 
     async def _send_file(
         self, chat_id: str, path: str, *,
-        as_image: bool = False, as_voice: bool = False, voice_ms: int = 0,
+        as_image: bool = False, as_voice: bool = False, voice_ms: int = 0, scheduled: bool = False,
     ) -> SendResult:
         """Encrypt, upload to the CDN, and deliver one media item via sendmessage."""
         if issue := self.delivery_readiness(chat_id):
@@ -845,7 +882,10 @@ class WeixinChannel(BaseChannel):
                 "file_item": {"media": media, "file_name": Path(path).name, "len": str(rawsize)},
             }
 
+        if issue := self._reply_priority_issue(chat_id, scheduled):
+            return issue
         context_token = self._token_store.get(self._account_id, chat_id)
+        context_received_ms = self._delivery_recovery.context_received_ms.get(chat_id, 0)
         msg: dict[str, Any] = {
             "from_user_id": "",
             "to_user_id": chat_id,
@@ -872,8 +912,9 @@ class WeixinChannel(BaseChannel):
             return SendResult(success=False, error=failure or "Weixin acknowledgement missing", delivery_unknown=True)
         if failure:
             logger.warning("weixin media send error: {}", failure)
-            return self._send_failure(chat_id, resp, f"sendmessage {failure}")
-        self._delivery_recovery.accepted(chat_id)
+            return self._send_failure(chat_id, resp, f"sendmessage {failure}", context_received_ms)
+        if context_received_ms == self._delivery_recovery.context_received_ms.get(chat_id, 0):
+            self._delivery_recovery.accepted(chat_id)
         # Prefer the server receipt; code-only responses keep the local id
         # solely for event correlation.
         return SendResult(success=True, message_id=_server_message_id(resp) or str(msg["client_id"]))
@@ -1042,7 +1083,6 @@ class WeixinChannel(BaseChannel):
             self._token_store.set(self._account_id, sender_id, context_token)
             self._delivery_recovery.fresh_context(sender_id)
             self._login_required = False
-            self.bus.notify_channel_ready(self.name, sender_id)
 
         item_list = message.get("item_list") or []
         logger.info("weixin inbound: message_id={} received_at_ms={} item_types={}",
@@ -1067,6 +1107,8 @@ class WeixinChannel(BaseChannel):
             text = f"{text}\n{notice}".strip() if text else notice
 
         if not text and not media:
+            if context_token and not self.bus.weixin_reply_pending(effective_chat_id):
+                self.bus.notify_channel_ready(self.name, effective_chat_id)
             return True
 
         inbound = await self._handle_message(

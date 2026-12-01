@@ -669,11 +669,14 @@ class Scheduler:
         await self._save_async()
         await self._emit("cron_run", job)
 
-    async def record_delivery(self, job_id: str, run_id: str, delivery: dict[str, Any]) -> None:
+    async def record_delivery(self, job_id: str, run_id: str, delivery: dict[str, Any], *,
+                              fallback_target: dict[str, str] | None = None) -> None:
         job = self._jobs.get(job_id)
         run = next((r for r in job.run_history if r.get("run_id") == run_id), None) if job else None
         if run is None:
             return
+        if fallback_target:
+            run.setdefault("fallback_target", fallback_target)
         deliveries = run.setdefault("deliveries", [])
         previous = next((item for item in deliveries if item["event_id"] == delivery["event_id"]), None)
         if previous is not None and previous["status"] == "delivered":

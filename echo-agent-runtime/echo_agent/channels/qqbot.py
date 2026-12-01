@@ -249,6 +249,10 @@ class QQBotChannel(BaseChannel):
 
     # ── Send ─────────────────────────────────────────────────────────────────
 
+    def supports_report_file(self, path: Path, route: dict[str, str]) -> bool:
+        return (self.supports_files and route.get("msg_type") != "channel"
+                and path.suffix.lower() not in {".md", ".txt"} and path.stat().st_size <= self._max_file_size)
+
     async def send(self, event: OutboundEvent) -> SendResult | None:
         if not self.should_deliver(event):
             return SendResult(success=True, skipped=True)
@@ -256,14 +260,21 @@ class QQBotChannel(BaseChannel):
             return SendResult(success=False, error="session not initialized")
         await self._ensure_token()
         chat_id = event.chat_id
-        msg_type = event.metadata.get("msg_type") or self._chat_type_map.get(chat_id, "group")
-        event.metadata.setdefault("msg_type", msg_type)
+        backup = event.is_scheduled_backup
+        msg_type = event.metadata.get("msg_type") or ("group" if backup else self._chat_type_map.get(chat_id, "group"))
+        if backup:
+            if (not self._media_enabled or msg_type == "channel") and any(
+                block.type != ContentType.TEXT and block.url for block in event.content
+            ):
+                return SendResult(success=False, error="QQ Bot destination cannot send this report attachment")
+        else:
+            event.metadata.setdefault("msg_type", msg_type)
         msg_id = event.reply_to_id or ""
 
         send_queue: list[SendQueueItem] = []
         for block in event.content:
             if block.type == ContentType.TEXT and block.text:
-                if self._media_enabled and self._parse_tags:
+                if self._media_enabled and self._parse_tags and not backup:
                     send_queue.extend(parse_send_queue(block.text))
                 else:
                     send_queue.append(SendQueueItem(kind="text", content=block.text))
@@ -273,7 +284,7 @@ class QQBotChannel(BaseChannel):
                 kind = self._content_type_to_kind(block.type, block.url or "", block.mime_type)
                 send_queue.append(SendQueueItem(kind=kind, content=block.url or ""))
 
-        if self._media_enabled:
+        if self._media_enabled and not backup:
             send_queue = self._detect_file_urls_in_text(send_queue)
 
         if not send_queue:
@@ -317,6 +328,9 @@ class QQBotChannel(BaseChannel):
             self._chunk_result.set(None)
             if kind == "text":
                 ok = await self._send_chunk(chat_id, payload, msg_type, reply)
+            elif backup:
+                ok = await self._send_media(chat_id, msg_type, payload, reply, prepared_file=prepared_file,
+                                            notify_failure=False)
             else:
                 ok = await self._send_media(chat_id, msg_type, payload, reply, prepared_file=prepared_file) if prepared_file else await self._send_media(chat_id, msg_type, payload, reply)
             return self._chunk_result.get() or SendResult(
@@ -328,7 +342,7 @@ class QQBotChannel(BaseChannel):
 
     async def _send_media(
         self, chat_id: str, msg_type: str, item: SendQueueItem, reply_to: str,
-        *, prepared_file: tuple[str, str] | None = None,
+        *, prepared_file: tuple[str, str] | None = None, notify_failure: bool = True,
     ) -> bool:
         if msg_type == "channel":
             logger.warning("QQBot: media not supported for channel type, sending as text")
@@ -384,16 +398,14 @@ class QQBotChannel(BaseChannel):
             return True
         except FileNotFoundError as e:
             logger.error("QQBot media file not found: {}", e)
-            await self._send_chunk(
-                chat_id, f"[文件未找到] {source}", msg_type, reply_to,
-            )
+            if notify_failure:
+                await self._send_chunk(chat_id, f"[文件未找到] {source}", msg_type, reply_to)
             self._chunk_result.set(SendResult(success=False, error=str(e)))
             return False
         except Exception as e:
             logger.error("QQBot media send failed ({}): {}", item.kind, e)
-            await self._send_chunk(
-                chat_id, f"[媒体发送失败] {e}", msg_type, reply_to,
-            )
+            if notify_failure:
+                await self._send_chunk(chat_id, f"[媒体发送失败] {e}", msg_type, reply_to)
             self._chunk_result.set(SendResult(success=False, error=self.safe_delivery_error(e),
                                                delivery_unknown=message_started and not isinstance(e, DeliveryRejected)))
             return False

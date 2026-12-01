@@ -102,6 +102,9 @@ def compute_fingerprint(job: Any) -> str:
     }
     if payload.get("report_history_path"):
         material["report_history_path"] = payload["report_history_path"]
+    fallback = [str(payload.get(key) or "").strip() for key in ("fallback_channel", "fallback_chat_id")]
+    if any(fallback):
+        material["report_fallback"] = fallback
     if payload.get("delivery_mode") == "reminder":
         material["reminder"] = {key: payload.get(key) for key in (
             "delivery_text", "attachment_ids", "await_attachment", "attachment_window_start", "attachment_window_end")}
@@ -151,15 +154,17 @@ def consent_facts(job: Any) -> dict[str, str]:
         else:
             trigger = "(非 cron 触发)"
 
+    target = f"{channel}:{chat_id}" if channel or chat_id else "(无投递目标，产出不会发给任何人)"
+    fallback_channel = str(payload.get("fallback_channel") or "").strip()
+    fallback_chat_id = str(payload.get("fallback_chat_id") or "").strip()
+    if fallback_channel and fallback_chat_id:
+        target += f" → {fallback_channel}:{fallback_chat_id} (报告备用投递)"
     return {
         "id": str(getattr(job, "id", "") or ""),
         "name": str(getattr(job, "name", "") or ""),
         "instruction": _instruction(job),
         "trigger": trigger,
-        "target": (
-            f"{channel}:{chat_id}" if channel or chat_id
-            else "(无投递目标，产出不会发给任何人)"
-        ),
+        "target": target,
     }
 
 

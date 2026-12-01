@@ -12,9 +12,12 @@ interface Delivery {
   event_id: string; channel: string; chat_id: string; status: string; preview: string;
   attachments: number; confirmed_parts: number; unknown_parts: number;
   error?: string; recovery_action?: string; can_retry?: boolean; auto_retry?: boolean;
+  backup_blocked?: boolean;
   created_at?: number;
   retry_at_ms?: number; retry_attempts?: number;
 }
+
+const outcomeUnknown = (message: Delivery) => message.status === "unknown" || message.unknown_parts > 0;
 
 function DeliveryContent({ id }: { id: string }) {
   const { t } = useTranslation("channels");
@@ -59,7 +62,7 @@ export function DeliveryRecovery({ scheduledOnly = false }: { scheduledOnly?: bo
   }, [data, refetch]);
   const recover = async (message: Delivery, action: "retry" | "confirm_delivery") => {
     if (inflight !== null) return;
-    const unknown = message.unknown_parts > 0;
+    const unknown = outcomeUnknown(message);
     if ((unknown || action === "confirm_delivery") && !await confirm({
       title: t(action === "retry" ? "delivery.retryTitle" : "delivery.confirmTitle"),
       message: t(action === "retry" ? "delivery.retryWarning" : "delivery.confirmWarning"),
@@ -90,7 +93,8 @@ export function DeliveryRecovery({ scheduledOnly = false }: { scheduledOnly?: bo
         <DeliveryContent id={message.event_id} />
         <p className="text-sm text-gray-600">{t("delivery.parts", { count: message.confirmed_parts, files: message.attachments })}</p>
         <p className="text-sm">{t(message.recovery_action ? "delivery.waitingContext" : message.status === "pending" || message.status === "retrying" ? "delivery.sending" :
-          message.unknown_parts ? "delivery.unknown" : "delivery.unsent")}</p>
+          outcomeUnknown(message) ? "delivery.unknown" : message.backup_blocked ? "delivery.backupBlocked" : "delivery.unsent")}</p>
+        {message.backup_blocked && outcomeUnknown(message) && <p className="text-sm text-gray-600">{t("delivery.backupBlocked")}</p>}
         {message.recovery_action && <div role="status" className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           <p>{t(message.recovery_action === "retry_later" ? "delivery.cooldown" : message.recovery_action === "relogin" ? "delivery.relogin" : "delivery.sendMessage")}</p>
           {message.recovery_action === "retry_later" && message.retry_at_ms ? <p className="mt-1">
@@ -105,7 +109,7 @@ export function DeliveryRecovery({ scheduledOnly = false }: { scheduledOnly?: bo
         <div className="flex flex-wrap gap-2">
           <button disabled={inflight !== null || message.can_retry === false || ["pending", "retrying"].includes(message.status)} className="border rounded px-3 py-1 disabled:opacity-40"
             onClick={() => recover(message, "retry")}>{t(inflight === message.event_id ? "delivery.sending" : "delivery.retry")}</button>
-          {message.unknown_parts > 0 && <button disabled={inflight !== null || ["pending", "retrying"].includes(message.status)} className="border rounded px-3 py-1 disabled:opacity-40"
+          {outcomeUnknown(message) && <button disabled={inflight !== null || ["pending", "retrying"].includes(message.status)} className="border rounded px-3 py-1 disabled:opacity-40"
             onClick={() => recover(message, "confirm_delivery")}>{t("delivery.confirm")}</button>}
         </div>
       </article>)}</div>}

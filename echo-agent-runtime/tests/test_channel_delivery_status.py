@@ -105,7 +105,7 @@ async def test_real_weixin_cooldown_and_recovery_are_visible_in_the_overview(ove
     adapters["weixin"] = channel
     channel._token_store.set("private-account", "private-peer", "private-context")
     channel._delivery_recovery._clock = lambda: 100_000.0
-    failure = channel._send_failure("private-peer", {"ret": -2}, "temporarily refused")
+    failure = channel._send_failure("private-peer", {"ret": -2}, "temporarily refused", context_received_ms=0)
     rows = await channel_rows(api)
     assert rows["weixin"]["delivery_health"] == "cooling_down"
     assert rows["weixin"]["delivery_recovery"] == {

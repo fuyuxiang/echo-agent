@@ -59,6 +59,30 @@ describe("Cron 页", () => {
     expect(screen.getByText("已完成")).toBeInTheDocument();
   });
 
+  it("备用渠道仅列出可选通道并按 QQ 会话类型保存", async () => {
+    const fetch = vi.spyOn(api, "apiFetch").mockImplementation(async (path, options) => {
+      if (path === "/cron") return { jobs: [JOB], backup_channels: ["feishu", "qqbot"] } as never;
+      if (path === "/cron/j1" && options?.method === "PUT") return { job: JOB } as never;
+      return {} as never;
+    });
+    renderCron();
+    fireEvent.click(await screen.findByRole("button", { name: "编辑定时任务 每日汇报" }));
+    const backup = screen.getByRole("combobox", { name: /报告备用渠道/ });
+    expect(backup).toHaveTextContent("QQ Bot");
+    expect(backup).not.toHaveTextContent("feishu");
+    fireEvent.change(backup, { target: { value: "qqbot" } });
+    fireEvent.change(screen.getByLabelText("QQ 接收目标类型"), { target: { value: "c2c" } });
+    fireEvent.change(screen.getByLabelText(/备用会话或群 ID/), { target: { value: "openid" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => {
+      const put = fetch.mock.calls.find(([path, opts]) => path === "/cron/j1" && opts?.method === "PUT");
+      expect(put).toBeDefined();
+      expect(JSON.parse(String(put?.[1]?.body)).payload).toMatchObject({
+        fallback_channel: "qqbot", fallback_chat_id: "c2c:openid",
+      });
+    });
+  });
+
   it("编辑时用现有 payload 回填表单", async () => {
     mockApi();
     renderCron();

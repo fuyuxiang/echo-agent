@@ -8,6 +8,14 @@ from echo_agent.bus.events import ContentBlock, ContentType, EventType, InboundE
 from echo_agent.scheduler.authorization import verify as verify_authorization
 
 
+# Native adapters that address a recipient without a reply ID or an inbound
+# HTTP/WebSocket waiter. Personal Weixin needs context from an inbound message.
+REPORT_BACKUP_CHANNELS = frozenset({
+    "telegram", "discord", "slack", "whatsapp", "qqbot", "feishu",
+    "dingtalk", "email", "wecom", "matrix",
+})
+
+
 def target_from_session_key(session_key: str) -> tuple[str, str]:
     if not session_key or ":" not in session_key:
         return "", ""
@@ -25,6 +33,43 @@ def target_from_session_key(session_key: str) -> tuple[str, str]:
     return (channel, chat_id) if channel and chat_id else ("", "")
 
 
+def report_fallback_target(payload: dict) -> tuple[str, str]:
+    channel = payload.get("fallback_channel")
+    chat_id = payload.get("fallback_chat_id")
+    return (
+        channel.strip() if isinstance(channel, str) else "",
+        chat_id.strip() if isinstance(chat_id, str) else "",
+    )
+
+
+def report_backup_receipt(run: dict) -> dict:
+    backup = run.get("fallback_delivery") or {}
+    channel, _ = report_fallback_target(run.get("fallback_target") or {})
+    if (channel in REPORT_BACKUP_CHANNELS and backup.get("channel") == channel
+            and backup.get("event_id") == f"scheduled-backup:{run.get('run_id')}"):
+        return backup
+    return {}
+
+
+def report_backup_route(channel: str, recipient: str) -> tuple[str, dict[str, str]]:
+    if channel == "qqbot":
+        # Bare IDs were accepted previously and keep the group's default route.
+        kind, separator, chat_id = recipient.partition(":")
+        if not separator:
+            return recipient, {"msg_type": "group"}
+        if kind not in {"c2c", "group", "channel"} or not chat_id.strip() or ":" in chat_id:
+            raise ValueError("QQ Bot backup needs group:<ID>, c2c:<ID> or channel:<ID>")
+        return chat_id.strip(), {"msg_type": kind}
+    return recipient, {}
+
+
+def scheduled_delivery_target(payload: dict) -> tuple[str, str]:
+    source = str(payload.get("source_session_key") or payload.get("session_key") or "").strip()
+    source_channel, source_chat_id = target_from_session_key(source)
+    return (str(payload.get("deliver_channel") or payload.get("channel") or "").strip() or source_channel,
+            str(payload.get("deliver_chat_id") or payload.get("chat_id") or "").strip() or source_chat_id)
+
+
 def inbound_event_from_job(job: Any) -> InboundEvent:
     payload = job.payload if isinstance(job.payload, dict) else {}
     command = str(payload.get("command") or payload.get("message") or "").strip()
@@ -32,12 +77,7 @@ def inbound_event_from_job(job: Any) -> InboundEvent:
         raise ValueError(f"Scheduled job {job.id} has no command payload")
 
     source_session_key = str(payload.get("source_session_key") or payload.get("session_key") or "").strip()
-    target_channel = str(payload.get("deliver_channel") or payload.get("channel") or "").strip()
-    target_chat_id = str(payload.get("deliver_chat_id") or payload.get("chat_id") or "").strip()
-    if (not target_channel or not target_chat_id) and source_session_key:
-        session_channel, session_chat_id = target_from_session_key(source_session_key)
-        target_channel = target_channel or session_channel
-        target_chat_id = target_chat_id or session_chat_id
+    target_channel, target_chat_id = scheduled_delivery_target(payload)
 
     session_key_override = source_session_key or None
     if not target_channel or not target_chat_id:
@@ -59,6 +99,7 @@ def inbound_event_from_job(job: Any) -> InboundEvent:
 
     is_group = bool(payload.get("is_group", False))
 
+    fallback_channel, fallback_chat_id = report_fallback_target(payload)
     return InboundEvent(
         event_type=EventType.CRON,
         channel=target_channel,
@@ -81,6 +122,8 @@ def inbound_event_from_job(job: Any) -> InboundEvent:
             "source_session_key": source_session_key or session_key_override or "",
             "deliver_channel": target_channel,
             "deliver_chat_id": target_chat_id,
+            "fallback_channel": fallback_channel,
+            "fallback_chat_id": fallback_chat_id,
         },
     )
 

@@ -146,6 +146,21 @@ and the actual `pushed_at`. `job_id`, `run_id` and `delivery_status` link to sch
 Research content remains task-managed; premature same-day `last_pushed` values are withdrawn on
 delivery failure. Changing this path invalidates the existing unattended authorization.
 
+Choose an enabled **Backup report channel** in the Dashboard and enter its recipient ID. The backup
+channel must differ from the primary. Independent backup delivery excludes Webhook, CLI, and personal
+Weixin, which requires inbound conversation context. For QQ Bot, select a direct message, group, or
+channel. The API fields are `fallback_channel` and `fallback_chat_id`. Use `c2c:<ID>`, `group:<ID>`,
+or `channel:<ID>` for QQ. Existing unprefixed IDs are treated as group IDs.
+
+When the primary definitively fails or is waiting for recovery, the runtime sends the saved report in
+the background. If the adapter supports the file type and size, it sends the attachment. For Markdown
+and plain text, it can send the report contents within the configured artifact text limit. When an
+offline backup channel returns, the runtime attempts the latest eligible saved report. Run history
+shows both routes. A complete backup receipt stops automatic Weixin recovery for that report.
+An uncertain backup outcome pauses automatic Weixin recovery until the outcome is checked.
+Verify uncertain outcomes with the recipient before retrying. Editing the backup destination
+invalidates the existing unattended authorization.
+
 ## Dashboard Cron Page
 
 The Dashboard provides a dedicated Cron management page that supports:

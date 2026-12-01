@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import TYPE_CHECKING, Awaitable, Callable
 
 from loguru import logger
 
 from echo_agent.bus.delivery import DeliveryResult, DeliveryStage
-from echo_agent.bus.events import InboundEvent, OutboundEvent
+from echo_agent.bus.events import EventType, InboundEvent, OutboundEvent
 from echo_agent.bus.rate_limiter import SessionRateLimiter
 
 if TYPE_CHECKING:
@@ -71,7 +71,20 @@ class MessageBus:
         self._turn_run_store = None
         self._delivery_locks = weakref.WeakValueDictionary()
         self._tracked_outbound: set[str] = set()
+        self._weixin_replies: Counter[str] = Counter()
         self.scheduled_outputs = None
+
+    def weixin_reply_pending(self, chat_id: str) -> bool:
+        return bool(self._weixin_replies[chat_id])
+
+    def _finish_weixin_reply(self, event: InboundEvent) -> None:
+        if event.channel != "weixin" or event.event_type != EventType.MESSAGE:
+            return
+        chat_id = event.chat_id
+        if self._weixin_replies[chat_id] > 1:
+            self._weixin_replies[chat_id] -= 1
+        elif self._weixin_replies.pop(chat_id, 0):
+            self.notify_channel_ready("weixin", chat_id)
 
     def notify_channel_ready(self, channel: str, chat_id: str) -> None:
         if self.scheduled_outputs is not None and self._accepting:
@@ -182,6 +195,9 @@ class MessageBus:
         if not admitted:
             logger.warning("Bus is shutting down, rejecting event from {}:{}", event.channel, event.chat_id)
             return False
+        if event.channel == "weixin" and event.event_type == EventType.MESSAGE:
+            self._weixin_replies[event.chat_id] += 1
+        queued = False
         try:
             if event.is_control:
                 # Never make an interrupt compete for space with the work it is
@@ -190,6 +206,7 @@ class MessageBus:
                 self._control_queue.put_nowait(event)
             else:
                 await asyncio.wait_for(self._inbound_queue.put(event), timeout=5.0)
+            queued = True
             return True
         except (asyncio.TimeoutError, asyncio.QueueFull):
             logger.error(
@@ -200,6 +217,8 @@ class MessageBus:
             )
             return False
         finally:
+            if not queued:
+                self._finish_weixin_reply(event)
             async with self._admission_lock:
                 self._active_publishers -= 1
                 if self._active_publishers == 0:
@@ -209,6 +228,9 @@ class MessageBus:
         if self.scheduled_outputs is not None:
             await self.scheduled_outputs.prepare(event)
         result = await self._dispatch_outbound(event)
+        if event.is_scheduled_backup and (result.stage == DeliveryStage.ACCEPTED or result.detail.get("deferred")):
+            result = DeliveryResult(DeliveryStage.FAILED, event.channel, error="Backup channel did not confirm delivery",
+                                    detail={"delivery_unknown": True})
         if self._turn_run_store is not None and event.event_id in self._tracked_outbound:
             try:
                 await self._turn_run_store.update_outbound(
@@ -219,7 +241,7 @@ class MessageBus:
                 )
             except Exception:
                 logger.warning("Could not update outbound recovery summary for {}", event.event_id)
-            if result.ok:
+            if result.ok or event.is_scheduled_backup:
                 self._tracked_outbound.discard(event.event_id)
         if self.scheduled_outputs is not None:
             await self.scheduled_outputs.record(event, result)
@@ -541,6 +563,8 @@ class MessageBus:
         def _done(done: asyncio.Task) -> None:
             self._inflight_inbound.discard(done)
             self._inflight_events.pop(done, None)
+            if event is not None:
+                self._finish_weixin_reply(event)
 
         task.add_done_callback(_done)
 

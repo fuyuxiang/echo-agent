@@ -75,6 +75,9 @@ class DingTalkChannel(BaseChannel):
     # send_file publishes FILE/IMAGE blocks; both now reach the media API.
     supports_files = True
 
+    def supports_report_file(self, path: Path, route: dict[str, str]) -> bool:
+        return path.suffix.lower().lstrip(".") in _FILE_TYPES and path.stat().st_size <= _MAX_FILE_BYTES
+
     def __init__(self, config: DingTalkChannelConfig, bus: MessageBus):
         super().__init__(config, bus)
         self._app_key = config.app_key

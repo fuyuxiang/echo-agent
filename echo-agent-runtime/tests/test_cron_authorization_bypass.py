@@ -302,6 +302,33 @@ def _api_with_real_scheduler(tmp_path, *, authorized: bool):
 
 
 @pytest.mark.asyncio
+async def test_report_backup_requires_a_complete_target_and_disables_old_grant(tmp_path):
+    from echo_agent.scheduler.authorization import verify
+
+    api, scheduler, job_id = _api_with_real_scheduler(tmp_path, authorized=True)
+    api._server.channel_manager.get_channel.side_effect = lambda channel: object() if channel in {"wecom", "qqbot", "webhook"} else None
+    async with TestClient(TestServer(_app(api))) as client:
+        partial = await client.put(f"/cron/{job_id}", json={"payload": {"fallback_channel": "wecom"}})
+        assert partial.status == 400
+        for channel, chat_id in [("webhook", "operator"), ("weixin", "operator"), ("email", "operator"),
+                                 ("telegram", "101"), ("qqbot", "private:uid")]:
+            rejected = await client.put(f"/cron/{job_id}", json={"payload": {
+                "fallback_channel": channel, "fallback_chat_id": chat_id,
+            }})
+            assert rejected.status == 400
+        assert verify(scheduler.get_job(job_id))
+        complete = await client.put(f"/cron/{job_id}", json={"payload": {
+            "fallback_channel": "wecom", "fallback_chat_id": "operator",
+        }})
+        assert complete.status == 200
+        assert not (await complete.json())["job"]["authorization_valid"]
+
+    event = inbound_event_from_job(scheduler.get_job(job_id))
+    assert event.metadata["fallback_channel"] == "wecom"
+    assert event.metadata["fallback_chat_id"] == "operator"
+
+
+@pytest.mark.asyncio
 async def test_rest_update_enabled_only_keeps_authorization(tmp_path):
     """Pause then resume must not revoke consent.
 

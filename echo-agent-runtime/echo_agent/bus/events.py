@@ -271,6 +271,14 @@ class OutboundEvent:
     delivery_origin: InboundEvent | None = field(default=None, repr=False, compare=False)
 
     @property
+    def is_scheduled_backup(self) -> bool:
+        # The dispatcher owns this event ID. Channel ingress metadata alone
+        # cannot turn an ordinary reply into a scheduler receipt.
+        run_id = self.metadata.get("run_id")
+        return (self.metadata.get("scheduled_backup") is True and isinstance(run_id, str) and bool(run_id)
+                and self.event_id == f"scheduled-backup:{run_id}")
+
+    @property
     def text(self) -> str:
         return "\n".join(b.text for b in self.content if b.text)
 

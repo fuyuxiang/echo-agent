@@ -40,6 +40,19 @@ describe("投递恢复", () => {
     expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({ action: "retry", confirmed_not_delivered: true });
   });
 
+  it("整封邮件结果未知时也要求确认，并可登记已收到", async () => {
+    const fetch = setup({ ...delivery, channel: "email", attachments: 0, confirmed_parts: 0, unknown_parts: 0 });
+    expect(await screen.findByText("发送结果未知，需要核对后处理。")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "已核对收到完整消息" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "继续发送未送达的内容" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(fetch.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "已核对未送达，继续发送" }));
+    await screen.findByText("暂无需要处理的投递");
+    const post = fetch.mock.calls.find(([, options]) => options?.method === "POST")!;
+    expect(JSON.parse(String(post[1]?.body))).toMatchObject({ action: "retry", confirmed_not_delivered: true });
+  });
+
   it("确认完整收到时只登记结果，不请求重发", async () => {
     const fetch = setup();
     fireEvent.click(await screen.findByRole("button", { name: "已核对收到完整消息" }));
@@ -59,7 +72,7 @@ describe("投递恢复", () => {
       recovery_action: "send_message", can_retry: false, auto_retry: true,
       error: "ret=-2: prepare failed" } as typeof delivery);
     expect(await screen.findByRole("status")).toHaveTextContent("请先在微信给这个机器人发一条消息");
-    expect(screen.getByRole("status")).toHaveTextContent("自动补发已保存的定时任务结果");
+    expect(screen.getByRole("status")).toHaveTextContent("先回复当前消息，再尝试自动补发");
     expect(screen.getByRole("button", { name: "继续发送未送达的内容" })).toBeDisabled();
     expect(screen.getByText("查看失败详情")).toBeInTheDocument();
   });

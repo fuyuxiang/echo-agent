@@ -65,11 +65,15 @@ class DeliveriesAPI:
         if store is None:
             return web.json_response({"messages": [], "durable": False})
         rows = await store.list_outbound()
+        scheduled_outputs = getattr(getattr(self._server, "_bus", None), "scheduled_outputs", None)
+        latest_reports = scheduled_outputs.latest_weixin_report_runs() if scheduled_outputs is not None else {}
         messages = []
         for row in rows:
             payload = row["payload"]
             metadata = payload.get("metadata", {})
-            if request.query.get("scheduled") == "true" and not metadata.get("scheduled_output"):
+            backup = await store.get_outbound_event(row["event_id"]) if metadata.get("scheduled_backup") else None
+            is_backup = backup is not None and backup.is_scheduled_backup
+            if request.query.get("scheduled") == "true" and not (metadata.get("scheduled_output") or is_backup):
                 continue
             job_filter = request.query.get("job_id")
             if isinstance(job_filter, str) and job_filter and metadata.get("job_id") != job_filter:
@@ -80,7 +84,12 @@ class DeliveriesAPI:
             issue = readiness(payload["chat_id"]) if callable(readiness) else None
             detail = row.get("detail") or {}
             unknown_parts = sum(not part["message_id"] and part["state"] == "unknown" for part in row["parts"])
+            outcome_unknown = row["status"] == "unknown" or bool(unknown_parts)
+            backup_blocked = bool(is_backup and (scheduled_outputs is None or not scheduled_outputs.can_retry_backup(backup)))
             preview = "\n".join(block.get("text", "") for block in payload["content"] if block.get("text"))
+            job_id = metadata.get("job_id", "")
+            archive_only = (payload["channel"] == "weixin" and job_id in latest_reports
+                            and metadata.get("scheduled_artifact_id") and metadata.get("run_id") != latest_reports[job_id])
             messages.append({
                 "event_id": row["event_id"], "channel": payload["channel"], "chat_id": payload["chat_id"],
                 "status": row["status"], "preview": preview[:500],
@@ -90,9 +99,11 @@ class DeliveriesAPI:
                 "created_at": row["created_at"],
                 "error": row.get("error", ""),
                 "error_code": issue.error_code if issue else detail.get("error_code", ""),
-                "recovery_action": "" if unknown_parts else issue.recovery_action if issue else detail.get("recovery_action", ""),
-                "can_retry": issue is None and channel is not None and channel.is_running,
-                "auto_retry": bool(not unknown_parts and metadata.get("scheduled_output") and row["status"] == "awaiting_context"),
+                "recovery_action": "" if outcome_unknown else issue.recovery_action if issue else detail.get("recovery_action", ""),
+                "can_retry": not backup_blocked and issue is None and channel is not None and channel.is_running,
+                "backup_blocked": backup_blocked,
+                "auto_retry": bool(not archive_only and not outcome_unknown and metadata.get("scheduled_output")
+                                   and row["status"] == "awaiting_context" and not (issue and issue.recovery_action == "relogin")),
                 "retry_at_ms": issue.retry_at_ms if issue else detail.get("retry_at_ms", 0),
                 "retry_attempts": issue.retry_attempts if issue else detail.get("retry_attempts", 0),
                 "job_id": metadata.get("job_id", ""),
@@ -116,6 +127,12 @@ class DeliveriesAPI:
         event = await store.get_outbound_event(event_id)
         if event is None:
             return web.json_response({"error": "delivery record not found"}, status=404)
+        if event.is_scheduled_backup:
+            lock = self._server._bus.delivery_lock(event_id)
+            if lock.locked():
+                return web.json_response({"error": "this backup is still sending; wait for it to finish"}, status=409)
+            async with lock:
+                return await self._recover_event(request, store, event, body)
         state = event.metadata.get("_clarification")
         loop = self._server._agent_loop
         if event.message_kind == "clarification" and isinstance(state, dict):
@@ -140,8 +157,11 @@ class DeliveriesAPI:
         if lock.locked():
             return web.json_response({"error": "this chat is still sending; wait for it to finish"}, status=409)
         async with lock:
-            rows = await store._storage.fetch_sql("SELECT status FROM outbound_messages WHERE event_id=?", (event_id,))
-            if rows[0]["status"] in {"delivered", "retrying"}:
+            receipt = await store.get_outbound_status(event_id)
+            if receipt is None:
+                return web.json_response({"error": "delivery record not found"}, status=404)
+            status = receipt["status"]
+            if status in {"delivered", "pending", "retrying", "superseded"}:
                 return web.json_response({"error": "delivery is already completed or being retried"}, status=409)
             try:
                 if body["action"] == "confirm_delivery":
@@ -152,6 +172,12 @@ class DeliveriesAPI:
                     await store.resolve_outbound(event_id, message_ids=receipts, actor=actor)
                     await store.update_outbound(event_id, "delivered")
                 else:
+                    confirmed = body.get("confirmed_not_delivered") is True
+                    if status == "unknown" and not confirmed:
+                        return web.json_response({"error": "confirm the platform outcome before retrying an unknown delivery"}, status=409)
+                    if event.is_scheduled_backup and (bus.scheduled_outputs is None
+                                                      or not bus.scheduled_outputs.can_retry_backup(event)):
+                        return web.json_response({"error": "this report no longer needs delivery to this backup target"}, status=409)
                     channel = self._server.channel_manager.get_channel(event.channel)
                     if channel is None or not channel.is_running:
                         return web.json_response({"error": "start this channel before retrying"}, status=409)
@@ -160,8 +186,7 @@ class DeliveriesAPI:
                     if issue is not None:
                         return web.json_response({"error": issue.error, "error_code": issue.error_code,
                                                   "recovery_action": issue.recovery_action}, status=409)
-                    await store.resolve_outbound(event_id,
-                                                 confirmed_not_delivered=body.get("confirmed_not_delivered") is True, actor=actor)
+                    await store.resolve_outbound(event_id, confirmed_not_delivered=confirmed, actor=actor)
                     await store.update_outbound(event_id, "retrying")
             except ValueError as exc:
                 return web.json_response({"error": str(exc)}, status=409)
@@ -177,10 +202,13 @@ class DeliveriesAPI:
             await self._server._agent_loop.restore_delivered_clarification(event, already_locked=clarification_locked)
             return web.json_response({"success": True, "status": "delivered"})
         event.metadata["_delivery_retry"] = True
-        bus.track_outbound(event.event_id)
-        if bus.scheduled_outputs is not None and event.metadata.get("scheduled_output"):
+        if event.is_scheduled_backup:
+            result = await bus.scheduled_outputs.send_backup(event)
+        elif bus.scheduled_outputs is not None and event.metadata.get("scheduled_output"):
+            bus.track_outbound(event.event_id)
             result = await bus.scheduled_outputs.retry(event)
         else:
+            bus.track_outbound(event.event_id)
             result = await bus.publish_outbound(event)
         callback = getattr(self._server._agent_loop, "record_recovered_delivery", None)
         if callback is not None:

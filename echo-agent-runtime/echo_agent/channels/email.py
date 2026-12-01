@@ -129,6 +129,9 @@ class EmailChannel(BaseChannel):
         # success and marked the cron/task complete.
         try:
             await loop.run_in_executor(None, self._send_smtp, to_addr, subject, text)
+        except (smtplib.SMTPServerDisconnected, TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError) as exc:
+            # SMTP may have accepted DATA before the client lost its reply.
+            return SendResult(success=False, error=type(exc).__name__, delivery_unknown=True)
         except Exception as e:
             return SendResult(success=False, error=str(e))
         return SendResult(success=True)

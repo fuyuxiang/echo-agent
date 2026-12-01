@@ -38,6 +38,9 @@ class WhatsAppChannel(BaseChannel):
     name = "whatsapp"
     supports_files = True
 
+    def supports_report_file(self, path: Path, route: dict[str, str]) -> bool:
+        return path.suffix.lower() != ".md" and path.stat().st_size <= self._max_media_download_bytes
+
     def __init__(self, config: WhatsAppChannelConfig, bus: MessageBus):
         super().__init__(config, bus)
         self._verify_token = config.verify_token

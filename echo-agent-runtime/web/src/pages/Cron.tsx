@@ -24,6 +24,7 @@ export interface CronJob {
   last_status: string;
   last_error?: string;
   delivery_status?: string;
+  fallback_delivery?: { channel: string; status: string; error: string };
   attachment_details?: { id: string; name: string; available: boolean }[];
   active_run_id?: string;
   next_run_ms: number | null;
@@ -74,7 +75,7 @@ const AUTH_BADGE: Record<AuthState, string> = {
 
 export function Cron() {
   const { t } = useTranslation(["cron", "common"]);
-  const { data, loading, error, refetch } = useApi<{ jobs: CronJob[] }>("/cron");
+  const { data, loading, error, refetch } = useApi<{ jobs: CronJob[]; backup_channels?: string[] }>("/cron");
   const confirm = useConfirm();
   // Every cron mutation is admin-guarded server-side (creating a job schedules
   // unattended work and can grant it WRITE/EXEC rights), while listing is
@@ -99,6 +100,9 @@ export function Cron() {
   const [deliverChannel, setDeliverChannel] = useState("");
   const [deliverChatId, setDeliverChatId] = useState("");
   const [sourceSessionKey, setSourceSessionKey] = useState("");
+  const [fallbackChannel, setFallbackChannel] = useState("");
+  const [fallbackChatId, setFallbackChatId] = useState("");
+  const [fallbackQQKind, setFallbackQQKind] = useState("");
   // 该任务用 command 还是 message 作为指令键。后端两者都接受,编辑时必须沿用原键,
   // 否则一次改名就把 message 改写成 command。
   const [commandKey, setCommandKey] = useState<"command" | "message">("command");
@@ -125,6 +129,7 @@ export function Cron() {
     setScheduleType("cron"); setAt(""); setFixedReminder(false);
     setAttachmentIds([]);
     setDeliverChannel(""); setDeliverChatId(""); setSourceSessionKey("");
+    setFallbackChannel(""); setFallbackChatId(""); setFallbackQQKind("");
     setCommandKey("command");
     setPayloadKeys({ channel: null, chatId: null, sessionKey: null });
     setAuthorizeUnattended(false);
@@ -139,7 +144,7 @@ export function Cron() {
   // could not distinguish "never ran" from "fired and failed overnight". The
   // scheduler now emits cron_run into the `cron` channel (app.py wires the
   // sink), so refetch on it to keep last_status / next_run_ms honest.
-  useWsSubscribe(["cron"], () => { refetch(); }, ["cron_run"]);
+  useWsSubscribe(["cron", "channels"], () => { refetch(); }, ["cron_run", "channel_updated"]);
 
   const startEdit = (job: CronJob) => {
     const p = job.payload ?? {};
@@ -167,6 +172,11 @@ export function Cron() {
     setDeliverChannel(channelValue);
     setDeliverChatId(chatIdValue);
     setSourceSessionKey(sessionKeyValue);
+    setFallbackChannel(str(p.fallback_channel));
+    const backupId = str(p.fallback_chat_id);
+    const typedQQ = p.fallback_channel === "qqbot" ? /^(group|c2c|channel):(.+)$/.exec(backupId) : null;
+    setFallbackChatId(typedQQ?.[2] ?? backupId);
+    setFallbackQQKind(typedQQ?.[1] ?? "");
     setPayloadKeys({ channel: channelKey, chatId: chatIdKey, sessionKey: sessionKeyKey });
     // Deliberately not seeded from job.authorization: an existing grant is the
     // server's business, and pre-checking the box would turn every edit into a
@@ -222,9 +232,16 @@ export function Cron() {
   };
 
   // The delivery target as shown in the confirm dialog.
-  const deliveryTarget = () =>
-    [deliverChannel.trim(), deliverChatId.trim()].filter(Boolean).join(":") ||
-    sourceSessionKey.trim();
+  const backupRecipient = () => {
+    const id = fallbackChatId.trim();
+    return id && fallbackChannel === "qqbot" && fallbackQQKind ? `${fallbackQQKind}:${id}` : id;
+  };
+  const deliveryTarget = () => {
+    const primary = [deliverChannel.trim(), deliverChatId.trim()].filter(Boolean).join(":") || sourceSessionKey.trim();
+    if (fixedReminder || !fallbackChannel.trim() || !fallbackChatId.trim()) return primary;
+    return [primary, t("fallbackTarget", { channel: fallbackChannel, chatId: backupRecipient() })]
+      .filter(Boolean).join("\n");
+  };
 
   // Everything the confirm dialog puts in front of the user, as one comparable
   // string. Built in one place so the dialog and the submit-time check can never
@@ -285,6 +302,17 @@ export function Cron() {
     } else if (editingId && data?.jobs.find(job => job.id === editingId)?.payload?.delivery_mode === "reminder") {
       payload.delivery_mode = "agent";
     }
+    const oldPayload = data?.jobs.find(job => job.id === editingId)?.payload;
+    const backupChannel = fixedReminder ? "" : fallbackChannel.trim();
+    const backupChatId = fixedReminder ? "" : backupRecipient();
+    if (Boolean(backupChannel) !== Boolean(backupChatId)) {
+      toast.error(t("fallbackPairRequired"));
+      return;
+    }
+    if (backupChannel || oldPayload?.fallback_channel || oldPayload?.fallback_chat_id) {
+      payload.fallback_channel = backupChannel;
+      payload.fallback_chat_id = backupChatId;
+    }
     const optional: [DeliverySlot, string][] = [
       ["channel", deliverChannel.trim()],
       ["chatId", deliverChatId.trim()],
@@ -337,6 +365,10 @@ export function Cron() {
     }
   };
 
+  const primaryChannel = deliverChannel.trim() || sourceSessionKey.trim().split(":")[0];
+  const backupChannels = (data?.backup_channels ?? []).filter(channel => channel !== primaryChannel);
+  const selectedBackupAvailable = backupChannels.includes(fallbackChannel);
+
   return (
     <div className="space-y-4">
       <div className="flex justify-between items-center">
@@ -381,6 +413,28 @@ export function Cron() {
             <input value={deliverChatId} onChange={(e) => setDeliverChatId(e.target.value)} placeholder={t("form.deliverChatId")} aria-label={t("form.deliverChatId")} className="border rounded px-3 py-1.5 flex-1 min-w-48" />
           </div>
           <input value={sourceSessionKey} onChange={(e) => setSourceSessionKey(e.target.value)} placeholder={t("form.sourceSessionKey")} aria-label={t("form.sourceSessionKey")} className="border rounded px-3 py-1.5" />
+          {!fixedReminder && (backupChannels.length > 0 || fallbackChannel) && <fieldset className="space-y-2">
+            <legend className="text-sm font-medium">{t("form.fallbackChannel")}</legend>
+            <p id="cron-report-backup-hint" className="text-xs text-gray-600">{t("fallbackHint")}</p>
+            <div className="flex flex-wrap gap-3">
+              <select value={fallbackChannel} aria-label={t("form.fallbackChannel")} aria-describedby="cron-report-backup-hint"
+                className="border rounded px-3 py-1.5 flex-1 min-w-48"
+                onChange={e => { setFallbackChannel(e.target.value); setFallbackChatId(""); setFallbackQQKind("group"); }}>
+                <option value="">{t("fallbackOff")}</option>
+                {fallbackChannel && !selectedBackupAvailable &&
+                  <option value={fallbackChannel}>{t("fallbackUnavailable", { channel: fallbackChannel })}</option>}
+                {backupChannels.map(channel => <option value={channel} key={channel}>{channel === "qqbot" ? "QQ Bot" : channel}</option>)}
+              </select>
+              {fallbackChannel === "qqbot" && <select value={fallbackQQKind || "group"} onChange={e => setFallbackQQKind(e.target.value)}
+                aria-label={t("fallbackQQType")} className="border rounded px-3 py-1.5">
+                <option value="group">{t("fallbackQQGroup")}</option>
+                <option value="c2c">{t("fallbackQQDirect")}</option>
+                <option value="channel">{t("fallbackQQChannel")}</option>
+              </select>}
+              {fallbackChannel && <input value={fallbackChatId} onChange={e => setFallbackChatId(e.target.value)}
+                placeholder={t("form.fallbackChatId")} aria-label={t("form.fallbackChatId")} className="border rounded px-3 py-1.5 flex-1 min-w-48" />}
+            </div>
+          </fieldset>}
           {/* htmlFor + aria-describedby rather than a wrapping label: the hint is
               a description, not part of the control's name. */}
           {!fixedReminder && <div className="flex items-start gap-2 text-sm">
@@ -476,12 +530,22 @@ export function Cron() {
                       </button>
                     </td>
                     <td className="text-xs max-w-64">
-                      <span className={job.last_status === "delivery_pending" ? "text-amber-700" : job.last_status === "error" ? "text-red-700" : ""}>
-                        {job.last_status ? t(`outcome.${job.last_status}`, { defaultValue: job.last_status }) : "-"}
+                      <span className={job.fallback_delivery?.status === "delivered" ? "text-green-700" :
+                        job.last_status === "delivery_pending" ? "text-amber-700" : job.last_status === "error" ? "text-red-700" : ""}>
+                        {job.fallback_delivery?.status === "delivered" && job.delivery_status !== "delivered" ? t("backupDelivered") :
+                          job.last_status ? t(`outcome.${job.last_status}`, { defaultValue: job.last_status }) : "-"}
                       </span>
-                      {job.delivery_status && <p className="mt-1 text-gray-600">{t(`deliveryOutcome.${job.delivery_status}`, { defaultValue: job.delivery_status })}</p>}
+                      {job.delivery_status && <p className="mt-1 text-gray-600">
+                        {job.fallback_delivery && <>{t("primaryDelivery")} · </>}
+                        {t(`deliveryOutcome.${job.delivery_status}`, { defaultValue: job.delivery_status })}
+                      </p>}
+                      {job.fallback_delivery && <p className="mt-1 text-gray-600">
+                        {t("fallbackOutcome", { channel: job.fallback_delivery.channel,
+                          status: t(`deliveryOutcome.${job.fallback_delivery.status}`, { defaultValue: job.fallback_delivery.status }) })}
+                      </p>}
                       {job.last_error === "attachment_missing" && <p className="mt-1 text-amber-700">{t("attachmentMissingHint")}</p>}
-                      {job.last_status === "delivery_pending" && <p className="mt-1 text-gray-500">{t("deliveryPendingHint")}</p>}
+                      {job.last_status === "delivery_pending" && job.fallback_delivery?.status !== "delivered" &&
+                        <p className="mt-1 text-gray-500">{t("deliveryPendingHint")}</p>}
                       {job.last_error && job.last_status !== "delivery_pending" && <p className="mt-1 text-gray-500 break-words" title={job.last_error}>{t(`deliveryCancelReason.${job.last_error}`, { defaultValue: job.last_error })}</p>}
                     </td>
                     <td className="text-xs">{dateTime(job.next_run_ms)}</td>

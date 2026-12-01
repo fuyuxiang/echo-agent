@@ -122,6 +122,10 @@ class TurnRunStore:
             (status, error, json.dumps(detail or {}, ensure_ascii=False), self._clock(), event_id),
         )
 
+    async def get_outbound_status(self, event_id: str) -> dict | None:
+        rows = await self._storage.fetch_sql("SELECT status,error,updated_at FROM outbound_messages WHERE event_id=?", (event_id,))
+        return dict(rows[0]) if rows else None
+
     async def list_outbound(self, *, limit: int = 100) -> list[dict]:
         rows = await self._storage.fetch_sql(
             "SELECT * FROM outbound_messages WHERE status NOT IN ('delivered','superseded') ORDER BY created_at DESC LIMIT ?",
@@ -136,12 +140,16 @@ class TurnRunStore:
             result.append({**row, "payload": payload, "parts": parts, "detail": json.loads(row.get("detail") or "{}")})
         return result
 
-    async def waiting_outbound(self, channel: str, chat_id: str) -> list[dict]:
+    async def waiting_outbound(self, channel: str, chat_id: str, *,
+                               latest_report_runs: dict[str, str] | None = None) -> list[dict]:
         rows = await self._storage.fetch_sql(
-            "SELECT event_id FROM outbound_messages WHERE status='awaiting_context' "
+            "SELECT event_id FROM outbound_messages LEFT JOIN json_each(?) AS report "
+            "ON report.key=json_extract(payload,'$.metadata.job_id') WHERE status='awaiting_context' "
             "AND json_extract(payload,'$.channel')=? AND json_extract(payload,'$.chat_id')=? "
             "AND json_extract(payload,'$.metadata.scheduled_output')=1 "
-            "ORDER BY created_at LIMIT 20", (channel, chat_id),
+            "AND (report.key IS NULL OR COALESCE(json_extract(payload,'$.metadata.scheduled_artifact_id'),'')='' "
+            "OR report.value=json_extract(payload,'$.metadata.run_id')) "
+            "ORDER BY report.key IS NULL, created_at LIMIT 20", (json.dumps(latest_report_runs or {}), channel, chat_id),
         )
         return rows
 

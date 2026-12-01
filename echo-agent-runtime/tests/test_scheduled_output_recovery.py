@@ -1,5 +1,6 @@
 import asyncio
 import json
+import smtplib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,9 +11,15 @@ from echo_agent.agent.turn_run_store import TurnRunStore
 from echo_agent.bus.events import ContentBlock, ContentType, OutboundEvent
 from echo_agent.bus.queue import MessageBus
 from echo_agent.channels.base import SendResult
+from echo_agent.channels.dingtalk import DingTalkChannel
+from echo_agent.channels.email import EmailChannel
+from echo_agent.channels.qqbot import QQBotChannel
+from echo_agent.channels.wecom import WeComChannel
 from echo_agent.channels.weixin import WeixinChannel
 from echo_agent.channels.manager import ChannelManager
-from echo_agent.config.schema import WeixinChannelConfig
+from echo_agent.config.schema import (
+    ChannelsConfig, DingTalkChannelConfig, EmailChannelConfig, QQBotChannelConfig, WeComChannelConfig, WeixinChannelConfig,
+)
 from echo_agent.gateway.api.deliveries import DeliveriesAPI
 from echo_agent.scheduler.delivery import build_scheduled_job_handler
 from echo_agent.scheduler.output import ScheduledOutputs
@@ -62,8 +69,12 @@ async def runtime(tmp_path, monkeypatch):
 
 
 async def refresh(runtime):
+    runtime.channel._handle_message.side_effect = WeixinChannel._handle_message.__get__(runtime.channel)
     await runtime.channel._process_message({"from_user_id": "user", "message_id": "fresh-message",
         "context_token": "fresh-context", "item_list": [{"type": 1, "text_item": {"text": "你好"}}]})
+    assert runtime.bus.weixin_reply_pending("user")
+    runtime.bus._schedule_inbound(runtime.bus._inbound_queue.get_nowait())
+    await asyncio.gather(*list(runtime.bus._inflight_inbound))
     await asyncio.wait_for(asyncio.gather(*list(runtime.outputs._recoveries.values())), 3)
 
 
@@ -267,6 +278,263 @@ async def test_missing_context_retains_report_and_fresh_message_recovers_exactly
     history = json.loads((r.tmp_path / "reports/history.json").read_text())
     assert history["reports"][0]["status"] == "success"
     assert history["reports"][0]["pushed_at"]
+
+
+@pytest.mark.asyncio
+async def test_weixin_reply_is_sent_before_latest_report_and_older_report_is_kept(runtime):
+    r = runtime
+    old = r.outbound("First report")
+    assert not (await r.bus.publish_outbound(old)).ok
+    await r.scheduler.record_run_outcome(r.job.id, "completed", run_id=r.source.metadata["run_id"])
+    assert await r.scheduler.trigger_job(r.job.id)
+    source = r.bus._inbound_queue.get_nowait()
+    latest = r.outbound("Latest report")
+    latest.metadata["_inbound_event_id"] = source.event_id
+    assert not (await r.bus.publish_outbound(latest)).ok
+
+    async def reply(event):
+        await r.outputs._recover("weixin", "user")  # a background scan during the user's turn
+        r.transport.assert_not_awaited()
+        assert (await r.bus.publish_outbound(OutboundEvent.text_reply("weixin", "user", "Current reply"))).ok
+
+    r.bus.subscribe_inbound(reply)
+    await refresh(r)
+    assert [call.kwargs["text"] for call in r.transport.await_args_list] == ["Current reply", "Latest report"]
+    await r.outputs._recover("weixin", "user")
+    assert [row["event_id"] for row in await r.store.list_outbound()] == [old.event_id]
+
+
+@pytest.mark.asyncio
+async def test_report_uses_configured_backup_after_definite_failure(runtime):
+    r = runtime
+    adapter = WeComChannel(WeComChannelConfig(), r.bus)
+    adapter._session = MagicMock()
+    adapter._ensure_token = AsyncMock()
+    backup = adapter._session.post
+    backup.return_value = json_response({"errcode": 0, "msgid": "backup-receipt"})
+    run = await setup_backup(r, adapter, "operator")
+    await r.outputs.finished(r.source)
+    await r.outputs.finished(r.source)
+    await asyncio.gather(*r.outputs._fallbacks.values())
+    backup.assert_called_once()
+    payload = backup.call_args.kwargs["json"]
+    assert payload["touser"] == "operator" and r.report.read_text() in payload["text"]["content"]
+    assert run["delivery_status"] == "awaiting_context"
+    assert run["fallback_delivery"]["status"] == "delivered"
+    assert json.loads((r.tmp_path / "reports/history.json").read_text())["reports"][0]["status"] == "success"
+    # A restart between the durable receipt and the run-history write must
+    # reconcile the original attempt without sending it again.
+    run.pop("fallback_delivery")
+    restarted = ScheduledOutputs(r.bus, r.scheduler, r.store, r.tmp_path)
+    await restarted._send_report_fallback(r.job, run)
+    assert run["fallback_delivery"]["status"] == "delivered"
+    backup.assert_called_once()
+    await refresh(r)
+    r.transport.assert_not_awaited()
+
+
+async def setup_backup(runtime, adapter, recipient):
+    r = runtime
+    manager = ChannelManager(ChannelsConfig(), r.bus)
+    manager._channels[adapter.name] = adapter
+    r.bus.channel_lookup = manager.get_channel
+    r.job.payload.update(fallback_channel=adapter.name, fallback_chat_id=recipient)
+    r.source.metadata.update(fallback_channel=adapter.name, fallback_chat_id=recipient)
+    r.outputs.register(r.source)
+    assert not (await r.bus.publish_outbound(r.outbound())).ok
+    await r.scheduler.record_run_outcome(r.job.id, "completed", run_id=r.source.metadata["run_id"])
+    adapter._running = True
+    return r.job.run_history[-1]
+
+
+def json_response(payload):
+    response = MagicMock(status=200)
+    response.json = AsyncMock(return_value=payload)
+    context = MagicMock()
+    context.__aenter__.return_value = response
+    return context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "endpoint"), [("c2c", "v2/users"), ("group", "v2/groups"), ("channel", "channels")])
+async def test_qq_backup_routes_without_cached_inbound_and_keeps_the_report(runtime, kind, endpoint):
+    r = runtime
+    adapter = QQBotChannel(QQBotChannelConfig(media_enabled=True, markdown_support=False), r.bus)
+    adapter._session = MagicMock()
+    adapter._ensure_token = AsyncMock()
+    adapter._session.post.return_value = json_response({"id": "qq-receipt"})
+    run = await setup_backup(r, adapter, f"{kind}:operator")
+    await r.outputs.finished(r.source)
+    await asyncio.gather(*r.outputs._fallbacks.values())
+    adapter._session.post.assert_called_once()
+    call = adapter._session.post.call_args
+    assert call.args[0].endswith(f"/{endpoint}/operator/messages")
+    payload = call.kwargs["json"]
+    assert "msg_id" not in payload and r.report.read_text() in payload["content"]
+    assert run["fallback_delivery"]["status"] == "delivered"
+
+
+@pytest.mark.asyncio
+async def test_dingtalk_backup_sends_markdown_as_text(runtime):
+    r = runtime
+    adapter = DingTalkChannel(DingTalkChannelConfig(), r.bus)
+    adapter._session = MagicMock()
+    adapter._access_token, adapter._token_expires = "test", float("inf")
+    adapter._ensure_token = AsyncMock()
+    adapter._session.post.return_value = json_response({"processQueryKey": "receipt"})
+    run = await setup_backup(r, adapter, "cid-room")
+    await r.outputs.finished(r.source)
+    await asyncio.gather(*r.outputs._fallbacks.values())
+    adapter._session.post.assert_called_once()
+    call = adapter._session.post.call_args
+    payload = json.loads(call.kwargs["data"])
+    assert call.args[0].endswith("/groupMessages/send")
+    assert payload["openConversationId"] == "cid-room" and payload["msgKey"] == "sampleText"
+    assert r.report.read_text() in json.loads(payload["msgParam"])["content"]
+    assert run["fallback_delivery"]["status"] == "delivered"
+
+
+@pytest.mark.asyncio
+async def test_slow_backup_does_not_delay_finish_or_an_unrelated_send(runtime):
+    r = runtime
+    adapter = WeComChannel(WeComChannelConfig(), r.bus)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def send(event):
+        if event.is_scheduled_backup:
+            entered.set()
+            await release.wait()
+        return SendResult(True, message_id="receipt")
+
+    adapter.send = AsyncMock(side_effect=send)
+    run = await setup_backup(r, adapter, "operator")
+    await asyncio.wait_for(r.outputs.finished(r.source), 1)
+    await asyncio.wait_for(entered.wait(), 1)
+    ordinary = await asyncio.wait_for(r.bus.publish_outbound(OutboundEvent.text_reply("wecom", "active-conversation", "reply")), 1)
+    assert ordinary.ok
+    assert "fallback_delivery" not in run
+    release.set()
+    await asyncio.gather(*r.outputs._fallbacks.values())
+    assert run["fallback_delivery"]["status"] == "delivered"
+
+
+@pytest.mark.asyncio
+async def test_offline_backup_is_sent_when_channel_returns(runtime):
+    r = runtime
+    adapter = WeComChannel(WeComChannelConfig(), r.bus)
+    adapter.send = AsyncMock(return_value=SendResult(True, message_id="receipt"))
+    run = await setup_backup(r, adapter, "operator")
+    adapter._running = False
+    await r.outputs.finished(r.source)
+    await asyncio.gather(*r.outputs._fallbacks.values())
+    assert run["fallback_delivery"]["status"] == "waiting_channel"
+    adapter.send.assert_not_awaited()
+    r.outputs.recovery_interval_seconds = 0.01
+    await r.outputs.resume_waiting(r.bus.channel_lookup)
+    adapter._running = True
+    for _ in range(100):
+        if run["fallback_delivery"]["status"] == "delivered":
+            break
+        await asyncio.sleep(0.01)
+    assert run["fallback_delivery"]["status"] == "delivered"
+    adapter.send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_backup_status_requires_a_bound_outbound_event(runtime):
+    r = runtime
+    adapter = WeComChannel(WeComChannelConfig(), r.bus)
+    adapter.send = AsyncMock(return_value=SendResult(True, message_id="receipt"))
+    run = await setup_backup(r, adapter, "operator")
+    unrelated = OutboundEvent.text_reply("wecom", "operator", "Ordinary reply",
+        metadata={"scheduled_backup": True, "job_id": r.job.id, "run_id": run["run_id"]})
+    assert (await r.bus.publish_outbound(unrelated)).ok
+    assert "fallback_delivery" not in run
+    assert r.outputs.latest_weixin_report_runs()[r.job.id] == run["run_id"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_primary_receipt_does_not_start_the_backup(runtime):
+    r = runtime
+    r.channel._token_store.set("test@im.bot", "user", "saved-context")
+    r.transport.side_effect = TimeoutError("receipt lost")
+    adapter = WeComChannel(WeComChannelConfig(), r.bus)
+    adapter.send = AsyncMock()
+    run = await setup_backup(r, adapter, "operator")
+    await r.outputs.finished(r.source)
+    assert run["delivery_status"] == "unknown"
+    assert not r.outputs._fallbacks
+    adapter.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_weixin_reply_priority_does_not_count_as_a_primary_failure(runtime):
+    r = runtime
+    r.channel._token_store.set("test@im.bot", "user", "saved-context")
+    r.bus._weixin_replies["user"] = 1
+    adapter = WeComChannel(WeComChannelConfig(), r.bus)
+    adapter.send = AsyncMock()
+    run = await setup_backup(r, adapter, "operator")
+    await r.outputs.finished(r.source)
+    assert run["deliveries"][0]["error_code"] == "weixin_reply_priority"
+    assert not r.outputs._fallbacks
+    r.bus._weixin_replies.clear()
+    await r.outputs._recover("weixin", "user")
+    assert run["delivery_status"] == "delivered"
+    adapter.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_old_callback_only_backup_receipt_cannot_suppress_weixin_recovery(runtime):
+    r = runtime
+    assert not (await r.bus.publish_outbound(r.outbound())).ok
+    run = r.job.run_history[-1]
+    run.update(fallback_target={"fallback_channel": "webhook", "fallback_chat_id": "callback"},
+               fallback_delivery={"channel": "webhook", "event_id": f"scheduled-backup:{run['run_id']}",
+                                  "status": "delivered"})
+    await refresh(r)
+    r.transport.assert_awaited_once()
+    assert run["delivery_status"] == "delivered"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["restart", "disconnect"])
+async def test_backup_with_unknown_smtp_receipt_requires_confirmation(runtime, interruption):
+    r = runtime
+    adapter = EmailChannel(EmailChannelConfig(), r.bus)
+    smtp = MagicMock()
+    adapter._send_smtp = smtp
+    run = await setup_backup(r, adapter, "operator@example.invalid")
+    event_id = f"scheduled-backup:{run['run_id']}"
+    if interruption == "restart":
+        event = OutboundEvent.text_reply("email", "operator@example.invalid", r.report.read_text(), event_id=event_id,
+            metadata={"scheduled_backup": True, "job_id": r.job.id, "run_id": run["run_id"]})
+        await r.store.register_outbound(event)
+        await adapter.send(event)
+        await r.store.reconcile_orphaned()
+        await r.outputs._send_report_fallback(r.job, run)
+    else:
+        smtp.side_effect = smtplib.SMTPServerDisconnected()
+        await r.outputs.finished(r.source)
+        await asyncio.gather(*r.outputs._fallbacks.values())
+        smtp.side_effect = None
+    assert run["fallback_delivery"]["status"] == "unknown"
+    await refresh(r)
+    r.transport.assert_not_awaited()
+    assert await r.store.outbound_parts(event_id, "email") == []
+    api = DeliveriesAPI(SimpleNamespace(
+        _agent_loop=SimpleNamespace(_turn_runs=r.store, restore_delivered_clarification=AsyncMock()),
+        _bus=r.bus, channel_manager=SimpleNamespace(get_channel=r.bus.channel_lookup),
+        _require_admin_token=lambda *args, **kwargs: None))
+    request = MagicMock()
+    request.match_info = {"id": event_id}
+    request.json = AsyncMock(return_value={"action": "retry"})
+    assert (await api.recover(request)).status == 409
+    smtp.assert_called_once()
+    request.json.return_value["confirmed_not_delivered"] = True
+    assert (await api.recover(request)).status == 200
+    assert smtp.call_count == 2
+    assert run["fallback_delivery"]["status"] == "delivered"
 
 
 @pytest.mark.asyncio

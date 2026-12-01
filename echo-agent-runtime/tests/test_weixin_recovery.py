@@ -43,6 +43,22 @@ def test_fresh_message_recovers_only_its_own_chat_and_keeps_credentials(tmp_path
     assert restored.summary()["pending_conversations"] == 0
 
 
+def test_repeated_prepare_failed_waits_for_new_context_after_restart(tmp_path):
+    now = [100_000.0]
+    state = WeixinDeliveryRecovery(tmp_path, "account", "secret", _atomic_write_json, clock=lambda: now[0])
+    state.fresh_context("user")
+    first_context = state.context_received_ms["user"]
+    first = state.reject("user", prepare_failed=True)
+    assert first["retry_at_ms"]
+    now[0] = first["retry_at_ms"] / 1000
+    assert state.reject("user", prepare_failed=True)["retry_at_ms"] == 0
+    restored = WeixinDeliveryRecovery(tmp_path, "account", "secret", _atomic_write_json, clock=lambda: now[0])
+    assert restored.chats["user"]["awaiting_context"]
+    assert restored.context_received_ms["user"] == first_context
+    restored.fresh_context("user")
+    assert not restored.chats and restored.context_received_ms["user"] > first_context
+
+
 @pytest.mark.asyncio
 async def test_scheduled_turn_does_not_consume_send_allowance_for_heartbeats():
     from echo_agent.agent.progress_heartbeat import ProgressHeartbeat, SharedActivityState

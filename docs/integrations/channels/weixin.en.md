@@ -64,10 +64,13 @@ conversation context from a recent inbound user message. Missing context and exp
 rejections retain scheduled results and show an actionable recovery message. The runtime does not
 interpret `-2` as a documented fixed expiration period or rate limit.
 
-A background scanner retries explicitly rejected scheduled output after 15 minutes, then uses
-1-hour and 3-hour cooldowns. During consecutive refusals, each conversation permits at most four
-send attempts per 24-hour window. Cooldown state survives restarts. Successful delivery or fresh
-inbound context resets the cooldown; a new inbound message can also trigger earlier recovery.
+A first `prepare failed` response triggers a 15-minute cooldown. If the same context receives it
+again, the result stays saved and waits for fresh inbound context. Other `-2` responses keep the
+15-minute, 1-hour and 3-hour backoff and a bounded daily retry budget. Recovery state survives
+restarts. Successful delivery or fresh inbound context resets the peer's refusal state.
+The current reply takes priority over background recovery. Only the latest saved result of each
+recurring report job is eligible for automatic recovery. Earlier reports and reports already
+delivered through their backup channel remain available for download or manual recovery.
 Scheduled turns omit progress heartbeats to reserve proactive-send allowance.
 
 The Channels page marks blocked delivery with an amber “Delivery needs attention” badge and
@@ -79,7 +82,8 @@ The dashboard provides authenticated downloads of saved reports while the channe
 
 Context state uses private permissions, atomic replacement and a complete backup. Backups cannot
 extend server-side conversation validity. A `-14` login expiration requires QR login again, followed
-by a message to establish a conversation. For required notifications, configure another delivery channel.
+by a message to establish a conversation. A job can use another primary channel or a report backup
+channel when it needs independent delivery.
 
 ## Callback/Webhook Setup
 

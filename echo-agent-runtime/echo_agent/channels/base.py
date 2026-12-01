@@ -88,6 +88,9 @@ class BaseChannel(ABC):
     # claim it.
     supports_files: bool = False
 
+    def supports_report_file(self, path: Path, route: dict[str, str]) -> bool:
+        return self.supports_files
+
     def __init__(self, config: Any, bus: MessageBus):
         self.config = config
         self.bus = bus

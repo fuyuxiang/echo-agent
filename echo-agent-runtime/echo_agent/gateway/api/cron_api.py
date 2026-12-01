@@ -7,6 +7,10 @@ from aiohttp import web
 from echo_agent.scheduler.authorization import compute_fingerprint
 from echo_agent.scheduler.authorization import grant as grant_authorization
 from echo_agent.scheduler.authorization import verify as verify_authorization
+from echo_agent.scheduler.delivery import (
+    REPORT_BACKUP_CHANNELS, report_backup_receipt, report_backup_route, report_fallback_target,
+    scheduled_delivery_target, target_from_session_key,
+)
 from echo_agent.scheduler.service import JobStatus, ScheduledJob
 from echo_agent.scheduler.timing import schedule_timing
 
@@ -37,7 +41,7 @@ def _validate_job_fields(body: dict) -> str:
         payload = body["payload"]
         if not isinstance(payload, dict):
             return "payload must be an object"
-        for field in ("command", "message", "delivery_text", "delivery_mode"):
+        for field in ("command", "message", "delivery_text", "delivery_mode", "fallback_channel", "fallback_chat_id"):
             if field in payload and not isinstance(payload[field], str):
                 return f"payload.{field} must be a string"
         if "attachment_ids" in payload and (not isinstance(payload["attachment_ids"], list)
@@ -159,13 +163,33 @@ class CronAPI:
     def _scheduler(self):
         return self._server._agent_loop.scheduler
 
-    def _validate_reminder(self, payload: dict) -> str:
+    def _validate_delivery(self, payload: dict, *, previous: dict | None = None) -> str:
+        fallback_channel, fallback_chat_id = report_fallback_target(payload)
+        if fallback_channel or fallback_chat_id:
+            if not fallback_channel or not fallback_chat_id:
+                return "A report fallback needs both a channel and a chat ID"
+            if payload.get("delivery_mode") == "reminder":
+                return "Report fallback is available for agent jobs"
+            primary, primary_chat_id = scheduled_delivery_target(payload)
+            if not primary or not primary_chat_id or primary == "cron":
+                return "Set the primary delivery channel and recipient before adding a report backup"
+            if fallback_channel == primary:
+                return "Report backup needs a different delivery channel"
+            if fallback_channel not in REPORT_BACKUP_CHANNELS:
+                return "This channel does not support independent report delivery"
+            manager = getattr(self._server, "channel_manager", None)
+            if ((fallback_channel, fallback_chat_id) != report_fallback_target(previous or {})
+                    and (manager is None or manager.get_channel(fallback_channel) is None)):
+                return "Enable the backup channel before selecting it"
+            try:
+                report_backup_route(fallback_channel, fallback_chat_id)
+            except ValueError as exc:
+                return str(exc)
         if payload.get("delivery_mode") != "reminder":
             return ""
         if not str(payload.get("delivery_text") or "").strip():
             return "A fixed reminder requires non-empty delivery_text"
         source = str(payload.get("source_session_key") or payload.get("session_key") or "")
-        from echo_agent.scheduler.delivery import target_from_session_key
         channel, chat = target_from_session_key(source)
         if not (payload.get("deliver_channel") or payload.get("channel") or channel) or not (
                 payload.get("deliver_chat_id") or payload.get("chat_id") or chat):
@@ -193,10 +217,13 @@ class CronAPI:
             return guard
 
         jobs = self._scheduler().list_jobs()
+        manager = getattr(self._server, "channel_manager", None)
         return web.json_response(
             {
                 "jobs": [self._job_to_dict(j) for j in jobs],
                 "total": len(jobs),
+                "backup_channels": [name for name in sorted(REPORT_BACKUP_CHANNELS)
+                                    if manager is not None and manager.get_channel(name) is not None],
             }
         )
 
@@ -223,7 +250,7 @@ class CronAPI:
             return web.json_response({"error": f"invalid cron_expr or at: {exc}"}, status=400)
 
         payload = body.get("payload", {})
-        if error := self._validate_reminder(payload):
+        if error := self._validate_delivery(payload):
             return web.json_response({"error": error}, status=400)
         if not _payload_has_content(payload):
             return web.json_response(
@@ -285,7 +312,7 @@ class CronAPI:
             if not isinstance(body["payload"], dict):
                 return web.json_response({"error": "payload must be an object"}, status=400)
             merged = _merge_payload(job.payload, body["payload"])
-            if error := self._validate_reminder(merged):
+            if error := self._validate_delivery(merged, previous=job.payload):
                 return web.json_response({"error": error}, status=400)
             if not _payload_has_content(merged):
                 return web.json_response(
@@ -415,6 +442,15 @@ class CronAPI:
         runs = self._scheduler().get_run_history(job_id, limit=limit)
         if self._scheduler().get_job(job_id) is None:
             return web.json_response({"error": "not found"}, status=404)
+        runs = [dict(run, fallback_delivery=report_backup_receipt(run) or None)
+                if run.get("fallback_delivery") else run for run in runs]
+        outputs = getattr(getattr(self._server, "_bus", None), "scheduled_outputs", None)
+        latest = outputs.latest_weixin_report_runs() if outputs is not None else {}
+        if job_id in latest:
+            runs = [dict(run, weixin_manual_recovery=True)
+                    if run.get("run_id") != latest[job_id] and any(
+                        d.get("channel") == "weixin" and d.get("artifact_id") and d.get("status") == "awaiting_context"
+                        for d in run.get("deliveries", [])) else run for run in runs]
         return web.json_response({"runs": runs})
 
     async def download_report(self, request: web.Request) -> web.StreamResponse:
@@ -457,6 +493,7 @@ class CronAPI:
             "last_status": job.last_status,
             "last_error": job.last_error,
             "delivery_status": job.run_history[-1].get("delivery_status", "") if job.run_history else "",
+            "fallback_delivery": (report_backup_receipt(job.run_history[-1]) or None) if job.run_history else None,
             "active_run_id": job.active_run_id,
             "payload": job.payload,
             "attachment_details": details,

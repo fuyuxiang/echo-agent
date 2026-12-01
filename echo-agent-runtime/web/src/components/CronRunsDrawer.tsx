@@ -21,6 +21,8 @@ interface CronRun {
   report_file?: string;
   report_title?: string;
   archive_error?: string;
+  fallback_delivery?: CronJob["fallback_delivery"];
+  weixin_manual_recovery?: boolean;
   deliveries?: { recovery_action?: string; retry_at_ms?: number }[];
 }
 
@@ -105,7 +107,8 @@ export function CronRunsDrawer({ job, onClose }: { job: CronJob; onClose: () => 
                 </div>
                 <div className="flex justify-between gap-2 text-xs">
                   <span className="text-gray-500">{t("runStatus")}</span>
-                  <span>{t(`outcome.${run.status}`, { defaultValue: run.status })}</span>
+                  <span>{run.fallback_delivery?.status === "delivered" && run.delivery_status !== "delivered" ? t("backupDelivered") :
+                    t(`outcome.${run.status}`, { defaultValue: run.status })}</span>
                 </div>
                 <div className="text-xs text-gray-500">
                   {t("runCount", { count: run.run_count })}
@@ -113,10 +116,12 @@ export function CronRunsDrawer({ job, onClose }: { job: CronJob; onClose: () => 
                 {run.generation_status && <p className="text-xs text-gray-600">
                   {t("generationStatus")}: {t(`generationOutcome.${run.generation_status}`, { defaultValue: run.generation_status })}
                 </p>}
-                {run.status === "delivery_pending" && <div role="status" className="text-xs rounded bg-amber-50 p-2 text-amber-900">
-                  {t(run.deliveries?.some(d => d.recovery_action === "retry_later") ? "automaticRecoveryHint" :
+                {run.status === "delivery_pending" && run.fallback_delivery?.status !== "delivered" &&
+                  <div role="status" className="text-xs rounded bg-amber-50 p-2 text-amber-900">
+                  {t(run.weixin_manual_recovery ? "manualRecoveryHint" :
+                    run.deliveries?.some(d => d.recovery_action === "retry_later") ? "automaticRecoveryHint" :
                     run.deliveries?.some(d => d.recovery_action === "relogin") ? "restoreLoginHint" : "restoreMessageHint")}
-                  {run.deliveries?.find(d => d.retry_at_ms)?.retry_at_ms ? <p className="mt-1">
+                  {!run.weixin_manual_recovery && run.deliveries?.find(d => d.retry_at_ms)?.retry_at_ms ? <p className="mt-1">
                     {t("retryAt", { time: dateTime(run.deliveries.find(d => d.retry_at_ms)!.retry_at_ms!) })}
                   </p> : null}
                 </div>}
@@ -129,7 +134,12 @@ export function CronRunsDrawer({ job, onClose }: { job: CronJob; onClose: () => 
                   disabled={downloading || !canDownload} title={canDownload ? undefined : t("common:adminOnly")}
                   onClick={() => void download(run)}>{t("downloadReport")}</button>}
                 {run.delivery_status && <p className="text-xs text-gray-600">
-                  {t("deliveryStatus")}: {t(`deliveryOutcome.${run.delivery_status}`, { defaultValue: run.delivery_status })}
+                  {t(run.fallback_delivery ? "primaryDelivery" : "deliveryStatus")} · {t(`deliveryOutcome.${run.delivery_status}`, { defaultValue: run.delivery_status })}
+                </p>}
+                {run.fallback_delivery && <p className="text-xs text-gray-600">
+                  {t("fallbackOutcome", { channel: run.fallback_delivery.channel,
+                    status: t(`deliveryOutcome.${run.fallback_delivery.status}`, { defaultValue: run.fallback_delivery.status }) })}
+                  {run.fallback_delivery.error && <span className="block break-words">{run.fallback_delivery.error}</span>}
                 </p>}
                 {run.recovered_ts && <p className="text-xs text-green-700">{t("recoveredAt", { time: dateTime(run.recovered_ts) })}</p>}
               </li>
