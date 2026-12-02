@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -110,6 +110,26 @@ it("keeps Vite filesystem URLs inside the archived source tree", async () => {
   }
   expect(await resolveArchived(pathToFileURL(worktreeFile).href)).toBeNull();
   expect(await resolveArchived(`${normalizePath(baseline.directory)}-other/src/escape.ts`)).toBeNull();
+});
+
+it("loads the baseline when Vite resolves a native spelling of the checkout", () => {
+  const { root, write, commit } = createRepository();
+  write("src/module.ts", 'export const value = "archived";');
+  write("scripts/fixtures/review.tsx", 'export const fixture = "head";');
+  write("index.html", "<!doctype html>");
+  commit("Baseline fixture");
+  write("src/module.ts", 'export const value = "current";');
+
+  const aliasParent = mkdtempSync(join(tmpdir(), "echo-baseline-alias-"));
+  cleanups.push(() => rmSync(aliasParent, { recursive: true, force: true }));
+  const alias = join(aliasParent, "checkout");
+  symlinkSync(root, alias, "junction");
+  const baseline = createUiReviewBaseline(alias);
+  cleanups.push(baseline.close);
+  const native = realpathSync.native(join(root, "src/module.ts"));
+  expect(baseline.plugin.resolveId(pathToFileURL(native).href, undefined, {}))
+    .toBe(normalizePath(join(alias, "src/module.ts")));
+  expect(baseline.plugin.load(native)).toContain('"archived"');
 });
 
 it.each([false, true])("transforms deleted archived TypeScript modules with currentFixtures=%s", async (currentFixtures) => {

@@ -109,7 +109,7 @@ url = "2.5.9"
 urlencoding = "2.1"
 # Enterprise Skill sync: package digest/signature verification and safe ZIP extraction.
 sha2 = "0.10"
-ed25519-dalek = "2.2"
+ed25519-dalek = "3.0"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # Decode imported meeting audio locally before bounded 16 kHz WAV chunking.
 symphonia = { version = "0.5", features = ["all"] }

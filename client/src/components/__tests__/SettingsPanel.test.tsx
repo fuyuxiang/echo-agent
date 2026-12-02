@@ -510,7 +510,9 @@ describe("SettingsPanel", () => {
 
     expect(await screen.findByRole("heading", { name: "操作权限", level: 3 }))
       .toBeInTheDocument();
-    expect(screen.getByText(/在对话中描述电脑任务/)).toBeInTheDocument();
+    expect(screen.getByText("在对话中说明要在哪个网页或应用中完成什么操作。")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "浏览器操作状态" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "电脑操作状态" })).toBeInTheDocument();
     expect(screen.queryByRole("checkbox", { name: /默认.*操作电脑/ })).toBeNull();
   });
 

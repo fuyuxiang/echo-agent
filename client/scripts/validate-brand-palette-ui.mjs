@@ -6,12 +6,13 @@ import { createUiReviewServer, reviewChromium, reviewOutput } from "./ui-review-
 import { inspectButtonBackgrounds, assertButtonBackgrounds } from "./ui-button-audit.mjs";
 
 const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-brand-palette-")));
+const selectedProjectFilter = '.project-state-filters button[aria-pressed="true"]';
 let server, browser;
 const evidence = [];
 console.log(`Brand palette screenshots: ${output}`);
 
 async function inspectPalette(page) {
-  return page.evaluate(() => {
+  return page.evaluate((selectedProjectFilter) => {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 1;
     const context = canvas.getContext("2d", { willReadFrequently: true });
@@ -50,7 +51,7 @@ async function inspectPalette(page) {
       .filter(el => el.checkVisibility() && !el.matches(":disabled,[aria-disabled=true]") && !el.closest(".markdown-body,.md-content,[class*=avatar]"))
       .map(el => {
         const style = getComputedStyle(el);
-        const selectedKind = el.matches(".pd-pill--on") ? "project"
+        const selectedKind = el.matches(selectedProjectFilter) ? "project"
           : el.matches('.atm-task-filter[aria-pressed="true"]') ? "schedule"
           : el.matches(".task-filter-menu__option--selected") ? "sidebar" : null;
         return { name: (el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 80), className: el.className, selectedKind, background: rgba(style.backgroundColor), color: rgba(style.color) };
@@ -74,7 +75,7 @@ async function inspectPalette(page) {
         return { className: el.className, trackColor, thumbColor, unified: close(trackColor, selected), contrast: contrast(trackColor, thumbColor) };
       });
     return { selected, selectedFg, primary, primaryFg, distinct: !close(primary, selected), branded: branded.length, selectedCounts, drift, unreadable, switches };
-  });
+  }, selectedProjectFilter);
 }
 
 function assertPalette(result, label, requiredSelections = {}) {
@@ -158,8 +159,10 @@ try {
     await page.screenshot({ path: join(output, `schedules-large-text-${theme}.png`) });
 
     await page.goto(`${routes}/enterprise-theme-review?surface=project&theme=${theme}`, { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: "动态", exact: true }).click();
-    await checkSelectedStates(page, "project", ".pd-pill--on", 1, theme);
+    await page.getByRole("tab", { name: "资料与成果", exact: true }).click();
+    await page.getByRole("tabpanel", { name: "资料与成果", exact: true })
+      .getByRole("button", { name: "参考资料", exact: true }).click();
+    await checkSelectedStates(page, "project", selectedProjectFilter, 1, theme);
 
     await page.goto(`${base}?surface=workbench&state=plan&theme=${theme}`, { waitUntil: "networkidle" });
     await page.getByRole("button", { name: "筛选任务", exact: true }).click();

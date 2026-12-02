@@ -6619,6 +6619,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn signed_payload_accepts_the_standard_ed25519_vector() {
+        // RFC 8032 §7.1, test 2, encoded as an SPKI key and a base64url signature.
+        let key = decode_public_key("MCowBQYDK2VwAyEAPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=")
+            .unwrap();
+        let signature = "kqAJqfDUyrhyDoILX2QlQKKye1QWUD-Ps3YiI-vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA";
+        verify_signed_payload(&key, "r", signature, "fixture").unwrap();
+        assert!(verify_signed_payload(&key, "s", signature, "fixture").is_err());
+    }
+
+    #[test]
     fn shared_project_prompts_cannot_run_isolated_private_memory_queries() {
         for query in [
             "查记忆 global「报告语言」",

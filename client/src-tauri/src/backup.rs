@@ -1275,10 +1275,9 @@ fn prepare_file(
     }
     if name.starts_with("sessions/") && name.ends_with(".jsonl") {
         use std::io::{BufRead, BufReader};
-        let input = BufReader::new(File::open(path).map_err(|e| e.to_string())?);
+        let mut reader = BufReader::new(File::open(path).map_err(|e| e.to_string())?);
         let mut output = tempfile::NamedTempFile::new_in(path.parent().ok_or("恢复路径无效")?)
             .map_err(|e| e.to_string())?;
-        let mut reader = input;
         loop {
             let mut line = String::new();
             let count = reader
@@ -1305,6 +1304,8 @@ fn prepare_file(
                     .map_err(|e| e.to_string())?;
             }
         }
+        // Windows cannot replace the transcript while its read handle is open.
+        drop(reader);
         output.as_file().sync_all().map_err(|e| e.to_string())?;
         crate::paths::harden_private_file(output.path())?;
         crate::paths::replace_file_atomically(output.path(), path)?;

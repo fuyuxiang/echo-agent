@@ -160,7 +160,7 @@
     "typescript": "^5.6.3",
     "vite": "^6.4.5",
     "vitest": "^4.1.12",
-    "ws": "^8.21.1"
+    "ws": "^8.23.1"
   },
   "packageManager": "pnpm@10.34.5+sha512.a4ee05f2f73658255bd6a89859c065a45c28a57daefae2c893a168ee2b73168c37b91e83e57ea67654ad03f03031746430e8bce38e362e042605fb8abc80192e",
   "engines": {

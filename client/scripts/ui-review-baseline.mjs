@@ -30,7 +30,10 @@ function pathWithin(directory, path) {
  * keeps nested styles and assets consistent. HEAD fixtures retain entry order. */
 export function createUiReviewBaseline(root = process.cwd(), { currentFixtures = false, revision: requestedRevision = "HEAD" } = {}) {
   root = resolve(root);
-  const directory = mkdtempSync(join(realpathSync(tmpdir()), "echo-ui-review-head-"));
+  // Vite resolves native file paths, including Windows short-name aliases.
+  // Keep the requested root for module IDs while accepting its native spelling.
+  const nativeRoot = realpathSync.native(root);
+  const directory = mkdtempSync(join(realpathSync.native(tmpdir()), "echo-ui-review-head-"));
   const rootPrefix = `${normalizePath(root)}/`;
   const requestPath = file => file.startsWith("/") && sourceDirectory.test(file.slice(1))
     ? resolve(root, file.slice(1)) : filesystemPath(file);
@@ -42,7 +45,7 @@ export function createUiReviewBaseline(root = process.cwd(), { currentFixtures =
     });
     execFileSync("tar", ["-x", "-C", directory], { input: archive });
     const sourcePath = (path) => {
-      const name = pathWithin(root, path);
+      const name = pathWithin(root, path) ?? pathWithin(nativeRoot, path);
       if (!name || !sourceDirectory.test(name)) return null;
       // New acceptance scenarios can exercise HEAD production components with
       // exactly the same controlled data and interactions as the working tree.
@@ -74,7 +77,7 @@ export function createUiReviewBaseline(root = process.cwd(), { currentFixtures =
             return original + query;
           }
           if (typescriptFile.test(name) && statSync(original, { throwIfNoEntry: false })?.isFile()) {
-            const archivedName = pathWithin(directory, realpathSync(original));
+            const archivedName = pathWithin(directory, realpathSync.native(original));
             if (archivedName && typescriptFile.test(archivedName)) return rootPrefix + archivedName + query;
           }
           // Let Vite resolve extensions and directory entries against the archive.
