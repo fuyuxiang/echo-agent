@@ -108,8 +108,8 @@ describe('catalog search navigation', () => {
     expect(await screen.findByRole("heading", { name: "旧版工作台资料" })).toBeVisible();
     expect(screen.getByRole("button", { name: "导出旧版草稿和队列" })).toBeVisible();
     expect(await screen.findByRole("button", { name: "刷新操作列表" })).toBeVisible();
-    const tabs = screen.getByRole("group", { name: "数据视图" });
-    fireEvent.click(within(tabs).getByRole("button", { name: "本机数据" }));
+    const categories = screen.getByRole("navigation", { name: "设置分类" });
+    fireEvent.click(within(categories).getByRole("button", { name: "数据管理" }));
     await waitFor(() => expect(screen.queryByText("核验目录限制", { exact: true })).not.toBeInTheDocument());
     expect(screen.getByRole("heading", { name: "旧版工作台资料" })).toBeVisible();
     expect(screen.getByRole("button", { name: "导出旧版草稿和队列" })).toBeVisible();

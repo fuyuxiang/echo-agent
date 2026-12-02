@@ -458,7 +458,7 @@ window.__echoNativeCoreReview = async function ({ home, nonce } = {}) {
         (await wait(() => document.querySelector('button[aria-label="设置"]'), 'settings')).click();
         (await wait(() => [...document.querySelectorAll('.settings-navigation__item')]
           .find((el) => el.querySelector('.settings-navigation__label')?.textContent.trim() === '数据管理'), 'data settings entry')).click();
-        (await wait(() => button(document.querySelector('[role="group"][aria-label="数据视图"]'), '已归档会话'), 'archive settings tab')).click();
+        (await wait(() => button(document.querySelector('[role="dialog"][aria-label="设置"] .settings-modal__panel'), '已归档会话'), 'archived conversations entry')).click();
         const row = await wait(() => [...document.querySelectorAll('.archived-settings__item')].find((el) => el.querySelector('.archived-settings__item-title')?.textContent === e.title), 'owned archived row');
         button(row, '恢复并打开').click(); await wait(async () => !(await ownSession(e.sessionId)).archived && selected() === e.sessionId, 'actual restored and selected');
         return { sessionId: e.sessionId, archived: true, restored: true, viaSettingsUi: true };
