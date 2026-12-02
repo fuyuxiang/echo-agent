@@ -71,14 +71,16 @@
   display: flex;
   flex-direction: column;
   gap: 24px;
-  width: min(100%, 850px);
-  max-width: 850px;
   margin: 0 auto;
 }
 
 .settings-page-back { align-self: flex-start; }
 
 .settings-modal {
+  --settings-page-width: 768px;
+  --settings-page-gutter: 32px;
+  --settings-page-inset: max(var(--settings-page-gutter), (100% - var(--settings-page-width)) / 2);
+  --settings-card-gutter: clamp(14px, 2vw, 20px);
   width: min(1160px, calc(100vw - 48px));
   height: min(780px, calc(100vh - 48px));
   min-height: min(560px, calc(100vh - 24px));
@@ -175,16 +177,46 @@
 .settings-modal__close {
   width: 36px;
   height: 36px;
-  border-radius: 10px;
+  border-radius: var(--echo-radius-control);
+}
+
+.settings-modal__toolbar {
+  position: relative;
+  z-index: 3;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px var(--settings-page-inset) 6px;
+  border-bottom: 0;
 }
 
 .settings-modal__panel {
-  padding: 28px 32px 32px;
+  padding: 0;
 }
 
-.settings-modal__panel > * {
-  padding-right: 6px;
-  scrollbar-gutter: stable;
+.settings-modal__page {
+  padding: 18px var(--settings-page-gutter) 36px;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+  scroll-padding-block: 16px;
+}
+
+.settings-modal__panel .settings-modal__page > * {
+  width: min(100%, var(--settings-page-width));
+  max-width: var(--settings-page-width);
+  margin-inline: auto;
+}
+
+.settings-modal__page > .settings-section {
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+}
+
+.settings-modal__page :is(.settings-section__header, .model-connections__header, .personal-memory__header) > .page-heading {
+  --echo-page-title-size: 1.75rem;
+  --echo-page-title-weight: 650;
+  --echo-page-title-line-height: 1.3;
 }
 
 .settings-section,
@@ -276,7 +308,6 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: 18px;
-  padding: 0 2px;
 }
 
 .settings-group__header > div:first-child {
@@ -286,7 +317,7 @@
 .settings-group__title {
   margin: 0;
   color: var(--echo-text-strong);
-  font-size: 0.875rem;
+  font-size: var(--echo-content-title-size);
   font-weight: 650;
   line-height: 1.45;
 }
@@ -310,7 +341,7 @@
   flex-direction: column;
   gap: 0;
   min-width: 0;
-  padding: 0 16px;
+  padding: 0 var(--settings-card-gutter, 16px);
   border: 1px solid var(--ui-line);
   border-radius: var(--echo-radius-card);
   background: var(--ui-surface);
@@ -348,7 +379,7 @@
   align-items: center;
   gap: 8px;
   color: var(--echo-text-strong);
-  font-size: 0.8125rem;
+  font-size: var(--echo-body-size);
   font-weight: 600;
   line-height: 1.45;
 }
@@ -360,8 +391,28 @@
 
 .settings-row__description {
   color: var(--echo-text-medium);
-  font-size: 0.75rem;
+  font-size: var(--echo-control-font-size);
   line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.settings-section--preferences {
+  gap: 32px;
+}
+
+.settings-section--preferences .settings-group {
+  gap: 0;
+}
+
+.settings-section--preferences .settings-group__header {
+  padding-block-end: 10px;
+  border-block-end: 1px solid var(--echo-border-default);
+}
+
+.settings-section--preferences .settings-group__content {
+  padding-inline: 0;
+  border: 0;
+  background: transparent;
 }
 
 .settings-row__control {
@@ -907,7 +958,13 @@
 }
 
 .theme-toggle__btn {
-  padding: 7px 13px;
+  justify-content: center;
+  padding: 6px 10px;
+  white-space: nowrap;
+}
+
+.theme-toggle__btn:hover {
+  background: var(--echo-bg-hover);
 }
 
 .theme-toggle__btn--active {
@@ -915,26 +972,18 @@
   box-shadow: var(--ui-shadow-sm);
 }
 
-.settings-font-control {
-  min-width: min(100%, 300px);
-}
-
 .settings-font-control input[type="range"] {
-  width: clamp(120px, 18vw, 190px);
+  width: clamp(96px, 12vw, 144px);
+  min-width: 0;
   accent-color: var(--echo-brand);
 }
 
-.settings-font-control__sample {
+.settings-font-control__value {
+  min-width: 3.25em;
   color: var(--echo-text-medium);
-  line-height: 1;
-}
-
-.settings-font-control__sample--small {
-  font-size: 0.6875rem;
-}
-
-.settings-font-control__sample--large {
-  font-size: 1.125rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
 }
 
 .help-grid {
@@ -1075,17 +1124,18 @@ a.help-card:hover {
 .agent-runtime-row {
   align-items: center;
   min-height: 78px;
-  padding: 15px 12px;
+  padding: 15px 0;
 }
 
 .agent-runtime-row__name {
-  font-size: 0.8125rem;
+  font-size: var(--echo-body-size);
 }
 
 .agent-runtime-row__hint {
   max-width: 520px;
-  font-size: 0.6875rem;
+  font-size: var(--echo-caption-size);
   line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 .agent-runtime-row__control {
@@ -1363,6 +1413,7 @@ a.help-card:hover {
 
 @media (max-width: 900px), (max-height: 720px) {
   .settings-modal {
+    --settings-page-gutter: 24px;
     width: calc(100vw - 24px);
     height: calc(100vh - 24px);
     min-height: 0;
@@ -1377,8 +1428,8 @@ a.help-card:hover {
     padding-top: 28px;
   }
 
-  .settings-modal__panel {
-    padding: 24px 28px 28px;
+  .settings-modal__page {
+    padding-block: 18px 28px;
   }
 
   .settings-section__body {
@@ -1396,6 +1447,7 @@ a.help-card:hover {
 
 @media (max-width: 760px) {
   .settings-modal {
+    --settings-page-gutter: 20px;
     flex-direction: column;
     width: calc(100vw - 16px);
     height: calc(100vh - 16px);
@@ -1446,10 +1498,6 @@ a.help-card:hover {
     overflow: visible;
     clip: auto;
     white-space: nowrap;
-  }
-
-  .settings-modal__panel {
-    padding: 20px 20px 24px;
   }
 
   .settings-section__header,
@@ -1514,8 +1562,20 @@ a.help-card:hover {
 }
 
 @media (max-width: 560px) {
-  .settings-modal__panel {
-    padding: 28px 14px 18px;
+  .settings-modal {
+    --settings-page-gutter: 14px;
+  }
+
+  .settings-modal__toolbar {
+    padding-block: 10px 6px;
+  }
+
+  .settings-modal__page {
+    padding-block: 14px 24px;
+  }
+
+  .settings-modal__page :is(.settings-section__header, .model-connections__header, .personal-memory__header) > .page-heading {
+    --echo-page-title-size: 1.5rem;
   }
 
   .settings-section__header,
@@ -1537,6 +1597,11 @@ a.help-card:hover {
 
   .settings-row__label--stacked {
     flex-basis: auto;
+  }
+
+  .settings-section--preferences .settings-row:has(> .sk-toggle) {
+    flex-direction: row;
+    align-items: center;
   }
 
   .settings-row__control,
@@ -1568,7 +1633,15 @@ a.help-card:hover {
   }
 
   .settings-font-control input[type="range"] {
-    flex: 1 1 150px;
+    flex: 1 1 80px;
+  }
+
+  .theme-toggle {
+    flex-wrap: wrap;
+  }
+
+  .theme-toggle__btn {
+    flex: 1 0 auto;
   }
 
   .rules-list__item {

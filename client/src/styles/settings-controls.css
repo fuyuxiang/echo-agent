@@ -4,11 +4,10 @@
   --echo-button-danger-border: var(--echo-button-secondary-border);
 }
 
-.settings-modal__content { background: var(--ui-surface-muted); }
-.settings-modal__toolbar { justify-content: flex-end; position: relative; z-index: 3; background: var(--echo-surface-canvas); }
+.settings-modal__content { background: var(--ui-surface); }
 .settings-preference-state { color: var(--echo-text-medium); font-size: .75rem; font-weight: 550; line-height: 1.5; }
 .settings-navigation-feedback { flex: none; margin: 0; padding: 10px 20px; color: var(--echo-text-strong); background: var(--echo-brand-soft); font-size: .8125rem; }
-.settings-search { position: relative; display: flex; align-items: center; flex: 0 1 260px; min-width: 120px; color: var(--echo-text-medium); }
+.settings-search { position: relative; display: flex; align-items: center; flex: 0 1 240px; min-width: 100px; color: var(--echo-text-medium); }
 .settings-search > svg { position: absolute; left: 10px; pointer-events: none; }
 .settings-search > input.form-control { width: 100%; min-width: 0; min-height: 2.25rem; padding-left: 34px; font-size: .8125rem; }
 .settings-search__results { position: absolute; top: calc(100% + 8px); right: 0; z-index: 4; width: min(420px, calc(100vw - 64px)); max-height: min(380px, 55vh); overflow-y: auto; overscroll-behavior: contain; padding: 6px; border: 1px solid var(--ui-line); border-radius: var(--echo-radius-dialog); background: var(--echo-surface-raised); box-shadow: var(--echo-shadow-popover); }
@@ -19,7 +18,6 @@
 .settings-search__results > p { margin: 0; padding: 14px; color: var(--echo-text-medium); font-size: .8125rem; line-height: 1.6; }
 .settings-search-highlight { outline: 2px solid var(--echo-focus-ring); outline-offset: -2px; border-radius: 12px; }
 @media (max-width: 560px) {
-  .settings-modal__toolbar { padding: 10px 12px; gap: 8px; }
   .settings-search { flex: 1 1 160px; }
   .settings-search__results { right: -44px; width: min(420px, calc(100vw - 48px)); }
   .settings-search__results > button { gap: 8px; }
@@ -118,7 +116,6 @@
   box-shadow: none;
 }
 .settings-disclosure__body > .settings-hint { margin: 0; overflow-wrap: anywhere; }
-.settings-inline-link { display: inline-flex; align-items: center; gap: 6px; color: var(--echo-text-brand); font-size: .8125rem; }
 .settings-modal .quota-panel__stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .settings-modal .quota-panel__stats--details { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0; margin-bottom: 16px; }
 .quota-panel__subhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 14px; }

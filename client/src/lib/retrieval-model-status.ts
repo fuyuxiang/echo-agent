@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { isTauriAvailable } from "./tauri-kb-reader";
 
 const MODEL_STATES = ["missing", "downloading", "verifying", "ready", "error", "unsupported"] as const;
-export const RETRIEVAL_MODELS_CHANGED = "echo:retrieval-models-changed";
 
 export interface RetrievalModelStatus {
   state: typeof MODEL_STATES[number];

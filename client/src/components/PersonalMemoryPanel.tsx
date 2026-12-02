@@ -3,7 +3,6 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Brain, Check, ChevronDown, ChevronRight, Copy, Download, Pencil, Search, Trash2 } from "lucide-react";
 import { ActionMenu } from "./ActionMenu";
 import { Button, IconButton } from "./Button";
-import { LocalRetrievalModels } from "./LocalRetrievalModels";
 import { PageHeading } from "./PageHeading";
 import { ResourcesPanel } from "./ResourcesPanel";
 import { MemorySettingsPanel } from "./SettingsSections";
@@ -68,7 +67,7 @@ export function PersonalMemoryPanel({ cwd, sessionId, initialView = "overview", 
   useEffect(() => {
     if (previousView.current === view) return;
     previousView.current = view;
-    const container = panelRef.current?.closest(".settings-modal__panel");
+    const container = panelRef.current?.closest(".settings-modal__page");
     if (container) container.scrollTop = 0;
     const heading = panelRef.current?.querySelector("h2");
     heading?.setAttribute("tabindex", "-1");
@@ -200,7 +199,7 @@ export function PersonalMemoryPanel({ cwd, sessionId, initialView = "overview", 
 
   return <section ref={panelRef} className={`personal-memory personal-memory--${view}`} aria-label="个人记忆管理">
     {view !== "overview" && <Button size="compact" variant="ghost" className="personal-memory__back" disabled={locked} onClick={() => navigate(view === "manage" || view === "support" ? "overview" : "manage")}><ArrowLeft size={14} />{view === "manage" || view === "support" ? "返回记忆设置" : "返回管理记忆"}</Button>}
-    <header className="personal-memory__header" data-setting-id={view === "support" ? "local-retrieval" : view === "manage" ? "memory-management" : undefined}>
+    <header className="personal-memory__header" data-setting-id={view === "support" ? "memory-status" : view === "manage" ? "memory-management" : undefined}>
       <PageHeading title={title} level={2} description={view === "manage" ? "查看和调整已保存的记忆。" : view === "history" ? "已完成、过期或忘记的记忆不再自动使用。" : undefined} />
       {view === "manage" && <ActionMenu label="更多" menuLabel="记忆操作" resetKey={cwd} busy={locked || !!draft || importing} menuZIndex="var(--echo-layer-dialog-popover)" triggerClassName="settings-btn personal-memory__more" trigger={<>更多<ChevronDown size={14} /></>}>
         {({ close }) => <>
@@ -219,8 +218,8 @@ export function PersonalMemoryPanel({ cwd, sessionId, initialView = "overview", 
         <MemorySettingsPanel compact onBusyChange={setSettingsBusy} onConfigChange={onConfigChange} />
         <div className="personal-memory__manage-entry"><div><p className="personal-memory__entry-title">管理已保存的记忆</p><p className="personal-memory__entry-description">可更正或忘记已保存的内容。</p></div><Button size="compact" disabled={locked} onClick={() => navigate("manage")}>管理<ChevronRight size={14} /></Button></div>
         <div className="personal-memory__manage-entry">
-          <div><p className="personal-memory__entry-title">整理与检索</p><p className="personal-memory__entry-description">查看整理记录，维护本地检索模型。</p></div>
-          <Button size="compact" disabled={locked} onClick={() => navigate("support")}>查看状态与维护<ChevronRight size={14} aria-hidden="true" /></Button>
+          <div><p className="personal-memory__entry-title">整理与检索</p><p className="personal-memory__entry-description">查看记忆整理状态和最近的检索记录。</p></div>
+          <Button size="compact" disabled={locked} onClick={() => navigate("support")}>查看状态<ChevronRight size={14} aria-hidden="true" /></Button>
         </div>
       </div>
     ) : <>
@@ -274,7 +273,6 @@ export function PersonalMemoryPanel({ cwd, sessionId, initialView = "overview", 
           {sessionId && <Button size="compact" disabled={locked || !snapshot?.enabled} onClick={() => void retry()}>立即提取</Button>}
           {extraction?.outcome === "failed" && <details><summary>查看原因</summary><p>{extraction.detail}</p></details>}
         </div></div>
-        <LocalRetrievalModels />
         {!!snapshot?.retrieval.at && <details className="personal-memory__health"><summary>最近一次检索参考了 {snapshot.retrieval.count} 处记忆 · {date(snapshot.retrieval.at)}</summary><ul>{snapshot.retrieval.sources.map(source => <li key={source}><code>{source}</code></li>)}</ul><span>{snapshot.retrieval.mode === "Hybrid" ? "语义与关键词检索" : "关键词检索（语义检索暂不可用，已有记忆仍可参考）"}</span></details>}
         {cwd && snapshot?.dreamUndo && <Button size="compact" disabled={loading || locked || dirty} onClick={confirmDreamUndo}>撤销上次记忆整理</Button>}
         <Button size="compact" disabled={loading || locked} onClick={() => void reload()}>刷新状态</Button>

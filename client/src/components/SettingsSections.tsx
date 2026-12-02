@@ -20,7 +20,6 @@ import { PromptPredictionSettings } from "./PromptPredictionSettings";
 import {
   Sun,
   Moon,
-  Type,
   ExternalLink,
   RefreshCw,
   Mail,
@@ -29,7 +28,6 @@ import {
   CheckCircle2,
   AlertTriangle,
   Loader2,
-  AppWindow,
   Globe2,
   Monitor,
   BookOpen,
@@ -74,7 +72,6 @@ import "@/styles/advanced-settings.css";
 import "@/styles/security-settings.css";
 
 const ECHO_AGENT_DOCS_URL = "https://fuyuxiang.github.io/echo-agent/";
-const ACP_SPEC_URL = "https://agentclientprotocol.com/";
 export function SettingsSection({
   back,
   title,
@@ -138,7 +135,7 @@ export function SettingsGroup({
 // ---------- 个性化 ----------
 
 function AppearanceSettingsGroup() {
-  const { theme, preference, setTheme } = useTheme();
+  const { preference, setTheme } = useTheme();
   const [fontSize, setFontSize] = useState<number>(readFontSize);
 
   useEffect(() => {
@@ -146,13 +143,10 @@ function AppearanceSettingsGroup() {
   }, [fontSize]);
 
   return (
-    <SettingsGroup title="外观" desc="修改后立即生效。" settingId="appearance">
+    <SettingsGroup title="外观" settingId="appearance">
       <div className="settings-row settings-row--comfortable">
         <div className="settings-row__label settings-row__label--stacked">
-          <span className="settings-row__name">
-            {theme === "dark" ? <Moon size={17} /> : <Sun size={17} />}
-            外观模式
-          </span>
+          <span className="settings-row__name">外观模式</span>
           <span className="settings-row__description">跟随系统时，主题会随系统切换。</span>
         </div>
         <div className="settings-row__control theme-toggle" role="group" aria-label="界面主题">
@@ -182,11 +176,10 @@ function AppearanceSettingsGroup() {
 
       <div className="settings-row settings-row--comfortable" data-setting-id="font-size">
         <div className="settings-row__label settings-row__label--stacked">
-          <span className="settings-row__name"><Type size={17} />字体大小</span>
+          <span className="settings-row__name">字体大小</span>
           <span className="settings-row__description">调整对话和界面的文字大小。</span>
         </div>
         <div className="settings-row__control settings-font-control">
-          <span className="settings-font-control__sample settings-font-control__sample--small">A</span>
           <input
             type="range"
             min={MIN_FONT_SIZE}
@@ -196,7 +189,7 @@ function AppearanceSettingsGroup() {
             aria-label="字体大小"
             aria-valuetext={`${fontSize} 像素`}
           />
-          <span className="settings-font-control__sample settings-font-control__sample--large">A</span>
+          <span className="settings-font-control__value" aria-hidden="true">{fontSize} px</span>
           <button className="settings-btn settings-reset" onClick={() => setFontSize(DEFAULT_FONT_SIZE)}>
             重置
           </button>
@@ -388,9 +381,6 @@ export function HelpSettingsPanel() {
               <li><span>2</span><div><strong>检查配置文件</strong><p>确认 <code>~/.echo-agent/config.toml</code> 可以正常读写。</p></div></li>
               <li><span>3</span><div><strong>重新加载或重启</strong><p>在「高级设置」重新加载配置，仍未生效时重启应用。</p></div></li>
             </ol>
-            <details className="help-settings__details help-settings__technical"><summary>技术资料<ChevronDown size={14} aria-hidden="true" /></summary>
-              <a className="settings-inline-link" href={ACP_SPEC_URL} onClick={(event) => { event.preventDefault(); openHelpResource(ACP_SPEC_URL); }}>ACP 协议规范 <ExternalLink size={13} aria-hidden="true" /></a>
-            </details>
           </div>
         </details>
       </div>
@@ -731,12 +721,12 @@ export function GeneralSettingsPanel() {
   };
 
   return (
-    <SettingsSection title="通用" desc="调整此设备上的显示、输入和窗口行为。">
+    <SettingsSection className="settings-section--preferences" title="通用" desc="调整此设备上的显示、输入和窗口行为。">
       <AppearanceSettingsGroup />
       <SettingsGroup title="后台运行" settingId="background">
         <div className="settings-row settings-row--comfortable">
           <div className="settings-row__label settings-row__label--stacked">
-            <span className="settings-row__name"><AppWindow size={17} />关闭窗口后继续运行</span>
+            <span className="settings-row__name">关闭窗口后继续运行</span>
             <span className="settings-row__description">自动保存，从下次关闭窗口时生效。开启后，任务和定时调度将在后台继续。</span>
           </div>
           <label className="sk-toggle">

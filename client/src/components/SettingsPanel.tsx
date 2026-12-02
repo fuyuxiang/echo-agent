@@ -61,7 +61,7 @@ export type SettingsSectionId =
   | "security"
   | "help";
 
-export type SettingsDirectTarget = "background" | "local-retrieval" | "legacy-workspace" | "ui-recovery" | "automation-control";
+export type SettingsDirectTarget = "background" | "legacy-workspace" | "ui-recovery" | "automation-control";
 
 interface NavItem {
   id: SettingsSectionId;
@@ -372,57 +372,59 @@ export function SettingsPanel({
             </button>
           </div>
           {leaveFeedback && <p className="settings-navigation-feedback" role="status">{leaveFeedback}</p>}
-          <div className={`settings-modal__panel${active === "model" ? " settings-modal__panel--model" : ""}`} key={active} ref={panelRef} tabIndex={-1}>
-            {active === "model" ? (
-              <ModelConnectionsPanel resetRequest={modelResetRequest} onModelsChanged={onModelsChanged}
-                initialModelId={modelTargetId}
-                onOpenOrganization={onOpenOrganization ? () => confirmLeave(onOpenOrganization) : undefined} />
-            ) : active === "memory" ? (
-              <div className="settings-subview settings-personal-memory">
-                <PersonalMemoryPanel key={memoryEntry} initialView={navigationTarget?.target === "local-retrieval" ? "support" : navigationTarget?.target === "memory-management" ? "manage" : "overview"} cwd={cwd} sessionId={sessionId} onToast={onToast} onOpenSession={onOpenSession} onUnsavedChange={setMemoryDirty} onBusyChange={setMemoryBusy} />
-              </div>
-            ) : active === "help" ? (
-              <HelpSettingsPanel />
-            ) : active === "security" ? (
-              <SecuritySettingsPanel onOpenTask={onOpenSession ? id => confirmLeave(() => {
-                void Promise.resolve().then(() => onOpenSession(id)).then(onClose)
-                  .catch(error => onToast?.(`无法打开任务：${friendlyError(error)}`));
-              }) : undefined} />
-            ) : active === "data" ? (
-              <DataSettingsPanel actions={<Button size="compact" data-settings-page-focus onClick={() => openPage("archived")}>已归档会话<ChevronRight size={14} aria-hidden="true" /></Button>}
-                recoveryRequested={navigationTarget?.target === "ui-recovery"} legacyRequested={legacyRequested} />
-            ) : active === "archived" ? (
-              <ArchivedSessionsSettingsPanel
-                back={back}
-                onRestoreSession={onRestoreSession}
-                sessionHistory={sessionHistory}
-                onDeleteSession={onDeleteSession}
-                onOpenSession={onOpenSession}
-                onClose={onClose}
-                onToast={onToast}
-              />
-            ) : active === "usage" ? (
-              <SettingsSection title="模型用量" desc="费用以服务商账单为准。"><UsageQuotaPanel /></SettingsSection>
-            ) : active === "notify-channels" ? (
-              <SettingsSection title="通知设置"
-                actions={<Button size="compact" data-settings-page-focus onClick={() => openPage("agent-mail")}>通知记录<ChevronRight size={14} aria-hidden="true" /></Button>}>
-                <NotifyChannelsPanel onToast={onToast} />
-              </SettingsSection>
-            ) : active === "weixin-channel" ? (
-              <SettingsSection title="微信连接" desc="在微信继续任务时，电脑需联网且 EchoAgent 正在运行。"><WeixinChannelPanel onToast={onToast} /></SettingsSection>
-            ) : active === "cloud-storage" ? (
-              <SettingsSection title="云存储" desc="连接 WebDAV 浏览和传输文件，仅在手动操作时上传本地资料。"><CloudStoragePanel onToast={onToast} onUnsavedChange={setCloudDirty} /></SettingsSection>
-            ) : active === "general" ? (
-              <GeneralSettingsPanel />
-            ) : active === "shortcuts" ? (
-              <KeyboardShortcutsPanel />
-            ) : active === "agent-settings" ? (
-              <SettingsSection title="高级设置" desc="重新加载配置，或调整需要单独保存的运行参数和监控。">
-                <AgentSettingsPanel />
-              </SettingsSection>
-            ) : active === "agent-mail" ? (
-              <NotificationCenterSettingsPanel back={back} onOpenSession={onOpenSession} onOpenAutomation={onOpenAutomation} onToast={onToast} onClose={onClose} />
-            ) : null}
+          <div className="settings-modal__panel" key={active}>
+            <div className="settings-modal__page" ref={panelRef} tabIndex={-1}>
+              {active === "model" ? (
+                <ModelConnectionsPanel resetRequest={modelResetRequest} onModelsChanged={onModelsChanged}
+                  initialModelId={modelTargetId}
+                  onOpenOrganization={onOpenOrganization ? () => confirmLeave(onOpenOrganization) : undefined} />
+              ) : active === "memory" ? (
+                <div className="settings-subview settings-personal-memory">
+                  <PersonalMemoryPanel key={memoryEntry} initialView={navigationTarget?.target === "memory-status" ? "support" : navigationTarget?.target === "memory-management" ? "manage" : "overview"} cwd={cwd} sessionId={sessionId} onToast={onToast} onOpenSession={onOpenSession} onUnsavedChange={setMemoryDirty} onBusyChange={setMemoryBusy} />
+                </div>
+              ) : active === "help" ? (
+                <HelpSettingsPanel />
+              ) : active === "security" ? (
+                <SecuritySettingsPanel onOpenTask={onOpenSession ? id => confirmLeave(() => {
+                  void Promise.resolve().then(() => onOpenSession(id)).then(onClose)
+                    .catch(error => onToast?.(`无法打开任务：${friendlyError(error)}`));
+                }) : undefined} />
+              ) : active === "data" ? (
+                <DataSettingsPanel actions={<Button size="compact" data-settings-page-focus onClick={() => openPage("archived")}>已归档会话<ChevronRight size={14} aria-hidden="true" /></Button>}
+                  recoveryRequested={navigationTarget?.target === "ui-recovery"} legacyRequested={legacyRequested} />
+              ) : active === "archived" ? (
+                <ArchivedSessionsSettingsPanel
+                  back={back}
+                  onRestoreSession={onRestoreSession}
+                  sessionHistory={sessionHistory}
+                  onDeleteSession={onDeleteSession}
+                  onOpenSession={onOpenSession}
+                  onClose={onClose}
+                  onToast={onToast}
+                />
+              ) : active === "usage" ? (
+                <SettingsSection title="模型用量" desc="费用以服务商账单为准。"><UsageQuotaPanel /></SettingsSection>
+              ) : active === "notify-channels" ? (
+                <SettingsSection title="通知设置"
+                  actions={<Button size="compact" data-settings-page-focus onClick={() => openPage("agent-mail")}>通知记录<ChevronRight size={14} aria-hidden="true" /></Button>}>
+                  <NotifyChannelsPanel onToast={onToast} />
+                </SettingsSection>
+              ) : active === "weixin-channel" ? (
+                <SettingsSection title="微信连接" desc="在微信继续任务时，电脑需联网且 EchoAgent 正在运行。"><WeixinChannelPanel onToast={onToast} /></SettingsSection>
+              ) : active === "cloud-storage" ? (
+                <SettingsSection title="云存储" desc="连接 WebDAV 浏览和传输文件，仅在手动操作时上传本地资料。"><CloudStoragePanel onToast={onToast} onUnsavedChange={setCloudDirty} /></SettingsSection>
+              ) : active === "general" ? (
+                <GeneralSettingsPanel />
+              ) : active === "shortcuts" ? (
+                <KeyboardShortcutsPanel />
+              ) : active === "agent-settings" ? (
+                <SettingsSection className="settings-section--preferences" title="高级设置" desc="重新加载配置，或调整需要单独保存的运行参数和监控。">
+                  <AgentSettingsPanel />
+                </SettingsSection>
+              ) : active === "agent-mail" ? (
+                <NotificationCenterSettingsPanel back={back} onOpenSession={onOpenSession} onOpenAutomation={onOpenAutomation} onToast={onToast} onClose={onClose} />
+              ) : null}
+            </div>
           </div>
         </div>
       </div>

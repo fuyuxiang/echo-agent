@@ -303,16 +303,15 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
     onTest={model => void testModel(provider, model)} onEditModel={model => setModelEditor({ provider, model })}
     onDeleteModel={handleDeleteModel} />;
 
-  return <div className="model-connections" data-setting-id="model-settings">
-    {message && <div className={`model-connections__message model-connections__message--${message.kind}`} role={message.kind === "err" ? "alert" : "status"}>{message.text}{message.retry === "load" && <Button size="compact" disabled={busy} onClick={retryRefresh}>重试加载</Button>}{message.retry === "organization" && <Button size="compact" disabled={busy} onClick={() => void handleOrganizationSync()}>重试获取</Button>}</div>}
-    <section className="model-catalog" aria-label={!loading && !loadError ? "模型目录" : undefined}>
+  return <section className="model-connections" data-setting-id="model-settings" aria-label={!loading && !loadError ? "模型目录" : undefined}>
       <header className="model-connections__header">
-        <PageHeading title="模型" level={2} />
-        {!loading && !loadError && <Button disabled={busy} onClick={() => setAddingModel(true)}>
+        <PageHeading title="模型" description="配置模型连接，选择应用默认模型。" level={2} />
+        {!loading && !loadError && <Button variant="primary" disabled={busy} onClick={() => setAddingModel(true)}>
           <Plus size={16} aria-hidden="true" />添加模型
         </Button>}
       </header>
-      <div className="model-catalog__notice model-catalog__default" data-setting-id="default-model">
+      {message && <div className={`model-connections__message model-connections__message--${message.kind}`} role={message.kind === "err" ? "alert" : "status"}>{message.text}{message.retry === "load" && <Button size="compact" disabled={busy} onClick={retryRefresh}>重试加载</Button>}{message.retry === "organization" && <Button size="compact" disabled={busy} onClick={() => void handleOrganizationSync()}>重试获取</Button>}</div>}
+      <div className="model-catalog__default" data-setting-id="default-model">
         <div className="model-catalog__default-copy">
           <label htmlFor={hasDefaultChoices ? defaultModelFieldId : undefined}>应用默认模型</label>
           <p id={`${defaultModelFieldId}-hint`}>用于跟随应用默认的任务。项目和任务单独选用的模型继续按各自设置运行。</p>
@@ -339,35 +338,37 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
       {loading ? <p className="model-settings__hint" role="status">正在读取模型配置…</p>
         : loadError ? <div className="panel-inline-error" role="alert">
           <span>{loadError}</span><Button size="compact" disabled={busy} onClick={() => void reload()}>重新读取</Button>
-        </div> : <>
-        {showSearch && <div className="model-catalog__search">
-          <Search size={15} aria-hidden="true" />
-          <input className="form-control" type="search" aria-label="搜索模型"
-            placeholder="搜索模型名称、ID 或服务"
-            value={query} onChange={event => setQuery(event.target.value)} />
-          {query && <IconButton label="清除筛选" onClick={() => setQuery("")}><X size={14} aria-hidden="true" /></IconButton>}
-        </div>}
-        {readiness?.ready === false && catalog.models.length > 0 && <div className="model-catalog__notice model-catalog__notice--error" role="alert">
-          <span>模型暂未就绪。{readiness.reason || "请检查服务连接或重试加载。"}</span>
-          <Button size="compact" disabled={busy} onClick={retryRefresh}>重试加载</Button>
-        </div>}
-        {showOrganization && <div className="model-catalog__notice">
-          <div className={`model-settings__organization${organizationExpired ? " model-settings__organization--warning" : ""}`}
-            role="status" aria-label="组织模型状态">{organizationCopy}</div>
-          {organizationAction}
-        </div>}
-        {visibleGroups.length ? <div className="model-catalog__groups">{visibleGroups.map(renderProvider)}</div>
-          : <p className="model-catalog__no-results" role={search ? "status" : undefined}>{search ? "没有匹配的结果" : "还没有可用模型"}</p>}
-        {emptyProviders.length > 0 && <details className="model-catalog__empty-connections">
-          <summary>无模型的连接（{emptyProviders.length}）</summary>
-          <ul>{emptyProviders.map(provider => <li key={provider.id}>
-            <span>{connectionName(provider)}{connectionOrigin(provider.baseUrl) && <small>{connectionOrigin(provider.baseUrl)}</small>}</span>
-            <Button size="compact" disabled={busy} aria-label={`删除连接 ${connectionName(provider)}`}
-              onClick={() => deleteEmptyConnection(provider)}>删除连接</Button>
-          </li>)}</ul>
-        </details>}
-      </>}
-    </section>
+        </div> : <div className="model-catalog">
+          <div className="model-catalog__toolbar">
+            <h3 className="settings-group__title">模型目录</h3>
+            {showSearch && <div className="model-catalog__search">
+              <Search size={15} aria-hidden="true" />
+              <input className="form-control" type="search" aria-label="搜索模型"
+                placeholder="搜索模型名称、ID 或服务"
+                value={query} onChange={event => setQuery(event.target.value)} />
+              {query && <IconButton label="清除筛选" onClick={() => setQuery("")}><X size={14} aria-hidden="true" /></IconButton>}
+            </div>}
+          </div>
+          {readiness?.ready === false && catalog.models.length > 0 && <div className="model-catalog__notice model-catalog__notice--error" role="alert">
+            <span>模型暂未就绪。{readiness.reason || "请检查服务连接或重试加载。"}</span>
+            <Button size="compact" disabled={busy} onClick={retryRefresh}>重试加载</Button>
+          </div>}
+          {showOrganization && <div className="model-catalog__notice">
+            <div className={`model-settings__organization${organizationExpired ? " model-settings__organization--warning" : ""}`}
+              role="status" aria-label="组织模型状态">{organizationCopy}</div>
+            {organizationAction}
+          </div>}
+          {visibleGroups.length ? <div className="model-catalog__groups">{visibleGroups.map(renderProvider)}</div>
+            : <p className="model-catalog__no-results" role={search ? "status" : undefined}>{search ? "没有匹配的结果" : "还没有可用模型"}</p>}
+          {emptyProviders.length > 0 && <details className="model-catalog__empty-connections">
+            <summary>无模型的连接（{emptyProviders.length}）</summary>
+            <ul>{emptyProviders.map(provider => <li key={provider.id}>
+              <span>{connectionName(provider)}{connectionOrigin(provider.baseUrl) && <small>{connectionOrigin(provider.baseUrl)}</small>}</span>
+              <Button size="compact" disabled={busy} aria-label={`删除连接 ${connectionName(provider)}`}
+                onClick={() => deleteEmptyConnection(provider)}>删除连接</Button>
+            </li>)}</ul>
+          </details>}
+      </div>}
       {addingModel && (
         <ConnectionEditor
           providerCapabilities={catalog.providerCapabilities}
@@ -403,6 +404,6 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
         />
       )}
 
-    {dialog}
-  </div>;
+      {dialog}
+  </section>;
 }

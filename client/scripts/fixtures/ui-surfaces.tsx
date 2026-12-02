@@ -17,7 +17,7 @@ import { createRoot } from "react-dom/client";
 import { SidebarLayoutContext, useAppSidebarLayout } from "../../src/lib/sidebar-layout";
 import { SidebarResizeHandle } from "../../src/components/SidebarResizeHandle";
 import { ThemeProvider } from "../../src/components/ThemeProvider";
-import { SettingsPanel, type SettingsDirectTarget, type SettingsSectionId } from "../../src/components/SettingsPanel";
+import { SettingsPanel, type SettingsSectionId } from "../../src/components/SettingsPanel";
 import { PlaceholderPage } from "../../src/components/PlaceholderPage";
 import { ProjectDetailView } from "../../src/components/ProjectDetailView";
 import { OrganizationMemoryPanel } from "../../src/components/OrganizationMemoryPanel";
@@ -433,18 +433,11 @@ Object.assign(window, {
         extensionAttempts[command] = (extensionAttempts[command] ?? 0) + 1;
         if (extensionAttempts[command] === 1) throw new Error("隔离验收：列表暂不可用");
       }
-      if (command.startsWith("retrieval_models_")) {
-        if (command==="retrieval_models_prepare") {
-          (window as any).__retrievalModelState="downloading";
-          (window as any).__retrievalOperationError=null;
-        }
-        if (command==="retrieval_models_cancel") { (window as any).__retrievalModelState="missing"; return true; }
-        if (command==="retrieval_models_import") {
-          (window as any).__retrievalModelState=query.has("retrievalImportFailure")?"ready":"verifying";
-          (window as any).__retrievalOperationError=query.has("retrievalImportFailure")?"离线模型导入未完成：模型文件缺失":null;
-        }
-        const state=(window as any).__retrievalModelState ?? query.get("retrievalModels") ?? "ready";
-        return {state, source:state==="ready"?"bundled":"missing",downloadedBytes:state==="ready"?400_000_000:state==="missing"?0:200_000_000,totalBytes:400_000_000,embeddingReady:state==="ready",rerankerReady:state==="ready",operationError:(window as any).__retrievalOperationError??null,message:state==="error"?"模型修复中断，可点击重试继续":null};
+      if (command === "retrieval_models_status") {
+        const state = (window as any).__retrievalModelState ?? query.get("retrievalModels") ?? "ready";
+        const ready = state === "ready";
+        return { state, source: ready ? "bundled" : "missing", downloadedBytes: ready ? 400_000_000 : 0,
+          totalBytes: 400_000_000, embeddingReady: ready, rerankerReady: ready };
       }
       switch (command) {
         case "agent_session_workspace_status": return {cwd:args.cwd, loaded:true, status: query.get("workspace") === "missing" && !(window as any).workspaceReady ? "missing" : "ready", message: query.get("workspace") === "missing" ? "原目录已被移动" : null};
@@ -930,7 +923,7 @@ function HomeReviewFixture() {
 
 function ManagementReviewFixture({ surface }: { surface: string }) {
   const layout = useAppSidebarLayout();
-  const [settingsTarget, setSettingsTarget] = useState<SettingsDirectTarget>();
+  const [backgroundSettingsOpen, setBackgroundSettingsOpen] = useState(false);
   useEffect(() => { layout.setCollapsed(query.get("collapsed") === "1"); }, []);
   const label = surface === "resource-groups" ? "专家团" : surface === "projects" ? "项目" : surface === "organization-shell" ? "组织" : surface === "management-experts" ? "专家·技能·连接器" : surface === "management-knowledge" ? "知识库" : surface === "management-meetings" ? "录音转写" : "自动化";
   return <div className={`app${query.get("platform") === "mac" ? " app--macos" : ""}`}><SidebarLayoutContext.Provider value={layout.context}>
@@ -940,12 +933,12 @@ function ManagementReviewFixture({ surface }: { surface: string }) {
       <SidebarResizeHandle layout={layout} />
       <main className="app__main">
         <PageChromeProvider macOS={query.get("platform") === "mac"} sidebarCollapsed={layout.collapsed} onToggleSidebar={() => layout.setCollapsed(false)} onNewTask={() => {}}>
-          {surface === "resource-groups" ? <GroupWorkspace cwd="/review/EchoAgent" models={[]} workspaces={[]} onToast={() => {}} onOpenSettings={() => {}} /> : <PlaceholderPage label={label} cwd="/review/EchoAgent" onOpenAutomationSettings={(section) => { if (section === "general") setSettingsTarget("background"); }} onOpenRetrievalSettings={() => setSettingsTarget("local-retrieval")} onStartOrganizationConversation={() => {}} />}
+          {surface === "resource-groups" ? <GroupWorkspace cwd="/review/EchoAgent" models={[]} workspaces={[]} onToast={() => {}} onOpenSettings={() => {}} /> : <PlaceholderPage label={label} cwd="/review/EchoAgent" onOpenAutomationSettings={(section) => { if (section === "general") setBackgroundSettingsOpen(true); }} onStartOrganizationConversation={() => {}} />}
         </PageChromeProvider>
       </main>
     </div>
   </SidebarLayoutContext.Provider>
-  {settingsTarget && <SettingsPanel open initialSection={settingsTarget === "background" ? "general" : "memory"} initialTarget={settingsTarget} onClose={() => setSettingsTarget(undefined)} />}
+  {backgroundSettingsOpen && <SettingsPanel open initialSection="general" initialTarget="background" onClose={() => setBackgroundSettingsOpen(false)} />}
   </div>;
 }
 

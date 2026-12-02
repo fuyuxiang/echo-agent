@@ -18,7 +18,7 @@ import {
 import { isTauriAvailable } from "@/lib/tauri-kb-reader";
 import { addLocalKnowledgeSource, hydrateKnowledgeSources, removeKnowledgeSource } from "@/lib/kb-source-storage";
 import { filesystemPickDirectory } from "@/lib/agent-client";
-import { getRetrievalModelStatus, RETRIEVAL_MODELS_CHANGED, type RetrievalModelStatus } from "@/lib/retrieval-model-status";
+import { getRetrievalModelStatus, type RetrievalModelStatus } from "@/lib/retrieval-model-status";
 import {
   cancelPersonalKnowledgeSearch,
   createPersonalKnowledgeSearchRequestId,
@@ -33,10 +33,9 @@ interface KnowledgeBasePanelProps {
   onOpen?: (entryId: string, url?: string) => void | Promise<void>;
   /** 临时反馈(可选)。 */
   onToast?: (msg: string) => void;
-  onOpenRetrievalSettings?: () => void;
 }
 
-export function KnowledgeBasePanel({ onOpen, onToast, onOpenRetrievalSettings }: KnowledgeBasePanelProps) {
+export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps) {
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [results, setResults] = useState<KbEntry[]>([]);
@@ -73,9 +72,9 @@ export function KnowledgeBasePanel({ onOpen, onToast, onOpenRetrievalSettings }:
   const currentQuery = query.trim();
   const hasSources = sources.length > 0;
   const modelPreparing = modelStatus?.state === "downloading" || modelStatus?.state === "verifying";
-  const modelNeedsRepair = modelStatus?.state === "missing" || modelStatus?.state === "error"
+  const modelUnavailable = modelStatus?.state === "missing" || modelStatus?.state === "error"
     || (modelStatus?.state === "ready" && (!modelStatus.embeddingReady || !modelStatus.rerankerReady));
-  const modelNotice = modelNeedsRepair ? "本地检索模型需要维护。仍可使用关键词搜索。"
+  const modelNotice = modelUnavailable ? "本地语义检索暂不可用，仍可使用关键词搜索。"
     : modelPreparing ? "正在准备本地检索模型，期间仍可使用关键词搜索。"
       : modelStatus?.state === "unsupported" ? "此设备不支持本地语义检索，仍可使用关键词搜索。" : null;
   useEffect(() => {
@@ -171,12 +170,10 @@ export function KnowledgeBasePanel({ onOpen, onToast, onOpenRetrievalSettings }:
     };
     void refresh();
     const timer = modelPreparing ? window.setInterval(refresh, 1_500) : undefined;
-    window.addEventListener(RETRIEVAL_MODELS_CHANGED, refresh);
     window.addEventListener("focus", refresh);
     return () => {
       revision++;
       if (timer !== undefined) window.clearInterval(timer);
-      window.removeEventListener(RETRIEVAL_MODELS_CHANGED, refresh);
       window.removeEventListener("focus", refresh);
     };
   }, [hasSources, modelPreparing, refreshKey]);
@@ -498,15 +495,11 @@ export function KnowledgeBasePanel({ onOpen, onToast, onOpenRetrievalSettings }:
       {sources.length > 0 && semanticStatus?.warnings?.map((warning,index) => <div key={index} className="kb-panel__index-status" role="status">{warning}</div>)}
       {hasSources && modelNotice && <div className="kb-panel__index-status kb-panel__model-notice" role="status" aria-label="本地检索状态">
         <span>{modelNotice}</span>
-        {(modelNeedsRepair || modelPreparing) && (onOpenRetrievalSettings
-          ? <button type="button" className="kb-panel__refresh-btn" onClick={onOpenRetrievalSettings}>模型维护</button>
-          : <span>可在设置中搜索「本地检索模型维护」。</span>)}
       </div>}
       {sources.length > 0 && <div className="kb-panel__search">
         <Search size={18} strokeWidth={1.8} aria-hidden="true" />
         <input
           className="kb-panel__input"
-          data-settings-return-focus="local-retrieval"
           type="text"
           value={query}
           placeholder="搜索知识库…"

@@ -17,7 +17,6 @@ vi.mock("../ResourcesPanel", async () => {
   } };
 });
 vi.mock("../SettingsSections", () => ({ MemorySettingsPanel: () => <div>对话记忆开关</div> }));
-vi.mock("../LocalRetrievalModels", () => ({ LocalRetrievalModels: () => <div>本地模型维护</div> }));
 import { PersonalMemoryPanel } from "../PersonalMemoryPanel";
 
 const record: PersonalMemoryRecord = { id: "r1", scope: "global", kind: "user", key: "报告语言", content: "报告使用中文", status: "active", pinned: true, origin: "manual", confidence: 1, sources: ["source-1"], evidence: "请用中文", createdAt: 1, updatedAt: 2, validUntil: null, revision: 3 };
@@ -82,11 +81,12 @@ describe("记忆设置与二级管理", () => {
     expect(screen.getByRole("heading", { name: "记忆" })).toBeInTheDocument();
     expect(screen.getByText("对话记忆开关")).toBeInTheDocument();
     expect(screen.queryByText(record.content)).toBeNull();
-    expect(screen.queryByText("本地模型维护")).toBeNull();
-    expect(screen.getByRole("button", { name: "查看状态与维护" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "查看状态与维护" }));
+    const status = screen.getByRole("button", { name: "查看状态" });
+    expect(status).toBeVisible();
+    fireEvent.click(status);
     expect(screen.getByRole("heading", { name: "记忆状态与排查" })).toHaveFocus();
-    expect(screen.getByText("本地模型维护")).toBeVisible();
+    expect(screen.getByRole("button", { name: "刷新状态" })).toBeEnabled();
+    expect(screen.queryByRole("region", { name: "本地语义检索" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "返回记忆设置" }));
     expect(screen.queryByText("原有文档内容")).toBeNull();
     expect(screen.queryByRole("button", { name: "添加记忆" })).toBeNull();

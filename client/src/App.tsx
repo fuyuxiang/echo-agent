@@ -3427,7 +3427,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     defaultWorkspaceCwd: init?.cwd,
     onOpenAutomationSettings: (section: "general" | "notifications") => section === "notifications"
       ? openSettings("notify-channels") : openSettings("general", "background"),
-    onOpenRetrievalSettings: () => openSettings("memory", "local-retrieval"),
     onNavigate: handleNavigate,
     onOpenSession: handleSelectSession,
     onGoHome: handleGoHome,

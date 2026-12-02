@@ -64,11 +64,8 @@ try {
     assert(await page.locator('[data-setting-id="help-faq"]').evaluate(element => element.open));
     assert.equal(await page.getByText("桌面通知排查", { exact: true }).count(), 0);
     assert.equal(await page.getByRole("button", { name: "发送测试通知" }).count(), 0);
+    assert.equal(await page.getByText("技术资料", { exact: true }).count(), 0);
     assert.equal(await page.getByRole("link", { name: /ACP 协议规范/ }).count(), 0);
-    const technical = page.locator(".help-settings__technical > summary");
-    await technical.focus();
-    await page.keyboard.press("Enter");
-    await page.getByRole("link", { name: /ACP 协议规范/ }).waitFor();
     await checkLayout(page, `troubleshooting-${width}-${theme}`);
     await page.locator('[data-setting-id="help-faq"] > summary').click();
 

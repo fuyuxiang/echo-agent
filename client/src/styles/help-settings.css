@@ -62,8 +62,6 @@
 .help-settings__troubleshooting .settings-checklist li { min-width: 0; }
 .help-settings__troubleshooting .settings-checklist li:first-child { padding-top: 4px; }
 .help-settings__troubleshooting .settings-checklist li > div { min-width: 0; overflow-wrap: anywhere; }
-.help-settings__technical { margin-top: 0; padding-top: 12px; border-top: 1px solid var(--echo-border-default); }
-.help-settings__technical > a { display: flex; width: fit-content; margin-top: 8px; }
 
 @media (max-width: 600px) {
   .help-settings__version { padding: 20px 16px; }

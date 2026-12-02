@@ -30,7 +30,7 @@ try {
       ["后台运行", "关闭窗口后继续运行", "background"],
       ["输入框", "输入建议", "composer-predictions"],
       ["快捷键", "快捷键", "shortcuts"],
-      ["检索模型", "本地检索模型维护", "local-retrieval"],
+      ["记忆状态", "记忆状态与排查", "memory-status"],
       ["Webhook", "推送到其他应用", "external-notifications"],
       ["OTLP", "接入监控服务", "diagnostics"],
       ["配额", "用量提醒与限额", "usage-limits"],

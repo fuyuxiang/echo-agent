@@ -30,7 +30,6 @@ describe("帮助与更新", () => {
     expect(screen.queryByText(/VPN/)).toBeNull();
     expect(screen.queryByText("帮助资源")).toBeNull();
     expect(screen.getByText("确认模型配置")).not.toBeVisible();
-    expect(screen.getByRole("link", { name: /ACP 协议规范/, hidden: true })).not.toBeVisible();
     expect(actions.check).not.toHaveBeenCalled();
     expect(actions.install).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
@@ -95,7 +94,7 @@ describe("帮助与更新", () => {
     expect(screen.queryByText(/VPN/)).toBeNull();
   });
 
-  it("文档与技术资料沿用系统浏览器打开，失败时显示可重试提示", async () => {
+  it("使用文档沿用系统浏览器打开，问题排查保留配置步骤", async () => {
     render(<HelpSettingsPanel />);
     actions.open.mockRejectedValueOnce(new Error("暂时无法打开浏览器"));
     fireEvent.click(screen.getByRole("link", { name: /使用文档/ }));
@@ -107,9 +106,7 @@ describe("帮助与更新", () => {
     expect(screen.getByText("确认模型配置")).toBeVisible();
     expect(screen.queryByText("桌面通知排查")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "发送测试通知" })).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /ACP 协议规范/, hidden: true })).not.toBeVisible();
-    fireEvent.click(screen.getByText("技术资料"));
-    fireEvent.click(screen.getByRole("link", { name: /ACP 协议规范/ }));
-    expect(actions.open).toHaveBeenLastCalledWith("https://agentclientprotocol.com/");
+    expect(screen.queryByText("技术资料")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /ACP 协议规范/, hidden: true })).not.toBeInTheDocument();
   });
 });
