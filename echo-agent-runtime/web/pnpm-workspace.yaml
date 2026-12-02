@@ -20,3 +20,4 @@ overrides:
   baseline-browser-mapping: ^2.11.0
   nanoid@^3: ^3.3.18
   source-map-js: ^1.2.2
+  "jsdom@^25>ws": ^8.23.1
