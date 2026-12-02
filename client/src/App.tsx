@@ -3507,7 +3507,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           onDeleteSession={handleDeleteSession}
           onRetrySessions={() => void refreshSessionCatalog(true)}
           sessionHistory={historyControls(false)}
-          defaultWorkspaceCwd={init?.cwd}
           automationRefreshSignal={automationRefreshSignal}
           activeNav={activeNav}
         />

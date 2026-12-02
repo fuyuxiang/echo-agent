@@ -226,6 +226,23 @@
   overscroll-behavior-y: auto;
 }
 
+.sidebar__content--batch .sidebar__list-section--tasks,
+.sidebar__content--batch .sidebar__list-section--tasks > .sidebar__group {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.sidebar__content--batch .sidebar__list-section--tasks > .sidebar__group {
+  overflow-y: auto;
+}
+
+.sidebar__section-label--static,
+.sidebar__section-label--static:hover {
+  background: none;
+  color: var(--echo-text-tertiary);
+  cursor: default;
+}
+
 .sidebar__catalog-rows {
   display: flow-root;
 }
@@ -369,6 +386,152 @@
 .sidebar__conv--active .sidebar__conv-title,
 .sidebar__conv--active .sidebar__conv-time,
 .sidebar__conv:hover .sidebar__conv-time { color: inherit; }
+
+.sidebar__conv--selecting {
+  padding: 0;
+}
+
+.sidebar__conv--selecting .sidebar__conv-select {
+  position: relative;
+  gap: 8px;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 4px 12px;
+}
+
+.sidebar__conv--selected,
+.sidebar__conv--selected:hover {
+  background: var(--echo-control-selected-bg);
+  color: var(--echo-control-selected-fg);
+}
+
+.sidebar__conv--selected .sidebar__conv-title {
+  font-weight: 500;
+}
+
+.sidebar__conv--selecting:not(.sidebar__conv--selected):has(.sidebar__batch-checkbox:disabled):hover {
+  background: transparent;
+  color: var(--echo-text-medium);
+}
+
+.sidebar__batch-bar {
+  display: grid;
+  flex: none;
+  gap: 6px;
+  padding: 8px var(--sidebar-content-inset);
+  border-top: 1px solid var(--echo-border-weak);
+}
+
+.sidebar__batch-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.sidebar__batch-selection {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: var(--echo-size-control-sm);
+  padding: 4px 12px;
+  border-radius: var(--echo-radius-control);
+  color: var(--echo-text-strong);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.sidebar__batch-selection:has(.sidebar__batch-checkbox:enabled):hover {
+  background: var(--echo-bg-hover);
+}
+
+.sidebar__batch-count {
+  color: var(--echo-text-secondary);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar__batch-close {
+  flex: none;
+}
+
+.sidebar__batch-checkbox {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.sidebar__batch-checkbox-mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--echo-border-control);
+  border-radius: 4px;
+  background: var(--echo-surface-raised);
+}
+
+.sidebar__batch-checkbox-mark > svg {
+  width: var(--echo-icon-size-sm);
+  height: var(--echo-icon-size-sm);
+}
+
+.sidebar__batch-checkbox-mark:is([data-state="checked"], [data-state="mixed"]) {
+  border-color: var(--echo-control-accent);
+  background: var(--echo-control-accent);
+  color: var(--echo-text-on-primary);
+}
+
+.sidebar__batch-checkbox:focus-visible + .sidebar__batch-checkbox-mark {
+  outline: 2px solid var(--echo-focus-ring);
+  outline-offset: 2px;
+}
+
+.sidebar__batch-checkbox:disabled + .sidebar__batch-checkbox-mark {
+  opacity: .5;
+}
+
+.sidebar__conv--selecting:has(.sidebar__batch-checkbox:disabled),
+.sidebar__conv--selecting .sidebar__conv-select:has(.sidebar__batch-checkbox:disabled),
+.sidebar__batch-selection:has(.sidebar__batch-checkbox:disabled) {
+  cursor: default;
+}
+
+.sidebar__batch-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 6px;
+}
+
+.sidebar__batch-actions .sidebar__batch-action {
+  min-width: 0;
+  padding-inline: 6px;
+  white-space: normal;
+}
+
+.sidebar__batch-action--secondary {
+  grid-column: 1 / -1;
+}
+
+@container app-sidebar (min-width: 21rem) {
+  .sidebar__batch-actions {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .sidebar__batch-action--secondary {
+    grid-column: auto;
+  }
+}
 
 .sidebar__footer {
   margin: 0;

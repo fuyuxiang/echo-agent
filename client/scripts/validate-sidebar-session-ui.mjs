@@ -6,50 +6,145 @@ import { createUiReviewServer, reviewChromium } from "./ui-review-runtime.mjs";
 
 const output = mkdtempSync(join(tmpdir(), "echo-sidebar-session-"));
 const server = await createUiReviewServer(0, { freezeMotion: false });
+const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=sidebar-scroll&variant=short`;
 let browser;
 
-async function verifyGroupedTaskPreview() {
-  const page = await browser.newPage({ viewport: { width: 1024, height: 640 } });
-  try {
-    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=sidebar-scroll&variant=short`, { timeout: 90000 });
-    await page.getByRole("button", { name: "按工作目录分组" }).waitFor();
-    await page.evaluate(async () => {
-      const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
-      useSessionsStore.getState().setIndependent(Array.from({ length: 28 }, (_, i) => ({
-        sessionId: `grouped-${i}`, title: `分组任务 ${i}`, cwd: i < 26 ? "/review/alpha" : "/review/beta",
-        updatedAt: new Date(1795000000000 - i * 1000).toISOString(),
-      })));
-    });
-    await page.getByRole("button", { name: "按工作目录分组" }).click();
-    const lastInFirstGroup = page.locator('[data-session-id="grouped-25"]');
-    await page.waitForFunction(() => document.querySelector('[data-session-id="grouped-25"]')?.inert === true);
-    const layout = await page.evaluate(() => {
-      const project = document.querySelector(".sidebar__list-section--projects .sidebar__section-head");
-      const sidebar = document.querySelector(".sidebar__content");
-      return { projectBottom: project.getBoundingClientRect().bottom, sidebarBottom: sidebar.getBoundingClientRect().bottom };
-    });
-    assert.ok(layout.projectBottom <= layout.sidebarBottom, "a long workspace group must leave the project heading visible");
-    const more = page.getByRole("button", { name: /^查看更多任务/ });
-    await more.focus();
-    await more.press("Enter");
-    await lastInFirstGroup.locator("button").first().focus();
-    assert.equal(await lastInFirstGroup.evaluate(row => row.inert), false);
-    await page.keyboard.press("Escape");
-    await page.waitForFunction(() => document.querySelector('[data-session-id="grouped-25"]')?.inert === true);
-    await page.locator(".sidebar").screenshot({ path: join(output, "grouped-task-preview.png") });
-    console.log("Grouped sidebar preview passed: bounded rows, visible projects, keyboard expansion and collapse.");
-  } finally { await page.close(); }
+async function openTaskFilter(page) {
+  await page.getByRole("button", { name: "筛选任务", exact: true }).click();
+  const menu = page.getByRole("menu", { name: "任务筛选" });
+  await menu.waitFor();
+  return menu;
 }
 
-try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
-  await verifyGroupedTaskPreview();
-  if (!process.argv.includes("--grouping-only")) {
+async function verifyBatchTaskActions() {
+  for (const [theme, width, fontSize] of [["light", 248, 13], ["dark", 220, 18]]) {
+    const page = await browser.newPage({ viewport: { width: 1024, height: 640 }, colorScheme: theme });
+    page.setDefaultNavigationTimeout(90000);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    try {
+      await page.addInitScript(() => localStorage.setItem("echoAgent.groupTasksByWorkspace", "1"));
+      await page.goto(`${base}&theme=${theme}`);
+      const sidebar = page.locator(".sidebar");
+      const filterTrigger = sidebar.getByRole("button", { name: "筛选任务", exact: true });
+      await filterTrigger.waitFor();
+      await sidebar.evaluate((element, size) => element.style.setProperty("--app-sidebar-width", `${size}px`), width);
+      await page.evaluate(size => { document.documentElement.style.fontSize = `${16 * size / 13}px`; }, fontSize);
+      await page.evaluate(async () => {
+        const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
+        useSessionsStore.getState().setIndependent(Array.from({ length: 24 }, (_, index) => ({
+          sessionId: `bulk-${index}`,
+          title: `批量验收任务 ${String(index).padStart(2, "0")}`,
+          cwd: index % 2 === 0 ? "/review/alpha" : "/review/beta",
+          status: index === 0 ? "working" : "completed",
+          updatedAt: new Date(Date.now() - index * 1000).toISOString(),
+        })));
+        useSessionsStore.setState({ currentSessionId: "bulk-0" });
+        const ipc = window.__TAURI_INTERNALS__;
+        const invoke = ipc.invoke.bind(ipc);
+        window.batchTaskCalls = [];
+        ipc.invoke = async (command, args) => {
+          if (command === "agent_set_session_archived" || command === "agent_delete_session") {
+            window.batchTaskCalls.push({ command, sessionId: args.sessionId });
+          }
+          if (command === "agent_delete_session") return { memorySummariesDeleted: 0 };
+          return invoke(command, args);
+        };
+      });
+      const taskRows = sidebar.locator('#sidebar-task-list .sidebar__catalog-rows > [data-session-id^="bulk-"]');
+      await taskRows.first().waitFor({ state: "attached" });
+      assert.equal(await taskRows.count(), 24, "a saved workspace grouping preference must leave the task list flat");
+      assert.equal(await sidebar.getByRole("button", { name: "批量管理", exact: true }).count(), 0, "batch entry belongs in the task row menu");
+      const filter = await openTaskFilter(page);
+      assert.equal(await filter.getByText("按工作目录分组", { exact: true }).count(), 0, "task filters must omit workspace grouping");
+      await filter.getByRole("menuitemradio", { name: "已完成" }).click();
+      await page.keyboard.press("Escape");
+      const bar = sidebar.getByRole("group", { name: "批量任务操作" });
+      const rowActions = id => sidebar.locator(`[data-session-id="bulk-${id}"] .sidebar__conv-action`);
+      const enterBatch = async id => {
+        await rowActions(id).focus();
+        await page.keyboard.press("Enter");
+        await page.getByRole("menuitem", { name: "批量操作", exact: true }).press("Enter");
+        await bar.waitFor();
+      };
+      await enterBatch(1);
+      await bar.getByText("已选 1 项", { exact: true }).waitFor();
+      const selectAll = bar.getByRole("checkbox");
+      assert.ok(await selectAll.evaluate(input => input.indeterminate), "one preselected task must produce a mixed select-all state");
+      const firstTask = sidebar.getByRole("checkbox", { name: "选择任务 批量验收任务 01" });
+      assert.equal(await firstTask.isChecked(), true);
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "选择任务 批量验收任务 01");
+      await selectAll.click();
+      await bar.getByText("已选 23 项", { exact: true }).waitFor();
+      const placement = await page.evaluate(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const sidebar = rect(".sidebar");
+        const list = rect(".sidebar__content");
+        const bar = rect(".sidebar__batch-bar");
+        const footer = rect(".sidebar__footer");
+        const controls = [...document.querySelectorAll(".sidebar__batch-bar button")];
+        const labels = controls.filter(button => button.classList.contains("sidebar__batch-action")).map(button => {
+          const content = button.querySelector(".echo-button__content");
+          const text = Array.from(content.childNodes).find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+          if (!text) return 0;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          return range.getClientRects().length;
+        });
+        return {
+          placement: list.bottom <= bar.top + 1 && bar.bottom <= footer.top + 1 && footer.bottom <= sidebar.bottom + 1,
+          controls: controls.every(button => {
+            const item = button.getBoundingClientRect();
+            return item.left >= bar.left - 1 && item.right <= bar.right + 1 && button.clientWidth >= button.scrollWidth;
+          }),
+          labels,
+        };
+      });
+      assert.deepEqual(placement, { placement: true, controls: true, labels: [1, 1, 1] }, `${theme}: narrow sidebar must keep all batch controls inside the panel with single-line labels`);
+      const beforeScroll = await bar.boundingBox();
+      const taskList = sidebar.getByRole("region", { name: "任务列表" });
+      await taskList.evaluate(list => { list.scrollTop = list.scrollHeight; });
+      assert.ok(await taskList.evaluate(list => list.scrollTop > 0), "the task list must remain scrollable during selection");
+      assert.deepEqual(await bar.boundingBox(), beforeScroll, "scrolling the list must keep batch controls in place");
+      await sidebar.screenshot({ path: join(output, `batch-tasks-${theme}-${width}px.png`) });
+
+      const remove = bar.getByRole("button", { name: "永久删除", exact: true });
+      await remove.click();
+      const confirmAll = page.getByRole("alertdialog", { name: "永久删除 23 项任务？" });
+      await confirmAll.getByRole("button", { name: "取消", exact: true }).click();
+      assert.deepEqual(await page.evaluate(() => window.batchTaskCalls), [], "cancelled deletion must leave every task intact");
+      await bar.getByRole("button", { name: "退出批量操作", exact: true }).click();
+      await bar.waitFor({ state: "hidden" });
+      await rowActions(1).evaluate(element => element.scrollIntoView({ block: "nearest" }));
+
+      await enterBatch(1);
+      await bar.getByText("已选 1 项", { exact: true }).waitFor();
+      await bar.getByRole("button", { name: "归档", exact: true }).click();
+      await page.getByRole("dialog", { name: "归档 1 项任务？" }).getByRole("button", { name: "归档", exact: true }).click();
+      await bar.waitFor({ state: "hidden" });
+      await sidebar.locator('[data-session-id="bulk-1"]').waitFor({ state: "detached" });
+
+      await enterBatch(2);
+      await bar.getByRole("button", { name: "永久删除", exact: true }).click();
+      await page.getByRole("alertdialog", { name: "永久删除 1 项任务？" }).getByRole("button", { name: "永久删除", exact: true }).click();
+      await bar.waitFor({ state: "hidden" });
+      await sidebar.locator('[data-session-id="bulk-2"]').waitFor({ state: "detached" });
+      assert.deepEqual(await page.evaluate(() => window.batchTaskCalls), [
+        { command: "agent_set_session_archived", sessionId: "bulk-1" },
+        { command: "agent_delete_session", sessionId: "bulk-2" },
+      ]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  }
+  console.log(`Sidebar batch actions passed in narrow light/dark layouts: row entry, selection, fixed controls, cancelled deletion, archive and delete. Screenshots: ${output}`);
+}
+
+async function verifySessionLayout() {
   for (const theme of ["light", "dark"]) for (const width of [220, 240, 248, 264, 360, 400]) for (const fontSize of [11, 13, 18]) {
     const page = await browser.newPage({ viewport: { width: 1024, height: 1000 } });
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
-    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=sidebar-scroll&variant=short&sessionTimes=1&theme=${theme}`);
+    await page.goto(`${base}&sessionTimes=1&theme=${theme}`);
     await page.locator(".sidebar__conv-time").first().waitFor();
     const settleLayout = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const resizeSidebar = async (width) => {
@@ -187,7 +282,12 @@ try {
     await page.close();
   }
   console.log(`Sidebar session UI passed: readable adaptive rows, approval badges, quiet status dots, accessible tooltips, live updates, timestamps, long titles, pinned project sessions, resizing, keyboard menus and reduced motion at 220/240/248/264/360/400px, 11/13/18px fonts in light/dark themes. Screenshots: ${output}`);
-  }
+}
+
+try {
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
+  await verifyBatchTaskActions();
+  if (!process.argv.includes("--batch-only")) await verifySessionLayout();
 } finally {
   // Close HTTP connections while Chromium exits; pending development requests
   // must not leave either side waiting for the other during teardown.

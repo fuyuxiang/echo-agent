@@ -7,11 +7,17 @@ import { groupPublicSeq } from "./group-presentation";
 import { groupStatus } from "./group-client";
 import { GroupActionButton, openGroupMenu } from "./GroupActions";
 
-export function GroupSidebar({ onOpen, active = false, catalog }: { onOpen: () => void; active?: boolean; catalog?: SidebarCatalogState }) {
+export function GroupSidebar({ onOpen, active = false, catalog, hidden = false }: {
+  onOpen: () => void;
+  active?: boolean;
+  catalog?: SidebarCatalogState;
+  hidden?: boolean;
+}) {
   const groups = useGroupStore(state => state.groups);
   const currentId = useGroupStore(state => state.currentId);
   const read = useGroupStore(state => state.readRevisions);
   const [collapsed, setCollapsed] = useState(false);
+  if (hidden) return null;
   const visible = [...groups].filter(group => !group.archived).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
   if (!visible.length) return null;
   return <section className="sidebar__list-section sidebar__list-section--chats group-sidebar" aria-label="专家团">

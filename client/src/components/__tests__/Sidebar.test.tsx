@@ -56,7 +56,6 @@ describe("Sidebar", () => {
 
   beforeEach(() => {
     localStorage.removeItem(SIDEBAR_MENU_STORAGE_KEY);
-    localStorage.removeItem("echoAgent.groupTasksByWorkspace");
     resetOrgSessionMirror();
     useSessionsStore.setState({ deletedSessionIds: [],
       independent: [],
@@ -92,21 +91,88 @@ describe("Sidebar", () => {
     expect(screen.getByText("第一件任务")).toBeInTheDocument();
   });
 
-  it("按目录归组时保留默认独立任务，批量归档只处理选中的闲置任务", async () => {
+  function enterBatchFromTask(title: string) {
+    fireEvent.click(screen.getByRole("button", { name: `${title}的会话操作` }));
+    fireEvent.click(within(screen.getByRole("menu", { name: `${title} 会话操作` }))
+      .getByRole("menuitem", { name: "批量操作" }));
+    return within(screen.getByRole("group", { name: "批量任务操作" }));
+  }
+
+  it("从任务菜单进入多选，当前任务已选中，全选覆盖当前筛选中可操作的任务", async () => {
+    const now = new Date().toISOString();
+    const onSelect = vi.fn();
+    useSessionsStore.getState().setIndependent([
+      { sessionId: "first", title: "本周已完成", cwd: "/home", status: "completed", updatedAt: now },
+      { sessionId: "second", title: "本周待整理", cwd: "/home", updatedAt: now },
+      { sessionId: "running", title: "正在运行", cwd: "/home", status: "working", updatedAt: now },
+      { sessionId: "asking", title: "等待用户回复", cwd: "/home", status: "awaiting_answer", updatedAt: now },
+      { sessionId: "old", title: "更早的任务", cwd: "/home", updatedAt: "2024-01-01T00:00:00.000Z" },
+    ]);
+    useSessionsStore.getState().setFilterDate("last7days");
+    render(<Sidebar {...base} onSelect={onSelect} />);
+
+    expect(screen.queryByRole("button", { name: "批量管理" })).not.toBeInTheDocument();
+    const bar = enterBatchFromTask("本周已完成");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    const first = screen.getByRole("checkbox", { name: "选择任务 本周已完成" });
+    const second = screen.getByRole("checkbox", { name: "选择任务 本周待整理" });
+    const running = screen.getByRole("checkbox", { name: "选择任务 正在运行" });
+    const asking = screen.getByRole("checkbox", { name: "选择任务 等待用户回复" });
+    expect(first).toBeChecked();
+    expect(second).not.toBeChecked();
+    expect(running).toBeDisabled();
+    expect(asking).toBeDisabled();
+    expect(screen.queryByText("更早的任务")).not.toBeInTheDocument();
+    expect(bar.getByRole("status")).toHaveTextContent("已选 1 项");
+    expect(bar.getByRole("checkbox", { name: "全选可管理项" })).toBePartiallyChecked();
+
+    fireEvent.click(bar.getByRole("checkbox", { name: "全选可管理项" }));
+    expect(first).toBeChecked();
+    expect(second).toBeChecked();
+    expect(running).not.toBeChecked();
+    expect(asking).not.toBeChecked();
+    expect(bar.getByRole("status")).toHaveTextContent("已选 2 项");
+    fireEvent.click(bar.getByRole("checkbox", { name: "取消全选" }));
+    expect(bar.getByRole("status")).toHaveTextContent("已选 0 项");
+    expect(bar.getByRole("button", { name: "归档" })).toBeDisabled();
+    expect(bar.getByRole("button", { name: "永久删除" })).toBeDisabled();
+    expect(bar.getByRole("button", { name: "移入项目" })).toBeDisabled();
+
+    await userEvent.click(screen.getByText("本周待整理"));
+    expect(second).toBeChecked();
+    expect(onSelect).not.toHaveBeenCalled();
+    fireEvent.click(bar.getByRole("button", { name: "退出批量操作" }));
+    expect(screen.queryByRole("group", { name: "批量任务操作" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "本周已完成的会话操作" })).toHaveFocus());
+
+    const reopenedBar = enterBatchFromTask("本周已完成");
+    expect(screen.getByRole("checkbox", { name: "选择任务 本周已完成" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "选择任务 本周待整理" })).not.toBeChecked();
+    fireEvent.keyDown(reopenedBar.getByRole("button", { name: "退出批量操作" }), { key: "Escape" });
+    expect(screen.queryByRole("group", { name: "批量任务操作" })).not.toBeInTheDocument();
+  });
+
+  it("有旧的目录分组偏好时仍平铺任务，批量归档只处理选中的闲置任务", async () => {
     useSessionsStore.getState().setIndependent([
       { sessionId: "done", title: "已结束的任务", cwd: "/projects/design", status: "completed" },
       { sessionId: "working", title: "运行中的任务", cwd: "/projects/design", status: "working" },
       { sessionId: "chat", title: "独立任务", cwd: "/home/Tasks/isolated" },
     ]);
     const onArchiveSession = vi.fn().mockResolvedValue(undefined);
-    render(<Sidebar {...base} defaultWorkspaceCwd="/home" onArchiveSession={onArchiveSession} />);
-    fireEvent.click(screen.getByRole("button", { name: "按工作目录分组" }));
-    expect(within(screen.getByRole("group", { name: "/projects/design" })).getByText("已结束的任务")).toBeVisible();
-    expect(within(screen.getByRole("group", { name: "独立对话" })).getByText("独立任务")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "批量管理" }));
+    localStorage.setItem("echoAgent.groupTasksByWorkspace", "1");
+    try {
+      render(<Sidebar {...base} onArchiveSession={onArchiveSession} />);
+      const tasks = within(screen.getByRole("region", { name: "任务列表" }));
+      expect(tasks.queryByRole("group")).not.toBeInTheDocument();
+      expect(tasks.getByText("已结束的任务")).toBeVisible();
+      expect(tasks.getByText("独立任务")).toBeVisible();
+    } finally {
+      localStorage.removeItem("echoAgent.groupTasksByWorkspace");
+    }
+    const bar = enterBatchFromTask("已结束的任务");
     expect(screen.getByRole("checkbox", { name: "选择任务 运行中的任务" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("checkbox", { name: "选择任务 已结束的任务" }));
-    fireEvent.click(screen.getByRole("button", { name: "归档" }));
+    expect(screen.getByRole("checkbox", { name: "选择任务 已结束的任务" })).toBeChecked();
+    fireEvent.click(bar.getByRole("button", { name: "归档" }));
     expect(onArchiveSession).not.toHaveBeenCalled();
     fireEvent.click(within(screen.getByRole("dialog", { name: "归档 1 项任务？" })).getByRole("button", { name: "归档" }));
     await waitFor(() => expect(onArchiveSession).toHaveBeenCalledExactlyOnceWith("done", true, "/projects/design", true));
@@ -121,7 +187,7 @@ describe("Sidebar", () => {
       automationId: "a", dedupeKey: "automation-terminal:failed", read: false };
     vi.mocked(automationsSnapshot).mockResolvedValueOnce({ automations: [], records });
     vi.mocked(notificationList).mockResolvedValueOnce([failed]);
-    const view = render(<Sidebar {...base} defaultWorkspaceCwd="/home" automationRefreshSignal={1} />);
+    const view = render(<Sidebar {...base} automationRefreshSignal={1} />);
     await userEvent.hover(screen.getByRole("button", { name: /更多/ }));
     const schedule = await screen.findByRole("menuitem", { name: "定时任务" });
     await waitFor(() => expect(schedule).toHaveAttribute("aria-description", "有未读的定时任务失败结果"));
@@ -131,27 +197,58 @@ describe("Sidebar", () => {
     await waitFor(() => expect(schedule).not.toHaveAttribute("aria-description"));
     vi.mocked(automationsSnapshot).mockResolvedValueOnce({ automations: [], records: [{ ...records[0], status: "success" }, records[1]] });
     vi.mocked(notificationList).mockResolvedValueOnce([{ ...failed, id: 2, dedupeKey: "automation-terminal:later" }]);
-    view.rerender(<Sidebar {...base} defaultWorkspaceCwd="/home" automationRefreshSignal={2} />);
+    view.rerender(<Sidebar {...base} automationRefreshSignal={2} />);
     await waitFor(() => expect(schedule).toHaveAttribute("aria-description", "有未读的定时任务完成结果"));
   });
 
   it("重试部分失败的批量删除时跳过已经完成的任务", async () => {
-    vi.mocked(agentDeleteSession).mockClear()
-      .mockResolvedValueOnce({ memorySummariesDeleted: 0 }).mockRejectedValueOnce(new Error("暂时不可写"));
     useSessionsStore.getState().setIndependent([
       { sessionId: "first", title: "第一项", cwd: "/home" },
       { sessionId: "second", title: "第二项", cwd: "/home" },
     ]);
     render(<Sidebar {...base} />);
-    fireEvent.click(screen.getByRole("button", { name: "批量管理" }));
-    fireEvent.click(screen.getByRole("button", { name: "全选可管理项" }));
-    fireEvent.click(screen.getByRole("button", { name: "删除" }));
+    const bar = enterBatchFromTask("第一项");
+    fireEvent.click(bar.getByRole("checkbox", { name: "全选可管理项" }));
+    fireEvent.click(bar.getByRole("button", { name: "永久删除" }));
     const modal = within(screen.getByRole("alertdialog", { name: "永久删除 2 项任务？" }));
+    vi.mocked(agentDeleteSession).mockClear()
+      .mockResolvedValueOnce({ memorySummariesDeleted: 0 }).mockRejectedValueOnce(new Error("暂时不可写"));
     fireEvent.click(modal.getByRole("button", { name: "永久删除" }));
     expect(await modal.findByRole("alert")).toHaveTextContent("已永久删除 1 项，1 项未完成");
     fireEvent.click(modal.getByRole("button", { name: "永久删除" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(vi.mocked(agentDeleteSession).mock.calls.map(([id]) => id)).toEqual(["first", "second", "second"]);
+  });
+
+  it("批量移入项目只关联所选任务并保留各自工作目录", async () => {
+    useSessionsStore.getState().setIndependent([
+      { sessionId: "first", title: "设计任务", cwd: "/design" },
+      { sessionId: "second", title: "测试任务", cwd: "/testing" },
+      { sessionId: "remaining", title: "暂不移入的任务", cwd: "/home" },
+    ]);
+    useProjectsStore.setState({
+      projects: [{
+        id: "project-1", name: "客户项目", cwd: "/project", createdAt: "2026-09-05T00:00:00.000Z",
+        connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [], conversations: [],
+      }],
+    });
+    render(<Sidebar {...base} />);
+    const bar = enterBatchFromTask("设计任务");
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择任务 测试任务" }));
+    fireEvent.click(bar.getByRole("button", { name: "移入项目" }));
+    const dialog = within(screen.getByRole("dialog", { name: "移入项目" }));
+    expect(dialog.getByText(/选择这 2 项任务/)).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("radio", { name: "客户项目" }));
+    fireEvent.click(dialog.getByRole("button", { name: "移入项目" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "移入项目" })).not.toBeInTheDocument());
+    expect(screen.queryByRole("group", { name: "批量任务操作" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "任务列表" })).getByText("暂不移入的任务")).toBeVisible();
+    expect(useProjectsStore.getState().projects[0].conversations.map(item => item.sessionId).sort()).toEqual(["first", "second"]);
+    expect(useSessionsStore.getState().independent).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionId: "first", cwd: "/design" }),
+      expect.objectContaining({ sessionId: "second", cwd: "/testing" }),
+    ]));
   });
 
   it("按工作流顺序渲染导航项", () => {
@@ -777,6 +874,7 @@ describe("Sidebar", () => {
     const menu = screen.getByRole("menu", { name: "过期对话 会话操作" });
     expect(within(menu).getByRole("menuitem", { name: "归档" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "移出项目" })).toBeInTheDocument();
+    expect(within(menu).queryByRole("menuitem", { name: "批量操作" })).not.toBeInTheDocument();
     fireEvent.click(within(menu).getByRole("menuitem", { name: "永久删除" }));
 
     expect(onDeleteSession).not.toHaveBeenCalled();
@@ -997,18 +1095,17 @@ describe("Sidebar", () => {
     trigger.focus();
 
     await user.keyboard("{ArrowUp}");
-    const menu = screen.getByRole("menu", { name: "任务筛选" });
-    const items = within(menu).getAllByRole("menuitemradio");
-    expect(items[items.length - 1]).toHaveFocus();
+    const menu = within(screen.getByRole("menu", { name: "任务筛选" }));
+    expect(menu.getByRole("menuitemradio", { name: "最近 30 天" })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
-    expect(items[0]).toHaveFocus();
+    expect(menu.getByRole("menuitemradio", { name: "全部状态" })).toHaveFocus();
     await user.keyboard("{Escape}");
 
     expect(screen.queryByRole("menu", { name: "任务筛选" })).toBeNull();
     expect(trigger).toHaveFocus();
   });
 
-  it("按菜单分组筛选任务，并可同时重置状态和时间", () => {
+  it("按状态和时间筛选任务，并可同时重置条件", () => {
     const states: [SessionStatus | undefined, string][] = [
       ["working", "执行中的任务"],
       ["planning", "制定计划的任务"],
@@ -1039,6 +1136,7 @@ describe("Sidebar", () => {
     const statuses = within(menu.getByRole("group", { name: "筛选状态" }));
     const dates = within(menu.getByRole("group", { name: "筛选时间" }));
     const reset = menu.getByRole("menuitem", { name: "重置筛选条件" });
+    expect(menu.queryByText("按工作目录分组")).not.toBeInTheDocument();
     expect(statuses.getAllByRole("menuitemradio").map(item => item.textContent)).toEqual(
       ["全部状态", "进行中", "已完成", "失败", "待处理", "规划中"],
     );

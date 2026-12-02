@@ -6,6 +6,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import { ListChecks } from "lucide-react";
 import {
   ArchiveIcon,
   DeleteIcon,
@@ -57,6 +58,7 @@ export interface SessionContextMenuProps {
   onRename?: (sessionId: string, newTitle: string) => void | Promise<void>;
   onDelete?: (sessionId: string) => void;
   onPin?: (sessionId: string, pinned: boolean) => void | Promise<void>;
+  onBatch?: (sessionId: string) => void;
   onArchive?: (sessionId: string, archived: boolean) => void | Promise<void>;
   onMoveToProject?: (sessionId: string) => void;
   onWeixin?: (sessionId: string) => void | Promise<void>;
@@ -79,6 +81,7 @@ export function SessionContextMenu({
   onRename,
   onDelete,
   onPin,
+  onBatch,
   onArchive,
   onMoveToProject,
   onWeixin,
@@ -87,6 +90,7 @@ export function SessionContextMenu({
   const [renaming, setRenaming] = useState(false);
   const [newTitle, setNewTitle] = useState(sessionTitle);
   const [position, setPosition] = useState({ left: x, top: y });
+  const hasBatchAction = Boolean(onBatch);
   const inputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -103,7 +107,7 @@ export function SessionContextMenu({
       Math.min(y, window.innerHeight - rect.height - VIEWPORT_MARGIN),
     );
     setPosition({ left, top });
-  }, [renaming, x, y]);
+  }, [hasBatchAction, renaming, x, y]);
 
   useEffect(() => {
     if (renaming) {
@@ -184,6 +188,12 @@ export function SessionContextMenu({
             <button type="button" role="menuitem" className="context-menu__item" onClick={() => { void onPin(sessionId, !isPinned); onClose(); }}>
               <PinFilledIcon size="sm" />
               <span>{isPinned ? "取消置顶" : "置顶"}</span>
+            </button>
+          )}
+          {onBatch && (
+            <button type="button" role="menuitem" className="context-menu__item" onClick={() => { onBatch(sessionId); onClose(); }}>
+              <ListChecks size={16} aria-hidden="true" />
+              <span>批量操作</span>
             </button>
           )}
           {onArchive && (

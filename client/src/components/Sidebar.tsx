@@ -1,7 +1,7 @@
 import type { SessionHistoryControls } from "@/lib/types";
 import { useState, useCallback, useRef, useEffect, useMemo, useContext, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
-import { FolderClosed, ListChecks, SlidersHorizontal } from "lucide-react";
+import { FolderClosed, GitFork, Minus, SlidersHorizontal } from "lucide-react";
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
 import { useSessionsStore, selectHasFilter, type TaskStatusFilter } from "@/stores/sessions-store";
 import { useProjectsStore } from "@/stores/projects-store";
@@ -25,9 +25,7 @@ import {
 } from "@/lib/agent-client";
 import { AUTOMATION_RECORDS_CHANGED, NOTIFICATION_READ_STATE_CHANGED, unreadAutomationResults } from "@/lib/automation-notifications";
 import type { SessionSummary, SessionStatus } from "@/lib/types";
-import { GitFork } from "lucide-react";
 import { isWaitingForUser } from "@/lib/turn-status";
-import { displayPath } from "@/lib/display-path";
 import {
   EchoNewTaskIcon,
   EchoMoreNavIcon,
@@ -42,6 +40,9 @@ import {
   PinFilledIcon,
   MoreDotsIcon,
   AddIcon,
+  ArchiveIcon,
+  CloseIcon,
+  DeleteIcon,
 } from "@/foundation/components/Icon/icons";
 import { SessionContextMenu } from "./SessionContextMenu";
 import { weixinHandoff } from "@/lib/weixin-client";
@@ -51,6 +52,7 @@ import { GroupSidebar } from "@/features/groups/GroupSidebar";
 import { SidebarMenuCustomizer } from "./SidebarMenuCustomizer";
 import { WindowSidebarNavigation } from "./WindowSidebarNavigation";
 import { SidebarCatalogList, SidebarCatalogMore, useSidebarCatalog } from "./SidebarCatalog";
+import { Button, IconButton } from "./Button";
 
 /** Compact, locale-friendly relative time for the sidebar row tail. */
 function relativeTime(iso: string, now: number): string {
@@ -137,13 +139,6 @@ function canBatchManage(session: SessionSummary) {
     && !isWaitingForUser(status) && !["working", "planning", "pausing", "stopping"].includes(status ?? "");
 }
 
-function taskWorkspaceLabel(cwd: string, managedRoot?: string) {
-  const path = displayPath(cwd).replaceAll("\\", "/").replace(/\/$/, "");
-  const root = managedRoot ? displayPath(managedRoot).replaceAll("\\", "/").replace(/\/$/, "") : undefined;
-  if (!path || root && (path === root || path.startsWith(`${root}/Tasks/`))) return "";
-  return path;
-}
-
 const automationResultLabels: Readonly<Partial<Record<string, string>>> = {
   success: "有未读的定时任务完成结果",
   failed: "有未读的定时任务失败结果",
@@ -198,6 +193,24 @@ function CheckIcon() {
   );
 }
 
+function BatchCheckbox({ checked, mixed = false, disabled, label, onChange }: {
+  checked: boolean;
+  mixed?: boolean;
+  disabled: boolean;
+  label: string;
+  onChange: (checked: boolean) => void;
+}) {
+  const state = checked ? "checked" : mixed ? "mixed" : "unchecked";
+  return <>
+    <input type="checkbox" className="sidebar__batch-checkbox" aria-label={label}
+      ref={input => { if (input) input.indeterminate = mixed; }}
+      checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} />
+    <span className="sidebar__batch-checkbox-mark" aria-hidden="true" data-state={state}>
+      {mixed ? <Minus size={12} /> : checked ? <CheckIcon /> : null}
+    </span>
+  </>;
+}
+
 /** Date preset → start-of-range timestamp (ms). null = no date filter. */
 function getDateStart(date: string | null): number | null {
   if (!date) return null;
@@ -238,7 +251,7 @@ function filterSessions(
   });
 }
 
-/** Dropdown menu with status + date filter sections and a reset button. */
+/** Dropdown with status and date filters. */
 function TaskFilterMenu({
   filterStatus,
   filterDate,
@@ -571,7 +584,6 @@ export function Sidebar({
   onSessionDeleted,
   onRetrySessions,
   sessionHistory,
-  defaultWorkspaceCwd,
   automationRefreshSignal,
   activeNav,
 }: {
@@ -601,7 +613,6 @@ export function Sidebar({
   /** Retry the recoverable session/working-directory catalog load. */
   onRetrySessions?: () => void;
   sessionHistory?: SessionHistoryControls;
-  defaultWorkspaceCwd?: string;
   automationRefreshSignal?: number;
   activeNav: string;
 }) {
@@ -682,7 +693,8 @@ export function Sidebar({
   // Real project entities are the only nodes shown in the 项目 section.
   const projects = useProjectsStore((s) => s.projects);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
-  const catalog = useSidebarCatalog();
+  const [batchMode, setBatchMode] = useState(false);
+  const catalog = useSidebarCatalog(!batchMode);
   const { setActive: setCatalogSection } = catalog;
   const revealProject = useRef<string | null>(null);
 
@@ -763,16 +775,36 @@ export function Sidebar({
     returnFocus?: HTMLElement;
   } | null>(null);
   const [moveDialog, setMoveDialog] = useState<{ session: SessionSummary; batch?: string[]; returnFocus?: HTMLElement } | null>(null);
-  const [batchMode, setBatchMode] = useState(false);
   const [selectedTasks, setSelectedTasks] = useState<ReadonlySet<string>>(new Set());
-  const [groupByWorkspace, setGroupByWorkspace] = useState(() => {
-    try { return localStorage.getItem("echoAgent.groupTasksByWorkspace") === "1"; }
-    catch { return false; }
-  });
+  const batchOriginId = useRef<string>();
+  const batchFocus = useRef<"enter" | "exit">();
+  const batchExitRef = useRef<HTMLButtonElement>(null);
+  const tasksHeadingRef = useRef<HTMLButtonElement>(null);
   const [batchBusy, setBatchBusy] = useState(false);
   const [focusMovedSessionId, setFocusMovedSessionId] = useState<string | null>(null);
   const skipMenuFocusRestoreRef = useRef(false);
   const { requestConfirmation, dialog } = useAppDialog("sidebar-session-actions");
+
+  const exitBatchMode = () => {
+    batchFocus.current = "exit";
+    setSelectedTasks(new Set());
+    setBatchMode(false);
+  };
+
+  useLayoutEffect(() => {
+    const focus = batchFocus.current;
+    if (!focus) return;
+    batchFocus.current = undefined;
+    const rows = sidebarRef.current?.querySelectorAll<HTMLElement>("#sidebar-task-list [data-session-id]");
+    const row = Array.from(rows ?? []).find(item => item.dataset.sessionId === batchOriginId.current && !item.inert);
+    if (focus === "enter") {
+      (row?.querySelector<HTMLInputElement>("input:not(:disabled)") ?? batchExitRef.current)?.focus();
+    } else {
+      const fallback = tasksHeadingRef.current ?? sidebarRef.current?.querySelector<HTMLElement>(".sidebar__nav-item--new-task");
+      (row?.querySelector<HTMLButtonElement>(".sidebar__conv-action") ?? fallback)?.focus();
+      batchOriginId.current = undefined;
+    }
+  }, [batchMode]);
 
   useLayoutEffect(() => {
     if (sidebarLayout?.collapsed || sidebarLayout?.resizing) {
@@ -947,6 +979,7 @@ export function Sidebar({
       await useProjectsStore.getState().moveSessionsToProject(projectId, sessions);
       setSelectedTasks(new Set());
       setBatchMode(false);
+      batchOriginId.current = undefined;
     } else {
       const session = catalog.find((item) => item.sessionId === moveDialog.session.sessionId);
       if (!session || session.hidden || session.archived) throw new Error("该会话已不在任务列表中，请刷新后重试");
@@ -983,15 +1016,46 @@ export function Sidebar({
     });
   }, []);
 
-  // One session row, shared by the 任务 group and 空间 node children.
-  // The selectable surface and action button are siblings. Nesting click-only
-  // spans inside a button made pin/archive unreachable to keyboard users and
-  // produced invalid interactive markup.
+  // A task row becomes a checkbox label in batch mode, so picking a task
+  // anywhere on the row leaves the current conversation open.
   const renderConv = (s: SessionSummary, projectId?: string) => {
     const updated = s.updatedAt ? relativeTime(s.updatedAt, now) : "";
     const sessionTitle = s.title || "未命名会话";
     const description = [sessionTitle, s.status && ACTIVE_STATUS_META[s.status]?.label].filter(Boolean).join(" · ");
     const selecting = batchMode && !projectId;
+    const manageable = selecting && canBatchManage(s);
+    const checked = manageable && selectedTasks.has(s.sessionId);
+    const rowContent = (
+      <span className="sidebar__conv-line">
+        {selecting ? (
+          <BatchCheckbox checked={checked} disabled={!manageable || batchBusy} label={`选择任务 ${sessionTitle}`}
+            onChange={nextChecked => setSelectedTasks(previous => {
+              const next = new Set(previous);
+              if (nextChecked) next.add(s.sessionId);
+              else next.delete(s.sessionId);
+              return next;
+            })} />
+        ) : (s.continuation || s.sessionKind === "fork") ? (
+          <span className="sidebar__conv-leading sidebar__continuation-icon" role="img" aria-label="接续对话"
+            title={s.continuation ? `接续自 ${allSessions.find(row => row.sessionId === s.continuation?.parentSessionId)?.title || s.continuation.parentTitle}` : "接续对话"}><GitFork size={13} aria-hidden="true" /></span>
+        ) : (
+          <span className="sidebar__conv-leading sidebar__conv-type" aria-hidden="true"><FileTextIcon size={15} /></span>
+        )}
+        <span className="sidebar__conv-content">
+          <span className="sidebar__conv-heading">
+            <span className="sidebar__conv-title">{sessionTitle}</span>
+            {s.pinned && <PinFilledIcon size="sm" className="sidebar__conv-pin" />}
+            {s.status !== "awaiting_permission" && <SessionStatusIndicator status={s.status} />}
+          </span>
+          {s.status === "awaiting_permission" && <span className="sidebar__approval-status" role="img" aria-label="等待审批" title={updated ? `等待审批 · ${updated}` : "等待审批"}>等待审批</span>}
+          {/* An actionable state takes precedence over the relative time. */}
+          {updated && s.updatedAt && s.status !== "awaiting_permission" && (
+            <time className="sidebar__conv-time" dateTime={s.updatedAt}
+              title={`最后更新：${new Date(s.updatedAt).toLocaleString("zh-CN", { hour12: false })}`}>{updated}</time>
+          )}
+        </span>
+      </span>
+    );
     return (
       <div
         key={s.sessionId}
@@ -999,35 +1063,21 @@ export function Sidebar({
         data-project-id={projectId}
         className={
           "sidebar__conv" +
-          (s.sessionId === currentSessionId ? " sidebar__conv--active" : "") +
+          (!selecting && s.sessionId === currentSessionId ? " sidebar__conv--active" : "") +
+          (selecting ? " sidebar__conv--selecting" : "") +
+          (checked ? " sidebar__conv--selected" : "") +
           (s.pinned ? " sidebar__conv--pinned" : "")
         }
-        onContextMenu={(e) => handleContextMenu(
+        onContextMenu={selecting ? undefined : (e) => handleContextMenu(
           e,
           s.sessionId,
-          s.title || "未命名会话",
+          sessionTitle,
           s.pinned || false,
           s.archived || false,
           projectId,
         )}
       >
-        {selecting && <input
-          className="sidebar__task-checkbox"
-          type="checkbox"
-          aria-label={`选择任务 ${sessionTitle}`}
-          disabled={batchBusy || !canBatchManage(s)}
-          checked={selectedTasks.has(s.sessionId) && canBatchManage(s)}
-          onChange={event => {
-            const checked = event.target.checked;
-            setSelectedTasks(previous => {
-              const next = new Set(previous);
-              if (checked) next.add(s.sessionId);
-              else next.delete(s.sessionId);
-              return next;
-            });
-          }}
-        />}
-        <button
+        {selecting ? <label className="sidebar__conv-select" title={description}>{rowContent}</label> : <button
           type="button"
           onClick={() => onSelect(s.sessionId, s.cwd)}
           title={description}
@@ -1035,29 +1085,8 @@ export function Sidebar({
           aria-current={s.sessionId === currentSessionId ? "page" : undefined}
           className="sidebar__conv-select"
         >
-          <span className="sidebar__conv-line">
-            {(s.continuation || s.sessionKind === "fork") ? <span className="sidebar__conv-leading sidebar__continuation-icon" role="img" aria-label="接续对话"
-              title={s.continuation ? `接续自 ${allSessions.find(row => row.sessionId === s.continuation?.parentSessionId)?.title || s.continuation.parentTitle}` : "接续对话"}><GitFork size={13} aria-hidden="true" /></span>
-              : <span className="sidebar__conv-leading sidebar__conv-type" aria-hidden="true"><FileTextIcon size={15} /></span>}
-            <span className="sidebar__conv-content">
-              <span className="sidebar__conv-heading">
-                <span className="sidebar__conv-title">{sessionTitle}</span>
-                {s.pinned && <PinFilledIcon size="sm" className="sidebar__conv-pin" />}
-                {s.status !== "awaiting_permission" && <SessionStatusIndicator status={s.status} />}
-              </span>
-              {s.status === "awaiting_permission" && <span className="sidebar__approval-status" role="img" aria-label="等待审批" title={updated ? `等待审批 · ${updated}` : "等待审批"}>等待审批</span>}
-              {/* The actionable state takes precedence over relative time. The
-                  timestamp stays in the accessible row label and hover hint. */}
-              {updated && s.updatedAt && s.status !== "awaiting_permission" && (
-                <time
-                  className="sidebar__conv-time"
-                  dateTime={s.updatedAt}
-                  title={`最后更新：${new Date(s.updatedAt).toLocaleString("zh-CN", { hour12: false })}`}
-                >{updated}</time>
-              )}
-            </span>
-          </span>
-        </button>
+          {rowContent}
+        </button>}
         {!selecting && <button
           type="button"
           className="sidebar__conv-action"
@@ -1108,18 +1137,26 @@ export function Sidebar({
     () => filterSessions(taskSessions, filterStatus, filterDate),
     [taskSessions, filterStatus, filterDate],
   );
-  const selectableTasks = filteredIndependent.filter(canBatchManage);
+  const selectableTasks = useMemo(() => filteredIndependent.filter(canBatchManage), [filteredIndependent]);
   const batchSelection = selectableTasks.filter(session => selectedTasks.has(session.sessionId));
+  useEffect(() => {
+    if (!batchMode) return;
+    setSelectedTasks(previous => {
+      const next = new Set(selectableTasks.filter(session => previous.has(session.sessionId)).map(session => session.sessionId));
+      return next.size === previous.size ? previous : next;
+    });
+  }, [batchMode, selectableTasks]);
+
+  const startBatchMode = (sessionId: string) => {
+    if (!selectableTasks.some(session => session.sessionId === sessionId)) return;
+    skipMenuFocusRestoreRef.current = true;
+    batchOriginId.current = sessionId;
+    batchFocus.current = "enter";
+    setSelectedTasks(new Set([sessionId]));
+    setBatchMode(true);
+  };
+
   const sortedTasks = sortPinnedFirst(filteredIndependent);
-  const workspaceGroups = new Map<string, SessionSummary[]>();
-  if (groupByWorkspace) {
-    for (const session of sortedTasks) {
-      const workspace = taskWorkspaceLabel(session.cwd, defaultWorkspaceCwd);
-      const group = workspaceGroups.get(workspace);
-      if (group) group.push(session);
-      else workspaceGroups.set(workspace, [session]);
-    }
-  }
   const allSelected = selectableTasks.length > 0 && batchSelection.length === selectableTasks.length;
   const requestBatchAction = (action: "archive" | "delete", returnFocus: HTMLElement) => {
     const remove = action === "delete";
@@ -1129,7 +1166,9 @@ export function Sidebar({
     const done = new Set<string>();
     requestConfirmation({
       title: `${label} ${selected.length} 项任务？`,
-      description: remove ? "所选任务的对话记录和自动生成的会话摘要将永久删除。项目资产和工作区原始文件会保留。" : "任务会从侧边栏移除。可在设置的任务管理中恢复。",
+      description: remove
+        ? "所选任务的对话记录和自动生成的会话摘要将永久删除。项目资产和工作区原始文件会保留。"
+        : "任务会从侧边栏移除。可在「设置 → 数据管理 → 已归档会话」中恢复。",
       confirmLabel: label,
       danger: remove,
       returnFocus,
@@ -1151,11 +1190,11 @@ export function Sidebar({
               failures.push(`${item.title || "未命名会话"}：${String(error).replace(/^Error:\s*/, "")}`);
             }
           }
-          setSelectedTasks(previous => new Set([...previous].filter(id => !done.has(id))));
           if (failures.length) {
+            setSelectedTasks(previous => new Set([...previous].filter(id => !done.has(id))));
             throw new Error(`已${label} ${done.size} 项，${failures.length} 项未完成。\n${failures.slice(0, 5).join("\n")}`);
           }
-          setBatchMode(false);
+          exitBatchMode();
           onToast?.(`已${label} ${done.size} 项任务`);
         } finally {
           setBatchBusy(false);
@@ -1166,6 +1205,9 @@ export function Sidebar({
   const scopedIndependentCount = taskSessions.filter((session) => !session.archived).length;
   const showEmptyTaskState = scopedIndependentCount === 0 && projects.length === 0
     && !sessionsLoading && !sessionsError && !hasFilter;
+  const taskCount = <span title={sessionHistory?.hasMore ? "已加载的任务数量" : undefined}>
+    任务 ({hasFilter ? `${filteredIndependent.length}/${scopedIndependentCount}` : scopedIndependentCount})
+  </span>;
 
   const searchShortcut = useShortcut("search");
   const toggleShortcut = useShortcut("sidebar");
@@ -1234,7 +1276,14 @@ export function Sidebar({
       onNewTask={onNewSession}
       onOpenSearch={onOpenSearch}
     />}
-    <aside id="app-sidebar" ref={sidebarRef} className="sidebar" aria-hidden={sidebarLayout?.collapsed || undefined}>
+    <aside id="app-sidebar" ref={sidebarRef} className="sidebar" aria-hidden={sidebarLayout?.collapsed || undefined}
+      onKeyDown={event => {
+        if (!batchMode || batchBusy || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing
+          || !event.currentTarget.contains(event.target as Node)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        exitBatchMode();
+      }}>
       {registerWindowNavigation ? (
         <button type="button" className="sidebar__task-search" onClick={onOpenSearch} aria-label="搜索全部任务"
           data-tip={shortcutHint("搜索全部任务", searchShortcut)}>
@@ -1311,7 +1360,8 @@ export function Sidebar({
         onSave={next => setMenuLayout(saveSidebarMenuLayout(next))}
         onClose={() => setCustomizingMenu(false)} />}
 
-      <div ref={catalog.ref} className="sidebar__content" data-catalog-ready={Object.keys(catalog.previews).length ? "" : undefined}>
+      <div ref={catalog.ref} className={`sidebar__content${batchMode ? " sidebar__content--batch" : ""}`}
+        data-catalog-ready={!batchMode && Object.keys(catalog.previews).length ? "" : undefined}>
         {sessionsError && (
           <div className="sidebar__empty" role="alert">
             <span>会话目录加载失败：{sessionsError}</span>
@@ -1328,8 +1378,9 @@ export function Sidebar({
           </div>
         )}
         <div className="sidebar__list-section sidebar__list-section--tasks">
-        {(!showEmptyTaskState || registerWindowNavigation) && <div className="sidebar__section-head">
-          <button
+        {(!showEmptyTaskState || registerWindowNavigation || batchMode) && <div className="sidebar__section-head">
+          {batchMode ? <div className="sidebar__section-label sidebar__section-label--static">{taskCount}</div> : <button
+            ref={tasksHeadingRef}
             type="button"
             className="sidebar__section-label"
             aria-expanded={tasksOpen}
@@ -1339,44 +1390,17 @@ export function Sidebar({
               setTasksOpen(!tasksOpen);
             }}
           >
-            <span title={sessionHistory?.hasMore ? "已加载的任务数量" : undefined}>
-              任务 ({hasFilter ? `${filteredIndependent.length}/${scopedIndependentCount}` : scopedIndependentCount})
-            </span>
+            {taskCount}
             <ChevronDownIcon
               size="sm"
               className={"sidebar__chevron" + (tasksOpen ? "" : " sidebar__chevron--collapsed")}
             />
-          </button>
-          {tasksOpen && <SidebarCatalogMore section="tasks" catalog={catalog} inHeading />}
+          </button>}
+          {tasksOpen && !batchMode && <SidebarCatalogMore section="tasks" catalog={catalog} inHeading />}
           {registerWindowNavigation && taskFilter}
         </div>}
-        {tasksOpen && scopedIndependentCount > 0 && <div className="sidebar__task-tools">
-          <button type="button" className="sidebar__task-tool" aria-pressed={groupByWorkspace} onClick={() => {
-            const next = !groupByWorkspace;
-            setGroupByWorkspace(next);
-            try { localStorage.setItem("echoAgent.groupTasksByWorkspace", next ? "1" : "0"); }
-            catch { /* The current view remains usable when preferences cannot be saved. */ }
-          }}><FolderClosed size={13} aria-hidden="true" />按工作目录分组</button>
-          <button type="button" className="sidebar__task-tool" aria-pressed={batchMode} disabled={batchBusy} onClick={() => {
-            setBatchMode(!batchMode);
-            setSelectedTasks(new Set());
-          }}><ListChecks size={14} aria-hidden="true" />{batchMode ? "完成管理" : "批量管理"}</button>
-        </div>}
-        {tasksOpen && batchMode && <div className="sidebar__task-tools sidebar__task-tools--batch" aria-label="批量任务操作" role="group">
-          <button type="button" className="sidebar__task-tool" disabled={!selectableTasks.length || batchBusy}
-            onClick={() => setSelectedTasks(allSelected ? new Set() : new Set(selectableTasks.map(session => session.sessionId)))}>
-            {allSelected ? "取消全选" : "全选可管理项"}
-          </button>
-          <span role="status">已选 {batchSelection.length} 项</span>
-          <button type="button" className="sidebar__task-tool" disabled={!batchSelection.length || batchBusy}
-            onClick={event => requestBatchAction("archive", event.currentTarget)}>归档</button>
-          <button type="button" className="sidebar__task-tool" disabled={!batchSelection.length || batchBusy}
-            onClick={event => setMoveDialog({ session: batchSelection[0], batch: batchSelection.map(session => session.sessionId), returnFocus: event.currentTarget })}>移入项目</button>
-          <button type="button" className="sidebar__task-tool sidebar__task-tool--danger" disabled={!batchSelection.length || batchBusy}
-            onClick={event => requestBatchAction("delete", event.currentTarget)}>删除</button>
-        </div>}
         {(tasksOpen || (!registerWindowNavigation && showEmptyTaskState)) && (
-          <SidebarCatalogList section="tasks" catalog={catalog} label="任务列表">
+          <SidebarCatalogList section="tasks" catalog={catalog} label="任务列表" alwaysExpanded={batchMode}>
             {filteredIndependent.length === 0 && scopedIndependentCount > 0 && (
               <div className="sidebar__empty sidebar__empty--filter">{sessionHistory?.hasMore ? "已加载历史中没有匹配的任务" : "无匹配筛选条件的任务"}</div>
             )}
@@ -1385,21 +1409,14 @@ export function Sidebar({
                 {sessionHistory?.hasMore ? "已加载历史中暂无任务" : showEmptyTaskState ? <strong>暂无任务</strong> : "暂无任务"}
               </div>
             )}
-            {groupByWorkspace ? [...workspaceGroups].map(([path, sessions]) =>
-              <div key={path} role="group" aria-label={path || "独立对话"} data-catalog-task-group>
-                <div className="sidebar__task-workspace" title={path || undefined}>
-                  {path && <FolderClosed size={13} aria-hidden="true" />}
-                  {path.split("/").filter(Boolean).pop() || "独立对话"}
-                </div>
-                {sessions.map(session => renderConv(session))}
-              </div>) : sortedTasks.map((session) => renderConv(session))}
+            {sortedTasks.map(session => renderConv(session))}
           </SidebarCatalogList>
         )}
         {tasksOpen && sessionHistory?.hasMore && (
           <button type="button" className="sidebar__catalog-more sidebar__history-load"
             disabled={sessionHistory.loading || sessionsLoading}
             onClick={() => {
-              setCatalogSection("tasks");
+              if (!batchMode) setCatalogSection("tasks");
               sessionHistory.loadMore();
             }}>
             {sessionHistory.loading ? "正在加载历史…" : "加载更多历史"}
@@ -1415,7 +1432,7 @@ export function Sidebar({
         </div>
 
         {/* 项目分组: 仅展示真实项目实体。 */}
-        {projects.length > 0 && <div className="sidebar__list-section sidebar__list-section--projects">
+        {!batchMode && projects.length > 0 && <div className="sidebar__list-section sidebar__list-section--projects">
         <div className="sidebar__section-head">
         <button
           type="button"
@@ -1515,10 +1532,36 @@ export function Sidebar({
         </div>}
         <GroupSidebar
           catalog={catalog}
+          hidden={batchMode}
           active={activeNav === "专家团"}
           onOpen={() => onNavigate("专家团")}
         />
       </div>
+
+      {batchMode && <div className="sidebar__batch-bar" role="group" aria-label="批量任务操作">
+        <div className="sidebar__batch-header">
+          <label className="sidebar__batch-selection">
+            <BatchCheckbox checked={allSelected} mixed={!allSelected && batchSelection.length > 0}
+              label={allSelected ? "取消全选" : "全选可管理项"} disabled={!selectableTasks.length || batchBusy}
+              onChange={checked => setSelectedTasks(checked ? new Set(selectableTasks.map(session => session.sessionId)) : new Set())} />
+            <span>全选</span>
+            <span className="sidebar__batch-count" role="status">已选 {batchSelection.length} 项</span>
+          </label>
+          <IconButton ref={batchExitRef} className="sidebar__batch-close" label="退出批量操作" title="退出批量操作 (Esc)"
+            disabled={batchBusy} onClick={exitBatchMode}><CloseIcon size="sm" /></IconButton>
+        </div>
+        <div className="sidebar__batch-actions">
+          <Button size="compact" className="sidebar__batch-action" disabled={!batchSelection.length || batchBusy}
+            onClick={event => requestBatchAction("archive", event.currentTarget)}><ArchiveIcon size="sm" />归档</Button>
+          <Button size="compact" variant="danger" className="sidebar__batch-action" aria-label="永久删除" disabled={!batchSelection.length || batchBusy}
+            onClick={event => requestBatchAction("delete", event.currentTarget)}><DeleteIcon size="sm" />删除</Button>
+          <Button size="compact" variant="ghost" className="sidebar__batch-action sidebar__batch-action--secondary"
+            disabled={!batchSelection.length || batchBusy}
+            onClick={event => setMoveDialog({ session: batchSelection[0], batch: batchSelection.map(session => session.sessionId), returnFocus: event.currentTarget })}>
+            <FolderClosed size={15} aria-hidden="true" />移入项目
+          </Button>
+        </div>
+      </div>}
 
       <div className="sidebar__footer">
         <button
@@ -1558,6 +1601,8 @@ export function Sidebar({
           onRename={handleRename}
           onDelete={requestDeleteSession}
           onPin={handlePin}
+          onBatch={!batchMode && !contextMenu.projectId && selectableTasks.some(session => session.sessionId === contextMenu.sessionId)
+            ? startBatchMode : undefined}
           onArchive={handleArchive}
           onDetach={contextMenu.projectId
             ? (sessionId) => detachFromProject(contextMenu.projectId!, sessionId)
