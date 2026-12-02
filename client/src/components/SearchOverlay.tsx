@@ -1,14 +1,25 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Search, X, Clock, FileText } from "lucide-react";
+import { FileText, MessageCircle, Search, UsersRound, X } from "lucide-react";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useGroupStore } from "@/features/groups/group-store";
 import { agentFindSessionSummary, sessionSearchPage } from "@/lib/agent-client";
 import type { SearchHit, SessionSummary } from "@/lib/types";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { TrayActionCancelled } from "@/lib/desktop-tray-connection";
+import { isManagedTaskWorkspace, shortWorkspacePath } from "@/lib/display-path";
 
 const FULL_TEXT_PAGE_SIZE = 30;
 const MAX_AUTO_SEARCH_PAGES = 5;
+
+function SearchWorkspace({ cwd, homeCwd }: { cwd?: string; homeCwd?: string }) {
+  const label = cwd ? (isManagedTaskWorkspace(cwd, homeCwd) ? "自动工作区" : shortWorkspacePath(cwd)) : "默认工作区";
+  return (
+    <>
+      <span className="conversation-search-modal__item-cwd" title={cwd} aria-hidden={cwd ? true : undefined}>{label}</span>
+      {cwd && <span className="sr-only">{cwd}</span>}
+    </>
+  );
+}
 
 /**
  * Session search overlay — now powered by EchoAgent's FTS5 full-text index.
@@ -37,11 +48,13 @@ export function SearchOverlay({
   // The local catalog already spans every historical working directory.
   const independent = useSessionsStore((s) => s.independent);
   const deletedSessionIds = useSessionsStore((s) => s.deletedSessionIds);
+  const homeCwd = useSessionsStore((s) => s.homeCwd);
   const groups = useGroupStore(state => state.groups);
   // Archive means leaving active work surfaces. Archived content is searched
   // and managed exclusively in Settings > Archived until it is restored.
   const sessions = independent.filter((session) => !session.archived && !session.hidden);
   const [query, setQuery] = useState("");
+  const hasQuery = query.trim().length > 0;
   const matchingGroups = onSelectGroup ? groups.filter(group => !group.archived
     && (!query.trim() || group.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
     .sort((a, b) => b.updatedAt - a.updatedAt) : [];
@@ -285,11 +298,8 @@ export function SearchOverlay({
       }}
     >
       <div className="conversation-search-modal">
-        <div className="conversation-search-modal__heading">
-          <strong>查找任务</strong><span>跨工作区 · {onSelectGroup ? "会话与专家团" : "会话标题与内容"}</span>
-        </div>
         <div className="conversation-search-modal__input-wrapper">
-          <Search size={16} strokeWidth={1.75} className="conversation-search-modal__icon" />
+          <Search size={18} strokeWidth={1.75} className="conversation-search-modal__icon" aria-hidden="true" />
           <input
             ref={inputRef}
             data-modal-initial-focus
@@ -324,22 +334,6 @@ export function SearchOverlay({
 
         <div className="conversation-search-modal__body">
           {openingId && <div className="conversation-search-modal__count" role="status">正在打开…</div>}
-          {matchingGroups.length > 0 && <>
-            <div className="conversation-search-modal__count">专家团 ({matchingGroups.length})</div>
-            <ul className="conversation-search-modal__list">
-              {matchingGroups.slice(0, groupLimit).map(group => <li key={group.id}>
-                <button type="button" className="conversation-search-modal__item" title={group.name} disabled={openingId !== null}
-                  data-result-key={`group:${group.id}`}
-                  onClick={() => void openGroup(group.id)}>
-                  <Clock size={14} strokeWidth={1.75} className="conversation-search-modal__item-icon" />
-                  <span className="conversation-search-modal__item-body"><span className="conversation-search-modal__item-title">{group.name}</span>{" "}
-                    <span className="conversation-search-modal__item-cwd" title={group.cwd}>{group.cwd || "默认工作区"}</span></span>
-                </button>
-              </li>)}
-            </ul>
-            {matchingGroups.length > groupLimit && <button type="button" className="conversation-search-modal__more" disabled={openingId !== null}
-              onClick={() => setGroupLimit(value => value + 30)}>显示更多专家团（还有 {matchingGroups.length - groupLimit} 项）</button>}
-          </>}
           {failedOpen && (
             <div className="conversation-search-modal__error" role="alert">
               <div>打开失败：{failedOpen.message}</div>
@@ -357,9 +351,9 @@ export function SearchOverlay({
           )}
           {localOnly.length > 0 && (
             <>
-              <div className="conversation-search-modal__count">
-                本地会话 ({localOnly.length})
-              </div>
+              <h2 className="conversation-search-modal__count">
+                {hasQuery ? "任务标题匹配" : "最近任务"}
+              </h2>
               <ul className="conversation-search-modal__list">
                 {localOnly.slice(0, localLimit).map((s) => (
                   <li key={s.sessionId}>
@@ -371,15 +365,14 @@ export function SearchOverlay({
                       disabled={openingId !== null}
                       title={s.title}
                     >
-                      <Clock
-                        size={14}
+                      <MessageCircle
+                        size={16}
                         strokeWidth={1.75}
                         className="conversation-search-modal__item-icon"
+                        aria-hidden="true"
                       />
-                      <span className="conversation-search-modal__item-body">
-                        <span className="conversation-search-modal__item-title">{s.title || "未命名任务"}</span>{" "}
-                        <span className="conversation-search-modal__item-cwd" title={s.cwd}>{s.cwd || "默认工作区"}</span>
-                      </span>
+                      <span className="conversation-search-modal__item-title">{s.title || "未命名任务"}</span>{" "}
+                      <SearchWorkspace cwd={s.cwd} homeCwd={homeCwd} />
                     </button>
                   </li>
                 ))}
@@ -391,9 +384,9 @@ export function SearchOverlay({
 
           {visibleRemoteHits.length > 0 && (
             <>
-              <div className="conversation-search-modal__count">
-                全文检索结果 ({visibleRemoteHits.length})
-              </div>
+              <h2 className="conversation-search-modal__count">
+                全文检索结果
+              </h2>
               <ul className="conversation-search-modal__list">
                 {visibleRemoteHits.map((h) => (
                   <li key={h.sessionId}>
@@ -406,31 +399,45 @@ export function SearchOverlay({
                       title={h.cwd ?? h.sessionId}
                     >
                       <FileText
-                        size={14}
+                        size={16}
                         strokeWidth={1.75}
                         className="conversation-search-modal__item-icon"
+                        aria-hidden="true"
                       />
-                      <div className="conversation-search-modal__item-body">
-                        <div className="conversation-search-modal__item-title">
+                      <span className="conversation-search-modal__item-body">
+                        <span className="conversation-search-modal__item-title">
                           {h.title || h.sessionId.slice(0, 8)}
-                        </div>
+                        </span>
                         {h.snippet && (
-                          <div className="conversation-search-modal__item-snippet">
+                          <span className="conversation-search-modal__item-snippet">
                             {h.snippet}
-                          </div>
+                          </span>
                         )}
-                        {h.cwd && (
-                          <div className="conversation-search-modal__item-cwd">
-                            {h.cwd}
-                          </div>
-                        )}
-                      </div>
+                      </span>
+                      {h.cwd && <SearchWorkspace cwd={h.cwd} homeCwd={homeCwd} />}
                     </button>
                   </li>
                 ))}
               </ul>
             </>
           )}
+
+          {matchingGroups.length > 0 && <>
+            <h2 className="conversation-search-modal__count">{hasQuery ? "专家团" : "最近专家团"}</h2>
+            <ul className="conversation-search-modal__list">
+              {matchingGroups.slice(0, groupLimit).map(group => <li key={group.id}>
+                <button type="button" className="conversation-search-modal__item" title={group.name} disabled={openingId !== null}
+                  data-result-key={`group:${group.id}`}
+                  onClick={() => void openGroup(group.id)}>
+                  <UsersRound size={16} strokeWidth={1.75} className="conversation-search-modal__item-icon" aria-hidden="true" />
+                  <span className="conversation-search-modal__item-title">{group.name}</span>{" "}
+                  <SearchWorkspace cwd={group.cwd} homeCwd={homeCwd} />
+                </button>
+              </li>)}
+            </ul>
+            {matchingGroups.length > groupLimit && <button type="button" className="conversation-search-modal__more" disabled={openingId !== null}
+              onClick={() => setGroupLimit(value => value + 30)}>显示更多专家团（还有 {matchingGroups.length - groupLimit} 项）</button>}
+          </>}
 
           {indexBootstrapping && (
             <div className="conversation-search-modal__count" role="status">
@@ -452,7 +459,7 @@ export function SearchOverlay({
             localOnly.length === 0 &&
             matchingGroups.length === 0 &&
             visibleRemoteHits.length === 0 &&
-            query.trim().length > 0 && (
+            hasQuery && (
               <div className="conversation-search-modal__empty">
                 没有匹配的会话
               </div>
@@ -463,13 +470,12 @@ export function SearchOverlay({
             localOnly.length === 0 &&
             matchingGroups.length === 0 &&
             remoteHits.length === 0 &&
-            query.trim().length === 0 && (
-              <div className="conversation-search-modal__count">
-                输入关键词，搜索历史任务的标题和内容。
+            !hasQuery && (
+              <div className="conversation-search-modal__empty">
+                暂无最近任务
               </div>
             )}
         </div>
-        <div className="conversation-search-modal__footer">↑ ↓ 选择 · Enter 打开 · Esc 关闭<span>已归档记录可在设置中恢复</span></div>
       </div>
     </div>
   );

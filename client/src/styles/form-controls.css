@@ -184,7 +184,7 @@ select.form-control {
     .org-memory, .org-document-modal, .meeting-panel, .conversation-search-modal,
     .create-colleague-dialog, .about-dialog, .feedback-dialog, .update-dialog, .trust-dialog,
     .capability-page, .placeholder-page, .project-page, .pd-page)
-  :is(button, input, select, textarea, a, summary, [role="button"], [tabindex]):not(:where(.markdown-body *, .md-content *, [contenteditable="true"], .echo-composer__input, .msg__inline-edit-input)):focus-visible {
+  :is(button, input, select, textarea, a, summary, [role="button"], [tabindex]):not(:where(.markdown-body *, .md-content *, [contenteditable="true"], .echo-composer__input, .msg__inline-edit-input, .conversation-search-modal__input)):focus-visible {
   outline: 2px solid var(--echo-focus-ring);
   outline-offset: 2px;
 }

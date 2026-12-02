@@ -140,16 +140,6 @@
   text-overflow: ellipsis;
 }
 
-.sidebar__task-search kbd {
-  margin-inline-start: auto;
-  padding-inline: 4px;
-  border: 1px solid var(--echo-border-default);
-  border-radius: 4px;
-  font: inherit;
-  font-size: .6875rem;
-  white-space: nowrap;
-}
-
 .window-sidebar-navigation .main-topbar__btn:focus-visible,
 .sidebar__task-search:focus-visible,
 .sidebar__section-action.task-filter-trigger:focus-visible {
