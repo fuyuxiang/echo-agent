@@ -247,6 +247,7 @@ async def bootstrap(
         # Release the concurrency slot only when the whole turn reaches a terminal
         # state (decision d), not merely after the inbound publish.
         task_manager.add_terminal_listener(task_dispatcher._on_task_terminal)
+        agent.set_clarification_attempt_listener(task_dispatcher.release_attempt)
 
         # Plugin system — discover and activate plugins
         from echo_agent.plugins.manager import PluginManager

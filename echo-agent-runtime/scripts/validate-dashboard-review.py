@@ -28,6 +28,7 @@ async def main(output: Path) -> None:
     root = Path(__file__).resolve().parents[1]
     workspace = Path(tempfile.mkdtemp(prefix="workspace-", dir=output))
     model_calls = 0
+    board_gate = asyncio.Event()
 
     async def completion(request: web.Request) -> web.Response:
         nonlocal model_calls
@@ -39,6 +40,15 @@ async def main(output: Path) -> None:
         marker = next((value for value in ("UI_MEMORY_OLD_681", "UI_MEMORY_CURRENT_927", "UI_MEMORY_AUTOMATIC_426")
                        if isinstance(user, str) and value in user), "")
         tool_call = None
+        if isinstance(user, str) and "UI_BOARD_ANSWER_V1" in user:
+            reply = "UI_BOARD_RESULT_V1"
+        elif isinstance(user, str) and "UI_BOARD_RUN_V1" in user:
+            await asyncio.wait_for(board_gate.wait(), timeout=45)
+            tool_call = {"id": "ask-board", "type": "function", "function": {
+                "name": "clarify", "arguments": json.dumps({
+                    "question": "Which option should this task use?",
+                    "options": ["UI_BOARD_ANSWER_V1", "Use the default"],
+                })}}
         if marker and body["messages"][-1]["role"] != "tool":
             tool_call = {"id": "memory-" + uuid.uuid4().hex, "type": "function", "function": {
                 "name": "memory", "arguments": json.dumps({
@@ -59,6 +69,12 @@ async def main(output: Path) -> None:
 
     model_app = web.Application()
     model_app.router.add_post("/v1/chat/completions", completion)
+
+    async def finish_board_run(_request: web.Request) -> web.Response:
+        board_gate.set()
+        return web.Response(status=204)
+
+    model_app.router.add_post("/test/finish-board-run", finish_board_run)
     model_runner = web.AppRunner(model_app)
     await model_runner.setup()
     model_site = web.TCPSite(model_runner, "127.0.0.1", 0)
@@ -103,7 +119,8 @@ async def main(output: Path) -> None:
             await asyncio.sleep(.1)
         base = f"http://127.0.0.1:{json.loads(endpoint.read_text())['port']}"
         browser_env = {**environment, "ECHO_UI_BASE_URL": base, "ECHO_UI_TOKEN": admin,
-                       "ECHO_UI_READER_TOKEN": reader, "ECHO_UI_OUTPUT": str(output)}
+                       "ECHO_UI_READER_TOKEN": reader, "ECHO_UI_OUTPUT": str(output),
+                       "ECHO_UI_BOARD_RELEASE_URL": f"http://127.0.0.1:{model_port}/test/finish-board-run"}
         for script in ("validate-gateway-web.mjs", "validate-dashboard-review.mjs"):
             browser_process = await asyncio.create_subprocess_exec("node", str(root / "scripts" / script),
                 cwd=root, env=browser_env)

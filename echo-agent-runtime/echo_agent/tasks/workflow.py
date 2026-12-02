@@ -186,7 +186,7 @@ class WorkflowEngine:
         await self.advance(task.workflow_id)
 
     @_serialized
-    async def claim_step(self, task_id: str):
+    async def claim_step(self, task_id: str, event_id: str = "", **execution: Any):
         """Atomically fence dispatch against workflow pause/cancel/advance."""
         task = await self._tasks.get(task_id)
         if task is None:
@@ -194,6 +194,8 @@ class WorkflowEngine:
         workflow = await self.get(task.workflow_id)
         if workflow is None or workflow.status != WorkflowStatus.RUNNING:
             return None
+        if event_id:
+            return await self._tasks.claim_queued(task_id, event_id, **execution)
         return await self._tasks.transition(task_id, TaskStatus.RUNNING)
 
     @_serialized

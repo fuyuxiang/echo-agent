@@ -13,10 +13,20 @@ const browser=await chromium.launch({headless:true,...(process.env.ECHO_UI_BROWS
 const context=await browser.newContext({locale:'en-US',viewport:{width:1440,height:1000}}),page=await context.newPage();
 const errors=[],checks=[],layouts=[];page.on('pageerror',error=>errors.push(String(error)));
 let networkBlocked=false,rejectNextSocket=false;const sockets=[];
+let deferSessions=false, sendSessionsSubscription;
 await page.routeWebSocket('**/ws/dashboard',ws=>{
  if(networkBlocked){ws.close({code:1001,reason:'review offline'});return;}
  if(rejectNextSocket){ws.onMessage(message=>{if(JSON.parse(String(message)).type==='auth'){ws.send(JSON.stringify({type:'auth_error'}));ws.close();}});return;}
- sockets.push(ws);ws.connectToServer();
+ sockets.push(ws);
+ const server=ws.connectToServer();
+ ws.onMessage(message=>{
+  const frame=JSON.parse(String(message));
+  if(deferSessions && frame.type==='subscribe' && frame.channels.includes('sessions')){
+   sendSessionsSubscription=()=>server.send(message);
+   return;
+  }
+  server.send(message);
+ });
 });
 const api=await browser.newContext({extraHTTPHeaders:{Authorization:'Bearer '+admin}});
 const prefix=(await (await api.request.get(base+'/meta')).json()).api_prefix;
@@ -68,7 +78,64 @@ try{
  const created=await api.request.post(base+prefix+'/tasks',{data:{title:'UI task created while offline'}});assert.equal(created.status(),201);
  await page.screenshot({path:output+'/screenshots/offline.png',fullPage:true});networkBlocked=false;await context.setOffline(false);
  await page.getByText('UI task created while offline',{exact:true}).waitFor({timeout:20000});checks.push('visible disconnect and reconnect snapshot repair');
- await page.getByRole('button',{name:'View task details: UI review task',exact:true}).click();await page.getByRole('dialog').waitFor();await page.keyboard.press('Escape');assert.equal(await page.getByRole('dialog').count(),0);checks.push('task drawer opens and Escape closes it');
+ await page.getByRole('button',{name:'View task details: UI review task',exact:true}).click();await page.getByRole('dialog').waitFor();await page.keyboard.press('Escape');await page.getByRole('dialog').waitFor({state:'hidden'});checks.push('task drawer opens and Escape closes it');
+ if (process.env.ECHO_UI_BOARD_RELEASE_URL) {
+  await page.getByPlaceholder('New task…').fill('UI_BOARD_RUN_V1');
+  await page.getByRole('button', {name: 'Create', exact: true}).click();
+  await page.getByRole('button', {name: 'View task details: UI_BOARD_RUN_V1', exact: true}).click();
+  const drawer = page.getByRole('dialog');
+  await drawer.getByRole('button', {name: 'Start (hand to Agent)', exact: true}).click();
+  deferSessions = true;
+  await drawer.getByRole('link', {name: 'View session and runs'}).click();
+  await page.waitForURL(url => url.pathname === '/sessions' && url.searchParams.get('session')?.startsWith('task:'));
+  const session = new URL(page.url()).searchParams.get('session');
+  const active = page.getByLabel('Active runs');
+  await active.getByText('Running', {exact: true}).waitFor();
+  const released = await page.request.post(process.env.ECHO_UI_BOARD_RELEASE_URL);
+  assert.equal(released.status(), 204);
+  await page.waitForFunction(async ({url, token}) => {
+   const response = await fetch(url, {headers: {Authorization: 'Bearer '+token}});
+   return response.ok && (await response.json()).turns.some(
+    turn => turn.status === 'incomplete' && turn.error === 'awaiting_clarification'
+   );
+  }, {url: base+prefix+'/sessions/'+encodeURIComponent(session)+'/turns', token: admin});
+  assert.equal(typeof sendSessionsSubscription, 'function');
+  deferSessions = false;
+  sendSessionsSubscription();
+  await active.waitFor({state: 'hidden'});
+  await page.getByText('Run history', {exact: true}).click();
+  await page.getByText('Asked for more information', {exact: true}).waitFor();
+  await page.getByRole('link', {name: 'Open task to answer', exact: true}).click();
+  await drawer.getByRole('button', {name: 'UI_BOARD_ANSWER_V1', exact: true}).click();
+  await drawer.getByRole('button', {name: 'Submit and continue', exact: true}).click();
+  await drawer.getByRole('link', {name: 'View session and runs'}).click();
+  await page.getByText(/UI_BOARD_RESULT_V1/).waitFor({timeout: 12000});
+  await page.getByText('Run history', {exact: true}).click();
+  await page.getByText('Completed', {exact: true}).waitFor();
+  checks.push('late session subscription restores the clarification; answering on the board resumes the same session');
+ }
+ const linkedTitle = 'UI task on another board';
+ const linkedCreated = await api.request.post(base + prefix + '/tasks', {
+  data: {title: linkedTitle, board_id: 'validation-board'},
+ });
+ assert.equal(linkedCreated.status(), 201);
+ const {task: linkedTask} = await linkedCreated.json();
+ await page.goto(base + '/kanban?task=' + encodeURIComponent(linkedTask.id));
+ const linkedDrawer = page.getByRole('dialog', {name: linkedTitle, exact: true});
+ await linkedDrawer.getByText('Inbox', {exact: true}).waitFor();
+ await page.waitForLoadState('networkidle');
+ assert.equal(await page.getByRole('button', {name: 'View task details: ' + linkedTitle, exact: true}).count(), 0);
+ await page.screenshot({path: output + '/screenshots/kanban-linked-task.png', fullPage: true});
+ const linkedCancelled = await api.request.post(base + prefix + '/tasks/' + linkedTask.id + '/transition', {
+  data: {to: 'cancelled'},
+ });
+ assert.equal(linkedCancelled.status(), 200);
+ await linkedDrawer.getByText('Cancelled', {exact: true}).waitFor();
+ await page.keyboard.press('Escape');
+ await linkedDrawer.waitFor({state: 'hidden'});
+ await page.waitForURL(url => url.pathname === '/kanban' && !url.searchParams.has('task'));
+ checks.push('a task on another board opens by URL, updates live, and stays off the default board');
+
  const longTitle='UI_LONG_TITLE_'+ 'x'.repeat(180);const longTask=await api.request.post(base+prefix+'/tasks',{data:{title:longTitle,description:'UI_LONG_TEXT_'+ 'description '.repeat(100)}});assert.equal(longTask.status(),201);
  await page.goto(base+'/knowledge');const longName='UI_LONG_PATH_'+ 'x'.repeat(160)+'.md';
  await page.locator('input[type=file]').setInputFiles([{name:longName,mimeType:'text/markdown',buffer:Buffer.from('UI document body')},{name:'rejected.exe',mimeType:'application/octet-stream',buffer:Buffer.from('unsupported')}]);

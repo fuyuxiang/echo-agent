@@ -88,6 +88,18 @@ class TaskRecord:
     lease_until_ms: int | None = None
     attempt_id: str = ""
     version: int = 0
+    dispatch_after_ms: int = 0
+
+    def clarification_reply(self) -> tuple[str, dict[str, Any]] | None:
+        response = self.metadata.get("_clarification_response")
+        if not isinstance(response, dict):
+            return None
+        answer, question = response.get("answer"), response.get("question")
+        if (isinstance(answer, str) and isinstance(question, dict)
+                and isinstance(question.get("question"), str) and isinstance(question.get("id"), str)
+                and (question.get("options") is None or isinstance(question["options"], list))):
+            return answer, question
+        return None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -105,6 +117,7 @@ class TaskRecord:
             "metadata": self.metadata,
             "owner_id": self.owner_id, "lease_until_ms": self.lease_until_ms,
             "attempt_id": self.attempt_id, "version": self.version,
+            "dispatch_after_ms": self.dispatch_after_ms,
         }
 
     @classmethod
@@ -129,6 +142,7 @@ class TaskRecord:
             lease_until_ms=d.get("lease_until_ms"),
             attempt_id=d.get("attempt_id", ""),
             version=d.get("version", 0),
+            dispatch_after_ms=d.get("dispatch_after_ms", 0),
         )
 
 

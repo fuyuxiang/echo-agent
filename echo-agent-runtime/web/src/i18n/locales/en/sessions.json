@@ -16,5 +16,29 @@
   "resetSuccess": "Session reset",
   "resetFailed": "Reset failed",
   "turnCount": "{{count}} recent turn records",
-  "turnLedger": "Turn execution ledger"
+  "turnLedger": "Run history",
+  "activeTurns": "Active runs",
+  "queuedRuns_one": "{{count}} run queued",
+  "queuedRuns_other": "{{count}} runs queued",
+  "queuedAtLeast_one": "At least {{count}} run queued",
+  "queuedAtLeast_other": "At least {{count}} runs queued",
+  "moreActiveRuns": "More runs are active.",
+  "viewTask": "View task details",
+  "answerOnBoard": "Open task to answer",
+  "taskQueued": "Task queued",
+  "taskDispatchRetry": "Task queued for another dispatch attempt",
+  "taskHistoryEmpty": "This task has no conversation history yet.",
+  "clarificationAsked": "Asked for more information",
+  "currentTool": "Tool: {{name}}",
+  "turnsFailed": "Run history could not load. Refresh to try again.",
+  "status": {
+    "accepted": "Queued",
+    "running": "Running",
+    "waiting_approval": "Waiting for approval",
+    "waiting_clarification": "Waiting for more information",
+    "completed": "Completed",
+    "incomplete": "Incomplete",
+    "failed": "Failed",
+    "interrupted": "Interrupted"
+  }
 }

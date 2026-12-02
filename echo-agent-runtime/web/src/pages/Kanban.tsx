@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useSearchParams } from "react-router";
 import {
   DndContext,
   DragEndEvent,
@@ -17,10 +18,12 @@ import {
   PRIMARY_COLUMNS,
   ARCHIVED_COLUMNS,
   statusMeta,
+  isDefaultBoard,
   TaskCard,
   canTransition,
 } from "../stores/kanban";
 import { useWsSubscribe } from "../hooks/use-ws";
+import { useApi } from "../hooks/use-api";
 import { useIsAdmin } from "../stores/capabilities";
 import { toast } from "../stores/toast";
 import { TaskDetailDrawer } from "../components/TaskDetailDrawer";
@@ -29,13 +32,22 @@ import { Plus, X, RotateCcw, Check, Undo2, Play } from "lucide-react";
 
 export function Kanban() {
   const { t } = useTranslation(["kanban", "common"]);
-  const { tasks, loading, loaded, fetchError, fetchTasks, transitionTask, createTask, updateLocal, addLocal } = useKanbanStore();
+  const {
+    tasks, loading, loaded, fetchError, fetchTasks, transitionTask, createTask, upsertTask, setLinkedTask,
+  } = useKanbanStore();
   const [newTitle, setNewTitle] = useState("");
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
   const [showArchived, setShowArchived] = useState(false);
   const [draggingFrom, setDraggingFrom] = useState<string | null>(null);
-  const [detailId, setDetailId] = useState<string | null>(null);
+  const [params, setParams] = useSearchParams();
+  const detailId = params.get("task");
+  const setDetailId = (id: string | null) => setParams(current => {
+    const next = new URLSearchParams(current);
+    if (id) next.set("task", id);
+    else next.delete("task");
+    return next;
+  }, { replace: true });
   // Board writes (create / transition / retry / delete) are admin-guarded
   // server-side: creating a task enqueues agent work, and a transition can
   // interrupt a running turn. Probe the scope so a read-only token sees a
@@ -51,33 +63,39 @@ export function Kanban() {
     useSensor(KeyboardSensor),
   );
 
-  useEffect(() => { fetchTasks(); }, [fetchTasks]);
+  useEffect(() => { void fetchTasks(); }, [fetchTasks]);
+  useEffect(() => {
+    setLinkedTask(detailId);
+    return () => setLinkedTask(null);
+  }, [detailId, setLinkedTask]);
 
-  // 实时同步:后端每次任务状态变更(create/transition/update)都会经 TaskManager
-  // 通过 dashboard WS 广播,这里订阅 tasks 频道把变更并入本地——覆盖后台自动执行
-  // (dispatcher 写 running、Agent 写 success/failed)与多端操作,不再需要手动刷新。
-  // payload 是后端权威的完整任务记录(task.to_dict()),直接合并即可。
+  const boardTasks = tasks.filter(isDefaultBoard);
+  const detailTask = detailId ? tasks.find(task => task.id === detailId) : undefined;
+  const linkedPath = detailId && (!detailTask || !isDefaultBoard(detailTask))
+    ? `/tasks/${encodeURIComponent(detailId)}` : null;
+  const linkedTask = useApi<{ task: TaskCard }>(linkedPath, false);
+  const linkedRecord = linkedTask.data?.task;
+  useEffect(() => {
+    if (linkedRecord && linkedRecord.id === detailId) upsertTask(linkedRecord);
+  }, [detailId, linkedRecord, upsertTask]);
+
   useWsSubscribe(
     ["tasks"],
     (ev) => {
-      if (ev.type === "dashboard_reconnected") { void fetchTasks(); return; }
       const task = ev.payload as TaskCard;
-      if (!task || !task.id) return;
-      if (task.board_id && task.board_id !== "default") return;
-      if (ev.type === "task_created") addLocal(task);
-      else updateLocal(task.id, task); // transitioned / updated
+      if (task?.id) upsertTask(task);
     },
-    ["task_created", "task_transitioned", "task_updated", "dashboard_reconnected"],
+    ["task_created", "task_transitioned", "task_updated"],
+    () => {
+      void fetchTasks();
+      if (linkedPath) void linkedTask.refetch();
+    },
   );
 
   const columns = useMemo(
     () => (showArchived ? [...PRIMARY_COLUMNS, ...ARCHIVED_COLUMNS] : [...PRIMARY_COLUMNS]),
     [showArchived],
   );
-
-  // 抽屉里显示的是 store 中的实时记录:WS 推来状态变化时详情面板同步更新。
-  // 任务被删除(id 不在列表里)时抽屉自动关闭,不会留一个空壳。
-  const detailTask = detailId ? tasks.find((t) => t.id === detailId) ?? null : null;
 
   const handleDragStart = (event: DragStartEvent) => {
     const task = tasks.find((t) => t.id === event.active.id);
@@ -112,12 +130,7 @@ export function Kanban() {
       );
       return;
     }
-    const previousStatus = task.status;
-    updateLocal(taskId, { status: targetColumn }); // 乐观更新
-    transitionTask(taskId, targetColumn).catch((error) => {
-      if (error instanceof DOMException && error.name === "AbortError") return;
-      updateLocal(taskId, { status: previousStatus }); // 失败回滚
-    });
+    void transitionTask(taskId, targetColumn).catch(() => {});
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -137,64 +150,70 @@ export function Kanban() {
 
   // 只有首屏(还没成功拉取过)才整页显示加载态。此前 loading 一置位就 return,
   // 会卸载整个 DndContext——任何一次 refetch 都让看板闪一下,拖拽状态也随之丢失。
-  if (!loaded && loading) return <div className="p-8 text-center text-gray-500">{t("loading")}</div>;
-  if (!loaded && !loading && fetchError) return (
-    <div className="p-8 text-center space-y-3">
-      <p className="text-red-600 text-sm">{fetchError}</p>
-      <button onClick={fetchTasks} className="text-blue-600 hover:underline text-sm">{t("common:retry")}</button>
-    </div>
-  );
-
   return (
     <div className="h-full flex flex-col">
-      <form onSubmit={handleCreate} className="flex gap-2 mb-2">
-        <input
-          value={newTitle}
-          onChange={(e) => setNewTitle(e.target.value)}
-          placeholder={t("newPlaceholder")}
-          disabled={!canWrite || creating}
-          className="border rounded px-3 py-1.5 flex-1 disabled:bg-gray-100 disabled:cursor-not-allowed"
-        />
-        <button
-          type="submit"
-          disabled={!canWrite || creating}
-          aria-busy={creating}
-          title={canWrite ? undefined : t("common:adminOnly")}
-          className="bg-blue-600 text-white px-3 py-1.5 rounded flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          <Plus size={16} /> {t(creating ? "creating" : "create")}
-        </button>
-      </form>
+      {!loaded && loading && <div className="p-8 text-center text-gray-500">{t("loading")}</div>}
+      {!loaded && !loading && fetchError && <div className="p-8 text-center space-y-3">
+        <p className="text-red-600 text-sm">{fetchError}</p>
+        <button onClick={fetchTasks} className="text-blue-600 hover:underline text-sm">{t("common:retry")}</button>
+      </div>}
+      {(loaded || (!loading && !fetchError)) && <>
+        <form onSubmit={handleCreate} className="flex gap-2 mb-2">
+          <input
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+            placeholder={t("newPlaceholder")}
+            disabled={!canWrite || creating}
+            className="border rounded px-3 py-1.5 flex-1 disabled:bg-gray-100 disabled:cursor-not-allowed"
+          />
+          <button
+            type="submit"
+            disabled={!canWrite || creating}
+            aria-busy={creating}
+            title={canWrite ? undefined : t("common:adminOnly")}
+            className="bg-blue-600 text-white px-3 py-1.5 rounded flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Plus size={16} /> {t(creating ? "creating" : "create")}
+          </button>
+        </form>
 
-      {!canWrite && (
-        <div className="bg-amber-50 text-amber-700 rounded-lg px-4 py-2 text-sm mb-2">
-          {t("common:adminOnly")}
+        {!canWrite && (
+          <div className="bg-amber-50 text-amber-700 rounded-lg px-4 py-2 text-sm mb-2">
+            {t("common:adminOnly")}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between mb-3 text-xs text-gray-500">
+          <span>{t("autoClaimHint")}</span>
+          <label className="flex items-center gap-1 cursor-pointer select-none">
+            <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+            {t("showArchived")}
+          </label>
         </div>
-      )}
 
-      <div className="flex items-center justify-between mb-3 text-xs text-gray-500">
-        <span>{t("autoClaimHint")}</span>
-        <label className="flex items-center gap-1 cursor-pointer select-none">
-          <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
-          {t("showArchived")}
-        </label>
-      </div>
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+          <div className="flex gap-3 flex-1 overflow-x-auto">
+            {columns.map((col) => (
+              <KanbanColumn
+                key={col}
+                status={col}
+                tasks={boardTasks.filter((t) => t.status === col)}
+                draggingFrom={draggingFrom}
+                onOpenDetail={setDetailId}
+              />
+            ))}
+          </div>
+        </DndContext>
+      </>}
 
-      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
-        <div className="flex gap-3 flex-1 overflow-x-auto">
-          {columns.map((col) => (
-            <KanbanColumn
-              key={col}
-              status={col}
-              tasks={tasks.filter((t) => t.status === col)}
-              draggingFrom={draggingFrom}
-              onOpenDetail={setDetailId}
-            />
-          ))}
-        </div>
-      </DndContext>
-
-      {detailTask && <TaskDetailDrawer task={detailTask} onClose={() => setDetailId(null)} />}
+      {detailTask && <TaskDetailDrawer key={detailTask.id} task={detailTask} onClose={() => setDetailId(null)} />}
+      {detailId && !detailTask && <div className="mt-2 flex gap-2 text-sm">
+        <span role="status">{t(linkedTask.error ? "detail.linkUnavailable" : "detail.linkLoading")}</span>
+        {linkedTask.error && <button onClick={() => void linkedTask.refetch()} className="text-blue-700 hover:underline">
+          {t("common:retry")}
+        </button>}
+        <button onClick={() => setDetailId(null)} className="text-gray-700 hover:underline">{t("common:cancel")}</button>
+      </div>}
     </div>
   );
 }
@@ -251,33 +270,25 @@ function KanbanColumn({
   );
 }
 
-// 卡片操作:全部走既有 transition 接口(后端已暴露)。transitionTask 内部已在失败时
-// 弹 error toast 并 re-throw,这里只负责乐观更新、回滚与成功提示,不重复弹错。
 function useCardActions(task: TaskCard) {
-  const { transitionTask, retryTask, updateLocal } = useKanbanStore();
+  const { transitionTask, retryTask } = useKanbanStore();
 
   const run = async (to: string, okMsg: string) => {
-    const prev = task.status;
-    updateLocal(task.id, { status: to }); // 乐观更新
     try {
       await transitionTask(task.id, to);
       toast.success(okMsg);
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return;
-      updateLocal(task.id, { status: prev }); // 失败回滚(错误提示已由 transitionTask 弹出)
+    } catch {
+      // The store has reconciled the optimistic update and reported the error.
     }
   };
 
   // 重试走专用 retry 端点(递增 retry_count + 校验 max_retries),不走通用 transition。
   const doRetry = async () => {
-    const prev = task.status;
-    updateLocal(task.id, { status: "queued" }); // 乐观更新
     try {
       await retryTask(task.id);
       toast.success(i18n.t("kanban:toast.requeued"));
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return;
-      updateLocal(task.id, { status: prev }); // 失败回滚(错误提示已由 retryTask 弹出)
+    } catch {
+      // The store has reconciled the optimistic update and reported the error.
     }
   };
 

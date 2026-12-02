@@ -266,3 +266,31 @@ def test_new_owner_id_is_unique_hex():
     a, b = new_owner_id(), new_owner_id()
     assert a != b
     assert len(a) == 32 and all(c in "0123456789abcdef" for c in a)
+
+
+@pytest.mark.asyncio
+async def test_lease_renewal_retries_a_concurrent_description_edit(tmp_path, monkeypatch):
+    storage = SQLiteBackend(tmp_path / "runtime.db")
+    await storage.initialize()
+    manager = TaskManager(storage)
+    try:
+        task = await manager.create("running task")
+        await manager.transition(task.id, TaskStatus.QUEUED)
+        claimed = await manager.claim_queued(
+            task.id, "event", owner_id="owner", attempt_id="attempt", lease_ttl_ms=1000,
+        )
+        persist = storage.cas_store_task
+
+        async def edit_before_first_renewal(task_id, data, expected_version):
+            monkeypatch.setattr(storage, "cas_store_task", persist)
+            await manager.update(task_id, description="edited during renewal")
+            return await persist(task_id, data, expected_version)
+
+        monkeypatch.setattr(storage, "cas_store_task", edit_before_first_renewal)
+        assert await manager.renew_lease(task.id, "owner", 60_000) is True
+        current = await manager.get(task.id)
+        assert current.description == "edited during renewal"
+        assert current.attempt_id == "attempt"
+        assert current.lease_until_ms > claimed.lease_until_ms
+    finally:
+        await storage.close()

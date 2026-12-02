@@ -65,6 +65,14 @@ echo-agent gateway --config /absolute/path/echo-agent.yaml --workspace /srv/echo
 
 容器构建和运行模板见 [deploy/README.md](deploy/README.md)。
 
+## 提交和查看任务
+
+Gateway 启动后，可在 `/playground` 或通过 `echo-agent cli` 提交第一条消息。模型不可用时，先运行 `echo-agent setup doctor` 检查配置和服务。
+
+在 Dashboard 看板新建任务后，打开详情并选择「开始执行(交给 Agent)」。执行槽可用时，Runtime 按优先级数字从大到小挑选候选任务，同级按创建时间从早到晚挑选。同批任务并发认领，实际开始时间可能不同。排队时可修改标题和说明，Runtime 认领时读取最新保存的内容。
+
+任务详情中的「查看会话与运行记录」可打开该次任务的会话，查看当前工具、等待状态和结果。会话提示「等待补充信息」时，选择「打开任务并回答」。提交后，任务排队并在同一会话中继续。取消正在执行的任务会请求停止该轮，已经执行的外部操作需要按实际结果核验。定时任务的生成结果及送达状态可在 Cron 运行历史查看。
+
 ## 构建与验证
 
 ```bash

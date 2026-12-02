@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router";
 import { X, Pencil, Ban, Play, RotateCcw, Check, Undo2 } from "lucide-react";
 import { relativeTime, fullTimestamp } from "../lib/datetime";
-import { statusMeta, useKanbanStore, canTransition, type TaskCard } from "../stores/kanban";
+import { statusMeta, useKanbanStore, canTransition, pendingTaskQuestion, type TaskCard } from "../stores/kanban";
 import { useIsAdmin } from "../stores/capabilities";
 import { useConfirm } from "../components/ConfirmDialog";
 import { toast, runMutation } from "../stores/toast";
@@ -15,7 +16,7 @@ import { apiFetch } from "../lib/api";
  */
 export function TaskDetailDrawer({ task, onClose }: { task: TaskCard; onClose: () => void }) {
   const { t } = useTranslation(["kanban", "common"]);
-  const { editTask, transitionTask, retryTask, updateLocal } = useKanbanStore();
+  const { editTask, transitionTask, retryTask, upsertTask } = useKanbanStore();
   const confirm = useConfirm();
   const canWrite = useIsAdmin() !== false;
   const detail = task;
@@ -25,7 +26,7 @@ export function TaskDetailDrawer({ task, onClose }: { task: TaskCard; onClose: (
   const [saving, setSaving] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [answer, setAnswer] = useState("");
-  const question = detail.metadata?._clarification as { id?: string; channel?: string; options?: unknown[] } | undefined;
+  const question = pendingTaskQuestion(detail);
   const choices = Array.isArray(question?.options) ? question.options.flatMap(option => {
     if (typeof option === "string") return [{ label: option, answer: option }];
     if (option && typeof option === "object" && "value" in option && option.value != null) {
@@ -35,18 +36,16 @@ export function TaskDetailDrawer({ task, onClose }: { task: TaskCard; onClose: (
     }
     return [];
   }) : [];
-  const awaitingAnswer = detail.status === "blocked" && detail.metadata?._awaiting_clarification === true
-    && question?.channel === "task" && typeof question.id === "string";
   useEffect(() => setAnswer(""), [detail.id, question?.id]);
   const submitAnswer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!answer.trim() || actionBusy || !awaitingAnswer) return;
+    if (!answer.trim() || actionBusy || !question) return;
     setActionBusy(true);
     await runMutation(async () => {
       const result = await apiFetch<{ task: TaskCard }>(`/tasks/${encodeURIComponent(detail.id)}/clarification`, {
         method: "POST", body: JSON.stringify({ question_id: question.id, answer: answer.trim() }),
       });
-      updateLocal(detail.id, result.task);
+      upsertTask(result.task);
       setAnswer("");
     }, { success: t("detail.answerQueued"), error: t("detail.answerFailed") });
     setActionBusy(false);
@@ -107,26 +106,27 @@ export function TaskDetailDrawer({ task, onClose }: { task: TaskCard; onClose: (
   const canCancel = canTransition(detail.status, "cancelled");
 
   const runTransition = async (status: string, success: string) => {
-    const previous = detail.status;
     setActionBusy(true);
-    updateLocal(detail.id, { status });
     try {
       await transitionTask(detail.id, status);
       toast.success(success);
-    } catch (error) {
-      if (!(error instanceof DOMException && error.name === "AbortError")) updateLocal(detail.id, { status: previous });
+    } catch {
+      // The store has reconciled the optimistic update and reported the error.
+    } finally {
+      setActionBusy(false);
     }
-    finally { setActionBusy(false); }
   };
 
   const runRetry = async () => {
-    const previous = detail.status;
-    setActionBusy(true); updateLocal(detail.id, { status: "queued" });
-    try { await retryTask(detail.id); toast.success(t("toast.requeued")); }
-    catch (error) {
-      if (!(error instanceof DOMException && error.name === "AbortError")) updateLocal(detail.id, { status: previous });
+    setActionBusy(true);
+    try {
+      await retryTask(detail.id);
+      toast.success(t("toast.requeued"));
+    } catch {
+      // The store has reconciled the optimistic update and reported the error.
+    } finally {
+      setActionBusy(false);
     }
-    finally { setActionBusy(false); }
   };
 
   const doCancel = async () => {
@@ -137,15 +137,15 @@ export function TaskDetailDrawer({ task, onClose }: { task: TaskCard; onClose: (
       destructive: true,
     });
     if (!confirmed) return;
-    const prev = detail.status;
-    updateLocal(detail.id, { status: "cancelled" });
+    setActionBusy(true);
     try {
       await transitionTask(detail.id, "cancelled");
       toast.success(t("toast.cancelled"));
       onClose();
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return;
-      updateLocal(detail.id, { status: prev }); // error toast already raised
+    } catch {
+      // The store has reconciled the optimistic update and reported the error.
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -174,6 +174,7 @@ export function TaskDetailDrawer({ task, onClose }: { task: TaskCard; onClose: (
             {canCancel && canWrite && (
               <button
                 onClick={doCancel}
+                disabled={actionBusy}
                 aria-label={t("detail.cancelTask")}
                 title={t("detail.cancelTask")}
                 className="p-1 rounded text-red-500 hover:bg-red-50"
@@ -198,6 +199,12 @@ export function TaskDetailDrawer({ task, onClose }: { task: TaskCard; onClose: (
           {detail.labels?.map((l) => (
             <span key={l} className="bg-blue-100 text-blue-700 px-1.5 rounded">{l}</span>
           ))}
+          {detail.session_id && canWrite && (
+            <Link className="text-blue-700 hover:underline"
+              to={`/sessions?session=${encodeURIComponent(detail.session_id)}&task=${encodeURIComponent(detail.id)}`}>
+              {t("detail.viewRun")}
+            </Link>
+          )}
         </div>
 
         {!editing && canWrite && ["pending", "failed", "review"].includes(detail.status) && (
@@ -219,6 +226,7 @@ export function TaskDetailDrawer({ task, onClose }: { task: TaskCard; onClose: (
 
         {editing ? (
           <form onSubmit={save} className="space-y-2 border rounded p-3">
+            {detail.status === "running" && <p className="text-xs text-gray-600">{t("detail.runningEditHint")}</p>}
             <label className="block text-xs text-gray-500">
               {t("detail.titleField")}
               <input
@@ -287,9 +295,12 @@ export function TaskDetailDrawer({ task, onClose }: { task: TaskCard; onClose: (
         )}
 
         <Field label={t("detail.result")} value={detail.result} mono />
+        {detail.status === "queued" && !!detail.dispatch_after_ms && <p role="status" className="text-sm text-gray-600">
+          {t("detail.dispatchRetry")}
+        </p>}
         <Field label={t("detail.error")} value={detail.error} mono tone="error" />
         <Field label={t("detail.blockedReason")} value={detail.blocked_reason} />
-        {awaitingAnswer && canWrite && <form onSubmit={submitAnswer} className="space-y-2 rounded border border-blue-200 bg-blue-50 p-3">
+        {question && canWrite && <form onSubmit={submitAnswer} className="space-y-2 rounded border border-blue-200 bg-blue-50 p-3">
           <p className="text-sm text-blue-800">{t("detail.answerHint")}</p>
           {choices.length > 0 && <div className="flex flex-wrap gap-2">
             {choices.map((option, index) => <button key={index} type="button" disabled={actionBusy}

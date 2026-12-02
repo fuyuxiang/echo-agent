@@ -562,6 +562,26 @@ class TurnRunStore:
         )
         return [self._decode(row) for row in rows]
 
+    async def list_session_with_active(
+        self, session_key: str, *, limit: int,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+        """Read both windows from the same SQLite snapshot."""
+        rows = await self._storage.fetch_sql(
+            "WITH recent AS (SELECT *, 0 AS active_window FROM turn_runs WHERE session_key=? "
+            "ORDER BY created_at DESC, event_id LIMIT ?), "
+            "active AS (SELECT *, 1 AS active_window FROM turn_runs WHERE session_key=? "
+            "AND status NOT IN ('completed','incomplete','failed','interrupted') "
+            "ORDER BY (status='accepted'), created_at, event_id LIMIT ?) "
+            "SELECT * FROM recent UNION ALL SELECT * FROM active",
+            (session_key, limit, session_key, limit + 1),
+        )
+        recent, active = [], []
+        for row in rows:
+            decoded = self._decode(row)
+            window = active if decoded.pop("active_window") else recent
+            window.append(decoded)
+        return recent, active[:limit], len(active) > limit
+
     async def latest(self, session_key: str) -> dict[str, Any] | None:
         rows = await self.list_session(session_key, limit=1)
         return rows[0] if rows else None

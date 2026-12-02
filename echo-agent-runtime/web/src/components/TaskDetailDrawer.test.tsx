@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { TaskDetailDrawer } from "./TaskDetailDrawer";
 import { ConfirmProvider } from "./ConfirmDialog";
 import * as api from "../lib/api";
@@ -40,9 +41,9 @@ function mockApi(t: TaskCard) {
 
 function renderDrawer(t: TaskCard, onClose = vi.fn()) {
   render(
-    <ConfirmProvider>
+    <MemoryRouter><ConfirmProvider>
       <TaskDetailDrawer task={t} onClose={onClose} />
-    </ConfirmProvider>,
+    </ConfirmProvider></MemoryRouter>,
   );
   return onClose;
 }

@@ -11,7 +11,7 @@ import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from loguru import logger
 
@@ -541,6 +541,7 @@ class AgentLoop:
         # Retained for the dashboard task API (gateway/api/tasks.py); previously
         # only forwarded into tool discovery and never held on the instance.
         self._task_manager = task_manager
+        self._release_clarification_attempt: Callable[[str, str], None] | None = None
         # Retained so the REST transition endpoint can advance workflows after
         # a terminal task transition — the same closing-the-loop hook TaskTool got.
         self._workflow_engine = workflow_engine
@@ -877,6 +878,9 @@ class AgentLoop:
     def workflow_engine(self) -> Any:
         """WorkflowEngine for DAG advance on task completion; None when unwired."""
         return self._workflow_engine
+
+    def set_clarification_attempt_listener(self, listener: Callable[[str, str], None]) -> None:
+        self._release_clarification_attempt = listener
 
     @property
     def turn_runs(self) -> Any:
@@ -1988,6 +1992,11 @@ class AgentLoop:
                         response_text=response_text,
                         error=result.termination_reason,
                     )
+                    if result.termination_reason == "awaiting_clarification" and event.channel == "task":
+                        release = self._release_clarification_attempt
+                        if release is not None:
+                            release(str(event.metadata.get("task_id") or ""),
+                                    str(event.metadata.get("task_attempt_id") or ""))
                 else:
                     await self._record_cron_outcome(event, "completed")
                     task_result = {"response_text": response_text} if event.metadata.get("task_id") else {}

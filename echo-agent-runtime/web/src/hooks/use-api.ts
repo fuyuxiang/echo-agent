@@ -19,7 +19,7 @@ import { dashboardWS } from "../lib/ws";
  * component unmounts, preventing race conditions where a slow response from a
  * previous path overwrites fresh data.
  */
-export function useApi<T>(path: string | null) {
+export function useApi<T>(path: string | null, refreshOnReconnect = true) {
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(path !== null);
   const [error, setError] = useState<string | null>(null);
@@ -53,9 +53,10 @@ export function useApi<T>(path: string | null) {
 
   useEffect(() => {
     refetch();
-    const stop = dashboardWS.on("dashboard_reconnected", () => { void refetch(); });
-    return () => { stop(); abortRef.current?.abort(); };
-  }, [refetch]);
+    const stop = refreshOnReconnect
+      ? dashboardWS.on("dashboard_reconnected", () => { void refetch(); }) : undefined;
+    return () => { stop?.(); abortRef.current?.abort(); };
+  }, [refetch, refreshOnReconnect]);
 
   return { data, loading, error, refetch };
 }

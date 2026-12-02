@@ -5,7 +5,9 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer, TestClient
 
 from echo_agent.gateway.api.sessions import SessionsAPI
+from echo_agent.agent.turn_run_store import TurnRunStore
 from echo_agent.session.manager import Session
+from echo_agent.storage.sqlite import SQLiteBackend
 
 
 @pytest.fixture
@@ -285,9 +287,40 @@ async def test_turn_status_endpoints_use_durable_store(mock_server, api):
 
         resp = await client.get("/api/v1/sessions/cli%3Alocal/turns?limit=1")
         assert resp.status == 200
-        assert (await resp.json())["turns"][0]["event_id"] == "e1"
+        assert await resp.json() == {"turns": [{"event_id": "e1", "status": "incomplete"}], "total": 1}
     store.get.assert_awaited_once_with("e1")
     store.list_session.assert_awaited_once_with("cli:local", limit=1)
+
+
+@pytest.mark.asyncio
+async def test_active_turns_remain_visible_outside_recent_history(mock_server, api, tmp_path):
+    backend = SQLiteBackend(tmp_path / "active.db")
+    await backend.initialize()
+    try:
+        store = TurnRunStore(backend)
+        await store.accept("waiting", "cli:local")
+        await store.mark_activity("waiting", status="waiting_approval", current_tool="example")
+        await store.accept("queued-a", "cli:local")
+        await store.accept("queued-b", "cli:local")
+        await store.accept("other-session", "cli:other")
+        mock_server._agent_loop = MagicMock(turn_runs=store)
+        app = web.Application()
+        app.router.add_get("/api/v1/sessions/{key}/turns", api.list_turns)
+        async with TestClient(TestServer(app)) as client:
+            url = "/api/v1/sessions/cli%3Alocal/turns?limit=2&include_active=1"
+            resp = await client.get(url)
+            assert resp.status == 200
+            result = await resp.json()
+            assert [turn["event_id"] for turn in result["turns"]] == ["queued-b", "queued-a"]
+            assert [turn["event_id"] for turn in result["active_turns"]] == ["waiting", "queued-a"]
+            assert result["active_has_more"] is True
+
+            await store.mark_terminal("waiting", "completed")
+            result = await (await client.get(url)).json()
+            assert [turn["event_id"] for turn in result["active_turns"]] == ["queued-a", "queued-b"]
+            assert result["active_has_more"] is False
+    finally:
+        await backend.close()
 
 
 @pytest.mark.asyncio

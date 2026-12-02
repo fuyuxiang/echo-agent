@@ -18,6 +18,7 @@ export function useWsSubscribe(
   channels: string[],
   handler: (ev: WsEvent) => void,
   eventTypes: string[],
+  onReady?: () => void,
 ) {
   const token = useAuthStore((s) => s.token);
   const generation = useAuthStore((s) => s.generation);
@@ -25,6 +26,9 @@ export function useWsSubscribe(
 
   const handlerRef = useRef(handler);
   handlerRef.current = handler;
+  const readyRef = useRef(onReady);
+  readyRef.current = onReady;
+  const observeReadiness = !!onReady;
 
   // Compare by content, not array identity: callers pass inline literals.
   const channelKey = channels.join(",");
@@ -42,11 +46,13 @@ export function useWsSubscribe(
     const unsubs = typeList.map((type) =>
       dashboardWS.on(type, (ev) => handlerRef.current(ev)),
     );
-    const release = dashboardWS.subscribe(token || "", channelList);
+    const release = dashboardWS.subscribe(
+      token || "", channelList, observeReadiness ? () => readyRef.current?.() : undefined,
+    );
 
     return () => {
       unsubs.forEach((u) => u());
       release();
     };
-  }, [token, generation, authRequired, channelList, typeList]);
+  }, [token, generation, authRequired, channelList, typeList, observeReadiness]);
 }

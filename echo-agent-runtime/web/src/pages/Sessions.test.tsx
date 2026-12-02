@@ -1,12 +1,15 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { BrowserRouter } from "react-router";
 import { Sessions } from "./Sessions";
 import { Channels } from "./Channels";
 import { ConfirmProvider } from "../components/ConfirmDialog";
 import * as api from "../lib/api";
+import * as ws from "../hooks/use-ws";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  window.history.replaceState(null, "", "/");
 });
 
 /**
@@ -23,7 +26,7 @@ describe("Sessions 页", () => {
   };
 
   function renderSessions() {
-    render(<ConfirmProvider><Sessions /></ConfirmProvider>);
+    render(<BrowserRouter><ConfirmProvider><Sessions /></ConfirmProvider></BrowserRouter>);
   }
 
   function mockApi() {
@@ -70,6 +73,171 @@ describe("Sessions 页", () => {
       expect(spy).toHaveBeenCalledWith("/sessions/feishu%3Aoc%201/history?limit=100&offset=0"),
     );
     expect(await screen.findByText("你好")).toBeInTheDocument();
+  });
+
+  it("opens the session linked from a board task", async () => {
+    const spy = mockApi();
+    window.history.replaceState(null, "", "/sessions?session=task%3At_123");
+    try {
+      renderSessions();
+      expect(await screen.findByText("你好")).toBeInTheDocument();
+      expect(spy).toHaveBeenCalledWith("/sessions/task%3At_123/turns?limit=30&include_active=1", expect.anything());
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("applies 20 activity updates without HTTP calls and reloads history on completion", async () => {
+    let publish!: Parameters<typeof ws.useWsSubscribe>[1];
+    vi.spyOn(ws, "useWsSubscribe").mockImplementation((_channels, handler) => { publish = handler; });
+    const spy = mockApi();
+    renderSessions();
+    fireEvent.click(await screen.findByText("cli:local"));
+    await screen.findByText("你好");
+    spy.mockClear();
+
+    const activity = {
+      event_id: "run", session_key: "cli:local", status: "running",
+      created_at: "2026-12-02T09:00:00", started_at: "2026-12-02T09:00:01",
+    };
+    await act(async () => {
+      for (let i = 0; i < 20; i++) publish({
+        type: "session_turn_updated", payload: {
+          ...activity, current_tool: `tool-${i}`, updated_at: `2026-12-02T09:01:${10 + i}`,
+        },
+      });
+    });
+    expect(spy.mock.calls.length).toBe(0);
+    const active = within(screen.getByLabelText("当前执行"));
+    expect(active.getByText("执行中")).toBeInTheDocument();
+    expect(active.getByText("工具：tool-19")).toBeInTheDocument();
+
+    await act(async () => publish({ type: "session_turn_updated", payload: {
+      ...activity, status: "completed", updated_at: "2026-12-02T09:02:00",
+    } }));
+    expect(screen.queryByLabelText("当前执行")).not.toBeInTheDocument();
+    expect(screen.getByText("已完成")).toBeInTheDocument();
+    expect(spy.mock.calls.map(([path]) => path)).toEqual([
+      "/sessions?limit=50&offset=0", "/sessions/cli%3Alocal/history?limit=100&offset=0",
+    ]);
+  });
+
+  it("retains newer live approval state across a stale reconnect snapshot", async () => {
+    let publish!: Parameters<typeof ws.useWsSubscribe>[1];
+    let subscribed!: () => void;
+    let settle!: (value: unknown) => void;
+    vi.spyOn(ws, "useWsSubscribe").mockImplementation((_channels, handler, _types, ready) => {
+      publish = handler;
+      subscribed = ready!;
+    });
+    const base = {
+      event_id: "run", session_key: "cli:local", status: "running", current_tool: "",
+      created_at: "2026-12-02T09:00:00", started_at: "2026-12-02T09:00:01",
+      updated_at: "2026-12-02T09:01:00",
+    };
+    let blockSnapshot = false;
+    vi.spyOn(api, "apiFetch").mockImplementation(async (path) => {
+      if (path.startsWith("/sessions?")) return SESSIONS as never;
+      if (path.includes("/turns?")) {
+        if (blockSnapshot) return await new Promise<unknown>(resolve => { settle = resolve; }) as never;
+        return { turns: [base] } as never;
+      }
+      return { messages: [], has_more: false } as never;
+    });
+    renderSessions();
+    fireEvent.click(await screen.findByText("cli:local"));
+    expect(within(await screen.findByLabelText("当前执行")).getByText("执行中")).toBeInTheDocument();
+    blockSnapshot = true;
+    await act(async () => subscribed());
+    expect(settle).toBeTypeOf("function");
+    await act(async () => publish({ type: "session_turn_updated", payload: {
+      ...base, status: "waiting_approval", current_tool: "example",
+      updated_at: "2026-12-02T09:02:00",
+    } }));
+    await act(async () => settle({ turns: [base] }));
+    expect(within(screen.getByLabelText("当前执行")).getByText("等待审批")).toBeInTheDocument();
+  });
+
+  it("reads the result committed between the first snapshot and subscription confirmation", async () => {
+    let subscribed!: () => void;
+    let finished = false;
+    vi.spyOn(ws, "useWsSubscribe").mockImplementation((_channels, _handler, _types, ready) => { subscribed = ready!; });
+    const running = {
+      event_id: "run", session_key: "cli:local", status: "running", current_tool: "",
+      created_at: "2026-12-02T09:00:00", updated_at: "2026-12-02T09:00:00",
+    };
+    vi.spyOn(api, "apiFetch").mockImplementation(async path => {
+      if (path.startsWith("/sessions?")) return SESSIONS as never;
+      if (path.includes("/turns?")) return { turns: [finished ? { ...running, status: "completed" } : running] } as never;
+      return { has_more: false, messages: finished ? [{ role: "assistant", content: "Saved result" }] : [] } as never;
+    });
+    window.history.replaceState(null, "", "/sessions?session=cli%3Alocal");
+    renderSessions();
+    expect(within(await screen.findByLabelText("当前执行")).getByText("执行中")).toBeInTheDocument();
+    finished = true;
+    await act(async () => subscribed());
+    expect(await screen.findByText("Saved result")).toBeInTheDocument();
+    expect(screen.queryByLabelText("当前执行")).not.toBeInTheDocument();
+  });
+
+  it("keeps an older waiting turn in the active list and replenishes the queue after it ends", async () => {
+    let publish!: Parameters<typeof ws.useWsSubscribe>[1];
+    vi.spyOn(ws, "useWsSubscribe").mockImplementation((_channels, handler) => { publish = handler; });
+    const waiting = {
+      event_id: "old", session_key: "cli:local", status: "waiting_approval", current_tool: "example",
+      created_at: "2026-12-02T09:00:00", updated_at: "2026-12-02T09:01:00",
+    };
+    const queued = Array.from({ length: 30 }, (_, index) => ({
+      ...waiting, event_id: String(index), status: "accepted", current_tool: "",
+      created_at: `2026-12-02T09:02:${String(index).padStart(2, "0")}`,
+    }));
+    let finished = false;
+    vi.spyOn(api, "apiFetch").mockImplementation(async path => {
+      if (path.startsWith("/sessions?")) return SESSIONS as never;
+      if (path.includes("/turns?")) return {
+        turns: [...queued].reverse(),
+        active_turns: finished ? queued : [waiting, ...queued.slice(0, 29)],
+        active_has_more: !finished,
+      } as never;
+      return { messages: [], has_more: false } as never;
+    });
+    renderSessions();
+    fireEvent.click(await screen.findByText("cli:local"));
+    const active = within(await screen.findByLabelText("当前执行"));
+    expect(active.getByText("等待审批")).toBeInTheDocument();
+    expect(active.getByText("至少 29 个轮次排队中")).toBeInTheDocument();
+    finished = true;
+    await act(async () => publish({ type: "session_turn_updated", payload: { ...waiting, status: "completed" } }));
+    expect(await active.findByText("30 个轮次排队中")).toBeInTheDocument();
+    expect(active.queryByText("等待审批")).not.toBeInTheDocument();
+  });
+
+  it("keeps the answer link for a blocked task after its clarification turn has ended", async () => {
+    let publish!: Parameters<typeof ws.useWsSubscribe>[1];
+    vi.spyOn(ws, "useWsSubscribe").mockImplementation((_channels, handler) => { publish = handler; });
+    const session = "task:t_example";
+    const task = {
+      id: "t_example", session_id: session, status: "blocked", version: 3, updated_at: "2026-12-02T09:01:00",
+      metadata: { _awaiting_clarification: true, _clarification: { channel: "task", id: "question" } },
+    };
+    vi.spyOn(api, "apiFetch").mockImplementation(async path => {
+      if (path.startsWith("/sessions?")) return SESSIONS as never;
+      if (path.startsWith("/tasks/")) return { task } as never;
+      if (path.includes("/turns?")) return {
+        turns: [{ event_id: "run", status: "incomplete", error: "awaiting_clarification", session_key: session }],
+        active_turns: [],
+      } as never;
+      return { messages: [], has_more: false } as never;
+    });
+    window.history.replaceState(null, "", "/sessions?session=task%3At_example&task=t_example");
+    renderSessions();
+    expect(await screen.findByRole("link", { name: "打开任务并回答" })).toHaveAttribute("href", "/kanban?task=t_example");
+    expect(screen.getByText("已请求补充信息")).toBeInTheDocument();
+    await act(async () => publish({ type: "task_transitioned", payload: { ...task, status: "queued", version: 4 } }));
+    expect(screen.queryByRole("link", { name: "打开任务并回答" })).not.toBeInTheDocument();
+    expect(screen.getByText("任务已排队")).toBeInTheDocument();
+    await act(async () => publish({ type: "task_transitioned", payload: task }));
+    expect(screen.getByRole("link", { name: "查看任务详情" })).toBeInTheDocument();
   });
 
   it("刷新按钮同时重取列表和当前会话历史", async () => {

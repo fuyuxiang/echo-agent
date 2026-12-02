@@ -24,6 +24,24 @@ export interface TaskCard {
   created_at: string;
   updated_at: string;
   metadata?: Record<string, unknown>;
+  version?: number;
+  dispatch_after_ms?: number;
+}
+
+export function isDefaultBoard(task: TaskCard): boolean {
+  return !task.board_id || task.board_id === "default";
+}
+
+export function compareTaskRevision(a: TaskCard, b: TaskCard): number {
+  if (a.version !== undefined && b.version !== undefined) return a.version - b.version;
+  return a.updated_at.localeCompare(b.updated_at);
+}
+
+export function pendingTaskQuestion(task: TaskCard): { id: string; options?: unknown[] } | null {
+  const question = task.metadata?._clarification as { id?: string; channel?: string; options?: unknown[] } | undefined;
+  if (task.status !== "blocked" || task.metadata?._awaiting_clarification !== true
+      || question?.channel !== "task" || typeof question.id !== "string") return null;
+  return { id: question.id, options: question.options };
 }
 
 // 状态元数据:名称 + 配色 + 一句说明。覆盖后端全部 9 个状态(models.py TaskStatus)。
@@ -101,24 +119,17 @@ interface KanbanState {
   loaded: boolean;
   /** 首次加载失败时的错误信息，用于持久渲染错误 + 重试。 */
   fetchError: string | null;
-  /**
-   * 请求飞行期间被本地写过的任务 id。WS 推送、乐观更新、服务端回写都会登记进来,
-   * 快照回来时这些 id 保留本地版本,其余仍以服务端为准。
-   *
-   * mergeSnapshot 只按 id 判断“新增/删除”,对**同一个 id** 无能为力:WS 已把新
-   * 状态写进来,而更早发出的快照后到,快照里的旧状态仍会盖回去(表现为“状态跳回”)。
-   * 只标记受影响的 id、而不是整体丢弃快照,是因为同一份快照里通常还带着其他任务的
-   * 有效更新(以及新任务),丢掉它们就要等下一次刷新。也不用逐项比较 updated_at:
-   * 那要额外处理时钟偏移与字段缺失,而“谁刚被本地改过”这件事本地是确知的。
-   */
+  /** Local changes made while a board snapshot is in flight. */
   dirtyIds: Set<string>;
+  linkedTaskId: string | null;
+  setLinkedTask: (id: string | null) => void;
   fetchTasks: () => Promise<void>;
   transitionTask: (id: string, to: string) => Promise<void>;
   retryTask: (id: string) => Promise<void>;
   createTask: (title: string, description?: string) => Promise<boolean>;
   editTask: (id: string, fields: EditableTaskFields) => Promise<boolean>;
-  updateLocal: (id: string, changes: Partial<TaskCard>) => void;
-  addLocal: (task: TaskCard) => void;
+  setOptimisticStatus: (id: string, status: string) => () => void;
+  upsertTask: (task: TaskCard) => void;
 }
 
 /**
@@ -129,24 +140,6 @@ export type EditableTaskFields = Partial<
   Pick<TaskCard, "title" | "description" | "priority" | "labels" | "assignee">
 >;
 
-/**
- * 用服务端快照合并本地列表,而不是整体替换。
- *
- * 请求在飞行期间,WS 可能已经把新任务/新状态写进 store(addLocal/updateLocal)。
- * 直接 set({tasks: data.tasks}) 会把这些更新冲掉——窗口不大但真实存在,表现为
- * “看板刷新后刚变的状态又跳回去了”。
- *
- * 合并规则以“请求发出那一刻的 id 集合”为分界:
- * - 服务端记录一律为准(它是权威),覆盖本地同 id 的乐观状态;
- * - 本地有、快照没有,且请求发出时**就已存在** → 服务端已删除,移除;
- * - 本地有、快照没有,但请求发出后才出现 → WS 刚推来、拍快照时还不存在,保留。
- *
- * 少了最后这条分界,已删除的任务会永远留在看板上;少了它的反面,则会丢掉飞行期间
- * 的新任务。两者都要靠这个时间点区分。
- *
- * 额外一条:`dirtyIds` 里的 id(飞行期间被本地写过)保留本地版本。上面第一条“服务端
- * 一律为准”只在快照不比本地旧时才成立,而一份先发后到的快照对这些 id 恰恰是旧的。
- */
 function mergeSnapshot(
   local: TaskCard[],
   snapshot: TaskCard[],
@@ -155,18 +148,22 @@ function mergeSnapshot(
 ): TaskCard[] {
   const inSnapshot = new Set(snapshot.map((t) => t.id));
   const localById = new Map(local.map((t) => [t.id, t]));
-  // 飞行期间本地写过的 id:快照可能已过期,保留本地版本。
   const authoritative = snapshot.map((t) => {
-    const mine = dirtyIds.has(t.id) ? localById.get(t.id) : undefined;
-    return mine ?? t;
+    const current = localById.get(t.id);
+    if (!current) return t;
+    const order = compareTaskRevision(current, t);
+    return order > 0 || (order === 0 && dirtyIds.has(t.id)) ? current : t;
   });
+  // The default board response only covers its own tasks. It may also predate
+  // tasks that were added to the store while the request was in flight.
   const arrivedDuringRequest = local.filter(
-    (t) => !inSnapshot.has(t.id) && !idsAtRequestStart.has(t.id),
+    (t) => !inSnapshot.has(t.id) && (!isDefaultBoard(t) || !idsAtRequestStart.has(t.id)),
   );
   return [...authoritative, ...arrivedDuringRequest];
 }
 
 let fetchGeneration = 0;
+const confirmedTaskByOptimisticRecord = new WeakMap<TaskCard, TaskCard>();
 
 export const useKanbanStore = create<KanbanState>((set, get) => ({
   tasks: [],
@@ -174,6 +171,14 @@ export const useKanbanStore = create<KanbanState>((set, get) => ({
   loaded: false,
   fetchError: null,
   dirtyIds: new Set<string>(),
+  linkedTaskId: null,
+
+  setLinkedTask: (id) => {
+    set(s => s.linkedTaskId === id ? s : {
+      linkedTaskId: id,
+      tasks: s.tasks.filter(task => isDefaultBoard(task) || task.id === id),
+    });
+  },
 
   fetchTasks: async () => {
     const generation = ++fetchGeneration;
@@ -197,21 +202,18 @@ export const useKanbanStore = create<KanbanState>((set, get) => ({
   },
 
   transitionTask: async (id, to) => {
-    // 不吞错:交给调用方(拖拽/按钮处)在 catch 里回滚。这里补一条 toast 说明失败原因,
-    // 否则卡片“弹回原列”而用户不知为何(常见于后端状态机拒绝的非法流转)。
+    const rollback = get().setOptimisticStatus(id, to);
     try {
       const data = await apiFetch<{ task: TaskCard }>(`/tasks/${id}/transition`, {
         method: "POST",
         body: JSON.stringify({ to }),
       });
-      // 用后端回传的权威记录覆盖本地,拿到 completed_at/started_at 等派生字段。
-      set((s) => ({
-        tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...data.task } : t)),
-        dirtyIds: new Set(s.dirtyIds).add(id),
-      }));
+      get().upsertTask(data.task);
     } catch (e) {
-      if (e instanceof DOMException && e.name === "AbortError") throw e;
-      toast.error(i18n.t("kanban:toast.transitionFailed", { error: e instanceof Error ? e.message : String(e) }));
+      rollback();
+      if (!(e instanceof DOMException && e.name === "AbortError")) {
+        toast.error(i18n.t("kanban:toast.transitionFailed", { error: e instanceof Error ? e.message : String(e) }));
+      }
       throw e;
     }
   },
@@ -219,19 +221,17 @@ export const useKanbanStore = create<KanbanState>((set, get) => ({
   retryTask: async (id) => {
     // 重试走专用端点(manager.retry):递增 retry_count 且校验 max_retries。
     // 不能走通用 transition(failed→queued),那会绕过计数与上限,任务可被无限重试。
-    // 不吞错:交给调用方在 catch 里回滚乐观更新,这里补一条 toast 说明失败原因
-    // (常见于已达 max_retries 被后端拒绝)。
+    const rollback = get().setOptimisticStatus(id, "queued");
     try {
       const data = await apiFetch<{ task: TaskCard }>(`/tasks/${id}/retry`, {
         method: "POST",
       });
-      set((s) => ({
-        tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...data.task } : t)),
-        dirtyIds: new Set(s.dirtyIds).add(id),
-      }));
+      get().upsertTask(data.task);
     } catch (e) {
-      if (e instanceof DOMException && e.name === "AbortError") throw e;
-      toast.error(i18n.t("kanban:toast.retryFailed", { error: e instanceof Error ? e.message : String(e) }));
+      rollback();
+      if (!(e instanceof DOMException && e.name === "AbortError")) {
+        toast.error(i18n.t("kanban:toast.retryFailed", { error: e instanceof Error ? e.message : String(e) }));
+      }
       throw e;
     }
   },
@@ -243,12 +243,7 @@ export const useKanbanStore = create<KanbanState>((set, get) => ({
         method: "POST",
         body: JSON.stringify({ title, description, source: "human" }),
       });
-      set((s) => ({
-        // task_created may precede this HTTP response. Keep that record (and
-        // any newer transition already received) instead of inserting twice.
-        tasks: s.tasks.some((task) => task.id === data.task.id) ? s.tasks : [...s.tasks, data.task],
-        dirtyIds: new Set(s.dirtyIds).add(data.task.id),
-      }));
+      get().upsertTask(data.task);
       return true;
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") return false;
@@ -266,10 +261,7 @@ export const useKanbanStore = create<KanbanState>((set, get) => ({
         method: "PUT",
         body: JSON.stringify(fields),
       });
-      set((s) => ({
-        tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...data.task } : t)),
-        dirtyIds: new Set(s.dirtyIds).add(id),
-      }));
+      get().upsertTask(data.task);
       return true;
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") return false;
@@ -278,19 +270,35 @@ export const useKanbanStore = create<KanbanState>((set, get) => ({
     }
   },
 
-  // WS 推送写入本地状态:登记脏标记,使在飞的 HTTP 快照不覆盖这一条。这条路径带来的
-  // 状态比先发后到的快照更新(见 KanbanState.dirtyIds)。
-  updateLocal: (id, changes) => {
-    set((s) => ({
-      tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...changes } : t)),
+  setOptimisticStatus: (id, status) => {
+    const previous = get().tasks.find(task => task.id === id);
+    if (!previous || previous.status === status) return () => {};
+    const optimistic = { ...previous, status };
+    // A second action may start before the first response arrives. Both can
+    // fail, so the rollback base must be the last confirmed record.
+    const confirmed = confirmedTaskByOptimisticRecord.get(previous) ?? previous;
+    confirmedTaskByOptimisticRecord.set(optimistic, confirmed);
+    const replace = (from: TaskCard, to: TaskCard) => set(s => s.tasks.includes(from) ? {
+      tasks: s.tasks.map(task => task === from ? to : task),
       dirtyIds: new Set(s.dirtyIds).add(id),
-    }));
+    } : s);
+    replace(previous, optimistic);
+    // A newer server record may have arrived while the mutation was pending.
+    return () => replace(optimistic, confirmed);
   },
 
-  addLocal: (task) => {
-    set((s) => {
-      if (s.tasks.find((t) => t.id === task.id)) return s;
-      return { tasks: [...s.tasks, task], dirtyIds: new Set(s.dirtyIds).add(task.id) };
+  upsertTask: (task) => {
+    set(s => {
+      if (!isDefaultBoard(task) && s.linkedTaskId !== task.id) return s;
+      const current = s.tasks.find(t => t.id === task.id);
+      if (current) {
+        const order = compareTaskRevision(task, current);
+        if (order < 0 || (order === 0 && task.version !== undefined && current.version !== undefined)) return s;
+      }
+      return {
+        tasks: current ? s.tasks.map(t => t === current ? task : t) : [...s.tasks, task],
+        dirtyIds: new Set(s.dirtyIds).add(task.id),
+      };
     });
   },
 }));

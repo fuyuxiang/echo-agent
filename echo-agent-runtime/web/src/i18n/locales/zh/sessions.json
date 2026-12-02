@@ -16,5 +16,29 @@
   "resetSuccess": "会话已重置",
   "resetFailed": "重置失败",
   "turnCount": "最近 {{count}} 条轮次记录",
-  "turnLedger": "轮次运行台账"
+  "turnLedger": "轮次运行记录",
+  "activeTurns": "当前执行",
+  "queuedRuns_one": "{{count}} 个轮次排队中",
+  "queuedRuns_other": "{{count}} 个轮次排队中",
+  "queuedAtLeast_one": "至少 {{count}} 个轮次排队中",
+  "queuedAtLeast_other": "至少 {{count}} 个轮次排队中",
+  "moreActiveRuns": "还有其他轮次正在进行。",
+  "viewTask": "查看任务详情",
+  "answerOnBoard": "打开任务并回答",
+  "taskQueued": "任务已排队",
+  "taskDispatchRetry": "上次投递未成功，任务已排队等待重试",
+  "taskHistoryEmpty": "此任务暂时没有会话记录。",
+  "clarificationAsked": "已请求补充信息",
+  "currentTool": "工具：{{name}}",
+  "turnsFailed": "暂时无法加载运行记录，请刷新重试。",
+  "status": {
+    "accepted": "已排队",
+    "running": "执行中",
+    "waiting_approval": "等待审批",
+    "waiting_clarification": "等待补充信息",
+    "completed": "已完成",
+    "incomplete": "未完成",
+    "failed": "失败",
+    "interrupted": "已中断"
+  }
 }

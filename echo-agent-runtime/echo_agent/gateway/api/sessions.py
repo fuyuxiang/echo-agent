@@ -157,5 +157,11 @@ class SessionsAPI:
             return web.json_response({"error": "invalid limit parameter"}, status=400)
         if not 1 <= limit <= 100:
             return web.json_response({"error": "limit must be between 1 and 100"}, status=400)
-        turns = await store.list_session(request.match_info["key"], limit=limit)
+        key = request.match_info["key"]
+        if request.query.get("include_active") == "1":
+            turns, active, has_more = await store.list_session_with_active(key, limit=limit)
+            return web.json_response({
+                "turns": turns, "total": len(turns), "active_turns": active, "active_has_more": has_more,
+            })
+        turns = await store.list_session(key, limit=limit)
         return web.json_response({"turns": turns, "total": len(turns)})

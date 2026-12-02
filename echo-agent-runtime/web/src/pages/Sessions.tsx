@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Link, useSearchParams } from "react-router";
 import { RefreshCw, RotateCcw, ChevronLeft, ChevronRight, History } from "lucide-react";
 import { useApi } from "../hooks/use-api";
 import { useWsSubscribe } from "../hooks/use-ws";
@@ -8,16 +9,44 @@ import { relativeTime, dateTime } from "../lib/datetime";
 import { useIsAdmin } from "../stores/capabilities";
 import { useConfirm } from "../components/ConfirmDialog";
 import { runMutation } from "../stores/toast";
+import { compareTaskRevision, pendingTaskQuestion, type TaskCard } from "../stores/kanban";
 
 interface SessionItem { key: string; message_count: number; updated_at: string }
 interface Message { role: string; content: string; internal?: boolean; name?: string }
 interface TurnRun {
   event_id: string; status: string; current_tool: string; error: string;
-  created_at: string; completed_at: string; session_key: string;
+  created_at: string; started_at: string; updated_at: string; session_key: string;
 }
 
 const PAGE_SIZE = 50;
 const HISTORY_SIZE = 100;
+const TURN_LIMIT = 30;
+const TERMINAL = new Set(["completed", "incomplete", "failed", "interrupted"]);
+
+interface RunLists {
+  turns: TurnRun[];
+  active_turns: TurnRun[];
+  active_has_more: boolean;
+}
+
+const EMPTY_RUNS: RunLists = { turns: [], active_turns: [], active_has_more: false };
+
+function mergeTurn(runs: RunLists, update: TurnRun): RunLists {
+  const sameRun = (turn: TurnRun) => turn.event_id === update.event_id;
+  const previous = runs.turns.find(sameRun) ?? runs.active_turns.find(sameRun);
+  if (previous && (TERMINAL.has(previous.status)
+      || (!TERMINAL.has(update.status) && previous.updated_at >= update.updated_at))) return runs;
+  const turns = [update, ...runs.turns.filter(turn => !sameRun(turn))]
+    .sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, TURN_LIMIT);
+  const active = runs.active_turns.filter(turn => !sameRun(turn));
+  if (!TERMINAL.has(update.status)) active.push(update);
+  active.sort((a, b) => Number(a.status === "accepted") - Number(b.status === "accepted")
+    || a.created_at.localeCompare(b.created_at) || a.event_id.localeCompare(b.event_id));
+  return {
+    turns, active_turns: active.slice(0, TURN_LIMIT),
+    active_has_more: runs.active_has_more || active.length > TURN_LIMIT,
+  };
+}
 
 export function Sessions() {
   const { t } = useTranslation(["sessions", "common"]);
@@ -33,77 +62,161 @@ export function Sessions() {
   const searchParam = query ? `&q=${encodeURIComponent(query)}` : "";
   const { data, loading, error, refetch } = useApi<{
     sessions: SessionItem[]; total: number; has_more: boolean;
-  }>(`/sessions?limit=${PAGE_SIZE}&offset=${listOffset}${searchParam}`);
-  const [selected, setSelected] = useState<string | null>(null);
+  }>(`/sessions?limit=${PAGE_SIZE}&offset=${listOffset}${searchParam}`, false);
+  const [params, setParams] = useSearchParams();
+  const selected = params.get("session") || null;
+  const taskId = selected && isAdmin !== false
+    ? params.get("task") || (selected.startsWith("task:") ? selected.slice(5) : null) : null;
   const [messages, setMessages] = useState<Message[]>([]);
-  const [turns, setTurns] = useState<TurnRun[]>([]);
+  const [runs, setRuns] = useState<RunLists>(EMPTY_RUNS);
+  const [boardTask, setBoardTask] = useState<TaskCard | null>(null);
   const [hasOlder, setHasOlder] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [turnError, setTurnError] = useState(false);
+  const selectedRef = useRef<string | null>(null);
+  const taskIdRef = useRef<string | null>(null);
   const seqRef = useRef(0);
+  const historySeq = useRef(0);
+  const taskRequest = useRef<AbortController | null>(null);
+  const turnRequest = useRef<AbortController | null>(null);
+  const pendingLiveTurns = useRef<Map<string, TurnRun> | null>(null);
 
-  const loadTurns = async (key: string, seq = seqRef.current) => {
+  const loadTurns = async (key: string, seq: number) => {
+    turnRequest.current?.abort();
+    const controller = new AbortController();
+    turnRequest.current = controller;
+    pendingLiveTurns.current = new Map();
+    setTurnError(false);
     try {
-      const result = await apiFetch<{ turns: TurnRun[] }>(
-        `/sessions/${encodeURIComponent(key)}/turns?limit=30`,
+      const result = await apiFetch<Pick<RunLists, "turns"> & Partial<RunLists>>(
+        `/sessions/${encodeURIComponent(key)}/turns?limit=${TURN_LIMIT}&include_active=1`,
+        { signal: controller.signal },
       );
-      if (seq === seqRef.current) setTurns(result.turns);
-    } catch { if (seq === seqRef.current) setTurns([]); }
+      if (!controller.signal.aborted && seq === seqRef.current) {
+        const snapshot = {
+          turns: result.turns, active_turns: result.active_turns ?? result.turns.filter(t => !TERMINAL.has(t.status)),
+          active_has_more: result.active_has_more ?? false,
+        };
+        setRuns(Array.from(pendingLiveTurns.current?.values() ?? []).reduce(mergeTurn, snapshot));
+      }
+    } catch {
+      if (!controller.signal.aborted && seq === seqRef.current) setTurnError(true);
+    } finally {
+      if (seq === seqRef.current) pendingLiveTurns.current = null;
+    }
+  };
+
+  const applyBoardTask = (task: TaskCard, key: string) => {
+    if (!task || task.id !== taskIdRef.current || task.session_id !== key) return;
+    setBoardTask(current => {
+      if (current?.id !== task.id || current.session_id !== key) return task;
+      return compareTaskRevision(current, task) >= 0 ? current : task;
+    });
+  };
+
+  const loadBoardTask = async (id: string, key: string) => {
+    taskRequest.current?.abort();
+    const controller = new AbortController();
+    taskRequest.current = controller;
+    try {
+      const { task } = await apiFetch<{ task: TaskCard }>(`/tasks/${encodeURIComponent(id)}`, { signal: controller.signal });
+      if (!controller.signal.aborted && selectedRef.current === key) applyBoardTask(task, key);
+    } catch {
+      // A session may outlive its task. The transcript remains usable.
+    }
   };
 
   const loadHistory = async (key: string) => {
-    setSelected(key); setHistoryError(null); setHistoryLoading(true);
-    setMessages([]); setTurns([]); setHasOlder(false);
-    const seq = ++seqRef.current;
+    setHistoryError(null); setHistoryLoading(true);
+    const seq = ++historySeq.current;
     try {
       const result = await apiFetch<{ messages: Message[]; has_more: boolean }>(
         `/sessions/${encodeURIComponent(key)}/history?limit=${HISTORY_SIZE}&offset=0`,
       );
-      if (seq !== seqRef.current) return;
+      if (seq !== historySeq.current) return;
       setMessages(result.messages); setHasOlder(result.has_more);
-      await loadTurns(key, seq);
     } catch (e: unknown) {
-      if (seq !== seqRef.current) return;
-      setMessages([]); setTurns([]);
+      if (seq !== historySeq.current) return;
       setHistoryError(e instanceof Error ? e.message : String(e));
-    } finally { if (seq === seqRef.current) setHistoryLoading(false); }
+    } finally { if (seq === historySeq.current) setHistoryLoading(false); }
   };
+
+  const loadSession = (key: string, clear = false) => {
+    if (clear) {
+      setMessages([]); setHasOlder(false); setRuns(EMPTY_RUNS);
+    }
+    void loadTurns(key, ++seqRef.current);
+    void loadHistory(key);
+    if (taskIdRef.current) void loadBoardTask(taskIdRef.current, key);
+  };
+
+  useEffect(() => {
+    selectedRef.current = selected;
+    taskIdRef.current = taskId;
+    setMessages([]); setRuns(EMPTY_RUNS); setBoardTask(null); setHasOlder(false); setHistoryError(null);
+    if (selected) loadSession(selected);
+    return () => {
+      ++historySeq.current;
+      ++seqRef.current;
+      taskRequest.current?.abort();
+      turnRequest.current?.abort();
+      pendingLiveTurns.current = null;
+    };
+  }, [selected, taskId]);
 
   const loadOlder = async () => {
     if (!selected || historyLoading || !hasOlder) return;
-    const seq = seqRef.current;
+    const seq = ++historySeq.current;
     setHistoryLoading(true);
     try {
       const result = await apiFetch<{ messages: Message[]; has_more: boolean }>(
         `/sessions/${encodeURIComponent(selected)}/history?limit=${HISTORY_SIZE}&offset=${messages.length}`,
       );
-      if (seq !== seqRef.current) return;
+      if (seq !== historySeq.current) return;
       setMessages((current) => [...result.messages, ...current]);
       setHasOlder(result.has_more);
-    } catch (e: unknown) { if (seq === seqRef.current) setHistoryError(e instanceof Error ? e.message : String(e)); }
-    finally { if (seq === seqRef.current) setHistoryLoading(false); }
+    } catch (e: unknown) { if (seq === historySeq.current) setHistoryError(e instanceof Error ? e.message : String(e)); }
+    finally { if (seq === historySeq.current) setHistoryLoading(false); }
   };
 
-  const refreshAll = () => { refetch(); if (selected) loadHistory(selected); };
+  const refreshAll = () => { void refetch(); if (selected) loadSession(selected); };
 
-  useWsSubscribe(["sessions"], (event) => {
-    refetch();
-    if (event.type === "dashboard_reconnected") {
-      if (selected) void loadHistory(selected);
+  useWsSubscribe(taskId ? ["sessions", "tasks"] : ["sessions"], (event) => {
+    const key = selectedRef.current;
+    if (event.type === "task_transitioned" || event.type === "task_updated") {
+      if (key) applyBoardTask(event.payload as TaskCard, key);
       return;
     }
-    const payload = event.payload as Partial<TurnRun>;
-    if (selected && payload?.session_key === selected) {
-      loadTurns(selected);
-      if (event.type === "session_reset" || ["completed", "incomplete", "failed", "interrupted"].includes(payload.status ?? "")) {
-        loadHistory(selected);
+    const payload = event.payload as TurnRun | undefined;
+    if (event.type === "session_reset") {
+      void refetch();
+      if (key && key === payload?.session_key) loadSession(key, true);
+      return;
+    }
+    if (!payload?.event_id || !payload.session_key || !payload.updated_at) return;
+    const terminal = TERMINAL.has(payload.status);
+    if (payload.status === "accepted" || payload.started_at === payload.updated_at || terminal) void refetch();
+    if (key && key === payload.session_key) {
+      if (pendingLiveTurns.current) {
+        const pending = pendingLiveTurns.current.get(payload.event_id);
+        if (!pending || (!TERMINAL.has(pending.status) && (terminal || pending.updated_at < payload.updated_at))) {
+          pendingLiveTurns.current.set(payload.event_id, payload);
+        }
+      }
+      setRuns(current => mergeTurn(current, payload));
+      if (terminal) {
+        void loadHistory(key);
+        if (runs.active_has_more) void loadTurns(key, ++seqRef.current);
       }
     }
-  }, ["session_turn_updated", "session_reset", "dashboard_reconnected"]);
+  }, ["session_turn_updated", "session_reset", "task_transitioned", "task_updated"], () => {
+    void refetch();
+    if (selectedRef.current) loadSession(selectedRef.current);
+  });
 
   const resetSession = async () => {
     if (!selected) return;
-    const sequence = seqRef.current;
     const ok = await confirm({ title: t("resetTitle"), message: t("resetMessage", { key: selected }),
       confirmLabel: t("reset"), destructive: true });
     if (!ok) return;
@@ -113,11 +226,19 @@ export function Sessions() {
     );
     if (done) {
       void refetch();
-      if (sequence === seqRef.current) void loadHistory(selected);
+      if (selected === selectedRef.current) loadSession(selected, true);
     }
   };
 
   const sessions = data?.sessions ?? [];
+  const currentSelection = selected === selectedRef.current;
+  const { turns, active_turns: active } = currentSelection ? runs : EMPTY_RUNS;
+  const activeWork = active.filter(turn => turn.status !== "accepted");
+  const queuedCount = active.length - activeWork.length;
+  const task = boardTask && boardTask.id === taskId && boardTask.session_id === selected ? boardTask : null;
+  const question = task && pendingTaskQuestion(task);
+  const boardLink = task && `/kanban?task=${encodeURIComponent(task.id)}`;
+  const expectedEmptyHistory = taskId && historyError === "not found";
 
   return (
     <div className="flex flex-col md:flex-row h-full gap-4">
@@ -136,7 +257,10 @@ export function Sessions() {
             {isAdmin === false || String(error).includes("403") ? t("common:adminOnly") : t("common:loadFailed", { error })}
           </div>}
           {!loading && !error && sessions.length === 0 && <div className="text-gray-400 text-sm px-3 py-2">{t("empty")}</div>}
-          {sessions.map((session) => <button key={session.key} onClick={() => loadHistory(session.key)}
+          {sessions.map((session) => <button key={session.key} onClick={() => {
+            if (selected === session.key) loadSession(session.key);
+            else setParams({ session: session.key });
+          }}
             className={`w-full text-left px-3 py-2 rounded text-sm ${selected === session.key ? "bg-blue-50 text-blue-700" : "hover:bg-gray-100"}`}>
             <div className="font-medium truncate">{session.key}</div>
             <div className="text-xs text-gray-500">{t("messageCount", { count: session.message_count,
@@ -161,15 +285,37 @@ export function Sessions() {
             <RotateCcw size={13} /> {t("reset")}
           </button>
         </div>}
+        {task && boardLink && <div className={question
+          ? "mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm"
+          : "mb-2 flex flex-wrap items-center gap-x-3 text-sm"}>
+          {question && <p role="status" className="mb-1 font-medium text-amber-900">{t("status.waiting_clarification")}</p>}
+          {!question && task.status === "queued" && <span role="status" className="text-gray-600">
+            {t(task.dispatch_after_ms ? "taskDispatchRetry" : "taskQueued")}
+          </span>}
+          <Link to={boardLink} className="font-medium text-blue-700 hover:underline">
+            {t(question ? "answerOnBoard" : "viewTask")}
+          </Link>
+        </div>}
+        {active.length > 0 && <div aria-label={t("activeTurns")} aria-live="polite"
+          className="max-h-32 overflow-y-auto border border-blue-100 bg-blue-50 rounded-md px-3 py-2 mb-3 space-y-1 text-sm">
+          {activeWork.map(turn => <div key={turn.event_id} className="flex flex-wrap gap-x-2 items-baseline">
+            <span className="font-medium text-blue-900">{t(`status.${turn.status}`, { defaultValue: turn.status })}</span>
+            {turn.current_tool && <span className="text-blue-800 break-all">{t("currentTool", { name: turn.current_tool })}</span>}
+          </div>)}
+          {queuedCount > 0 && <p className="text-blue-800">{t(runs.active_has_more ? "queuedAtLeast" : "queuedRuns", { count: queuedCount })}</p>}
+          {queuedCount === 0 && runs.active_has_more && <p className="text-blue-800">{t("moreActiveRuns")}</p>}
+        </div>}
+        {currentSelection && turnError && <p className="mb-2 text-sm text-red-600">{t("turnsFailed")}</p>}
         <div className="flex-1 overflow-y-auto space-y-3 pr-1">
-          {selected && hasOlder && <button onClick={loadOlder} disabled={historyLoading}
+          {selected && currentSelection && hasOlder && <button onClick={loadOlder} disabled={historyLoading}
             className="mx-auto flex items-center gap-1 text-xs text-blue-600 hover:underline disabled:opacity-50">
             <History size={13} /> {historyLoading ? t("common:loading") : t("loadOlder")}
           </button>}
-          {historyError && <div className="text-red-500 text-sm text-center mt-10">
+          {currentSelection && expectedEmptyHistory && <p className="mt-10 text-center text-sm text-gray-500">{t("taskHistoryEmpty")}</p>}
+          {currentSelection && historyError && !expectedEmptyHistory && <div className="text-red-500 text-sm text-center mt-10">
             {String(historyError).includes("403") ? t("common:adminOnly") : t("historyFailed", { error: historyError })}
           </div>}
-          {!historyError && messages.map((message, index) => message.internal ? (
+          {currentSelection && !historyError && messages.map((message, index) => message.internal ? (
             <details key={index} className="mx-auto w-full max-w-[90%] text-xs">
               <summary className="cursor-pointer text-gray-500 hover:text-gray-700 py-1">
                 {message.role === "tool" ? t("toolResult", { name: message.name || t("unknownTool") }) : t("toolCall", { name: message.name || t("unknownTool") })}
@@ -185,12 +331,15 @@ export function Sessions() {
         </div>
         {selected && turns.length > 0 && <details className="border-t pt-2 mt-2 text-xs">
           <summary className="cursor-pointer text-gray-500">{t("turnLedger")}</summary>
-          <div className="mt-2 max-h-40 overflow-y-auto space-y-1">{turns.map((turn) =>
+          <div className="mt-2 max-h-40 overflow-y-auto space-y-1">{turns.map((turn) => {
+            const asked = turn.status === "incomplete" && turn.error === "awaiting_clarification";
+            return (
             <div key={turn.event_id} className="flex gap-2 items-start bg-gray-50 rounded p-2">
-              <span className={`rounded px-1.5 ${turn.status === "completed" ? "bg-green-100 text-green-700" : turn.status === "failed" ? "bg-red-100 text-red-700" : "bg-blue-100 text-blue-700"}`}>{turn.status}</span>
-              <span className="flex-1 truncate">{turn.current_tool || turn.error || turn.event_id}</span>
+              <span className={`rounded px-1.5 ${turn.status === "completed" ? "bg-green-100 text-green-700" : TERMINAL.has(turn.status) && !asked ? "bg-red-100 text-red-700" : "bg-blue-100 text-blue-700"}`}>{asked ? t("clarificationAsked") : t(`status.${turn.status}`, { defaultValue: turn.status })}</span>
+              <span className="flex-1 break-words min-w-0">{turn.current_tool || (!asked && turn.error) || turn.event_id}</span>
               <span className="text-gray-400 shrink-0">{dateTime(turn.created_at)}</span>
-            </div>)}</div>
+            </div>);
+          })}</div>
         </details>}
       </div>
     </div>

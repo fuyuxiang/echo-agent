@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { Kanban } from "./Kanban";
 import { ConfirmProvider } from "../components/ConfirmDialog";
 import * as api from "../lib/api";
+import * as ws from "../hooks/use-ws";
 import { useKanbanStore, type TaskCard } from "../stores/kanban";
 import { useAuthStore } from "../stores/auth";
 import { useToastStore } from "../stores/toast";
@@ -31,9 +32,9 @@ function task(overrides: Partial<TaskCard> = {}): TaskCard {
   };
 }
 
-function renderKanban() {
+function renderKanban(path = "/kanban") {
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[path]}>
       <ConfirmProvider>
         <Kanban />
       </ConfirmProvider>
@@ -67,6 +68,72 @@ afterEach(() => {
 });
 
 describe("Kanban 看板", () => {
+  it("深链保留实时版本，重连后更新非默认看板任务的详情", async () => {
+    let publish!: Parameters<typeof ws.useWsSubscribe>[1];
+    let ready!: () => void;
+    vi.spyOn(ws, "useWsSubscribe").mockImplementation((_channels, handle, _types, onReady) => {
+      publish = handle;
+      ready = onReady!;
+    });
+    const blocked = task({
+      id: "linked", title: "其他看板的任务", board_id: "workflow-board", status: "blocked", version: 1,
+      metadata: { _awaiting_clarification: true, _clarification: { channel: "task", id: "old-question" } },
+    });
+    const running = { ...blocked, status: "running", version: 2, metadata: {} };
+    const completed = { ...running, status: "success", version: 3, result: "工作流执行完成" };
+    let finishDetail!: (value: { task: TaskCard }) => void;
+    let finishBoard!: (value: { tasks: TaskCard[] }) => void;
+    let reconnected = false;
+    vi.spyOn(api, "apiFetch").mockImplementation(async (path) => {
+      if (path === "/tasks/linked") {
+        if (reconnected) return { task: completed } as never;
+        return await new Promise(resolve => { finishDetail = resolve; });
+      }
+      if (path.startsWith("/tasks?")) return await new Promise(resolve => { finishBoard = resolve; });
+      return { admin: true, auth_required: false } as never;
+    });
+
+    renderKanban("/kanban?task=linked");
+    expect(screen.getByRole("status")).toHaveTextContent("正在打开任务");
+    await act(async () => publish({ type: "task_transitioned", payload: running }));
+    const drawer = within(await screen.findByRole("dialog"));
+    expect(drawer.getByText("执行中")).toBeInTheDocument();
+    await act(async () => {
+      finishDetail({ task: blocked });
+      finishBoard({ tasks: [] });
+    });
+    expect(drawer.queryByRole("button", { name: "提交回答并继续" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "查看任务详情：其他看板的任务" })).not.toBeInTheDocument();
+
+    reconnected = true;
+    await act(async () => ready());
+    expect(await drawer.findByText("工作流执行完成")).toBeInTheDocument();
+    await act(async () => finishBoard({ tasks: [] }));
+    expect(drawer.getByText("工作流执行完成")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(useKanbanStore.getState().tasks).toEqual([]);
+  });
+
+  it("深链单独加载失败时可以重试详情", async () => {
+    const linked = task({ id: "linked", title: "深链任务" });
+    let attempts = 0;
+    vi.spyOn(api, "apiFetch").mockImplementation(async (path) => {
+      if (path === "/tasks/linked") {
+        if (++attempts === 1) throw new Error("暂时无法连接");
+        return { task: linked } as never;
+      }
+      if (path.startsWith("/tasks?")) return { tasks: [] } as never;
+      return { admin: true, auth_required: false } as never;
+    });
+
+    renderKanban("/kanban?task=linked");
+    expect(await screen.findByText("暂时无法打开该任务。")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("dialog", { name: "深链任务" })).toBeInTheDocument();
+  });
+
   it("创建未返回时禁止重复提交,完成后恢复输入", async () => {
     let release: (value: unknown) => void = () => {};
     const spy = vi.spyOn(api, "apiFetch").mockImplementation(async (path: string, init?: RequestInit) => {

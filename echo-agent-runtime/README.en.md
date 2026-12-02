@@ -65,6 +65,14 @@ Keep production data separate from the source tree. The default workspace is `~/
 
 Container templates: [deploy/README.en.md](deploy/README.en.md).
 
+## Submit and follow tasks
+
+After starting the Gateway, send your first message at `/playground` or from `echo-agent cli`. If the model is unavailable, run `echo-agent setup doctor` to check the configuration and service.
+
+Create a task on the Dashboard board, open its details, and choose **Start (hand to Agent)**. When slots open, the dispatcher selects candidates by descending numeric priority and then by creation time, oldest first. It claims the selected tasks concurrently, so their actual start order may vary. Edit a queued task's title or description to update the instructions the dispatcher reads when it claims the task.
+
+From the task details, choose **View session and runs** to see the current tool, waiting state, and result. When the session shows **Waiting for more information**, choose **Open task to answer**. Once submitted, the task is queued to continue in the same session. Canceling a running task requests a stop for its current turn. Check the effects of any external actions that already ran. In Cron run history, you can review generated results and their delivery status.
+
 ## Build and validate
 
 ```bash

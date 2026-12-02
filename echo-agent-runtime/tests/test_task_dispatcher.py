@@ -5,9 +5,11 @@ import asyncio
 
 import pytest
 
+from echo_agent.agent.interrupt_manager import InterruptManager
+from echo_agent.storage.sqlite import SQLiteBackend
 from echo_agent.tasks.dispatcher import TaskDispatcher, render_task_prompt
 from echo_agent.tasks.manager import TaskManager
-from echo_agent.tasks.models import TaskStatus
+from echo_agent.tasks.models import TaskStatus, WorkflowStatus
 
 
 class FakeStorage:
@@ -38,6 +40,82 @@ class FakeBus:
     async def publish_inbound(self, event):
         self.published.append(event)
         return self.accept
+
+
+@pytest.mark.asyncio
+async def test_backlog_dispatches_in_priority_order_using_current_task_details(tmp_path):
+    storage = SQLiteBackend(tmp_path / "runtime.db")
+    await storage.initialize()
+    manager = TaskManager(storage)
+    published = asyncio.Queue()
+
+    class Bus:
+        async def publish_inbound(self, event):
+            published.put_nowait(event)
+            return True
+
+    dispatcher = TaskDispatcher(Bus(), manager, max_concurrent=1, poll_interval_sec=60,
+                                stop_grace_sec=0, workflow_engine=object())
+    manager.add_terminal_listener(dispatcher._on_task_terminal)
+    try:
+        await storage.store_workflow("paused", {"status": WorkflowStatus.WAITING.value})
+        tasks = []
+        for title, priority, workflow in (
+            ("paused", 9, "paused"), ("first", 8, ""), ("second", 8, ""), ("low", 1, ""),
+        ):
+            task = await manager.create(title, priority=priority, workflow_id=workflow)
+            await manager.transition(task.id, TaskStatus.QUEUED)
+            tasks.append(task)
+
+        await dispatcher.start()
+        first = await asyncio.wait_for(published.get(), 2)
+        assert first.chat_id == tasks[1].id
+        assert len(dispatcher._dispatch_tasks) == 1
+
+        stale = await manager.get(tasks[2].id)
+        await manager.update(tasks[2].id, description="updated while queued")
+        await manager.mark_terminal(tasks[1].id, TaskStatus.SUCCESS)
+        second = await asyncio.wait_for(published.get(), 2)
+        assert second.chat_id == stale.id
+        assert "updated while queued" in second.text
+        assert second.metadata["task_attempt_id"]
+
+        # Another claim against the queued snapshot cannot requeue this attempt.
+        await TaskDispatcher(Bus(), manager, owner_id="competing")._dispatch(stale)
+        assert published.empty()
+        await manager.requeue_dispatch_failed(stale.id, expected_attempt_id="older-attempt")
+        assert (await manager.get(stale.id)).attempt_id == second.metadata["task_attempt_id"]
+        assert (await manager.get(tasks[0].id)).status is TaskStatus.QUEUED
+    finally:
+        await dispatcher.stop()
+        await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_running_notification_can_cancel_before_bus_publish(tmp_path):
+    storage = SQLiteBackend(tmp_path / "runtime.db")
+    await storage.initialize()
+    manager = TaskManager(storage)
+    bus = FakeBus()
+    interrupts = InterruptManager()
+    dispatcher = TaskDispatcher(bus, manager, interrupt_manager=interrupts)
+    try:
+        task = await manager.create("cancel on claim")
+        queued = await manager.transition(task.id, TaskStatus.QUEUED)
+
+        async def cancel_when_running(_event, record):
+            if record["status"] == "running":
+                assert record["attempt_id"] and record["metadata"]["_interrupt_event_id"]
+                assert record["session_id"] == f"task:{task.id}"
+                await manager.cancel(task.id)
+
+        manager.set_event_sink(cancel_when_running)
+        await dispatcher._dispatch(queued)
+        assert not bus.published
+        assert (await manager.get(task.id)).status is TaskStatus.CANCELLED
+        assert not interrupts._admitted
+    finally:
+        await storage.close()
 
 
 @pytest.mark.asyncio
@@ -98,13 +176,15 @@ async def test_running_task_not_redispatched_on_second_scan():
 
 
 @pytest.mark.asyncio
-async def test_dispatch_rejected_by_bus_requeues_task():
+async def test_dispatch_rejected_by_bus_requeues_task(monkeypatch):
     """If the bus rejects the publish, the task the dispatcher optimistically
     flipped to RUNNING must roll back to QUEUED so a later scan re-picks it —
     otherwise it is stuck at RUNNING forever with no turn to ever close it."""
     storage = FakeStorage()
     manager = TaskManager(storage)
     bus = FakeBus(accept=False)
+    now = 1000
+    monkeypatch.setattr("echo_agent.tasks.manager._now_ms", lambda: now)
     task = await manager.create(title="rejected")
     await manager.transition(task.id, TaskStatus.QUEUED)
 
@@ -116,13 +196,137 @@ async def test_dispatch_rejected_by_bus_requeues_task():
     reloaded = await manager.get(task.id)
     assert reloaded.status == TaskStatus.QUEUED  # rolled back, not stuck at RUNNING
     assert reloaded.started_at == ""
+    assert reloaded.dispatch_after_ms > now
 
-    # A later scan (bus now healthy) re-picks it and dispatches successfully.
     bus.accept = True
+    await dispatcher._scan_once()
+    await asyncio.sleep(0)
+    assert len(bus.published) == 1
+
+    now = reloaded.dispatch_after_ms
     await dispatcher._scan_once()
     await asyncio.sleep(0)
     assert len(bus.published) == 2
     assert (await manager.get(task.id)).status == TaskStatus.RUNNING
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("malformed", [True, False])
+async def test_failed_queue_head_releases_the_slot_for_normal_work(tmp_path, monkeypatch, malformed):
+    storage = SQLiteBackend(tmp_path / "runtime.db")
+    await storage.initialize()
+    manager = TaskManager(storage)
+    now = 1000
+    monkeypatch.setattr("echo_agent.tasks.manager._now_ms", lambda: now)
+    admitted = asyncio.Queue()
+    metadata = {"_clarification_response": {
+        "answer": "One",
+        "question": {"question": "Which option?", "id": "question", "options": 7},
+    }} if malformed else {}
+    high = await manager.create("High priority", priority=9, metadata=metadata)
+    low = await manager.create("Normal task", priority=5)
+    for task in (high, low):
+        await manager.transition(task.id, TaskStatus.QUEUED)
+    sent = []
+
+    class Bus:
+        async def publish_inbound(self, event):
+            sent.append(event.chat_id)
+            if not malformed and sent == [high.id]:
+                return False
+            admitted.put_nowait(event.chat_id)
+            return True
+
+    dispatcher = TaskDispatcher(Bus(), manager, max_concurrent=1,
+                                poll_interval_sec=60 if malformed else 0.02, stop_grace_sec=0)
+    manager.add_terminal_listener(dispatcher._on_task_terminal)
+    try:
+        await dispatcher.start()
+        assert await asyncio.wait_for(admitted.get(), 3) == low.id
+        current = await manager.get(high.id)
+        if malformed:
+            assert high.id not in sent
+            assert current.status == TaskStatus.FAILED
+            assert "clarification" in current.error
+            await manager.retry(high.id)
+        else:
+            assert current.status == TaskStatus.QUEUED
+            assert current.dispatch_after_ms > now
+            assert not await manager.list_dispatchable(1)
+            now = current.dispatch_after_ms
+        await manager.mark_terminal(low.id, TaskStatus.SUCCESS)
+        assert await asyncio.wait_for(admitted.get(), 3) == high.id
+        assert (await manager.get(high.id)).dispatch_after_ms == 0
+    finally:
+        await dispatcher.stop()
+        await storage.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", [False, True], ids=["write-error", "cas-conflict"])
+async def test_rejected_attempt_returns_to_queue_after_storage_recovers(tmp_path, monkeypatch, conflict):
+    storage = SQLiteBackend(tmp_path / "runtime.db")
+    await storage.initialize()
+    manager = TaskManager(storage)
+    now = 1000
+    monkeypatch.setattr("echo_agent.tasks.manager._now_ms", lambda: now)
+    high = await manager.create("Rejected task", priority=9)
+    low = await manager.create("Other task", priority=5)
+    for task in (high, low):
+        await manager.transition(task.id, TaskStatus.QUEUED)
+
+    restored = asyncio.Event()
+    requeued = asyncio.Queue()
+    persist = storage.cas_store_task
+
+    async def fail_rollback(task_id, record, expected_version):
+        if task_id == high.id and record["status"] == "queued" and not restored.is_set():
+            if conflict:
+                return False
+            raise OSError("storage temporarily unavailable")
+        return await persist(task_id, record, expected_version)
+
+    async def observe_task(_kind, record):
+        if record["id"] == high.id and record["status"] == "queued":
+            requeued.put_nowait(record)
+
+    monkeypatch.setattr(storage, "cas_store_task", fail_rollback)
+    manager.set_event_sink(observe_task)
+    published = asyncio.Queue()
+    rejected_attempts = []
+
+    class Bus:
+        async def publish_inbound(self, event):
+            if event.chat_id == high.id and not rejected_attempts:
+                rejected_attempts.append(event.metadata["task_attempt_id"])
+                return False
+            published.put_nowait(event)
+            return True
+
+    dispatcher = TaskDispatcher(
+        Bus(), manager, max_concurrent=1, poll_interval_sec=0.02, stop_grace_sec=0,
+    )
+    manager.add_terminal_listener(dispatcher._on_task_terminal)
+    try:
+        await dispatcher.start()
+        assert (await asyncio.wait_for(published.get(), 3)).chat_id == low.id
+        assert (await manager.get(high.id)).status is TaskStatus.RUNNING
+        restored.set()
+        reclaimed = await asyncio.wait_for(requeued.get(), 3)
+        assert reclaimed["attempt_id"] == ""
+        assert reclaimed["dispatch_after_ms"] > now
+        assert (await manager.get(low.id)).status is TaskStatus.RUNNING
+        assert published.empty()
+
+        now = reclaimed["dispatch_after_ms"]
+        await manager.mark_terminal(low.id, TaskStatus.SUCCESS)
+        resumed = await asyncio.wait_for(published.get(), 3)
+        assert resumed.chat_id == high.id
+        assert resumed.metadata["task_attempt_id"] not in rejected_attempts
+        assert not dispatcher._pending_requeues
+    finally:
+        await dispatcher.stop()
+        await storage.close()
 
 
 @pytest.mark.asyncio

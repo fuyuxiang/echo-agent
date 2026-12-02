@@ -34,6 +34,8 @@ export class DashboardWS {
   private channelRefs: Map<string, number> = new Map();
   /** channels the *server* has been told about on the current socket */
   private sentChannels: Set<string> = new Set();
+  private confirmedChannels = new Set<string>();
+  private subscriptionListeners = new Set<() => void>();
   private token = "";
   private authGeneration = 0;
   private authFailed = false;
@@ -73,7 +75,7 @@ export class DashboardWS {
    * releases exactly this subscriber's references; the socket closes once the
    * last one is gone.
    */
-  subscribe(token: string, channels: string[]): () => void {
+  subscribe(token: string, channels: string[], onReady?: () => void): () => void {
     // A different token means a different identity — drop the old socket so we
     // never keep streaming under stale credentials.
     const authGeneration = useAuthStore.getState().generation;
@@ -92,10 +94,23 @@ export class DashboardWS {
     this.ensureConnected();
     this.syncChannels();
 
+    let wasReady = false;
+    const notify = () => {
+      const ready = channels.every(ch => this.confirmedChannels.has(ch));
+      const becameReady = ready && !wasReady;
+      wasReady = ready;
+      if (becameReady) onReady?.();
+    };
+    if (onReady) {
+      this.subscriptionListeners.add(notify);
+      notify();
+    }
+
     let released = false;
     return () => {
       if (released) return;
       released = true;
+      this.subscriptionListeners.delete(notify);
       for (const ch of channels) {
         const next = (this.channelRefs.get(ch) ?? 0) - 1;
         if (next > 0) this.channelRefs.set(ch, next);
@@ -146,7 +161,7 @@ export class DashboardWS {
 
     ws.onmessage = (ev) => {
       if (!isCurrent()) return;
-      let data: { type?: string; payload?: unknown };
+      let data: { type?: string; payload?: unknown; channels?: unknown };
       try {
         data = JSON.parse(ev.data);
       } catch {
@@ -172,6 +187,13 @@ export class DashboardWS {
         return;
       }
       if (!data.type) return;
+      if (["subscribed", "subscribe_error", "unsubscribed"].includes(data.type) && Array.isArray(data.channels)) {
+        const channels = data.channels.filter((ch): ch is string => typeof ch === "string");
+        if (data.type === "subscribed") this.confirmedChannels = new Set(channels);
+        else if (data.type === "subscribe_error") channels.forEach(ch => this.confirmedChannels.add(ch));
+        else channels.forEach(ch => this.confirmedChannels.delete(ch));
+        this.subscriptionListeners.forEach(notify => notify());
+      }
       this.listeners.get(data.type)?.forEach((fn) => fn(data as { type: string; payload: unknown }));
     };
 
@@ -183,6 +205,7 @@ export class DashboardWS {
       this.ws = null;
       this.authed = false;
       this.sentChannels = new Set();
+      this.clearConfirmedChannels();
       this.setConnectionState("disconnected");
       if (this.authFailed) return;
       if (this.channelRefs.size === 0) return;
@@ -213,7 +236,11 @@ export class DashboardWS {
     const added = [...wanted].filter((ch) => !this.sentChannels.has(ch));
     const removed = [...this.sentChannels].filter((ch) => !wanted.has(ch));
     if (added.length) this.ws.send(JSON.stringify({ type: "subscribe", channels: added }));
-    if (removed.length) this.ws.send(JSON.stringify({ type: "unsubscribe", channels: removed }));
+    if (removed.length) {
+      this.ws.send(JSON.stringify({ type: "unsubscribe", channels: removed }));
+      removed.forEach(ch => this.confirmedChannels.delete(ch));
+      this.subscriptionListeners.forEach(notify => notify());
+    }
     this.sentChannels = wanted;
   }
 
@@ -225,6 +252,11 @@ export class DashboardWS {
       set?.delete(fn);
       if (set && set.size === 0) this.listeners.delete(type);
     };
+  }
+
+  private clearConfirmedChannels() {
+    this.confirmedChannels.clear();
+    this.subscriptionListeners.forEach(notify => notify());
   }
 
   /** Tear down the socket and any pending reconnect, keeping listeners. */
@@ -239,6 +271,7 @@ export class DashboardWS {
     this.hasConnected = false;
     this.setConnectionState("idle");
     this.sentChannels = new Set();
+    this.clearConfirmedChannels();
     const ws = this.ws;
     this.ws = null;
     if (ws) {

@@ -26,6 +26,10 @@ from echo_agent.bus.events import ContentBlock, ContentType, EventType, InboundE
 from echo_agent.tasks.models import TaskStatus
 
 
+class InvalidTaskClarification(ValueError):
+    """A saved answer could not be used to continue the task."""
+
+
 def new_owner_id() -> str:
     """Generate a per-process owner id stamped onto RUNNING tasks' leases so a
     later instance can tell 'my in-flight task' from 'a crashed peer's orphan'."""
@@ -88,13 +92,17 @@ class TaskDispatcher:
         # Per-task future resolved when the task hits a terminal state; the
         # dispatch coroutine awaits it before releasing the concurrency slot so
         # one slot covers the WHOLE turn, not just the publish (decision d).
-        self._pending_release: dict[str, asyncio.Future[None]] = {}
+        self._pending_release: dict[str, tuple[str, asyncio.Future[None]]] = {}
+        self._pending_requeues: dict[tuple[str, str], float] = {}
+        self._dispatch_retry_delay_ms = int(1000 * max(1, poll_interval_sec * 2))
         # Task ids whose lease renewal returned False (task left RUNNING or lost
         # ownership): the renew loop stops poking these. This only halts
         # RENEWING — the slot is still owned by _dispatch's finally / the
         # terminal listener, which release it independently (gap #5).
         self._stop_renew: set[str] = set()
+        self._max_concurrent = max_concurrent
         self._sem = asyncio.Semaphore(max_concurrent)
+        self._slot_available = asyncio.Event()
 
     async def start(self) -> None:
         if self._running:
@@ -146,11 +154,25 @@ class TaskDispatcher:
                 break
             except Exception as e:
                 logger.error("Task dispatcher tick error: {}", e)
-            await asyncio.sleep(self._poll_interval)
+            try:
+                await asyncio.wait_for(self._slot_available.wait(), timeout=self._poll_interval)
+            except asyncio.CancelledError:
+                break
+            except TimeoutError:
+                continue
+            self._slot_available.clear()
 
     async def _scan_once(self) -> None:
-        tasks = await self._tasks.list_by_status(TaskStatus.QUEUED)
+        now = asyncio.get_running_loop().time()
+        for (task_id, attempt_id), retry_at in list(self._pending_requeues.items()):
+            if now >= retry_at:
+                await self._requeue_rejected_dispatch(task_id, attempt_id)
+        if len(self._inflight) >= self._max_concurrent:
+            return
+        tasks = await self._tasks.list_dispatchable(self._max_concurrent, workflow_engine=self._workflows)
         for task in tasks:
+            if len(self._inflight) >= self._max_concurrent:
+                break
             if task.id in self._inflight:
                 continue
             self._inflight.add(task.id)
@@ -160,92 +182,69 @@ class TaskDispatcher:
 
     async def _dispatch(self, task: Any) -> None:
         acquired = False
+        accepted = False
+        scan_again = False
         try:
             await self._sem.acquire()
             acquired = True
-            session_key = f"task:{task.id}"
+            event_id = uuid.uuid4().hex[:16]
             attempt_id = uuid.uuid4().hex
-            event = InboundEvent(
-                event_type=EventType.SYSTEM,
-                channel="task",
-                sender_id="dispatcher",
-                chat_id=task.id,
-                content=[ContentBlock(type=ContentType.TEXT, text=render_task_prompt(task))],
-                session_key_override=session_key,
-                # No human at the keyboard. Deliberately NOT cron_authorized:
-                # board tasks must not silently bypass EXEC/dangerous-tool
-                # approval the way an up-front-approved cron job does.
-                unattended=True,
-                metadata={"task_id": task.id, "task_attempt_id": attempt_id},
-            )
-            response = getattr(task, "metadata", {}).get("_clarification_response")
-            question = response.get("question") if isinstance(response, dict) else None
-            if (isinstance(response, dict) and isinstance(response.get("answer"), str)
-                    and isinstance(question, dict) and isinstance(question.get("question"), str)
-                    and isinstance(question.get("id"), str)):
-                from echo_agent.agent.tools.clarify import ClarifyTool
-                event.event_type = EventType.MESSAGE
-                event.sender_id = "operator"
-                event.content = [ContentBlock(type=ContentType.TEXT, text=response["answer"])]
-                event.reply_to_text = ClarifyTool._render_text(question["question"], question.get("options", []))
-                event.reply_to_is_own = True
-                event.clarification_answer = True
-                event.session_key_override = getattr(task, "session_id", "") or session_key
-                event.metadata["_clarification_id"] = question["id"]
-                session_key = event.session_key
-            fut: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-            self._pending_release[task.id] = fut
-            interrupt_admitted = False
-            try:
-                # Move to running BEFORE publishing so a second scan (or another
-                # instance) won't pick the same task up again.
-                if self._workflows is not None and getattr(task, "workflow_id", ""):
-                    if await self._workflows.claim_step(task.id) is None:
-                        return
-                else:
-                    await self._tasks.transition(task.id, TaskStatus.RUNNING)
-                # set_running_context exposes this event id to TasksAPI cancel.
-                # Reserve it first so the independent control lane cannot race
-                # ahead of AgentLoop.request() and silently lose that stop.
-                if self._interrupt is not None:
-                    self._interrupt.admit(session_key, event.event_id)
-                    interrupt_admitted = True
-                context = await self._tasks.set_running_context(
-                    task.id, session_key, event.event_id,
-                    owner_id=self._owner_id, lease_ttl_ms=self._lease_ttl_ms,
-                    attempt_id=attempt_id,
-                )
-                if context is None:
-                    if interrupt_admitted:
-                        self._interrupt.discard(session_key, event.event_id)
-                    return
-                accepted = await self._bus.publish_inbound(event)
-            except Exception as e:
-                # 缺口(a):transition/context/publish 任一步异常都回队,
-                # 否则任务卡在 RUNNING 无 turn 收尾。
-                logger.error("Failed to dispatch task {}: {}", task.id, e)
-                if interrupt_admitted:
-                    self._interrupt.discard(session_key, event.event_id)
-                await self._tasks.requeue_dispatch_failed(task.id)
+            execution = {
+                "owner_id": self._owner_id, "lease_ttl_ms": self._lease_ttl_ms,
+                "attempt_id": attempt_id,
+            }
+            if self._workflows is not None and task.workflow_id:
+                claimed = await self._workflows.claim_step(task.id, event_id, **execution)
+            else:
+                claimed = await self._tasks.claim_queued(task.id, event_id, **execution)
+            if claimed is None:
                 return
+
+            task = claimed
+            session_key = task.session_id
+            try:
+                event = self._build_event(task, event_id, attempt_id)
+                if self._interrupt is not None:
+                    self._interrupt.admit(session_key, event_id)
+                    # A cancellation may have committed while the claim was being
+                    # published to observers. Recheck after registering admission
+                    # so a later stop can always target this specific event.
+                    current = await self._tasks.get(task.id)
+                    if (current is None or current.status != TaskStatus.RUNNING
+                            or current.attempt_id != attempt_id):
+                        return
+                fut = asyncio.get_running_loop().create_future()
+                self._pending_release[task.id] = (attempt_id, fut)
+                accepted = await self._bus.publish_inbound(event)
+            except InvalidTaskClarification as e:
+                failed = await self._tasks.mark_terminal(
+                    task.id, TaskStatus.FAILED, error=str(e), expected_attempt_id=attempt_id,
+                )
+                scan_again = failed is not None and failed.status == TaskStatus.FAILED
+                if failed is not None and scan_again and failed.workflow_id and self._workflows is not None:
+                    await self._workflows.advance(failed.workflow_id)
+                return
+            except Exception as e:
+                logger.error("Failed to publish task {}: {}", task.id, e)
+            finally:
+                if not accepted and self._interrupt is not None:
+                    self._interrupt.discard(session_key, event_id)
             if not accepted:
-                logger.warning("Task {} dispatch rejected by bus (full/stopping), re-queueing", task.id)
-                if interrupt_admitted:
-                    self._interrupt.discard(session_key, event.event_id)
-                await self._tasks.requeue_dispatch_failed(task.id)
+                self._pending_release.pop(task.id, None)
+                await self._requeue_rejected_dispatch(task.id, attempt_id)
                 return
             # 缺口(d):publish 成功,持槽等到 turn 终态。用短超时轮询终态 future,
             # 只有当租约真正丢失(_stop_renew 标记该任务已不再由本实例续租,或回读
             # 显示任务已离开 RUNNING/换主)时才放弃槽位——而非固定 lease_ttl_ms 到点
             # 就放,否则长于租约的正常回合会被提前放槽,令并发静默超过 max_concurrent
             # (续租循环每 renew_interval 续租正是为了支撑长回合)。
-            timeout = getattr(task, "metadata", {}).get("_workflow_timeout_seconds", 0)
+            timeout = task.metadata.get("_workflow_timeout_seconds", 0)
             deadline = asyncio.get_running_loop().time() + timeout if timeout else None
             while not fut.done():
                 try:
                     remaining = deadline - asyncio.get_running_loop().time() if deadline is not None else None
                     if remaining is not None and remaining <= 0:
-                        await self._expire_task(task.id, session_key, event.event_id, attempt_id)
+                        await self._expire_task(task.id, session_key, event_id, attempt_id)
                         break
                     wait = min(self._renew_interval, remaining) if remaining is not None else self._renew_interval
                     await asyncio.wait_for(asyncio.shield(fut), timeout=wait)
@@ -262,15 +261,66 @@ class TaskDispatcher:
                         current is None
                         or current.status != TaskStatus.RUNNING
                         or current.owner_id != self._owner_id
+                        or current.attempt_id != attempt_id
                     ):
                         logger.warning("Task {} no longer our RUNNING; releasing slot", task.id)
                         break
+        except Exception as e:
+            logger.error("Failed to dispatch task {}: {}", task.id, e)
         finally:
             self._pending_release.pop(task.id, None)
             self._stop_renew.discard(task.id)
             self._inflight.discard(task.id)
             if acquired:
                 self._sem.release()
+            if (accepted or scan_again) and self._running:
+                self._slot_available.set()
+
+    async def _requeue_rejected_dispatch(self, task_id: str, attempt_id: str) -> None:
+        key = (task_id, attempt_id)
+        try:
+            current = await self._tasks.requeue_dispatch_failed(
+                task_id, expected_attempt_id=attempt_id, retry_delay_ms=self._dispatch_retry_delay_ms,
+            )
+        except Exception as e:
+            logger.warning("Task {} could not return to the queue yet: {}", task_id, e)
+        else:
+            if current is None or current.status != TaskStatus.RUNNING or current.attempt_id != attempt_id:
+                self._pending_requeues.pop(key, None)
+                return
+
+        # The rejected turn never owned a running slot beyond this dispatch.
+        # Retry its rollback during scans even while all slots are in use.
+        self._pending_requeues[key] = asyncio.get_running_loop().time() + self._poll_interval
+
+    @staticmethod
+    def _build_event(task: Any, event_id: str, attempt_id: str) -> InboundEvent:
+        reply = task.clarification_reply()
+        if reply is None and "_clarification_response" in task.metadata:
+            raise InvalidTaskClarification(
+                "The saved clarification answer is invalid. Retry the task to start a new run."
+            )
+        event = InboundEvent(
+            event_id=event_id,
+            event_type=EventType.MESSAGE if reply else EventType.SYSTEM,
+            channel="task",
+            sender_id="operator" if reply else "dispatcher",
+            chat_id=task.id,
+            content=[ContentBlock(type=ContentType.TEXT, text=reply[0] if reply else render_task_prompt(task))],
+            session_key_override=task.session_id,
+            # Board work, including a clarification continuation, has no cron grant.
+            unattended=True,
+            metadata={"task_id": task.id, "task_attempt_id": attempt_id},
+        )
+        if reply:
+            from echo_agent.agent.tools.clarify import ClarifyTool
+
+            question = reply[1]
+            event.reply_to_text = ClarifyTool._render_text(question["question"], question.get("options") or [])
+            event.reply_to_is_own = True
+            event.clarification_answer = True
+            event.metadata["_clarification_id"] = question["id"]
+        return event
 
     async def _on_task_terminal(self, task_id: str, status: Any) -> None:
         """Terminal listener (registered on TaskManager): unblock the dispatch
@@ -281,9 +331,14 @@ class TaskDispatcher:
             task = await self._tasks.get(task_id)
             if task is not None and task.session_id:
                 self._interrupt.interrupt(task.session_id, str(task.metadata.get("_interrupt_event_id") or ""))
-        fut = self._pending_release.get(task_id)
-        if fut is not None and not fut.done():
-            fut.set_result(None)
+        pending = self._pending_release.get(task_id)
+        if pending is not None:
+            self.release_attempt(task_id, pending[0])
+
+    def release_attempt(self, task_id: str, attempt_id: str) -> None:
+        pending = self._pending_release.get(task_id)
+        if pending is not None and pending[0] == attempt_id and not pending[1].done():
+            pending[1].set_result(None)
 
     async def _expire_task(self, task_id: str, session_key: str, event_id: str, attempt_id: str) -> None:
         if self._interrupt is not None:
@@ -300,7 +355,7 @@ class TaskDispatcher:
         another instance's reclaim scan doesn't steal a task that is actively
         running here."""
         while self._running:
-            for task_id in list(self._pending_release.keys()):
+            for task_id, pending in list(self._pending_release.items()):
                 if task_id in self._stop_renew:
                     continue
                 try:
@@ -310,7 +365,7 @@ class TaskDispatcher:
                 except Exception as e:
                     logger.debug("Lease renew failed for task {}: {}", task_id, e)
                     continue
-                if not renewed:
+                if not renewed and self._pending_release.get(task_id) is pending:
                     # Task left RUNNING or another owner took it: stop renewing.
                     # The slot itself stays owned by _dispatch's finally / the
                     # terminal listener — we only stop poking the lease (gap #5).

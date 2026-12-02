@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_workflow ON tasks(workflow_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS idx_tasks_dispatch ON tasks(
+    (CASE WHEN json_valid(data) THEN COALESCE(json_extract(data, '$.priority'), 5) ELSE 5 END) DESC,
+    created_at, id
+) WHERE status='queued';
 CREATE TABLE IF NOT EXISTS workflows (
     id TEXT PRIMARY KEY,
     name TEXT,
@@ -321,6 +325,9 @@ _MIGRATIONS: list[tuple[int, str]] = [
         action TEXT NOT NULL, message_id TEXT NOT NULL, resolved_at REAL NOT NULL)"""),
     (40, "ALTER TABLE outbound_resolutions ADD COLUMN actor TEXT NOT NULL DEFAULT ''"),
     (41, "ALTER TABLE outbound_messages ADD COLUMN detail TEXT NOT NULL DEFAULT '{}'"),
+    (42, """CREATE INDEX IF NOT EXISTS idx_turn_runs_active_session
+        ON turn_runs(session_key, (status='accepted'), created_at, event_id)
+        WHERE status NOT IN ('completed','incomplete','failed','interrupted')"""),
 ]
 
 
@@ -738,6 +745,28 @@ class SQLiteBackend(StorageBackend):
             f"loading task '{task_id}'",
             expected_type=dict,
         )
+
+    async def list_dispatchable_tasks(
+        self, limit: int, *, check_workflows: bool, now_ms: int,
+    ) -> list[dict[str, Any]]:
+        workflow_filter = (
+            "AND (workflow_id IS NULL OR workflow_id='' OR EXISTS "
+            "(SELECT 1 FROM workflows WHERE workflows.id=tasks.workflow_id AND workflows.status='running')) "
+            if check_workflows else ""
+        )
+        try:
+            async with self._read_connection() as db:
+                rows = await db.execute_fetchall(
+                    "SELECT data FROM tasks INDEXED BY idx_tasks_dispatch WHERE status='queued' "
+                    "AND CASE WHEN json_valid(data) THEN COALESCE(json_extract(data, '$.dispatch_after_ms'), 0) "
+                    "ELSE 0 END <= ? " + workflow_filter
+                    + "ORDER BY CASE WHEN json_valid(data) THEN COALESCE(json_extract(data, '$.priority'), 5) "
+                    "ELSE 5 END DESC, created_at, id LIMIT ?",
+                    (now_ms, limit),
+                )
+        except (aiosqlite.Error, OSError) as e:
+            raise self._read_failure("listing dispatchable tasks", e) from e
+        return [self._decode_json(raw, "listing a queued task", expected_type=dict) for (raw,) in rows]
 
     async def list_tasks(
         self,

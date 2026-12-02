@@ -41,6 +41,9 @@ class FakeWebSocket {
   emit(type: string, payload: unknown) {
     this.onmessage?.({ data: JSON.stringify({ type, payload }) });
   }
+  acknowledge(channels: string[]) {
+    this.onmessage?.({ data: JSON.stringify({ type: "subscribed", channels }) });
+  }
 }
 
 const original = globalThis.WebSocket;
@@ -72,6 +75,33 @@ afterEach(() => {
 });
 
 describe("useWsSubscribe", () => {
+  it("waits for the requested channels to be confirmed on first connection and reconnect", () => {
+    vi.useFakeTimers();
+    try {
+      const ready = vi.fn();
+      function Page() {
+        useWsSubscribe(["sessions", "tasks"], () => {}, [], ready);
+        return null;
+      }
+      render(<Page />);
+      const first = FakeWebSocket.instances[0];
+      act(() => first.handshake());
+      act(() => first.acknowledge(["tasks"]));
+      expect(ready).not.toHaveBeenCalled();
+      act(() => first.acknowledge(["sessions", "tasks"]));
+      act(() => first.acknowledge(["sessions", "tasks"]));
+      expect(ready).toHaveBeenCalledTimes(1);
+
+      act(() => first.close());
+      act(() => vi.advanceTimersByTime(1000));
+      const second = FakeWebSocket.instances[1];
+      act(() => second.handshake());
+      expect(ready).toHaveBeenCalledTimes(1);
+      act(() => second.acknowledge(["sessions", "tasks"]));
+      expect(ready).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("keeps authentication handling after a page unsubscribes from the shell socket", () => {
     vi.useFakeTimers();
     try {

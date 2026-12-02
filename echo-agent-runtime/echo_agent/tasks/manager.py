@@ -10,6 +10,7 @@ from loguru import logger
 from echo_agent.tasks.models import (
     TaskRecord,
     TaskStatus,
+    WorkflowStatus,
     TaskCASConflict,
     VALID_TASK_TRANSITIONS,
     TERMINAL_TASK_STATUSES,
@@ -271,6 +272,32 @@ class TaskManager:
     async def cancel(self, task_id: str, **execution: Any) -> TaskRecord:
         return await self.transition(task_id, TaskStatus.CANCELLED, **execution)
 
+    async def claim_queued(
+        self, task_id: str, event_id: str, *, owner_id: str, attempt_id: str, lease_ttl_ms: int,
+    ) -> TaskRecord | None:
+        """Claim a queued snapshot and publish its execution identity in one CAS."""
+        for _ in range(3):
+            task = await self.get(task_id)
+            if (task is None or task.status != TaskStatus.QUEUED
+                    or task.dispatch_after_ms > _now_ms()):
+                return None
+            expected = task.version
+            now = _now()
+            task.status = TaskStatus.RUNNING
+            task.started_at = task.started_at or now
+            task.updated_at = now
+            if not task.session_id or task.clarification_reply() is None:
+                task.session_id = f"task:{task.id}"
+            task.metadata["_interrupt_event_id"] = event_id
+            task.owner_id = owner_id
+            task.attempt_id = attempt_id
+            task.lease_until_ms = _now_ms() + lease_ttl_ms if lease_ttl_ms else None
+            task.dispatch_after_ms = 0
+            if await self._cas_persist(task, expected):
+                await self._emit("task_transitioned", task)
+                return task
+        raise TaskCASConflict(f"Task '{task_id}' claim lost CAS after retries")
+
     async def set_running_context(
         self, task_id: str, session_key: str, inbound_event_id: str,
         *, owner_id: str = "", lease_ttl_ms: int = 0, attempt_id: str = "",
@@ -303,17 +330,20 @@ class TaskManager:
     async def renew_lease(self, task_id: str, owner_id: str, lease_ttl_ms: int) -> bool:
         """Extend a RUNNING task's lease if we still own it. Returns False when the
         task left RUNNING or another owner took it — the caller must stop renewing."""
-        task = await self.get(task_id)
-        if not task or task.status != TaskStatus.RUNNING or task.owner_id != owner_id:
-            return False
-        expected_version = task.version
-        task.lease_until_ms = _now_ms() + lease_ttl_ms
-        task.updated_at = _now()
-        # Route through CAS so the lease write only lands if the version still
-        # matches. A lost CAS means a concurrent writer advanced the task (e.g. a
-        # terminal transition) — return False so the renewer stops, and never
-        # revert the terminal state back to RUNNING.
-        return await self._cas_persist(task, expected_version)
+        attempt_id: str | None = None
+        for _ in range(3):
+            task = await self.get(task_id)
+            if (not task or task.status != TaskStatus.RUNNING or task.owner_id != owner_id
+                    or (attempt_id is not None and task.attempt_id != attempt_id)):
+                return False
+            attempt_id = task.attempt_id
+            expected_version = task.version
+            task.lease_until_ms = _now_ms() + lease_ttl_ms
+            task.updated_at = _now()
+            if await self._cas_persist(task, expected_version):
+                return True
+        # An ordinary edit can win the CAS without ending the execution.
+        raise TaskCASConflict(f"Task '{task_id}' lease renewal lost CAS after retries")
 
     async def reclaim_expired_running(
         self, *, current_owner_id: str, now_ms: int | None = None
@@ -335,7 +365,9 @@ class TaskManager:
                     reclaimed.append(task.id)
         return reclaimed
 
-    async def requeue_dispatch_failed(self, task_id: str) -> TaskRecord | None:
+    async def requeue_dispatch_failed(
+        self, task_id: str, *, expected_attempt_id: str = "", retry_delay_ms: int = 0,
+    ) -> TaskRecord | None:
         """Roll a task the dispatcher already flipped to RUNNING back to QUEUED
         when the turn never actually started (message bus rejected the publish).
         Without this the task is stuck at RUNNING forever: the dispatcher only
@@ -344,11 +376,13 @@ class TaskManager:
         state-machine transition (it would let the board drag running→queued and
         create executor-less "ghost running" tasks); this is the one internal
         path allowed to do it, and only for a task whose turn we know never ran.
-        No-op if the task vanished or already left RUNNING (a real turn picked it
-        up in the meantime). Never raises."""
+        No-op if the task vanished or another transition or attempt won the race.
+        Delay only this task so other queued work can still use the free slot."""
         for _ in range(3):
             task = await self.get(task_id)
             if not task or task.status != TaskStatus.RUNNING:
+                return task
+            if expected_attempt_id and task.attempt_id != expected_attempt_id:
                 return task
             expected_version = task.version
             task.status = TaskStatus.QUEUED
@@ -356,6 +390,7 @@ class TaskManager:
             task.owner_id = ""
             task.attempt_id = ""
             task.lease_until_ms = None
+            task.dispatch_after_ms = _now_ms() + retry_delay_ms if retry_delay_ms else 0
             task.metadata.pop("_interrupt_event_id", None)
             task.updated_at = _now()
             if await self._cas_persist(task, expected_version):
@@ -427,6 +462,28 @@ class TaskManager:
     async def list_by_status(self, status: TaskStatus | None = None) -> list[TaskRecord]:
         rows = await self._storage.list_tasks(status=status.value if status else None)
         return [TaskRecord.from_dict(r) for r in rows]
+
+    async def list_dispatchable(self, limit: int, *, workflow_engine: Any = None) -> list[TaskRecord]:
+        if limit < 1:
+            return []
+        query = getattr(self._storage, "list_dispatchable_tasks", None)
+        now_ms = _now_ms()
+        if query is not None:
+            rows = await query(limit, check_workflows=workflow_engine is not None, now_ms=now_ms)
+            return [TaskRecord.from_dict(row) for row in rows]
+        tasks = await self.list_by_status(TaskStatus.QUEUED)
+        eligible = []
+        for task in sorted(tasks, key=lambda task: (-task.priority, task.created_at, task.id)):
+            if task.dispatch_after_ms > now_ms:
+                continue
+            if task.workflow_id and workflow_engine is not None:
+                workflow = await workflow_engine.get(task.workflow_id)
+                if workflow is None or workflow.status != WorkflowStatus.RUNNING:
+                    continue
+            eligible.append(task)
+            if len(eligible) == limit:
+                break
+        return eligible
 
     async def list_by_workflow(self, workflow_id: str) -> list[TaskRecord]:
         rows = await self._storage.list_tasks(workflow_id=workflow_id)

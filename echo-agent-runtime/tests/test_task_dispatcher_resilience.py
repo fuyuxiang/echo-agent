@@ -10,7 +10,7 @@ import pytest
 
 from echo_agent.tasks.dispatcher import TaskDispatcher, new_owner_id, render_task_prompt
 from echo_agent.agent.interrupt_manager import InterruptManager
-from echo_agent.tasks.models import TaskStatus
+from echo_agent.tasks.models import TaskRecord, TaskStatus
 
 
 class _Bus:
@@ -26,23 +26,23 @@ class _Tasks:
     def __init__(self) -> None:
         self.queued: list[object] = []
         self.current: object | None = None
+        self.claimed: TaskRecord | None = None
         self.renew: AsyncMock = AsyncMock(return_value=True)
 
-    async def list_by_status(self, status: TaskStatus) -> list[object]:
-        assert status is TaskStatus.QUEUED
-        return self.queued
+    async def list_dispatchable(self, limit: int, **kwargs: object) -> list[object]:
+        return self.queued[:limit]
 
-    async def transition(self, task_id: str, status: TaskStatus) -> None:
-        assert status is TaskStatus.RUNNING
+    async def claim_queued(self, task_id: str, event_id: str, *, owner_id: str,
+                           attempt_id: str, lease_ttl_ms: int) -> TaskRecord:
+        self.claimed = TaskRecord(id=task_id, session_id=f"task:{task_id}", status=TaskStatus.RUNNING,
+                                  owner_id=owner_id, attempt_id=attempt_id)
+        return self.claimed
 
-    async def set_running_context(self, *args: object, **kwargs: object) -> object:
-        return SimpleNamespace(id=args[0])
-
-    async def requeue_dispatch_failed(self, task_id: str) -> None:
+    async def requeue_dispatch_failed(self, task_id: str, **kwargs: object) -> None:
         return None
 
     async def get(self, task_id: str) -> object | None:
-        return self.current
+        return self.current or self.claimed
 
     async def renew_lease(self, *args: object) -> bool:
         return await self.renew(*args)
@@ -142,9 +142,6 @@ async def test_dispatch_releases_slot_when_task_changes_owner() -> None:
 async def test_dispatch_reserves_interrupt_before_exposing_event_to_bus() -> None:
     tasks = _Tasks()
     task = _task()
-    tasks.current = SimpleNamespace(
-        id=task.id, status=TaskStatus.PENDING, owner_id="owner"
-    )
     interrupts = InterruptManager()
     observed_interrupted = False
 
@@ -154,6 +151,7 @@ async def test_dispatch_reserves_interrupt_before_exposing_event_to_bus() -> Non
             assert interrupts.interrupt(event.session_key, event.event_id) is True
             interrupts.request(event.session_key, event.event_id)
             observed_interrupted = interrupts.is_interrupted(event.session_key)
+            tasks.current = SimpleNamespace(id=task.id, status=TaskStatus.PENDING, owner_id="owner")
             return True
 
     dispatcher = TaskDispatcher(
@@ -195,7 +193,7 @@ async def test_renew_loop_marks_a_lease_that_cannot_be_renewed() -> None:
     dispatcher = TaskDispatcher(
         _Bus(), tasks, owner_id="owner", renew_interval_sec=0
     )
-    dispatcher._pending_release["t1"] = asyncio.get_running_loop().create_future()
+    dispatcher._pending_release["t1"] = ("attempt", asyncio.get_running_loop().create_future())
 
     async def reject(*args: object) -> bool:
         dispatcher._running = False
@@ -213,7 +211,7 @@ async def test_renew_loop_isolates_one_storage_failure() -> None:
     dispatcher = TaskDispatcher(
         _Bus(), tasks, owner_id="owner", renew_interval_sec=0
     )
-    dispatcher._pending_release["t1"] = asyncio.get_running_loop().create_future()
+    dispatcher._pending_release["t1"] = ("attempt", asyncio.get_running_loop().create_future())
 
     async def fail(*args: object) -> bool:
         dispatcher._running = False
