@@ -278,7 +278,6 @@ export function MemorySettingsPanel({ compact = false, onBusyChange, onConfigCha
       <label className="sk-toggle"><input type="checkbox" role="switch" aria-label="使用记忆" checked={config.enabled} disabled={loading || loadError || busy} onChange={(event) => void updateConfig("enabled", event.target.checked)} /><span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span></label>
     </div>
     {!loading && !loadError && legacyPolicyChanged && <p className="settings-hint" role="note">旧版策略可能限制自动学习或使用记忆。<button className="settings-btn" disabled={busy} onClick={() => void restorePolicy()}>恢复推荐策略</button></p>}
-    <p className="settings-hint">记忆保存在本机。自动整理会使用已配置的模型服务。</p>
     {msg && <p className="settings-msg" role="status">{msg}</p>}
   </>;
   return compact ? <div className="personal-memory__switch" data-setting-id="memory-preference">{controls}</div> : <SettingsSection title="记忆">{controls}</SettingsSection>;
