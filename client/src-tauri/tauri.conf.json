@@ -41,6 +41,7 @@
       "nsis": {
         "installMode": "currentUser",
         "languages": ["SimpChinese", "English"],
+        "compression": "zlib",
         "template": "windows/installer.nsi",
         "installerHooks": "windows/install-path.nsh"
       }
