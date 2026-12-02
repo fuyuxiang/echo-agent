@@ -131,6 +131,30 @@ describe('catalog search navigation', () => {
     expect(useSessionStore.getState().error).toBeNull();
   });
 
+  it("通过搜索快捷键打开任务列表，方向键和 Esc 可用", async () => {
+    await start();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const search = await screen.findByRole("dialog", { name: "搜索会话" });
+    const input = within(search).getByRole("textbox", { name: "搜索会话标题或内容" });
+    expect(input).toHaveFocus();
+    expect(within(search).getByRole("heading", { name: "最近任务" })).toBeVisible();
+    expect(within(search).queryByRole("button", { name: "新建任务" })).toBeNull();
+    expect(within(search).queryByRole("button", { name: "查看项目" })).toBeNull();
+    expect(within(search).queryByText(/Esc 关闭/)).toBeNull();
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    const result = within(search).getByRole("button", { name: "源会话 /workspace" });
+    expect(result).toHaveFocus();
+    fireEvent.keyDown(result, { key: "Escape" });
+    expect(search).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const reopened = await screen.findByRole("dialog", { name: "搜索会话" });
+    fireEvent.click(within(reopened).getByRole("button", { name: "关闭" }));
+    expect(reopened).not.toBeInTheDocument();
+    expect(useSessionsStore.getState().currentSessionId).toBe("source");
+  });
+
 });
 
 describe('desktop tray group navigation', () => {

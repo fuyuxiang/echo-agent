@@ -201,6 +201,8 @@ try {
 
       // The relocated search opens the same real dialog and restores its trigger.
       const search = page.getByRole("button", { name: "搜索全部任务", exact: true });
+      assert.equal(await search.innerText(), "搜索全部任务", `${name}: no persistent shortcut badge`);
+      assert.ok((await search.getAttribute("data-tip")).includes(platform === "mac" ? "⌘K" : "Ctrl+K"), `${name}: shortcut remains discoverable`);
       await search.click();
       await page.getByRole("dialog", { name: "搜索会话", exact: true }).waitFor();
       await page.getByRole("textbox", { name: "搜索会话标题或内容", exact: true }).fill("设计");

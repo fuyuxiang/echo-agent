@@ -57,6 +57,17 @@ try {
     await inspect(page,"PX01-recent",condition);
     const first = await page.locator(".conversation-search-modal__item").first().innerText();
     if (!baseline) {
+      const panelPaint = await input.evaluate(element => {
+        const panel = element.closest(".conversation-search-modal");
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 1;
+        const context = canvas.getContext("2d");
+        context.fillStyle = getComputedStyle(panel).backgroundColor;
+        context.fillRect(0, 0, 1, 1);
+        return { alpha: context.getImageData(0, 0, 1, 1).data[3], focusStyle: getComputedStyle(element).outlineStyle };
+      });
+      assert.ok(panelPaint.alpha > 0 && panelPaint.alpha < 204, "Search panel should visibly transmit its background");
+      assert.equal(panelPaint.focusStyle, "none", "Search focus uses the header divider");
       assert(first.includes("历史任务 65"), "Recent sessions are not sorted by activity");
       await page.getByRole("button",{name:/显示更多本地会话/}).click();
       assert.equal(await page.locator(".conversation-search-modal__item").count(),60);

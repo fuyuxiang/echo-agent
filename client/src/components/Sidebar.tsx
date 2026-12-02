@@ -1238,7 +1238,6 @@ export function Sidebar({
           data-tip={`搜索全部任务（${searchShortcut}）`}>
           <SearchIcon size="md" />
           <span>搜索全部任务</span>
-          <kbd aria-hidden="true">{searchShortcut}</kbd>
         </button>
       ) : (
         <div className={`sidebar__toolbar${IS_WINDOWS ? " sidebar__toolbar--branded" : ""}`} {...(IS_MACOS ? { "data-tauri-drag-region": true } : {})}>
