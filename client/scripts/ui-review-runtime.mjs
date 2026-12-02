@@ -48,6 +48,7 @@ export async function createUiReviewServer(port = 1439, {
   const dispose = () => { try { cache?.close(); } finally { original?.close(); } };
   let server;
   try { server = await createServer({
+    ...(original ? { root: original.root } : {}),
     // Baseline and current pages may run together; their dependency optimizers
     // must not invalidate each other's module URLs or share a cache lifecycle.
     cacheDir: original ? join(original.directory, ".vite") : cache.directory,
@@ -56,7 +57,7 @@ export async function createUiReviewServer(port = 1439, {
     // Only transform requested modules: speculative warmups can outlive the
     // browser and leave Vite 5 waiting indefinitely during server.close().
     server: { host: "127.0.0.1", port, strictPort: true, preTransformRequests: false,
-      ...(original ? { fs: { allow: [process.cwd(), original.directory] } } : {}),
+      ...(original ? { fs: { allow: [original.root, original.directory] } } : {}),
     },
     plugins: [...(original ? [original.plugin] : []), { name: "isolated-ui-review", configureServer(server) {
       server.middlewares.use((request, response, next) => {

@@ -6,10 +6,11 @@ import { expect, it } from "vitest";
 import { runNativeTestProcess } from "./lib/native-test-process.mjs";
 
 const helper = new URL("./lib/native-test-process.mjs", import.meta.url).href;
-function run(source, github = "true") {
+function run(source, github = "true", failureTitle) {
   return spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { runNativeTestProcess } from ${JSON.stringify(helper)};
-    process.exitCode = await runNativeTestProcess(process.execPath, ['-e', ${JSON.stringify(source)}]);
+    process.exitCode = await runNativeTestProcess(process.execPath, ['-e', ${JSON.stringify(source)}],
+      { failureTitle: ${JSON.stringify(failureTitle)} });
   `], { encoding: "utf8", env: { ...process.env, GITHUB_ACTIONS: github }, timeout: 10_000 });
 }
 
@@ -21,12 +22,13 @@ it("streams both channels and preserves a successful exit without an annotation"
   expect(result.stderr).not.toContain("::error");
 });
 
-it("preserves the failure code and puts escaped diagnostics in the CI annotation", () => {
-  const result = run("console.log('progress'); console.error('panic 100%\\r\\n中文'); process.exitCode = 7;");
+it("preserves the failure code and puts escaped diagnostics in the named CI annotation", () => {
+  const result = run("console.log('progress'); console.error('panic 100%\\r\\n中文'); process.exitCode = 7;",
+    "true", "Frontend and script unit tests failed");
   expect(result.status).toBe(7);
   expect(result.stdout).toContain("progress");
   expect(result.stderr).toContain("panic 100%\r\n中文");
-  expect(result.stderr).toContain("::error title=Native host tests failed::Exit code 7%0A");
+  expect(result.stderr).toContain("::error title=Frontend and script unit tests failed::Exit code 7%0A");
   expect(result.stderr).toContain("panic 100%25%0D%0A中文");
 });
 

@@ -6,7 +6,7 @@ import { StringDecoder } from "node:string_decoder";
 
 // Keep compiler/test progress live, and expose the actual failure in public
 // check annotations even when downloading the complete job log needs login.
-export async function runNativeTestProcess(command, args, options = {}) {
+export async function runNativeTestProcess(command, args, { failureTitle, ...options } = {}) {
   const env = options.env ?? process.env;
   let directory;
   if (env.NATIVE_TEST_OUTPUT) {
@@ -36,7 +36,7 @@ export async function runNativeTestProcess(command, args, options = {}) {
   });
   await Promise.all(logs);
   if (status !== 0 && env.GITHUB_ACTIONS === "true") {
-    reportNativeTestFailure(status, tails, env);
+    reportNativeTestFailure(status, tails, env, failureTitle);
   }
   return status;
 }

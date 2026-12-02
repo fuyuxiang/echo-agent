@@ -11,7 +11,7 @@ const cleanups = [];
 afterEach(() => { while (cleanups.length) cleanups.pop()(); });
 
 function createRepository() {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), "echo-baseline-test-"));
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), "echo-baseline-test-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const write = (name, text) => {
     const file = join(root, name);
@@ -25,6 +25,14 @@ function createRepository() {
   };
   git("init", "-q");
   return { root, write, git, commit };
+}
+
+function createCheckoutAlias(root) {
+  const aliasParent = mkdtempSync(join(tmpdir(), "echo-baseline-alias-"));
+  cleanups.push(() => rmSync(aliasParent, { recursive: true, force: true }));
+  const alias = join(aliasParent, "checkout");
+  symlinkSync(root, alias, "junction");
+  return alias;
 }
 
 it("compiles nested CSS imports from HEAD and preserves the HEAD fixture entry order", async () => {
@@ -120,16 +128,15 @@ it("loads the baseline when Vite resolves a native spelling of the checkout", ()
   commit("Baseline fixture");
   write("src/module.ts", 'export const value = "current";');
 
-  const aliasParent = mkdtempSync(join(tmpdir(), "echo-baseline-alias-"));
-  cleanups.push(() => rmSync(aliasParent, { recursive: true, force: true }));
-  const alias = join(aliasParent, "checkout");
-  symlinkSync(root, alias, "junction");
+  const alias = createCheckoutAlias(root);
   const baseline = createUiReviewBaseline(alias);
   cleanups.push(baseline.close);
   const native = realpathSync.native(join(root, "src/module.ts"));
+  expect(baseline.root).toBe(realpathSync.native(root));
   expect(baseline.plugin.resolveId(pathToFileURL(native).href, undefined, {}))
-    .toBe(normalizePath(join(alias, "src/module.ts")));
+    .toBe(normalizePath(native));
   expect(baseline.plugin.load(native)).toContain('"archived"');
+  expect(baseline.plugin.load(join(alias, "src/module.ts"))).toContain('"archived"');
 });
 
 it.each([false, true])("transforms deleted archived TypeScript modules with currentFixtures=%s", async (currentFixtures) => {
@@ -154,16 +161,16 @@ it.each([false, true])("transforms deleted archived TypeScript modules with curr
   write("src/worker.ts", 'self.postMessage("current worker body");');
   write("scripts/fixtures/review.tsx", `${fixture} export const fixture = "current fixture";`);
 
-  const baseline = createUiReviewBaseline(root, { currentFixtures });
+  const baseline = createUiReviewBaseline(createCheckoutAlias(root), { currentFixtures });
   cleanups.push(baseline.close);
   const server = await createServer({
-    root,
+    root: baseline.root,
     configFile: false,
     logLevel: "silent",
     plugins: [baseline.plugin],
-    resolve: { alias: { "@": join(root, "src") } },
+    resolve: { alias: { "@": join(baseline.root, "src") } },
     optimizeDeps: { noDiscovery: true, include: [] },
-    server: { middlewareMode: true, ws: false, preTransformRequests: false, fs: { allow: [root, baseline.directory] } },
+    server: { middlewareMode: true, ws: false, preTransformRequests: false, fs: { allow: [baseline.root, baseline.directory] } },
   });
   try {
     const entry = await server.transformRequest("/scripts/fixtures/review.tsx");

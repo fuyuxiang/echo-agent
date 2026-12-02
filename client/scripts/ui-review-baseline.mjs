@@ -28,11 +28,11 @@ function pathWithin(directory, path) {
 
 /** CSS @import reads files outside Vite's load hooks. A physical HEAD snapshot
  * keeps nested styles and assets consistent. HEAD fixtures retain entry order. */
-export function createUiReviewBaseline(root = process.cwd(), { currentFixtures = false, revision: requestedRevision = "HEAD" } = {}) {
-  root = resolve(root);
-  // Vite resolves native file paths, including Windows short-name aliases.
-  // Keep the requested root for module IDs while accepting its native spelling.
-  const nativeRoot = realpathSync.native(root);
+export function createUiReviewBaseline(checkout = process.cwd(), { currentFixtures = false, revision: requestedRevision = "HEAD" } = {}) {
+  const requestedRoot = resolve(checkout);
+  // Match the native paths Vite resolves against its filesystem allowlist,
+  // even when the checkout is opened through a Windows 8.3 alias.
+  const root = realpathSync.native(requestedRoot);
   const directory = mkdtempSync(join(realpathSync.native(tmpdir()), "echo-ui-review-head-"));
   const rootPrefix = `${normalizePath(root)}/`;
   const requestPath = file => file.startsWith("/") && sourceDirectory.test(file.slice(1))
@@ -45,14 +45,14 @@ export function createUiReviewBaseline(root = process.cwd(), { currentFixtures =
     });
     execFileSync("tar", ["-x", "-C", directory], { input: archive });
     const sourcePath = (path) => {
-      const name = pathWithin(root, path) ?? pathWithin(nativeRoot, path);
+      const name = pathWithin(root, path) ?? pathWithin(requestedRoot, path);
       if (!name || !sourceDirectory.test(name)) return null;
       // New acceptance scenarios can exercise HEAD production components with
       // exactly the same controlled data and interactions as the working tree.
       return currentFixtures && name.startsWith("scripts/fixtures/") ? null : name;
     };
     return {
-      directory, revision, close,
+      root, directory, revision, close,
       plugin: {
         name: "ui-review-original-source", enforce: "pre",
         transformIndexHtml: {

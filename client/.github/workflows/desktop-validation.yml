@@ -78,7 +78,7 @@ jobs:
         run: node --test scripts/test-rust-audit-coverage.mjs
       - name: Run frontend and script unit tests
         id: unit_tests
-        run: pnpm test --reporter=default --reporter=github-actions --reporter=junit --outputFile.junit="${{ runner.temp }}/echo-unit-tests.xml"
+        run: pnpm exec node scripts/test-frontend-ci.mjs "${{ runner.temp }}/echo-unit-tests.xml"
       - uses: actions/setup-python@v7
         id: python
         with:

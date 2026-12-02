@@ -111,7 +111,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Run frontend and script unit tests
         id: unit_tests
-        run: pnpm test --reporter=default --reporter=github-actions --reporter=junit --outputFile.junit="${{ runner.temp }}/echo-unit-tests.xml"
+        run: pnpm exec node scripts/test-frontend-ci.mjs "${{ runner.temp }}/echo-unit-tests.xml"
       - run: pnpm test:scripts
       - run: pnpm office:test
       - name: Preserve unit test report
@@ -119,6 +119,33 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: unit-test-results-linux
+          path: ${{ runner.temp }}/echo-unit-tests.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  windows-frontend:
+    name: Frontend unit tests / Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - name: Enable Windows long paths for Office verification
+        shell: pwsh
+        run: New-ItemProperty -Path 'HKLM:\\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -PropertyType DWord -Value 1 -Force
+      - run: pnpm install --frozen-lockfile
+      - name: Run frontend and script unit tests
+        id: unit_tests
+        run: pnpm exec node scripts/test-frontend-ci.mjs "${{ runner.temp }}/echo-unit-tests.xml"
+      - name: Preserve unit test report
+        if: ${{ always() && (steps.unit_tests.outcome == 'success' || steps.unit_tests.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-results-windows-x86_64
           path: ${{ runner.temp }}/echo-unit-tests.xml
           if-no-files-found: ignore
           retention-days: 7
