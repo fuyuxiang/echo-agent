@@ -779,8 +779,13 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
               ?? (u as { type?: string }).type;
             const updateSessionId = (u as { __sessionId?: string }).__sessionId;
             if (updateSessionId && sessionsStore.getState().deletedSessionIds.includes(updateSessionId)) return;
+            const previous = updateSessionId ? sessionStore.getState().transcripts[updateSessionId] : undefined;
             const applied = sessionStore.getState().applyUpdate(u);
             const updatedTranscript = updateSessionId ? sessionStore.getState().transcripts[updateSessionId] : undefined;
+            if (updateSessionId && updatedTranscript?.replacedPromptIds
+              && updatedTranscript.replacedPromptIds !== previous?.replacedPromptIds) {
+              useSubagentStore.getState().removePrompts(updateSessionId, updatedTranscript.replacedPromptIds);
+            }
             const activePromptId = updatedTranscript?.pendingSendNowPromptId
               ?? updatedTranscript?.messages.find(message => message.id === updatedTranscript.streamingMessageId)?.promptId;
             const updatePromptId = typeof u._meta?.promptId === "string" ? u._meta.promptId : undefined;
@@ -1281,6 +1286,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             reportEvent("agent_died", "error");
           },
           onSubagent: (e) => {
+            if (e.parentPromptId && sessionStore.getState().transcripts[e.sessionId]?.replacedPromptIds?.includes(e.parentPromptId)) return;
             useSubagentStore.getState().applyEvent(e);
             if (!e.isReplay && (e.phase === "spawned" || e.phase === "finished")) {
               setTaskRefreshSignal(value => value + 1);
@@ -1979,10 +1985,14 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         displayText: claimed.text,
         attachments: claimed.attachments,
         promptId,
+        ...(claimed.editTarget ? { options: { editTarget: claimed.editTarget } } : {}),
         allowBackgroundSession: true,
         onRejected: (error) => {
           prepared.setPending(true);
-          queue.holdSending(sessionId, promptId, true, friendlyError(error));
+          const detail = friendlyError(error);
+          const staleEdit = claimed.editTarget && detail.includes("这条消息已被替换或删除，请刷新对话后重新编辑");
+          queue.holdSending(sessionId, promptId, !staleEdit, detail);
+          if (claimed.editTarget) showToast(detail, 6000);
         },
       });
       if (accepted) prepared.setPending(false);

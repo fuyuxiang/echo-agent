@@ -9,12 +9,23 @@ import { partitionAssistantParts } from "@/lib/execution-process";
  */
 export type MessageRetryKind = "regenerate" | "reexecute" | "retry";
 
+export interface ConversationEditTarget {
+  targetPromptIndex: number;
+  sourcePromptId: string;
+}
+
 export type MessageRetrySendRequest = {
   sessionId: string;
   displayText: string;
   promptText: string;
   attachments: string[];
-} & ({ kind: MessageRetryKind } | { kind: "edit"; recoveryQueueItemId: string; branchCwd?: string });
+} & ({ kind: MessageRetryKind } | {
+  kind: "edit";
+  recoveryQueueItemId: string;
+  editTarget?: ConversationEditTarget;
+  /** Used only for edits saved before same-session editing. */
+  branchCwd?: string;
+});
 
 export function messageRetryKind(message: ChatMessage): MessageRetryKind {
   if (message.parts.some((part) => part.kind === "tool_call")) return "reexecute";

@@ -1,4 +1,5 @@
 import type { DocumentEditContext } from "@/lib/document-workspace";
+import type { ConversationEditTarget } from "@/lib/message-retry";
 /**
  * 消息队列 store —— 对齐 EchoAgent `session:enqueueMessage/getMessageQueue/...`。
  *
@@ -30,10 +31,8 @@ export interface QueueTerminalPolicy {
   failed: boolean;
 }
 
-export interface PendingConversationEdit {
+export interface PendingConversationEdit extends ConversationEditTarget {
   requestId: string;
-  targetPromptIndex: number;
-  sourcePromptId: string;
 }
 
 export interface QueueItem {
@@ -45,6 +44,7 @@ export interface QueueItem {
   attachments?: string[];
   documentEdit?: DocumentEditContext;
   pendingConversationEdit?: PendingConversationEdit;
+  editTarget?: ConversationEditTarget;
   status: QueueItemStatus;
   recovery?: "queued" | "uncertain" | "failed";
   sendError?: string;
@@ -62,7 +62,7 @@ interface QueueState {
   queues: QueueMap;
   /** 入队一条(追加到末尾,默认 queued)。返回新 item 的 id。 */
   enqueue: (sessionId: string, text: string, attachments?: string[], documentEdit?: DocumentEditContext, status?: EditableQueueItemStatus,
-    pendingConversationEdit?: PendingConversationEdit) => string;
+    pendingConversationEdit?: PendingConversationEdit, editTarget?: ConversationEditTarget) => string;
   /** 编辑某条文本。 */
   update: (sessionId: string, id: string, text: string, attachments?: string[]) => boolean;
   /** 删除某条。 */
@@ -108,6 +108,10 @@ function queueOf(map: QueueMap, sessionId: string): QueueItem[] {
 }
 
 const OUTBOX_KEY = "echoagent.outbox.v1";
+const validEditTarget = (target: ConversationEditTarget) => Boolean(target
+  && typeof target.sourcePromptId === "string" && target.sourcePromptId.length > 0
+  && Number.isSafeInteger(target.targetPromptIndex) && target.targetPromptIndex >= 0 && target.targetPromptIndex <= 0xffffffff);
+
 function validQueues(value: unknown): value is StoredQueueMap {
   return !!value && typeof value === "object" && !Array.isArray(value)
     && Object.entries(value).every(([sessionId, items]) => Array.isArray(items) && items.every((item) =>
@@ -118,6 +122,8 @@ function validQueues(value: unknown): value is StoredQueueMap {
         && typeof item.pendingConversationEdit.requestId === "string" && item.pendingConversationEdit.requestId.length > 0
         && typeof item.pendingConversationEdit.sourcePromptId === "string" && item.pendingConversationEdit.sourcePromptId.length > 0
         && Number.isSafeInteger(item.pendingConversationEdit.targetPromptIndex) && item.pendingConversationEdit.targetPromptIndex >= 0))
+      && (item.editTarget === undefined || (item.status !== "queued" && !item.pendingConversationEdit
+        && !item.documentEdit && validEditTarget(item.editTarget)))
       && (item.documentEdit === undefined || (item.documentEdit
         && item.documentEdit.sessionId === sessionId
         && typeof item.documentEdit.path === "string" && item.documentEdit.path.length > 0
@@ -161,10 +167,13 @@ function commitQueues(queues: QueueMap, set: (state: { queues: QueueMap }) => vo
 
 export const useMessageQueueStore = create<QueueState>((set, get) => ({
   queues: restoredQueues(),
-  enqueue: (sessionId, text, attachments = [], documentEdit, status = "queued", pendingConversationEdit) => {
+  enqueue: (sessionId, text, attachments = [], documentEdit, status = "queued", pendingConversationEdit, editTarget) => {
     if (sessionId.startsWith("coding:")) throw new Error("旧版队列已归档");
     if (documentEdit && documentEdit.sessionId !== sessionId) throw new Error("文档修改上下文与任务不一致");
     if (pendingConversationEdit && (documentEdit || status !== "paused")) throw new Error("新对话编辑稿需要先完成转入");
+    if (editTarget && (documentEdit || pendingConversationEdit || status !== "paused" || !validEditTarget(editTarget))) {
+      throw new Error("无法确认要编辑的历史消息");
+    }
     const id = newId();
     const item: QueueItem = {
       id,
@@ -172,6 +181,7 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
       attachments: [...new Set(attachments)],
       ...(documentEdit ? {documentEdit} : {}),
       ...(pendingConversationEdit ? {pendingConversationEdit} : {}),
+      ...(editTarget ? { editTarget } : {}),
       status,
       createdAt: Date.now(),
     };
@@ -226,7 +236,7 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
     const { queues } = get();
     const q = queueOf(queues, sessionId);
     if (!q.some((it) => it.id === id)) return true;
-    if (q.some(it => it.id === id && (isQueueItemInFlight(it) || it.pendingConversationEdit))) return false;
+    if (q.some(it => it.id === id && (isQueueItemInFlight(it) || it.pendingConversationEdit || it.editTarget))) return false;
     return commitQueues({ ...queues, [sessionId]: q.map((it) => it.id === id
       ? { ...it, status, promptId: undefined, recovery: undefined, sendError: undefined } : it) }, set);
   },
@@ -234,7 +244,7 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
     let claimed: QueueItem | null = null;
     set((s) => {
       const q = queueOf(s.queues, sessionId);
-      const idx = q.findIndex((it) => it.status === "queued" && !it.pendingConversationEdit);
+      const idx = q.findIndex((it) => it.status === "queued" && !it.pendingConversationEdit && !it.editTarget);
       if (idx === -1) return s;
       const next = [...q];
       claimed = { ...next[idx], status: "sending", ...(promptId ? { promptId } : {}) };
@@ -248,7 +258,8 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
     let claimed: QueueItem | null = null;
     set((s) => {
       const q = queueOf(s.queues, sessionId);
-      const idx = q.findIndex((it) => it.id === id && it.status === status && !it.pendingConversationEdit);
+      const idx = q.findIndex((it) => it.id === id && it.status === status && !it.pendingConversationEdit
+        && (!it.editTarget || it.recovery !== "uncertain" && it.recovery !== "failed"));
       if (idx === -1) return s;
       const next = [...q];
       claimed = { ...next[idx], status: "sending", promptId };
@@ -296,7 +307,8 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
           ? it.status === "accepted" || it.recovery === "uncertain" || it.recovery === "failed"
             ? { ...it, status: "paused" as const, recovery: "failed" as const,
               sendError: "执行失败，等待确认" }
-            : { ...it, status: "queued" as const, promptId: undefined, recovery: undefined, sendError: undefined }
+            : { ...it, status: it.editTarget ? "paused" as const : "queued" as const,
+              promptId: undefined, recovery: undefined, sendError: undefined }
           : it)
         : q.filter((_, itemIndex) => itemIndex !== idx);
       const queues = { ...s.queues };

@@ -46,6 +46,14 @@ vi.mock("../ChatView", () => ({ ChatView: (props: ComponentProps<typeof import("
     void props.onRetrySend?.({ sessionId, kind: "edit", displayText: "旧显示文本", promptText: "旧提示",
       attachments: [], recoveryQueueItemId, branchCwd: "/workspace" });
   }}>发送接续编辑稿</button>
+  <button onClick={() => {
+    const sessionId = useSessionStore.getState().sessionId;
+    if (!sessionId) return;
+    const recoveryQueueItemId = useMessageQueueStore.getState().enqueue(sessionId, "改过的问题",
+      ["/workspace/report.md"], undefined, "paused", undefined, historyEditTarget);
+    void props.onRetrySend?.({ sessionId, kind: "edit", displayText: "改过的问题", promptText: "改过的问题",
+      attachments: ["/workspace/report.md"], recoveryQueueItemId, editTarget: historyEditTarget });
+  }}>发送当前对话编辑稿</button>
   <button onClick={() => void props.onClientSlashCommand?.({ name: "flush", args: "" })}>提取任务记忆</button>
   <button onClick={() => void props.onClientSlashCommand?.({ name: "dream", args: "" })}>整理任务记忆</button>
   <button onClick={() => void props.onClientSlashCommand?.({ name: "remember", args: `workspace ${"🧠工作偏好".repeat(25)}` })}>记住长文本</button>
@@ -85,6 +93,7 @@ const catalog = [
   { sessionId: "other", cwd: "/workspace", title: "其他标题", currentModelId: "model-a" },
 ];
 const fork = { ...catalog[0], sessionId: "fork" };
+const historyEditTarget = { targetPromptIndex: 1, sourcePromptId: "second-prompt" };
 const auth = { ready: true, runtimeReady: true, synchronized: true, providers: ["model-a"], runtimeModels: ["model-a"], defaultModelId: "model-a" };
 const project = (pending: boolean): ProjectMeta => ({
   id: "project", name: "交付项目", cwd: "/project-workspace", instructions: "保留当前项目契约", createdAt: "2026-09-01T00:00:00Z",
@@ -279,6 +288,44 @@ describe("App deletion feedback", () => {
       expect(screen.getByRole("status")).toHaveTextContent("对话已删除，部分记忆未能清理");
       expect(screen.getByRole("button", { name: "查看记忆" })).toBeInTheDocument();
     } else expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+});
+
+describe("project conversation edits", () => {
+  it("保留原历史直到 Runtime 接收编辑稿，然后在当前项目会话替换历史", async () => {
+    await start(false);
+    const queue = useMessageQueueStore.getState();
+    queue.clear("source");
+    const history = [
+      { id: "first", role: "user" as const, promptId: "first-prompt", promptIndex: 0, complete: true, parts: [] },
+      { id: "second", role: "user" as const, promptId: "second-prompt", promptIndex: 1, complete: true, parts: [] },
+      { id: "old-answer", role: "assistant" as const, promptId: "second-prompt", promptIndex: 1, complete: true, parts: [] },
+      { id: "third", role: "user" as const, promptId: "third-prompt", promptIndex: 2, complete: true, parts: [] },
+    ];
+    act(() => useSessionStore.getState().setMessages(history));
+    fireEvent.click(screen.getByRole("button", { name: "发送当前对话编辑稿" }));
+    await waitFor(() => expect(client.agentSend).toHaveBeenCalledExactlyOnceWith("source", "改过的问题",
+      ["/workspace/report.md"], "改过的问题", expect.any(String), { editTarget: historyEditTarget }));
+    const promptId = vi.mocked(client.agentSend).mock.calls[0][4];
+    expect(useSessionStore.getState().messages.slice(0, history.length)).toEqual(history);
+    expect(queue.getQueue("source")).toMatchObject([{ status: "sending", promptId }]);
+
+    const subscriptions = vi.mocked(client.subscribeAgentEvents).mock.calls;
+    act(() => subscriptions[subscriptions.length - 1]?.[0].onUpdate?.({
+      __sessionId: "source",
+      sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "改过的问题" },
+      _meta: { promptId, promptIndex: 1, desktopEditedFrom: { sourcePromptIndex: 1, sourcePromptId: "second-prompt" } },
+    }));
+    expect(useSessionsStore.getState().currentSessionId).toBe("source");
+    expect(useProjectsStore.getState().projects[0].conversations.map(row => row.sessionId)).toEqual(["source"]);
+    expect(useSessionStore.getState().messages).toEqual([
+      history[0],
+      expect.objectContaining({ role: "user", promptId, parts: [{ kind: "text", text: "改过的问题" }] }),
+      expect.objectContaining({ role: "assistant", promptId, complete: false }),
+    ]);
+    expect(queue.getQueue("source")).toMatchObject([{ status: "accepted", promptId }]);
+    queue.clear("source");
   });
 });
 

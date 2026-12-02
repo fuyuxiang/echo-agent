@@ -94,7 +94,7 @@ try {
       await page.getByRole("dialog").waitFor();
       await page.keyboard.press("Escape");
       await inlineField.fill("从原消息修改后发送");
-      await inlineEdit.getByRole("button", { name: "作为新消息发送", exact: true }).click();
+      await inlineEdit.getByRole("button", { name: "发送", exact: true }).click();
       const userMessage = page.locator(".msg--user");
       await userMessage.getByText("从原消息修改后发送", { exact: true }).waitFor();
       assert.equal(await userMessage.count(), 1);

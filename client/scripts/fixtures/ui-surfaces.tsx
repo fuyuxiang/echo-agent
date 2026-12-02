@@ -54,6 +54,7 @@ import { useProjectsStore } from "../../src/stores/projects-store";
 import { useGroupStore } from "../../src/features/groups/group-store";
 import { GroupWorkspace } from "../../src/features/groups/GroupWorkspace";
 import { useMessageQueueStore } from "../../src/stores/message-queue-store";
+import { ATTACHMENTS_META_KEY } from "../../src/lib/user-message";
 
 import { modelSettingsNativeReview } from "./model-settings-native-review";
 import { advancedSettingsNativeReview } from "./advanced-settings-native-review";
@@ -832,14 +833,21 @@ function ConversationLayoutFixture() {
           onReloadWorkspace={async () => { (window as any).workspaceReloaded = true; }}
           onPrepareRetry={inlineEdit ? async () => true : undefined}
           onRetrySend={inlineEdit ? async request => {
-            if (request.kind !== "edit") return false;
+            if (request.kind !== "edit" || !request.editTarget) return false;
             (window as any).workbenchCalls.push({command:"review_replace",args:request});
+            const { targetPromptIndex, sourcePromptId } = request.editTarget;
             const promptId = "review-edited-prompt";
             const queue = useMessageQueueStore.getState();
             if (!queue.claimById(request.sessionId, request.recoveryQueueItemId, promptId, "paused")) return false;
             const transcript = useSessionStore.getState();
-            transcript.pushUser(request.displayText, request.attachments, request.sessionId, request.promptText);
             transcript.startStreaming(request.sessionId, promptId);
+            if (!transcript.applyUpdate({
+              __sessionId: request.sessionId,
+              sessionUpdate: "user_message_chunk",
+              content: { type: "text", text: request.promptText,
+                _meta: { displayText: request.displayText, [ATTACHMENTS_META_KEY]: request.attachments } },
+              _meta: { promptId, promptIndex: targetPromptIndex, desktopEditedFrom: { sourcePromptIndex: targetPromptIndex, sourcePromptId } },
+            })) return false;
             queue.acknowledgePrompt(request.sessionId, promptId);
             return true;
           } : undefined}

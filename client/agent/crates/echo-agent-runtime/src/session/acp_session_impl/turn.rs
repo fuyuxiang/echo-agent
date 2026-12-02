@@ -491,6 +491,176 @@ impl SessionActor {
                 crate::session::storage::SessionUpdate::Acp(Box::new(notification)),
             ));
     }
+    fn record_rewind_submission(&self, prompt_blocks: &[acp::ContentBlock]) {
+        if let Ok(mut pending) = self.rewind_pending_prompt.lock()
+            && let Some(previous) = pending.take()
+        {
+            let next: String = prompt_blocks
+                .iter()
+                .filter_map(|block| match block {
+                    acp::ContentBlock::Text(text) => Some(text.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if next.trim() == previous.trim() {
+                self.signals_handle().record_regeneration();
+            } else {
+                self.signals_handle().record_edit_and_retry();
+            }
+        }
+    }
+
+    async fn emit_user_prompt_chunks(
+        &self,
+        prompt_id: &str,
+        blocks: &[acp::ContentBlock],
+        input_origin: &InputOrigin,
+        model_id: &str,
+        prompt_index: usize,
+        edit: Option<&crate::session::helpers::host_prompt_admission::HostPromptEdit>,
+    ) -> Result<(), acp::Error> {
+        let mut chunk_meta = serde_json::Map::new();
+        chunk_meta.insert("modelId".into(), serde_json::json!(model_id));
+        chunk_meta.insert(
+            "configuredModelId".into(),
+            serde_json::json!(self.models_manager.current_model_id().0.to_string()),
+        );
+        chunk_meta.insert(
+            "turnOrigin".into(),
+            input_origin.as_prompt_origin().client_metadata(),
+        );
+        chunk_meta.insert("promptIndex".into(), serde_json::json!(prompt_index));
+        if input_origin
+            .as_prompt_origin()
+            .hide_user_echo_from_scrollback()
+        {
+            chunk_meta.insert("hideFromScrollback".into(), serde_json::json!(true));
+        }
+        let persist_only = user_echo_mode(prompt_id, input_origin) == UserEchoMode::PersistOnly;
+        let mut pending_edit_echoes = Vec::new();
+        for (index, block) in blocks.iter().enumerate() {
+            let mut meta = chunk_meta.clone();
+            if index == 0
+                && let Some(edit) = edit
+            {
+                meta.insert("desktopEditedFrom".into(), serde_json::json!(edit));
+            }
+            let update = acp::SessionUpdate::UserMessageChunk(
+                acp::ContentChunk::new(block.clone()).meta(Some(meta)),
+            );
+            let meta = user_echo_notification_meta(self.build_notification_meta(), prompt_id);
+            let notification = acp::SessionNotification::new(self.session_info.id.clone(), update)
+                .meta(meta.as_object().cloned());
+            if edit.is_some() {
+                pending_edit_echoes.push(notification.clone());
+            }
+            if persist_only || edit.is_some() {
+                let _ = self
+                    .notifications
+                    .persistence_tx
+                    .send(PersistenceMsg::Update(
+                        crate::session::storage::SessionUpdate::Acp(Box::new(notification)),
+                    ));
+            } else {
+                self.emit_notification_direct(notification).await;
+            }
+        }
+        if !pending_edit_echoes.is_empty() {
+            let (respond_to, ack) = oneshot::channel();
+            let error = || acp::Error::internal_error().data("暂时无法确认修改后的消息已保存");
+            self.notifications
+                .persistence_tx
+                .send(PersistenceMsg::FlushAndSyncAndAck { respond_to })
+                .map_err(|_| error())?;
+            ack.await.map_err(|_| error())?.map_err(|_| error())?;
+            for notification in pending_edit_echoes {
+                self.emit_transient_notification(notification);
+            }
+        }
+        Ok(())
+    }
+
+    async fn begin_indexed_prompt(&self, index: usize, blocks: &[acp::ContentBlock]) {
+        self.chat_state_handle.increment_prompt_index();
+        let text: String = blocks
+            .iter()
+            .filter_map(|block| match block {
+                acp::ContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            self.chat_state_handle.cache_prompt_text(trimmed.to_owned());
+        }
+        *self.tool_context.prompt_index.lock().await = index;
+        self.file_state_tracker.begin_prompt(index).await;
+    }
+
+    async fn inject_prompt_reminders(&self, human_intent: bool) {
+        self.maybe_inject_mcp_reminder().await;
+        self.maybe_inject_mcp_connecting_reminder().await;
+        self.maybe_inject_date_rollover_reminder().await;
+        self.inject_plan_mode_reminders().await;
+        self.inject_resumed_tasks_reminder();
+        if human_intent {
+            if let Some(gate) = &self.tool_context.task_wake_suppressed {
+                gate.set(false);
+            }
+            echo_agent_telemetry::unified_log::info(
+                "shell.task_wake.gate_cleared",
+                Some(self.session_info.id.0.as_ref()),
+                Some(serde_json::json!({ "reason": "handle_prompt_user_start" })),
+            );
+            self.consume_deferred_completions_for_user_turn().await;
+        }
+        self.drain_between_turn_completions().await;
+        self.inject_workflow_status_reminder().await;
+    }
+
+    async fn announce_turn_start(
+        &self,
+        turn_number: u64,
+        model_id: &str,
+        message_count: usize,
+        redirect_kind: Option<crate::session::events::RedirectKind>,
+    ) {
+        let yolo_mode = self.permissions.is_yolo_mode();
+        self.emit_event(crate::session::events::Event::TurnStarted {
+            session_id: self.session_id_string(),
+            turn_number,
+            model_id: model_id.to_string(),
+            yolo_mode,
+            conversation_message_count: message_count,
+            session_relationship: crate::session::events::SessionRelationship::Primary,
+            schema_version: crate::session::events::EVENT_SCHEMA_VERSION.into(),
+            redirect_kind,
+        });
+        self.observability_bridge
+            .emit(
+                echo_agent_tool_protocol::session_event::SessionEvent::TurnStarted {
+                    turn_number,
+                    model_id: model_id.to_string(),
+                    yolo_mode,
+                },
+            )
+            .await;
+        self.send_before_turn_event(echo_agent_tool_protocol::turn_hook::BeforeTurnPayload {
+            turn_number,
+            model_id: model_id.to_string(),
+            yolo_mode,
+            conversation_message_count: message_count,
+            session_relationship: echo_agent_tool_protocol::turn_hook::DEFAULT_SESSION_RELATIONSHIP
+                .to_string(),
+            schema_version: crate::session::events::EVENT_SCHEMA_VERSION.to_string(),
+        })
+        .await;
+        echo_agent_telemetry::session_ctx::log_session_event(crate::agent::session_metrics::Turn {
+            session_id: self.session_info.id.0.to_string(),
+            turn_number,
+        });
+    }
+
     // Keep the test adapter's turn future on the heap, as the production
     // scheduler does, instead of embedding it in every async test's state.
     #[cfg(test)]
@@ -557,6 +727,7 @@ impl SessionActor {
             persist_ack,
             parsed_prompt_tx,
         } = request;
+        let history_edit = input_origin.history_edit();
         let prompt_id = prompt_id.as_str();
         let handle_prompt_start = std::time::Instant::now();
         let prompt_length: usize = prompt_blocks
@@ -681,20 +852,8 @@ impl SessionActor {
                 .on_turn_start_with_policy(&turn_start_input, policy)
                 .await;
         }
-        if let Ok(mut pending) = self.rewind_pending_prompt.lock()
-            && let Some(prev_text) = pending.take()
-        {
-            let new_text = prompt_blocks.iter().fold(String::new(), |mut acc, b| {
-                if let acp::ContentBlock::Text(t) = b {
-                    acc.push_str(&t.text);
-                }
-                acc
-            });
-            if new_text.trim() == prev_text.trim() {
-                self.signals_handle().record_regeneration();
-            } else {
-                self.signals_handle().record_edit_and_retry();
-            }
+        if history_edit.is_none() {
+            self.record_rewind_submission(&prompt_blocks);
         }
         let mut prompt_blocks = prompt_blocks;
         let host_project_context =
@@ -709,6 +868,9 @@ impl SessionActor {
             *context = host_project_context.as_deref().map(Arc::from);
         }
         if let Some(bash_command) = Self::extract_bash_command(&prompt_blocks) {
+            if history_edit.is_some() {
+                return Err(acp::Error::invalid_params().data("请在输入框中单独运行命令"));
+            }
             if self.is_readonly_turn() {
                 return Err(acp::Error::invalid_params().data("Direct shell input is unavailable in read-only mode"));
             }
@@ -766,6 +928,9 @@ impl SessionActor {
         let prompt_blocks = match resolved {
             Ok(blocks) => blocks,
             Err(SlashCommandOutcome::Builtin(action)) => {
+                if history_edit.is_some() {
+                    return Err(acp::Error::invalid_params().data("请在输入框中单独运行命令"));
+                }
                 let text_block =
                     |text: String| acp::ContentBlock::Text(acp::TextContent::new(text));
                 let slash_used = echo_agent_telemetry::events::SlashCommandUsed {
@@ -893,108 +1058,39 @@ impl SessionActor {
                 original_blocks
             }
         };
+        let turn_model_id = self.current_model_id().await;
         self.events.begin_turn();
-        let model_id = self.current_model_id().await;
-        let turn_number = self.chat_state_handle.get_prompt_index().await as u64;
+        let current_prompt_index = match history_edit {
+            Some(edit) => edit.source_prompt_index as usize,
+            None => self.chat_state_handle.get_prompt_index().await,
+        };
+        let turn_number = current_prompt_index as u64;
         self.current_turn_number.set(turn_number);
-        let yolo_mode = self.permissions.is_yolo_mode();
-        let msg_count = self.chat_state_handle.get_conversation_len().await;
         let redirect_kind = if policy.authority.is_human_intent() {
-            self.events.take_prior_redirect_kind()
+            self.events
+                .take_prior_redirect_kind()
+                .filter(|_| history_edit.is_none())
         } else {
             None
         };
-        self.emit_event(crate::session::events::Event::TurnStarted {
-            session_id: self.session_id_string(),
-            turn_number,
-            model_id: model_id.clone(),
-            yolo_mode,
-            conversation_message_count: msg_count,
-            session_relationship: crate::session::events::SessionRelationship::Primary,
-            schema_version: crate::session::events::EVENT_SCHEMA_VERSION.into(),
-            redirect_kind,
-        });
-        self.observability_bridge
-            .emit(
-                echo_agent_tool_protocol::session_event::SessionEvent::TurnStarted {
-                    turn_number,
-                    model_id: model_id.clone(),
-                    yolo_mode,
-                },
-            )
-            .await;
-        self.send_before_turn_event(echo_agent_tool_protocol::turn_hook::BeforeTurnPayload {
-            turn_number: self.chat_state_handle.get_prompt_index().await as u64,
-            model_id: model_id.clone(),
-            yolo_mode: self.permissions.is_yolo_mode(),
-            conversation_message_count: msg_count,
-            session_relationship: echo_agent_tool_protocol::turn_hook::DEFAULT_SESSION_RELATIONSHIP
-                .to_string(),
-            schema_version: crate::session::events::EVENT_SCHEMA_VERSION.to_string(),
-        })
-        .await;
-        let turn_idx = self.chat_state_handle.get_prompt_index().await as u64;
-        echo_agent_telemetry::session_ctx::log_session_event(crate::agent::session_metrics::Turn {
-            session_id: self.session_info.id.0.to_string(),
-            turn_number: turn_idx,
-        });
-        let current_prompt_index = self.chat_state_handle.get_prompt_index().await;
+        if history_edit.is_none() {
+            let message_count = self.chat_state_handle.get_conversation_len().await;
+            self.announce_turn_start(turn_number, &turn_model_id, message_count, redirect_kind)
+                .await;
+        }
         echo_agent_telemetry::session_ctx::begin_prompt_id();
-        let mut chunk_meta = serde_json::Map::new();
-        chunk_meta.insert("modelId".into(), serde_json::json!(model_id));
-        chunk_meta.insert(
-            "configuredModelId".into(),
-            serde_json::json!(self.models_manager.current_model_id().0.to_string()),
-        );
-        chunk_meta.insert(
-            "turnOrigin".into(),
-            input_origin.as_prompt_origin().client_metadata(),
-        );
-        chunk_meta.insert(
-            "promptIndex".into(),
-            serde_json::json!(current_prompt_index),
-        );
-        if input_origin
-            .as_prompt_origin()
-            .hide_user_echo_from_scrollback()
-        {
-            chunk_meta.insert("hideFromScrollback".into(), serde_json::json!(true));
-        }
-        let user_chunk_meta = Some(chunk_meta);
-        self.chat_state_handle.increment_prompt_index();
-        let text = prompt_blocks.iter().fold(String::new(), |mut acc, b| {
-            if let acp::ContentBlock::Text(t) = b {
-                acc.push_str(&t.text);
-            }
-            acc
-        });
-        let trimmed = text.trim().to_string();
-        if !trimmed.is_empty() {
-            self.chat_state_handle.cache_prompt_text(trimmed);
-        }
-        *self.tool_context.prompt_index.lock().await = current_prompt_index;
-        self.file_state_tracker
-            .begin_prompt(current_prompt_index)
-            .await;
-        let echo_mode = user_echo_mode(prompt_id, &input_origin);
-        for block in prompt_blocks.iter() {
-            let update = acp::SessionUpdate::UserMessageChunk(
-                acp::ContentChunk::new(block.clone()).meta(user_chunk_meta.clone()),
-            );
-            let notification_meta =
-                user_echo_notification_meta(self.build_notification_meta(), prompt_id);
-            let notification = acp::SessionNotification::new(self.session_info.id.clone(), update)
-                .meta(notification_meta.as_object().cloned());
-            if echo_mode == UserEchoMode::PersistOnly {
-                let _ = self
-                    .notifications
-                    .persistence_tx
-                    .send(PersistenceMsg::Update(
-                        crate::session::storage::SessionUpdate::Acp(Box::new(notification)),
-                    ));
-            } else {
-                self.emit_notification_direct(notification).await;
-            }
+        if history_edit.is_none() {
+            self.begin_indexed_prompt(current_prompt_index, &prompt_blocks)
+                .await;
+            self.emit_user_prompt_chunks(
+                prompt_id,
+                &prompt_blocks,
+                &input_origin,
+                &turn_model_id,
+                current_prompt_index,
+                None,
+            )
+            .await?;
         }
         let crate::session::prompt_parser::ParsedPrompt {
             mut context,
@@ -1135,27 +1231,13 @@ impl SessionActor {
             };
             echo_agent_telemetry::session_ctx::log_event_dual(self.telemetry_enabled, ev);
         }
-        self.maybe_inject_mcp_reminder().await;
-        self.maybe_inject_mcp_connecting_reminder().await;
-        self.maybe_inject_date_rollover_reminder().await;
-        self.inject_plan_mode_reminders().await;
-        self.inject_resumed_tasks_reminder();
-        if policy.authority.is_human_intent() {
-            if let Some(gate) = &self.tool_context.task_wake_suppressed {
-                gate.set(false);
+        if history_edit.is_none() {
+            self.inject_prompt_reminders(policy.authority.is_human_intent())
+                .await;
+            if !input_origin.is_synthetic() {
+                self.begin_document_task(&user_message, &prompt_blocks, false)
+                    .await?;
             }
-            echo_agent_telemetry::unified_log::info(
-                "shell.task_wake.gate_cleared",
-                Some(self.session_info.id.0.as_ref()),
-                Some(serde_json::json!({ "reason": "handle_prompt_user_start" })),
-            );
-            self.consume_deferred_completions_for_user_turn().await;
-        }
-        self.drain_between_turn_completions().await;
-        self.inject_workflow_status_reminder().await;
-        if !crate::session::PromptOrigin::from_prompt_id(prompt_id).is_synthetic() {
-            self.begin_document_task(&user_message, &prompt_blocks)
-                .await?;
         }
         let user_message = if user_images.is_empty() {
             user_message
@@ -1228,6 +1310,17 @@ impl SessionActor {
         } else {
             None
         };
+        let _rewind_guard = if history_edit.is_some() {
+            // Drain prior events while the actor remains free to process them.
+            self.flush_to_disk().await.map_err(|error| {
+                acp::Error::internal_error().data(format!("无法读取当前对话历史：{error}"))
+            })?;
+            Some(self.history_rewind_lock.try_lock().map_err(|_| {
+                acp::Error::invalid_params().data("会话正在修改对话历史，请稍后重试")
+            })?)
+        } else {
+            None
+        };
         let prompt_text_for_hook = Some(user_message.clone());
         {
             self.chat_state_handle.begin_turn_capture(prompt_id);
@@ -1255,12 +1348,14 @@ impl SessionActor {
                 }
                 super::super::PromptOrigin::PlanResume => ConversationItem::user(user_message),
                 super::super::PromptOrigin::User => {
-                    let mut item = ConversationItem::user(
-                        self.maybe_apply_interrupt_envelope(user_message, verbatim),
-                    );
+                    let mut item = ConversationItem::user(self.maybe_apply_interrupt_envelope(
+                        user_message,
+                        verbatim || history_edit.is_some(),
+                    ));
                     if let Some(interrupt) = self
                         .events
                         .take_prior_interrupt_category()
+                        .filter(|_| history_edit.is_none())
                         .and_then(crate::session::events::prior_turn_interrupt_from_cancellation)
                     {
                         item.set_prior_turn_interrupt(interrupt);
@@ -1292,7 +1387,41 @@ impl SessionActor {
                     user_chat.add_image(format!("data:{};base64,{}", image.mime_type, image.data));
                 }
             }
-            if let Some(ack) = persist_ack {
+            if let Some(edit) = history_edit {
+                // A native cancel cannot interrupt the cutoff or acknowledge a
+                // half-committed replacement. Chat state and the replay echo both
+                // cross the persistence barrier before the replacement is exposed.
+                let mut state = self.state.lock().await;
+                if state.running_prompt_id() != Some(prompt_id) {
+                    return Err(acp::Error::invalid_params().data("编辑稿已取消"));
+                }
+                if !self.pending_interactions.lock().unwrap().is_empty() {
+                    return Err(
+                        acp::Error::invalid_params().data("请等待当前会话空闲后再发送编辑稿")
+                    );
+                }
+                self.rewind_for_history_edit(edit).await?;
+                self.record_rewind_submission(&prompt_blocks);
+                self.begin_indexed_prompt(current_prompt_index, &prompt_blocks)
+                    .await;
+                self.chat_state_handle
+                    .push_user_message_and_ack(user_chat)
+                    .await
+                    .ok_or_else(|| {
+                        acp::Error::internal_error().data("暂时无法确认修改后的消息已保存")
+                    })?;
+                state.rewindable = false;
+                self.emit_user_prompt_chunks(
+                    prompt_id,
+                    &prompt_blocks,
+                    &input_origin,
+                    &turn_model_id,
+                    current_prompt_index,
+                    Some(edit),
+                )
+                .await?;
+                state.front_message_committed = true;
+            } else if let Some(ack) = persist_ack {
                 if self
                     .chat_state_handle
                     .push_user_message_and_ack(user_chat)
@@ -1329,6 +1458,23 @@ impl SessionActor {
                 self.chat_state_handle.push_user_message(user_chat);
                 self.mark_front_message_committed().await;
             }
+        }
+        if history_edit.is_some() {
+            let message_count = self
+                .chat_state_handle
+                .get_conversation_len()
+                .await
+                .saturating_sub(1);
+            self.announce_turn_start(turn_number, &turn_model_id, message_count, None)
+                .await;
+            self.inject_prompt_reminders(policy.authority.is_human_intent())
+                .await;
+            self.begin_document_task(
+                prompt_text_for_hook.as_deref().unwrap_or_default(),
+                &prompt_blocks,
+                true,
+            )
+            .await?;
         }
         if !automation_mode.text_only() {
             self.dispatch_hook(

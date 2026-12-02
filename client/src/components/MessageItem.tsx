@@ -100,7 +100,6 @@ function speechText(markdown: string): string {
 type MessageEdit = {
   active: boolean;
   sendDisabled: boolean;
-  createsConversation?: boolean;
   document?: { title: string; selectedText: string };
   onOpen: () => void;
   onClose: () => void;
@@ -121,9 +120,9 @@ function InlineMessageEditor({ initialText, initialAttachments, cwd, edit, onCan
   const input = useRef<HTMLTextAreaElement>(null);
   const inFlight = useRef(false);
   const editDisabled = edit.sendDisabled || (!text.trim() && attachments.length === 0);
-  const sendDescription = edit.createsConversation ? "新对话会沿用这条消息之前的内容，原对话可随时返回。新任务与原对话共用工作目录。"
-    : edit.document ? `作为新消息提交对「${edit.document.title}」的${edit.document.selectedText ? "选中内容修改" : "全文修改"}。`
-    : "将修改后的内容追加到当前对话。";
+  const sendDescription = edit.document
+    ? `继续修改「${edit.document.title}」的${edit.document.selectedText ? "选中内容" : "全文"}。`
+    : undefined;
   const descriptionId = useId();
 
   useLayoutEffect(() => {
@@ -184,17 +183,17 @@ function InlineMessageEditor({ initialText, initialAttachments, cwd, edit, onCan
     }}>
     <AttachmentList paths={attachments} cwd={cwd} onRemove={sending ? undefined
       : (path) => setAttachments((files) => files.filter((file) => file !== path))} />
-    <textarea ref={input} className="msg__inline-edit-input" aria-label="编辑消息内容" aria-describedby={descriptionId} rows={1}
+    <textarea ref={input} className="msg__inline-edit-input" aria-label="编辑消息内容" aria-describedby={sendDescription ? descriptionId : undefined} rows={1}
       placeholder="补充消息内容…" value={text} readOnly={sending}
       onChange={(event) => { setText(event.target.value); setError(""); }} />
-    <p className="msg__inline-edit-description" id={descriptionId}>{sendDescription}</p>
+    {sendDescription && <p className="msg__inline-edit-description" id={descriptionId}>{sendDescription}</p>}
     <div className="msg__inline-edit-footer">
       {error && <span className="msg__inline-edit-error" role="alert">{error}</span>}
       <div className="msg__inline-edit-actions">
         <Button variant="secondary" size="compact" disabled={sending} onClick={onCancel}>取消</Button>
         <Button type="submit" variant="primary" className="msg__inline-edit-send" size="compact" disabled={editDisabled}
-          loading={sending} aria-describedby={descriptionId}
-          aria-keyshortcuts="Meta+Enter Control+Enter">{edit.createsConversation ? "在新对话中发送" : "作为新消息发送"}</Button>
+          loading={sending} aria-describedby={sendDescription ? descriptionId : undefined}
+          aria-keyshortcuts="Meta+Enter Control+Enter">发送</Button>
       </div>
     </div>
   </form>;

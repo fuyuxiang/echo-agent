@@ -10,7 +10,7 @@ use crate::session::{RewindMode, RewindRequest};
 use agent_client_protocol as acp;
 
 fn user_chunk(text: &str, prompt_index: usize) -> SessionUpdate {
-    SessionUpdate::Acp(Box::new(acp::SessionNotification::new(
+    let notification = acp::SessionNotification::new(
         acp::SessionId::new("s"),
         acp::SessionUpdate::UserMessageChunk(
             acp::ContentChunk::new(acp::ContentBlock::Text(acp::TextContent::new(
@@ -22,7 +22,12 @@ fn user_chunk(text: &str, prompt_index: usize) -> SessionUpdate {
                     .cloned(),
             ),
         ),
-    )))
+    )
+    .meta(Some(acp::Meta::from_iter([(
+        "promptId".into(),
+        serde_json::json!(format!("prompt-{prompt_index}")),
+    )])));
+    SessionUpdate::Acp(Box::new(notification))
 }
 
 fn agent_chunk(text: &str) -> SessionUpdate {
@@ -97,6 +102,51 @@ fn write_compacted_session_fixture(session_dir: &std::path::Path, ckpt_id: &str)
 async fn rewind_pre_compaction_with_cancelled_turns_truncates_context_gb2961() {
     let local = tokio::task::LocalSet::new();
     local.run_until(run_rewind_scenario()).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn history_edit_checks_the_prompt_identity_before_discarding_the_old_suffix() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            use crate::session::helpers::host_prompt_admission::HostPromptEdit;
+
+            let (gateway_tx, _gateway_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut actor = create_test_actor(0, 200_000, 80, gateway_tx, persistence_tx).await;
+            actor.session_info.id = acp::SessionId::new(format!("edit-{}", uuid::Uuid::new_v4()));
+            let session_dir = crate::session::persistence::session_dir(&actor.session_info);
+            write_compacted_session_fixture(&session_dir, "edit-checkpoint");
+            let mut snapshot = actor.chat_state_handle.snapshot().await.unwrap();
+            snapshot.conversation = vec![
+                ConversationItem::system("SYS"),
+                ConversationItem::user("UI1"),
+                ConversationItem::user("SUMMARY"),
+                ConversationItem::user("P6"),
+            ];
+            snapshot.prompt_index = 7;
+            snapshot.prompt_texts = (0..7).map(|index| format!("P{index}")).collect();
+            snapshot.last_compaction_prompt_index = Some(5);
+            actor.chat_state_handle.restore_snapshot(snapshot);
+
+            let stale = HostPromptEdit {
+                source_prompt_index: 3,
+                source_prompt_id: "prompt-6".into(),
+            };
+            assert!(actor.rewind_for_history_edit(&stale).await.is_err());
+            assert_eq!(actor.chat_state_handle.get_prompt_index().await, 7);
+
+            let edit = HostPromptEdit {
+                source_prompt_id: "prompt-3".into(),
+                ..stale
+            };
+            actor.rewind_for_history_edit(&edit).await.unwrap();
+            let history = actor.chat_state_handle.get_conversation().await;
+            let texts: Vec<String> = history.iter().map(|item| item.text_content()).collect();
+            assert_eq!(texts, ["SYS", "UI0", "P0", "P1", "P2"]);
+            assert_eq!(actor.chat_state_handle.get_prompt_index().await, 3);
+            std::fs::remove_dir_all(session_dir).unwrap();
+        })
+        .await;
 }
 
 async fn run_rewind_scenario() {

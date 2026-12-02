@@ -1132,6 +1132,7 @@ pub(crate) struct SessionActor {
     /// for per-session decisions). `Arc` so it can be re-checked inside the
     /// chat-state actor's `RepairHistory` handler.
     pub(crate) session_turn_active: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) history_rewind_lock: tokio::sync::Mutex<()>,
     /// Per-turn accumulator for the model's streamed generations, populated by
     /// `handle_sampling_event` while the sampler is streaming. Each
     /// `SamplingEvent::Completed` discards the in-progress generation (committed

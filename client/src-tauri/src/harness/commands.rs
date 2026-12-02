@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::Mutex;
 
-use echo_agent_runtime::session::helpers::host_prompt_admission::{self, HostPromptAdmission};
+use echo_agent_runtime::session::helpers::host_prompt_admission::{
+    self, HostPromptAdmission, HostPromptEdit, EDIT_PROMPT_KEY,
+};
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
@@ -1736,6 +1738,7 @@ pub async fn agent_send(
     send_now: Option<bool>,
     mode: Option<String>,
     continuation_of: Option<String>,
+    edit_target: Option<HostPromptEdit>,
 ) -> Result<(), String> {
     if prompt_id.as_deref().is_some_and(|id| !valid_session_id(id))
         || !valid_session_id(&session_id)
@@ -1757,6 +1760,7 @@ pub async fn agent_send(
         send_now,
         mode,
         continuation_of,
+        edit_target,
         None,
         admission.as_ref(),
     )
@@ -1794,6 +1798,7 @@ pub(crate) async fn agent_send_from_weixin(
         None,
         None,
         None,
+        None,
         Some(authorization),
         Some(&admission),
     )
@@ -1817,6 +1822,7 @@ async fn agent_send_impl(
     send_now: Option<bool>,
     mode: Option<String>,
     continuation_of: Option<String>,
+    edit_target: Option<HostPromptEdit>,
     weixin: Option<&crate::weixin::PromptAuthorization>,
     admission: Option<&HostPromptAdmission>,
 ) -> Result<(), String> {
@@ -1855,6 +1861,26 @@ async fn agent_send_impl(
         !valid_session_id(id) || Some(id) == prompt_id.as_deref() || send_now == Some(true)
     }) {
         return Err("续做关联的回合无效".into());
+    }
+    if let Some(edit) = edit_target.as_ref() {
+        if admission.is_none()
+            || !valid_session_id(&edit.source_prompt_id)
+            || Some(edit.source_prompt_id.as_str()) == prompt_id.as_deref()
+            || continuation_of.is_some()
+            || send_now == Some(true)
+        {
+            return Err("编辑关联的回合无效".into());
+        }
+        if crate::meta::read_state()
+            .session_continuations
+            .get(&session_id)
+            .is_some_and(|origin| {
+                edit.source_prompt_index < origin.prompt_index
+                    || !origin.before_prompt && edit.source_prompt_index == origin.prompt_index
+            })
+        {
+            return Err("请返回原对话编辑继承的消息".into());
+        }
     }
     ensure_runtime_ready(&app, &state, None).await?;
     state.session_workspace(&session_id)?;
@@ -1985,6 +2011,12 @@ async fn agent_send_impl(
     };
     if let Some(admission) = admission {
         admission.attach(&mut prepared_prompt);
+    }
+    if let Some(edit_target) = edit_target {
+        prepared_prompt
+            .meta
+            .get_or_insert_with(Default::default)
+            .insert(EDIT_PROMPT_KEY.into(), serde_json::json!(edit_target));
     }
     tracing::info!(%session_id, attachment_count = attachments.len(), send_now, "agent prompt send");
     let enqueue = || {

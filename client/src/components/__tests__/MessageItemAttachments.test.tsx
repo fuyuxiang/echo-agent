@@ -82,7 +82,7 @@ describe("MessageItem user attachments", () => {
     expect(field).toHaveFocus();
     fireEvent.change(field, { target: { value: "请先梳理风险" } });
     expect(onSendEdit).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "作为新消息发送" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect(onSendEdit).toHaveBeenCalledWith(
       "请先梳理风险",
       ["/tmp/AI数据集平台-数据回流方案.docx"],

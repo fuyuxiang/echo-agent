@@ -316,6 +316,11 @@ pub enum SessionCommand {
     SetToolOverrides {
         overrides: echo_agent_sampling_types::ToolOverrides,
     },
+    /// Host-verified replacement of a historical user prompt.
+    EditPrompt {
+        target: super::helpers::host_prompt_admission::HostPromptEdit,
+        prompt: Box<SessionCommand>,
+    },
     Prompt {
         prompt_id: String,
         prompt_blocks: Vec<acp::ContentBlock>,

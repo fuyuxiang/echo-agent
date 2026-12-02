@@ -1,30 +1,46 @@
 //! Internal authorization for generic prompt-queue controls.
 
 use super::*;
+use crate::session::helpers::host_prompt_admission::HostPromptEdit;
 use echo_agent_lifecycle::{InputPolicy, QueuePolicy, ShutdownPolicy};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct InputOrigin(PromptOrigin);
+pub(crate) struct InputOrigin {
+    origin: PromptOrigin,
+    history_edit: Option<HostPromptEdit>,
+}
 
 impl InputOrigin {
     pub(crate) fn from_prompt_id(prompt_id: &str) -> Self {
-        Self(PromptOrigin::from_prompt_id(prompt_id))
+        Self::new(PromptOrigin::from_prompt_id(prompt_id))
     }
 
     pub(crate) const fn new(origin: PromptOrigin) -> Self {
-        Self(origin)
+        Self {
+            origin,
+            history_edit: None,
+        }
+    }
+
+    pub(crate) fn with_history_edit(mut self, edit: Option<HostPromptEdit>) -> Self {
+        self.history_edit = edit;
+        self
+    }
+
+    pub(crate) fn history_edit(&self) -> Option<&HostPromptEdit> {
+        self.history_edit.as_ref()
     }
 
     pub(crate) fn policy(&self) -> InputPolicy {
-        self.0.policy()
+        self.origin.policy()
     }
 
     pub(crate) const fn as_prompt_origin(&self) -> &PromptOrigin {
-        &self.0
+        &self.origin
     }
 
     pub(crate) fn is_synthetic(&self) -> bool {
-        self.0.is_synthetic()
+        self.origin.is_synthetic()
     }
 
     pub(crate) fn is_preemptible_runtime_wake(&self) -> bool {
@@ -32,7 +48,7 @@ impl InputOrigin {
     }
 
     pub(crate) fn completion_id(&self) -> Option<&str> {
-        self.0.completion_id()
+        self.origin.completion_id()
     }
 }
 
@@ -73,6 +89,9 @@ impl QueueMutationPolicy {
     }
 
     pub(crate) fn from_input_origin(origin: &InputOrigin) -> Self {
+        if origin.history_edit().is_some() {
+            return Self::new(true, false);
+        }
         match origin.policy().queue {
             QueuePolicy::VisibleProtected => Self::new(true, false),
             QueuePolicy::VisibleEditable => Self::editable(),

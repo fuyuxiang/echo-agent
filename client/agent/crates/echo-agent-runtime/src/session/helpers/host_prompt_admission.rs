@@ -10,6 +10,14 @@ use std::{
 use uuid::Uuid;
 
 const TICKET_KEY: &str = "echo.agent/desktopPromptAdmission";
+pub const EDIT_PROMPT_KEY: &str = "echo.agent/desktopPromptEdit";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostPromptEdit {
+    pub source_prompt_index: u32,
+    pub source_prompt_id: String,
+}
 // Valid only for an IPC submission the desktop renderer has already posted.
 const IPC_RACE_WINDOW: Duration = Duration::from_secs(300);
 type PromptKey = (String, String);
@@ -117,10 +125,15 @@ pub(crate) fn dispatch<T>(
     session_id: &str,
     prompt_id: &str,
     meta: Option<&acp::Meta>,
-    enqueue: impl FnOnce() -> T,
+    enqueue: impl FnOnce(Option<HostPromptEdit>) -> T,
 ) -> Result<T, acp::Error> {
+    let edit = meta.and_then(|meta| meta.get(EDIT_PROMPT_KEY));
     let Some(ticket) = meta.and_then(|meta| meta.get(TICKET_KEY)) else {
-        return Ok(enqueue());
+        return if edit.is_some() {
+            Err(acp::Error::invalid_params().data("editing requires a desktop prompt admission"))
+        } else {
+            Ok(enqueue(None))
+        };
     };
     let mut state = admissions().lock().unwrap();
     let key = (session_id.to_owned(), prompt_id.to_owned());
@@ -131,8 +144,24 @@ pub(crate) fn dispatch<T>(
     let Some((_, phase)) = entry else {
         return Err(acp::Error::invalid_params().data("desktop prompt withdrawn before admission"));
     };
+    let edit = edit
+        .map(|value| serde_json::from_value::<HostPromptEdit>(value.clone()))
+        .transpose()
+        .map_err(|_| acp::Error::invalid_params().data("无效的编辑消息标识"))?;
+    if edit.as_ref().is_some_and(|edit| {
+        edit.source_prompt_id.is_empty()
+            || edit.source_prompt_id.len() > 256
+            || edit.source_prompt_id.chars().any(char::is_control)
+            || edit.source_prompt_id == prompt_id
+            || meta
+                .and_then(|meta| meta.get("sendNow"))
+                .and_then(|value| value.as_bool())
+                == Some(true)
+    }) {
+        return Err(acp::Error::invalid_params().data("无效的编辑消息标识"));
+    }
     *phase = Phase::Dispatched;
-    Ok(enqueue())
+    Ok(enqueue(edit))
 }
 
 #[cfg(test)]
@@ -154,13 +183,13 @@ mod tests {
         assert!(withdraw(session, "old", false));
         assert!(old.withdrawn());
         assert!(
-            dispatch(session, "old", prompt.meta.as_ref(), || panic!(
+            dispatch(session, "old", prompt.meta.as_ref(), |_| panic!(
                 "old prompt dispatched"
             ))
             .is_err()
         );
         let new = HostPromptAdmission::begin(session, "new").unwrap();
-        assert!(dispatch(session, "new", request(&new).meta.as_ref(), || 1).is_ok());
+        assert!(dispatch(session, "new", request(&new).meta.as_ref(), |_| 1).is_ok());
         assert!(!withdraw(session, "new", true));
     }
 
@@ -176,9 +205,33 @@ mod tests {
                 session,
                 "optimistic",
                 request(&admission).meta.as_ref(),
-                || panic!("withdrawn prompt dispatched")
+                |_| panic!("withdrawn prompt dispatched")
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn edit_metadata_requires_the_live_desktop_admission_ticket() {
+        let session = "edit-admission";
+        let mut meta = acp::Meta::new();
+        meta.insert(
+            EDIT_PROMPT_KEY.into(),
+            serde_json::json!({
+                "sourcePromptIndex": 3,
+                "sourcePromptId": "original",
+            }),
+        );
+        assert!(dispatch(session, "replacement", Some(&meta), |_| ()).is_err());
+
+        let admission = HostPromptAdmission::begin(session, "replacement").unwrap();
+        let mut prompt = request(&admission);
+        meta.extend(prompt.meta.take().unwrap());
+        let edit = dispatch(session, "replacement", Some(&meta), |edit| edit)
+            .unwrap()
+            .unwrap();
+        assert_eq!(edit.source_prompt_index, 3);
+        assert_eq!(edit.source_prompt_id, "original");
+        assert!(dispatch(session, "replacement", Some(&meta), |_| ()).is_err());
     }
 }

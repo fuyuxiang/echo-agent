@@ -382,6 +382,23 @@ pub fn requires_complete_read(objective: &str) -> bool {
 }
 
 pub async fn begin_task(resources: &SharedResources, objective: &str) -> Result<(), String> {
+    begin_task_scope(resources, objective, false).await
+}
+
+/// A replaced conversation suffix no longer sets the required reading scope.
+/// Keep the existing document evidence so the revised turn can reuse it.
+pub async fn begin_revised_task(
+    resources: &SharedResources,
+    objective: &str,
+) -> Result<(), String> {
+    begin_task_scope(resources, objective, true).await
+}
+
+async fn begin_task_scope(
+    resources: &SharedResources,
+    objective: &str,
+    replace_scope: bool,
+) -> Result<(), String> {
     let (session, folder) = session(resources).await;
     let mut state = session.0.lock().await;
     if let Some(error) = &state.recovery_error {
@@ -393,7 +410,7 @@ pub async fn begin_task(resources: &SharedResources, objective: &str) -> Result<
     // delete it. Completed scopes expire at the next user turn; unfinished
     // scopes survive ordinary steering, cancellation and process restarts.
     let mut task = state.clone();
-    if task.completed {
+    if task.completed || replace_scope {
         task.exhaustive = false;
         task.expected_sources.clear();
         for coverage in task.documents.values_mut() {

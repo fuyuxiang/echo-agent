@@ -158,13 +158,15 @@ impl<T> TaskSlot<T> {
     }
 }
 
-/// Client-visible user rows only; interjection fallbacks take a plain cancel.
+/// Client-visible user rows only. Replacements already manage their own rewind.
 fn front_is_rewind_poppable(front: Option<&InputItem>) -> bool {
     front.is_some_and(|f| {
-        matches!(
-            f.input_origin.as_prompt_origin(),
-            crate::session::PromptOrigin::User
-        ) && !super::interjection::is_interject_fallback(&f.prompt_id)
+        f.input_origin.history_edit().is_none()
+            && matches!(
+                f.input_origin.as_prompt_origin(),
+                crate::session::PromptOrigin::User
+            )
+            && !super::interjection::is_interject_fallback(&f.prompt_id)
     })
 }
 

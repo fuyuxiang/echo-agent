@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { useSessionStore } from "../session-store";
+import { useMessageQueueStore } from "../message-queue-store";
 import { collectSessionArtifacts } from "@/lib/session-artifacts";
 import { partitionAssistantParts } from "@/lib/execution-process";
 import { buildSessionMarkdown } from "@/lib/export-markdown";
@@ -78,6 +79,66 @@ const userMessageTextForTest = (m: ReturnType<typeof useSessionStore.getState>["
 
 describe("session-store transcripts", () => {
   beforeEach(resetStore);
+
+  it("changes a historical turn only on its native edit receipt, preserving the prefix and queue identity", () => {
+    const store = useSessionStore.getState();
+    const queue = useMessageQueueStore.getState();
+    store.setSession("A");
+    for (const [promptIndex, promptId] of ["prefix", "original", "later"].entries()) {
+      const meta = { promptIndex, promptId };
+      store.applyUpdate({ ...userChunk({ type: "text", text: promptId }, "A", promptIndex), _meta: meta });
+      store.applyUpdate({ ...chunk(`${promptId} reply`, "A"), _meta: meta });
+      store.markComplete({ ...complete("A"), promptId });
+    }
+    const editTarget = { targetPromptIndex: 1, sourcePromptId: "original" };
+    const draft = queue.enqueue("A", "revised", [], undefined, "paused", undefined, editTarget);
+    queue.claimById("A", draft, "replacement", "paused");
+    store.startStreaming("A", "replacement");
+    expect(useSessionStore.getState().messages.slice(0, -1).map(userMessageTextForTest))
+      .toEqual(["prefix", "prefix reply", "original", "original reply", "later", "later reply"]);
+
+    const update = {
+      ...userChunk({ type: "text", text: "revised" }, "A", 1),
+      _meta: { promptId: "replacement", promptIndex: 1, desktopEditedFrom: { sourcePromptIndex: 1, sourcePromptId: "original" } },
+    };
+    store.applyUpdate(update);
+    store.applyUpdate(update);
+    store.applyUpdate({ ...chunk("late update", "A"), _meta: { promptId: "later" } });
+    expect(store.markComplete({ ...complete("A"), promptId: "original", stopReason: "error" })).toBe(false);
+    expect(useSessionStore.getState().messages.map(userMessageTextForTest)).toEqual(["prefix", "prefix reply", "revised", ""]);
+    expect(queue.getQueue("A")).toMatchObject([{ id: draft, status: "accepted", promptId: "replacement" }]);
+    queue.clear("A");
+  });
+
+  it("keeps historical messages when the edit is rejected before admission", () => {
+    const store = useSessionStore.getState();
+    store.setSession("A");
+    store.applyUpdate(userChunk({ type: "text", text: "original" }, "A"));
+    const original = useSessionStore.getState().messages;
+    store.startStreaming("A", "replacement");
+    expect(store.rejectPendingEdit("A", "different-prompt")).toBe(false);
+    expect(store.rejectPendingEdit("A", "replacement")).toBe(true);
+    expect(useSessionStore.getState()).toMatchObject({ messages: original, streaming: false });
+  });
+
+  it("preserves a Send Now hand-off when an edit admission arrives during the hand-off", () => {
+    const store = useSessionStore.getState();
+    store.setSession("A");
+    store.applyUpdate({ ...userChunk({ type: "text", text: "original" }, "A"), _meta: { promptIndex: 0, promptId: "original" } });
+    store.startStreaming("A", "edit");
+    store.requestSendNow("next", "A");
+    store.applyUpdate({
+      ...userChunk({ type: "text", text: "edited" }, "A"),
+      _meta: { promptId: "edit", promptIndex: 0, desktopEditedFrom: { sourcePromptIndex: 0, sourcePromptId: "original" } },
+    });
+    expect(useSessionStore.getState().transcripts.A.pendingSendNowPromptId).toBe("next");
+    store.markComplete({ ...complete("A"), promptId: "edit", stopReason: "cancelled", cancelTrigger: "send_now" });
+    store.applyUpdate({ ...userChunk({ type: "text", text: "next" }, "A", 1), _meta: { promptIndex: 1, promptId: "next" } });
+    const messages = useSessionStore.getState().messages;
+    expect(messages.filter(message => message.role === "user").map(userMessageTextForTest))
+      .toEqual(["edited", "next"]);
+    expect(messages[messages.length - 1]).toMatchObject({ role: "assistant", promptId: "next", complete: false });
+  });
 
   it.each(["agent_message_chunk", "agent_thought_chunk", "tool_call"] as const)(
     "%s publishes a new snapshot without mutating the previous messages",

@@ -37,6 +37,10 @@ interface QueuePanelProps {
   onSendConversationEdit?: (id: string) => boolean | Promise<boolean>;
 }
 
+function isConversationEdit(item: QueueItem): boolean {
+  return Boolean(item.editTarget || item.pendingConversationEdit);
+}
+
 export function QueuePanel({
   sessionId,
   hint,
@@ -75,8 +79,8 @@ export function QueuePanel({
   }
 
   const paused = waiting.every(({ item }) => item.status === "paused");
-  const needsReview = waiting.some(({ item }) => item.recovery || item.pendingConversationEdit);
-  const onlyConversationEdits = waiting.every(({ item }) => item.pendingConversationEdit);
+  const needsReview = waiting.some(({ item }) => item.recovery || isConversationEdit(item));
+  const onlyConversationEdits = waiting.every(({ item }) => isConversationEdit(item));
   const immediateSendHintId = streaming && !paused ? `${bodyId}-send-now` : undefined;
   return (
     <section className={collapsible ? "queue-disclosure" : undefined}>
@@ -94,7 +98,7 @@ export function QueuePanel({
         <div className="queue-panel__head">
           {!collapsible && <span className="queue-panel__title">待发送队列({waiting.length})</span>}
           <span className="queue-panel__hint">{hint ?? (onlyConversationEdits
-            ? "编辑稿会从所选消息开始在新对话中发送"
+            ? "编辑稿需要逐条发送"
             : paused
             ? "队列已暂停，恢复条目后可发送"
             : streaming ? "当前任务完成后按顺序发送"
@@ -103,13 +107,15 @@ export function QueuePanel({
             立即发送会中断当前执行，已有结果保留
           </span>}
         </div>
-        {waiting.some(({ item }) => !item.pendingConversationEdit && item.recovery && item.recovery !== "failed") && <p role="status" className="queue-panel__hint">部分消息已暂停。请检查任务记录后逐条恢复。</p>}
-        {waiting.map(({ item, index }, idx) => (
-          <QueueRow
+        {waiting.some(({ item }) => !isConversationEdit(item) && item.recovery && item.recovery !== "failed") && <p role="status" className="queue-panel__hint">部分消息已暂停。请检查任务记录后逐条恢复。</p>}
+        {waiting.some(({ item }) => item.editTarget && (item.recovery === "uncertain" || item.recovery === "failed")) && <p role="status" className="queue-panel__hint">请核对对话中的执行记录，再从对应的消息重新编辑。</p>}
+        {waiting.map(({ item, index }, idx) => {
+          const conversationEdit = isConversationEdit(item);
+          return <QueueRow
             key={`${sessionId}:${item.id}`}
-            sessionId={sessionId}
             item={item}
-            sendingEdit={Boolean(item.pendingConversationEdit && sendingId === item.id)}
+            conversationEdit={conversationEdit}
+            sendingEdit={conversationEdit && sendingId === item.id}
             index={idx}
             total={waiting.length}
             onRemove={() => mutate(() => remove(sessionId, item.id))}
@@ -123,19 +129,15 @@ export function QueuePanel({
               } else { mutate(() => setStatus(sessionId, item.id, item.status === "paused" ? "queued" : "paused")); }
             }}
             onCommitEdit={(text) => mutate(() => update(sessionId, item.id, text))}
-            sendDescriptionId={item.pendingConversationEdit ? undefined : immediateSendHintId}
+            sendDescriptionId={conversationEdit ? undefined : immediateSendHintId}
             sendLabel={
               sendingId === item.id
                 ? "发送中"
-                : item.pendingConversationEdit
-                  ? "在新对话中发送"
-                  : streaming
-                  ? "立即发送"
-                  : "发送"
+                : streaming && !conversationEdit ? "立即发送" : "发送"
             }
             sendTitle={
-              awaitingQuestion && blockedReason ? blockedReason : item.pendingConversationEdit
-                ? "在新对话中发送"
+              awaitingQuestion && blockedReason ? blockedReason : conversationEdit
+                ? "发送"
                 : streaming
                 ? "中断当前回复并立即发送这条"
                 : "立即发送"
@@ -144,15 +146,15 @@ export function QueuePanel({
               sendingId !== null
               || sendNowPending
               || awaitingQuestion
-              || (item.pendingConversationEdit
-                ? streaming || !onSendConversationEdit
+              || (conversationEdit
+                ? streaming || !onSendConversationEdit || item.recovery === "uncertain" || item.recovery === "failed"
                 : item.status === "paused" || !onSendNow)
             }
             onSendNow={async () => {
               if (sendingId !== null) return;
               setSendingBySession((current) => ({ ...current, [sessionId]: item.id }));
               try {
-                if (item.pendingConversationEdit) await onSendConversationEdit?.(item.id);
+                if (conversationEdit) await onSendConversationEdit?.(item.id);
                 else await onSendNow?.(item.text, item.attachments ?? [], item.id);
               } catch {
                 // Sending failed: retain the item so the user can retry or edit it.
@@ -165,16 +167,16 @@ export function QueuePanel({
                 });
               }
             }}
-          />
-        ))}
+          />;
+        })}
       </div>
     </section>
   );
 }
 
 interface QueueRowProps {
-  sessionId: string;
   item: QueueItem;
+  conversationEdit: boolean;
   sendingEdit: boolean;
   index: number;
   total: number;
@@ -192,6 +194,7 @@ interface QueueRowProps {
 
 function QueueRow({
   item,
+  conversationEdit,
   sendingEdit,
   index,
   total,
@@ -262,7 +265,7 @@ function QueueRow({
             {item.text || "仅附件消息"}
           </button>
           {item.documentEdit && <span className="queue-row__attachment">文档：{item.documentEdit.title}</span>}
-          {item.pendingConversationEdit && <span className="queue-row__attachment">编辑历史消息</span>}
+          {conversationEdit && <span className="queue-row__attachment">{item.pendingConversationEdit ? "接续对话的编辑稿" : "编辑历史消息"}</span>}
           {item.recovery === "uncertain" && <span className="queue-panel__hint">发送结果待确认</span>}
           {item.recovery === "failed" && !item.sendError && <span className="queue-panel__hint">执行失败，等待确认</span>}
           {item.sendError && <span className="queue-panel__hint" role="status">{item.sendError}</span>}
@@ -298,7 +301,7 @@ function QueueRow({
         >
           <ChevronRightIcon size="sm" />
         </button>
-        {!item.pendingConversationEdit && <button
+        {!conversationEdit && <button
           type="button"
           className="queue-row__btn"
           onClick={onTogglePause}

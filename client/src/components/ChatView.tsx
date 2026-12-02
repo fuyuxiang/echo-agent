@@ -461,7 +461,7 @@ export function ChatView({
   });
 
   const [editingMessage, setEditingMessage] = useState<{
-    sessionId: string; messageId: string; requestId: string; recoveryQueueItemId?: string;
+    sessionId: string; messageId: string; recoveryQueueItemId?: string;
   }>();
   const [composerInsertText, setComposerInsertText] = useState<string | undefined>(undefined);
   const [composerInsertNonce, setComposerInsertNonce] = useState(0);
@@ -875,11 +875,13 @@ export function ChatView({
           if (continuation.warnings.length) onToast?.(continuation.warnings.join("。"));
         }
         if (await onRetrySend({ sessionId: targetId, displayText: item.text, promptText: item.text, attachments: item.attachments ?? [], kind: "edit",
-          recoveryQueueItemId: recovery, branchCwd: continuation?.session.cwd ?? (continuation ? cwd : undefined) }) === false) {
+          recoveryQueueItemId: recovery, ...(item.editTarget ? { editTarget: item.editTarget } : {}),
+          ...(continuation ? { branchCwd: continuation.session.cwd ?? cwd } : {}) }) === false) {
           throw new Error("任务状态已变化，未能启动回复。");
         }
       } catch (error) {
-        onToast?.(`${friendlyError(error)} 编辑稿已保存在${continuation ? "新对话" : "当前对话"}的待发送队列中。`);
+        if (!continuation) throw error;
+        onToast?.(`${friendlyError(error)} 编辑稿已保存在接续对话的待发送队列中。`);
         return true;
       }
       if (useSessionStore.getState().sessionId === targetId) scrollToBottom();
@@ -904,11 +906,11 @@ export function ChatView({
         return recovery;
       }
       const document = documentEditFromPrompt(sessionId, source.agentText);
-      const destination = !document && cwd && onForked && source.promptId && validPromptIndex(source.promptIndex)
-        ? { requestId: editingMessage.requestId, targetPromptIndex: source.promptIndex, sourcePromptId: source.promptId }
-        : undefined;
-      const id = queue.enqueue(sessionId, text, attachments, document, "paused", destination);
-      setEditingMessage(current => current?.requestId === editingMessage.requestId
+      const editTarget = !document && source.promptId && validPromptIndex(source.promptIndex)
+        ? { targetPromptIndex: source.promptIndex, sourcePromptId: source.promptId } : undefined;
+      if (!document && !editTarget) throw new Error("该消息缺少可编辑的历史记录，请重新打开对话。");
+      const id = queue.enqueue(sessionId, text, attachments, document, "paused", undefined, editTarget);
+      setEditingMessage(current => current === editingMessage
         ? { ...current, recoveryQueueItemId: id } : current);
       return id;
     });
@@ -917,7 +919,7 @@ export function ChatView({
     if (!sessionId) return false;
     try {
       const accepted = await sendSavedEdit(() => useMessageQueueStore.getState()
-        .getQueue(sessionId).find(item => item.id === id && item.pendingConversationEdit)?.id);
+        .getQueue(sessionId).find(item => item.id === id && (item.editTarget || item.pendingConversationEdit))?.id);
       if (accepted) setEditingMessage(current => current?.recoveryQueueItemId === id ? undefined : current);
       return accepted;
     } catch (error) {
@@ -1317,13 +1319,12 @@ export function ChatView({
                       onOpenArtifact={handleSelectArtifact}
                       findQuery={findOpen ? findQuery : undefined}
                       edit={sessionId && onPrepareRetry && onRetrySend && m.role === "user"
-                        && !m.continuationOf && m.complete && !inheritedIds.has(m.id) ? {
+                        && !m.continuationOf && m.complete && !inheritedIds.has(m.id)
+                        && (editedDocument || m.promptId && validPromptIndex(m.promptIndex)) ? {
                         active: editingMessage?.sessionId === sessionId && editingMessage.messageId === m.id,
                         sendDisabled: inlineSendDisabled,
                         document: editedDocument,
-                        createsConversation: Boolean(cwd && onForked && m.promptId && validPromptIndex(m.promptIndex)
-                          && !editedDocument),
-                        onOpen: () => { pauseFollowing(); setEditingMessage({ sessionId, messageId: m.id, requestId: crypto.randomUUID() }); },
+                        onOpen: () => { pauseFollowing(); setEditingMessage({ sessionId, messageId: m.id }); },
                         onClose: () => setEditingMessage((current) => (
                           current?.sessionId === sessionId && current.messageId === m.id ? undefined : current
                         )),
@@ -1531,7 +1532,7 @@ export function ChatView({
               sendNowPending={sendNowPending}
               awaitingQuestion={draftOnly || !workspace.available || workspace.busy || awaitingQuestion || awaitingDecision || awaitingPlan || replacingTurn || cancellationPending || continuationPending}
               onSendNow={sendQueuedMessage && ((...args) => sendAndFollow(sendQueuedMessage, ...args))}
-              onSendConversationEdit={!inlineSendDisabled && onForked ? resumeEditedMessage : undefined}
+              onSendConversationEdit={!inlineSendDisabled && onPrepareRetry && onRetrySend ? resumeEditedMessage : undefined}
             />
           )}
           {activeDocumentEdit && <div className="chatview__document-context">

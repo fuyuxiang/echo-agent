@@ -148,34 +148,37 @@ export async function validateWorkbenchTransitions(page, base, output) {
     assert.ok((await edit.boundingBox()).width < width);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     await page.screenshot({ path: join(output, `edit-message-${theme}.png`) });
-    const send = edit.getByRole("button", { name: "在新对话中发送", exact: true });
-    await edit.getByText("新对话会沿用这条消息之前的内容，原对话可随时返回。").waitFor();
-    await send.click();
+    const send = edit.getByRole("button", { name: "发送", exact: true });
+    await send.waitFor();
+    assert.equal(await edit.getByText(/新对话/).count(), 0);
+    if (theme === "light") await send.click();
+    else await edit.getByRole("textbox").press("Control+Enter");
     await page.locator(".msg--user").getByText(edited, { exact: true }).waitFor();
     assert.equal(await page.getByRole("alertdialog").count(), 0);
-    assert.equal(await page.locator('[data-msg-id="edit-user-1"], [data-msg-id="edit-user-2"]').count(), 0);
     const requests = await page.evaluate(() => window.workbenchCalls.filter(call =>
-      ["session_continue", "rewind_execute", "review_reload", "review_replace", "review_send"].includes(call.command)));
-    assert.deepEqual(requests.map(call => call.command), ["session_continue", "review_replace"]);
-    assert.deepEqual(requests[0].args, { sessionId: "review-conversation", cwd: requests[0].args.cwd,
-      requestId: requests[1].args.sessionId, targetPromptIndex: 1, sourcePromptId: "edit-turn-1", beforePrompt: true });
-    const histories = await page.evaluate(async () => {
+      ["session_continue", "session_fork", "rewind_execute", "review_reload", "review_replace", "review_send"].includes(call.command)));
+    assert.deepEqual(requests.map(call => call.command), ["review_replace"]);
+    assert.equal(requests[0].args.sessionId, "review-conversation");
+    assert.equal(requests[0].args.displayText, edited);
+    assert.deepEqual(requests[0].args.editTarget, { targetPromptIndex: 1, sourcePromptId: "edit-turn-1" });
+    const current = await page.evaluate(async () => {
       const { useSessionStore } = await import("/src/stores/session-store.ts");
       const { useMessageQueueStore } = await import("/src/stores/message-queue-store.ts");
       const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
-      const { sessionId, messages, transcripts } = useSessionStore.getState();
+      const { sessionId, messages } = useSessionStore.getState();
       const promptId = "review-edited-prompt";
       useSessionStore.getState().markComplete({ sessionId, promptId, stopReason: "end_turn" });
       useMessageQueueStore.getState().settleSending(sessionId, "consume", promptId);
-      return { sourceIds: transcripts["review-conversation"].messages.map(message => message.id),
-        childIds: messages.slice(0, 2).map(message => message.id),
-        sourceDraft: useSessionsStore.getState().drafts["review-conversation"] };
+      return { sessionId, retainedIds: messages.filter(message => message.id.startsWith("edit-")).map(message => message.id),
+        prompts: messages.filter(message => message.role === "user").map(message => [message.promptIndex, message.promptId]),
+        draft: useSessionsStore.getState().drafts["review-conversation"] };
     });
-    assert.deepEqual(histories.sourceIds, ["edit-user-0", "edit-reply-0", "edit-user-1", "edit-reply-1", "edit-user-2", "edit-reply-2"]);
-    assert.deepEqual(histories.childIds, ["edit-user-0", "edit-reply-0"]);
-    assert.equal(histories.sourceDraft, "底部另有一份草稿");
+    assert.equal(current.sessionId, "review-conversation");
+    assert.deepEqual(current.retainedIds, ["edit-user-0", "edit-reply-0"]);
+    assert.deepEqual(current.prompts, [[0, "edit-turn-0"], [1, "review-edited-prompt"]]);
+    assert.equal(current.draft, "底部另有一份草稿");
   }
-  console.log("Message edits send in a new conversation and preserve the source history and composer draft.");
+  console.log("Message edits preserve the active conversation, earlier turns, and the separate composer draft.");
 
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(`${base}&state=files`);

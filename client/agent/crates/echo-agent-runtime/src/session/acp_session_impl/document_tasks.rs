@@ -42,6 +42,7 @@ impl SessionActor {
         &self,
         objective: &str,
         blocks: &[acp::ContentBlock],
+        new_history: bool,
     ) -> Result<(), acp::Error> {
         let bridge = self.tool_bridge_handle();
         let desktop = blocks.iter().any(|block| matches!(block, acp::ContentBlock::Text(t)
@@ -60,16 +61,20 @@ impl SessionActor {
             .unwrap_or(objective);
         let folder = bridge.read_resource::<SessionFolder>().await;
         let delivery = if desktop {
-            let previous = match bridge
-                .read_resource::<super::desktop_delivery::DesktopDelivery>()
-                .await
-            {
-                Some(previous) => previous,
-                None => match &folder {
-                    Some(folder) => super::desktop_delivery::DesktopDelivery::load(&folder.0)
-                        .map_err(|e| acp::Error::internal_error().data(e))?,
-                    None => super::desktop_delivery::DesktopDelivery::default(),
-                },
+            let previous = if new_history {
+                super::desktop_delivery::DesktopDelivery::default()
+            } else {
+                match bridge
+                    .read_resource::<super::desktop_delivery::DesktopDelivery>()
+                    .await
+                {
+                    Some(previous) => previous,
+                    None => match &folder {
+                        Some(folder) => super::desktop_delivery::DesktopDelivery::load(&folder.0)
+                            .map_err(|e| acp::Error::internal_error().data(e))?,
+                        None => super::desktop_delivery::DesktopDelivery::default(),
+                    },
+                }
             };
             let delivery = previous.begin(objective, self.tool_context.cwd.as_path());
             if let Some(folder) = &folder {
@@ -89,8 +94,13 @@ impl SessionActor {
             super::desktop_delivery::DesktopDelivery::default()
         };
         bridge.update_resource(delivery).await;
-        document::begin_task(&bridge.shared_resources().await, objective)
-            .await
+        let resources = bridge.shared_resources().await;
+        let begin = if new_history {
+            document::begin_revised_task(&resources, objective).await
+        } else {
+            document::begin_task(&resources, objective).await
+        };
+        begin
             .map_err(|e| acp::Error::internal_error().data(format!("资料任务进度保存失败：{e}")))?;
         let sources = blocks
             .iter()

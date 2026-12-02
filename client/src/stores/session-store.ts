@@ -23,7 +23,7 @@ import {
   type SessionControlAction,
 } from "@/lib/session-control";
 import { terminalSessionStatus } from "@/lib/turn-status";
-import { readTurnIdentity, type ExecutionTurn } from "@/lib/execution-turn";
+import { readTurnIdentity, validPromptIndex, type ExecutionTurn } from "@/lib/execution-turn";
 import { officeReceiptFromRawOutput, type DocumentExportReceipt } from "@/lib/document-export";
 import { knowledgeToolContent } from "@/lib/knowledge-tool-output";
 import { readMessageTimestamp } from "@/lib/message-time";
@@ -170,6 +170,8 @@ export interface SessionTranscript {
   closedPlanApprovalRequestIds?: string[];
   /** Completion identity survives removal of an empty assistant placeholder. */
   completedPromptIds?: string[];
+  /** Fence delayed updates from turns removed by an acknowledged edit. */
+  replacedPromptIds?: string[];
   /** Durable boundary usable only while this transcript projection is retained. */
   completionCursor?: string;
   /** Public completion effects (queue/status) run once, even after durable completion. */
@@ -281,6 +283,8 @@ interface SessionState {
   /** Remove the most recent optimistic user message and its empty assistant
    *  placeholder when `agent_send` rejects before the turn starts. */
   rollbackPendingTurn: () => void;
+  /** Remove only the edit's placeholder if Runtime has not echoed a revised user message. */
+  rejectPendingEdit: (sessionId: string, promptId: string) => boolean;
   /** Remove a visible turn before retrying a request that the Runtime never
    * accepted and therefore cannot expose as a rewindable conversation turn. */
   discardMessagesFrom: (sessionId: string, messageId: string) => void;
@@ -883,6 +887,45 @@ function applyUserChunk(transcript: SessionTranscript, chunk: ReplayedUserChunk,
   return { ...completed, messages: [...completed.messages, user], executionStageTitle: undefined };
 }
 
+function applyEditedUserChunk(
+  transcript: SessionTranscript,
+  chunk: ReplayedUserChunk,
+  promptId: string,
+  sourcePromptId: string,
+): SessionTranscript | undefined {
+  const source = transcript.messages.findIndex(message => message.role === "user"
+    && message.promptIndex === chunk.promptIndex && message.promptId === sourcePromptId);
+  if (source < 0) return undefined;
+  const removed = transcript.messages.slice(source);
+  const replacement = removed.find(message => message.role === "assistant" && message.promptId === promptId);
+  const control = transcript.control?.promptId === promptId ? transcript.control : undefined;
+  const replacedPromptIds = removed.reduce((ids, message) => message.promptId !== promptId
+    ? rememberRecentId(ids, message.promptId) : ids, transcript.replacedPromptIds);
+  const cut: SessionTranscript = {
+    ...transcript,
+    messages: transcript.messages.slice(0, source),
+    streamingMessageId: null,
+    awaitingUserEchoPromptId: undefined,
+    plan: null,
+    planRevisionDirty: false,
+    planApprovals: [],
+    executionStageTitle: undefined,
+    completionCursor: undefined,
+    pendingBackgroundTasks: undefined,
+    replacedPromptIds,
+    control,
+  };
+  const edited = applyUserChunk(cut, chunk, promptId);
+  if (replacement && (replacement.complete || control)) {
+    return { ...edited, messages: [...edited.messages, replacement] };
+  }
+  if (control || transcript.completedPromptIds?.includes(promptId)) return edited;
+  const next = replacement
+    ? { messages: [...edited.messages, replacement], id: replacement.id }
+    : ensureStreamingAssistant(edited.messages, null, promptId);
+  return { ...edited, messages: next.messages, streamingMessageId: next.id };
+}
+
 /** Turn an admitted send-now hand-off into the next assistant placeholder. */
 function activatePendingSendNow(transcript: SessionTranscript): SessionTranscript {
   const promptId = transcript.pendingSendNowPromptId;
@@ -1024,6 +1067,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     // flag) instead of clobbering the focused one.
     const target = (p as { sessionId?: string }).sessionId ?? get().sessionId;
     const targetTranscript = target ? get().transcripts[target] : undefined;
+    if (p.promptId && targetTranscript?.replacedPromptIds?.includes(p.promptId)) return false;
     const requested = targetTranscript?.control;
     const requestedAction = p.stopReason === "cancelled" ? requested?.action : undefined;
     const activeMessage = targetTranscript?.messages.find(
@@ -1302,6 +1346,23 @@ export const useSessionStore = create<SessionState>((set, get) => {
         if (previous?.role === "user") messages.splice(placeholderIndex - 1, 1);
         return { ...t, messages, streamingMessageId: null };
       });
+    },
+
+    rejectPendingEdit: (sessionId, promptId) => {
+      let rejected = false;
+      applyToTranscript(sessionId, transcript => {
+        const active = transcript.messages[messageIndexById(transcript.messages, transcript.streamingMessageId)];
+        if (active?.promptId !== promptId || active.parts.length
+          || transcript.messages.some(message => message.role === "user" && message.promptId === promptId)) return transcript;
+        rejected = true;
+        return {
+          ...transcript,
+          messages: transcript.messages.filter(message => message.id !== active.id),
+          streamingMessageId: null,
+          awaitingUserEchoPromptId: undefined,
+        };
+      });
+      return rejected;
     },
 
     discardMessagesFrom: (sessionId, messageId) => {
@@ -1625,6 +1686,21 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
       const applySessionUpdate = (tr: SessionTranscript): SessionTranscript => {
         if (eventId && eventLedgers.get(tr)?.has(eventId)) return tr;
+        if (!isReplay && updatePromptId && tr.replacedPromptIds?.includes(updatePromptId)) return tr;
+        if (!isReplay && t === "user_message_chunk" && updatePromptId) {
+          const edit = updateMeta?.desktopEditedFrom as { sourcePromptIndex?: unknown; sourcePromptId?: unknown } | undefined;
+          if (validPromptIndex(edit?.sourcePromptIndex) && typeof edit?.sourcePromptId === "string") {
+            const chunk = normalizeUserChunk(u as unknown as Record<string, unknown>);
+            if (!chunk.hidden && chunk.promptIndex === edit.sourcePromptIndex && (chunk.text || chunk.attachments.length)) {
+              const edited = applyEditedUserChunk(tr, chunk, updatePromptId, edit.sourcePromptId);
+              if (edited) return edited;
+              // A delayed admission must never merge with a different user
+              // message that subsequently reused the removed prompt's index.
+              if (tr.messages.some(message => message.role === "user"
+                && message.promptIndex === chunk.promptIndex && message.promptId !== updatePromptId)) return tr;
+            }
+          }
+        }
         // Admission can race Pause: keep this turn's canonical identity and
         // transport context even after its visible stream has been fenced.
         // Never append messages, resume work or accept another prompt's echo.

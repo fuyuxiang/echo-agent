@@ -1002,6 +1002,9 @@ impl acp::Agent for MvpAgent {
             .map_err(|reason| {
                 acp::Error::invalid_params().data(format!("toolOverrides: {reason}"))
             })?;
+        let edits_history = arguments.meta.as_ref().is_some_and(|meta| {
+            meta.contains_key(crate::session::helpers::host_prompt_admission::EDIT_PROMPT_KEY)
+        });
         if self.models_manager.allowlist_excludes_all() {
             self.send_model_auto_switched(
                     &arguments.session_id,
@@ -1011,6 +1014,9 @@ impl acp::Agent for MvpAgent {
                  Broaden it or remove it from your config, then restart.",
                 )
                 .await;
+            if edits_history {
+                return Err(acp::Error::invalid_params().data("当前没有允许使用的模型，编辑稿尚未发送"));
+            }
             return Ok(acp::PromptResponse::new(acp::StopReason::EndTurn));
         }
         let latched_model = self
@@ -1084,6 +1090,9 @@ impl acp::Agent for MvpAgent {
                      be switched to a compatible model. Please start a new session.",
                     )
                     .await;
+                if edits_history {
+                    return Err(acp::Error::invalid_params().data("当前对话的模型暂不可用，编辑稿尚未发送"));
+                }
                 return Ok(acp::PromptResponse::new(acp::StopReason::EndTurn));
             }
         }
@@ -1298,7 +1307,14 @@ impl acp::Agent for MvpAgent {
             &arguments.session_id.0,
             &prompt_id,
             arguments.meta.as_ref(),
-            || {
+            |edit| {
+                let command = match edit {
+                    Some(target) => SessionCommand::EditPrompt {
+                        target,
+                        prompt: Box::new(command),
+                    },
+                    None => command,
+                };
                 let registration = trace_context
                     .as_ref()
                     .map(|_| handle.chat_state_handle.begin_prompt_trace(&prompt_id));

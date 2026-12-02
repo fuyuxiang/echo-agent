@@ -62,6 +62,21 @@ describe("draft and outbox recovery", () => {
     expect(item.pendingConversationEdit).toBeUndefined();
   });
 
+  it("recovers same-conversation edits without adding them to automatic follow-ups", async () => {
+    const { useMessageQueueStore } = await import("@/stores/message-queue-store");
+    const draft = useMessageQueueStore.getState();
+    const editTarget = { targetPromptIndex: 1, sourcePromptId: "original" };
+    const id = draft.enqueue("s1", "edited", [], undefined, "paused", undefined, editTarget);
+    expect(draft.setStatus("s1", id, "queued")).toBe(false);
+    expect(draft.claimNext("s1", "automatic")).toBeNull();
+    expect(draft.claimById("s1", id, "edit", "paused")).toMatchObject({ editTarget });
+    vi.resetModules();
+    const recovered = (await import("@/stores/message-queue-store")).useMessageQueueStore.getState();
+    expect(recovered.getQueue("s1")).toMatchObject([{ id, editTarget, status: "paused", recovery: "uncertain" }]);
+    expect(recovered.claimById("s1", id, "retry", "paused")).toBeNull();
+    expect(recovered.settleSending("s1", "consume", "edit")).toMatchObject({ id });
+  });
+
   it("preserves corrupt persisted state instead of replacing it with an empty queue", async () => {
     const raw = "{broken";
     localStorage.setItem("echoagent.outbox.v1", raw);

@@ -76,6 +76,9 @@ export function beginAgentTurn(
     return false;
   }
   const targetTranscript = transcript.transcripts[sessionId];
+  const previousStatus = input.options?.editTarget
+    ? useSessionsStore.getState().independent.find(row => row.sessionId === sessionId)?.status
+    : undefined;
   // startStreaming deliberately clears a paused/stopped barrier because a new
   // prompt is an explicit continue action. Keep the prior value until native
   // admission succeeds so an asynchronous rejection can restore honest UI.
@@ -87,7 +90,7 @@ export function beginAgentTurn(
   if (input.options?.mode) transcript.setAgentMode(input.options.mode === "agent" ? "default" : input.options.mode, sessionId);
   if (input.options?.continuationOf) {
     transcript.pushUser(displayText, attachments, sessionId, promptText, input.options.continuationOf);
-  } else {
+  } else if (!input.options?.editTarget) {
     transcript.pushUser(displayText, attachments, sessionId, promptText);
   }
   transcript.startStreaming(sessionId, promptId);
@@ -105,6 +108,12 @@ export function beginAgentTurn(
     if (isAgentPromptSettled(sessionId, promptId)) return;
     const latest = useSessionStore.getState();
     const detail = friendlyError(error);
+    if (input.options?.editTarget && latest.rejectPendingEdit(sessionId, promptId)) {
+      if (previousControl) latest.restoreControl(sessionId, previousControl);
+      if (previousStatus) useSessionsStore.getState().upsert({ sessionId, status: previousStatus });
+      input.onRejected?.(error, promptId);
+      return;
+    }
     const completedCurrentTurn = latest.markComplete({
       sessionId,
       promptId,

@@ -859,15 +859,18 @@ pub(super) async fn run_session(
                         return;
                     };
 
-                    let (cmd, checked_shutdown) = match cmd {
+                    let (cmd, checked_shutdown, history_edit) = match cmd {
                         SessionCommand::ShutdownChecked { completion } => (
                             SessionCommand::Shutdown(crate::session::ShutdownKind::CancelRunningTurn),
                             Some(completion),
+                            None,
                         ),
-                        command => (command, None),
+                        SessionCommand::EditPrompt { target, prompt } => (*prompt, None, Some(target)),
+                        command => (command, None, None),
                     };
                     match cmd {
                         SessionCommand::ShutdownChecked { .. } => unreachable!("checked shutdown is normalized above"),
+                        SessionCommand::EditPrompt { .. } => unreachable!("edit prompt is normalized above"),
                         SessionCommand::Initialize { system_prompt } => {
                             session.initialize(system_prompt).await;
                             let s = session.clone();
@@ -910,6 +913,19 @@ pub(super) async fn run_session(
                             session.set_tool_overrides(overrides);
                         }
                         SessionCommand::Prompt { prompt_id, prompt_blocks, prompt_mode, artifact_upload_ctx, client_identifier, screen_mode, verbatim, traceparent, json_schema, send_now, admission, tool_overrides_update, respond_to, persist_ack, parsed_prompt_tx } => {
+                            if history_edit.is_some() {
+                                let busy = state_is_busy(&*session.state.lock().await)
+                                    || !session.pending_interactions.lock().unwrap().is_empty()
+                                    || session.goal_tracker.lock().status() == Some(crate::session::goal_tracker::GoalStatus::Active)
+                                    || session.workflow_manager.try_lock().map_or(true, |mut manager| manager.has_live_runs());
+                                if busy || send_now || admission.is_some() || prompt_blocks.is_empty()
+                                    || !matches!(super::PromptOrigin::from_prompt_id(&prompt_id), super::PromptOrigin::User)
+                                {
+                                    let _ = respond_to.send(Err(acp::Error::invalid_params()
+                                        .data("请等待当前会话空闲后再发送编辑稿")));
+                                    continue;
+                                }
+                            }
                             // This is an idle timer, not a fixed polling interval:
                             // every real user prompt starts a new quiet period.
                             if let Some(timeout) = session.idle_flush_timeout {
@@ -989,7 +1005,7 @@ pub(super) async fn run_session(
                                 .queue_input(QueueInputRequest {
                                     prompt_blocks,
                                     prompt_id,
-                                    input_origin: InputOrigin::new(origin),
+                                    input_origin: InputOrigin::new(origin).with_history_edit(history_edit),
                                     prompt_mode,
                                     trace_gcs_config,
                                     artifact_tracker,
@@ -1382,7 +1398,11 @@ pub(super) async fn run_session(
                         SessionCommand::CompactSession { user_context, respond_to } => {
                             let s = session.clone();
                             tokio::task::spawn_local(async move {
-                                let compact_session = s.run_compact(user_context).await;
+                                let compact_session = match s.history_rewind_lock.try_lock() {
+                                    Ok(_guard) => s.run_compact(user_context).await,
+                                    Err(_) => Err(acp::Error::invalid_params()
+                                        .data("会话正在修改对话历史，请稍后重试")),
+                                };
                                 let _ = respond_to.send(compact_session);
                             });
                         }

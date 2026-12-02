@@ -62,6 +62,8 @@ interface SubagentState {
   getForSession: (sessionId: string | null) => SubagentRuntime[];
   /** Remove finished subagents for a session (cleanup after dismissal). */
   clearFinished: (sessionId: string) => void;
+  /** Remove projections for conversation turns replaced by an acknowledged edit. */
+  removePrompts: (sessionId: string, promptIds: string[]) => void;
   /** Drop all subagents for a session (deletion or before authoritative replay). */
   clearSession: (sessionId: string) => void;
 }
@@ -138,6 +140,16 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
         if (rt.status === "running") filtered[id] = rt;
       }
       return { bySession: { ...s.bySession, [sessionId]: filtered } };
+    }),
+
+  removePrompts: (sessionId, promptIds) =>
+    set((state) => {
+      const subagents = state.bySession[sessionId];
+      if (!subagents) return state;
+      const remaining = Object.entries(subagents).filter(([, subagent]) =>
+        !subagent.parentPromptId || !promptIds.includes(subagent.parentPromptId));
+      if (remaining.length === Object.keys(subagents).length) return state;
+      return { bySession: { ...state.bySession, [sessionId]: Object.fromEntries(remaining) } };
     }),
 
   clearSession: (sessionId) =>

@@ -196,6 +196,28 @@ describe("QueuePanel", () => {
     });
   });
 
+  it("发送结果待确认的历史编辑稿不会重新发送为普通消息", () => {
+    useMessageQueueStore.setState({ queues: { s1: [{
+      id: "edit",
+      text: "核对后重试的编辑稿",
+      createdAt: 1,
+      editTarget: { targetPromptIndex: 0, sourcePromptId: "original-prompt" },
+      status: "paused",
+      recovery: "uncertain",
+      promptId: "edit-prompt",
+    }] } });
+    const send = vi.fn();
+    const edit = vi.fn();
+    render(<QueuePanel sessionId="s1" onSendNow={send} onSendConversationEdit={edit} />);
+    const button = screen.getByRole("button", { name: "发送" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(screen.queryByRole("button", { name: "恢复" })).toBeNull();
+    expect(screen.getByText("发送结果待确认")).toBeVisible();
+    expect(send).not.toHaveBeenCalled();
+    expect(edit).not.toHaveBeenCalled();
+  });
+
   it("流式回复时立即发送精确认领用户选择的条目", async () => {
     const s = useMessageQueueStore.getState();
     s.enqueue("s1", "a");

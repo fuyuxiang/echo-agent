@@ -170,6 +170,55 @@ impl SessionActor {
         &self,
         request: RewindRequest,
     ) -> anyhow::Result<RewindResponse> {
+        let _guard = self
+            .history_rewind_lock
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("会话正在修改对话历史，请稍后重试"))?;
+        self.rewind_history(request).await
+    }
+
+    pub(super) async fn rewind_for_history_edit(
+        &self,
+        edit: &crate::session::helpers::host_prompt_admission::HostPromptEdit,
+    ) -> Result<(), acp::Error> {
+        let path =
+            crate::session::persistence::session_dir(&self.session_info).join("updates.jsonl");
+        let target = edit.source_prompt_index as usize;
+        let expected = edit.source_prompt_id.clone();
+        let matches = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
+            let Some(updates) = crate::session::storage::UpdatesIterator::open(&path)? else {
+                return Ok(false);
+            };
+            crate::session::fork::source_prompt_matches(updates, target, &expected)
+        })
+        .await
+        .map_err(|error| acp::Error::internal_error().data(error.to_string()))?
+        .map_err(|error| acp::Error::internal_error().data(format!("无法核对所选消息：{error}")))?;
+        if !matches || self.chat_state_handle.get_prompt_index().await <= target {
+            return Err(
+                acp::Error::invalid_params().data("这条消息已被替换或删除，请刷新对话后重新编辑")
+            );
+        }
+        let response = self
+            .rewind_history(RewindRequest {
+                target_prompt_index: target,
+                force: true,
+                mode: RewindMode::ConversationOnly,
+                file_guard: None,
+            })
+            .await
+            .map_err(|error| acp::Error::internal_error().data(error.to_string()))?;
+        if !response.success {
+            return Err(acp::Error::internal_error().data(
+                response
+                    .error
+                    .unwrap_or_else(|| "无法从所选消息重新生成回复".into()),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn rewind_history(&self, request: RewindRequest) -> anyhow::Result<RewindResponse> {
         let target_index = request.target_prompt_index;
         let mode = request.mode;
         let session_dir = crate::session::persistence::session_dir(&self.session_info);
