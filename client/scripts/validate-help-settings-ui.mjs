@@ -62,6 +62,8 @@ try {
     await search.press("Enter");
     await page.getByText("确认模型配置", { exact: true }).waitFor();
     assert(await page.locator('[data-setting-id="help-faq"]').evaluate(element => element.open));
+    assert.equal(await page.getByText("桌面通知排查", { exact: true }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "发送测试通知" }).count(), 0);
     assert.equal(await page.getByRole("link", { name: /ACP 协议规范/ }).count(), 0);
     const technical = page.locator(".help-settings__technical > summary");
     await technical.focus();

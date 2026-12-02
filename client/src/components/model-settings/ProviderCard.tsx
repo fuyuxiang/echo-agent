@@ -16,8 +16,6 @@ export interface ProviderCardProps {
   busy: boolean;
   organizationExpired: boolean;
   registerRow: (modelId: string, element: HTMLLIElement | null) => void;
-  defaultModelId?: string;
-  onSetDefault?: (model: ModelEntry) => void;
   onTest: (model: ModelEntry) => void;
   onEditModel: (model: ModelEntry) => void;
   onDeleteModel: (model: ModelEntry) => void;
@@ -66,7 +64,6 @@ export function ProviderCard(props: ProviderCardProps) {
               <div className="provider-card__model-title">
                 <strong title={label !== remoteId ? remoteId : undefined}>{label}</strong>
                 <span className="provider-card__model-source">{name}{isOrganization ? " · 组织托管" : readOnly ? " · 只读" : ""}</span>
-                {props.defaultModelId === model.modelId && <span className="provider-card__badge">默认</span>}
                 {missingKey && editable && <button type="button" className="provider-card__badge provider-card__badge--error" disabled={busy} onClick={() => props.onEditModel(model)}>未配置密钥</button>}
               </div>
             </div>
@@ -78,17 +75,14 @@ export function ProviderCard(props: ProviderCardProps) {
               onClick={() => props.onTest(model)}><Link2 size={15} aria-hidden="true" /></IconButton>
             {editable && <IconButton className="provider-card__row-edit" label={`编辑模型 ${label}`} data-tip="编辑模型"
               disabled={busy} onClick={() => props.onEditModel(model)}><Pencil size={13} aria-hidden="true" /></IconButton>}
-            <ActionMenu label={`模型操作 ${label}`} menuLabel={`${label} 操作`} busy={busy} resetKey={model.modelId}
+            {editable && <ActionMenu label={`模型操作 ${label}`} menuLabel={`${label} 操作`} busy={busy} resetKey={model.modelId}
               triggerClassName="echo-button echo-button--ghost echo-button--compact echo-button--icon-only" menuClassName={MENU_CLASS}
               menuZIndex="var(--echo-layer-dialog-popover)" trigger={<Ellipsis size={16} aria-hidden="true" />}>
               {({ close }) => <>
-                <button type="button" role="menuitem" className={ITEM_CLASS} disabled={result?.status === "testing" || blocked} onClick={() => { close(); props.onTest(model); }}>测试</button>
-                {props.onSetDefault && !blocked && props.defaultModelId !== model.modelId && <button type="button" role="menuitem" className={ITEM_CLASS}
-                  onClick={() => { close(); props.onSetDefault?.(model); }}>设为默认</button>}
-                {editable && <button type="button" role="menuitem" className={ITEM_CLASS} onClick={() => { close(); props.onEditModel(model); }}>编辑</button>}
-                {editable && <button type="button" role="menuitem" className={`${ITEM_CLASS} provider-card__danger`} onClick={() => { close(); props.onDeleteModel(model); }}>删除</button>}
+                <button type="button" role="menuitem" className={ITEM_CLASS} onClick={() => { close(); props.onEditModel(model); }}>编辑</button>
+                <button type="button" role="menuitem" className={`${ITEM_CLASS} provider-card__danger`} onClick={() => { close(); props.onDeleteModel(model); }}>删除</button>
               </>}
-            </ActionMenu>
+            </ActionMenu>}
           </div>
         </li>;
       })}

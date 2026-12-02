@@ -34,7 +34,7 @@ interface ArchivedSessionEntry {
 }
 
 interface ArchivedSessionsSettingsPanelProps {
-  navigation: ReactNode;
+  back?: ReactNode;
   sessionHistory?: SessionHistoryControls;
   onRestoreSession?: (sessionId: string, archived: boolean, cwd?: string) => Promise<void>;
   onDeleteSession?: (sessionId: string, cwd?: string) => Promise<void>;
@@ -73,7 +73,7 @@ function formatRecentActivity(value?: string): string {
 }
 
 export function ArchivedSessionsSettingsPanel({
-  navigation,
+  back,
   onRestoreSession,
   sessionHistory,
   onDeleteSession,
@@ -331,7 +331,7 @@ export function ArchivedSessionsSettingsPanel({
   };
 
   return (
-    <SettingsSection navigation={navigation} title="已归档会话" busy={busy}
+    <SettingsSection back={back} title="已归档会话" busy={busy}
       desc="恢复会话可让它重新出现在原任务或项目中。"
       actions={archived.length > 0 && (
         <button

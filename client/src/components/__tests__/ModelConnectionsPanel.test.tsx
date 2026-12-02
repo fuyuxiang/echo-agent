@@ -216,9 +216,9 @@ describe("ModelConnectionsPanel", () => {
 
     const connection = within(await screen.findByRole("region", { name: "组织提供" }));
     expect(connection.getByText("MiniMax-M3")).toBeInTheDocument();
-    const menu = openMenu(connection, "模型操作 MiniMax-M3");
-    expect(menu.queryByRole("menuitem", { name: "编辑" })).toBeNull();
-    expect(menu.queryByRole("menuitem", { name: "删除" })).toBeNull();
+    expect(connection.getByRole("button", { name: "测试模型 MiniMax-M3" })).toBeInTheDocument();
+    expect(connection.queryByRole("button", { name: "编辑模型 MiniMax-M3" })).toBeNull();
+    expect(connection.queryByRole("button", { name: "模型操作 MiniMax-M3" })).toBeNull();
     expect(connection.getByText(/组织托管/)).toBeInTheDocument();
     expect(connection.queryByText(/organization\.example|HTTP 会明文传输/)).not.toBeInTheDocument();
   });
@@ -248,7 +248,7 @@ describe("ModelConnectionsPanel", () => {
     expect(within(models[0]).getByText("工作连接")).toBeVisible();
     expect(within(models[0]).queryByText(/工具调用|图片输入/)).toBeNull();
     expect(within(models[1]).queryByText(/工具调用|图片输入/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "默认模型" })).toBeNull();
+    expect(screen.getByRole("combobox", { name: "应用默认模型" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "添加模型" })).toBeVisible();
     expect(screen.queryByRole("heading", { name: "输入建议" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "管理模型连接" })).not.toBeInTheDocument();
@@ -380,7 +380,7 @@ describe("ModelConnectionsPanel", () => {
     ));
   });
 
-  it("从模型行设为应用默认，并可恢复自动选择", async () => {
+  it("从模型目录顶部选择应用默认，并可恢复自动选择", async () => {
     let saved = { ...defaults, defaultPermission: "allow_once", rememberToolApprovals: false };
     mocks.agentsDefaultsGet.mockImplementation(async () => saved);
     mocks.agentsDefaultsSave.mockImplementation(async next => { saved = next; });
@@ -389,13 +389,14 @@ describe("ModelConnectionsPanel", () => {
     });
     render(<ModelConnectionsPanel />);
     await waitForModelList();
-    fireEvent.click(openMenu(screen, "模型操作 工作模型").getByRole("menuitem", { name: "设为默认" }));
-    expect(await screen.findByText("应用默认模型 · 已设默认 · 工作模型")).toBeVisible();
+    const field = screen.getByRole("combobox", { name: "应用默认模型" });
+    fireEvent.change(field, { target: { value: "personal/a" } });
+    await waitFor(() => expect(field).toHaveValue("personal/a"));
     expect(mocks.agentsDefaultsSave).toHaveBeenLastCalledWith({
       defaultModel: "personal/a", defaultPermission: "allow_once", rememberToolApprovals: false,
     });
-    fireEvent.click(screen.getByRole("button", { name: "恢复自动选择" }));
-    expect(await screen.findByText("应用默认模型 · 自动选择")).toBeVisible();
+    fireEvent.change(field, { target: { value: "" } });
+    await waitFor(() => expect(field).toHaveValue(""));
     expect(mocks.agentsDefaultsSave).toHaveBeenLastCalledWith(expect.objectContaining({ defaultModel: "" }));
   });
 
@@ -1136,11 +1137,11 @@ describe("ModelConnectionsPanel", () => {
     const search = await screen.findByRole("searchbox", { name: "搜索模型" });
     expect(screen.getByRole("region", { name: "团队" })).toHaveTextContent("组织托管");
     fireEvent.change(search, { target: { value: "VENDOR-REASONER" } });
-    expect(screen.getByText("工作模型")).toBeInTheDocument();
-    expect(screen.queryByText("团队模型")).toBeNull();
+    expect(screen.getByRole("region", { name: "工作连接" })).toHaveTextContent("工作模型");
+    expect(screen.queryByRole("region", { name: "团队" })).toBeNull();
     expect(screen.queryByRole("button", { name: "管理服务" })).toBeNull();
     expect(screen.queryByRole("region", { name: "服务连接" })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "默认模型" })).toBeNull();
+    expect(screen.getByRole("combobox", { name: "应用默认模型" })).toBeEnabled();
 
     view.rerender(<ModelConnectionsPanel initialModelId="org/main" />);
     const team = within(await screen.findByRole("region", { name: "团队" }));

@@ -73,7 +73,7 @@ window.__echoNativeLocalReview = async ({ invoke, context, scope }) => {
   const snapshots = () => new Set(document.querySelectorAll('.toast__message'));
   const toast = (before, text) => waitFor(() => [...document.querySelectorAll('.toast__message')]
     .find((element) => visible(element) && !before.has(element) && element.textContent?.includes(text)), `Actual ${text} feedback`, 25000);
-  const panel = () => document.querySelector('.settings-modal-overlay .notify-panel[aria-label="通知设置"]');
+  const panel = () => document.querySelector('.settings-modal-overlay [data-setting-id="external-notifications"]');
   const row = (label) => [...(panel()?.querySelectorAll('.notify-panel__row') || [])]
     .find((element) => element.querySelector('.notify-panel__row-label')?.textContent === label);
   const notificationPanelReady = () => {
@@ -99,14 +99,6 @@ window.__echoNativeLocalReview = async ({ invoke, context, scope }) => {
       return visible(element) && !element.disabled ? element : null;
     }, 'Actual Settings entry')).click();
     await click(() => document.querySelector('.settings-modal-overlay .settings-navigation'), '通知');
-    await click(() => document.querySelector('.settings-modal-overlay [aria-label="通知视图"]'), '通知设置');
-    const advanced = await waitFor(() => {
-      const current = panel(), toggle = current?.querySelector('.notify-advanced__toggle');
-      return visible(toggle) && current.querySelector('.notify-advanced__count')?.textContent !== '正在读取…'
-        && !current.querySelector('.panel-inline-error') ? toggle : null;
-    }, 'Actual loaded external notification disclosure');
-    if (advanced.getAttribute('aria-expanded') !== 'true') advanced.click();
-    await waitFor(() => panel()?.querySelector('.notify-advanced__toggle')?.getAttribute('aria-expanded') === 'true', 'External notification disclosure expanded');
     await click(panel, '添加渠道');
     await waitFor(notificationPanelReady, 'Actual notification channel panel loaded');
   };

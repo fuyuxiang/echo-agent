@@ -3,6 +3,7 @@ import { useRef, useState, useLayoutEffect } from "react";
 import { Search, History, GitFork, Download, List, Square } from "lucide-react";
 import { MoreDotsIcon } from "@/foundation/components/Icon/icons";
 import { useSessionStore } from "@/stores/session-store";
+import { formatShortcut, useShortcut } from "@/lib/keyboard-shortcuts";
 import { ActionMenu } from "./ActionMenu";
 import { ShareMenu } from "./ShareMenu";
 
@@ -29,6 +30,7 @@ export function TopbarActions({ sessionId, title, onToast, onMenuOpen, onQuestio
   const returnFocus = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => { setShareOpen(false); }, [sessionId]);
   const messages = useSessionStore(s => s.messages);
+  const findShortcut = useShortcut("find");
   const hasContent = messages.some(m => m.parts.length > 0 || m.attachments?.length);
   const hasConversationActions = Boolean(onFind || onQuestionHistory || onRewind || onFork);
   if (!hasConversationActions && !hasContent && !onStop) return null;
@@ -49,7 +51,7 @@ export function TopbarActions({ sessionId, title, onToast, onMenuOpen, onQuestio
             <Square size={15} />{stopping ? "正在停止…" : "停止当前执行"}
           </button>}
           {onStop && (hasConversationActions || hasContent) && <div role="separator" className="action-menu__separator" />}
-          {onFind && <button type="button" role="menuitem" className="topbar-actions__item" aria-label="查找当前会话" aria-expanded={findOpen} onClick={() => invoke(onFind)}><Search size={15} />查找当前会话<span className="action-menu__meta">⌘ / Ctrl F</span></button>}
+          {onFind && <button type="button" role="menuitem" className="topbar-actions__item" aria-label="查找当前会话" aria-expanded={findOpen} onClick={() => invoke(onFind)}><Search size={15} />查找当前会话{findShortcut && <span className="action-menu__meta">{formatShortcut(findShortcut)}</span>}</button>}
           {onQuestionHistory && <button type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => {
             const trigger = triggerRef.current;
             if (trigger) invoke(() => onQuestionHistory(trigger), false);

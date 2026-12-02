@@ -90,6 +90,8 @@ interface ToolSidePanelProps {
   /** 会话消息（用于聚合文件变更）。 */
   messages?: ChatMessage[];
   automationStatus?: AutomationStatus | null;
+  browserAutomation?: import("@/lib/use-session-automation").AutomationSessionState;
+  turnPending?: boolean;
   /** null means idle; undefined preserves standalone panels' message fallback. */
   activeMessageId?: string | null;
   /** 会话 id（用于标签页会话隔离）。 */
@@ -127,6 +129,8 @@ export function ToolSidePanel({
   cwd,
   messages,
   automationStatus,
+  browserAutomation,
+  turnPending,
   activeMessageId,
   sessionId,
   onToast,
@@ -487,6 +491,7 @@ export function ToolSidePanel({
           <div hidden={!runtimeView || showToolDetail}>{details}</div>
           {browserVisited.current && <div className="task-details__browser" hidden={view !== "browser" || showToolDetail}><BrowserPreview key={sessionId} sessionId={sessionId} active={open && view === "browser" && !showToolDetail}
             request={browserRequest} panelCapabilities={browserPanel} onRequestHandled={onBrowserRequestHandled} onTakeOver={onBrowserTakeOver}
+            automation={browserAutomation} turnPending={turnPending}
             onShowArtifactSource={onShowBrowserArtifactSource}
             onEditArtifact={documentAgentDisabled ? undefined : onEditBrowserArtifact}
             taskPage={automationStatus?.sessionId === sessionId && automationStatus?.browserRunning

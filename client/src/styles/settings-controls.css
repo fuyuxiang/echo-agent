@@ -5,10 +5,7 @@
 }
 
 .settings-modal__content { background: var(--ui-surface-muted); }
-.settings-modal__toolbar { position: relative; z-index: 3; background: var(--echo-surface-canvas); }
-.settings-modal__toolbar--actions-only { justify-content: flex-end; }
-.settings-modal__location { flex: 1 1 auto; }
-.settings-modal__location > span { flex-shrink: 0; }
+.settings-modal__toolbar { justify-content: flex-end; position: relative; z-index: 3; background: var(--echo-surface-canvas); }
 .settings-preference-state { color: var(--echo-text-medium); font-size: .75rem; font-weight: 550; line-height: 1.5; }
 .settings-navigation-feedback { flex: none; margin: 0; padding: 10px 20px; color: var(--echo-text-strong); background: var(--echo-brand-soft); font-size: .8125rem; }
 .settings-search { position: relative; display: flex; align-items: center; flex: 0 1 260px; min-width: 120px; color: var(--echo-text-medium); }
@@ -23,14 +20,9 @@
 .settings-search-highlight { outline: 2px solid var(--echo-focus-ring); outline-offset: -2px; border-radius: 12px; }
 @media (max-width: 560px) {
   .settings-modal__toolbar { padding: 10px 12px; gap: 8px; }
-  .settings-modal__location { flex: 0 1 120px; }
   .settings-search { flex: 1 1 160px; }
   .settings-search__results { right: -44px; width: min(420px, calc(100vw - 48px)); }
   .settings-search__results > button { gap: 8px; }
-}
-@media (max-width: 420px) {
-  .settings-modal__location > span { display: none; }
-  .settings-modal__location { flex-basis: 80px; }
 }
 
 /* Destructive list actions stay secondary. The final confirmation owns the
@@ -81,6 +73,8 @@
 .settings-modal .weixin-channel__card { border-radius: var(--echo-radius-card); background: var(--echo-bg-primary); }
 .settings-modal .weixin-channel__code { flex-wrap: wrap; }
 .settings-modal .weixin-channel__code .form-control { flex: 1 1 160px; }
+.storage-panel__browser { border-top: 1px solid var(--ui-line); }
+.storage-panel__browser-title { padding: 14px 14px 0; }
 
 
 /* Optional details share one quiet, keyboard-accessible presentation. */
@@ -126,9 +120,12 @@
 .settings-disclosure__body > .settings-hint { margin: 0; overflow-wrap: anywhere; }
 .settings-inline-link { display: inline-flex; align-items: center; gap: 6px; color: var(--echo-text-brand); font-size: .8125rem; }
 .settings-modal .quota-panel__stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.settings-modal .quota-panel__stats--details { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0; }
-.settings-modal .quota-panel > .settings-disclosure { margin: 18px 0 0; }
-.settings-disclosure__body > .quota-panel__section { padding: 0; border: 0; }
+.settings-modal .quota-panel__stats--details { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0; margin-bottom: 16px; }
+.quota-panel__subhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 14px; }
+.quota-panel__subhead h3 { margin: 0; }
+.quota-panel__records-title { display: flex; justify-content: space-between; gap: 8px; margin: 0 0 10px; font-size: .75rem; }
+.quota-panel__records-title span { font-weight: 400; color: var(--echo-text-medium); }
+.quota-panel__section .quota-panel__feedback { margin: 10px 0; color: var(--echo-text-medium); overflow-wrap: anywhere; }
 .settings-modal .help-grid { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 800px) {
   .settings-disclosure > summary, .settings-disclosure__body { padding: 16px; }

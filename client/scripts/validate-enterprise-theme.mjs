@@ -129,10 +129,7 @@ try {
 
     for (const state of ["success", "invalid", "error"]) {
       await go(targeted, { surface: "agent-settings", state });
-      const developer = page.locator('[data-setting-id="developer-options"]');
-      assert.equal(await developer.evaluate(element => element.open), false, "Developer options must start collapsed");
-      await developer.locator(":scope > summary").click();
-      const subagents = developer.locator('[data-setting-id="subagents"]');
+      const subagents = page.locator('[data-setting-id="subagents"]');
       await subagents.getByRole("spinbutton", { name: "子代理最大层级", exact: true }).fill(state === "invalid" ? "0" : "3");
       await subagents.getByRole("button", { name: "保存", exact: true }).click();
       await page.locator(".settings-msg").filter({ hasText: state === "success" ? "已保存" : state === "invalid" ? "须为" : "保存失败" }).waitFor();

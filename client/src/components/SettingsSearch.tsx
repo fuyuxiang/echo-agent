@@ -41,7 +41,7 @@ export function SettingsSearch({ onSelect }: {
         }
         if (event.key === "Enter" && expanded && results[selected]) { event.preventDefault(); choose(results[selected]); }
       }} />
-    {expanded && <div className="settings-search__results" id={id} role="listbox" aria-label="设置搜索结果">
+    {expanded && <div className="settings-search__results" id={id} role="listbox" aria-label="设置搜索结果" tabIndex={-1}>
       {results.length ? results.map((entry, index) => <button type="button" role="option"
         id={`${id}-${index}`} key={`${entry.section}:${entry.title}`} aria-selected={selected === index} tabIndex={-1}
         onMouseDown={event => event.preventDefault()}

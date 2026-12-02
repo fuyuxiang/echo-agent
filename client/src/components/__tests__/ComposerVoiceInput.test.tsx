@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer } from "../Composer";
+import { changeShortcut, useKeyboardShortcuts } from "@/lib/keyboard-shortcuts";
 import {
   createWebSpeechAsrProvider, registerAsrProvider, resetVoiceRegistry,
   type AsrProvider, type SpeechRecognitionLike,
@@ -34,6 +35,7 @@ function dictation() {
 
 beforeEach(() => {
   localStorage.clear();
+  useKeyboardShortcuts.setState({ shortcuts: {} });
   resetVoiceRegistry();
   vi.clearAllMocks();
   vi.useFakeTimers();
@@ -46,16 +48,97 @@ afterEach(() => {
 });
 
 describe("Composer continuous voice input", () => {
-  it("toggles dictation from the focused composer and announces the recording state", () => {
+  it("starts on a deliberate Alt hold and ends on release without sending", () => {
     const rounds = dictation();
     render(<Composer {...props} />);
-    fireEvent.keyDown(input(), { code: "KeyV", altKey: true, shiftKey: true });
+    const field = input();
+    field.focus();
+    const alt = { key: "Alt", code: "AltLeft", altKey: true };
+    fireEvent.keyDown(field, alt);
+    act(() => vi.advanceTimersByTime(100));
+    fireEvent.keyUp(field, { ...alt, altKey: false });
+    act(() => vi.advanceTimersByTime(500));
+    expect(rounds).toHaveLength(0);
+
+    fireEvent.keyDown(field, alt);
+    act(() => vi.advanceTimersByTime(350));
     expect(microphone()).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("正在聆听")).toBeVisible();
-    fireEvent.keyDown(input(), { code: "KeyV", altKey: true, shiftKey: true });
+    fireEvent.keyUp(field, { ...alt, altKey: false });
     expect(rounds[0].stop).toHaveBeenCalledOnce();
-    act(() => rounds[0].onend?.());
+    act(() => { rounds[0].onresult?.(result("语音草稿")); rounds[0].onend?.(); });
     expect(screen.queryByText("正在聆听")).not.toBeInTheDocument();
+    expect(field).toHaveValue("语音草稿");
+    expect(props.onSend).not.toHaveBeenCalled();
+  });
+
+  it("does not turn a modifier chord or a blurred input into a recording", () => {
+    const rounds = dictation();
+    render(<Composer {...props} />);
+    const field = input();
+    field.focus();
+    const alt = { key: "Alt", code: "AltLeft", altKey: true };
+    fireEvent.keyDown(field, alt);
+    fireEvent.keyDown(field, { key: "a", code: "KeyA", altKey: true });
+    act(() => vi.advanceTimersByTime(600));
+    fireEvent.keyDown(field, alt);
+    fireEvent.blur(field);
+    act(() => vi.advanceTimersByTime(600));
+    expect(rounds).toHaveLength(0);
+  });
+
+  it("preserves manual edits after release even when final recognition arrives later", () => {
+    const rounds = dictation();
+    render(<Composer {...props} />);
+    const field = input();
+    fireEvent.change(field, { target: { value: "原草稿" } });
+    field.focus();
+    const alt = { key: "Alt", code: "AltLeft", altKey: true };
+    fireEvent.keyDown(field, alt);
+    act(() => vi.advanceTimersByTime(350));
+    const lateResult = rounds[0].onresult!;
+    act(() => lateResult(result("语音草稿", false)));
+    fireEvent.keyUp(field, { ...alt, altKey: false });
+    expect(rounds[0].stop).toHaveBeenCalledOnce();
+
+    fireEvent.change(field, { target: { value: "原草稿 语音草稿，手动补充" } });
+    act(() => lateResult(result("最终识别")));
+    expect(field).toHaveValue("原草稿 语音草稿，手动补充");
+    expect(microphone()).toHaveAttribute("aria-pressed", "false");
+    expect(props.onSend).not.toHaveBeenCalled();
+  });
+
+  it("uses the configured voice chord and keeps the microphone button after clearing it", () => {
+    const rounds = dictation();
+    expect(changeShortcut("voice", "Alt+Shift+KeyV")).toBeUndefined();
+    render(<Composer {...props} />);
+    const chord = { key: "v", code: "KeyV", altKey: true, shiftKey: true };
+    fireEvent.keyDown(input(), chord);
+    expect(rounds).toHaveLength(1);
+    fireEvent.keyDown(input(), chord);
+    expect(rounds[0].stop).toHaveBeenCalledOnce();
+    act(() => { rounds[0].onend?.(); changeShortcut("voice", null); });
+    fireEvent.keyDown(input(), chord);
+    expect(rounds).toHaveLength(1);
+    fireEvent.click(microphone());
+    expect(rounds).toHaveLength(2);
+  });
+
+  it("uses the configured send and newline shortcuts", async () => {
+    expect(changeShortcut("send", "Ctrl+Enter")).toBeUndefined();
+    expect(changeShortcut("newline", "Alt+Enter")).toBeUndefined();
+    render(<Composer {...props} />);
+    const field = input() as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: "第一行" } });
+    field.setSelectionRange(3, 3);
+    const enter = { key: "Enter", code: "Enter" };
+    fireEvent.keyDown(field, enter);
+    expect(props.onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, { ...enter, altKey: true });
+    expect(field).toHaveValue("第一行\n");
+    fireEvent.change(field, { target: { value: "第一行\n第二行" } });
+    await act(async () => { fireEvent.keyDown(field, { ...enter, ctrlKey: true }); });
+    expect(props.onSend).toHaveBeenCalledExactlyOnceWith("第一行\n第二行", []);
   });
 
   it("keeps listening after a pause and appends the second sentence without duplication or sending", () => {
@@ -69,7 +152,7 @@ describe("Composer continuous voice input", () => {
       vi.advanceTimersByTime(300);
     });
     expect(microphone()).toHaveAttribute("aria-pressed", "true");
-    expect(microphone()).toHaveAttribute("title", "停止语音输入（Alt+Shift+V）");
+    expect(microphone()).toHaveAttribute("title", "停止语音输入");
     act(() => {
       rounds[1].onresult?.(result("今天天气怎么样", false));
       rounds[1].onresult?.(result("今天天气怎么样？"));

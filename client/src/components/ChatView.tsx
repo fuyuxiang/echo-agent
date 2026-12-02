@@ -57,6 +57,7 @@ import type { AgentEntry, SessionSummary, ContinuationTarget, ConversationNaviga
 import type { SlashCommandInvocation } from "@/lib/slash-commands";
 import { useStickToBottom } from "./use-stick-to-bottom";
 import { isGlobalShortcutBlocked } from "@/lib/keyboard-scope";
+import { matchesShortcut } from "@/lib/keyboard-shortcuts";
 import { stripAttachmentTransportContext } from "@/lib/user-message";
 import { automationStatusForMessage, computerTaskRunning } from "@/lib/computer-task";
 import type { BrowserOpenRequest } from "./BrowserPreview";
@@ -1108,10 +1109,10 @@ export function ChatView({
     });
   }, [cwd, onOpenSubagentSession, sessionId]);
 
-  // 会话内查找:Ctrl/Cmd+F 打开。
+  // 会话内查找使用与设置页相同的绑定。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      if (!e.repeat && matchesShortcut("find", e)) {
         if (isGlobalShortcutBlocked()) return;
         if (messages.length > 0) {
           e.preventDefault();
@@ -1174,6 +1175,7 @@ export function ChatView({
   // Passive capability probes never create a mode-specific toolbar.
   const nativePaused = !streaming && automationMode !== "default" && automation.status?.mode === automationMode
     && automation.status.paused && automation.status.task?.scope && ["paused","stopped"].includes(automation.status.task.phase);
+  const pausedByAccessSwitch = nativePaused && automation.status?.task?.reason === "automation_disabled";
   const controlPhase = control?.phase ?? (nativePaused ? automation.status?.task?.phase === "stopped" ? "stopped" : "paused" : undefined);
   const continuationNeedsScope = automationMode === "computer_use" && automation.status && !automation.status.task?.scope;
   const feedbackTarget = terminalMessage?.id;
@@ -1224,10 +1226,14 @@ export function ChatView({
     <div className="yield-banner session-turn-feedback" role="status">
       <span>
         {controlPhase === "pausing" && "正在暂停任务…"}
-        {controlPhase === "paused" && (continuationNeedsScope ? "任务已暂停，可发送新消息说明接下来要做什么" : automationMode === "default" ? "任务已暂停，可继续执行" : "操作已中断，可直接发送消息继续或调整要求")}
+        {controlPhase === "paused" && (pausedByAccessSwitch
+          ? "操作权限已撤销。请先核对执行结果，开启权限后再发送消息继续。"
+          : continuationNeedsScope ? "任务已暂停，可发送新消息说明接下来要做什么" : automationMode === "default" ? "任务已暂停，可继续执行" : "操作已中断，可直接发送消息继续或调整要求")}
         {controlPhase === "stopping" && "正在停止任务…"}
         {controlPhase === "stopped" && stoppedTaskLabel(stoppedCategory)}
       </span>
+      {controlPhase === "paused" && pausedByAccessSwitch && onOpenSecuritySettings &&
+        <button type="button" className="btn btn--ghost" onClick={onOpenSecuritySettings}>查看操作权限</button>}
       {controlPhase === "paused" && !continuationNeedsScope && automationMode==="default" && <button type="button" className="btn btn--ghost" disabled={continuing || streaming || sendNowPending || replacingTurn || continuationPending || !workspace.available || workspace.busy || !apiReady || modelLoading || awaitingQuestion || awaitingDecision || awaitingPlan}
         onClick={() => void continueTask()}><Play size={14} />{continuing ? "正在继续…" : "继续任务"}</button>}
     </div>
@@ -1503,7 +1509,9 @@ export function ChatView({
               onClick={() => setAttentionChoice({ sessionId, kind: item.kind })}>{item.label}</button>)}
           </div>}
           <div className="chatview__attention-item" hidden={selectedAttention !== "permission"}>
-            {!pendingPermission && <AutomationApprovalCard automation={automation} onToast={onToast} />}
+            {!pendingPermission && <AutomationApprovalCard automation={workspaceView === "browser" ? {
+              ...automation, approvals: automation.approvals.filter(request => request.tool !== "automation_set_private_network"),
+            } : automation} onToast={onToast} />}
             <PermissionInlineCard sessionId={sessionId} visible={selectedAttention === "permission"} />
           </div>
           <div className="chatview__attention-item" hidden={selectedAttention !== "question"}>
@@ -1663,6 +1671,8 @@ export function ChatView({
         previewRequestId={previewRequest?.sequence}
         browserRequest={browserRequest?.sessionId === sessionId ? browserRequest : undefined}
         browserPanel={browserPanel}
+        browserAutomation={automation}
+        turnPending={streaming || Boolean(sendNowPending)}
         onBrowserRequestHandled={consumeBrowserRequest}
         onBrowserTakeOver={() => cancelTask("pause")}
         onShowBrowserArtifactSource={path => handleSelectArtifact({ id: path, path, kind: "file", title: path,

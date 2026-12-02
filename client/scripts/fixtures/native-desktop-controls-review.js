@@ -20,6 +20,7 @@ window.__echoDesktopControlsReview = async ({ home, cwd, modelId }) => {
   try {
     report.context=await invoke('desktop_review_context');
     if(report.context.home!==home)throw new Error('isolated home mismatch');
+    await invoke('automation_set_enabled',{enabled:true});
     report.capabilities=await invoke('automation_capabilities');
     report.checks.push({id:'actual-app-permissions',result:report.capabilities.computer.inputControl&&report.capabilities.computer.screenCapture?'passed':'blocked',evidence:report.capabilities.computer});
     await wait(async()=>{const auth=await invoke('agent_auth_status');return auth.ready&&auth.runtimeReady&&auth.synchronized;},'real Runtime readiness',90000);

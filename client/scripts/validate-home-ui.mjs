@@ -7,7 +7,7 @@ import { createUiReviewServer, reviewChromium, reviewOutput } from "./ui-review-
 const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-home-review-")));
 const server = await createUiReviewServer(0);
 const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
-const initialHint = "描述你的任务";
+const initialHint = "描述你的任务，/ 查找命令，@ 引用文件";
 const evidence = [];
 let browser;
 try {
@@ -24,6 +24,9 @@ try {
     [360, 640, "dark", 13],
   ]) {
     const page = await browser.newPage({ viewport: { width, height } });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "userAgent", { value: `${navigator.userAgent} Macintosh` });
+    });
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     page.setDefaultNavigationTimeout(60000);
@@ -74,6 +77,45 @@ try {
     assert.equal(await input.inputValue(), "");
     assert.equal(await page.getByRole("button", { name: "发送", exact: true }).isEnabled(), false);
     await inspect("empty");
+
+    await page.evaluate(async () => {
+      const { installDesktopContextMenu } = await import("/src/lib/desktop-context-menu.ts");
+      installDesktopContextMenu();
+    });
+    await input.click({ button: "right", position: { x: 40, y: 24 } });
+    const editMenu = page.getByRole("menu", { name: "编辑文本" });
+    const paste = editMenu.getByRole("menuitem", { name: "粘贴", exact: true });
+    await paste.waitFor();
+    assert.equal(await editMenu.getByRole("menuitem", { name: "复制", exact: true }).isEnabled(), false);
+    const menuGeometry = await paste.evaluate(item => {
+      const rect = item.closest('[role="menu"]').getBoundingClientRect();
+      const label = document.createRange();
+      label.selectNodeContents(item);
+      return { width: rect.width, right: rect.right, bottom: rect.bottom, labelWidth: label.getBoundingClientRect().width };
+    });
+    assert.ok(menuGeometry.width - menuGeometry.labelWidth <= 36, "the four short edit labels should not leave an empty column");
+    assert.ok(menuGeometry.right <= width - 8 && menuGeometry.bottom <= height - 8, "the menu should fit inside the viewport");
+    await editMenu.screenshot({ path: join(output, `text-menu-${width}-${theme}-${font}.png`) });
+    await page.keyboard.press("ArrowDown");
+    assert.ok(await paste.evaluate(item => item === document.activeElement));
+    await page.keyboard.press("Escape");
+    await editMenu.waitFor({ state: "detached" });
+    assert.ok(await input.evaluate(item => item === document.activeElement));
+
+    if (width === 360) {
+      await input.fill("展开编辑草稿\n".repeat(10));
+      await page.getByRole("button", { name: "展开编辑", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "编辑完整输入内容" });
+      const expanded = dialog.getByRole("textbox", { name: "完整输入内容" });
+      await expanded.press("Shift+F10");
+      await dialog.getByRole("menu", { name: "编辑文本" }).waitFor();
+      await page.keyboard.press("Escape");
+      await editMenu.waitFor({ state: "detached" });
+      assert.ok(await expanded.evaluate(item => item === document.activeElement));
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      await input.fill("");
+    }
 
     // Replace only file-selection IPC; the actual HomePage, admission logic,
     // attachment chips, draft storage and Composer all remain in use.

@@ -27,7 +27,7 @@ describe("HomePage", () => {
     render(<HomePage {...base} />);
     expect(screen.getByRole("heading", { name: "今天想完成什么？" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "输入问题或任务" }))
-      .toHaveAttribute("placeholder", "描述你的任务");
+      .toHaveAttribute("placeholder", "描述你的任务，/ 查找命令，@ 引用文件");
     expect(screen.getByRole("textbox")).toHaveValue("");
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
     expect(document.querySelector(".home__description")).toBeNull();
@@ -63,7 +63,7 @@ describe("HomePage", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "移除附件" })[1]);
     expect(input).toHaveAttribute("placeholder", "如何处理此文件？");
     fireEvent.click(screen.getByRole("button", { name: "移除附件" }));
-    expect(input).toHaveAttribute("placeholder", "描述你的任务");
+    expect(input).toHaveAttribute("placeholder", "描述你的任务，/ 查找命令，@ 引用文件");
     expect(input).toHaveFocus();
     expect(input).toHaveValue("保留我自己的需求");
     expect(base.onSend).not.toHaveBeenCalled();
@@ -91,7 +91,7 @@ describe("HomePage", () => {
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => expect(input).toHaveValue(""));
     expect(onSend).toHaveBeenLastCalledWith("整理成项目要点", ["/work/brief.txt", "/work/notes.md"]);
-    expect(input).toHaveAttribute("placeholder", "描述你的任务");
+    expect(input).toHaveAttribute("placeholder", "描述你的任务，/ 查找命令，@ 引用文件");
     expect(draftAttachments(HOME_DRAFT_KEY)).toEqual([]);
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
   });
@@ -113,7 +113,7 @@ describe("HomePage", () => {
     rerender(<HomePage {...base} apiReady onOpenSettings={onOpenSettings} />);
     expect(screen.getByRole("heading", { name: "今天想完成什么？" })).toBeInTheDocument();
     expect(screen.getByRole("textbox")).toBeEnabled();
-    expect(screen.getByRole("textbox")).toHaveAttribute("placeholder", "描述你的任务");
+    expect(screen.getByRole("textbox")).toHaveAttribute("placeholder", "描述你的任务，/ 查找命令，@ 引用文件");
     expect(screen.queryByText("正在同步可用模型…")).toBeNull();
   });
 

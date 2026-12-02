@@ -8,9 +8,9 @@ const output=reviewOutput(mkdtempSync(join(tmpdir(),"echo-local-retrieval-ui-"))
 const server=await createUiReviewServer(0);let browser;
 const base=`http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 async function openMemoryModels(page) {
-  await page.getByRole("button",{name:"管理",exact:true}).click();
-  await page.getByRole("button",{name:"更多",exact:true}).click();
-  await page.getByRole("menuitem",{name:"记忆状态与排查",exact:true}).click();
+  const search = page.getByRole("combobox", { name: "搜索设置" });
+  await search.fill("状态与维护");
+  await page.getByRole("option", { name: /本地检索模型维护/ }).click();
 }
 try {
   browser=await (await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
@@ -33,7 +33,14 @@ try {
       for (const state of ["missing","downloading","verifying","error","ready"]) {
         await go(`surface=${surface}&theme=${theme}&retrievalModels=${state}`);
         await page.getByRole("region", { name: "个人记忆管理", exact: true }).waitFor({ timeout: 150_000 });
-        await openMemoryModels(page);
+        if (state === "missing") {
+          assert(await page.getByText(/记忆保存在本机。自动整理/).isVisible());
+          await page.screenshot({ path: join(output, `memory-overview-${theme}-${width}.png`) });
+          await page.getByRole("button", { name: "查看状态与维护" }).click();
+          layouts++;
+        } else {
+          await openMemoryModels(page);
+        }
         const card=page.getByRole("region",{name:"本地语义检索"});await card.waitFor();
         if (state==="ready") await page.getByText("本地语义检索已就绪").waitFor();
         if (state==="error") await card.getByRole("button",{name:"重试修复模型"}).waitFor();

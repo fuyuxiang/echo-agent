@@ -114,11 +114,11 @@ describe("WeixinChannelPanel", () => {
     const pending = new Promise<typeof shared>(resolve => { finish = resolve; });
     backend.status.mockReturnValueOnce(pending);
     act(callback);
-    fireEvent.click(screen.getByText("单独交接的任务"));
+    expect(screen.getByRole("heading", { name: "单独交接的任务" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "撤销 单独任务 的单独交接授权" }));
-    await screen.findByText("暂无单独交接的任务。");
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "单独交接的任务" })).toBeNull());
     await act(async () => { finish(shared); await pending; });
-    expect(screen.getByText("暂无单独交接的任务。")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "单独交接的任务" })).toBeNull();
   });
 
   it("解绑失败后仍可重试授权操作，不被已失效的保存请求锁住", async () => {

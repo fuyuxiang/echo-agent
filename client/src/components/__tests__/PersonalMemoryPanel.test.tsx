@@ -83,6 +83,11 @@ describe("记忆设置与二级管理", () => {
     expect(screen.getByText("对话记忆开关")).toBeInTheDocument();
     expect(screen.queryByText(record.content)).toBeNull();
     expect(screen.queryByText("本地模型维护")).toBeNull();
+    expect(screen.getByRole("button", { name: "查看状态与维护" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "查看状态与维护" }));
+    expect(screen.getByRole("heading", { name: "记忆状态与排查" })).toHaveFocus();
+    expect(screen.getByText("本地模型维护")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "返回记忆设置" }));
     expect(screen.queryByText("原有文档内容")).toBeNull();
     expect(screen.queryByRole("button", { name: "添加记忆" })).toBeNull();
     expect(api.memoryRecordSave).not.toHaveBeenCalled();
@@ -279,9 +284,7 @@ describe("按需访问原有记忆状态", () => {
       dreamUndo: { version: "first-workspace-memory", at: 1_763_596_800 },
     });
     api.memoryDreamUndo.mockResolvedValueOnce(undefined);
-    render(<PersonalMemoryPanel cwd="/project-a" onToast={onToast} />);
-    openManager();
-    openAction("记忆状态与排查");
+    render(<PersonalMemoryPanel initialView="support" cwd="/project-a" onToast={onToast} />);
     fireEvent.click(await screen.findByRole("button", { name: "撤销上次记忆整理" }));
     expect(api.memoryDreamUndo).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "恢复记忆" }));
@@ -297,26 +300,24 @@ describe("按需访问原有记忆状态", () => {
     [true, true, "待整理内容已保存在本机，将自动继续处理"],
   ])("enabled=%s autoProcessing=%s 仍准确描述已有待整理内容", async (enabled, autoProcessingEnabled, summary) => {
     api.memoryRecordsGet.mockResolvedValueOnce({ records: [], enabled, autoProcessingEnabled, pendingCount: 2, extraction: { outcome: "queued", succeededAt: null }, retrieval: { at: 0, sources: [] } });
-    render(<PersonalMemoryPanel cwd="/project-a" />); openManager(); openAction("记忆状态与排查");
+    render(<PersonalMemoryPanel initialView="support" cwd="/project-a" />);
     expect(await screen.findByText(summary as string)).toBeInTheDocument();
     expect(screen.getByText(new RegExp(`2 项内容待整理，${enabled && autoProcessingEnabled ? "打开工作区后自动继续" : "已暂停自动整理"}`))).toBeInTheDocument();
   });
 
-  it("损坏内容保留恢复提示，不混进日常设置", async () => {
+  it("损坏内容在状态页提供恢复提示", async () => {
     api.memoryRecordsGet.mockResolvedValueOnce({ records: [], enabled: true, pendingCount: 1, quarantinedCount: 2, extraction: { outcome: "queued", succeededAt: null }, retrieval: { at: 0, sources: [] } });
-    render(<PersonalMemoryPanel />);
-    await waitFor(() => expect(api.memoryRecordsGet).toHaveBeenCalled());
-    expect(screen.queryByText(/已隔离 2 项/)).toBeNull();
-    openManager(); openAction("记忆状态与排查");
-    expect(screen.getByText(/已隔离 2 项损坏的待整理内容/)).toHaveTextContent("损坏部分未完成提取，可打开原对话重新提取");
+    render(<PersonalMemoryPanel initialView="support" />);
+    expect(await screen.findByText(/已隔离 2 项损坏的待整理内容/)).toHaveTextContent("损坏部分未完成提取，可打开原对话重新提取");
   });
 
   it.each([true, false])("手动提取 completed=%s 不会误报已保存新记忆", async completed => {
     api.memoryFlush.mockResolvedValueOnce(completed);
     const onToast = vi.fn();
-    render(<PersonalMemoryPanel cwd="/project-a" sessionId="session-a" onToast={onToast} />); openManager();
-    await screen.findByText(record.content); openAction("记忆状态与排查");
-    fireEvent.click(screen.getByRole("button", { name: "立即提取" }));
+    render(<PersonalMemoryPanel initialView="support" cwd="/project-a" sessionId="session-a" onToast={onToast} />);
+    const extract = screen.getByRole("button", { name: "立即提取" });
+    await waitFor(() => expect(extract).toBeEnabled());
+    fireEvent.click(extract);
     await waitFor(() => expect(api.memoryFlush).toHaveBeenCalledWith("session-a"));
     await waitFor(() => expect(onToast).toHaveBeenCalledWith(completed ? "记忆提取已完成，可在记忆页面查看结果；没有新增内容时不会重复保存" : "本次提取未完成，请查看记忆处理状态后重试"));
   });

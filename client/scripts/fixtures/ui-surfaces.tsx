@@ -601,7 +601,7 @@ Object.assign(window, {
         case "memory_config_save": memory = { ...memory, ...args.memory }; return memory;
         case "permission_list": return rules;
         case "permission_save": rules = args.rules; return;
-        case "automation_capabilities": return { browser: { available: true, browserName: "Chrome" }, computer: { available: true, platform: "macos", screenCapture: true, inputControl: true } };
+        case "automation_capabilities": return { operationsEnabled: false, unconfirmedPauses: {}, browser: { available: true, browserName: "Chrome" }, computer: { available: true, platform: "macos", screenCapture: true, inputControl: true } };
         case "browser_panel": {
           if (args.action.kind === "dispose") browserPanels.delete(args.sessionId);
           if (args.action.kind === "open") {
@@ -663,7 +663,7 @@ Object.assign(window, {
           if (query.get("notificationState") === "desktop-error" && !notificationDesktopReadFailed) { notificationDesktopReadFailed = true; throw new Error("隔离验证：桌面提醒状态暂时不可读"); }
           return { enabled: channels.filter(c => c.kind === "desktop").length === 0 || channels.some(c => c.kind === "desktop" && c.enabled), source: channels.some(c => c.kind === "desktop") ? "configured" : "default", permission: "unknown" };
         case "notify_desktop_set_enabled": channels = [...channels.filter(c => c.kind !== "desktop"), { id: "desktop-review", label: "桌面提醒", kind: "desktop", enabled: args.enabled }]; return;
-        case "notify_desktop_test": return { id: "desktop", ok: true };
+        case "notify_desktop_test": return { id: "desktop-review", ok: true };
         case "notify_channels_list":
           if (query.get("notificationState") === "channel-error" && !notificationChannelReadFailed) { notificationChannelReadFailed = true; throw new Error("隔离验证：外部渠道暂时不可读"); }
           return channels.map(channel => ({ ...channel, endpoint: channel.endpoint ? `${new URL(channel.endpoint).origin}/…` : undefined }));
@@ -1072,6 +1072,11 @@ function Fixture() {
   if (surface === "permission-picker") return <div style={{ position: "relative", height: "100%", background: "var(--echo-bg-secondary)" }}>
     <div style={{ position: "absolute", left: "46%", top: "63%" }}><PermissionPicker /></div>
   </div>;
-  return <SettingsPanel open onOpenOrganization={modelSettingsReview ? () => { modelSettingsReview.calls.logins++; } : undefined} initialModelId={query.get("initialModelId") ?? undefined} initialSection={(surface === "weixin-connected" || surface === "weixin-offline" || surface === "weixin-unconnected" ? "weixin-channel" : surface) as SettingsSectionId} cwd={surface === "personal-memory" ? "/Users/fuyuxiang/Documents/EchoAgent" : undefined} onClose={() => {}} />;
+  return <SettingsPanel open onOpenOrganization={modelSettingsReview ? () => { modelSettingsReview.calls.logins++; } : undefined}
+    initialModelId={query.get("initialModelId") ?? undefined}
+    initialSection={(surface === "weixin-connected" || surface === "weixin-offline" || surface === "weixin-unconnected" ? "weixin-channel" : surface) as SettingsSectionId}
+    cwd={surface === "personal-memory" ? "/Users/fuyuxiang/Documents/EchoAgent" : undefined}
+    onOpenSession={query.get("notificationState") === "records" ? () => {} : undefined}
+    onClose={() => {}} />;
 }
 createRoot(document.getElementById("root")!).render(<ThemeProvider><Fixture /></ThemeProvider>);

@@ -1,19 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { handleDesktopContextMenu } from "../desktop-context-menu";
+import { installDesktopContextMenu } from "../desktop-context-menu";
 
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+const { invoke, platform } = vi.hoisted(() => ({ invoke: vi.fn(), platform: { macOS: false } }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("../platform", () => ({ get IS_MACOS() { return platform.macOS; } }));
 
 describe("desktop context menu", () => {
+  let uninstall: () => void;
+
   beforeEach(() => {
     vi.clearAllMocks();
     invoke.mockResolvedValue(undefined);
-    document.addEventListener("contextmenu", handleDesktopContextMenu);
+    uninstall = installDesktopContextMenu();
   });
 
   afterEach(() => {
-    document.removeEventListener("contextmenu", handleDesktopContextMenu);
+    uninstall();
+    platform.macOS = false;
     document.getSelection()?.removeAllRanges();
     document.body.replaceChildren();
   });
@@ -64,6 +68,53 @@ describe("desktop context menu", () => {
 
     search.addEventListener("focus", () => other.focus(), { once: true });
     expect(openMenu(search)).toBe(false);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("shows the current selection in the macOS menu and restores the editor before invoking paste", () => {
+    platform.macOS = true;
+    document.body.innerHTML = '<textarea>草稿</textarea>';
+    const editor = document.querySelector("textarea")!;
+    editor.setSelectionRange(0, 1);
+    expect(openMenu(editor)).toBe(false);
+    const menu = document.querySelector('[role="menu"]')!;
+    expect(menu).toHaveAttribute("aria-label", "编辑文本");
+    expect(invoke).not.toHaveBeenCalled();
+    const items = Array.from(menu.querySelectorAll("button"));
+    expect(items.map(item => [item.textContent, item.disabled])).toEqual([
+      ["剪切", false], ["复制", false], ["粘贴", false], ["全选", false],
+    ]);
+    invoke.mockImplementationOnce(() => {
+      expect(document.activeElement).toBe(editor);
+      expect([editor.selectionStart, editor.selectionEnd]).toEqual([0, 1]);
+      return Promise.resolve();
+    });
+    items[2].click();
+    expect(menu.isConnected).toBe(false);
+    expect(invoke).toHaveBeenCalledWith("desktop_apply_text_input_edit", { action: "paste" });
+  });
+
+  it("opens from the keyboard, skips disabled actions, and returns focus on Escape", () => {
+    platform.macOS = true;
+    uninstall();
+    uninstall = installDesktopContextMenu();
+    document.body.innerHTML = '<textarea></textarea>';
+    const editor = document.querySelector("textarea")!;
+    editor.focus();
+    editor.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "F10", shiftKey: true, bubbles: true, cancelable: true,
+    }));
+    const menu = document.querySelector('[role="menu"]')!;
+    expect(document.activeElement).toHaveTextContent("粘贴");
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "ArrowDown", bubbles: true, cancelable: true,
+    }));
+    expect(document.activeElement).toHaveTextContent("粘贴");
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Escape", bubbles: true, cancelable: true,
+    }));
+    expect(menu.isConnected).toBe(false);
+    expect(document.activeElement).toBe(editor);
     expect(invoke).not.toHaveBeenCalled();
   });
 

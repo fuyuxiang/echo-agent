@@ -11,7 +11,6 @@ vi.mock("@/lib/agent-client", async original => ({
 }));
 const endpointKey = "echoagent.otlp.endpoint";
 const endpoint = "https://monitor.example.test/v1/logs";
-const developer = () => screen.getByText("开发者选项").closest("details")!;
 const monitor = () => screen.getByRole("group", { name: "监控服务配置" });
 const field = () => screen.getByRole("textbox", { name: "监控服务地址（OTLP）" });
 
@@ -23,7 +22,7 @@ beforeEach(() => {
 });
 
 describe("高级设置", () => {
-  it("正常打开只有两个折叠入口，不重载或写入任何配置", async () => {
+  it("直接显示高级配置，不重载或写入任何配置", async () => {
     localStorage.setItem(endpointKey, endpoint);
     const write = vi.spyOn(Storage.prototype, "setItem");
     const remove = vi.spyOn(Storage.prototype, "removeItem");
@@ -31,26 +30,21 @@ describe("高级设置", () => {
     await waitFor(() => expect(actions.get).toHaveBeenCalledOnce());
     const depth = container.querySelector<HTMLInputElement>('input[type="number"]')!;
     await waitFor(() => expect(depth).toHaveValue(4));
-    expect(container.querySelectorAll("details")).toHaveLength(2);
-    expect(developer()).not.toHaveAttribute("open");
-    expect(screen.getByText("配置未生效？").closest("details")).not.toHaveAttribute("open");
-    expect(screen.getByText(/监控服务已启用/)).toBeVisible();
+    expect(container.querySelectorAll("details")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "重新加载MCP 连接器" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "刷新状态" })).toBeNull();
-    fireEvent.click(screen.getByText("开发者选项"));
     expect(field()).toHaveValue(endpoint);
     expect(screen.getByRole("spinbutton", { name: "子代理最大层级" })).toHaveValue(4);
     expect(write).not.toHaveBeenCalled(); expect(remove).not.toHaveBeenCalled();
     expect(actions.save).not.toHaveBeenCalled(); expect(actions.reload).not.toHaveBeenCalled();
   });
 
-  it("折叠和撤销保留已保存层级，只有主动保存才调用原有接口", async () => {
-    render(<AgentSettingsPanel />); fireEvent.click(screen.getByText("开发者选项"));
+  it("撤销恢复已保存层级，只有主动保存才调用原有接口", async () => {
+    render(<AgentSettingsPanel />);
     const depth = screen.getByRole("spinbutton", { name: "子代理最大层级" });
     await waitFor(() => expect(depth).toHaveValue(4));
     fireEvent.change(depth, { target: { value: "6" } });
-    fireEvent.click(screen.getByText("开发者选项"));
-    expect(developer()).toHaveTextContent("有未保存的修改");
-    fireEvent.click(screen.getByText("开发者选项"));
+
     expect(depth).toHaveValue(6);
     fireEvent.click(screen.getByRole("button", { name: "撤销修改" }));
     expect(depth).toHaveValue(4); expect(actions.save).not.toHaveBeenCalled();
@@ -60,11 +54,10 @@ describe("高级设置", () => {
     expect(actions.save).toHaveBeenCalledExactlyOnceWith(5);
   });
 
-  it("读取失败时展开排查入口，禁止默认值覆盖，重试读取原配置", async () => {
+  it("读取失败时直接显示重试入口，禁止默认值覆盖，重试读取原配置", async () => {
     actions.get.mockRejectedValueOnce(new Error("配置暂不可读")).mockResolvedValue({ maxDepth: 7 });
     render(<AgentSettingsPanel />);
     expect(await screen.findByRole("alert")).toHaveTextContent("配置暂不可读");
-    expect(developer()).toHaveAttribute("open");
     const depth = screen.getByRole("spinbutton", { name: "子代理最大层级" });
     expect(depth).toHaveValue(null); expect(depth).toBeDisabled();
     expect(actions.save).not.toHaveBeenCalled();
@@ -77,7 +70,7 @@ describe("高级设置", () => {
     let finish!: () => void;
     actions.reload.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }))
       .mockRejectedValueOnce(new Error("技能目录暂不可读")).mockResolvedValue(undefined);
-    render(<AgentSettingsPanel />); fireEvent.click(screen.getByText("配置未生效？"));
+    render(<AgentSettingsPanel />);
     const mcp = screen.getByRole("button", { name: "重新加载MCP 连接器" });
     const skills = screen.getByRole("button", { name: "重新加载技能目录" });
     fireEvent.click(mcp); fireEvent.click(mcp); fireEvent.click(skills);
@@ -96,7 +89,7 @@ describe("高级设置", () => {
 
   it("监控地址沿用现有校验和存储键，主动保存或关闭才更新", async () => {
     localStorage.setItem(endpointKey, endpoint);
-    render(<AgentSettingsPanel />); fireEvent.click(screen.getByText("开发者选项"));
+    render(<AgentSettingsPanel />);
     fireEvent.change(field(), { target: { value: "javascript:invalid" } });
     fireEvent.click(within(monitor()).getByRole("button", { name: "保存" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("无法保存监控配置");
@@ -113,7 +106,7 @@ describe("高级设置", () => {
 
   it("保存或关闭监控失败保留原配置和草稿，可就地重试", async () => {
     localStorage.setItem(endpointKey, endpoint);
-    render(<AgentSettingsPanel />); fireEvent.click(screen.getByText("开发者选项"));
+    render(<AgentSettingsPanel />);
     const next = "https://new-monitor.example.test/v1/logs";
     fireEvent.change(field(), { target: { value: next } });
     vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => { throw new Error("存储不可写"); });

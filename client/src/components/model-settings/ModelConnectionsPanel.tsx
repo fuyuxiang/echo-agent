@@ -1,7 +1,7 @@
 import { withoutRemovedModels } from "@/lib/retired-models";
 import { PageHeading } from "../PageHeading";
 import { useModelConnectionTests } from "@/lib/use-model-connection-tests";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Plus, RefreshCw, Search, X } from "lucide-react";
 import {
   agentAuthStatus,
@@ -20,6 +20,7 @@ import { useOrgSessionStore } from "@/stores/org-session-store";
 import { useAppDialog } from "../AppDialog";
 import { useSettingsDraft } from "@/lib/settings-drafts";
 import { Button, IconButton } from "../Button";
+import { Select } from "../Select";
 import { ConnectionEditor } from "./ConnectionEditor";
 import { ProviderCard } from "./ProviderCard";
 import {
@@ -62,6 +63,8 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
   const pendingModelFocus = useRef(initialModelId);
   const [loadError, setLoadError] = useState("");
   const [readiness, setReadiness] = useState<{ ready: boolean; reason?: string } | null>(null);
+  const defaultModelFieldId = useId();
+  const [savingDefault, setSavingDefault] = useState(false);
   const [defaultModel, setDefaultModel] = useState<{ saved: string; effective?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const operationRef = useRef(false);
@@ -198,9 +201,14 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
   const changeDefault = async (model?: ModelEntry) => {
     try {
       await runMutation(async () => {
-        const latest = await agentsDefaultsGet();
-        await agentsDefaultsSave({ ...latest, defaultModel: model?.modelId ?? "" });
-        await finishMutation(model ? `已将「${modelName(model)}」设为默认模型。` : "已恢复自动选择默认模型。");
+        setSavingDefault(true);
+        try {
+          const latest = await agentsDefaultsGet();
+          await agentsDefaultsSave({ ...latest, defaultModel: model?.modelId ?? "" });
+          await finishMutation(model ? `已将「${modelName(model)}」设为默认模型。` : "已恢复自动选择默认模型。");
+        } finally {
+          setSavingDefault(false);
+        }
       });
     } catch (error) {
       setMessage({ kind: "err", text: `更新默认模型失败：${String(error).replace(/^Error:\s*/, "")}` });
@@ -259,9 +267,6 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
   const emptyProviders = personalProviders.filter(provider => !provider.managed && !modelsByService.has(provider.id));
   const savedDefault = catalog.models.find(model => model.modelId === defaultModel?.saved);
   const effectiveDefault = catalog.models.find(model => model.modelId === defaultModel?.effective);
-  const defaultCopy = defaultModel?.saved
-    ? `已设默认 · ${savedDefault ? modelName(savedDefault) : defaultModel.saved}${!savedDefault || (defaultModel.effective && defaultModel.effective !== defaultModel.saved) ? "（当前不可用）" : ""}`
-    : effectiveDefault ? `自动选择 · ${modelName(effectiveDefault)}` : "自动选择";
   const reusableProviders = personalProviders.filter(provider => !provider.managed && provider.credentialConfigured !== false);
   const organizationAction = organizationSession?.loggedIn && !organizationExpired
     ? <Button size="compact" disabled={busy || syncingOrganization} onClick={() => void handleOrganizationSync()}><RefreshCw size={14} />{syncingOrganization ? "刷新中…" : "刷新组织模型"}</Button>
@@ -281,11 +286,21 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
     const matches = models.filter(model => [modelName(model), modelRemoteId(model)].some(value => value.toLowerCase().includes(search)));
     return matches.length ? [{ provider, models: matches }] : [];
   });
+  const defaultGroups = [...personalProviders, ...organizationProviders]
+    .filter(provider => provider.credentialConfigured !== false && !(provider.source === "organization" && organizationExpired))
+    .filter(provider => modelsByService.has(provider.id));
+  const hasDefaultChoices = !loading && !loadError && Boolean(defaultModel && catalog.models.length);
+  const unavailableDefault = Boolean(defaultModel?.saved && !defaultGroups.some(provider =>
+    modelsByService.get(provider.id)?.some(model => model.modelId === defaultModel.saved)));
+  const defaultUnavailable = Boolean(defaultModel?.saved && (unavailableDefault ||
+    (defaultModel.effective && defaultModel.effective !== defaultModel.saved)));
+  const effectiveCopy = defaultUnavailable
+    ? effectiveDefault ? `原默认模型不可用，当前使用 ${modelName(effectiveDefault)}。` : "原默认模型当前不可用。"
+    : !defaultModel?.saved && effectiveDefault ? `当前自动选用 ${modelName(effectiveDefault)}。` : null;
+
   const renderProvider = ({ provider, models }: typeof visibleGroups[number]) => <ProviderCard key={provider.id} provider={provider}
     models={models} tests={modelTests} busy={busy} organizationExpired={organizationExpired} registerRow={registerRow}
     onTest={model => void testModel(provider, model)} onEditModel={model => setModelEditor({ provider, model })}
-    defaultModelId={defaultModel?.saved}
-    onSetDefault={defaultModel && provider.credentialConfigured !== false ? model => void changeDefault(model) : undefined}
     onDeleteModel={handleDeleteModel} />;
 
   return <div className="model-connections" data-setting-id="model-settings">
@@ -297,16 +312,34 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
           <Plus size={16} aria-hidden="true" />添加模型
         </Button>}
       </header>
+      <div className="model-catalog__notice model-catalog__default" data-setting-id="default-model">
+        <div className="model-catalog__default-copy">
+          <label htmlFor={hasDefaultChoices ? defaultModelFieldId : undefined}>应用默认模型</label>
+          <p id={`${defaultModelFieldId}-hint`}>用于跟随应用默认的任务。项目和任务单独选用的模型继续按各自设置运行。</p>
+          {!loading && (savingDefault || effectiveCopy) && <p aria-live="polite">{savingDefault ? "正在保存并应用默认模型…" : effectiveCopy}</p>}
+          {loading && <p>正在读取默认模型…</p>}
+          {!loading && !loadError && !catalog.models.length && <p>添加模型后可选择默认值。</p>}
+          {!loading && !loadError && catalog.models.length > 0 && !defaultModel && <p role="alert">无法读取应用默认模型。</p>}
+        </div>
+        {hasDefaultChoices && defaultModel && <Select id={defaultModelFieldId} data-settings-focus
+          className="form-control model-catalog__default-select" aria-describedby={`${defaultModelFieldId}-hint`}
+          value={defaultModel.saved} aria-busy={savingDefault} disabled={busy} onChange={event => {
+            const id = event.target.value;
+            const model = catalog.models.find(item => item.modelId === id);
+            if (!id || model) void changeDefault(model);
+          }}>
+            <option value="">自动选择</option>
+            {unavailableDefault && <option value={defaultModel.saved} disabled>{savedDefault ? modelName(savedDefault) : defaultModel.saved}（当前不可选）</option>}
+            {defaultGroups.map(provider => <optgroup key={provider.id} label={providerDisplayName(provider)}>
+              {modelsByService.get(provider.id)?.map(model => <option key={model.modelId} value={model.modelId}>{modelName(model)}</option>)}
+            </optgroup>)}
+          </Select>}
+        {!loading && !loadError && catalog.models.length > 0 && !defaultModel && <Button size="compact" disabled={busy} onClick={() => void reload(true)}>重试读取</Button>}
+      </div>
       {loading ? <p className="model-settings__hint" role="status">正在读取模型配置…</p>
         : loadError ? <div className="panel-inline-error" role="alert">
           <span>{loadError}</span><Button size="compact" disabled={busy} onClick={() => void reload()}>重新读取</Button>
         </div> : <>
-        {catalog.models.length > 0 && <div className="model-catalog__notice" aria-label="应用默认模型">
-          {defaultModel ? <span>应用默认模型 · {defaultCopy}</span> : <span role="alert">无法读取应用默认模型。</span>}
-          {defaultModel?.saved
-            ? <Button size="compact" disabled={busy} onClick={() => void changeDefault()}>恢复自动选择</Button>
-            : !defaultModel && <Button size="compact" disabled={busy} onClick={() => void reload(true)}>重试读取</Button>}
-        </div>}
         {showSearch && <div className="model-catalog__search">
           <Search size={15} aria-hidden="true" />
           <input className="form-control" type="search" aria-label="搜索模型"

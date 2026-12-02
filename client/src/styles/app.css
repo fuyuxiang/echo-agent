@@ -4080,22 +4080,6 @@ button.diff__path {
   padding: 10px 20px;
   border-bottom: 1px solid var(--echo-border-subtle);
 }
-.settings-modal__location {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  color: var(--echo-text-weak);
-  font-size: 0.8125rem;
-}
-.settings-modal__location strong {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--echo-text-strong);
-  font-weight: 550;
-}
 .settings-modal__close {
   position: static;
   flex-shrink: 0;
@@ -7773,6 +7757,20 @@ button.diff__path {
   flex-direction: column;
   gap: 2px;
 }
+.context-menu--text-input {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: max-content;
+  min-width: 0;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  z-index: var(--echo-layer-popover);
+  overflow: auto;
+  user-select: none;
+}
+.context-menu--text-input:focus { outline: none; }
+.context-menu--text-input > * { flex-shrink: 0; }
 .context-menu__item {
   display: flex;
   align-items: center;
@@ -11616,154 +11614,6 @@ body:has([aria-modal="true"]) .global-tooltip:not(.global-tooltip--dialog) {
   border-radius: 4px;
 }
 
-/* ========================================================================
- * AgentMailSettingsPanel — 会话通知中心
- * ===================================================================== */
-.notification-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  align-items: center;
-  color: var(--echo-text-weak);
-}
-.notification-filter {
-  padding: 4px 10px;
-  border: 1px solid var(--echo-border-default);
-  background: var(--echo-bg-primary);
-  color: var(--echo-text-medium);
-  border-radius: 14px;
-  font-size: 0.6875rem;
-  cursor: pointer;
-}
-.notification-filter:hover {
-  border-color: var(--echo-brand);
-}
-.notification-filter--active {
-  background: var(--echo-brand-soft);
-  border-color: var(--echo-brand-border);
-  color: var(--echo-color-text-brand-default);
-}
-.notification-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 480px;
-  overflow-y: auto;
-}
-.notification-row {
-  display: flex;
-  gap: 10px;
-  padding: 10px 12px;
-  background: var(--echo-bg-secondary);
-  border-radius: 8px;
-  border-left: 3px solid transparent;
-}
-.notification-row--unread {
-  background: var(--echo-bg-hover);
-}
-.notification-row--read .notification-row__title {
-  color: var(--echo-text-medium);
-  font-weight: 400;
-}
-.notification-row--error {
-  border-left-color: var(--echo-status-error);
-}
-.notification-row--warn {
-  border-left-color: var(--echo-status-warning);
-}
-.notification-row--info {
-  border-left-color: var(--echo-brand);
-}
-.notification-row__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  margin-top: 5px;
-}
-.notification-row__dot--error { background: var(--echo-status-error); }
-.notification-row__dot--warn { background: var(--echo-status-warning); }
-.notification-row__dot--success { background: var(--echo-status-success); }
-.notification-row__dot--info { background: var(--echo-brand); }
-.notification-row__body {
-  flex: 1;
-  min-width: 0;
-}
-.notification-row__head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.notification-row__kind {
-  padding: 1px 6px;
-  background: var(--echo-bg-tertiary);
-  border-radius: 4px;
-  font-size: 0.625rem;
-  color: var(--echo-text-weak);
-  font-weight: 500;
-}
-.notification-row__title {
-  font-size: 0.8125rem;
-  color: var(--echo-text-strong);
-  flex: 1;
-  min-width: 0;
-}
-.notification-row__unread {
-  padding: 1px 6px;
-  background: var(--echo-button-primary-bg);
-  color: var(--echo-button-primary-fg);
-  border-radius: 4px;
-  font-size: 0.625rem;
-}
-.notification-row__body-text {
-  margin: 6px 0 0;
-  font-size: 0.6875rem;
-  color: var(--echo-text-medium);
-  font-family: ui-monospace, monospace;
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 80px;
-  overflow-y: auto;
-  background: var(--echo-bg-primary);
-  padding: 6px 8px;
-  border-radius: 4px;
-}
-.notification-row__meta {
-  display: flex;
-  gap: 10px;
-  margin-top: 4px;
-  font-size: 0.625rem;
-  color: var(--echo-text-weak);
-}
-.notification-row__session {
-  font-family: ui-monospace, monospace;
-}
-.notification-row__mark {
-  border: none;
-  background: transparent;
-  color: var(--echo-text-weak);
-  cursor: pointer;
-  padding: 4px;
-  border-radius: 4px;
-  display: flex;
-  align-items: flex-start;
-  flex-shrink: 0;
-}
-.notification-row__mark:hover {
-  background: var(--echo-bg-hover);
-  color: var(--echo-brand);
-}
-.notification-empty {
-  padding: 32px 16px;
-  text-align: center;
-  color: var(--echo-text-weak);
-  font-size: 0.8125rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-}
 /* Panel inner padding */
 .resources-panel > *:not(.resources-panel__header),
 .plugins-panel > *:not(.plugins-panel__header) {
@@ -12804,7 +12654,6 @@ body:has([aria-modal="true"]) .global-tooltip:not(.global-tooltip--dialog) {
 .notify-dot{display:inline-block;width:8px;height:8px;border-radius:50%;border:1.5px solid var(--echo-text-medium, #888);box-sizing:border-box;vertical-align:middle}
 .notify-dot--on{background:var(--echo-status-success, #1a7f37);border-color:var(--echo-status-success, #1a7f37)}
 
-.notify-panel__empty{padding:20px;text-align:center;color:var(--echo-text-light)}
 .notify-panel__add{display:grid;grid-template-columns:minmax(110px,.7fr) minmax(140px,1fr) minmax(180px,1.5fr) auto;align-items:end;gap:12px;padding:16px;border-top:1px solid var(--echo-border-default)}
 .notify-panel__field{display:flex;flex-direction:column;gap:7px;min-width:0;font-size:0.75rem;color:var(--echo-text-medium)}
 @media(max-width:1100px){.notify-panel__add{grid-template-columns:1fr 1fr}.notify-panel__field--endpoint{grid-column:1/-1}.notify-panel__add>.form-button{justify-self:end;grid-column:1/-1}}

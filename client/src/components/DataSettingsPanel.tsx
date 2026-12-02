@@ -44,8 +44,8 @@ function DataActionRow({ title, icon, description, action, feedback }: {
   );
 }
 
-export function DataSettingsPanel({ navigation, recoveryRequested = false, legacyRequested = false }: {
-  navigation: ReactNode;
+export function DataSettingsPanel({ actions, recoveryRequested = false, legacyRequested = false }: {
+  actions?: ReactNode;
   recoveryRequested?: boolean;
   legacyRequested?: boolean;
 }) {
@@ -135,6 +135,7 @@ export function DataSettingsPanel({ navigation, recoveryRequested = false, legac
             {Boolean(preview.portableArtifactCount) && <p>包含 {preview.portableArtifactCount} 个工作区成果副本，恢复后可在本机数据目录中打开。</p>}
             <p>恢复会停止当前任务、替换同名记录并重启应用。原文件保留在本地数据目录中，文件夹名称以 restore-previous- 开头。</p>
             <p>备份中的项目目录关联也会恢复，请只恢复可信来源的备份。定时任务和待发送消息会暂停，检查后可手动恢复。</p>
+            <p>电脑和浏览器操作权限按此设备当前设置执行。</p>
           </>
         ),
         confirmLabel: "恢复并重启",
@@ -168,7 +169,7 @@ export function DataSettingsPanel({ navigation, recoveryRequested = false, legac
   }
 
   return (
-    <SettingsSection navigation={navigation} title="本机数据"
+    <SettingsSection actions={actions} title="本机数据"
       desc="备份会话和项目资料，换机或重装后可从备份恢复。">
       {dialog}
       <SettingsGroup title="备份与恢复" settingId="backups">

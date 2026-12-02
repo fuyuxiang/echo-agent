@@ -1,0 +1,68 @@
+.shortcut-editor,
+.shortcut-editor__group {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.shortcut-editor { gap: 18px; }
+
+.shortcut-editor__search {
+  position: relative;
+  width: min(100%, 340px);
+}
+
+.shortcut-editor__search > svg {
+  position: absolute;
+  inset-inline-start: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--echo-text-medium);
+  pointer-events: none;
+}
+
+.shortcut-editor__search > input {
+  width: 100%;
+  padding-inline-start: 34px;
+}
+
+.shortcut-editor__group > h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shortcut-editor__group > p { margin: 0; }
+
+.shortcut-editor__list {
+  list-style: none;
+  padding: 0 12px;
+  margin: 0;
+  border: 1px solid var(--ui-line);
+  border-radius: var(--echo-radius-card);
+  background: var(--ui-surface);
+}
+
+.shortcut-editor__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(72px, max-content) auto;
+  align-items: center;
+  gap: 8px;
+  padding-block: 7px;
+  min-width: 0;
+}
+.shortcut-editor__row + .shortcut-editor__row { border-top: 1px solid var(--ui-line); }
+.shortcut-editor__label { overflow-wrap: anywhere; }
+.shortcut-editor__binding { justify-content: center; }
+.shortcut-editor__binding[aria-pressed="true"] {
+  background: var(--echo-control-selected-bg);
+  color: var(--echo-control-selected-fg);
+}
+.shortcut-editor__binding kbd { font: inherit; font-weight: 650; white-space: nowrap; }
+.shortcut-editor__binding > span { color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
+
+@media (max-width: 560px) {
+  .shortcut-editor__list { padding-inline: 8px; }
+  .shortcut-editor__row { gap: 5px; }
+  .shortcut-editor__binding { padding-inline: 6px; }
+}

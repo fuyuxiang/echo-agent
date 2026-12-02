@@ -38,12 +38,12 @@ use browser::BrowserController;
 use computer::ComputerController;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tokio::sync::RwLockReadGuard;
 use tokio::sync::{oneshot, Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::sync::CancellationToken;
@@ -84,6 +84,35 @@ pub(crate) fn requires_desktop_consent(tool_name: &str) -> bool {
 
 static SERVICE: OnceLock<Arc<AutomationService>> = OnceLock::new();
 static PERSISTED: Mutex<bool> = Mutex::new(false);
+static AUTOMATION_CHANGE: AsyncMutex<()> = AsyncMutex::const_new(());
+const AUTOMATION_DISABLED: &str =
+    "permission_denied: 电脑和浏览器操作已关闭，请在「设置 → 安全与权限」中开启。";
+const AUTOMATION_DISABLED_REASON: &str = "automation_disabled";
+
+struct AutomationAccess {
+    // Odd versions allow operation. Every toggle retires all earlier grants.
+    version: AtomicU64,
+}
+
+impl AutomationAccess {
+    fn new(enabled: bool) -> Self {
+        Self {
+            version: AtomicU64::new(u64::from(enabled)),
+        }
+    }
+
+    fn enabled_version(&self) -> Option<u64> {
+        let version = self.version.load(Ordering::Acquire);
+        (version % 2 == 1).then_some(version)
+    }
+
+    // The caller holds AUTOMATION_CHANGE.
+    fn set_enabled(&self, enabled: bool) {
+        if self.enabled_version().is_some() != enabled {
+            self.version.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -134,10 +163,19 @@ pub struct AutomationStatus {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AutomationAccessState {
+    pub operations_enabled: bool,
+    pub unconfirmed_pauses: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AutomationCapabilities {
     pub browser: browser::BrowserCapability,
     pub computer: computer::ComputerCapability,
     pub browser_panel: BrowserPanelCapabilities,
+    #[serde(flatten)]
+    pub access: AutomationAccessState,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -173,6 +211,8 @@ impl TaskBrowserSource {
 }
 
 struct AutomationSession {
+    access: Arc<AutomationAccess>,
+    access_version: AtomicU64,
     mode: Mutex<AutomationMode>,
     task: Mutex<task::TaskExecution>,
     user_turn: Mutex<Option<admission::UserTurn>>,
@@ -199,6 +239,14 @@ struct AutomationSession {
 }
 
 impl AutomationSession {
+    fn require_current_access(&self) -> Result<(), String> {
+        let version = self.access.enabled_version().ok_or(AUTOMATION_DISABLED)?;
+        if self.access_version.load(Ordering::Acquire) != version {
+            return Err("permission_denied: 操作权限设置已更改，请在对话中重新发起任务。".into());
+        }
+        Ok(())
+    }
+
     fn allows_private_network(&self) -> bool {
         *self.private_network_account.lock().unwrap()
             == Some(crate::org::knowledge_account_generation())
@@ -357,14 +405,20 @@ impl AutomationSession {
     }
     #[cfg(test)]
     fn new(mode: AutomationMode) -> Self {
-        Self::with_scope(mode, None)
+        Self::with_scope(mode, None, Arc::new(AutomationAccess::new(true)))
     }
 
-    fn with_scope(mode: AutomationMode, scope: Option<String>) -> Self {
+    fn with_scope(
+        mode: AutomationMode,
+        scope: Option<String>,
+        access: Arc<AutomationAccess>,
+    ) -> Self {
         // Context is restored paused even when the preferred main-agent mode
         // is default. Only a new real turn can select execution capabilities.
         let restored_automation = mode != AutomationMode::Default || scope.is_some();
         Self {
+            access_version: AtomicU64::new(access.enabled_version().unwrap_or_default()),
+            access,
             mode: Mutex::new(mode),
             task: Mutex::new(task::TaskExecution::new(restored_automation, scope)),
             user_turn: Mutex::new(None),
@@ -453,6 +507,7 @@ async fn enter_action<'a>(
     required: AutomationMode,
 ) -> Result<RwLockReadGuard<'a, ()>, String> {
     let guard = session.execution_gate.read().await;
+    session.require_current_access()?;
     if required == AutomationMode::BrowserUse
         && session.browser_account_generation.load(Ordering::Acquire)
             != crate::org::knowledge_account_generation()
@@ -479,6 +534,7 @@ async fn native_lease(
     token: &CancellationToken,
 ) -> Result<accessibility::ExecutionLease, String> {
     let gate = session.execution_gate.clone().read_owned().await;
+    session.require_current_access()?;
     if token.is_cancelled()
         || {
             let task = session.task.lock().unwrap();
@@ -574,8 +630,11 @@ struct BrowserApprovalPlan {
 
 struct AutomationManager {
     app: AppHandle,
+    access: Arc<AutomationAccess>,
     sessions: AsyncMutex<HashMap<String, Arc<AutomationSession>>>,
     approvals: AsyncMutex<HashMap<String, PendingApproval>>,
+    pause_all_gate: AsyncMutex<()>,
+    unconfirmed_pauses: Mutex<BTreeMap<String, String>>,
 }
 
 /// History loading and tool dispatch share this registry. Preferences and
@@ -583,6 +642,7 @@ struct AutomationManager {
 /// authoritative even when the main-agent preference remains `default`.
 async fn session_from_registry(
     sessions: &AsyncMutex<HashMap<String, Arc<AutomationSession>>>,
+    access: &Arc<AutomationAccess>,
     session_id: &str,
 ) -> Result<Arc<AutomationSession>, String> {
     validate_session_id(session_id)?;
@@ -594,8 +654,11 @@ async fn session_from_registry(
                 .as_deref()
                 .and_then(|mode| AutomationMode::parse(mode).ok())
                 .unwrap_or(AutomationMode::Default);
-            let session =
-                AutomationSession::with_scope(mode, crate::meta::desktop_task_scope(session_id));
+            let session = AutomationSession::with_scope(
+                mode,
+                crate::meta::desktop_task_scope(session_id),
+                access.clone(),
+            );
             *session.preferred_browser_source.lock().unwrap() =
                 crate::meta::task_browser_source(session_id);
             if let Some(task) = checkpoint::load(session_id) {
@@ -615,15 +678,31 @@ struct AutomationService {
 
 impl AutomationManager {
     fn new(app: AppHandle) -> Self {
+        let enabled = crate::desktop_preferences::load(&app)
+            .map(|preferences| preferences.automation_enabled)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "computer and browser operations are disabled");
+                false
+            });
         Self {
             app,
+            access: Arc::new(AutomationAccess::new(enabled)),
             sessions: AsyncMutex::new(HashMap::new()),
             approvals: AsyncMutex::new(HashMap::new()),
+            pause_all_gate: AsyncMutex::new(()),
+            unconfirmed_pauses: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn access_state(&self) -> AutomationAccessState {
+        AutomationAccessState {
+            operations_enabled: self.access.enabled_version().is_some(),
+            unconfirmed_pauses: self.unconfirmed_pauses.lock().unwrap().clone(),
         }
     }
 
     async fn session(&self, session_id: &str) -> Result<Arc<AutomationSession>, String> {
-        session_from_registry(&self.sessions, session_id).await
+        session_from_registry(&self.sessions, &self.access, session_id).await
     }
 
     async fn set_mode(&self, session_id: &str, mode: AutomationMode) -> Result<(), String> {
@@ -749,6 +828,7 @@ impl AutomationManager {
         required: AutomationMode,
     ) -> Result<Arc<AutomationSession>, String> {
         let session = self.session(session_id).await?;
+        session.require_current_access()?;
         let mode = *session.mode.lock().unwrap();
         if mode != required
             && !(mode == AutomationMode::ComputerUse && required == AutomationMode::BrowserUse)
@@ -840,6 +920,17 @@ impl AutomationManager {
 
     async fn pause_user_task(&self, session_id: &str, reason: &str) -> Result<(), String> {
         let session = self.session(session_id).await?;
+        self.pause_session_and_turn(session_id, &session, reason, None)
+            .await
+    }
+
+    async fn pause_session_and_turn(
+        &self,
+        session_id: &str,
+        session: &AutomationSession,
+        reason: &str,
+        prompt_id: Option<&str>,
+    ) -> Result<(), String> {
         // Fence physical work immediately, then pause native and model work together.
         // Browser detach or an unresponsive provider must not delay model stop.
         session.cancel_actions();
@@ -853,8 +944,13 @@ impl AutomationManager {
             .clone();
         let runtime = async {
             if let Some(tx) = tx {
+                // A normal conversation turn can start while access is off.
+                // Only cancel the turn observed when the permission was revoked.
+                if reason == AUTOMATION_DISABLED_REASON && prompt_id.is_none() {
+                    return Err("无法确定需要暂停的回合".into());
+                }
                 if let Err(error) =
-                    crate::harness::agent_runtime::cancel(&tx, session_id, "pause", None).await
+                    crate::harness::agent_runtime::cancel(&tx, session_id, "pause", prompt_id).await
                 {
                     let error = error.to_string();
                     // A restored history can have no live model actor yet.
@@ -865,10 +961,61 @@ impl AutomationManager {
             }
             Ok(())
         };
-        let (native, runtime) =
-            tokio::join!(self.pause_with_reason(session_id, true, reason), runtime);
-        runtime.map_err(|e| format!("已撤销桌面执行权，模型暂停未确认：{e}"))?;
-        native
+        let (native, runtime) = tokio::join!(
+            self.pause_existing_with_reason(session_id, session, true, reason),
+            runtime
+        );
+        let Err(error) = runtime else { return native };
+        let mut message = format!("已撤销桌面执行权，模型暂停未确认：{error}");
+        if let Err(native_error) = native {
+            message.push_str(&format!("。{native_error}"));
+        }
+        Err(message)
+    }
+
+    async fn pause_active_tasks(&self, reason: &'static str) {
+        let _batch = self.pause_all_gate.lock().await;
+        let sessions = self
+            .sessions
+            .lock()
+            .await
+            .iter()
+            .filter_map(|(id, session)| {
+                let mode = *session.mode.lock().unwrap();
+                let task = session.task.lock().unwrap();
+                (matches!(
+                    mode,
+                    AutomationMode::ComputerUse | AutomationMode::BrowserUse
+                ) && !task.paused()
+                    && (reason != "user_input" || session.action_token().is_cancelled()))
+                .then(|| (id.clone(), session.clone(), task.prompt_id.clone()))
+            })
+            .collect::<Vec<_>>();
+        for (_, session, _) in &sessions {
+            session.cancel_actions();
+            session.task.lock().unwrap().pause(reason);
+        }
+        let outcomes =
+            futures::future::join_all(sessions.iter().map(|(id, session, prompt_id)| {
+                self.pause_session_and_turn(id, session, reason, prompt_id.as_deref())
+            }))
+            .await;
+        let registered = self.sessions.lock().await;
+        let mut unconfirmed = self.unconfirmed_pauses.lock().unwrap();
+        for ((session_id, session, _), outcome) in sessions.into_iter().zip(outcomes) {
+            if !registered
+                .get(&session_id)
+                .is_some_and(|current| Arc::ptr_eq(current, &session))
+            {
+                continue;
+            }
+            if let Err(error) = outcome {
+                tracing::warn!(%session_id, %error, "desktop task pause was not confirmed");
+                unconfirmed.insert(session_id, error);
+            } else {
+                unconfirmed.remove(&session_id);
+            }
+        }
     }
 
     async fn pause_with_reason(
@@ -878,6 +1025,18 @@ impl AutomationManager {
         reason: &str,
     ) -> Result<(), String> {
         let session = self.session(session_id).await?;
+        self.pause_existing_with_reason(session_id, &session, paused, reason)
+            .await
+    }
+
+    async fn pause_existing_with_reason(
+        &self,
+        session_id: &str,
+        session: &AutomationSession,
+        paused: bool,
+        reason: &str,
+    ) -> Result<(), String> {
+        let mut result = Ok(());
         if paused {
             session.intent_generation.fetch_add(1, Ordering::SeqCst);
             // Cancel first, then wait for the exclusive gate. Once this method
@@ -896,7 +1055,12 @@ impl AutomationManager {
                 if let Err(error) = connection.pause().await {
                     browser_bridge::disconnect(session_id);
                     tracing::warn!(%error, %session_id, "extension pause acknowledgement unavailable; reconnect and inspect before resuming");
-                    session.task.lock().unwrap().reason = Some("browser_pause_unconfirmed".into());
+                    if reason == AUTOMATION_DISABLED_REASON {
+                        result = Err("浏览器扩展未确认暂停，请检查原浏览器标签页。".into());
+                    } else {
+                        session.task.lock().unwrap().reason =
+                            Some("browser_pause_unconfirmed".into());
+                    }
                 }
             }
             let worker = session.accessibility.lock().unwrap().clone();
@@ -907,14 +1071,24 @@ impl AutomationManager {
             }
             session.computer.lock().unwrap().invalidate_frame();
             #[cfg(any(target_os = "macos", windows))]
-            native_panel::release_input(&self.app, session_id).await?;
+            if let Err(error) = native_panel::release_input(&self.app, session_id).await {
+                result = Err(error);
+            }
         } else {
             let _exclusive = session.execution_gate.write().await;
             session.reset_action_token();
             session.task.lock().unwrap().resume(false);
         }
-        self.emit_status(session_id).await;
-        Ok(())
+        let registered = self
+            .sessions
+            .lock()
+            .await
+            .get(session_id)
+            .is_some_and(|current| std::ptr::eq(current.as_ref(), session));
+        if registered {
+            self.emit_status(session_id).await;
+        }
+        result
     }
 
     async fn stop(&self, session_id: &str) -> Result<(), String> {
@@ -1256,6 +1430,7 @@ impl AutomationManager {
             }
         }
         self.sessions.lock().await.remove(session_id);
+        self.unconfirmed_pauses.lock().unwrap().remove(session_id);
         checkpoint::remove(session_id);
         self.reject_session_approvals(session_id).await;
         #[cfg(any(target_os = "macos", windows))]
@@ -1297,30 +1472,7 @@ fn automation_service_unavailable_reason() -> String {
 
 pub(super) async fn emergency_stop_all(reason: &'static str) {
     let Ok(manager) = manager() else { return };
-    let sessions = manager
-        .sessions
-        .lock()
-        .await
-        .iter()
-        .filter(|(_, s)| {
-            matches!(
-                *s.mode.lock().unwrap(),
-                AutomationMode::ComputerUse | AutomationMode::BrowserUse
-            ) && !s.task.lock().unwrap().paused()
-                && (reason != "user_input" || s.action_token().is_cancelled())
-        })
-        .map(|(id, s)| (id.clone(), s.clone()))
-        .collect::<Vec<_>>();
-    for (_, session) in &sessions {
-        session.cancel_actions();
-        session.task.lock().unwrap().pause(reason);
-    }
-    let _ = futures::future::join_all(
-        sessions
-            .iter()
-            .map(|(id, _)| manager.pause_user_task(id, reason)),
-    )
-    .await;
+    manager.pause_active_tasks(reason).await;
 }
 
 pub fn serve(app: AppHandle) -> Result<(), String> {
@@ -1449,6 +1601,9 @@ pub async fn restore_session(session_id: &str) -> Result<(), String> {
 }
 
 pub fn validate_mode_capability(mode: AutomationMode) -> Result<(), String> {
+    if mode != AutomationMode::Default && manager()?.access.enabled_version().is_none() {
+        return Err(AUTOMATION_DISABLED.into());
+    }
     match mode {
         AutomationMode::Default => Ok(()),
         AutomationMode::BrowserUse => {
@@ -1543,11 +1698,19 @@ pub(crate) fn browser_account_changed() {
 }
 
 #[tauri::command]
-pub fn automation_capabilities() -> AutomationCapabilities {
+pub fn automation_capabilities(app: AppHandle) -> AutomationCapabilities {
     let mut capabilities = AutomationCapabilities {
         browser: browser::task_capability(),
         computer: ComputerController::capability(),
         browser_panel: BrowserPanelCapabilities::current(),
+        access: SERVICE.get().map_or_else(
+            || AutomationAccessState {
+                operations_enabled: crate::desktop_preferences::load(&app)
+                    .is_ok_and(|prefs| prefs.automation_enabled),
+                unconfirmed_pauses: BTreeMap::new(),
+            },
+            |service| service.manager.access_state(),
+        ),
     };
     let ready = SERVICE
         .get()
@@ -1562,6 +1725,32 @@ pub fn automation_capabilities() -> AutomationCapabilities {
     capabilities
 }
 
+#[tauri::command]
+pub async fn automation_set_enabled(
+    window: WebviewWindow,
+    enabled: bool,
+) -> Result<AutomationAccessState, String> {
+    if window.label() != "main" {
+        return Err("请在主窗口的设置中调整操作权限。".into());
+    }
+    let _change = AUTOMATION_CHANGE.lock().await;
+    crate::desktop_preferences::set_automation_enabled(window.app_handle(), enabled)?;
+    if let Some(service) = SERVICE.get() {
+        service.manager.access.set_enabled(enabled);
+        if !enabled {
+            service
+                .manager
+                .pause_active_tasks(AUTOMATION_DISABLED_REASON)
+                .await;
+        }
+        return Ok(service.manager.access_state());
+    }
+    Ok(AutomationAccessState {
+        operations_enabled: enabled,
+        unconfirmed_pauses: BTreeMap::new(),
+    })
+}
+
 /// Stage a real user turn without interpreting its wording or granting actions.
 /// The main model selects capabilities through automation_begin; the nonce binds
 /// that choice to this message rather than a late call from an earlier run.
@@ -1573,6 +1762,9 @@ pub(crate) async fn prepare_user_prompt(
     prompt_mode: Option<&str>,
 ) -> Result<Option<(u64, String)>, String> {
     let Ok(manager) = manager() else {
+        return Ok(None);
+    };
+    let Some(access_version) = manager.access.enabled_version() else {
         return Ok(None);
     };
     let session = manager.session(session_id).await?;
@@ -1605,6 +1797,9 @@ pub(crate) async fn prepare_user_prompt(
     manager.reject_session_approvals(session_id).await;
     let _source = session.browser_source_gate.lock().await;
     let gate = session.execution_gate.write().await;
+    if manager.access.enabled_version() != Some(access_version) {
+        return Ok(None);
+    }
     if session.intent_generation.load(Ordering::SeqCst) != epoch {
         return Err("cancelled: user control changed while preparing this turn".into());
     }
@@ -1652,9 +1847,15 @@ pub(crate) async fn prepare_user_prompt(
     } else {
         context
     };
+    if manager.access.enabled_version() != Some(access_version) {
+        return Ok(None);
+    }
     if session.intent_generation.load(Ordering::SeqCst) != epoch {
         return Err("cancelled: user control changed while preparing this turn".into());
     }
+    session
+        .access_version
+        .store(access_version, Ordering::Release);
     *session.user_turn.lock().unwrap() = Some(turn);
     *latest_prompt = prompt_id.map(str::to_owned);
     drop(latest_prompt);
@@ -1682,6 +1883,10 @@ async fn begin_user_task(
     let session = manager.session(session_id).await?;
     let _source = session.browser_source_gate.lock().await;
     let gate = session.execution_gate.write().await;
+    let access_change = AUTOMATION_CHANGE
+        .try_lock()
+        .map_err(|_| "permission_denied: 操作权限正在调整，请在设置保存后重新发起任务。")?;
+    session.require_current_access()?;
     // Check before system capability probing and again in the state transition.
     session
         .user_turn
@@ -1701,6 +1906,7 @@ async fn begin_user_task(
             desktop_coordinator::watch(&task.task_id, session.action_token());
         }
     }
+    drop(access_change);
     drop(gate);
     manager.emit_status(session_id).await;
     let effective_mode = *session.mode.lock().unwrap();
@@ -1983,8 +2189,12 @@ pub async fn automation_pause(
 
 #[tauri::command]
 pub async fn automation_resume(session_id: String) -> Result<AutomationStatus, String> {
-    manager()?.pause(&session_id, false).await?;
-    manager()?.status(&session_id).await
+    let manager = manager()?;
+    if manager.access.enabled_version().is_none() {
+        return Err(AUTOMATION_DISABLED.into());
+    }
+    manager.pause(&session_id, false).await?;
+    manager.status(&session_id).await
 }
 
 #[tauri::command]
@@ -2658,6 +2868,14 @@ async fn tools_call(
     params: &Value,
 ) -> Result<Value, String> {
     let name = params["name"].as_str().unwrap_or("").to_owned();
+    if (name == "automation_begin"
+        || name == "automation_complete"
+        || name.starts_with("browser_")
+        || name.starts_with("computer_"))
+        && manager.access.enabled_version().is_none()
+    {
+        return Err(AUTOMATION_DISABLED.into());
+    }
     let session = manager.session(session_id).await?;
     if matches!(
         name.as_str(),
@@ -2830,6 +3048,7 @@ async fn dispatch_tool(
         "automation_complete" => {
             let session = manager.session(session_id).await?;
             let _gate = session.execution_gate.write().await;
+            session.require_current_access()?;
             let ids = required_string_array(&args, "evidenceIds", 16)?;
             {
                 let mut task = session.task.lock().unwrap();
@@ -4303,6 +4522,38 @@ mod tests {
     }
     use super::*;
 
+    #[tokio::test]
+    async fn a_retired_operation_cannot_restart_when_control_is_reenabled() {
+        let access = Arc::new(AutomationAccess::new(false));
+        assert_eq!(access.enabled_version(), None);
+        access.set_enabled(true);
+        let session =
+            AutomationSession::with_scope(AutomationMode::ComputerUse, None, access.clone());
+        let turn = stage_turn(&session, "打开网页并保存报告", false);
+        select_task(&session, &turn, AutomationMode::ComputerUse, false).unwrap();
+        let token = session.action_token();
+        assert!(enter_action(&session, &token, AutomationMode::BrowserUse)
+            .await
+            .is_ok());
+        assert!(native_lease(&session, &token).await.is_ok());
+
+        access.set_enabled(false);
+        assert_eq!(
+            session.require_current_access().unwrap_err(),
+            AUTOMATION_DISABLED
+        );
+        assert!(enter_action(&session, &token, AutomationMode::BrowserUse)
+            .await
+            .is_err());
+        assert!(native_lease(&session, &token).await.is_err());
+
+        access.set_enabled(true);
+        assert!(enter_action(&session, &token, AutomationMode::BrowserUse)
+            .await
+            .is_err());
+        assert!(native_lease(&session, &token).await.is_err());
+    }
+
     #[test]
     fn restored_mode_preserves_pause_and_private_network_revocation() {
         for mode in [AutomationMode::BrowserUse, AutomationMode::ComputerUse] {
@@ -4314,8 +4565,11 @@ mod tests {
 
     #[test]
     fn restored_context_in_default_mode_never_looks_like_an_active_run() {
-        let session =
-            AutomationSession::with_scope(AutomationMode::Default, Some("保存报告".into()));
+        let session = AutomationSession::with_scope(
+            AutomationMode::Default,
+            Some("保存报告".into()),
+            Arc::new(AutomationAccess::new(true)),
+        );
         assert!(session.task.lock().unwrap().paused());
         assert!(!session.task.lock().unwrap().authorized);
         assert!(session.user_turn.lock().unwrap().is_none());
@@ -4428,7 +4682,9 @@ mod tests {
             let original = session.task.lock().unwrap().clone();
             let token = session.action_token();
             let registry = AsyncMutex::new(HashMap::from([(id.clone(), session.clone())]));
-            let attached = session_from_registry(&registry, &id).await.unwrap();
+            let attached = session_from_registry(&registry, &session.access, &id)
+                .await
+                .unwrap();
             assert!(Arc::ptr_eq(&attached, &session));
             assert!(!token.is_cancelled());
             assert_eq!(*attached.mode.lock().unwrap(), mode);
@@ -4440,9 +4696,10 @@ mod tests {
             ));
 
             checkpoint::save(&id, &original).unwrap();
-            let restarted = session_from_registry(&AsyncMutex::new(HashMap::new()), &id)
-                .await
-                .unwrap();
+            let restarted =
+                session_from_registry(&AsyncMutex::new(HashMap::new()), &session.access, &id)
+                    .await
+                    .unwrap();
             let restored = restarted.task.lock().unwrap();
             assert_eq!(restored.scope, original.scope);
             assert!(restored.paused() && !restored.authorized);

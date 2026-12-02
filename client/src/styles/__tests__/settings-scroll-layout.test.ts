@@ -18,13 +18,9 @@ describe("settings content scrolling contract", () => {
     );
   });
 
-  it("uses the subview scrollport for tabs and long settings sections", () => {
-    expect(visualPolishCss).toMatch(
-      /\.settings-subview\s*>\s*\.settings-section\s*\{[^}]*flex:\s*0 0 auto;[^}]*overflow-x:\s*clip;[^}]*overflow-y:\s*visible;/s,
-    );
-    expect(visualPolishCss).toMatch(
-      /\.settings-view-tabs__sticky\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;/s,
-    );
+  it("keeps settings navigation outside the page scrollport", () => {
+    expect(appCss).toMatch(/\.settings-modal__panel\s*\{[^}]*min-height:\s*0;[^}]*overflow:\s*hidden;/s);
+    expect(appCss).toMatch(/\.settings-modal__panel\s*>\s*\*\s*\{[^}]*overflow-y:\s*auto;/s);
   });
 
   it("lets the settings page own vertical usage scrolling", () => {

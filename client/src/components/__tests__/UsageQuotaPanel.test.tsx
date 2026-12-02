@@ -16,6 +16,9 @@ describe("UsageQuotaPanel", () => {
     const tokenStat = screen.getByText("总 Token");
     expect(tokenStat.previousElementSibling?.textContent).toBe("0");
     expect(screen.getByText("模型调用")).toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "Token 上限" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "成本估算费率" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "导出 CSV" })).toBeVisible();
   });
 
   it("有用量记录 → 显示汇总", () => {
@@ -96,6 +99,7 @@ describe("UsageQuotaPanel", () => {
   it("可配置本地模型费率", () => {
     recordUsage([], { modelId: "gpt-4", promptTokens: 1000, completionTokens: 500 });
     render(<UsageQuotaPanel />);
+    expect(screen.getByLabelText("gpt-4 · 个人 输入费率")).toBeVisible();
     fireEvent.change(screen.getByLabelText("gpt-4 · 个人 输入费率"), { target: { value: "30" } });
     fireEvent.change(screen.getByLabelText("gpt-4 · 个人 输出费率"), { target: { value: "60" } });
     fireEvent.click(screen.getByText("保存费率"));

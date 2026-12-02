@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { EchoNewTaskIcon, SearchIcon, SidebarToggleIcon } from "@/foundation/components/Icon/icons";
-import { shortcutLabel } from "@/lib/platform";
+import { shortcutHint, useShortcut } from "@/lib/keyboard-shortcuts";
 
 /** Window-owned navigation stays mounted while the sidebar and pages change. */
 export function WindowSidebarNavigation({ collapsed, onToggle, onNewTask, onOpenSearch }: {
@@ -10,6 +10,8 @@ export function WindowSidebarNavigation({ collapsed, onToggle, onNewTask, onOpen
   onOpenSearch: () => void;
 }) {
   const label = collapsed ? "展开侧边栏" : "收起侧边栏";
+  const toggleShortcut = useShortcut("sidebar");
+  const searchShortcut = useShortcut("search");
   const toggleRef = useRef<HTMLButtonElement>(null);
   const quickActionsRef = useRef<HTMLDivElement>(null);
 
@@ -30,7 +32,7 @@ export function WindowSidebarNavigation({ collapsed, onToggle, onNewTask, onOpen
         aria-label={label}
         aria-expanded={!collapsed}
         aria-controls="app-sidebar"
-        data-tip={`${label}（${shortcutLabel("⌘B", "Ctrl+B")}）`}
+        data-tip={shortcutHint(label, toggleShortcut)}
         onClick={onToggle}
       >
         <SidebarToggleIcon size="md" />
@@ -40,7 +42,7 @@ export function WindowSidebarNavigation({ collapsed, onToggle, onNewTask, onOpen
       </span>
       <div ref={quickActionsRef} className="window-sidebar-quick-actions" hidden={!collapsed}>
         <button type="button" className="main-topbar__btn" aria-label="搜索全部任务"
-          data-tip={`搜索全部任务（${shortcutLabel("⌘K", "Ctrl+K")}）`} onClick={onOpenSearch}>
+          data-tip={shortcutHint("搜索全部任务", searchShortcut)} onClick={onOpenSearch}>
           <SearchIcon size="md" />
         </button>
         <button type="button" className="main-topbar__btn" aria-label="新建任务" data-tip="新建任务" onClick={onNewTask}>

@@ -61,7 +61,7 @@ try {
     const personal = catalog.getByRole("region", { name: "工作模型服务", exact: true });
     await personal.getByRole("button", { name: "测试模型 工作模型", exact: true }).waitFor();
     assert.equal(await catalog.getByRole("searchbox").count(), 0, "Short lists should stay compact");
-    assert.equal(await catalog.getByRole("combobox", { name: "默认模型", exact: true }).count(), 0);
+    assert(await catalog.getByRole("combobox", { name: "应用默认模型", exact: true }).isVisible());
     assert.equal(await page.getByRole("button", { name: "管理服务", exact: true }).count(), 0);
     assert.equal(await personal.getByText("工具调用 · 图片输入", { exact: true }).count(), 0);
     await page.evaluate(() => document.activeElement?.blur());
@@ -89,7 +89,7 @@ try {
     await provider.selectOption("custom");
     assert.equal(await key.inputValue(), "", "Switching origin clears the previous credential");
     assert.equal(await modelName.inputValue(), "new-model");
-    assert.equal(await add.getByRole("radio").count(), 0);
+    await add.getByRole("radio").first().waitFor({ state: "hidden" });
     const address = add.getByLabel("接口地址", { exact: true });
     const [providerBox, addressBox, keyBox, modelBox, actionBox] = await Promise.all([provider, address, key, modelName, action].map(field => field.boundingBox()));
     assert(providerBox.y < addressBox.y && addressBox.y < keyBox.y && keyBox.y < modelBox.y);
@@ -112,6 +112,21 @@ try {
     await customGroup.getByRole("button", { name: "测试模型 review-custom", exact: true }).waitFor();
     assert.doesNotMatch(await customGroup.textContent(), /isolated-review\.test/);
     assert.equal(await page.evaluate(() => window.modelSettingsReviewCalls.defaults), 0);
+    const defaultField = catalog.getByRole("combobox", { name: "应用默认模型", exact: true });
+    await defaultField.focus();
+    await defaultField.press("Home");
+    const choices = page.getByRole("listbox", { name: "应用默认模型", exact: true });
+    await choices.getByRole("option", { name: "自动选择", exact: true }).waitFor();
+    await defaultField.press("Enter");
+    await page.getByRole("status").filter({ hasText: "已恢复自动选择默认模型" }).waitFor();
+    assert.equal(await defaultField.inputValue(), "");
+    await defaultField.focus();
+    await defaultField.press("ArrowDown");
+    await choices.getByRole("option", { name: "工作模型", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: "已将「工作模型」设为默认模型" }).waitFor();
+    assert.equal(await defaultField.inputValue(), "review-personal/main");
+    assert.equal(await page.evaluate(() => window.modelSettingsReviewCalls.defaults), 2);
+
 
     const editModel = personal.getByRole("button", { name: "编辑模型 工作模型", exact: true });
     if (await editModel.isVisible()) await editModel.click();

@@ -967,7 +967,10 @@ pub fn run() {
         .manage(org::shared_state())
         .manage(weixin::WeixinState::default())
         .invoke_handler(tauri::generate_handler![
+            #[cfg(not(target_os = "macos"))]
             text_input_menu::desktop_open_text_input_menu,
+            #[cfg(target_os = "macos")]
+            text_input_menu::desktop_apply_text_input_edit,
             desktop_tray::desktop_tray_sync,
             desktop_tray::desktop_tray_pending_action,
             desktop_tray::desktop_tray_ack_action,
@@ -1255,6 +1258,7 @@ pub fn run() {
             agent_admin::plugins_action,
             // first-party Browser Use / Computer Use runtime and safety UI
             automation::automation_capabilities,
+            automation::automation_set_enabled,
             automation::automation_status,
             automation::automation_focus_browser,
             automation::native_panel::browser_panel,

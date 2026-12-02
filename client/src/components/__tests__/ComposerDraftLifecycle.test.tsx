@@ -159,7 +159,7 @@ describe("composer draft lifecycle", () => {
     expect(stop).toHaveBeenCalledOnce();
     act(() => handlers.onFinal?.("迟到结果"));
     expect(screen.getByRole("textbox")).toHaveValue("");
-    expect(screen.getByRole("button", { name: "语音输入" })).toHaveAttribute("title", "语音输入（Alt+Shift+V）");
+    expect(screen.getByRole("button", { name: "语音输入" })).toHaveAttribute("title", expect.stringContaining("长按开始语音输入"));
   });
 
   it("changing only attachments during submission keeps the revised draft", async () => {

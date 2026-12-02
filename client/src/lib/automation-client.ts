@@ -70,7 +70,12 @@ export interface AutomationStatus {
   browserHasData: boolean;
 }
 
-export interface AutomationCapabilities {
+export interface AutomationAccessState {
+  operationsEnabled: boolean;
+  unconfirmedPauses: Record<string, string>;
+}
+
+export interface AutomationCapabilities extends AutomationAccessState {
   browser: BrowserCapability;
   computer: ComputerCapability;
   browserPanel?: BrowserPanelCapabilities;
@@ -95,6 +100,9 @@ export const automationStatus = (sessionId: string) =>
 
 export const automationCapabilities = () =>
   invoke<AutomationCapabilities>("automation_capabilities");
+
+export const automationSetEnabled = (enabled: boolean) =>
+  invoke<AutomationAccessState>("automation_set_enabled", { enabled });
 
 export const automationPause = (sessionId: string) =>
   invoke<AutomationStatus>("automation_pause", { sessionId });

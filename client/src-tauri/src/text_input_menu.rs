@@ -1,13 +1,21 @@
-use tauri::{LogicalPosition, Window};
+#[cfg(not(target_os = "macos"))]
+use tauri::LogicalPosition;
+use tauri::Window;
 
 #[derive(Clone, Copy)]
-enum EditAction {
+#[cfg_attr(
+    target_os = "macos",
+    derive(serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
+pub(crate) enum EditAction {
     Cut,
     Copy,
     Paste,
     SelectAll,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl EditAction {
     fn label(self) -> &'static str {
         match self {
@@ -19,6 +27,7 @@ impl EditAction {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TextInputActions {
@@ -28,6 +37,7 @@ pub(crate) struct TextInputActions {
     select_all: bool,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl TextInputActions {
     fn items(&self) -> [(EditAction, bool); 4] {
         use EditAction::*;
@@ -40,6 +50,7 @@ impl TextInputActions {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 #[tauri::command]
 pub(crate) async fn desktop_open_text_input_menu(
     window: Window,
@@ -67,70 +78,45 @@ pub(crate) async fn desktop_open_text_input_menu(
 }
 
 #[cfg(target_os = "macos")]
-fn popup(
+#[tauri::command]
+pub(crate) async fn desktop_apply_text_input_edit(
     window: Window,
-    position: LogicalPosition<f64>,
-    actions: TextInputActions,
+    action: EditAction,
 ) -> Result<(), String> {
-    use objc2::{rc::Retained, MainThreadMarker};
-    use objc2_app_kit::NSView;
-    use objc2_foundation::NSPoint;
+    use objc2::{sel, MainThreadMarker};
+    use objc2_app_kit::NSApplication;
 
-    let marker = MainThreadMarker::new().ok_or("编辑菜单需要在 AppKit 主线程显示")?;
-    let view = window.ns_view().map_err(|error| error.to_string())?;
-    // Hold the view even if the window closes while AppKit tracks the menu.
-    let view = unsafe { Retained::retain(view.cast::<NSView>()) }.ok_or("主窗口视图不可用")?;
-    let menu = macos_menu(marker, actions);
-    let bounds = view.bounds();
-    let y = position.y.min(bounds.size.height);
-    let point = NSPoint::new(
-        bounds.origin.x + position.x.min(bounds.size.width),
-        bounds.origin.y
-            + if view.isFlipped() {
-                y
-            } else {
-                bounds.size.height - y
-            },
-    );
-    menu.popUpMenuPositioningItem_atLocation_inView(None, point, Some(&view));
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn macos_menu(
-    marker: objc2::MainThreadMarker,
-    actions: TextInputActions,
-) -> objc2::rc::Retained<objc2_app_kit::NSMenu> {
-    use objc2::sel;
-    use objc2_app_kit::{NSMenu, NSMenuItem};
-    use objc2_foundation::{ns_string, NSString};
-
-    let menu = NSMenu::new(marker);
-    menu.setAutoenablesItems(false);
-    for (action, enabled) in actions.items() {
-        if matches!(action, EditAction::SelectAll) {
-            menu.addItem(&NSMenuItem::separatorItem(marker));
-        }
-        let selector = match action {
-            EditAction::Cut => sel!(cut:),
-            EditAction::Copy => sel!(copy:),
-            EditAction::Paste => sel!(paste:),
-            EditAction::SelectAll => sel!(selectAll:),
-        };
-        // A nil target uses WebKit's first responder. An empty key equivalent
-        // keeps the shortcut column out of this popup only.
-        let item = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                marker.alloc(),
-                &NSString::from_str(action.label()),
-                Some(selector),
-                ns_string!(""),
-            )
-        };
-        item.setEnabled(enabled);
-        menu.addItem(&item);
+    if window.label() != "main" {
+        return Err("无效的输入框编辑来源".into());
     }
-    menu
+
+    let (reply, result) = tokio::sync::oneshot::channel();
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let accepted = target.is_focused().unwrap_or(false)
+                && MainThreadMarker::new().is_some_and(|marker| {
+                    let selector = match action {
+                        EditAction::Cut => sel!(cut:),
+                        EditAction::Copy => sel!(copy:),
+                        EditAction::Paste => sel!(paste:),
+                        EditAction::SelectAll => sel!(selectAll:),
+                    };
+                    // The fixed AppKit actions take an optional sender. A nil
+                    // target routes to the focused WebKit responder as before.
+                    unsafe {
+                        NSApplication::sharedApplication(marker)
+                            .sendAction_to_from(selector, None, None)
+                    }
+                });
+            let _ = reply.send(accepted);
+        })
+        .map_err(|error| error.to_string())?;
+    if result.await.map_err(|error| error.to_string())? {
+        Ok(())
+    } else {
+        Err("输入框未接受编辑操作".into())
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

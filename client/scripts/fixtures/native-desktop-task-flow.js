@@ -38,6 +38,7 @@ window.__echoDesktopTaskFlow = async ({home,cwd,modelId,crossApp=false}) => {
   try {
     report.context=await invoke('desktop_review_context');
     if(report.context.home!==home)throw Error('private acceptance home mismatch');
+    await invoke('automation_set_enabled',{enabled:true});
     await wait(async()=>{const a=await invoke('agent_auth_status');return a.ready&&a.runtimeReady&&a.synchronized;},'Runtime ready');
     if((await invoke('agent_list_all_sessions',{includeArchived:true})).length)throw Error('Task-flow requires fresh acceptance data');
     await listen('automation://approval',({payload})=>{report.approvals.push(payload);void save();});

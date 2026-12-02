@@ -79,8 +79,10 @@ page.setDefaultNavigationTimeout(60000);
         layouts += 1;
         await page.getByRole("button", { name: "取消", exact: true }).click();
         await page.getByRole("alertdialog").getByRole("button", { name: "舍弃修改", exact: true }).click();
-        await page.getByRole("button", { name: "更多", exact: true }).click();
-        await page.getByRole("menuitem", { name: "记忆状态与排查", exact: true }).click();
+        await page.getByRole("button", { name: "返回记忆设置", exact: true }).click();
+        const settingsSearch = page.getByRole("combobox", { name: "搜索设置" });
+        await settingsSearch.fill("状态与维护");
+        await page.getByRole("option", { name: /本地检索模型维护/ }).click();
         const recovery = page.getByRole("note").filter({ hasText: "已隔离 2 项损坏的待整理内容" });
         await recovery.scrollIntoViewIfNeeded();
         assert.ok(await recovery.isVisible(), "isolated checkpoint recovery must remain understandable");
@@ -208,15 +210,15 @@ page.setDefaultNavigationTimeout(60000);
       }
       if (surface === "capabilities") await page.getByRole("heading", { name: "我的专家" }).waitFor();
       else await page.getByRole("dialog", { name: "设置" }).waitFor();
-      await page.waitForFunction(() => !document.querySelector("select.form-control:disabled"));
-      const controls = await page.locator("select.form-control").evaluateAll(elements => elements.map(element => ({ appearance: getComputedStyle(element).appearance, height: element.getBoundingClientRect().height })));
+      await page.locator("select.form-control:disabled:visible").first().waitFor({ state: "hidden" });
+      const controls = await page.locator("select.form-control:visible").evaluateAll(elements => elements.map(element => ({ appearance: getComputedStyle(element).appearance, height: element.getBoundingClientRect().height })));
       for (const control of controls) { assert.equal(control.appearance, "none"); assert.ok(control.height >= 36, `${surface}: short select (${control.height}px)`); }
       if (surface === "memory") {
         assert.equal(await page.getByRole("switch").count(), 1);
         assert.equal(await page.getByRole("switch", { name: "使用记忆", exact: true }).isChecked(), true);
       }
       if (surface === "security") {
-        await page.getByText("高级权限规则", { exact: true }).click();
+        await page.getByRole("heading", { name: "高级权限规则", exact: true }).waitFor();
         await page.locator(".permission-rule-builder").scrollIntoViewIfNeeded();
         const fields = await page.locator(".permission-rule-builder .form-control").evaluateAll(elements => elements.map(element => element.getBoundingClientRect().height));
         assert.ok(Math.max(...fields) - Math.min(...fields) < 1, "permission controls have inconsistent heights");
@@ -243,9 +245,6 @@ page.setDefaultNavigationTimeout(60000);
       await page.screenshot({ path: join(output, `${surface}-${width}-${theme}.png`) });
       layouts += 1;
       if (surface === "weixin-connected" || surface === "weixin-offline") {
-        const disclosure = page.locator(".settings-disclosure").filter({has: page.getByText("单独交接的任务", {exact:true})});
-        await disclosure.waitFor();
-        if (!await disclosure.evaluate(element => element.open)) await disclosure.locator(":scope > summary").click();
         const sharedRow = page.locator(".weixin-channel__shared").last();
         if (await sharedRow.count()) await sharedRow.scrollIntoViewIfNeeded();
         await page.screenshot({ path: join(output, `${surface}-shared-${width}-${theme}.png`) });
@@ -253,7 +252,7 @@ page.setDefaultNavigationTimeout(60000);
       }
       if (surface === "weixin-connected") {
         await page.getByRole("button", { name: "撤销 准备发布说明 的单独交接授权" }).click();
-        await page.getByText("暂无单独交接的任务。").waitFor();
+        await page.getByRole("heading", { name: "单独交接的任务" }).waitFor({ state: "hidden" });
       }
       if (surface === "cloud-storage") {
         await page.getByRole("button", { name: "添加存储源" }).click();
@@ -282,7 +281,6 @@ page.setDefaultNavigationTimeout(60000);
   assert.equal(await page.getByRole("switch", { name: "使用记忆", exact: true }).isChecked(), false);
 
   await page.goto("http://127.0.0.1:1439/__ui-review?surface=notify-channels");
-  await page.getByRole("button", { name: /推送到其他应用/ }).click();
   await page.getByRole("button", { name: "添加渠道", exact: true }).click();
   await page.getByRole("textbox", { name: "通知渠道显示名" }).fill("测试渠道");
   await page.getByRole("textbox", { name: "Webhook URL" }).fill("https://example.com/webhook");
@@ -295,7 +293,7 @@ page.setDefaultNavigationTimeout(60000);
   await page.getByRole("textbox", { name: "WebDAV 地址" }).fill("https://example.com/dav");
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await page.getByRole("combobox", { name: "选择云存储源" }).selectOption({ label: "测试网盘" });
-  await page.getByText("浏览云端文件", { exact: true }).click();
+  await page.getByRole("heading", { name: "浏览云端文件", exact: true }).waitFor();
   await page.getByText("空目录", { exact: true }).waitFor();
 
   await page.goto("http://127.0.0.1:1439/__ui-review?surface=capabilities");

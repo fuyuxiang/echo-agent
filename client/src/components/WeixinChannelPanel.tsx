@@ -255,16 +255,13 @@ export function WeixinChannelPanel(_props: { onToast?: (message: string) => void
         </div>)}
         <button type="button" className="settings-btn settings-btn--primary" onClick={() => void saveWorkspaces()} disabled={busy || workspacesLoading || !!workspacesError || (selected.join("\0") === status.allowedWorkspaces.join("\0") && defaultWorkspace === (status.defaultWorkspace ?? status.allowedWorkspaces[0] ?? ""))}>保存访问范围</button>
       </section>
-      <SettingsDisclosure title="单独交接的任务" description={`${status.sharedSessions.length} 个任务 · 可单独撤销交接授权`}>
-      <section className="weixin-channel__card"><h3>交接授权</h3>
+      {status.sharedSessions.length > 0 && <section className="weixin-channel__card"><h3>单独交接的任务</h3>
         <p>撤销交接后，仍可通过已授权的工作区访问该任务。</p>
-        {status.sharedSessions.length === 0 && <p>暂无单独交接的任务。</p>}
         {status.sharedSessions.map((session) => <div className="weixin-channel__shared" key={session.sessionId}>
           <div><strong>{session.title}</strong><small>#{session.sessionId.slice(-8)}{session.cwd && ` · ${session.cwd}`}</small>{status.allowedWorkspaces.includes(session.cwd) && <small>所属工作区已授权，撤销交接后仍可访问</small>}</div>
           <button type="button" className="settings-btn" onClick={() => void revokeSession(session.sessionId)} disabled={busy} aria-label={`撤销 ${session.title} 的单独交接授权`}>撤销交接</button>
         </div>)}
-      </section>
-      </SettingsDisclosure>
+      </section>}
       <SettingsDisclosure title="连接详情" description="查看微信 Bot 标识和当前会话编号。">
         <p className="settings-hint">微信 Bot：{status.botId}</p>
         <p className="settings-hint">当前会话编号：{status.activeSession ?? "尚未选择"}</p>

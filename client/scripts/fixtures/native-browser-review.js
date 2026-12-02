@@ -70,24 +70,26 @@ window.__echoNativeBrowserReview = async ({ home, nonce } = {}) => {
     set(area, text); await wait(() => area.value === text, 'actual draft');
     (await wait(() => { const el = document.querySelector('.echo-composer button[aria-label="发送"]'); return visible(el) && !el.disabled ? el : null; }, 'actual send')).click();
   };
-  const browserSettings = async () => {
-    (await wait(() => document.querySelector('button[aria-label="设置"]'), 'settings entry')).click();
-    (await wait(() => [...document.querySelectorAll('.settings-navigation__item')]
-      .find(el => el.querySelector('.settings-navigation__label')?.textContent.trim() === '安全与权限'), 'security settings')).click();
-    const disclosure = await wait(() => document.querySelector('[data-setting-id="browser-data"]'), 'task browser settings');
-    if (!disclosure.open) disclosure.querySelector('summary').click();
-    const picker = await wait(() => disclosure.querySelector('select[aria-label="管理浏览器数据的任务"]'), 'browser task selection');
-    assert([...picker.options].some(option => option.value === sessionId), 'Owned browser task missing from settings');
-    if (picker.value !== sessionId) {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(picker, sessionId);
-      picker.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-    await wait(() => picker.value === sessionId && disclosure.querySelector('input[type="checkbox"]'), 'exact browser task settings loaded');
-    return disclosure;
+  const browserTools = async () => {
+    await own();
+    assert(document.querySelector(`[data-session-id="${CSS.escape(sessionId)}"] .sidebar__conv-select[aria-current="page"]`),
+      'Browser tools must belong to the owned session');
+    const expand = document.querySelector('button[aria-label="展开工作区"]');
+    if (visible(expand)) expand.click();
+    (await wait(() => [...document.querySelectorAll('#session-workspace [role="tab"]')]
+      .find(el => visible(el) && el.textContent.trim() === '网页'), 'browser workspace tab')).click();
+    const toggle = await wait(() => {
+      const el = document.querySelector('button[aria-label="网页工具"]'); return visible(el) ? el : null;
+    }, 'browser tools toggle');
+    if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
+    return wait(() => {
+      const controls = document.querySelector('.browser-preview__task-controls');
+      return visible(controls) && controls.querySelector('input[type="checkbox"]') ? controls : null;
+    }, 'current task browser controls');
   };
-  const closeSettings = async () => {
-    (await wait(() => document.querySelector('button[aria-label="关闭设置"]'), 'close browser settings')).click();
-    await wait(() => !document.querySelector('button[aria-label="关闭设置"]'), 'browser settings closed');
+  const closeBrowserTools = () => {
+    const toggle = document.querySelector('button[aria-label="网页工具"][aria-expanded="true"]');
+    if (visible(toggle)) toggle.click();
   };
   const handled = new Set(), handledApprovals = new Set();
   const allowedOperation = request => {
@@ -124,9 +126,8 @@ window.__echoNativeBrowserReview = async ({ home, nonce } = {}) => {
       'Unexpected question, trust or plan cannot be approved by this journey');
     for (const request of pending.permissions ?? []) {
       if (handled.has(request.requestId)) continue;
-      // Generic chat permission cards are behind the settings modal. Handle
-      // those only after closing it, through the visible production card.
-      if (document.querySelector('button[aria-label="关闭设置"]')) continue;
+      // Handle the agent's first tool only after the network approval stage.
+      if (desired === 'private-network') continue;
       const operation = allowedOperation(request);
       if (!operation) { await call('agent_resolve_permission', { requestId: request.requestId, optionId: null, cancelled: true });
         let raw = request.rawInput;
@@ -157,7 +158,7 @@ window.__echoNativeBrowserReview = async ({ home, nonce } = {}) => {
         } else assert(desired === 'reject-delete' && approval.tool === 'browser_click' && target === '删除本次测试记录', 'Unexpected action denied');
       }
       const card = document.querySelector(desired === 'private-network'
-        ? '.browser-task-settings .perm-inline[data-approval-source="automation"]'
+        ? '.browser-preview__task-controls .perm-inline[data-approval-source="automation"]'
         : '.chatview .perm-inline[data-approval-source="automation"]'), action = button(card, accept ? '允许一次' : '拒绝');
       if (!visible(card) || !action) continue;
       assert(card.textContent.includes(approval.title), 'Rendered safety card does not match native request');
@@ -215,6 +216,12 @@ window.__echoNativeBrowserReview = async ({ home, nonce } = {}) => {
       const stat = await call('path_stat', { path: scope.cwd, cwd: scope.cwd });
       assert(stat.exists && stat.kind === 'directory' && stat.absolute === scope.cwd, 'Workspace not canonical');
       const capability = await call('automation_capabilities'); assert(capability.browser.available === true, 'No actual controlled browser');
+      if (scope.phase === 'first-launch') {
+        assert(capability.operationsEnabled === false, 'Browser and computer operations must start off');
+        assert((await call('automation_set_enabled', { enabled: true })).operationsEnabled === true, 'Failed to enable operations in the isolated review');
+      } else {
+        assert(capability.operationsEnabled === true, 'Operation preference did not persist on restart');
+      }
       return { capability, cwd: scope.cwd, pid: context.pid };
     });
     await listen('agent://complete', ({ payload }) => completions.push(payload));
@@ -292,12 +299,12 @@ window.__echoNativeBrowserReview = async ({ home, nonce } = {}) => {
         return { ...state, mcp: { name: server.name, status: server.status, live: server.live, tools: server.tools.map(tool => tool.name) } };
       });
       await stage('browser-network-consent-ui', async () => {
-        desired = 'private-network'; const settings = await browserSettings();
-        const checkbox = await wait(() => settings.querySelector('input[type="checkbox"]'), 'actual private network checkbox');
+        desired = 'private-network'; const controls = await browserTools();
+        const checkbox = await wait(() => controls.querySelector('input[type="checkbox"]'), 'actual private network checkbox');
         assert(!checkbox.checked, 'Consent starts unchecked'); checkbox.click();
         await wait(async () => { await service(); return (await call('automation_status', { sessionId })).allowPrivateNetwork; }, 'real safety approval then network enable');
         assert(report.approvals.some(item => item.action === 'automation_set_private_network' && item.approved), 'No real network confirmation');
-        await closeSettings(); return { confirmedViaUi: true, selectedTask: sessionId, via: 'security task browser settings' };
+        closeBrowserTools(); return { confirmedViaUi: true, selectedTask: sessionId, via: 'current task browser tools' };
       });
       await stage('browser-submit-download-model', async () => {
         desired = 'submit-download';
@@ -329,15 +336,15 @@ window.__echoNativeBrowserReview = async ({ home, nonce } = {}) => {
         return { paused, resumedViaUi: true, via: 'production Composer pause and continuation', resumed };
       });
       await stage('browser-clear-data-ui', async () => {
-        const settings = await browserSettings();
-        (await wait(() => button(settings, '清除浏览器数据'), 'real clear browser')).click();
+        const controls = await browserTools();
+        (await wait(() => button(controls, '清除任务浏览器数据'), 'real clear browser')).click();
         const dialog = await wait(() => [...document.querySelectorAll('[role="alertdialog"]')].find(el => visible(el) && el.textContent.includes('清除该任务的浏览器数据')), 'real clear confirmation');
         button(dialog, '取消')?.click();
         assert((await call('automation_status', { sessionId })).browserHasData, 'Cancel removed browser data');
-        (await wait(() => button(settings, '清除浏览器数据'), 'clear retry')).click();
+        (await wait(() => button(controls, '清除任务浏览器数据'), 'clear retry')).click();
         (await wait(() => button([...document.querySelectorAll('[role="alertdialog"]')].find(el => visible(el) && el.textContent.includes('清除该任务的浏览器数据')), '清除数据'), 'explicit clear data')).click();
         const state = await wait(async () => { const s = await call('automation_status', { sessionId }); return s.paused && !s.browserRunning && !s.browserHasData ? s : null; }, 'actual profile removal + paused');
-        await closeSettings(); return { state, cancelPreservedProfile: true, clearConfirmedViaUi: true, selectedTask: sessionId };
+        closeBrowserTools(); return { state, cancelPreservedProfile: true, clearConfirmedViaUi: true, selectedTask: sessionId };
       });
     }
   } catch (error) { report.errors.push(String(error?.message || error).slice(0, 2000)); }

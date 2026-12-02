@@ -24,6 +24,7 @@ window.__echoDesktopControlsJourney = async ({home,cwd,modelId='echoagent-review
   try {
     report.context=await invoke('desktop_review_context');
     if(report.context.home!==home)throw Error('isolated home mismatch');
+    await invoke('automation_set_enabled',{enabled:true});
     await wait(async()=>{const s=await invoke('agent_auth_status');return s.ready&&s.runtimeReady&&s.synchronized;},'Runtime ready');
     const existing=(await invoke('agent_list_all_sessions',{includeArchived:true})).filter(s=>!s.hidden);
     if(existing.length>1||existing.some(s=>s.cwd!==cwd))throw Error('Refuse unrelated existing session data');

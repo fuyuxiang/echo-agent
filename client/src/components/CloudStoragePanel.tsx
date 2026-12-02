@@ -1,5 +1,4 @@
 import { Select } from "@/components/Select";
-import { SettingsDisclosure } from "./SettingsDisclosure";
 /**
  * 云存储浏览面板 —— 腾讯 Drive/文档 替代的 UI。
  *
@@ -514,7 +513,8 @@ export function CloudStoragePanel({ onToast, onUnsavedChange }: {
       {selectedProvider && !selectedEnabled && (
         <div className="storage-panel__empty">存储源已停用，可在配置中重新启用。</div>
       )}
-      {selectedEnabled && <SettingsDisclosure title="浏览云端文件" description="查看目录并管理文件。" defaultOpen={Boolean(preview || browseError)}>
+      {selectedEnabled && <section className="storage-panel__browser">
+      <h3 className="settings-group__title storage-panel__browser-title">浏览云端文件</h3>
       {/* 面包屑 */}
       {selectedProvider && selectedEnabled && (
         <div className="storage-panel__breadcrumb">
@@ -588,7 +588,7 @@ export function CloudStoragePanel({ onToast, onUnsavedChange }: {
           <textarea className="form-control" value={preview.content} onChange={(event) => setPreview({ ...preview, content: event.target.value })} aria-label={`编辑 ${preview.name}`} />
         </div>
       )}
-      </SettingsDisclosure>}
+      </section>}
       {dialog}
     </div>
   );

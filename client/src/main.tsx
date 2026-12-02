@@ -4,15 +4,15 @@ import { restoreUiBeforeBootstrap } from "./lib/backup-client";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { GlobalTooltip } from "./components/GlobalTooltip";
 import { initializeTheme } from "./components/ThemeProvider";
-import { handleDesktopContextMenu } from "./lib/desktop-context-menu";
+import { installDesktopContextMenu } from "./lib/desktop-context-menu";
 import { applyFontSize, readFontSize } from "./lib/font-size";
 import { startRendererHealth } from "./lib/renderer-recovery";
 
 import "./styles/index.css";
 
 if (isTauri()) {
-  document.addEventListener("contextmenu", handleDesktopContextMenu);
-  import.meta.hot?.dispose(() => document.removeEventListener("contextmenu", handleDesktopContextMenu));
+  const uninstall = installDesktopContextMenu();
+  import.meta.hot?.dispose(uninstall);
 }
 
 async function bootstrap() {

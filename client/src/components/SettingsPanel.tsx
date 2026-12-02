@@ -2,6 +2,9 @@ import type { SessionHistoryControls } from "@/lib/types";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Settings as SettingsIcon,
+  ArrowLeft,
+  ChevronRight,
+  Keyboard,
   SlidersHorizontal,
   Brain,
   Cpu,
@@ -11,18 +14,17 @@ import {
   HelpCircle,
   X,
   Cloud,
-  Bell,
   MessageCircle,
+  Bell,
   type LucideIcon,
 } from "lucide-react";
 import {
   SettingsSection,
-  AgentSettingsPanel,
   GeneralSettingsPanel,
   HelpSettingsPanel,
   NotificationCenterSettingsPanel,
   SecuritySettingsPanel,
-  ShortcutsSettingsPanel,
+  AgentSettingsPanel,
 } from "./SettingsSections";
 import { UsageQuotaPanel } from "./UsageQuotaPanel";
 import { ModelConnectionsPanel } from "./ModelConnectionsPanel";
@@ -37,17 +39,9 @@ import { useAppDialog } from "./AppDialog";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { SettingsDraftContext, type SettingsDraftState } from "@/lib/settings-drafts";
 import { SettingsSearch } from "./SettingsSearch";
-
-/**
- * EchoAgent-style Settings dialog.
- *
- * Full-screen overlay → centered `.settings-modal` with grouped navigation and
- * a right panel backed by real runtime, config,
- * notification, memory, security, data and appearance settings.
- *
- * The 模型 section delegates to a source-aware connection manager that keeps
- * organization-managed configuration separate from personal API connections.
- */
+import { Button } from "./Button";
+import { KeyboardShortcutsPanel } from "./KeyboardShortcutsPanel";
+import { friendlyError } from "@/lib/error-format";
 
 export type SettingsSectionId =
   | "agent-mail"
@@ -67,7 +61,7 @@ export type SettingsSectionId =
   | "security"
   | "help";
 
-export type SettingsDirectTarget = "background" | "local-retrieval" | "legacy-workspace" | "ui-recovery";
+export type SettingsDirectTarget = "background" | "local-retrieval" | "legacy-workspace" | "ui-recovery" | "automation-control";
 
 interface NavItem {
   id: SettingsSectionId;
@@ -80,57 +74,10 @@ interface NavGroup {
   items: NavItem[];
 }
 
-const GENERAL_VIEWS: Array<[SettingsSectionId, string]> = [
-  ["general", "常用偏好"], ["shortcuts", "快捷键"],
-];
-const NOTIFICATION_VIEWS: Array<[SettingsSectionId, string]> = [
-  ["notify-channels", "通知设置"], ["agent-mail", "通知记录"],
-];
-const DATA_VIEWS: Array<[SettingsSectionId, string]> = [
-  ["data", "本机数据"], ["archived", "已归档会话"],
-];
-
-// Keep callers of historical IDs working without maintaining duplicate views.
-function normalizeSection(section: SettingsSectionId): SettingsSectionId {
-  if (section === "personalize") return "general";
-  if (section === "personal-memory") return "memory";
-  return section;
-}
-
-function isActiveNavItem(active: SettingsSectionId, item: SettingsSectionId): boolean {
-  if (item === "agent-mail" || item === "notify-channels") return active === "agent-mail" || active === "notify-channels";
-  if (item === "general") return GENERAL_VIEWS.some(([id]) => id === active);
-  if (item === "data") return active === "data" || active === "archived";
-  return active === item;
-}
-
-function SettingsViewTabs({
-  label,
-  items,
-  active,
-  onSelect,
-}: {
-  label: string;
-  items: Array<[SettingsSectionId, string]>;
-  active: SettingsSectionId;
-  onSelect: (section: SettingsSectionId) => void;
-}) {
-  return (
-    <div className="settings-view-tabs__sticky">
-      <div className="settings-view-tabs" role="group" aria-label={label}>
-        {items.map(([id, title]) => (
-          <button key={id} type="button" aria-pressed={active === id}
-            className={`settings-view-tabs__item${active === id ? " settings-view-tabs__item--active" : ""}`}
-            onClick={() => onSelect(id)}>{title}</button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 const NAV_GROUPS: NavGroup[] = [
   { label: "偏好", items: [
     { id: "general", label: "通用", icon: SettingsIcon },
+    { id: "shortcuts", label: "快捷键", icon: Keyboard },
     { id: "notify-channels", label: "通知", icon: Bell },
   ] },
   { label: "智能体", items: [
@@ -150,11 +97,18 @@ const NAV_GROUPS: NavGroup[] = [
   ] },
 ];
 
-function settingsSectionTitle(section: SettingsSectionId): string {
-  const subview = [...GENERAL_VIEWS, ...NOTIFICATION_VIEWS, ...DATA_VIEWS]
-    .find(([id]) => id === section);
-  return subview?.[1] ?? NAV_GROUPS.flatMap(group => group.items)
-    .find(item => item.id === section)?.label ?? "设置";
+const PARENT_SECTIONS: Partial<Record<SettingsSectionId, SettingsSectionId>> = {
+  "agent-mail": "notify-channels",
+  archived: "data",
+};
+
+// External callers can keep using the historical section IDs.
+function resolveSection(section: SettingsSectionId, target?: string): { section: SettingsSectionId; target?: string } {
+  switch (section) {
+    case "personalize": return { section: "general", target };
+    case "personal-memory": return { section: "memory", target };
+    default: return { section, target };
+  }
 }
 
 export function SettingsPanel({
@@ -195,7 +149,7 @@ export function SettingsPanel({
   onOpenOrganization?: () => void;
   onToast?: (message: string) => void;
 }) {
-  const [active, setActive] = useState<SettingsSectionId>(() => normalizeSection(initialSection));
+  const [active, setActive] = useState<SettingsSectionId>(() => resolveSection(initialSection).section);
   const [cloudDirty, setCloudDirty] = useState(false);
   const [memoryDirty, setMemoryDirty] = useState(false);
   const [memoryBusy, setMemoryBusy] = useState(false);
@@ -213,10 +167,13 @@ export function SettingsPanel({
   useEffect(() => {
     if (!draftBusy && !memoryBusy) setLeaveFeedback("");
   }, [draftBusy, memoryBusy]);
-  const [searchTarget, setSearchTarget] = useState<{ target?: string } | null>(
-    () => initialTarget ? { target: initialTarget } : null,
+  const [navigationTarget, setNavigationTarget] = useState<{ target?: string; page?: boolean } | null>(
+    () => {
+      const { target } = resolveSection(initialSection, initialTarget);
+      return target ? { target } : null;
+    },
   );
-  const legacyRequested = searchTarget?.target === "legacy-workspace";
+  const legacyRequested = navigationTarget?.target === "legacy-workspace";
   const panelRef = useRef<HTMLDivElement>(null);
   const { requestConfirmation, dialog } = useAppDialog();
   const confirmLeave = (action: () => void) => {
@@ -245,14 +202,15 @@ export function SettingsPanel({
       action: () => { if (!isBusy()) action(); },
     });
   };
-  const selectSection = (section: SettingsSectionId, modelId?: string, target?: SettingsDirectTarget) => {
-    const next = normalizeSection(section);
-    if (next !== active || next === "memory" || next === "model" || target || legacyRequested) confirmLeave(() => {
+  const selectSection = (section: SettingsSectionId, modelId?: string, target?: SettingsDirectTarget, focusPage = false) => {
+    const requested = resolveSection(section, target);
+    const next = requested.section;
+    if (next !== active || next === "memory" || next === "model" || requested.target || legacyRequested) confirmLeave(() => {
       setModelTargetId(next === "model" ? modelId : undefined);
       if (next === "model" && !modelId) setModelResetRequest(value => value + 1);
       if (next === "memory" && next === active) setMemoryEntry(value => value + 1);
       setActive(next);
-      setSearchTarget(target ? { target } : null);
+      setNavigationTarget(focusPage ? { page: true } : requested.target ? { target: requested.target } : null);
     });
   };
   const requestClose = () => confirmLeave(onClose);
@@ -269,16 +227,36 @@ export function SettingsPanel({
   useEffect(() => {
     if (open) {
       if (wasOpen.current) selectRequested.current(initialSection, initialModelId, initialTarget);
-      else { setActive(normalizeSection(initialSection)); setModelTargetId(initialModelId); setSearchTarget(initialTarget ? { target: initialTarget } : null); setLeaveFeedback(""); }
+      else {
+        const { section, target } = resolveSection(initialSection, initialTarget);
+        setActive(section);
+        setModelTargetId(initialModelId);
+        setNavigationTarget(target ? { target } : null);
+        setLeaveFeedback("");
+      }
     }
     wasOpen.current = open;
   }, [initialSection, initialModelId, initialTarget, open]);
 
   useEffect(() => {
-    if (!searchTarget || !open) return;
+    if (!navigationTarget || !open) return;
     const panel = panelRef.current;
-    const target = searchTarget.target ? panel?.querySelector<HTMLElement>(`[data-setting-id="${searchTarget.target}"]`) : panel?.querySelector<HTMLElement>(".settings-section__header, .model-connections__header, .personal-memory__header") ?? panel;
-    if (!target) return;
+    const target = navigationTarget.target && panel?.querySelector<HTMLElement>(`[data-setting-id="${navigationTarget.target}"]`);
+    if (!target) {
+      const frame = requestAnimationFrame(() => {
+        const search = modalRef.current?.querySelector<HTMLInputElement>(".settings-search input");
+        if (!navigationTarget.page && search?.value.trim()) return;
+        const entry = navigationTarget.page && panel?.querySelector<HTMLElement>("[data-settings-page-focus]");
+        const heading = panel?.querySelector<HTMLElement>("h2");
+        if (entry) entry.focus({ preventScroll: true });
+        else if (heading) {
+          if (panel) panel.scrollTop = 0;
+          heading.tabIndex = -1;
+          heading.focus({ preventScroll: true });
+        }
+      });
+      return () => cancelAnimationFrame(frame);
+    }
     // Opening summaries through their normal interaction preserves controlled
     // disclosure state and mounts any lazily rendered secondary content.
     const ancestors: HTMLDetailsElement[] = [];
@@ -293,7 +271,8 @@ export function SettingsPanel({
       const search = modalRef.current?.querySelector<HTMLInputElement>(".settings-search input");
       if (search?.value.trim()) return;
       target.scrollIntoView?.({ block: "center" });
-      const control = target.querySelector<HTMLElement>("summary, button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), h2")
+      const control = target.querySelector<HTMLElement>("[data-settings-focus]:not(:disabled)")
+        ?? target.querySelector<HTMLElement>("summary, button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), h2")
         ?? target.querySelector<HTMLElement>("h3");
       const focusTarget = control ?? target;
       if (!focusTarget.matches("button,input,select,textarea,summary")) focusTarget.tabIndex = -1;
@@ -302,9 +281,17 @@ export function SettingsPanel({
     });
     const timer = window.setTimeout(() => target.classList.remove("settings-search-highlight"), 3000);
     return () => { cancelAnimationFrame(frame); clearTimeout(timer); target.classList.remove("settings-search-highlight"); };
-  }, [searchTarget, active, open]);
+  }, [navigationTarget, active, open]);
 
   if (!open) return null;
+
+  const category = PARENT_SECTIONS[active] ?? active;
+  const openPage = (section: SettingsSectionId) => selectSection(section, undefined, undefined, true);
+  const back = category !== active ? (
+    <Button className="settings-page-back" size="compact" variant="ghost" data-settings-page-focus onClick={() => openPage(category)}>
+      <ArrowLeft size={14} aria-hidden="true" />返回{active === "agent-mail" ? "通知" : "数据管理"}
+    </Button>
+  ) : undefined;
 
   return (
     <SettingsDraftContext.Provider value={reportDraft}>
@@ -333,10 +320,11 @@ export function SettingsPanel({
                         <button
                           className={
                             "settings-navigation__item" +
-                            (isActiveNavItem(active, item.id) ? " settings-navigation__item--active" : "")
+                            (category === item.id ? " settings-navigation__item--active" : "")
                           }
+                          type="button"
                           onClick={() => selectSection(item.id)}
-                          aria-current={isActiveNavItem(active, item.id) ? "page" : undefined}
+                          aria-current={category === item.id ? "page" : undefined}
                         >
                           <span className="settings-navigation__icon">
                             <Icon size={17} strokeWidth={1.75} />
@@ -358,21 +346,18 @@ export function SettingsPanel({
         </nav>
 
         <div className="settings-modal__content">
-          <div className={`settings-modal__toolbar${active === "model" ? " settings-modal__toolbar--actions-only" : ""}`}>
-            {active !== "model" && <div className="settings-modal__location" aria-label="当前设置页">
-              <strong title={settingsSectionTitle(active)}>{settingsSectionTitle(active)}</strong>
-            </div>}
+          <div className="settings-modal__toolbar">
             <SettingsSearch onSelect={(entry, onSelected) => {
               const navigate = () => {
-                const section = normalizeSection(entry.section);
+                const { section, target } = resolveSection(entry.section, entry.target);
                 setModelTargetId(undefined);
                 if (section === "memory") setMemoryEntry(value => value + 1);
                 if (section === "model") setModelResetRequest(value => value + 1);
                 setActive(section);
-                setSearchTarget({ target: entry.target });
+                setNavigationTarget({ target });
                 onSelected();
               };
-              if (normalizeSection(entry.section) === active && active !== "memory" && active !== "model") navigate();
+              if (resolveSection(entry.section).section === active && active !== "memory" && active !== "model") navigate();
               else confirmLeave(navigate);
             }} />
             <button
@@ -387,29 +372,28 @@ export function SettingsPanel({
             </button>
           </div>
           {leaveFeedback && <p className="settings-navigation-feedback" role="status">{leaveFeedback}</p>}
-          <div className={`settings-modal__panel${active === "model" ? " settings-modal__panel--model" : ""}`} ref={panelRef} tabIndex={-1}>
+          <div className={`settings-modal__panel${active === "model" ? " settings-modal__panel--model" : ""}`} key={active} ref={panelRef} tabIndex={-1}>
             {active === "model" ? (
-              <ModelConnectionsPanel resetRequest={modelResetRequest} onModelsChanged={onModelsChanged} initialModelId={modelTargetId} onOpenOrganization={onOpenOrganization ? () => confirmLeave(onOpenOrganization) : undefined} />
-            ) : active === "shortcuts" ? (
-              <div className="settings-subview">
-                <SettingsViewTabs label="通用视图" items={GENERAL_VIEWS} active={active} onSelect={selectSection} />
-                <ShortcutsSettingsPanel />
-              </div>
+              <ModelConnectionsPanel resetRequest={modelResetRequest} onModelsChanged={onModelsChanged}
+                initialModelId={modelTargetId}
+                onOpenOrganization={onOpenOrganization ? () => confirmLeave(onOpenOrganization) : undefined} />
             ) : active === "memory" ? (
               <div className="settings-subview settings-personal-memory">
-                <PersonalMemoryPanel key={memoryEntry} initialView={searchTarget?.target === "local-retrieval" ? "support" : searchTarget?.target === "memory-management" ? "manage" : "overview"} cwd={cwd} sessionId={sessionId} onToast={onToast} onOpenSession={onOpenSession} onUnsavedChange={setMemoryDirty} onBusyChange={setMemoryBusy} />
+                <PersonalMemoryPanel key={memoryEntry} initialView={navigationTarget?.target === "local-retrieval" ? "support" : navigationTarget?.target === "memory-management" ? "manage" : "overview"} cwd={cwd} sessionId={sessionId} onToast={onToast} onOpenSession={onOpenSession} onUnsavedChange={setMemoryDirty} onBusyChange={setMemoryBusy} />
               </div>
             ) : active === "help" ? (
               <HelpSettingsPanel />
             ) : active === "security" ? (
-              <SecuritySettingsPanel />
+              <SecuritySettingsPanel onOpenTask={onOpenSession ? id => confirmLeave(() => {
+                void Promise.resolve().then(() => onOpenSession(id)).then(onClose)
+                  .catch(error => onToast?.(`无法打开任务：${friendlyError(error)}`));
+              }) : undefined} />
             ) : active === "data" ? (
-              <DataSettingsPanel navigation={<SettingsViewTabs label="数据视图" items={DATA_VIEWS} active={active} onSelect={selectSection} />}
-                recoveryRequested={searchTarget?.target === "ui-recovery"}
-                legacyRequested={legacyRequested} />
+              <DataSettingsPanel actions={<Button size="compact" data-settings-page-focus onClick={() => openPage("archived")}>已归档会话<ChevronRight size={14} aria-hidden="true" /></Button>}
+                recoveryRequested={navigationTarget?.target === "ui-recovery"} legacyRequested={legacyRequested} />
             ) : active === "archived" ? (
               <ArchivedSessionsSettingsPanel
-                navigation={<SettingsViewTabs label="数据视图" items={DATA_VIEWS} active={active} onSelect={selectSection} />}
+                back={back}
                 onRestoreSession={onRestoreSession}
                 sessionHistory={sessionHistory}
                 onDeleteSession={onDeleteSession}
@@ -420,23 +404,24 @@ export function SettingsPanel({
             ) : active === "usage" ? (
               <SettingsSection title="模型用量" desc="费用以服务商账单为准。"><UsageQuotaPanel /></SettingsSection>
             ) : active === "notify-channels" ? (
-              <SettingsSection title="通知设置" navigation={<SettingsViewTabs label="通知视图" items={NOTIFICATION_VIEWS} active={active} onSelect={selectSection} />}><NotifyChannelsPanel onToast={onToast} sessionId={sessionId} onOpenWeixin={() => selectSection("weixin-channel")} /></SettingsSection>
+              <SettingsSection title="通知设置"
+                actions={<Button size="compact" data-settings-page-focus onClick={() => openPage("agent-mail")}>通知记录<ChevronRight size={14} aria-hidden="true" /></Button>}>
+                <NotifyChannelsPanel onToast={onToast} />
+              </SettingsSection>
             ) : active === "weixin-channel" ? (
-              <SettingsSection title="微信连接" desc="在微信继续任务时，电脑需联网且 EchoPilot 正在运行。"><WeixinChannelPanel onToast={onToast} /></SettingsSection>
+              <SettingsSection title="微信连接" desc="在微信继续任务时，电脑需联网且 EchoAgent 正在运行。"><WeixinChannelPanel onToast={onToast} /></SettingsSection>
             ) : active === "cloud-storage" ? (
               <SettingsSection title="云存储" desc="连接 WebDAV 浏览和传输文件，仅在手动操作时上传本地资料。"><CloudStoragePanel onToast={onToast} onUnsavedChange={setCloudDirty} /></SettingsSection>
             ) : active === "general" ? (
-              <div className="settings-subview">
-                <SettingsViewTabs label="通用视图" items={GENERAL_VIEWS} active={active} onSelect={selectSection} />
-                <GeneralSettingsPanel />
-              </div>
+              <GeneralSettingsPanel />
+            ) : active === "shortcuts" ? (
+              <KeyboardShortcutsPanel />
             ) : active === "agent-settings" ? (
-              <AgentSettingsPanel />
+              <SettingsSection title="高级设置" desc="重新加载配置，或调整需要单独保存的运行参数和监控。">
+                <AgentSettingsPanel />
+              </SettingsSection>
             ) : active === "agent-mail" ? (
-              <div className="settings-subview">
-                <SettingsViewTabs label="通知视图" items={NOTIFICATION_VIEWS} active={active} onSelect={selectSection} />
-                <NotificationCenterSettingsPanel onOpenSession={onOpenSession} onOpenAutomation={onOpenAutomation} onToast={onToast} onClose={onClose} />
-              </div>
+              <NotificationCenterSettingsPanel back={back} onOpenSession={onOpenSession} onOpenAutomation={onOpenAutomation} onToast={onToast} onClose={onClose} />
             ) : null}
           </div>
         </div>

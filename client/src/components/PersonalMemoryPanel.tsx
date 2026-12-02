@@ -1,6 +1,6 @@
 import { Select } from "@/components/Select";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { ArrowLeft, Brain, Check, ChevronDown, ChevronRight, Copy, Download, LockKeyhole, Pencil, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, Brain, Check, ChevronDown, ChevronRight, Copy, Download, Pencil, Search, Trash2 } from "lucide-react";
 import { ActionMenu } from "./ActionMenu";
 import { Button, IconButton } from "./Button";
 import { LocalRetrievalModels } from "./LocalRetrievalModels";
@@ -199,7 +199,7 @@ export function PersonalMemoryPanel({ cwd, sessionId, initialView = "overview", 
   const title = { overview: "记忆", manage: "管理记忆", history: "历史记录", support: "记忆状态与排查", documents: "原有记忆文档" }[view];
 
   return <section ref={panelRef} className={`personal-memory personal-memory--${view}`} aria-label="个人记忆管理">
-    {view !== "overview" && <Button size="compact" variant="ghost" className="personal-memory__back" disabled={locked} onClick={() => navigate(view === "manage" ? "overview" : "manage")}><ArrowLeft size={14} />{view === "manage" ? "返回记忆设置" : "返回管理记忆"}</Button>}
+    {view !== "overview" && <Button size="compact" variant="ghost" className="personal-memory__back" disabled={locked} onClick={() => navigate(view === "manage" || view === "support" ? "overview" : "manage")}><ArrowLeft size={14} />{view === "manage" || view === "support" ? "返回记忆设置" : "返回管理记忆"}</Button>}
     <header className="personal-memory__header" data-setting-id={view === "support" ? "local-retrieval" : view === "manage" ? "memory-management" : undefined}>
       <PageHeading title={title} level={2} description={view === "manage" ? "查看和调整已保存的记忆。" : view === "history" ? "已完成、过期或忘记的记忆不再自动使用。" : undefined} />
       {view === "manage" && <ActionMenu label="更多" menuLabel="记忆操作" resetKey={cwd} busy={locked || !!draft || importing} menuZIndex="var(--echo-layer-dialog-popover)" triggerClassName="settings-btn personal-memory__more" trigger={<>更多<ChevronDown size={14} /></>}>
@@ -210,18 +210,20 @@ export function PersonalMemoryPanel({ cwd, sessionId, initialView = "overview", 
           <button type="button" role="menuitem" className="topbar-actions__item" disabled={loading} onClick={() => { close(); beginEdit({ scope: "global", kind: "user", key: "", content: "", pinned: true, validUntil: null }); }}>添加记忆</button>
           {records.some(record => !active(record)) && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); navigate("history"); }}>历史记录</button>}
           <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); navigate("documents"); }}>原有记忆文档</button>
-          <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); navigate("support"); }}>记忆状态与排查</button>
         </>}
       </ActionMenu>}
     </header>
 
-    {view === "overview" ? <>
+    {view === "overview" ? (
       <div className="personal-memory__preferences">
         <MemorySettingsPanel compact onBusyChange={setSettingsBusy} onConfigChange={onConfigChange} />
         <div className="personal-memory__manage-entry"><div><p className="personal-memory__entry-title">管理已保存的记忆</p><p className="personal-memory__entry-description">可更正或忘记已保存的内容。</p></div><Button size="compact" disabled={locked} onClick={() => navigate("manage")}>管理<ChevronRight size={14} /></Button></div>
+        <div className="personal-memory__manage-entry">
+          <div><p className="personal-memory__entry-title">整理与检索</p><p className="personal-memory__entry-description">查看整理记录，维护本地检索模型。</p></div>
+          <Button size="compact" disabled={locked} onClick={() => navigate("support")}>查看状态与维护<ChevronRight size={14} aria-hidden="true" /></Button>
+        </div>
       </div>
-      <p className="personal-memory__privacy"><LockKeyhole size={14} aria-hidden="true" />记忆保存在本机，自动整理会使用已配置的模型服务。</p>
-    </> : <>
+    ) : <>
       {error && <div className="panel-inline-error" role="alert"><span>{error}</span><Button size="compact" disabled={locked} onClick={() => void reload()}>重新加载</Button></div>}
       {(view === "manage" || view === "history") && <>
         {importing && <section className="personal-memory__import personal-memory__editor" aria-label="导入记忆">

@@ -135,6 +135,7 @@ import { IS_MACOS, IS_WINDOWS } from "./lib/platform";
 import { friendlyError, isTaskWorkspaceError } from "./lib/error-format";
 import { applySessionScopedFailure } from "./lib/session-scoped-failure";
 import { isGlobalShortcutBlocked } from "./lib/keyboard-scope";
+import { matchesShortcut } from "./lib/keyboard-shortcuts";
 import { useModalPresence } from "./lib/use-modal-focus";
 import { useAppDialog } from "./components/AppDialog";
 import { confirmAutomationEditorExit } from "./stores/automation-editor-store";
@@ -2424,24 +2425,23 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   // Shift+Enter, slash and @ behavior stays scoped to the input component.
   useEffect(() => {
     const onShortcut = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.repeat) return;
+      if (event.repeat || event.defaultPrevented) return;
       // A modal owns the keyboard while it is open. This also covers dialogs
       // mounted inside ChatView (for example message feedback), not just Shell
       // state, and prevents shortcuts from mutating content behind an overlay.
       if (isGlobalShortcutBlocked()) return;
-      const key = event.key.toLowerCase();
-      if (key === "n") {
+      if (matchesShortcut("newTask", event)) {
         event.preventDefault();
         setSettingsOpen(false);
         setSearchOpen(false);
         handleNewSession();
-      } else if (key === "k") {
+      } else if (matchesShortcut("search", event)) {
         event.preventDefault();
         openSearch();
-      } else if (event.key === ",") {
+      } else if (matchesShortcut("settings", event)) {
         event.preventDefault();
         openSettings("general");
-      } else if (key === "b") {
+      } else if (matchesShortcut("sidebar", event)) {
         event.preventDefault();
         setSidebarCollapsed((value) => !value);
       }
@@ -3602,7 +3602,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   draftOnly={sessionNotReady}
                   sessionRestoreError={sessionRestoreError}
                   onRetrySessionRestore={() => { void handleSelectSession(currentSessionId, activeSessionCwd, true); }}
-                  onOpenSecuritySettings={() => openSettings("security")}
+                  onOpenSecuritySettings={() => openSettings("security", "automation-control")}
                   modelId={activeSessionModelId}
                   modelLoading={sessionLoading || modelSwitching}
                   models={models}

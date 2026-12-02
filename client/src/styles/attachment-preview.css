@@ -79,7 +79,7 @@
 }
 .composer-attachments__remove:hover { background: var(--echo-bg-active); color: var(--echo-text-strong); }
 .composer-attachments__preview:focus-visible, .composer-attachments__remove:focus-visible,
-.attachment-preview button:focus-visible { outline: 2px solid var(--echo-brand); outline-offset: 2px; }
+.attachment-preview button:not(:where(.context-menu__item)):focus-visible { outline: 2px solid var(--echo-brand); outline-offset: 2px; }
 .msg__attachment-item { position: relative; }
 .msg__attachment-item > .composer-attachments__remove { position: absolute; inset: 4px 4px auto auto; background: var(--echo-surface-raised); }
 .attachment-preview-overlay {
@@ -113,7 +113,7 @@
 .attachment-preview__identity { display: flex; flex: 1; flex-direction: column; gap: 5px; min-width: 0; }
 .attachment-preview__title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 0.875rem; font-weight: 500; }
 .attachment-preview__kind, .attachment-preview__hint { font-size: 0.75rem; color: var(--echo-text-medium); }
-.attachment-preview button {
+.attachment-preview button:not(:where(.context-menu__item)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -128,8 +128,8 @@
   font-size: 0.75rem;
   cursor: pointer;
 }
-.attachment-preview button:hover:not(:disabled) { background: var(--echo-bg-hover); }
-.attachment-preview button:disabled { opacity: 0.45; cursor: default; }
+.attachment-preview button:not(:where(.context-menu__item)):hover:not(:disabled) { background: var(--echo-bg-hover); }
+.attachment-preview button:not(:where(.context-menu__item)):disabled { opacity: 0.45; cursor: default; }
 .attachment-preview__navigation { display: flex; align-items: center; flex-shrink: 0; gap: 6px; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 .attachment-preview .attachment-preview__close { border-color: transparent; padding: 6px; }
 .attachment-preview__body { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; }

@@ -1,6 +1,5 @@
 import { Select } from "@/components/Select";
 import { modelDisplayName, modelSourceLabel } from "@/lib/model-presentation";
-import { SettingsDisclosure } from "./SettingsDisclosure";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Download, RefreshCw, Trash2 } from "lucide-react";
 import { exportTextFile } from "@/lib/agent-client";
@@ -88,6 +87,7 @@ export function UsageQuotaPanel() {
   const [period, setPeriod] = useState<Period>("daily");
   const [rateDrafts, setRateDrafts] = useState<Record<string, RateDraft>>({});
   const [message, setMessage] = useState<string | null>(null);
+  const [rateMessage, setRateMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { requestConfirmation, dialog } = useAppDialog();
   const projects = useProjectsStore(state => state.projects);
@@ -155,6 +155,14 @@ export function UsageQuotaPanel() {
     if (syncPeriod) setPeriod(next.period);
   };
 
+  const changeRate = (modelId: string, key: keyof RateDraft, value: string) => {
+    setRateMessage(null);
+    setRateDrafts(current => ({
+      ...current,
+      [modelId]: { ...(current[modelId] ?? { prompt: "", completion: "" }), [key]: value },
+    }));
+  };
+
   const saveRates = () => {
     const rates: NonNullable<QuotaConfig["rates"]> = {};
     for (const [modelId, draft] of Object.entries(rateDrafts)) {
@@ -169,7 +177,7 @@ export function UsageQuotaPanel() {
       if (prompt > 0 || completion > 0) rates[modelId] = { prompt, completion };
     }
     persistConfig({ ...config, rates });
-    setMessage("本地估算费率已保存，历史记录已按新费率重新计算。");
+    setRateMessage("本地估算费率已保存，历史记录已按新费率重新计算。");
   };
 
   const handleExport = async (format: "csv" | "json") => {
@@ -222,8 +230,6 @@ export function UsageQuotaPanel() {
         </div>
         <div className="quota-panel__actions">
           <button type="button" className="settings-btn quota-panel__action" onClick={refresh} title="刷新" aria-label="刷新用量"><RefreshCw size={14} /></button>
-          <button type="button" className="settings-btn quota-panel__action" onClick={() => void handleExport("csv")} disabled={busy}><Download size={14} /> CSV</button>
-
         </div>
       </div>
 
@@ -248,7 +254,6 @@ export function UsageQuotaPanel() {
       {summary.incompleteCount > 0 && (
         <div className="quota-panel__notice quota-panel__notice--warn"><AlertTriangle size={15} /> {summary.incompleteCount} 个轮次被运行时标记为用量不完整，Token 可能偏低，费用不会被当作可信账单值。</div>
       )}
-      {message && <div className="quota-panel__notice">{message}</div>}
 
       {quota && (
         <div className="quota-panel__quota">
@@ -259,7 +264,6 @@ export function UsageQuotaPanel() {
           <div className="quota-panel__quota-bar" role="progressbar" aria-valuenow={Math.min(100, quota.pct)} aria-valuemin={0} aria-valuemax={100}>
             <div className={`quota-panel__quota-fill${quota.exceeded ? " exceeded" : quota.nearLimit ? " near" : ""}`} style={{ width: `${Math.min(100, quota.pct)}%` }} />
           </div>
-          <p className="quota-panel__config-note">限额仅适用于本机手动发送，自动化和其他客户端可继续使用。</p>
           {(quota.exceeded || quota.nearLimit) && <span className="quota-panel__quota-warn">{quota.exceeded ? "已达上限" : "已达 80%"}</span>}
         </div>
       )}
@@ -307,20 +311,19 @@ export function UsageQuotaPanel() {
         </div>
       )}
 
-      <SettingsDisclosure title="用量提醒与限额" description={config.tokenLimit > 0 ? `${config.period === "daily" ? "每日" : "每月"} ${formatTokens(config.tokenLimit)} Token · ${config.enforcement === "block" ? "达到上限暂停手动发送" : "达到上限提醒"}` : "未设置上限"}>
-      <div className="quota-panel__section quota-panel__config">
+      <section className="quota-panel__section quota-panel__config" data-setting-id="usage-limits">
+        <h3>用量提醒与限额</h3>
         <div className="quota-panel__config-grid">
           <label className="quota-panel__config-row"><span>配额周期</span><Select className="form-control" value={config.period} onChange={(event) => persistConfig({ ...config, period: event.target.value as Period }, true)}><option value="daily">每日</option><option value="monthly">每月</option></Select></label>
           <label className="quota-panel__config-row"><span>Token 上限</span><input className="form-control" type="number" min="0" value={config.tokenLimit > 0 ? config.tokenLimit : ""} placeholder="不限" onChange={(event) => persistConfig({ ...config, tokenLimit: Math.max(0, Number.parseInt(event.target.value, 10) || 0) })} /></label>
           <label className="quota-panel__config-row"><span>达到上限</span><Select className="form-control" value={config.enforcement ?? "warn"} onChange={(event) => persistConfig({ ...config, enforcement: event.target.value as "warn" | "block" })}><option value="warn">仅提醒</option><option value="block">暂停手动发送</option></Select></label>
         </div>
-        {!quota && <p className="quota-panel__config-note">限额仅适用于本机手动发送。</p>}
-      </div>
+        <p className="quota-panel__config-note">更改即时保存。限额仅适用于本机手动发送，自动化和其他客户端可继续使用。</p>
+      </section>
 
-      </SettingsDisclosure>
-      <SettingsDisclosure title="成本估算费率" description="服务未提供可用费用时，按本机费率估算。">
-      <div className="quota-panel__section quota-panel__rates">
-        <p>费率单位为美元 / 百万 Token，保存后会重新估算历史费用。</p>
+      <section className="quota-panel__section quota-panel__rates" data-setting-id="usage-rates">
+        <h3>成本估算费率</h3>
+        <p>服务未提供费用时，按本机费率估算。费率单位为美元 / 百万 Token，保存后重新估算历史费用。</p>
         {modelIds.length === 0 ? <div className="quota-panel__empty">调用模型后可为它设置费率。</div> : (
           <>
             <div className="quota-panel__rate-table">
@@ -328,44 +331,52 @@ export function UsageQuotaPanel() {
               {modelIds.map((modelId) => (
                 <div className="quota-panel__rate-row" key={modelId}>
                   <span title={modelDisplayName(modelId)}>{modelDisplayName(modelId)} · {modelSourceLabel(modelId)}</span>
-                  <input className="form-control" aria-label={`${modelDisplayName(modelId)} · ${modelSourceLabel(modelId)} 输入费率`} type="number" min="0" step="0.01" placeholder="未设置" value={rateDrafts[modelId]?.prompt ?? ""} onChange={(event) => setRateDrafts((current) => ({ ...current, [modelId]: { ...(current[modelId] ?? { completion: "" }), prompt: event.target.value } }))} />
-                  <input className="form-control" aria-label={`${modelDisplayName(modelId)} · ${modelSourceLabel(modelId)} 输出费率`} type="number" min="0" step="0.01" placeholder="未设置" value={rateDrafts[modelId]?.completion ?? ""} onChange={(event) => setRateDrafts((current) => ({ ...current, [modelId]: { ...(current[modelId] ?? { prompt: "" }), completion: event.target.value } }))} />
+                  <input className="form-control" aria-label={`${modelDisplayName(modelId)} · ${modelSourceLabel(modelId)} 输入费率`} type="number" min="0" step="0.01" placeholder="未设置" value={rateDrafts[modelId]?.prompt ?? ""} onChange={event => changeRate(modelId, "prompt", event.target.value)} />
+                  <input className="form-control" aria-label={`${modelDisplayName(modelId)} · ${modelSourceLabel(modelId)} 输出费率`} type="number" min="0" step="0.01" placeholder="未设置" value={rateDrafts[modelId]?.completion ?? ""} onChange={event => changeRate(modelId, "completion", event.target.value)} />
                 </div>
               ))}
             </div>
             <button type="button" className="settings-btn settings-btn--primary quota-panel__save-rates" onClick={saveRates}>保存费率</button>
           </>
         )}
-      </div>
+        {rateMessage && <p className="quota-panel__feedback" role="status">{rateMessage}</p>}
+      </section>
 
-      </SettingsDisclosure>
-      <SettingsDisclosure title="用量明细与导出" description={`本机已记录 ${records.length} 个轮次`}>
-      <div className="quota-panel__stats quota-panel__stats--details">
-        <div className="quota-panel__stat"><strong>{formatTokens(summary.modelCalls)}</strong><span>模型调用</span></div>
-        <div className="quota-panel__stat"><strong>{summary.requestCount.toLocaleString()}</strong><span>用户轮次</span></div>
-        <div className="quota-panel__stat"><strong>{cacheHitPct.toFixed(1)}%</strong><span>缓存命中</span></div>
-      </div>
-      <div className="quota-panel__actions">
-          <button type="button" className="settings-btn quota-panel__action" onClick={() => void handleExport("json")} disabled={busy}><Download size={14} /> JSON</button>
-          <button type="button" className="settings-btn settings-btn--danger quota-panel__action" onClick={handleClear} disabled={records.length === 0}><Trash2 size={14} /> 清空</button>
-      </div>
-      <div className="quota-panel__section">
-        <h3>最近轮次 <span>{recent.length} / {filtered.length}</span></h3>
-        {recent.length === 0 ? <div className="quota-panel__empty">当前周期暂无用量。</div> : (
-          <div className="quota-panel__records">
-            <div className="quota-panel__record quota-panel__record--head"><span>时间</span><span>模型</span><span>输入 / 输出</span><span>调用</span><span>耗时</span><span>费用</span></div>
-            {recent.map((record) => {
-              const cost = usageRecordCost(record, config);
-              return (
-                <div className="quota-panel__record" key={record.id ?? `${record.ts}:${record.modelId}`}>
-                  <span>{new Date(record.ts).toLocaleString()}</span><span title={recordModels(record)}>{recordModels(record)}</span><span>{formatTokens(record.promptTokens)} / {formatTokens(record.completionTokens)}</span><span>{record.modelCalls ?? 1}{record.incomplete ? " *" : ""}</span><span>{formatDuration(record.apiDurationMs ?? 0)}</span><span>{cost > 0 ? `$${cost.toFixed(4)}` : "—"}</span>
-                </div>
-              );
-            })}
+      <section className="quota-panel__section" data-setting-id="usage-records">
+        <div className="quota-panel__subhead">
+          <div>
+            <h3>用量明细与导出</h3>
+            <p className="quota-panel__config-note">明细按统计周期显示，导出包含本机全部记录。</p>
           </div>
-        )}
-      </div>
-      </SettingsDisclosure>
+          <div className="quota-panel__actions">
+            <button type="button" className="settings-btn quota-panel__action" onClick={() => void handleExport("csv")} disabled={busy}><Download size={14} aria-hidden="true" /> 导出 CSV</button>
+            <button type="button" className="settings-btn quota-panel__action" onClick={() => void handleExport("json")} disabled={busy}><Download size={14} aria-hidden="true" /> 导出 JSON</button>
+            <button type="button" className="settings-btn settings-btn--danger quota-panel__action" onClick={handleClear} disabled={records.length === 0}><Trash2 size={14} aria-hidden="true" /> 清空</button>
+          </div>
+        </div>
+        {message && <p className="quota-panel__feedback" role="status">{message}</p>}
+        <div className="quota-panel__stats quota-panel__stats--details">
+          <div className="quota-panel__stat"><strong>{formatTokens(summary.modelCalls)}</strong><span>模型调用</span></div>
+          <div className="quota-panel__stat"><strong>{summary.requestCount.toLocaleString()}</strong><span>用户轮次</span></div>
+          <div className="quota-panel__stat"><strong>{cacheHitPct.toFixed(1)}%</strong><span>缓存命中</span></div>
+        </div>
+        <div>
+          <h4 className="quota-panel__records-title">最近轮次 <span>{recent.length} / {filtered.length}</span></h4>
+          {recent.length === 0 ? <div className="quota-panel__empty">当前周期暂无用量。</div> : (
+            <div className="quota-panel__records">
+              <div className="quota-panel__record quota-panel__record--head"><span>时间</span><span>模型</span><span>输入 / 输出</span><span>调用</span><span>耗时</span><span>费用</span></div>
+              {recent.map((record) => {
+                const cost = usageRecordCost(record, config);
+                return (
+                  <div className="quota-panel__record" key={record.id ?? `${record.ts}:${record.modelId}`}>
+                    <span>{new Date(record.ts).toLocaleString()}</span><span title={recordModels(record)}>{recordModels(record)}</span><span>{formatTokens(record.promptTokens)} / {formatTokens(record.completionTokens)}</span><span>{record.modelCalls ?? 1}{record.incomplete ? " *" : ""}</span><span>{formatDuration(record.apiDurationMs ?? 0)}</span><span>{cost > 0 ? `$${cost.toFixed(4)}` : "—"}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
       {dialog}
     </section>
   );

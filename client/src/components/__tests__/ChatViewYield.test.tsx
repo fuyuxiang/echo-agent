@@ -1985,6 +1985,20 @@ describe("所有工具模式统一使用会话交互", () => {
     fireEvent.change(screen.getByRole("textbox"),{target:{value:"待发送的消息"}});
     expect(screen.getByRole("button",{name:"加入队列"})).toBeDisabled();
   });
+  it("关闭操作权限后提示核对原任务，并可直达权限设置", () => {
+    setStore({agentMode:"browser_use",streaming:false,streamingMessageId:null,
+      messages:[{id:"a",role:"assistant",complete:true,parts:[{kind:"text",text:"已查看报告"}]}]});
+    automationState.status={sessionId:"unified",mode:"browser_use",paused:true,
+      task:{phase:"paused",reason:"automation_disabled",scope:"查看网页报告",authorized:false,generation:2},
+      allowPrivateNetwork:false,browser:{available:true},browserRunning:false,browserHasData:false,
+      computer:{available:true,platform:"macOS",screenCapture:true,inputControl:true}};
+    const onOpenSecuritySettings = vi.fn();
+    render(<ThemeProvider><ChatView {...baseProps} onOpenSecuritySettings={onOpenSecuritySettings}/></ThemeProvider>);
+    expect(screen.getByText(/先核对执行结果/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "查看操作权限" }));
+    expect(onOpenSecuritySettings).toHaveBeenCalledOnce();
+    expect(baseProps.onSend).not.toHaveBeenCalled();
+  });
   it("没有可恢复的电脑任务上下文时引导补充要求，不提供无效的继续按钮", () => {
     setStore({agentMode:"computer_use",streaming:false,streamingMessageId:null,control:{action:"pause",phase:"paused",requestedAt:1}});
     automationState.status={sessionId:"unified",mode:"computer_use",paused:true,allowPrivateNetwork:false,browser:{available:true},browserRunning:false,browserHasData:false,computer:{available:true,platform:"macOS",screenCapture:true,inputControl:true}};

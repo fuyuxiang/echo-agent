@@ -7,7 +7,8 @@ import { useSessionsStore, selectHasFilter, type TaskStatusFilter } from "@/stor
 import { useProjectsStore } from "@/stores/projects-store";
 import { projectSessionTitle } from "@/lib/project-context";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { IS_MACOS, IS_WINDOWS, shortcutLabel } from "@/lib/platform";
+import { IS_MACOS, IS_WINDOWS } from "@/lib/platform";
+import { shortcutHint, useShortcut } from "@/lib/keyboard-shortcuts";
 import { useModalPresence } from "@/lib/use-modal-focus";
 import { useAnchoredFloating } from "@/lib/use-anchored-floating";
 import {
@@ -1166,7 +1167,8 @@ export function Sidebar({
   const showEmptyTaskState = scopedIndependentCount === 0 && projects.length === 0
     && !sessionsLoading && !sessionsError && !hasFilter;
 
-  const searchShortcut = shortcutLabel("⌘K", "Ctrl+K");
+  const searchShortcut = useShortcut("search");
+  const toggleShortcut = useShortcut("sidebar");
   const taskFilter = (
     <>
       <button
@@ -1235,7 +1237,7 @@ export function Sidebar({
     <aside id="app-sidebar" ref={sidebarRef} className="sidebar" aria-hidden={sidebarLayout?.collapsed || undefined}>
       {registerWindowNavigation ? (
         <button type="button" className="sidebar__task-search" onClick={onOpenSearch} aria-label="搜索全部任务"
-          data-tip={`搜索全部任务（${searchShortcut}）`}>
+          data-tip={shortcutHint("搜索全部任务", searchShortcut)}>
           <SearchIcon size="md" />
           <span>搜索全部任务</span>
         </button>
@@ -1251,13 +1253,13 @@ export function Sidebar({
               aria-label="收起侧边栏"
               aria-expanded="true"
               aria-controls="app-sidebar"
-              data-tip={`收起侧边栏（${shortcutLabel("⌘B", "Ctrl+B")}）`}
+              data-tip={shortcutHint("收起侧边栏", toggleShortcut)}
               onClick={collapseSidebar}
             >
               <SidebarToggleIcon size="md" />
             </button>}
             <button type="button" className="sidebar__icon-btn" aria-label="搜索全部任务"
-              data-tip={`搜索全部任务（${searchShortcut}）`} onClick={onOpenSearch}>
+              data-tip={shortcutHint("搜索全部任务", searchShortcut)} onClick={onOpenSearch}>
               <SearchIcon size="md" />
             </button>
             {taskFilter}

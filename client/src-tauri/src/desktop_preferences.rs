@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 const DESKTOP_PREFERENCES_FILE: &str = "desktop-preferences.json";
+pub(crate) const BACKUP_ENTRY: &str = "desktop/desktop-preferences.json";
 const MAX_DESKTOP_PREFERENCES_BYTES: u64 = 16 * 1024;
 static DESKTOP_PREFERENCES_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -17,6 +18,7 @@ fn preferences_lock() -> &'static Mutex<()> {
 pub(crate) struct DesktopPreferences {
     pub close_to_tray: bool,
     pub(crate) show_notification_task_title: bool,
+    pub(crate) automation_enabled: bool,
     background_notice_shown: bool,
 }
 
@@ -41,6 +43,7 @@ impl Default for DesktopPreferences {
         Self {
             close_to_tray: true,
             show_notification_task_title: false,
+            automation_enabled: false,
             background_notice_shown: false,
         }
     }
@@ -66,12 +69,47 @@ fn write_preferences(path: &Path, preferences: &DesktopPreferences) -> Result<()
     crate::paths::write_private_file(path, &payload)
 }
 
+fn read_portable_preferences(
+    path: &Path,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let bytes = crate::shell_fs::read_regular_file_bounded(path, MAX_DESKTOP_PREFERENCES_BYTES)?;
+    let mut preferences: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&bytes)
+            .map_err(|error| format!("无法解析备份中的桌面偏好设置：{error}"))?;
+    preferences.remove("automationEnabled");
+    Ok(preferences)
+}
+
+pub(crate) fn backup_payload(path: &Path) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&read_portable_preferences(path)?).map_err(|error| error.to_string())
+}
+
+pub(crate) fn prepare_restore(staged: &Path, local: &Path) -> Result<(), String> {
+    // Older backups may contain a grant. Only the destination can supply it.
+    let mut preferences = read_portable_preferences(staged)?;
+    if read_preferences(local).is_ok_and(|preferences| preferences.automation_enabled) {
+        preferences.insert("automationEnabled".into(), true.into());
+    }
+    let bytes = serde_json::to_vec(&preferences).map_err(|error| error.to_string())?;
+    crate::paths::write_private_file(staged, &bytes)
+}
+
 pub(crate) fn load(app: &AppHandle) -> Result<DesktopPreferences, String> {
     let path = preferences_path(app)?;
     let _guard = preferences_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     read_preferences(&path)
+}
+
+pub(crate) fn set_automation_enabled(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let path = preferences_path(app)?;
+    let _guard = preferences_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut preferences = read_preferences(&path)?;
+    preferences.automation_enabled = enabled;
+    write_preferences(&path, &preferences)
 }
 
 /// Returns true only once per installation and persists that decision before
@@ -144,6 +182,7 @@ mod tests {
 
         assert!(preferences.close_to_tray);
         assert!(!preferences.show_notification_task_title);
+        assert!(!preferences.automation_enabled);
         assert!(!preferences.background_notice_shown);
     }
 
@@ -154,6 +193,7 @@ mod tests {
         let preferences = DesktopPreferences {
             close_to_tray: false,
             show_notification_task_title: true,
+            automation_enabled: true,
             background_notice_shown: true,
         };
 
@@ -168,6 +208,7 @@ mod tests {
 
         assert!(preferences.close_to_tray);
         assert!(!preferences.show_notification_task_title);
+        assert!(!preferences.automation_enabled);
         assert!(!preferences.background_notice_shown);
     }
 
@@ -190,6 +231,7 @@ mod tests {
             &DesktopPreferences {
                 close_to_tray: false,
                 show_notification_task_title: false,
+                automation_enabled: true,
                 background_notice_shown: false,
             },
         )
@@ -198,5 +240,6 @@ mod tests {
         assert!(take_background_notice_at(&path).unwrap());
         assert!(!take_background_notice_at(&path).unwrap());
         assert!(!read_preferences(&path).unwrap().close_to_tray);
+        assert!(read_preferences(&path).unwrap().automation_enabled);
     }
 }

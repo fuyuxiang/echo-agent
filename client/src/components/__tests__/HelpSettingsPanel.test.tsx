@@ -105,6 +105,8 @@ describe("帮助与更新", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByText("问题排查"));
     expect(screen.getByText("确认模型配置")).toBeVisible();
+    expect(screen.queryByText("桌面通知排查")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "发送测试通知" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /ACP 协议规范/, hidden: true })).not.toBeVisible();
     fireEvent.click(screen.getByText("技术资料"));
     fireEvent.click(screen.getByRole("link", { name: /ACP 协议规范/ }));

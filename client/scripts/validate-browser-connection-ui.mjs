@@ -3,6 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createUiReviewServer, reviewChromium, reviewOutput } from './ui-review-runtime.mjs';
+import { openWorkspaceView } from './session-review-navigation.mjs';
 const output=reviewOutput(mkdtempSync(join(tmpdir(),'echo-browser-connection-ui-')));
 const server=await createUiReviewServer(0,{fixture:'/scripts/fixtures/browser-connection-review.tsx'});
 let browser;
@@ -10,10 +11,14 @@ try {
   browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
   for(const [width,height,theme] of [[1024,768,'light'],[1024,768,'dark'],[390,844,'light']]){
     const page=await browser.newPage({viewport:{width,height}}),errors=[];
-    page.setDefaultTimeout(20000);page.on('pageerror',error=>errors.push(error.message));
-    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=security&theme=${theme}`,{waitUntil:'networkidle',timeout:60000});
-    await page.locator('[data-setting-id="browser-data"] > summary').click();
-    const panel=page.locator('.browser-task-settings');
+    page.setDefaultTimeout(60000);page.on('pageerror',error=>errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=workbench&state=empty&theme=${theme}`,{waitUntil:'domcontentloaded',timeout:120000});
+    await page.locator('.session-header').waitFor();
+    await openWorkspaceView(page,'网页');
+    const tools=page.getByRole('button',{name:'网页工具',exact:true});
+    const panel=page.getByRole('region',{name:'当前任务的浏览器',exact:true});
+    assert.equal(await panel.count(),0);
+    await tools.press('Enter');
     await panel.getByText('当前使用任务独立浏览器',{exact:true}).waitFor();
     await panel.getByRole('button',{name:'连接已登录浏览器',exact:true}).click();
     await panel.getByRole('textbox',{name:'浏览器连接地址',exact:true}).waitFor();
@@ -37,6 +42,7 @@ try {
     await panel.getByRole('button',{name:'断开浏览器连接',exact:true}).click();
     await panel.getByText('浏览器尚未连接，可重新连接或使用任务浏览器',{exact:true}).waitFor();
     assert.deepEqual(await page.evaluate(()=>window.browserConnectionReview.calls.filter(c=>c.command==='automation_use_isolated_browser').map(c=>c.args.source)),['panel'],'disconnect must not silently change browser source');
+    assert.equal(await page.evaluate(()=>window.browserConnectionReview.calls.filter(c=>['automation_pair_browser','automation_disconnect_browser','automation_use_isolated_browser'].includes(c.command)).every(({args})=>args.sessionId==='review-conversation')),true);
     await page.screenshot({path:join(output,`${width}-${theme}-disconnected.png`)});
     assert.deepEqual(errors,[]);await page.close();
   }

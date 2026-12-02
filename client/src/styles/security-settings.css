@@ -10,6 +10,11 @@
 .security-settings__capability-header > button { flex-shrink: 0; }
 .security-settings__capability { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 18px 0; }
 .security-settings__capability + .security-settings__capability { border-top: 1px solid var(--echo-border-default); }
+.security-settings__pause-issues + .security-settings__capability { border-top: 1px solid var(--echo-border-default); }
+.security-settings__pause-issues { padding: 12px; border-radius: var(--echo-radius-control); background: var(--echo-status-warning-soft); color: var(--echo-text-strong); font-size: var(--echo-caption-size); overflow-wrap: anywhere; }
+.security-settings__pause-issues ul { list-style: none; padding: 0; margin: 0; }
+.security-settings__pause-issues li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0 0; }
+.security-settings__pause-issues p { margin: 0; line-height: 1.6; }
 .security-settings__capability > svg { flex-shrink: 0; color: var(--echo-text-medium); }
 .security-settings__capability > div { min-width: 0; flex: 1; }
 .security-settings__capability strong { color: var(--echo-text-strong); font-size: var(--echo-body-size); font-weight: 550; }
@@ -18,35 +23,16 @@
 .security-settings__badge--ready { color: var(--echo-status-success); background: var(--echo-status-success-soft); }
 .security-settings__badge--attention { color: var(--echo-status-warning); background: var(--echo-status-warning-soft); }
 .security-settings__feedback { margin: 0 0 14px; color: var(--echo-text-medium); font-size: var(--echo-caption-size); line-height: 1.7; }
-.security-settings .settings-disclosure { margin: 0; }
-.security-settings .settings-disclosure__heading > span { color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
-.security-settings .rules-list { padding: 0; margin: 0 0 18px; }
+.security-settings .settings-empty-inline { margin-top: 12px; }
+.security-settings .rules-list { padding: 0; margin: 12px 0 0; }
 .security-settings .rules-list__item { grid-template-columns: 44px minmax(92px, .4fr) minmax(0, 1fr) var(--echo-size-control-sm); }
 .security-settings .rules-list__action { overflow-wrap: anywhere; }
 .security-settings .rules-list__tool { font-family: inherit; font-size: var(--echo-caption-size); overflow-wrap: anywhere; }
 .security-settings .rules-list__pattern { white-space: normal; overflow-wrap: anywhere; }
 .security-settings .rules-list__repair { display: flex; margin-block-start: 4px; }
 .security-settings .permission-rule-builder { grid-template-columns: minmax(100px, .7fr) minmax(160px, 1fr) minmax(160px, 1fr); padding: 20px 0 12px; }
-.security-settings .settings-hint { margin: 10px 0 0; padding: 0; border: 0; background: none; font-size: var(--echo-caption-size); line-height: 1.7; overflow-wrap: anywhere; }
-.security-settings__unsaved { color: var(--echo-text-medium); font-size: var(--echo-caption-size); margin: 12px 0 0; }
-.security-settings .browser-task-settings > .settings-row:first-child { padding-top: 0; }
-.security-settings .browser-task-settings > .settings-row:first-child .settings-row__label { flex-basis: auto; }
-.security-settings .browser-task-settings .settings-select { max-width: min(420px, 70%); }
-.security-settings__browser-heading { margin: 18px 0 0; padding-top: 18px; border-top: 1px solid var(--echo-border-default); color: var(--echo-text-strong); font-size: var(--echo-body-size); font-weight: 550; }
-.security-settings .browser-task-settings > .settings-row { gap: 16px; }
-.security-settings .browser-task-settings .settings-row__label { min-width: 0; }
-.security-settings .browser-task-settings .settings-row__description { overflow-wrap: anywhere; }
-.security-settings .browser-task-settings input[type="checkbox"] { flex-shrink: 0; accent-color: var(--echo-color-text-brand-default); }
-.security-settings .browser-task-settings__network {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-}
-.security-settings .browser-task-settings__network input[type="checkbox"] { margin: 3px 0 0; }
-.browser-task-settings__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.browser-task-settings__pairing { min-width: 0; overflow-wrap: anywhere; }
-.browser-task-settings__pairing > code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
-.browser-task-settings__pairing > input { width: 100%; min-width: 0; box-sizing: border-box; }
+.security-settings .settings-hint { margin: 0 0 12px; padding: 0; border: 0; background: none; font-size: var(--echo-caption-size); line-height: 1.7; overflow-wrap: anywhere; }
+.security-settings__unsaved { color: var(--echo-text-medium); font-size: var(--echo-caption-size); margin: 0 0 12px; }
 @media (max-width: 760px) {
   .security-settings .permission-rule-builder { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .security-settings .permission-rule-builder__field--pattern { grid-column: 1 / -1; }
@@ -55,8 +41,9 @@
   .security-settings__capabilities { padding: 18px 16px; }
   .security-settings__capability { flex-wrap: wrap; }
   .security-settings__capability > div { flex-basis: calc(100% - 36px); }
+  .security-settings__master { flex-wrap: nowrap; }
+  .security-settings__master > div { flex-basis: 0; }
   .security-settings__capability > .security-settings__badge { margin-left: 32px; }
-  .security-settings .browser-task-settings .settings-select { width: 100%; max-width: 100%; }
   .security-settings .rules-list__item { grid-template-columns: 44px minmax(0, 1fr) var(--echo-size-control-sm); }
   .security-settings .rules-list__pattern { grid-column: 1 / 3; }
   .security-settings .rules-list__remove { grid-column: 3; grid-row: 1 / 3; }

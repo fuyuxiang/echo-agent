@@ -66,8 +66,8 @@ export async function setDesktopNotifyEnabled(enabled: boolean): Promise<void> {
   if (typeof window !== "undefined") window.dispatchEvent(new Event("echo:notification-settings-changed"));
 }
 
-export async function testDesktopNotify(sessionId?: string): Promise<DeliveryResult> {
-  return invoke<DeliveryResult>("notify_desktop_test", { sessionId: sessionId ?? null });
+export function testDesktopNotify(): Promise<DeliveryResult> {
+  return invoke<DeliveryResult>("notify_desktop_test", { sessionId: null });
 }
 
 /** Persisted backend channel operations. Webhooks are sent by Rust so WebView

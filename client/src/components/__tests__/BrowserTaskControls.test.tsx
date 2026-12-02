@@ -1,8 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { BrowserTaskSettings } from "../BrowserTaskSettings";
-import { useSessionStore } from "@/stores/session-store";
-import { useSessionsStore } from "@/stores/sessions-store";
+import { BrowserTaskControls } from "../BrowserTaskControls";
+import { useSessionAutomation } from "@/lib/use-session-automation";
 import * as client from "@/lib/automation-client";
 import type { AutomationStatus } from "@/lib/automation-client";
 vi.mock("@/lib/automation-client",()=>({
@@ -11,14 +10,19 @@ vi.mock("@/lib/automation-client",()=>({
   onAutomationStatus:vi.fn(async()=>()=>{}),onAutomationApproval:vi.fn(async()=>()=>{}),onAutomationApprovalClosed:vi.fn(async()=>()=>{}),
 }));
 const status:AutomationStatus={sessionId:"a",mode:"browser_use",paused:false,allowPrivateNetwork:false,browser:{available:true},computer:{available:true,platform:"macOS",screenCapture:true,inputControl:true},browserRunning:true,browserHasData:true};
-const select=()=>screen.getByRole("combobox",{name:"管理浏览器数据的任务"});
+const clear = () => screen.getByRole("button", { name: "清除任务浏览器数据" });
+function CurrentTask({ sessionId = "a", turnPending = false, active = true, expanded = true }: {
+  sessionId?: string; turnPending?: boolean; active?: boolean; expanded?: boolean;
+}) {
+  const automation = useSessionAutomation(sessionId);
+  return <BrowserTaskControls key={sessionId} sessionId={sessionId} turnPending={turnPending}
+    active={active} expanded={expanded} automation={automation} onBrowserChange={() => {}} />;
+}
 const extensionStatus:AutomationStatus={...status,paused:true,extensionConnected:false,execution:{nativeIsolation:"process",backgroundInput:true,inputMode:"application_targeted_with_foreground_fallback",platform:"macos",fileDialog:true,windowClick:true,browserSource:"extension"}};
 
-describe("设置中的任务浏览器管理",()=>{
+describe("当前任务的网页侧栏",()=>{
   beforeEach(()=>{
     vi.clearAllMocks();Object.defineProperty(window,"__TAURI_INTERNALS__",{configurable:true,value:{}});
-    useSessionStore.setState({sessionId:"a",streaming:false,sendNowPending:false,transcripts:{}});
-    useSessionsStore.setState({independent:[{sessionId:"a",title:"任务甲",cwd:"/a",status:"completed"},{sessionId:"b",title:"任务乙",cwd:"/b",status:"completed"}]});
     vi.mocked(client.automationStatus).mockImplementation(async id=>({...status,sessionId:id}));
     vi.mocked(client.automationClearBrowserData).mockImplementation(async id=>({...status,sessionId:id,paused:true,browserHasData:false,browserRunning:false}));
     vi.mocked(client.automationSetPrivateNetwork).mockImplementation(async(id,allowed)=>({...status,sessionId:id,allowPrivateNetwork:allowed}));
@@ -28,67 +32,90 @@ describe("设置中的任务浏览器管理",()=>{
     });
     vi.mocked(client.automationUseIsolatedBrowser).mockImplementation(async id=>({...status,sessionId:id,paused:true,extensionConnected:false}));
   });
-  it("打开设置只读取当前任务，不自动修改权限或清理数据",async()=>{
-    render(<BrowserTaskSettings/>);await screen.findByRole("checkbox");
-    expect(select()).toHaveValue("a");expect(client.automationClearBrowserData).not.toHaveBeenCalled();expect(client.automationSetPrivateNetwork).not.toHaveBeenCalled();
+  it("默认收起，展开时只读取当前任务", async () => {
+    const { rerender } = render(<CurrentTask expanded={false} />);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    rerender(<CurrentTask />);
+    await screen.findByRole("checkbox");
+    expect(client.automationStatus).toHaveBeenCalledWith("a");
+    expect(client.automationClearBrowserData).not.toHaveBeenCalled();
+    expect(client.automationSetPrivateNetwork).not.toHaveBeenCalled();
   });
-  it("切换任务后，内网访问只更新所选任务",async()=>{
-    render(<BrowserTaskSettings/>);await screen.findByRole("checkbox");fireEvent.change(select(),{target:{value:"b"}});
+
+  it("切换对话后，内网访问只更新当前任务", async () => {
+    const { rerender } = render(<CurrentTask />);
+    await screen.findByRole("checkbox");
+    rerender(<CurrentTask sessionId="b" />);
     fireEvent.click(await screen.findByRole("checkbox"));
-    await waitFor(()=>expect(client.automationSetPrivateNetwork).toHaveBeenCalledWith("b",true));
-    expect(await screen.findByRole("checkbox")).toBeChecked();
+    await waitFor(() => expect(client.automationSetPrivateNetwork).toHaveBeenCalledExactlyOnceWith("b", true));
+    expect(screen.getByRole("checkbox")).toBeChecked();
   });
-  it("清理前明确确认，可取消；确认后只清理所选任务",async()=>{
-    render(<BrowserTaskSettings/>);fireEvent.click(await screen.findByRole("button",{name:"清除浏览器数据"}));
-    const dialog=screen.getByRole("alertdialog");expect(dialog).toHaveTextContent("任务甲");expect(client.automationClearBrowserData).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button",{name:"取消"}));expect(client.automationClearBrowserData).not.toHaveBeenCalled();
-    fireEvent.change(select(),{target:{value:"b"}});fireEvent.click(await screen.findByRole("button",{name:"清除浏览器数据"}));
-    fireEvent.click(screen.getByRole("button",{name:"清除数据"}));
-    await waitFor(()=>expect(client.automationClearBrowserData).toHaveBeenCalledWith("b"));
-    expect(await screen.findByText("该任务的浏览器数据已清除。")).toBeInTheDocument();expect(screen.getByRole("button",{name:"清除浏览器数据"})).toBeDisabled();
+
+  it("清理可取消，确认后只清理当前任务且不会重复提交", async () => {
+    let finish!: (value: AutomationStatus) => void;
+    vi.mocked(client.automationClearBrowserData).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<CurrentTask sessionId="b" />);
+    await screen.findByRole("checkbox");
+    fireEvent.click(clear());
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("该任务的下载文件");
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(client.automationClearBrowserData).not.toHaveBeenCalled();
+
+    fireEvent.click(clear());
+    const confirm = screen.getByRole("button", { name: "清除数据" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    expect(client.automationClearBrowserData).toHaveBeenCalledExactlyOnceWith("b");
+    expect(clear()).toBeDisabled();
+    await act(async () => finish({ ...status, sessionId: "b", browserHasData: false }));
+    expect(await screen.findByText("该任务的浏览器数据已清除。")).toBeVisible();
+    expect(clear()).toBeDisabled();
   });
-  it("确认后点击运行期间不能重复清理",async()=>{
-    let finish!:(value:AutomationStatus)=>void;vi.mocked(client.automationClearBrowserData).mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
-    render(<BrowserTaskSettings/>);fireEvent.click(await screen.findByRole("button",{name:"清除浏览器数据"}));
-    const confirm=screen.getByRole("button",{name:"清除数据"});fireEvent.click(confirm);fireEvent.click(confirm);
-    expect(client.automationClearBrowserData).toHaveBeenCalledTimes(1);expect(select()).toBeDisabled();
-    await act(async()=>finish({...status,browserHasData:false}));expect(select()).toBeEnabled();
+
+  it("运行中的任务不能切换浏览器或清理数据", async () => {
+    render(<CurrentTask turnPending />);
+    expect(await screen.findByRole("button", { name: "清除任务浏览器数据" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "连接已登录浏览器" })).toBeDisabled();
   });
-  it("运行中的任务不能清理浏览器数据",async()=>{
-    useSessionStore.setState({streaming:true});render(<BrowserTaskSettings/>);
-    expect(await screen.findByRole("button",{name:"清除浏览器数据"})).toBeDisabled();expect(screen.getByText("任务运行中，请先停止任务再清除。")).toBeInTheDocument();
+
+  it("确认打开后任务开始运行时仍阻止清理", async () => {
+    const { rerender } = render(<CurrentTask />);
+    fireEvent.click(await screen.findByRole("button", { name: "清除任务浏览器数据" }));
+    rerender(<CurrentTask turnPending />);
+    fireEvent.click(screen.getByRole("button", { name: "清除数据" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("请先停止任务");
+    expect(client.automationClearBrowserData).not.toHaveBeenCalled();
   });
+
   it("失败保留数据和访问范围，可重试",async()=>{
-    vi.mocked(client.automationSetPrivateNetwork).mockRejectedValueOnce(new Error("连接失败"));render(<BrowserTaskSettings/>);
+    vi.mocked(client.automationSetPrivateNetwork).mockRejectedValueOnce(new Error("连接失败"));render(<CurrentTask />);
     fireEvent.click(await screen.findByRole("checkbox"));expect(await screen.findByRole("alert")).toHaveTextContent("连接失败");
     expect(screen.getByRole("checkbox")).not.toBeChecked();expect(screen.getByRole("checkbox")).toBeEnabled();
     fireEvent.click(screen.getByRole("checkbox"));await waitFor(()=>expect(screen.getByRole("checkbox")).toBeChecked());
   });
-  it("切换任务取消旧清理确认，不能误清另一个任务",async()=>{
-    render(<BrowserTaskSettings/>);fireEvent.click(await screen.findByRole("button",{name:"清除浏览器数据"}));
-    fireEvent.change(select(),{target:{value:"b"}});await waitFor(()=>expect(screen.queryByRole("alertdialog")).toBeNull());
+  it.each(["切换任务", "离开网页"])("%s时取消清理确认", async action => {
+    const { rerender } = render(<CurrentTask />);
+    fireEvent.click(await screen.findByRole("button", { name: "清除任务浏览器数据" }));
+    rerender(action === "切换任务" ? <CurrentTask sessionId="b" /> : <CurrentTask active={false} />);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(client.automationClearBrowserData).not.toHaveBeenCalled();
   });
-  it("没有任务时显示空状态，不发送空会话查询",async()=>{
-    useSessionStore.setState({sessionId:null});useSessionsStore.setState({independent:[]});render(<BrowserTaskSettings/>);
-    expect(screen.getByText("暂无可管理的任务。")).toBeInTheDocument();
-    expect(client.automationStatus).not.toHaveBeenCalled();
-  });
-  it("未打开的后台任务仍在运行时也禁用清理",async()=>{
-    useSessionStore.setState({sessionId:null});useSessionsStore.setState({independent:[{sessionId:"b",title:"后台任务",cwd:"/b",status:"working"}]});
-    render(<BrowserTaskSettings/>);fireEvent.change(select(),{target:{value:"b"}});
-    expect(await screen.findByRole("button",{name:"清除浏览器数据"})).toBeDisabled();
-  });
-  it("任务移除后旧操作的结果不锁住或覆盖新任务设置",async()=>{
-    let fail!:(error:Error)=>void;vi.mocked(client.automationClearBrowserData).mockReturnValueOnce(new Promise((_,reject)=>{fail=reject;}));
-    render(<BrowserTaskSettings/>);fireEvent.click(await screen.findByRole("button",{name:"清除浏览器数据"}));fireEvent.click(screen.getByRole("button",{name:"清除数据"}));
-    await act(async()=>{useSessionStore.setState({sessionId:"b"});useSessionsStore.setState({independent:[{sessionId:"b",title:"任务乙",cwd:"/b",status:"completed"}]});});
-    expect(select()).toBeEnabled();fireEvent.change(select(),{target:{value:"b"}});fireEvent.click(await screen.findByRole("checkbox"));
-    await screen.findByText("访问范围已更新。");await act(async()=>fail(new Error("旧任务错误")));
-    expect(screen.getByRole("checkbox")).toBeChecked();expect(screen.queryByText(/旧任务错误/)).toBeNull();expect(select()).toBeEnabled();
+
+  it("旧任务操作失败不会锁住或覆盖当前任务", async () => {
+    let fail!: (error: Error) => void;
+    vi.mocked(client.automationClearBrowserData).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const { rerender } = render(<CurrentTask />);
+    fireEvent.click(await screen.findByRole("button", { name: "清除任务浏览器数据" }));
+    fireEvent.click(screen.getByRole("button", { name: "清除数据" }));
+    rerender(<CurrentTask sessionId="b" />);
+    fireEvent.click(await screen.findByRole("checkbox"));
+    await screen.findByText("访问范围已更新。");
+    await act(async () => fail(new Error("旧任务错误")));
+    expect(screen.getByRole("checkbox")).toBeChecked();
+    expect(screen.queryByText(/旧任务错误/)).toBeNull();
   });
 
-  it.each([true,false])("内网访问的真实确认在设置内可见，批准=%s 后才变更范围",async approved=>{
+  it.each([true,false])("内网访问的确认在网页侧栏可见，批准=%s 后才变更范围",async approved=>{
     let approve!:(status:AutomationStatus)=>void,deny!:(error:Error)=>void;
     vi.mocked(client.automationSetPrivateNetwork).mockImplementationOnce((id)=>{
       const response=new Promise<AutomationStatus>((resolve,reject)=>{approve=resolve;deny=reject;});
@@ -98,17 +125,17 @@ describe("设置中的任务浏览器管理",()=>{
     vi.mocked(client.automationResolveApproval).mockImplementationOnce(async(_,accepted)=>{
       if(accepted)approve({...status,allowPrivateNetwork:true});else deny(new Error("未获批准，访问范围未改变"));return true;
     });
-    render(<BrowserTaskSettings/>);fireEvent.click(await screen.findByRole("checkbox"));
-    const card=await screen.findByRole("region",{name:"操作授权"});expect(card.closest(".browser-task-settings")).not.toBeNull();
-    expect(screen.getByRole("checkbox")).not.toBeChecked();expect(select()).toBeDisabled();
+    render(<CurrentTask />);fireEvent.click(await screen.findByRole("checkbox"));
+    const card=await screen.findByRole("region",{name:"操作授权"});expect(card.closest(".browser-preview__task-controls")).not.toBeNull();
+    expect(screen.getByRole("checkbox")).not.toBeChecked();expect(screen.getByRole("checkbox")).toBeDisabled();
     fireEvent.click(screen.getByRole("button",{name:approved?"允许一次":"拒绝"}));
     await waitFor(()=>expect(screen.queryByRole("region",{name:"操作授权"})).toBeNull());
     if(approved)expect(screen.getByRole("checkbox")).toBeChecked();else {expect(screen.getByRole("checkbox")).not.toBeChecked();expect(screen.getByRole("alert")).toHaveTextContent("未获批准");}
-    expect(select()).toBeEnabled();
+    expect(screen.getByRole("checkbox")).toBeEnabled();
   });
 
   it("配对前说明网络边界，生成地址后可主动取消并使用任务浏览器",async()=>{
-    render(<BrowserTaskSettings/>);
+    render(<CurrentTask />);
     expect(await screen.findByText(/沿用原浏览器的网络权限/)).toBeVisible();
     fireEvent.click(screen.getByRole("button",{name:"连接已登录浏览器"}));
     expect(await screen.findByRole("textbox",{name:"浏览器连接地址"})).toHaveValue("ws://127.0.0.1:12345/owned-ticket");
@@ -117,14 +144,14 @@ describe("设置中的任务浏览器管理",()=>{
     expect(client.automationUseIsolatedBrowser).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button",{name:"使用任务浏览器"}));
     await waitFor(()=>expect(client.automationUseIsolatedBrowser).toHaveBeenCalledWith("a"));
-    expect(await screen.findByText("已切换为任务浏览器，可返回对话继续。")).toBeVisible();
+    expect(await screen.findByText("已切换当前任务的浏览器。")).toBeVisible();
     expect(screen.queryByRole("textbox",{name:"浏览器连接地址"})).toBeNull();
     expect(screen.getByRole("checkbox",{name:/允许访问本机与内网/})).toBeVisible();
   });
 
   it("意外断连不自动换登录环境，并保留重连和主动切换入口",async()=>{
     vi.mocked(client.automationStatus).mockResolvedValue({...extensionStatus,extensionConnected:true});
-    render(<BrowserTaskSettings/>);
+    render(<CurrentTask />);
     await screen.findByText("已连接所选浏览器标签页");
     await act(async()=>vi.mocked(client.onAutomationStatus).mock.calls[0][0](extensionStatus));
     expect(screen.getByText("浏览器尚未连接，可重新连接或使用任务浏览器")).toBeVisible();
@@ -138,7 +165,7 @@ describe("设置中的任务浏览器管理",()=>{
       vi.mocked(client.automationStatus).mockResolvedValue(extensionStatus);
       return {endpoint:"expired-ticket",extensionPath:"/synthetic/extension",expiresInSeconds:0};
     });
-    render(<BrowserTaskSettings/>);
+    render(<CurrentTask />);
     fireEvent.click(await screen.findByRole("button",{name:"连接已登录浏览器"}));
     expect(await screen.findByText("连接地址已过期，请重新生成连接地址，或使用任务浏览器。")).toBeVisible();
     expect(screen.queryByRole("textbox",{name:"浏览器连接地址"})).toBeNull();
@@ -151,7 +178,7 @@ describe("设置中的任务浏览器管理",()=>{
     const original=Object.getOwnPropertyDescriptor(navigator,"clipboard");
     Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:copy}});
     try {
-      render(<BrowserTaskSettings/>);
+      render(<CurrentTask />);
       fireEvent.click(await screen.findByRole("button",{name:"连接已登录浏览器"}));
       fireEvent.click(await screen.findByRole("button",{name:"复制连接地址"}));
       expect(await screen.findByText("连接地址已复制。")).toBeVisible();
@@ -167,7 +194,7 @@ describe("设置中的任务浏览器管理",()=>{
 
   it("切换失败保留当前浏览器与地址，允许重试",async()=>{
     vi.mocked(client.automationUseIsolatedBrowser).mockRejectedValueOnce(new Error("停止尚未确认"));
-    render(<BrowserTaskSettings/>);
+    render(<CurrentTask />);
     fireEvent.click(await screen.findByRole("button",{name:"连接已登录浏览器"}));
     fireEvent.click(await screen.findByRole("button",{name:"使用任务浏览器"}));
     expect(await screen.findByRole("alert")).toHaveTextContent("停止尚未确认");
@@ -177,7 +204,7 @@ describe("设置中的任务浏览器管理",()=>{
 
   it("模型空档仍有执行权时不允许更改浏览器来源",async()=>{
     vi.mocked(client.automationStatus).mockResolvedValue({...extensionStatus,task:{phase:"running",authorized:true,reason:null,scope:"桌面任务",generation:1},paused:false});
-    render(<BrowserTaskSettings/>);
+    render(<CurrentTask />);
     expect(await screen.findByRole("button",{name:"重新生成连接地址"})).toBeDisabled();
     expect(screen.getByRole("button",{name:"使用任务浏览器"})).toBeDisabled();
   });

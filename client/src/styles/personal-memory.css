@@ -10,8 +10,6 @@
 .personal-memory__entry-title { margin:0; color:var(--echo-text-strong); font-size:var(--echo-body-size); font-weight:600; }
 .personal-memory__entry-description { margin:6px 0 0; color:var(--echo-text-medium); font-size:var(--echo-caption-size); line-height:1.6; }
 .personal-memory__manage-entry .echo-button { flex-shrink:0; }
-.personal-memory__privacy { display:flex; align-items:flex-start; gap:7px; margin:-3px 0 0; color:var(--echo-text-medium); font-size:var(--echo-caption-size); line-height:1.6; }
-.personal-memory__privacy svg { flex-shrink:0; margin-top:3px; }
 .personal-memory__more.settings-btn { display:inline-flex; align-items:center; gap:6px; }
 .personal-memory__menu-separator { margin:5px 0; border:0; border-top:1px solid var(--echo-border-default); }
 .personal-memory__list { display:flex; flex-direction:column; min-width:0; border:1px solid var(--echo-border-default); border-radius:var(--echo-radius-card); background:var(--echo-bg-primary); overflow:hidden; }

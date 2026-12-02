@@ -7,6 +7,8 @@ import { draftRevision, useDraftRevision } from "@/lib/draft-lifecycle";
 import type { PromptPrediction } from "@/lib/use-prompt-prediction";
 import "@/styles/prompt-prediction.css";
 import { useStorageHealth } from "@/lib/durable-ui-state";
+import { ariaShortcut, isSoloAlt, matchesShortcut, shortcutHint, useShortcut } from "@/lib/keyboard-shortcuts";
+import { isGlobalShortcutBlocked } from "@/lib/keyboard-scope";
 import { AudioLines, ListPlus, Pause, Square, Mic, X, type LucideIcon } from "lucide-react";
 import { ChevronDownIcon, SendPlaneIcon } from "@/foundation/components/Icon/icons";
 import { ModelSelector, type ModelOption } from "./ModelSelector";
@@ -74,6 +76,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 const ImportSkillModal = lazy(() => import("./experts-panel/skills/ImportSkillModal")
   .then(({ ImportSkillModal }) => ({ default: ImportSkillModal })));
 
+const VOICE_HOLD_DELAY_MS = 350;
 const MAX_ATTACHMENT_COUNT = 20;
 const MAX_ATTACHMENT_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_ATTACHMENT_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -86,6 +89,12 @@ interface AttachmentAdmissionSummary {
   oversized: number;
   countLimited: number;
   totalLimited: number;
+}
+
+interface HeldVoice {
+  code: string;
+  timer?: number;
+  stop?: AsrStop;
 }
 
 interface DraftSubmission {
@@ -541,6 +550,15 @@ export function Composer({
   const hasRefs = blockList.length > 0;
   const [listening, setListening] = useState(false);
   const recognitionRef = useRef<AsrStop | null>(null);
+  const voiceBinding = useShortcut("voice");
+  const heldVoice = useRef<HeldVoice | null>(null);
+  const releaseHeldVoice = () => {
+    const held = heldVoice.current;
+    if (!held) return;
+    heldVoice.current = null;
+    window.clearTimeout(held.timer);
+    if (held.stop && held.stop === recognitionRef.current) held.stop();
+  };
   const voiceSessionRef = useRef(0);
   const mountedRef = useRef(true);
   const onDraftChangeRef = useRef(onDraftChange);
@@ -553,6 +571,8 @@ export function Composer({
 
   const cancelVoice = () => {
     voiceSessionRef.current += 1;
+    window.clearTimeout(heldVoice.current?.timer);
+    heldVoice.current = null;
     const stopRecognition = recognitionRef.current;
     recognitionRef.current = null;
     if (mountedRef.current) setListening(false);
@@ -577,9 +597,11 @@ export function Composer({
 
   // 统一更新入口:每次写入输入框内容时同步把草稿推给父组件(若启用持久化)。
   // 回填(draftKey 变化)时不走这里,避免把"恢复出来的字"再当成用户输入回写。
-  const updateText = (next: string | ((prev: string) => string)) => {
+  const updateText = (next: string | ((prev: string) => string), fromDictation = false) => {
     const value = typeof next === "function" ? next(textRef.current) : next;
     if (value !== textRef.current) {
+      // A late recognition result still uses the draft from the start of dictation.
+      if (!fromDictation && (recognitionRef.current || heldVoice.current)) cancelVoice();
       localRevisionRef.current += 1;
       dismissPrediction();
     }
@@ -718,12 +740,12 @@ export function Composer({
     try {
       const stopRecognition = provider.listen("zh-CN", {
         onInterim: interim => {
-          if (isCurrentVoice()) updateText(`${baseText}${separator}${committedText}${interim}`);
+          if (isCurrentVoice()) updateText(`${baseText}${separator}${committedText}${interim}`, true);
         },
         onFinal: finalDelta => {
           if (!isCurrentVoice()) return;
           committedText += finalDelta;
-          updateText(`${baseText}${separator}${committedText}`);
+          updateText(`${baseText}${separator}${committedText}`, true);
         },
         onError: reason => {
           if (!isCurrentVoice()) return;
@@ -756,10 +778,20 @@ export function Composer({
   };
 
   useEffect(() => {
-    if (!apiReady || awaitingQuestion || disabled) cancelVoice();
+    if (!apiReady || awaitingQuestion || disabled || draftOnly) {
+      releaseHeldVoice();
+      cancelVoice();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiReady, awaitingQuestion, disabled]);
+  }, [apiReady, awaitingQuestion, disabled, draftOnly]);
 
+  useEffect(() => {
+    window.addEventListener("blur", releaseHeldVoice);
+    return () => {
+      window.removeEventListener("blur", releaseHeldVoice);
+      releaseHeldVoice();
+    };
+  }, [voiceBinding]);
   useEffect(() => () => cancelVoice(), []);
 
   // Drag-hover state drives the drop overlay. The actual path collection is
@@ -1382,22 +1414,50 @@ export function Composer({
             setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? cursorPos)
           }
           onPaste={draftOnly ? undefined : handlePaste}
-          onCompositionStart={() => { composingRef.current = true; setComposing(true); dismissPrediction(); }}
+          onCompositionStart={() => {
+            if (recognitionRef.current || heldVoice.current) cancelVoice();
+            composingRef.current = true;
+            setComposing(true);
+            dismissPrediction();
+          }}
           onCompositionEnd={() => { composingRef.current = false; setComposing(false); }}
-          onBlur={() => { composingRef.current = false; setComposing(false); }}
+          onBlur={() => { releaseHeldVoice(); composingRef.current = false; setComposing(false); }}
           onClick={(e) =>
             setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? cursorPos)
           }
-          onKeyUp={(e) =>
-            setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? cursorPos)
-          }
+          onKeyUp={(e) => {
+            const held = heldVoice.current;
+            if (held && (e.code ? e.code === held.code : e.key === "Alt")) {
+              e.preventDefault();
+              releaseHeldVoice();
+            }
+            setCursorPos(e.currentTarget.selectionStart ?? cursorPos);
+          }}
           onKeyDown={(e) => {
             // WebView2 can report the IME's final Enter with isComposing=false
             // and keyCode=229. Do not send, choose a menu row or navigate
             // history until composition has actually finished.
             if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
             if (draftOnly) return;
-            if (apiReady && !awaitingQuestion && !disabled && e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey && e.code === "KeyV") {
+            const key = e.nativeEvent;
+            const voiceReady = apiReady && !awaitingQuestion && !disabled && !isGlobalShortcutBlocked();
+            if (voiceReady && voiceBinding === "Alt" && isSoloAlt(key)) {
+              e.preventDefault();
+              if (!e.repeat && !heldVoice.current && !recognitionRef.current) {
+                const input = e.currentTarget;
+                const held: HeldVoice = { code: e.code };
+                heldVoice.current = held;
+                held.timer = window.setTimeout(() => {
+                  if (heldVoice.current !== held || document.activeElement !== input || isGlobalShortcutBlocked()) return;
+                  if (recognitionRef.current || composingRef.current) return;
+                  toggleVoice();
+                  held.stop = recognitionRef.current ?? undefined;
+                }, VOICE_HOLD_DELAY_MS);
+              }
+              return;
+            }
+            releaseHeldVoice();
+            if (voiceReady && matchesShortcut("voice", key)) {
               e.preventDefault();
               if (!e.repeat) toggleVoice();
               return;
@@ -1417,20 +1477,31 @@ export function Composer({
             ) {
               return;
             }
-            const acceptsPrediction = e.key === "Tab" || e.key === "ArrowRight" || e.key === "Enter";
+            const wantsSend = matchesShortcut("send", key);
+            const acceptsPrediction = e.key === "Tab" || e.key === "ArrowRight" || (e.key === "Enter" && wantsSend);
             if (visiblePrediction && acceptsPrediction && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
               e.preventDefault();
               if (e.repeat) return;
               acceptPrediction(visiblePrediction.text);
               return;
             }
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (wantsSend) {
               e.preventDefault();
               if (e.repeat) return;
               if (streaming) void enqueue();
               else void send();
               return;
             }
+            if (matchesShortcut("newline", key)) {
+              if (e.key === "Enter" && !e.altKey && !e.ctrlKey && !e.metaKey) return;
+              e.preventDefault();
+              const input = e.currentTarget;
+              input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
+              updateText(input.value);
+              setCursorPos(input.selectionStart);
+              return;
+            }
+            if (e.key === "Enter" && !e.altKey && !e.ctrlKey && !e.metaKey) e.preventDefault();
             // 输入历史 arrow-key recall(对齐 EchoAgent use-input-history)。
             // 仅在未组合输入(中文输入法)且非 slash 菜单可见时响应。
             if (!slashVisible && !e.nativeEvent.isComposing) {
@@ -1617,11 +1688,14 @@ export function Composer({
                 e.stopPropagation();
                 void toggleVoice();
               }}
-              disabled={!apiReady || awaitingQuestion || disabled}
+              disabled={!apiReady || awaitingQuestion || disabled || draftOnly}
               aria-label="语音输入"
               aria-pressed={listening}
-              aria-keyshortcuts="Alt+Shift+V"
-              title={listening ? "停止语音输入（Alt+Shift+V）" : "语音输入（Alt+Shift+V）"}
+              aria-keyshortcuts={voiceBinding && voiceBinding !== "Alt" ? ariaShortcut(voiceBinding) : undefined}
+              title={voiceBinding === "Alt"
+                ? listening ? heldVoice.current?.stop ? "语音输入中，松开结束" : "停止语音输入"
+                  : shortcutHint("长按开始语音输入", voiceBinding)
+                : shortcutHint(listening ? "停止语音输入" : "语音输入", voiceBinding)}
             >
               {listening ? <Square size={16} /> : <Mic size={16} />}
             </button>

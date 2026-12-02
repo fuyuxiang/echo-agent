@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { formatShortcut, matchesShortcut, resetShortcuts, useKeyboardShortcuts } from "@/lib/keyboard-shortcuts";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 
@@ -104,7 +105,6 @@ import {
 } from "@/lib/agent-client";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useProjectsStore } from "@/stores/projects-store";
-import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -143,7 +143,6 @@ describe("Settings navigation and search", () => {
     vi.mocked(permissionList).mockResolvedValue([]);
     const onClose = vi.fn();
     render(<ThemeProvider><SettingsPanel open initialSection="security" onClose={onClose} /></ThemeProvider>);
-    fireEvent.click(screen.getByText("高级权限规则"));
     const pattern = screen.getByPlaceholderText("例如 git *");
     await waitFor(() => expect(pattern).toBeEnabled());
     fireEvent.change(pattern, { target: { value: "git status" } });
@@ -176,7 +175,6 @@ describe("Settings navigation and search", () => {
     let fail!: (error: Error) => void;
     vi.mocked(permissionSave).mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { fail = reject; }));
     render(<ThemeProvider><SettingsPanel open initialSection="security" onClose={() => {}} /></ThemeProvider>);
-    fireEvent.click(screen.getByText("高级权限规则"));
     const pattern = screen.getByPlaceholderText("例如 git *");
     await waitFor(() => expect(pattern).toBeEnabled());
     fireEvent.change(pattern, { target: { value: "git status" } });
@@ -201,12 +199,10 @@ describe("Settings navigation and search", () => {
     vi.mocked(internalReload).mockImplementationOnce(() => new Promise<void>(resolve => { finishReload = resolve; }));
     const onClose = vi.fn();
     render(<ThemeProvider><SettingsPanel open initialSection="agent-settings" onClose={onClose} /></ThemeProvider>);
-    fireEvent.click(screen.getByText("开发者选项"));
     const depth = screen.getByRole("spinbutton", { name: "子代理最大层级" });
     await waitFor(() => expect(depth).toBeEnabled());
     fireEvent.change(depth, { target: { value: "3" } });
     fireEvent.click(within(depth.closest(".agent-runtime-row") as HTMLElement).getByRole("button", { name: "保存" }));
-    fireEvent.click(screen.getByText("配置未生效？"));
     fireEvent.click(screen.getByRole("button", { name: "重新加载MCP 连接器" }));
     fireEvent.click(screen.getByRole("button", { name: "通用" }));
     expect(screen.getByText(/正在处理，请等待完成/)).toBeInTheDocument();
@@ -243,9 +239,8 @@ describe("Settings navigation and search", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("通知渠道草稿在子视图、搜索和微信跳转时保留，确认后才能离开", async () => {
+  it("通知渠道草稿在通知记录、搜索和微信跳转时保留，确认后才能离开", async () => {
     render(<ThemeProvider><SettingsPanel open initialSection="notify-channels" onClose={() => {}} /></ThemeProvider>);
-    fireEvent.click(screen.getByRole("button", { name: /推送到其他应用/ }));
     const add = screen.getByRole("button", { name: "添加渠道" });
     await waitFor(() => expect(add).toBeEnabled());
     fireEvent.click(add);
@@ -256,7 +251,7 @@ describe("Settings navigation and search", () => {
     fireEvent.click(screen.getByRole("option", { name: /备份与恢复/ }));
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "取消" }));
     expect(screen.getByRole("textbox", { name: "通知渠道显示名" })).toHaveValue("日报");
-    fireEvent.click(within(screen.getByRole("region", { name: "通知设置" })).getByRole("button", { name: "微信连接" }));
+    fireEvent.click(screen.getByRole("button", { name: "微信连接" }));
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "舍弃修改" }));
     await screen.findByRole("heading", { name: "微信连接", level: 2 });
   });
@@ -264,7 +259,6 @@ describe("Settings navigation and search", () => {
   it("外部直达链接也保护未保存的高级配置，并允许撤销修改", async () => {
     vi.mocked(subagentsConfigGet).mockResolvedValueOnce({ maxDepth: 2 });
     const view = render(<ThemeProvider><SettingsPanel open initialSection="agent-settings" onClose={() => {}} /></ThemeProvider>);
-    fireEvent.click(screen.getByText("开发者选项"));
     const depth = screen.getByRole("spinbutton", { name: "子代理最大层级" });
     await waitFor(() => expect(depth).toHaveValue(2));
     fireEvent.change(depth, { target: { value: "4" } });
@@ -290,13 +284,14 @@ describe("Settings navigation and search", () => {
     fireEvent.change(search, { target: { value: "OTLP" } });
     fireEvent.keyDown(search, { key: "Enter" });
     const field = await screen.findByRole("textbox", { name: "监控服务地址（OTLP）" });
-    await waitFor(() => expect(field.closest("details")).toHaveAttribute("open"));
+    await waitFor(() => expect(field).toHaveFocus());
     expect(screen.getByRole("button", { name: "高级设置" })).toHaveAttribute("aria-current", "page");
     expect(search).toHaveValue("");
 
     fireEvent.change(search, { target: { value: "Webhook" } });
     fireEvent.keyDown(search, { key: "Enter" });
-    await waitFor(() => expect(screen.getByRole("button", { name: /推送到其他应用/ })).toHaveAttribute("aria-expanded", "true"));
+    expect(await screen.findByRole("heading", { name: "推送到其他应用" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "通知" })).toHaveAttribute("aria-current", "page");
     fireEvent.change(search, { target: { value: "常见问题" } });
     fireEvent.keyDown(search, { key: "Enter" });
     const faq = screen.getByText("问题排查").closest("details")!;
@@ -364,18 +359,15 @@ describe("SettingsPanel", () => {
     opener.remove();
   });
 
-  it("按使用场景分组设置，默认进入通用，常用偏好聚合为子页面", async () => {
+  it("按使用场景分组设置，常用偏好直接显示在默认页", async () => {
     const { container } = renderSettings();
 
     for (const group of ["偏好", "智能体", "连接与数据", "关于与支持"]) {
       expect(screen.getByRole("heading", { name: group, level: 2 })).toBeInTheDocument();
     }
 
-    expect(container.querySelectorAll(".settings-navigation__item")).toHaveLength(11);
-    expect(screen.getByRole("button", { name: "模型用量" })).toBeInTheDocument();
+    expect(container.querySelectorAll(".settings-navigation__item")).toHaveLength(12);
     expect(screen.getByRole("button", { name: "通知" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "微信连接" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "云存储" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "通用" })).toHaveAttribute("aria-current", "page");
     expect(await screen.findByRole("heading", { name: "通用", level: 2 })).toBeInTheDocument();
     expect(screen.queryByText("MCP 连接器")).not.toBeInTheDocument();
@@ -384,27 +376,72 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("button", { name: "通用" })).toHaveAttribute("aria-current", "page");
     fireEvent.click(screen.getByRole("button", { name: "快捷键" }));
     expect(screen.getByRole("heading", { name: "快捷键", level: 2 })).toBeInTheDocument();
-
   });
 
-  it("旧的外观和快捷键直达入口仍归属通用", async () => {
+  it("旧外观入口仍进入通用，快捷键直达编辑页", async () => {
     const { rerender } = render(<ThemeProvider><SettingsPanel open initialSection="personalize" onClose={() => {}} /></ThemeProvider>);
     expect(screen.getByRole("button", { name: "通用" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "常用偏好" })).toHaveAttribute("aria-pressed", "true");
     rerender(<ThemeProvider><SettingsPanel open initialSection="shortcuts" onClose={() => {}} /></ThemeProvider>);
-    expect(await screen.findByRole("heading", { name: "快捷键", level: 2 })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "通用" })).toHaveAttribute("aria-current", "page");
+    await screen.findByRole("heading", { name: "快捷键", level: 2 });
+    expect(screen.getByRole("button", { name: "快捷键" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("可改绑、检查冲突、清除并恢复快捷键，且实际按键与设置同步", async () => {
+    resetShortcuts();
+    const onClose = vi.fn();
+    render(<ThemeProvider><SettingsPanel open initialSection="shortcuts" onClose={onClose} /></ThemeProvider>);
+    const edit = screen.getByRole("button", { name: "设置搜索全部任务快捷键" });
+    edit.focus();
+    fireEvent.click(edit);
+    fireEvent.keyDown(edit, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(edit).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(edit);
+    fireEvent.keyDown(edit, { key: "f", code: "KeyF", ctrlKey: true });
+    expect(screen.getByRole("alert")).toHaveTextContent("查找当前会话");
+    expect(edit).toHaveAttribute("aria-pressed", "true");
+    fireEvent.keyDown(edit, { key: "F10", code: "F10", shiftKey: true });
+    expect(screen.getByRole("alert")).toHaveTextContent("用于打开文本编辑菜单");
+    expect(edit).toHaveAttribute("aria-pressed", "true");
+    const next = { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true };
+    fireEvent.keyDown(edit, next);
+    expect(await screen.findByText("已更新「搜索全部任务」的快捷键。")).toBeVisible();
+    expect(matchesShortcut("search", new KeyboardEvent("keydown", next))).toBe(true);
+    expect(matchesShortcut("search", new KeyboardEvent("keydown", { ...next, shiftKey: false }))).toBe(false);
+    act(() => {
+      useKeyboardShortcuts.setState({ shortcuts: {} });
+      window.dispatchEvent(new StorageEvent("storage", { key: "echoagent.keyboardShortcuts" }));
+    });
+    expect(matchesShortcut("search", new KeyboardEvent("keydown", next))).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "清除搜索全部任务快捷键" }));
+    expect(edit).toHaveTextContent("未设置");
+    expect(edit).toHaveFocus();
+    expect(matchesShortcut("search", new KeyboardEvent("keydown", next))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "全部恢复默认" }));
+    expect(screen.getByRole("searchbox", { name: "搜索快捷键" })).toHaveFocus();
+    expect(matchesShortcut("search", new KeyboardEvent("keydown", { ...next, shiftKey: false }))).toBe(true);
+    expect(formatShortcut("Meta+KeyK", "mac")).toBe("⌘K");
+    expect(formatShortcut("Ctrl+KeyK", "windows")).toBe("Ctrl+K");
+    expect(formatShortcut("Alt", "mac")).toBe("⌥");
+    expect(formatShortcut("Alt", "windows")).toBe("Alt");
+  });
+
+  it("打开旧快捷键数据时只恢复冲突的文本菜单绑定", () => {
+    const key = "echoagent.keyboardShortcuts";
+    localStorage.setItem(key, JSON.stringify({ version: 1, data: { newline: "Shift+F10", search: "Ctrl+Shift+KeyK" } }));
+    try {
+      act(() => window.dispatchEvent(new StorageEvent("storage", { key })));
+      expect(useKeyboardShortcuts.getState().shortcuts).toEqual({ search: "Ctrl+Shift+KeyK" });
+      expect(matchesShortcut("newline", new KeyboardEvent("keydown", { code: "Enter", shiftKey: true }))).toBe(true);
+    } finally {
+      resetShortcuts();
+    }
   });
 
   it("配置重载和诊断集中在高级设置，保存诊断仍校验端点", async () => {
     localStorage.removeItem("echoagent.otlp.endpoint");
-    render(<ThemeProvider><SettingsPanel open initialSection="security" onClose={() => {}} /></ThemeProvider>);
-    expect(screen.queryByLabelText("监控服务地址（OTLP）")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "高级设置" }));
-    expect(await screen.findByText("配置未生效？")).toBeInTheDocument();
-    const disclosure = screen.getByText("开发者选项").closest("details")!;
-    expect(disclosure).not.toHaveAttribute("open");
-    fireEvent.click(screen.getByText("开发者选项"));
+    render(<ThemeProvider><SettingsPanel open initialSection="agent-settings" onClose={() => {}} /></ThemeProvider>);
+    expect(await screen.findByText("重新加载配置")).toBeInTheDocument();
     const field = screen.getByRole("textbox", { name: "监控服务地址（OTLP）" });
     fireEvent.change(field, { target: { value: "javascript:invalid" } });
     fireEvent.click(within(screen.getByRole("group", { name: "监控服务配置" })).getByRole("button", { name: "保存" }));
@@ -463,7 +500,6 @@ describe("SettingsPanel", () => {
   it("通知、记忆和数据在一个一级入口下保留完整子页面", async () => {
     renderSettings();
     fireEvent.click(screen.getByRole("button", { name: "通知" }));
-    fireEvent.click(screen.getByRole("button", { name: "通知设置" }));
     expect(await screen.findByRole("heading", { name: "通知设置" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "通知" })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("button", { name: "微信远程对话" })).not.toBeInTheDocument();
@@ -488,7 +524,6 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("heading", { name: "微信连接", level: 2 })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "微信远程对话", level: 3 })).toBeInTheDocument();
     expect(screen.getByTestId("weixin-channel-panel")).toBeInTheDocument();
-    expect(screen.queryByRole("group", { name: "通知视图" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "通知" }));
     fireEvent.click(screen.getByRole("button", { name: "通知记录" }));
@@ -501,7 +536,7 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("button", { name: "微信连接" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("安全中心说明浏览器与电脑操作按任务开启，不设置高风险全局默认值", async () => {
+  it("安全中心提供操作总开关、设备状态和按任务授权说明", async () => {
     render(
       <ThemeProvider>
         <SettingsPanel open initialSection="security" onClose={() => {}} />
@@ -513,7 +548,7 @@ describe("SettingsPanel", () => {
     expect(screen.getByText("在对话中说明要在哪个网页或应用中完成什么操作。")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "浏览器操作状态" })).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "电脑操作状态" })).toBeInTheDocument();
-    expect(screen.queryByRole("checkbox", { name: /默认.*操作电脑/ })).toBeNull();
+    expect(screen.getByRole("switch", { name: "允许电脑和浏览器操作" })).not.toBeChecked();
   });
 
   it("通知设置和通知记录分开，记录页不重复显示偏好与概览", async () => {
@@ -528,10 +563,16 @@ describe("SettingsPanel", () => {
     expect(await screen.findByRole("heading", { name: "通知记录" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "通知概览" })).toBeNull();
     expect(screen.queryByRole("switch", { name: "在通知中显示任务标题" })).toBeNull();
-    expect(screen.getByRole("heading", { name: "最近通知", level: 3 })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "通知列表" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "全部" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "全部已读" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "清空" })).toBeDisabled();
+    const back = screen.getByRole("button", { name: "返回通知" });
+    await waitFor(() => expect(back).toHaveFocus());
+    expect(document.querySelector(".settings-search-highlight")).toBeNull();
+    fireEvent.click(back);
+    await waitFor(() => expect(screen.getByRole("button", { name: "通知记录" })).toHaveFocus());
+    expect(document.querySelector(".settings-search-highlight")).toBeNull();
   });
 
   it("通知类型可按后端 snake_case 值筛选", async () => {
@@ -586,14 +627,16 @@ describe("SettingsPanel", () => {
     }]);
     const onOpenSession = vi.fn().mockResolvedValue(undefined);
     render(<ThemeProvider><SettingsPanel open initialSection="agent-mail" onOpenSession={onOpenSession} onClose={() => {}} /></ThemeProvider>);
-    fireEvent.click(screen.getByRole("button", { name: "通知设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回通知" }));
     const preview = await screen.findByRole("switch", { name: "在通知中显示任务标题" });
     await waitFor(() => expect(preview).toBeEnabled());
     fireEvent.click(preview);
     await waitFor(() => expect(desktopNotificationPreviewSave).toHaveBeenCalledWith(true));
-    vi.mocked(notificationList).mockResolvedValueOnce([{ id: 10, kind: "session_complete", at: "2026-09-04T20:00:00+08:00", title: "任务《整理报告》的回复已完成", severity: "info", read: false, sessionId: "session-456" }]);
+    vi.mocked(notificationList).mockResolvedValueOnce([{ id: 10, kind: "session_complete", at: "2026-09-04T20:00:00+08:00", title: "任务《整理报告》的回复已完成", body: "打开任务查看结果", severity: "info", read: false, sessionId: "session-456" }]);
     fireEvent.click(screen.getByRole("button", { name: "通知记录" }));
-    fireEvent.click(await screen.findByRole("button", { name: "打开相关任务" }));
+    const openTask = await screen.findByRole("button", { name: "打开相关任务" });
+    expect(screen.queryByText("打开任务查看结果")).not.toBeInTheDocument();
+    fireEvent.click(openTask);
     await waitFor(() => expect(onOpenSession).toHaveBeenCalledWith("session-456"));
   });
 
@@ -757,7 +800,7 @@ describe("SettingsPanel", () => {
     if (route === "navigation") fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "模型" }));
     else {
       fireEvent.change(screen.getByRole("combobox", { name: "搜索设置" }), { target: { value: "模型与连接" } });
-      fireEvent.click(await screen.findByRole("option", { name: /模型与连接/ }));
+      fireEvent.click(await screen.findByRole("option", { name: /模型目录/ }));
     }
     expect(await screen.findByRole("button", { name: "添加模型" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "模型" })).toBeInTheDocument();
@@ -805,8 +848,8 @@ describe("SettingsPanel", () => {
       expect(desktopPreferencesSave).toHaveBeenCalledWith(false);
       expect(toggle).not.toBeChecked();
     });
-    expect(screen.getByRole("status")).toHaveTextContent("关闭窗口会停止任务和调度");
-    expect(screen.getByText("已关闭后台运行，下次关闭窗口将退出 EchoPilot。")).toBeInTheDocument();
+    expect(screen.getByText(/关闭窗口会停止任务和调度/)).toHaveAttribute("role", "status");
+    expect(screen.getByText("已保存。下次关闭窗口将退出 EchoAgent。")).toHaveAttribute("role", "status");
   });
 
   it("桌面偏好保存失败时回滚后台运行开关", async () => {
@@ -959,24 +1002,29 @@ describe("SettingsPanel", () => {
     await waitFor(() => expect(openEchoAgentDataDir).toHaveBeenCalledTimes(1));
   });
 
-  it("保存规则后收起面板仍会展开失败提示并保留规则", async () => {
+  it("搜索直达权限规则，保存失败时就地显示提示并保留规则", async () => {
     vi.mocked(permissionList).mockReset().mockResolvedValue([{action:"deny",tool:"bash",pattern:"rm *"}]);
     let fail!: (error: Error) => void;
     vi.mocked(permissionSave).mockReset().mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
-    render(<ThemeProvider><SettingsPanel open initialSection="security" onClose={() => {}} /></ThemeProvider>);
-    const summary = await screen.findByText("高级权限规则", {exact:true});
-    fireEvent.click(summary);
+    render(<ThemeProvider><SettingsPanel open onClose={() => {}} /></ThemeProvider>);
+    const search = screen.getByRole("combobox", { name: "搜索设置" });
+    fireEvent.change(search, { target: { value: "权限规则" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    const heading = await screen.findByRole("heading", { name: "高级权限规则" });
+    expect(heading).toBeVisible();
+    await waitFor(() => expect(heading.closest("section")).toContainElement(document.activeElement as HTMLElement));
     const pattern = screen.getByPlaceholderText("例如 git *");
     await waitFor(() => expect(pattern).toBeEnabled());
     fireEvent.change(pattern, { target: { value: "git status" } });
     fireEvent.click(screen.getByRole("button", {name:"添加规则"}));
     fireEvent.click(await screen.findByRole("button", {name:"保存修改"}));
     expect(permissionSave).toHaveBeenCalledTimes(1);
-    fireEvent.click(summary);
     await act(async () => { fail(new Error("disk unavailable")); });
-    expect(await screen.findByRole("alert")).toHaveTextContent("保存失败");
-    expect(summary.closest("details")).toHaveAttribute("open");
+    const error = await screen.findByRole("alert");
+    expect(error).toBeVisible();
+    expect(error).toHaveTextContent("保存失败");
     expect(screen.getByText("rm *")).toBeVisible();
+    expect(screen.getByText("git status")).toBeVisible();
   });
 
   it("在设置中集中查看、恢复并打开归档会话", async () => {
@@ -1183,53 +1231,17 @@ describe("SettingsPanel", () => {
     }
   });
 
-  it("建议模型读取失败后可在通用设置重试", async () => {
-    vi.mocked(providersList).mockRejectedValueOnce(new Error("暂时不可读"))
-      .mockResolvedValueOnce({ providers: [], models: [] });
+  it("通用页直接显示输入建议开关，建议模型搜索定位到同一个设置", async () => {
     render(<ThemeProvider><SettingsPanel open initialSection="general" onClose={() => {}} /></ThemeProvider>);
-    const toggle = screen.getByRole("switch", { name: "显示输入建议" });
-    if (!(toggle as HTMLInputElement).checked) fireEvent.click(toggle);
-    const error = await screen.findByRole("alert");
-    expect(error).toHaveTextContent("建议模型读取失败");
-    expect(screen.getByRole("combobox", { name: "建议模型" })).toBeDisabled();
-    fireEvent.click(within(error).getByRole("button", { name: "重试读取" }));
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "建议模型" })).toBeEnabled());
-    expect(screen.getByText("没有可手动选择的模型，可保留自动选择。")).toBeVisible();
-  });
+    expect(await screen.findByRole("switch", { name: "显示输入建议" })).toBeVisible();
+    expect(screen.queryByText("指定建议模型")).not.toBeInTheDocument();
+    expect(providersList).not.toHaveBeenCalled();
 
-  it("通用页的输入建议只列出可用模型，组织登录过期时排除组织模型", async () => {
-    vi.mocked(providersList).mockResolvedValueOnce({
-      providers: [
-        { id: "mine", providerKind: "custom", source: "personal", baseUrl: "https://mine.invalid/v1", credentialConfigured: true },
-        { id: "org", providerKind: "custom", source: "organization", managed: true },
-      ],
-      models: [{ modelId: "mine/a", providerId: "mine", name: "个人 A" }, { modelId: "org/b", providerId: "org", name: "组织 B" }],
-    });
-    useOrgSessionStore.setState({ session: { loggedIn: true, requiresReauthentication: true } as never, hydrated: true });
-    try {
-      render(<ThemeProvider><SettingsPanel open initialSection="general" onClose={() => {}} /></ThemeProvider>);
-      const select = await screen.findByRole("combobox", { name: "建议模型" });
-      await waitFor(() => expect(select).toBeEnabled());
-      expect(within(select).getByRole("option", { name: "个人 A" })).toBeInTheDocument();
-      expect(within(select).queryByRole("option", { name: "组织 B" })).toBeNull();
-    } finally {
-      resetOrgSessionMirror();
-    }
-  });
-
-  it("通用页的输入建议为同名模型标注所属连接", async () => {
-    vi.mocked(providersList).mockResolvedValueOnce({
-      providers: [
-        { id: "work", providerKind: "custom", source: "personal", label: "工作连接", baseUrl: "https://work.invalid/v1", credentialConfigured: true },
-        { id: "home", providerKind: "custom", source: "personal", label: "家庭连接", baseUrl: "https://home.invalid/v1", credentialConfigured: true },
-      ],
-      models: [{ modelId: "work/m", providerId: "work", name: "同名模型" }, { modelId: "home/m", providerId: "home", name: "同名模型" }],
-    });
-    render(<ThemeProvider><SettingsPanel open initialSection="general" onClose={() => {}} /></ThemeProvider>);
-    const select = await screen.findByRole("combobox", { name: "建议模型" });
-    await waitFor(() => expect(select).toBeEnabled());
-    expect(within(select).getByRole("option", { name: "同名模型 · 工作连接" })).toHaveValue("work/m");
-    expect(within(select).getByRole("option", { name: "同名模型 · 家庭连接" })).toHaveValue("home/m");
+    const search = screen.getByRole("combobox", { name: "搜索设置" });
+    fireEvent.change(search, { target: { value: "输入建议" } });
+    expect(screen.getByRole("option", { name: /输入建议/ })).toBeVisible();
+    fireEvent.change(search, { target: { value: "建议模型" } });
+    expect(screen.getByRole("option", { name: /输入建议/ })).toBeVisible();
   });
 });
 

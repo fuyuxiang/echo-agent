@@ -202,9 +202,25 @@
   .echo-composer__voice-status svg { animation:composer-voice-pulse 1s ease-in-out infinite alternate; }
   @keyframes composer-voice-pulse { from { opacity:.45; } to { opacity:1; } }
 }
-.browser-task-settings { min-width:0; }
-.browser-task-settings .settings-select { max-width:min(340px,60%); min-width:0; text-overflow:ellipsis; }
-@media(max-width:600px) { .browser-task-settings .settings-row { flex-wrap:wrap; } .browser-task-settings .settings-select { max-width:100%; } }
+.browser-preview__task-controls {
+  flex: 0 1 auto;
+  max-height: 50%;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--echo-border-default);
+  color: var(--echo-text-medium);
+  font-size: var(--echo-caption-size);
+  overflow-wrap: anywhere;
+}
+.browser-preview__task-controls p { margin: 4px 0 8px; }
+.browser-preview__task-controls [role="alert"] { color: var(--echo-status-error); }
+.browser-preview__task-access { margin-block: 10px; }
+.browser-preview__task-access label { display: flex; align-items: baseline; gap: 6px; }
+.browser-preview__task-access input { flex: none; accent-color: var(--echo-brand); }
+.browser-preview__pairing { margin-block: 10px; padding: 8px; background: var(--echo-bg-secondary); }
+.browser-preview__pairing code { display: block; white-space: pre-wrap; }
+.browser-preview__pairing input { width: 100%; margin-bottom: 6px; box-sizing: border-box; }
 .browser-preview__task-state {
   flex-wrap: nowrap;
   min-height: 40px;

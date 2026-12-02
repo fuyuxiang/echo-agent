@@ -5,7 +5,9 @@ import { developmentEndpoint, normalizePreviewUrl } from "@/lib/browser-preview"
 import { openUrl } from "@/lib/agent-client";
 import { friendlyError } from "@/lib/error-format";
 import type { BrowserPanelCapabilities } from "@/lib/automation-client";
+import type { AutomationSessionState } from "@/lib/use-session-automation";
 import { ChevronLeftIcon, ChevronRightIcon, RefreshCwIcon, AddIcon, CloseIcon } from "@/foundation/components/Icon/icons";
+import { BrowserTaskControls } from "./BrowserTaskControls";
 
 export type BrowserOpenRequest = (
   | { kind: "open"; url: string }
@@ -18,6 +20,8 @@ interface BrowserPreviewProps {
   request?: BrowserOpenRequest;
   panelCapabilities?: BrowserPanelCapabilities;
   agentWorking?: boolean;
+  turnPending?: boolean;
+  automation?: AutomationSessionState;
   taskPage?: { url?: string | null; title?: string | null; shared?: boolean };
   onRequestHandled?: (sequence: number) => void;
   onTakeOver?: () => Promise<boolean | void>;
@@ -99,11 +103,13 @@ function resolveAddress(text: string) {
 let nextPanelOwner = 0;
 
 export function BrowserPreview({
-  sessionId, active, request, panelCapabilities, agentWorking = false, taskPage,
+  sessionId, active, request, panelCapabilities, agentWorking = false, turnPending = false, automation, taskPage,
   onRequestHandled, onTakeOver, onEditArtifact, onShowArtifactSource,
 }: BrowserPreviewProps) {
   const [owner] = useState(() => `${Date.now()}-${++nextPanelOwner}`);
   const [view, setView] = useState<PanelView | null>(null);
+  // Task data cleanup disposes the native panel, so the visible preview must mount again.
+  const [browserRevision, setBrowserRevision] = useState(0);
   const [draft, setDraft] = useState<string | null>(null);
   const [permission, setPermission] = useState<{ action: Open; endpoint: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -216,7 +222,7 @@ export function BrowserPreview({
       document.removeEventListener("visibilitychange", sync);
       void callHost({ kind: "layout", bounds: null }).catch(() => {});
     };
-  }, [callHost, ready]);
+  }, [browserRevision, callHost, ready]);
 
   useEffect(() => {
     if (!ready || (view?.activeId == null && !taskPage?.shared)) return;
@@ -518,6 +524,9 @@ export function BrowserPreview({
         <button type="button" disabled={!view?.canClearBrowsingData || busy || sharedBusy}
           onClick={() => setConfirmClear(true)}>清除浏览数据</button>
       </div>}
+      {sessionId && automation && "__TAURI_INTERNALS__" in window && <BrowserTaskControls key={sessionId}
+        sessionId={sessionId} active={active} expanded={active && tools} turnPending={turnPending} automation={automation}
+        onBrowserChange={() => setBrowserRevision(revision => revision + 1)} />}
       {confirmClear && <div className="browser-preview__status browser-preview__status-actions" role="group" aria-label="清除浏览数据确认">
         <span>清除当前账号在内置浏览器中的登录、缓存和浏览记录，并关闭各会话中的公网网页标签{view?.profileTabCount ? `（${view.profileTabCount} 个）` : ""}。网页上尚未提交的内容可能丢失。</span>
         <button type="button" disabled={busy || sharedBusy} onClick={() => {

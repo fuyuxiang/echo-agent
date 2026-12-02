@@ -359,6 +359,13 @@
   color: var(--echo-text-medium);
   font-size: var(--echo-caption-size);
 }
+.model-catalog__default {
+  padding: 12px 14px;
+}
+.model-catalog__default-copy { flex: 1 1 230px; min-width: 0; }
+.model-catalog__default-copy label { color: var(--echo-text-strong); font-size: var(--echo-body-size); font-weight: 650; }
+.model-catalog__default-copy p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.model-catalog__default-select.form-control { flex: 0 1 220px; min-width: 0; width: 100%; }
 .model-catalog__notice--error { background: var(--echo-status-error-soft); color: var(--echo-status-error); }
 .model-catalog__no-results { margin: 0; padding: 36px 16px; color: var(--echo-text-medium); text-align: center; }
 

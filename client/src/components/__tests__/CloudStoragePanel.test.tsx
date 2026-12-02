@@ -46,7 +46,8 @@ describe("CloudStoragePanel", () => {
     render(<CloudStoragePanel />);
     const select = await screen.findByRole("combobox");
     fireEvent.change(select, { target: { value: "dav" } });
-    await screen.findByText("report.pdf");
+    expect(await screen.findByText("report.pdf")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "浏览云端文件" })).toBeVisible();
   }
 
   it("取消存储源编辑需要确认，继续编辑保留草稿", async () => {

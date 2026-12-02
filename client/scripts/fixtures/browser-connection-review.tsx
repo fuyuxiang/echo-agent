@@ -1,13 +1,11 @@
-// Production settings with a synthetic host; no user browser is paired.
+// Production conversation with a synthetic host; no user browser is paired.
 import "./ui-surfaces";
-import { useSessionStore } from "../../src/stores/session-store";
-import { useSessionsStore } from "../../src/stores/sessions-store";
 const transport = (window as any).__TAURI_INTERNALS__;
 const original = transport.invoke, transform = transport.transformCallback;
 const callbacks = new Map<number, (event:unknown)=>void>(), listeners = new Set<number>();
 let source = "isolated", connected = false, revision = 0, nextExpires = 300;
 const calls: {command:string;args:any}[] = [];
-const status = (sessionId = "browser-a") => ({
+const status = (sessionId = "review-conversation") => ({
   sessionId,mode:"computer_use",paused:true,allowPrivateNetwork:false,browserRunning:false,browserHasData:true,revision:++revision,
   extensionConnected:connected,browser:{available:true},computer:{available:true,platform:"macos",screenCapture:true,inputControl:true},
   browserPanel:{web:true,artifacts:true},isolatedBrowserAvailable:true,
@@ -29,8 +27,6 @@ transport.invoke = async (command:string,args:any={}) => {
   if(command==="plugin:event|listen"&&args.event==="automation://status"){listeners.add(args.handler);return args.handler;}
   return original(command,args);
 };
-useSessionStore.getState().setSession("browser-a");
-useSessionsStore.getState().setIndependent([{sessionId:"browser-a",title:"资料整理",cwd:"/review/browser",status:"completed"}]);
 (window as any).browserConnectionReview={
   calls,connect(){connected=true;emit();},disconnect(){connected=false;emit();},expireNext(){nextExpires=0;},
 };

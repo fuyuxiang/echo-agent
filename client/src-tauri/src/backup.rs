@@ -36,7 +36,7 @@ const FILES: &[&str] = &[
     "collaboration.sqlite",
     crate::legacy_workspace::LEASE_FILE,
     "coding-external-tool-leases.recoveries.jsonl",
-    "desktop/desktop-preferences.json",
+    crate::desktop_preferences::BACKUP_ENTRY,
 ];
 const DIRS: &[&str] = &[
     "knowledge-traces",
@@ -477,17 +477,20 @@ fn export_with_artifacts(
             } else {
                 None
             };
-            let (bytes, sha256) = copy_hash(
-                File::open(
-                    sqlite_snapshot
-                        .as_ref()
-                        .map(|(_, p)| p.as_path())
-                        .unwrap_or(file.path()),
-                )
-                .map_err(|e| e.to_string())?,
-                &mut zip,
-                MAX_TOTAL - total,
-            )?;
+            let (bytes, sha256) = if name == crate::desktop_preferences::BACKUP_ENTRY {
+                let portable = crate::desktop_preferences::backup_payload(file.path())?;
+                copy_hash(portable.as_slice(), &mut zip, MAX_TOTAL - total)?
+            } else {
+                let path = sqlite_snapshot
+                    .as_ref()
+                    .map(|(_, path)| path.as_path())
+                    .unwrap_or(file.path());
+                copy_hash(
+                    File::open(path).map_err(|e| e.to_string())?,
+                    &mut zip,
+                    MAX_TOTAL - total,
+                )?
+            };
             total += bytes;
             manifest.files.push(Entry {
                 name,
@@ -1272,6 +1275,12 @@ fn prepare_file(
     }
     if name == "collaboration.sqlite" {
         return prepare_group_database(path, manifest, home, app_data);
+    }
+    if name == crate::desktop_preferences::BACKUP_ENTRY {
+        return crate::desktop_preferences::prepare_restore(
+            path,
+            &source_path(home, app_data, name),
+        );
     }
     if name.starts_with("sessions/") && name.ends_with(".jsonl") {
         use std::io::{BufRead, BufReader};
@@ -2070,6 +2079,68 @@ pub(crate) async fn backup_export_ui_archive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_permission_stays_local_through_export_and_legacy_restore() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let entry = crate::desktop_preferences::BACKUP_ENTRY;
+        let existing =
+            br#"{"automationEnabled":true,"closeToTray":false,"showNotificationTaskTitle":true}"#;
+        let preferences = |dir: &Path| source_path(dir, dir, entry);
+        fs::write(preferences(source.path()), existing).unwrap();
+        let exported = root.path().join("export.zip");
+        export(source.path(), source.path(), &exported, BTreeMap::new()).unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        unpack(&exported, staging.path()).unwrap();
+        let portable: serde_json::Value =
+            serde_json::from_slice(&fs::read(staging.path().join(entry)).unwrap()).unwrap();
+        assert!(portable.get("automationEnabled").is_none());
+        assert_eq!(portable["closeToTray"], false);
+        assert_eq!(portable["showNotificationTaskTitle"], true);
+
+        for local in [None, Some(false), Some(true)] {
+            let target = tempfile::tempdir().unwrap();
+            if let Some(enabled) = local {
+                fs::write(
+                    preferences(target.path()),
+                    serde_json::json!({"automationEnabled": enabled, "closeToTray": true})
+                        .to_string(),
+                )
+                .unwrap();
+            }
+            let mut archive =
+                ZipWriter::new(File::create(target.path().join("restore-pending.zip")).unwrap());
+            let options = SimpleFileOptions::default();
+            archive.start_file(entry, options).unwrap();
+            archive.write_all(existing).unwrap();
+            archive.start_file("manifest.json", options).unwrap();
+            let manifest = Manifest {
+                version: 1,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                files: vec![Entry {
+                    name: entry.to_owned(),
+                    bytes: existing.len() as u64,
+                    sha256: format!("{:x}", Sha256::digest(existing)),
+                }],
+                ui_state: BTreeMap::new(),
+                home: source.path().to_string_lossy().into_owned(),
+                app_data: source.path().to_string_lossy().into_owned(),
+                portable_artifacts: BTreeMap::new(),
+            };
+            serde_json::to_writer(&mut archive, &manifest).unwrap();
+            archive.finish().unwrap();
+            apply_pending_at(target.path(), target.path()).unwrap();
+            let restored: serde_json::Value =
+                serde_json::from_slice(&fs::read(preferences(target.path())).unwrap()).unwrap();
+            assert_eq!(
+                restored["automationEnabled"].as_bool().unwrap_or(false),
+                local.unwrap_or(false)
+            );
+            assert_eq!(restored["closeToTray"], false);
+            assert_eq!(restored["showNotificationTaskTitle"], true);
+        }
+    }
 
     #[test]
     fn export_inside_backed_up_directory_excludes_its_own_output() {

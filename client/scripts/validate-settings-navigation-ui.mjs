@@ -21,12 +21,21 @@ try {
     await page.goto(`${origin}/__ui-review?surface=general&theme=${theme}`, { waitUntil: "networkidle" });
     const search = page.getByRole("combobox", { name: "搜索设置" });
     await page.screenshot({ path: join(output, `general-${width}-${theme}.png`) });
+    await page.evaluate(async () => {
+      const { recordUsage } = await import("/src/lib/usage-quota.ts");
+      recordUsage([], { modelId: "review-model", promptTokens: 1_000, completionTokens: 200 });
+    });
     for (const [query, title, target] of [
       ["字号", "字体大小", "font-size"],
       ["后台运行", "关闭窗口后继续运行", "background"],
       ["输入框", "输入建议", "composer-predictions"],
+      ["快捷键", "快捷键", "shortcuts"],
+      ["检索模型", "本地检索模型维护", "local-retrieval"],
       ["Webhook", "推送到其他应用", "external-notifications"],
       ["OTLP", "接入监控服务", "diagnostics"],
+      ["配额", "用量提醒与限额", "usage-limits"],
+      ["估算费率", "成本估算费率", "usage-rates"],
+      ["CSV", "用量明细与导出", "usage-records"],
       ["数据目录", "本地数据目录", "data-directory"],
       ["常见问题", "常见问题与使用帮助", "help-faq"],
       ["权限规则", "高级权限规则", "permission-rules"],
@@ -39,12 +48,42 @@ try {
       await results.getByRole("option").filter({ hasText: title }).click();
       const setting = page.locator(`[data-setting-id="${target}"]`);
       await setting.waitFor({ state: "visible" });
+      if (target === "usage-limits") assert(await setting.getByRole("spinbutton", { name: "Token 上限" }).isVisible());
+      if (target === "usage-records") assert(await setting.getByRole("button", { name: "导出 CSV" }).isVisible());
+      if (target === "usage-rates") {
+        const rate = setting.getByRole("spinbutton", { name: /输入费率/ });
+        await rate.fill("5");
+        await setting.getByRole("button", { name: "保存费率" }).click();
+        await setting.getByRole("status").filter({ hasText: "本地估算费率已保存" }).waitFor();
+        assert.equal(await page.locator(".quota-panel details").count(), 0);
+        assert.equal(await page.locator(".quota-panel__head").evaluate(el => getComputedStyle(el).position), "static");
+        if (width >= 1024) {
+          await page.locator('[data-setting-id="usage-rates"].settings-search-highlight').waitFor({ state: "detached" });
+          await page.screenshot({ path: join(output, `usage-rates-${width}-${theme}.png`) });
+        }
+      }
+      if (target === "composer-predictions") {
+        const toggle = setting.getByRole("switch", { name: "显示输入建议" });
+        const track = setting.locator(".sk-toggle-track");
+        assert(await track.isVisible());
+        assert.equal(await setting.locator("details, select").count(), 0);
+        const checked = await toggle.isChecked();
+        await toggle.press("Space");
+        assert.equal(await toggle.isChecked(), !checked);
+        await track.click();
+        assert.equal(await toggle.isChecked(), checked);
+      }
       if (await setting.evaluate(element => element.tagName === "DETAILS")) assert(await setting.evaluate(element => element.open), `${title}: details did not expand`);
       if (target === "help-faq") {
         assert(await page.getByText("确认模型配置", { exact: true }).isVisible(), "FAQ search left its content hidden");
         await page.waitForFunction(() => document.activeElement === document.querySelector('[data-setting-id="help-faq"] > summary'));
       }
-      if (target === "external-notifications") assert.equal(await setting.getByRole("button", { name: /推送到其他应用/ }).getAttribute("aria-expanded"), "true");
+      if (target === "external-notifications") assert(await setting.getByRole("button", { name: "添加渠道", exact: true }).isVisible());
+      if (target === "permission-rules") {
+        await setting.getByRole("heading", { name: title, exact: true }).waitFor();
+        await setting.getByRole("button", { name: "添加规则", exact: true }).waitFor();
+        await page.waitForFunction(() => document.activeElement?.matches('[data-setting-id="permission-rules"] :is(h3, [data-settings-focus])'));
+      }
       const overflow = await page.locator(".settings-modal__panel").evaluate(element => element.scrollWidth > element.clientWidth + 1);
       assert(!overflow, `${width}: ${title} overflows settings`);
       layouts.push({ width, height, theme, font, query, title });
@@ -52,7 +91,7 @@ try {
 
     // Exercise actual keyboard navigation and the outer modal's Escape trap.
     await search.fill("模型");
-    const beforeComposition = await page.locator(".settings-modal__location strong").textContent();
+    const beforeComposition = await page.locator(".settings-modal__panel h2").textContent();
     const beforeSelection = await search.getAttribute("aria-activedescendant");
     const compositionKeys = await search.evaluate(input => {
       const prevented = [];
@@ -73,7 +112,7 @@ try {
     assert(compositionKeys.every(prevented => !prevented), "Search intercepted input method keys");
     assert.equal(await search.inputValue(), "模型", "Input method confirmation cleared the query");
     assert.equal(await search.getAttribute("aria-activedescendant"), beforeSelection, "Input method keys moved the search selection");
-    assert.equal(await page.locator(".settings-modal__location strong").textContent(), beforeComposition, "Input method confirmation navigated Settings");
+    assert.equal(await page.locator(".settings-modal__panel h2").textContent(), beforeComposition, "Input method confirmation navigated Settings");
     await search.press("Tab");
     assert(await page.getByRole("button", { name: "关闭设置", exact: true }).evaluate(element => document.activeElement === element), "Search options should use arrow keys without adding Tab stops");
     await search.focus();
