@@ -36,7 +36,7 @@ try {
         return input && !input.disabled;
       });
       assert(await desktop.isChecked());
-      assert(await page.getByText("收不到桌面通知？", { exact: true }).isVisible());
+      assert.equal(await page.getByText("收不到桌面通知？", { exact: true }).count(), 0);
       assert.equal(await page.getByRole("button", { name: "发送测试通知" }).count(), 0);
       assert.equal(await page.getByRole("textbox").count(), 0, "Webhook form should not dominate the initial settings view");
       const privacy = page.getByRole("switch", { name: "在通知中显示任务标题" });
@@ -76,13 +76,6 @@ try {
       assert.equal(await records.evaluate(element => getComputedStyle(element).outlineStyle), "solid");
 
       await privacy.focus();
-      await page.keyboard.press("Tab");
-      const desktopHelp = page.locator('[data-setting-id="desktop-notification-help"] > summary');
-      assert(await desktopHelp.evaluate(element => element === document.activeElement));
-      await page.keyboard.press("Enter");
-      await page.getByRole("button", { name: "发送测试通知" }).waitFor();
-      await page.keyboard.press("Enter");
-      await page.getByRole("button", { name: "发送测试通知" }).waitFor({ state: "hidden" });
       await page.keyboard.press("Tab");
       assert(await addChannel.evaluate(element => element === document.activeElement));
       assert.equal(await addChannel.evaluate(element => getComputedStyle(element).outlineStyle), "solid");
@@ -151,11 +144,11 @@ try {
   await page.getByRole("option", { name: /通知记录/ }).click();
   await page.waitForFunction(() => document.activeElement?.matches("h2.settings-section__title"));
   assert.equal(await page.locator(".settings-search-highlight").count(), 0);
-  await search.fill("测试通知");
-  await page.getByRole("option", { name: /收不到桌面通知/ }).click();
-  const panel = page.locator('[data-setting-id="desktop-notification-help"]');
-  await panel.getByRole("button", { name: "发送测试通知" }).click();
-  await panel.getByRole("status").filter({ hasText: "已向系统提交测试通知" }).waitFor();
+  await search.fill("收不到桌面通知");
+  assert.equal(await page.getByRole("option").count(), 0);
+  await search.fill("桌面通知");
+  await page.getByRole("option", { name: /^桌面通知/ }).click();
+  await page.waitForFunction(() => document.activeElement?.matches('input[role="switch"][aria-label="桌面通知"]'));
 
   await page.goto(`${origin}/__ui-review?surface=shortcuts`, { waitUntil: "networkidle" });
   assert.equal(await page.getByText(/在输入框内使用/).count(), 0);

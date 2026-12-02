@@ -17,7 +17,6 @@ const SETTINGS_SEARCH: SettingsSearchEntry[] = [
   { section: "general", title: "关闭窗口后继续运行", category: "通用", keywords: "后台运行 托盘 退出 任务 自动化", target: "background" },
   { section: "shortcuts", title: "快捷键", category: "偏好", keywords: "键盘 shortcut 发送 换行 语音输入 Alt Option", target: "shortcuts" },
   { section: "notify-channels", title: "桌面通知", category: "通知", keywords: "桌面提醒 系统 勿扰 权限", target: "desktop-notifications" },
-  { section: "notify-channels", title: "收不到桌面通知？", category: "通知", keywords: "发送测试通知 系统权限 勿扰 专注模式 排查", target: "desktop-notification-help" },
   { section: "notify-channels", title: "在通知中显示任务标题", category: "通知", keywords: "名称 隐私 锁屏 预览", target: "notification-content" },
   { section: "notify-channels", title: "推送到其他应用", category: "通知", keywords: "外部 通知渠道 Slack Discord Webhook", target: "external-notifications" },
   { section: "agent-mail", title: "通知记录", category: "通知", keywords: "提醒 历史 未读 失败 授权" },

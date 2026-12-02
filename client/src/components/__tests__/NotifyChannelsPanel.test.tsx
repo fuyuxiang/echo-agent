@@ -8,7 +8,6 @@ const backend = vi.hoisted(() => {
     reset: () => { channels = []; },
     desktopStatus: vi.fn(async () => ({enabled: !channels.some(c => c.kind === "desktop") || channels.some(c => c.kind === "desktop" && c.enabled), source: channels.some(c => c.kind === "desktop") ? "configured" : "default", permission: "unknown"})),
     desktopToggle: vi.fn(async (enabled: boolean) => {channels = [...channels.filter(c => c.kind !== "desktop"), {id:"desktop",label:"桌面提醒",kind:"desktop",enabled}];}),
-    desktopTest: vi.fn<() => Promise<{ id: string; ok: boolean; error?: string }>>(async () => ({ id: "desktop", ok: true })),
     seed: (items: NotifyChannel[]) => { channels = items; },
     load: vi.fn(async () => channels.map((item) => ({
       ...item,
@@ -35,7 +34,6 @@ vi.mock("@/lib/notify-channels", () => ({
   loadNotifyChannels: backend.load,
   loadDesktopNotifyStatus: backend.desktopStatus,
   setDesktopNotifyEnabled: backend.desktopToggle,
-  testDesktopNotify: backend.desktopTest,
   saveNotifyChannel: backend.save,
   removeNotifyChannel: backend.remove,
   setNotifyChannelEnabled: backend.setEnabled,
@@ -166,22 +164,12 @@ describe("NotifyChannelsPanel", () => {
 });
 
 
-it("桌面通知默认开启，排查可按需展开并测试投递", async () => {
+it("桌面通知默认开启，偏好区域没有独立的排查折叠区", async () => {
   render(<NotificationPreferencesPanel />);
   expect(await screen.findByText(/已开启 · 默认设置/)).toBeInTheDocument();
   expect(screen.getByRole("switch", { name: "桌面通知" })).toBeChecked();
-  const help = screen.getByText("收不到桌面通知？");
-  expect(help).toBeVisible();
-  expect(help.closest("details")).not.toHaveAttribute("open");
-  expect(backend.desktopTest).not.toHaveBeenCalled();
-  fireEvent.click(help);
-  const test = screen.getByRole("button", { name: "发送测试通知" });
-  backend.desktopTest.mockResolvedValueOnce({ id: "desktop", ok: false, error: "系统拒绝" });
-  fireEvent.click(test);
-  expect(await screen.findByRole("alert")).toHaveTextContent("系统拒绝");
-  fireEvent.click(test);
-  expect(await screen.findByText(/已向系统提交测试通知/)).toBeVisible();
-  expect(backend.desktopTest).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("收不到桌面通知？")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "发送测试通知", hidden: true })).not.toBeInTheDocument();
 });
 
 it("显式关闭保留记录，桌面配置不进入高级渠道表单", async () => {
@@ -189,8 +177,6 @@ it("显式关闭保留记录，桌面配置不进入高级渠道表单", async (
   render(<NotificationPreferencesPanel />);
   expect(await screen.findByText(/已关闭/)).toBeInTheDocument();
   expect(screen.getByRole("switch", {name:"桌面通知"})).not.toBeChecked();
-  fireEvent.click(screen.getByText("收不到桌面通知？"));
-  expect(screen.getByRole("button", { name: "发送测试通知" })).toBeDisabled();
   expect(screen.queryByRole("button", {name:"移除 我的桌面"})).toBeNull();
   expect(screen.queryByRole("option", {name:"桌面通知"})).toBeNull();
   fireEvent.click(screen.getByRole("switch", {name:"桌面通知"}));

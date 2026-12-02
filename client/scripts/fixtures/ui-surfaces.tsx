@@ -663,7 +663,6 @@ Object.assign(window, {
           if (query.get("notificationState") === "desktop-error" && !notificationDesktopReadFailed) { notificationDesktopReadFailed = true; throw new Error("隔离验证：桌面提醒状态暂时不可读"); }
           return { enabled: channels.filter(c => c.kind === "desktop").length === 0 || channels.some(c => c.kind === "desktop" && c.enabled), source: channels.some(c => c.kind === "desktop") ? "configured" : "default", permission: "unknown" };
         case "notify_desktop_set_enabled": channels = [...channels.filter(c => c.kind !== "desktop"), { id: "desktop-review", label: "桌面提醒", kind: "desktop", enabled: args.enabled }]; return;
-        case "notify_desktop_test": return { id: "desktop-review", ok: true };
         case "notify_channels_list":
           if (query.get("notificationState") === "channel-error" && !notificationChannelReadFailed) { notificationChannelReadFailed = true; throw new Error("隔离验证：外部渠道暂时不可读"); }
           return channels.map(channel => ({ ...channel, endpoint: channel.endpoint ? `${new URL(channel.endpoint).origin}/…` : undefined }));

@@ -9,14 +9,12 @@ import {
   testNotifyChannel,
   loadDesktopNotifyStatus,
   setDesktopNotifyEnabled,
-  testDesktopNotify,
   type DesktopNotifyStatus,
   type NotifyChannel,
   type ChannelKind,
 } from "@/lib/notify-channels";
 import { useAppDialog } from "./AppDialog";
 import { SettingsGroup } from "./SettingsSections";
-import { SettingsDisclosure } from "./SettingsDisclosure";
 import { desktopPreferencesGet, desktopNotificationPreviewSave } from "@/lib/agent-client";
 import { useSettingsDraft } from "@/lib/settings-drafts";
 
@@ -44,8 +42,6 @@ export function NotificationPreferencesPanel({ onToast }: { onToast?: (msg: stri
   const [previewError, setPreviewError] = useState<{ operation: "read" | "save"; text: string } | null>(null);
   const [previewReload, setPreviewReload] = useState(0);
   const [savingDesktop, setSavingDesktop] = useState(false);
-  const [testingDesktop, setTestingDesktop] = useState(false);
-  const [desktopTest, setDesktopTest] = useState<{ text: string; error: boolean } | null>(null);
   const desktopGeneration = useRef(0);
   const mutationInFlight = useRef(false);
   const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
@@ -101,7 +97,6 @@ export function NotificationPreferencesPanel({ onToast }: { onToast?: (msg: stri
   const toggleDesktop = async () => {
     if (!desktop || mutationInFlight.current) return;
     setFeedback(null);
-    setDesktopTest(null);
     mutationInFlight.current = true;
     setSavingDesktop(true);
     try {
@@ -111,23 +106,6 @@ export function NotificationPreferencesPanel({ onToast }: { onToast?: (msg: stri
     finally { mutationInFlight.current = false; setSavingDesktop(false); }
   };
 
-  const sendDesktopTest = async () => {
-    if (!desktop?.enabled || desktopLoading || desktopError || mutationInFlight.current) return;
-    mutationInFlight.current = true;
-    setTestingDesktop(true);
-    setDesktopTest(null);
-    try {
-      const result = await testDesktopNotify();
-      setDesktopTest(result.ok
-        ? { text: "已向系统提交测试通知。若未看到弹窗，请检查系统通知权限和勿扰模式。", error: false }
-        : { text: `测试通知提交失败：${result.error ?? "请稍后重试"}`, error: true });
-    } catch (error) {
-      setDesktopTest({ text: `测试通知提交失败：${String(error).replace(/^Error:\s*/, "")}`, error: true });
-    } finally {
-      mutationInFlight.current = false;
-      setTestingDesktop(false);
-    }
-  };
   return (
     <SettingsGroup title="桌面通知" desc="开关即时保存到此设备。">
       <div className="settings-row settings-row--comfortable notify-panel__preference" data-setting-id="desktop-notifications">
@@ -138,7 +116,7 @@ export function NotificationPreferencesPanel({ onToast }: { onToast?: (msg: stri
         </div>
         <label className="sk-toggle">
           <input type="checkbox" role="switch" aria-label="桌面通知" checked={desktop?.enabled ?? false}
-            onChange={() => void toggleDesktop()} disabled={desktopLoading || !!desktopError || savingDesktop || testingDesktop || !desktop || desktop.source === "policy"} />
+            onChange={() => void toggleDesktop()} disabled={desktopLoading || !!desktopError || savingDesktop || !desktop || desktop.source === "policy"} />
           <span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span>
         </label>
       </div>
@@ -165,15 +143,6 @@ export function NotificationPreferencesPanel({ onToast }: { onToast?: (msg: stri
         {previewError.operation === "save" ? "无法保存通知内容设置" : "无法读取通知内容设置"}：{previewError.text}
         <button type="button" className="settings-btn" onClick={() => setPreviewReload((value) => value + 1)}>重试读取通知内容</button>
       </p>}
-      <SettingsDisclosure title="收不到桌面通知？" settingId="desktop-notification-help">
-        <p>在 macOS 的「系统设置 → 通知」或 Windows 的「设置 → 系统 → 通知」中允许此应用发送通知，并检查专注模式或勿扰模式。</p>
-        {desktop?.enabled === false && <p>桌面通知开启后即可发送测试通知。</p>}
-        <button type="button" className="settings-btn" aria-busy={testingDesktop}
-          disabled={!desktop?.enabled || desktopLoading || Boolean(desktopError) || savingDesktop || testingDesktop}
-          onClick={() => void sendDesktopTest()}>{testingDesktop ? "正在提交…" : "发送测试通知"}</button>
-        {desktopTest && <p className={`settings-msg settings-msg--${desktopTest.error ? "warn" : "success"}`}
-          role={desktopTest.error ? "alert" : "status"}>{desktopTest.text}</p>}
-      </SettingsDisclosure>
     </SettingsGroup>
   );
 }
