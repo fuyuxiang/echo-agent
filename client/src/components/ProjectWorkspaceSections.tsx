@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, ArrowUpRight, Check, Circle, CircleCheck, FileText, LoaderCircle, Pencil, Plus, SlidersHorizontal, CalendarClock, PanelRightClose, Layers3, Paperclip, Database } from "lucide-react";
 import { flushProjectPersistence, useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
 import { useSessionsStore } from "@/stores/sessions-store";
@@ -10,6 +10,7 @@ import { displayPath } from "@/lib/display-path";
 import { useAppDialog } from "./AppDialog";
 import { TaskDrawer } from "./ProjectTasks";
 import { canEditTeamProject, projectCollaborationCapabilities, projectRoleUnavailable } from "@/lib/team-project-client";
+import type { ProjectChatMessage } from "@/lib/project-conversation";
 
 export function ProjectStatus({ status }: { status: ProjectTaskState }) {
   return <span className="project-status" data-state={status}><span aria-hidden="true" />{PROJECT_TASK_STATES[status].label}</span>;
@@ -106,26 +107,40 @@ export function ProjectActivity({ project, sharedId, workspace, onOpenTask, draf
   })}</div>{canComment ? <div className="project-activity-composer"><label htmlFor="project-comment">给项目留个言{workspace.snapshot && "（项目成员可见）"}</label><textarea id="project-comment" value={text} maxLength={8000} disabled={busy} onChange={e => updateText(e.target.value)} placeholder="记录进展、补充背景或提出问题…" rows={3} /><button className="pd-btn pd-btn--primary" disabled={busy || !text.trim()} onClick={() => void submit()}>{busy ? "保存中…" : "发布留言"}</button>{error && <p role="alert">{error}</p>}</div> : <p className="project-workspace-hint">{workspace.snapshot?.role === "viewer" ? "当前为仅查看权限。" : workspace.snapshot && !canEditTeamProject(workspace.snapshot.role) ? projectRoleUnavailable : "组织服务升级后可发布共享项目留言。"}</p>}</div>;
 }
 
-export function ProjectDecisionsDialog({ project, sharedId, workspace, onClose }: { project: ProjectMeta; sharedId?: string; workspace: ProjectWorkspace; onClose: () => void }) {
+export function ProjectDecisionsDialog({ project, sharedId, workspace, onClose, sourceMessage, selectedDecision, onOpenSource, documents, initialTab = "memory" }: {
+  project: ProjectMeta; sharedId?: string; workspace: ProjectWorkspace; onClose: () => void;
+  sourceMessage?: ProjectChatMessage; selectedDecision?: string; onOpenSource?: (id: string) => void; documents?: ReactNode; initialTab?: "memory" | "documents";
+}) {
   const { requestInput, requestConfirmation, dialog } = useAppDialog(`${project.id}:decisions`);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const decisions = sharedId ? workspace.snapshot?.decisions ?? [] : project.decisions ?? [];
+  const [tab, setTab] = useState(initialTab);
+  const [query, setQuery] = useState("");
+  const allDecisions = sharedId ? workspace.snapshot?.decisions ?? [] : project.decisions ?? [];
+  const decisions = allDecisions.filter(decision => `${decision.content}\n${decision.rationale}`.toLowerCase().includes(query.trim().toLowerCase()));
   const writable = !sharedId || workspace.snapshot?.role === "admin";
   const canPropose = writable || workspace.snapshot?.role === "collaborator";
-  const save = (id?: string) => {
-    const current = decisions.find(d => d.id === id);
-    requestInput({ title: current ? "更正项目决定" : "记录项目决定", fields: [
-      { name: "content", label: "决定内容", defaultValue: current?.content, required: true, multiline: true, maxLength: 8000 },
+  const save = (id?: string, source?: ProjectChatMessage) => {
+    const current = allDecisions.find(d => d.id === id);
+    requestInput({ title: current ? "更正项目决定" : source ? "从讨论记录决定" : "记录项目决定", fields: [
+      { name: "content", label: "决定内容", defaultValue: current?.content ?? source?.text, required: true, multiline: true, maxLength: 8000 },
       { name: "rationale", label: "理由与依据", defaultValue: current?.rationale, multiline: true, maxLength: 8000 },
     ], action: async values => {
       if (sharedId) {
         if (current && !(await projectCollaborationCapabilities()).decisionRevisions) throw new Error("组织服务需升级后才能更正项目决定");
-        await workspace.mutate(current ? "updateDecision" : "createDecision", { ...values, ...(current && "revision" in current ? { expectedRevision: current.revision } : {}) }, current?.id);
+        await workspace.mutate(current ? "updateDecision" : "createDecision", { ...values, ...(current && "revision" in current ? { expectedRevision: current.revision } : {}), ...(source ? { sourceMessageId: source.id } : {}) }, current?.id);
       }
-      else { useProjectsStore.getState().saveDecision(project.id, { content: values.content, rationale: values.rationale }, current?.id); useProjectsStore.getState().recordActivity(project.id, { kind: "decision", content: `${current ? "更正" : "记录"}了项目决定：${values.content}` }); await flushProjectPersistence(); }
+      else { useProjectsStore.getState().saveDecision(project.id, { content: values.content, rationale: values.rationale, ...(source ? { sourceMessageId: source.id } : {}) }, current?.id); useProjectsStore.getState().recordActivity(project.id, { kind: "decision", content: `${current ? "更正" : "记录"}了项目决定：${values.content}` }); await flushProjectPersistence(); }
     } });
   };
+  const openedSource = useRef<string>();
+  useEffect(() => {
+    if (!sourceMessage || openedSource.current === sourceMessage.id || !canPropose) return;
+    openedSource.current = sourceMessage.id;
+    save(undefined, sourceMessage);
+  }, [sourceMessage, canPropose]);
+  const selected = useRef<HTMLElement | null>(null);
+  useEffect(() => { selected.current?.scrollIntoView?.({ block: "nearest" }); }, [selectedDecision]);
   const changeStatus = async (id: string, active: boolean) => {
     setBusy(true); setError("");
     try {
@@ -134,5 +149,10 @@ export function ProjectDecisionsDialog({ project, sharedId, workspace, onClose }
       else { useProjectsStore.getState().setDecisionRetired(project.id, id, !active); await flushProjectPersistence(); }
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
-  return <><TaskDrawer title="项目记忆与决定" onClose={onClose}><p className="project-workspace-hint">已确认的内容作为后续任务依据；更正与作废保留历史记录。</p>{canPropose && <button className="pd-btn" onClick={() => save()}><Plus size={14} />记录决定</button>}{!decisions.length && <p className="project-workspace-hint">尚未记录项目决定。</p>}{decisions.map(d => <article className="project-decision" key={d.id}><span className="project-status" data-state={d.status === "active" ? "completed" : "paused"}>{({ active: "已确认", proposed: "待确认", retired: "已作废", superseded: "已替代" })[d.status]}</span><p>{d.content}</p>{d.rationale && <small>{d.rationale}</small>}{"history" in d && !!d.history?.length && <details><summary>更正记录</summary>{d.history.map((h, i) => <p key={i}>{h.content} · {new Date(h.updatedAt).toLocaleString()}</p>)}</details>}{writable && <div className="project-task-actions"><button className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => save(d.id)}>更正</button>{d.status !== "active" ? <button className="pd-btn" disabled={busy || d.status === "superseded"} onClick={() => void changeStatus(d.id, true)}><Check size={14} />{d.status === "proposed" ? "确认采用" : "恢复"}</button> : <button className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => requestConfirmation({ title: "作废这条项目决定？", description: "作废后不再作为后续任务依据，原记录保留。", confirmLabel: "作废决定", action: () => changeStatus(d.id, false) })}>作废</button>}</div>}</article>)}{error && <p role="alert" className="project-inline-error">{error}</p>}</TaskDrawer>{dialog}</>;
+  return <><TaskDrawer title={documents ? "项目记忆与文档" : "项目记忆与决定"} onClose={onClose}>
+    {documents && <div className="project-state-filters" role="group" aria-label="项目资料类别">{([['memory', '项目记忆'], ['documents', '项目文档']] as const).map(([key, label]) => <button type="button" className="pd-btn" key={key} aria-pressed={tab === key} onClick={() => setTab(key)}>{label}</button>)}</div>}
+    {tab === "documents" ? documents : <><div className="project-material-search"><input className="pd-search-inline" aria-label="搜索项目记忆" placeholder="搜索决定与依据…" value={query} onChange={event => setQuery(event.target.value)} />{canPropose && <button className="pd-btn" onClick={() => save()}><Plus size={14} />记录决定</button>}</div>
+    {!decisions.length && <p className="project-workspace-hint">{query ? "没有符合条件的项目记忆。" : "尚未记录项目决定。"}</p>}
+    {decisions.map(d => <article ref={selectedDecision === d.id ? selected : undefined} className="project-decision" key={d.id}><span className="project-status" data-state={d.status === "active" ? "completed" : "paused"}>{({ active: "已确认", proposed: "待确认", retired: "已作废", superseded: "已替代" })[d.status]}</span><p>{d.content}</p>{d.rationale && <small>{d.rationale}</small>}{d.sourceMessageId && onOpenSource && <button type="button" className="pd-btn pd-btn--ghost" onClick={() => { onClose(); onOpenSource(d.sourceMessageId!); }}>查看来源讨论<ArrowUpRight size={14} /></button>}{"history" in d && !!d.history?.length && <details><summary>更正记录</summary>{d.history.map((h, i) => <p key={i}>{h.content} · {new Date(h.updatedAt).toLocaleString()}</p>)}</details>}{writable && <div className="project-task-actions"><button className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => save(d.id)}>更正</button>{d.status !== "active" ? <button className="pd-btn" disabled={busy || d.status === "superseded"} onClick={() => void changeStatus(d.id, true)}><Check size={14} />{d.status === "proposed" ? "确认采用" : "恢复"}</button> : <button className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => requestConfirmation({ title: "作废这条项目决定？", description: "作废后不再作为后续任务依据，原记录保留。", confirmLabel: "作废决定", action: () => changeStatus(d.id, false) })}>作废</button>}</div>}</article>)}{error && <p role="alert" className="project-inline-error">{error}</p>}</>}
+  </TaskDrawer>{dialog}</>;
 }

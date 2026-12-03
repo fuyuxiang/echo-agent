@@ -445,6 +445,9 @@ fn export_with_artifacts(
                     .to_string_lossy()
                     .replace('\\', "/")
             };
+            if project_conversation_entry(&name, "conversation.sqlite-journal") {
+                continue;
+            }
             if !allowed(&name) {
                 if [
                     "document-workspaces",
@@ -462,14 +465,31 @@ fn export_with_artifacts(
             zip.start_file(&name, options).map_err(|e| e.to_string())?;
             // Read a consistent SQLite snapshot, including committed WAL data.
             // Copying the live main file alone can lose the latest messages.
-            let sqlite_snapshot = if name == "collaboration.sqlite" {
+            let sqlite_snapshot = if name == "collaboration.sqlite"
+                || project_conversation_entry(&name, "conversation.sqlite")
+            {
                 let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-                let destination = dir.path().join("snapshot.sqlite");
+                // SQLite propagates NOFOLLOW to VACUUM INTO. The system temp
+                // directory can be exposed through /var on macOS.
+                let destination = dir
+                    .path()
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?
+                    .join("snapshot.sqlite");
+                let parent = file.path().parent().ok_or("备份数据库路径无效")?;
+                let safe_path = parent
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?
+                    .join(file.file_name());
                 let connection = rusqlite::Connection::open_with_flags(
-                    file.path(),
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    safe_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                        | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
                 )
                 .map_err(|e| e.to_string())?;
+                connection
+                    .busy_timeout(std::time::Duration::from_secs(3))
+                    .map_err(|e| e.to_string())?;
                 connection
                     .execute("VACUUM INTO ?1", [destination.to_string_lossy().as_ref()])
                     .map_err(|e| e.to_string())?;
@@ -1261,6 +1281,14 @@ fn restore_managed_task_directory(home: &Path, cwd: &Path) -> Result<(), String>
     crate::paths::harden_private_dir(cwd)
 }
 
+fn project_conversation_entry(name: &str, filename: &str) -> bool {
+    name.strip_prefix("projects/")
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(project_id, file)| {
+            file == filename && crate::projects::validate_project_id(project_id).is_ok()
+        })
+}
+
 fn prepare_file(
     path: &Path,
     name: &str,
@@ -1275,6 +1303,9 @@ fn prepare_file(
     }
     if name == "collaboration.sqlite" {
         return prepare_group_database(path, manifest, home, app_data);
+    }
+    if project_conversation_entry(name, "conversation.sqlite") {
+        return crate::project_chat::prepare_restore(path);
     }
     if name == crate::desktop_preferences::BACKUP_ENTRY {
         return crate::desktop_preferences::prepare_restore(

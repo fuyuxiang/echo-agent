@@ -28,7 +28,9 @@ try {
   await page.getByRole('button',{name:'打开项目 产品需求梳理'}).waitFor();
   assert.equal(await page.getByRole('button',{name:'新建项目',exact:true}).count(),1);assert.equal(await page.getByRole('button',{name:'新建团队项目'}).count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-projects.png`),fullPage:true});
-  await page.getByRole('button',{name:'打开项目 产品需求梳理'}).click();await page.getByRole('button',{name:/参与者/}).click();
+  await page.getByRole('button',{name:'打开项目 产品需求梳理'}).click();
+  await page.getByRole('button',{name:'工作台',exact:true}).click();
+  await page.getByRole('button',{name:/参与者/}).click();
   await page.getByRole('button',{name:'开启协作并选择共享内容'}).click();
   await page.getByRole('checkbox',{name:'任务：梳理需求'}).check();await page.getByRole('checkbox',{name:'需求说明.md'}).check();
   await page.getByRole('button',{name:'确认共享',exact:true}).click();
@@ -76,6 +78,7 @@ try {
   await page.getByRole('button',{name:'项目',exact:true}).click();
   await page.getByRole('button',{name:'打开项目 客户交付'}).click();
   await page.locator('nav[aria-label="项目内容"] button').first().waitFor();
+  await page.getByRole('button',{name:'本机讨论',exact:true}).waitFor();
   assert.equal(await page.locator('nav[aria-label="项目内容"] button').count(),4);
   await page.getByRole('tab',{name:'任务',exact:true}).click();
   assert(await page.getByRole('button',{name:'添加待办',exact:true}).isDisabled());
@@ -101,6 +104,7 @@ try {
  await offline.getByRole('button',{name:'新建项目',exact:true}).click();
  await offline.getByRole('textbox',{name:'项目名称',exact:true}).fill('离线个人项目');
  await offline.getByRole('button',{name:'创建项目',exact:true}).click();
+ await offline.getByRole('button',{name:'工作台',exact:true}).click();
  await offline.getByRole('button',{name:/参与者/}).waitFor();
  assert(await offline.evaluate(()=>window.reviewCalls.some(call=>call.command==='projects_save'&&call.args.projects.some(project=>project.name==='离线个人项目'))));
  assert.deepEqual(offlineErrors,[]);await offline.close();

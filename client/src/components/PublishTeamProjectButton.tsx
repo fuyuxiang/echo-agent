@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAppDialog } from "./AppDialog";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
+import { useProjectsStore, type ProjectMeta, type ProjectOrganizationOrigin } from "@/stores/projects-store";
 import { projectAssetsUse } from "@/lib/agent-client";
 import { captureTeamProjectOperation, PROJECT_DELETED_MESSAGE, teamProjectRequest, teamProjectUpload, type TeamProject, type TeamProjectSnapshot } from "@/lib/team-project-client";
 import { projectCollaborationCapabilities } from "@/lib/team-project-client";
 import { projectSharingAccount, publicationKey, notifyProjectSharing, sharedProjectId } from "@/lib/project-sharing";
 import { withProjectAssetSharing } from "@/lib/project-asset-sharing";
+import { readLocalProjectConversation, type ProjectChatMessage } from "@/lib/project-conversation";
 
 interface Publication {
   projectId?: string;
@@ -20,6 +21,10 @@ interface Publication {
   taskRequestIds?: Record<string, string>;
   selectedFiles: string[];
   selectedTasks: string[];
+  selectedMessages?: string[];
+  selectedMessageVersions?: Record<string, string>;
+  createdMessages?: Record<string, string>;
+  messageRequests?: Record<string, { id: string; revision?: number }>;
   requestId?: string;
 }
 const empty = (): Publication => ({ files: [], tasks: [], createdTasks: {}, selectedFiles: [], selectedTasks: [] });
@@ -42,8 +47,82 @@ function readPublication(key: string): Publication {
   return value;
 }
 
-/** Persist publication IDs and selection progress by account and local project.
- * Private transcripts and participant notes never enter the publication. */
+function canShareExcerpt(message: ProjectChatMessage) {
+  return !message.retracted && !!message.text.trim() && message.author.kind !== "system";
+}
+
+async function excerptVersion(message: ProjectChatMessage): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify([message.revision, message.text, message.author.name, message.createdAt]));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function findDiscussionExcerpts(projectId: string, ids: string[]) {
+  const unmatched = new Set(ids);
+  const result: ProjectChatMessage[] = [];
+  let before: number | undefined;
+  while (unmatched.size) {
+    const page = await readLocalProjectConversation(projectId, before, false);
+    for (const message of page.messages) {
+      if (canShareExcerpt(message) && unmatched.delete(message.id)) result.push(message);
+    }
+    const next = page.messages[0]?.sequence;
+    if (!page.hasOlder || next === undefined || before !== undefined && next >= before) break;
+    before = next;
+  }
+  if (unmatched.size) throw new Error("部分已选讨论已撤回或不可用。请核对选择后重试。");
+  return result.sort((left, right) => left.sequence - right.sequence);
+}
+
+function DiscussionExcerptPicker({ projectId, selected, previewed, published }: {
+  projectId: string;
+  selected: Set<string>;
+  previewed: Map<string, ProjectChatMessage>;
+  published?: Record<string, string>;
+}) {
+  const [messages, setMessages] = useState<ProjectChatMessage[]>([]);
+  const [next, setNext] = useState<number>();
+  const [loaded, setLoaded] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [selection, updateSelection] = useState(0);
+  const load = async (before?: number) => {
+    if (loading) return;
+    setLoading(true);
+    setError("");
+    try {
+      const page = await readLocalProjectConversation(projectId, before, false);
+      const cursor = page.messages[0]?.sequence;
+      setMessages(previous => [...new Map([...previous, ...page.messages.filter(canShareExcerpt)].map(message => [message.id, message])).values()]);
+      setNext(page.hasOlder && cursor !== undefined && (before === undefined || cursor < before) ? cursor : undefined);
+      setLoaded(true);
+    } catch (failure) {
+      setError(String(failure).replace(/^Error:\s*/, ""));
+    } finally { setLoading(false); }
+  };
+  return <details onToggle={event => { if (event.currentTarget.open && !loaded && !error) void load(); }}>
+    <summary>选择个人项目中的讨论摘录</summary>
+    <p>所选文字将以历史留言发布。文件可在资料列表中选择。</p>
+    {!!selected.size && <p>
+      已选 {selected.size} 条
+      <button type="button" className="pd-btn pd-btn--small" onClick={() => { selected.clear(); previewed.clear(); updateSelection(selection + 1); }}>清除摘录选择</button>
+    </p>}
+    {messages.map(message => <label key={message.id} style={{ display: "block" }}>
+      <input type="checkbox" checked={Boolean(published?.[message.id]) || selected.has(message.id)} disabled={Boolean(published?.[message.id])} onChange={event => {
+        if (event.target.checked) { selected.add(message.id); previewed.set(message.id, message); }
+        else { selected.delete(message.id); previewed.delete(message.id); }
+        updateSelection(selection + 1);
+      }} /> {message.author.name} · {new Date(message.createdAt).toLocaleDateString()}
+      <span style={{ display: "block", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.text}</span>
+    </label>)}
+    {loading && <p role="status">正在读取本机讨论…</p>}
+    {error && <p role="alert">{error}<button type="button" className="pd-btn pd-btn--small" onClick={() => void load(next)}>重试读取</button></p>}
+    {loaded && !loading && !messages.length && !next && <p>暂无可共享的讨论摘录。</p>}
+    {!loading && !error && next !== undefined && <button type="button" className="pd-btn pd-btn--small" onClick={() => void load(next)}>加载更早的讨论</button>}
+  </details>;
+}
+
+/** Persist publication IDs and selection progress by account and local project. */
 export function PublishTeamProjectButton({ project, onPublished, onLinked, collaborationMode = false }: { project: ProjectMeta; onPublished?: (id: string) => void; onLinked?: (id: string) => void | Promise<void>; collaborationMode?: boolean }) {
   const live = useProjectsStore(s => s.projects.find(p => p.id === project.id)) ?? project;
   const account = useOrgSessionStore(s => projectSharingAccount(s.session));
@@ -105,21 +184,45 @@ export function PublishTeamProjectButton({ project, onPublished, onLinked, colla
   const publish = () => {
     const identity = captureTeamProjectOperation();
     const selectedFiles = new Set(pending.current.selectedFiles), selectedTasks = new Set(pending.current.selectedTasks);
+    const selectedMessages = new Set(pending.current.selectedMessages);
+    const previewed = new Map<string, ProjectChatMessage>();
+    const canShare = (origin?: ProjectOrganizationOrigin) => !origin || origin.account === account && origin.projectId === state.projectId;
     const taskShared = (task: ProjectMeta["tasks"][number]) => state.tasks.includes(task.id)
       || !!state.projectId && task.sharedTasks?.[account]?.projectId === state.projectId && !!task.sharedTasks[account].taskId;
     const assetShared = (asset: ProjectMeta["assets"][number]) => state.files.includes(asset.id)
       || !!state.projectId && asset.sharedAssets?.[account]?.projectId === state.projectId && !!asset.sharedAssets[account].documentId;
     requestConfirmation({ title: collaborationMode ? state.projectId ? "共享项目内容" : "开启项目协作" : state.projectId ? "继续发布项目内容" : "发布为团队项目", confirmLabel: collaborationMode ? "确认共享" : "发布并管理成员", description: <>
-      <p>项目目标和所选内容将共享给项目成员。历史个人会话与本机参与者备注保留在本机。</p>
+      <p>项目目标和所选内容将共享给项目成员。个人任务会话、本机备注和专家工作记忆保存在本机。</p>
       <p>{state.projectId ? "继续发布到已有团队项目，不会重复创建。" : "发布后可邀请组织成员。"}</p>
-      {live.assets.filter(a => a.kind === "file" && a.path).map(a => <label key={a.id} style={{ display: "block" }}><input type="checkbox" defaultChecked={assetShared(a) || selectedFiles.has(a.id)} disabled={assetShared(a)} onChange={e => { if (e.target.checked) selectedFiles.add(a.id); else selectedFiles.delete(a.id); }} /> {a.name}{assetShared(a) && "（已发布）"}</label>)}
-      {live.tasks.map(t => <label key={t.id} style={{ display: "block" }}><input type="checkbox" defaultChecked={taskShared(t) || selectedTasks.has(t.id)} disabled={taskShared(t)} onChange={e => { if (e.target.checked) selectedTasks.add(t.id); else selectedTasks.delete(t.id); }} /> 任务：{t.title}{taskShared(t) && "（已发布）"}</label>)}
+      {live.assets.filter(a => a.kind === "file" && a.path && canShare(a.originShared)).map(a => <label key={a.id} style={{ display: "block" }}><input type="checkbox" defaultChecked={assetShared(a) || selectedFiles.has(a.id)} disabled={assetShared(a)} onChange={e => { if (e.target.checked) selectedFiles.add(a.id); else selectedFiles.delete(a.id); }} /> {a.name}{assetShared(a) && "（已发布）"}</label>)}
+      {live.tasks.filter(t => canShare(t.originShared)).map(t => <label key={t.id} style={{ display: "block" }}><input type="checkbox" defaultChecked={taskShared(t) || selectedTasks.has(t.id)} disabled={taskShared(t)} onChange={e => { if (e.target.checked) selectedTasks.add(t.id); else selectedTasks.delete(t.id); }} /> 任务：{t.title}{taskShared(t) && "（已发布）"}</label>)}
+      {collaborationMode && <DiscussionExcerptPicker projectId={project.id} selected={selectedMessages} previewed={previewed} published={state.createdMessages} />}
     </>, action: () => publishOnce(key, async () => {
       identity.assertCurrent();
       const value = pending.current;
-      value.selectedFiles = [...selectedFiles]; value.selectedTasks = [...selectedTasks]; value.complete = false;
+      const currentProject = useProjectsStore.getState().projects.find(item => item.id === live.id) ?? live;
+      for (const task of currentProject.tasks) {
+        if (!canShare(task.originShared)) selectedTasks.delete(task.id);
+      }
+      for (const asset of currentProject.assets) {
+        if (!canShare(asset.originShared)) selectedFiles.delete(asset.id);
+      }
+      const messageIds = [...selectedMessages].filter(id => !value.createdMessages?.[id]);
+      const messages = await findDiscussionExcerpts(project.id, messageIds);
+      identity.assertCurrent();
+      const versions: Record<string, string> = {};
+      for (const message of messages) {
+        const currentVersion = await excerptVersion(message);
+        const preview = previewed.get(message.id);
+        const expected = preview ? await excerptVersion(preview) : value.selectedMessageVersions?.[message.id];
+        if (!expected || expected !== currentVersion) throw new Error("已选讨论缺少可核对的版本或已经变更，请重新选择后发布。");
+        versions[message.id] = currentVersion;
+      }
+      identity.assertCurrent();
+      value.selectedFiles = [...selectedFiles]; value.selectedTasks = [...selectedTasks]; value.selectedMessages = messageIds; value.selectedMessageVersions = versions; value.complete = false;
       save(value);
       const capabilities = collaborationMode ? await projectCollaborationCapabilities(identity) : undefined;
+      if (messages.length && !capabilities?.projectConversation) throw new Error("请先升级组织服务，再共享选择的项目讨论。");
       if (!value.projectId) {
         if (value.creating && !(capabilities?.idempotentCreate && value.requestId)) throw new Error("请先确认上次创建结果，避免重复创建项目");
         if (capabilities?.idempotentCreate) value.requestId ??= crypto.randomUUID();
@@ -146,6 +249,26 @@ export function PublishTeamProjectButton({ project, onPublished, onLinked, colla
         // Re-read durable links after every await. Sharing from another surface
         // must not create a second remote identity or overwrite current state.
         const latest = () => useProjectsStore.getState().projects.find(p => p.id === project.id) ?? live;
+        if (messages.length) {
+          const current = await findDiscussionExcerpts(project.id, messageIds);
+          identity.assertCurrent();
+          for (const message of current) {
+            if (versions[message.id] !== await excerptVersion(message)) throw new Error("已选择的讨论发生变更，请重新预览后发布。");
+            identity.assertCurrent();
+            value.messageRequests ??= {};
+            const request = value.messageRequests[message.id] ??= { id: crypto.randomUUID(), revision: message.revision };
+            if (request.revision !== message.revision) throw new Error("上次发布的讨论版本待核对，请先查看共享项目中的历史留言。");
+            save(value);
+            const header = `个人项目讨论摘录 · ${message.author.name} · ${new Date(message.createdAt).toISOString()}\n\n`;
+            if (header.length + message.text.length > 8000) throw new Error("所选讨论过长，请在共享项目中发送经核对的摘录。");
+            const published = await teamProjectRequest<{ id: string }>("createComment", targetId, { content: header + message.text, clientRequestId: request.id }, undefined, identity);
+            identity.assertCurrent();
+            if (!published.id) throw new Error("讨论发布结果未确认，请重试同一请求。");
+            value.createdMessages ??= {};
+            value.createdMessages[message.id] = published.id;
+            save(value);
+          }
+        }
         for (const selected of latest().tasks.filter(t => selectedTasks.has(t.id) && !value.tasks.includes(t.id))) {
           identity.assertCurrent();
           const task = latest().tasks.find(t => t.id === selected.id);
@@ -164,7 +287,8 @@ export function PublishTeamProjectButton({ project, onPublished, onLinked, colla
               await useProjectsStore.getState().linkSharedTask(project.id, task.id, account, { projectId: value.projectId, requestId: value.taskRequestIds[task.id] });
               identity.assertCurrent();
             }
-            taskId = (await teamProjectRequest<{ id: string }>("createTask", value.projectId, { title: task.title, ...(task.description ? { description: task.description } : {}), ...(task.acceptance ? { acceptance: task.acceptance } : {}), ...(value.taskRequestIds?.[task.id] ? { clientRequestId: value.taskRequestIds[task.id] } : {}) }, undefined, identity)).id;
+            const sourceMessageId = task.sourceMessageId ? value.createdMessages?.[task.sourceMessageId] : undefined;
+            taskId = (await teamProjectRequest<{ id: string }>("createTask", value.projectId, { title: task.title, ...(task.description ? { description: task.description } : {}), ...(task.acceptance ? { acceptance: task.acceptance } : {}), ...(value.taskRequestIds?.[task.id] ? { clientRequestId: value.taskRequestIds[task.id] } : {}), ...(sourceMessageId ? { sourceMessageId } : {}) }, undefined, identity)).id;
             if (!taskId) throw new Error("创建任务结果未确认，请刷新核对");
             value.createdTasks[task.id] = taskId; save(value);
           }

@@ -60,13 +60,28 @@ window.__echoNativeProjectReview = async scope => {
   }, 'Task drawer closed or unmounted');
   const hasSourceMarker = content => /SOURCE[-=:：]\s*[a-f0-9]{32}/.test(content);
   const tab = async name => (await wait(() => [...document.querySelectorAll('[role="tab"]')].find(t => visible(t) && t.getAttribute('aria-label') === name), `Project tab ${name}`)).click();
+  const openWorkbench = async () => {
+    const workspace = await wait(() => document.querySelector('.project-workspace'), 'Actual project workspace');
+    if (workspace.querySelector('.project-conversation-shell')) await click(() => workspace, '工作台');
+  };
+  const openProjectsList = async () => {
+    const nav = await wait(() => {
+      const primary = document.querySelector('.sidebar__nav-item[aria-label="项目"]');
+      if (visible(primary)) return primary;
+      const more = document.querySelector('.sidebar__more-wrap button[aria-haspopup="menu"]');
+      if (visible(more) && more.getAttribute('aria-expanded') === 'false') more.click();
+      return [...document.querySelectorAll('#sidebar-more-menu [role="menuitem"]')]
+        .find(item => visible(item) && item.querySelector('.sidebar__more-item-label')?.textContent === '项目');
+    }, 'Project navigation');
+    nav.click();
+  };
   const openProject = async () => {
     const crumb = document.querySelector('.session-header__project-name');
-    if (visible(crumb)) { crumb.click(); await wait(() => document.querySelector('.project-workspace'), 'Return to actual project'); return; }
-    if (document.querySelector('.project-workspace')) return;
-    const nav = await wait(() => document.querySelector('.sidebar__nav-item[aria-label="项目"]') ?? [...document.querySelectorAll('.sidebar__nav-item')].find(el => visible(el) && el.textContent.trim() === '项目'), 'Projects navigation'); nav.click();
+    if (visible(crumb)) { crumb.click(); await openWorkbench(); return; }
+    if (document.querySelector('.project-workspace')) { await openWorkbench(); return; }
+    await openProjectsList();
     (await wait(() => document.querySelector(`[aria-label="打开项目 ${CSS.escape(report.expected.name)}"]`), 'Owned project card')).click();
-    await wait(() => document.querySelector('.project-workspace'), 'Owned project workspace');
+    await openWorkbench();
   };
   const showContext = async () => { const b = document.querySelector('[aria-label="展开项目上下文"]'); if (visible(b)) b.click(); };
   const read = path => call('read_text_file', { path, cwd: scope.cwd });
@@ -198,7 +213,7 @@ window.__echoNativeProjectReview = async scope => {
       });
       await accountCheck();
       await stage('project-create-and-publish-ui', async () => {
-        (await wait(() => [...document.querySelectorAll('.sidebar__nav-item')].find(el => visible(el) && el.textContent.trim() === '项目'), 'Project navigation')).click();
+        await openProjectsList();
         await click(() => document, '新建项目'); const d = await wait(() => dialog('新建项目'), 'Create project dialog');
         set(d.querySelector('#create-project-name'), e.name);
         set(d.querySelector('#create-project-description'), '真实账号与模型端到端验收：项目创建、执行、成果复用及定时触发。');
@@ -209,7 +224,7 @@ window.__echoNativeProjectReview = async scope => {
         await click(() => d, '创建项目');
         const p = await wait(async () => (await projects()).find(p => p.name === e.name), 'Native durable project creation');
         projectId = e.projectId = p.id; assert(p.cwd === scope.cwd, 'Project creation did not inherit selected cwd');
-        await wait(() => document.querySelector('.project-workspace'), 'Actual project overview');
+        await openWorkbench();
         (await wait(() => document.querySelector('[aria-label="邀请与项目参与者"]'), 'Project participants')).click();
         await click(() => dialog('项目参与者'), '开启协作并选择共享内容');
         await click(() => dialog('开启项目协作'), '确认共享');
@@ -219,6 +234,66 @@ window.__echoNativeProjectReview = async scope => {
         await click(() => dialog('项目参与者'), '×');
         return { localId: projectId, remoteId: e.remoteProjectId, ownerId: s.ownerId, memberCount: s.members.length };
       });
+      if (scope.phase === 'collaboration') {
+        const handoff = await stage('discussion-work-item-handoff', async () => {
+          await call('write_text_file', { path: 'project-collaboration-ready.json', workspaceRoot: scope.cwd,
+            content: JSON.stringify({ nonce: scope.nonce, projectId: e.remoteProjectId }) });
+          const handoff = await wait(async () => {
+            let text;
+            try { text = await read('project-collaboration-start.json'); } catch { return false; }
+            const value = JSON.parse(text);
+            assert(value.nonce === scope.nonce && value.projectId === e.remoteProjectId, 'Unexpected collaborating project handoff');
+            const shared = await snapshot();
+            const task = shared.tasks.find(item => item.id === value.taskId && item.sourceMessageId === value.sourceMessageId);
+            assert(task?.assigneeId === scope.expectedUserId && task.status === 'pending' && shared.runs.length === 0,
+              'The shared work item must originate in discussion and be assigned to the selected desktop identity');
+            return { ...value, title: task.title };
+          }, 'Wait for colleagues and experts to create a sourced work item', 780000);
+          e.taskId = handoff.taskId;
+          e.sourceMessageId = handoff.sourceMessageId;
+          return handoff;
+        });
+        const selectCollaborationTask = async () => {
+          const row = await wait(() => [...document.querySelectorAll('.project-task-row')].find(r => r.textContent.includes(handoff.title)), 'Shared work item row');
+          row.click();
+        };
+        await stage('native-discussion-task-run', async () => {
+          await openProject();
+          await tab('任务');
+          await selectCollaborationTask();
+          await click(() => document.querySelector('.project-unified-tasks'), '开始执行');
+          const run = await wait(async () => (await snapshot()).runs.find(r => r.taskId === e.taskId), 'Real organization run registration', 90000);
+          assert(run.actorId === scope.expectedUserId && run.modelId === scope.modelId, 'Run used a different identity or model');
+          e.sessionIds.push(run.sessionId);
+          e.runId = run.id;
+          const result = await finish(run.sessionId, 'project-result.md', e.contextInitial);
+          await wait(async () => {
+            const shared = await snapshot();
+            return shared.runs.find(item => item.id === run.id)?.status === 'completed' && shared.tasks.find(item => item.id === e.taskId)?.status === 'review';
+          }, 'Organization persisted the real run and review state', 60000);
+          return { ...result, runId: run.id, taskId: e.taskId };
+        });
+        await stage('native-asset-published-to-discussion', async () => {
+          await openProject();
+          await tab('任务');
+          if (button(document, '发布到项目讨论') == null && document.querySelector('.project-task-list')) await selectCollaborationTask();
+          await click(() => document.querySelector('.project-unified-tasks'), '发布到项目讨论');
+          const confirm = await wait(() => [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')]
+            .find(d => button(d, '发布成果')), 'Explicit confirmation to publish project output');
+          await click(() => confirm, '发布成果');
+          e.documentId = await wait(async () => {
+            const shared = await snapshot();
+            const document = shared.assets.find(asset => asset.title === 'project-result.md');
+            if (document?.status === 'failed' || document?.status === 'blocked') throw new Error('Organization did not ingest the generated document');
+            return document?.status === 'ready' && document.id;
+          }, 'Actual artifact copied, scanned and ingested by organization', 180000);
+          const published = await wait(async () => (await team('conversation')).messages.find(message => message.replyTo === e.sourceMessageId
+            && message.references.some(ref => ref.kind === 'document' && ref.id === e.documentId)), 'Published artifact linked to the discussion');
+          return { documentId: e.documentId, messageId: published.id, sourceMessageId: published.replyTo };
+        });
+        report.passed = true;
+        return;
+      }
       await stage('real-project-task-and-file', async () => {
         const id = await send('读取当前工作目录的 source.csv，计算 amount 列中数值项的总和，并提取 source_marker 行的原值。使用文件写入工具生成 project-result.md，内容包含 TOTAL=<实际总和>、source_marker 原值和当前项目指令中的 CONTEXT 标记。不要使用 shell、外部互联网、子代理或访问其他文件。完成后简短说明实际文件路径。');
         const result = await finish(id, 'project-result.md', e.contextInitial);

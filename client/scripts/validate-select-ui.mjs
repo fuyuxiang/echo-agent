@@ -72,6 +72,7 @@ try {
       await page.getByRole("listbox").getByRole("option", { name: "已共享", exact: true }).click();
       await page.getByText(/当前共享列表可能不完整/).waitFor();
       await page.getByRole("button", { name: "打开项目 产品需求梳理" }).click();
+      await page.getByRole("button", { name: "工作台", exact: true }).click();
       await page.getByText("暂时无法连接组织服务", { exact: true }).waitFor();
       assert.equal(await page.getByRole("button", { name: "问项目", exact: true }).isEnabled(), false);
       await page.getByRole("tab", { name: "资料与成果" }).click();
@@ -85,6 +86,7 @@ try {
 
       await page.goto(`${url.replace("organization=offline", "organization=online")}&linked=1&linkedDeleted=1`);
       await page.getByRole("button", { name: "打开项目 产品需求梳理" }).click();
+      await page.getByRole("button", { name: "工作台", exact: true }).click();
       await page.getByText("共享项目已删除", { exact: true }).waitFor();
       await page.getByRole("tab", { name: "资料与成果" }).click();
       await materials.getByRole("button", { name: "需求说明.md", exact: true }).waitFor();
@@ -146,10 +148,11 @@ try {
       await linkedDeletion.getByRole("button", { name: "删除共享项目", exact: true }).click();
       await linkedDeletion.waitFor({ state: "hidden" });
       await page.getByRole("button", { name: "打开项目 产品需求梳理", exact: true }).click();
+      await page.getByRole("button", { name: "工作台", exact: true }).click();
       await page.getByText("共享项目已删除", { exact: true }).waitFor();
       await page.getByRole("tab", { name: "资料与成果" }).click();
       await materials.getByRole("button", { name: "需求说明.md", exact: true }).waitFor();
-      assert.equal(await page.evaluate(() => window.reviewCalls.some(call => call.command === "project_assets_remove_all")), false);
+      assert.equal(await page.evaluate(() => window.reviewCalls.some(call => call.command === "projects_save" && call.args.removedProjectIds?.length)), false);
 
       await page.goto(`${url}&surface=knowledge`);
       await page.getByRole("button", { name: "组织知识", exact: true }).click();

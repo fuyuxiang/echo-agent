@@ -156,7 +156,7 @@ it("项目资料准备期间切换项目，晚完成的原任务留在后台", a
   await act(async () => releaseAsset([assetPath]));
   await waitFor(() => expect(client.agentSend).toHaveBeenCalledOnce());
   expect(useSessionsStore.getState().currentSessionId).toBeNull();
-  expect(document.querySelector(".pd-crumb__name")).toHaveTextContent("项目 B");
+  expect(screen.getByRole("heading", { name: "项目 B" })).toBeVisible();
 });
 
 it("分配默认任务目录失败后显示真实原因和选取现有目录的入口", async () => {
@@ -186,7 +186,7 @@ it("离开项目后收到目录失败时标记来源并保留原草稿", async (
   await act(async () => failWorkspace(new Error("无法分配默认任务目录：磁盘空间不足")));
 
   expect(await screen.findByText(/项目「Project」发送失败.*磁盘空间不足/)).toBeInTheDocument();
-  expect(document.querySelector(".pd-crumb__name")).toHaveTextContent("项目 B");
+  expect(screen.getByRole("heading", { name: "项目 B" })).toBeVisible();
   expect(useSessionsStore.getState().drafts[`project:${original.id}`]).toBe("执行项目任务");
   expect(client.agentNewSession).not.toHaveBeenCalled();
 });
@@ -245,6 +245,7 @@ it("创建对话期间通过项目面包屑返回列表，迟到结果只注册�
   fireEvent.click(screen.getByRole("button", { name: "查看项目" }));
   fireEvent.click(document.querySelector(".project-card2__main")!);
   await screen.findByRole("button", { name: "项目" });
+  fireEvent.click(screen.getByRole("button", { name: "工作台" }));
   let finish!: (id: string) => void;
   vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await sendProjectDraft();
@@ -344,7 +345,7 @@ it("等待原项目创建时进入另一项目，仍保留当前项目页面", a
   fireEvent.click(screen.getByRole("button", { name: "打开 B 项目" }));
   await act(async () => { finish("project-a-background"); });
   expect(useSessionsStore.getState().currentSessionId).toBeNull();
-  expect(document.querySelector(".pd-crumb__name")).toHaveTextContent("项目 B");
+  expect(screen.getByRole("heading", { name: "项目 B" })).toBeVisible();
   expect(useProjectsStore.getState().projects[0].conversations.some(item => item.sessionId === "project-a-background")).toBe(true);
 });
 

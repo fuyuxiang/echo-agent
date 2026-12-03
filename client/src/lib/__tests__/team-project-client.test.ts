@@ -24,6 +24,14 @@ it("rejects an old multi-step operation before sending any request under a new i
  expect(invoke).not.toHaveBeenCalled();
 });
 
+it("publishes a discussion output with its source and retry identity in the authorized request", async () => {
+ const discussion = { sourceMessageId: "source-message", clientRequestId: "output-receipt" };
+ await teamProjectUpload("project", "/authorized/file.md", undefined, captureTeamProjectOperation(), discussion);
+ expect(invoke).toHaveBeenCalledExactlyOnceWith("org_project_publish_discussion_output", {
+  request: { projectId: "project", filePath: "/authorized/file.md", ...discussion }, expectedGeneration: 7,
+ });
+});
+
 it("falls back to a working original project API when an old router treats capabilities as a project ID", async () => {
  vi.mocked(invoke).mockRejectedValueOnce(new Error("项目不存在或已失去成员权限")).mockResolvedValueOnce([]);
  await expect(projectCollaborationCapabilities()).resolves.toEqual({version:1,memberSearch:false,memberRoles:false,idempotentCreate:false});

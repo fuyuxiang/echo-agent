@@ -657,7 +657,10 @@ pub async fn desktop_review_context(
     require_review_launch(&window)?;
     let phase =
         std::env::var("ECHO_DESKTOP_REVIEW_PHASE").unwrap_or_else(|_| "first-launch".into());
-    if !matches!(phase.as_str(), "first-launch" | "restart") {
+    if !matches!(phase.as_str(), "first-launch" | "restart")
+        && !((phase == "collaboration" || crate::native_project_validation::is_ui_phase(&phase))
+            && std::env::var("ECHO_DESKTOP_REVIEW_PROJECT").as_deref() == Ok("1"))
+    {
         return Err("Native review phase is invalid".into());
     }
     let context = serde_json::json!({

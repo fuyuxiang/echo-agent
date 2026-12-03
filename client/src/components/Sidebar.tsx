@@ -6,6 +6,7 @@ import { SidebarLayoutContext } from "@/lib/sidebar-layout";
 import { useSessionsStore, selectHasFilter, type TaskStatusFilter } from "@/stores/sessions-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { projectSessionTitle } from "@/lib/project-context";
+import { useSharedProjectCatalog } from "@/lib/project-sharing";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { IS_MACOS, IS_WINDOWS } from "@/lib/platform";
 import { shortcutHint, useShortcut } from "@/lib/keyboard-shortcuts";
@@ -385,12 +386,14 @@ function MoreDropdown({
   items,
   onCustomize,
   automationStatus,
+  projectUnread,
 }: {
   onNavigate: (label: string) => void;
   activeNav: string;
   items: SidebarMenuId[];
   onCustomize: (returnFocus: HTMLButtonElement | null) => void;
   automationStatus?: string;
+  projectUnread: number;
 }) {
   const layout = useContext(SidebarLayoutContext);
   const modalOpen = useModalPresence();
@@ -476,6 +479,7 @@ function MoreDropdown({
 
   const isActive = activeNav === "更多" || items.some(id => isSidebarMenuItemActive(id, activeNav));
   const moreAutomationStatus = items.includes("automation") ? automationStatus : undefined;
+  const moreProjectUnread = items.includes("projects") ? projectUnread : 0;
 
   return (
     <div
@@ -498,7 +502,7 @@ function MoreDropdown({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? "sidebar-more-menu" : undefined}
-        aria-description={moreAutomationStatus ? automationResultLabels[moreAutomationStatus] : undefined}
+        aria-description={moreProjectUnread ? `${moreProjectUnread} 条项目未读消息` : moreAutomationStatus ? automationResultLabels[moreAutomationStatus] : undefined}
         onClick={openMenu}
         onKeyDown={(event) => {
           if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
@@ -514,6 +518,7 @@ function MoreDropdown({
         <span>更多</span>
         {items.length > 0 && items.every(id => id === "knowledge" || id === "automation") && <span className="sidebar__nav-sub">知识与工具</span>}
         {moreAutomationStatus && <AutomationNavStatus status={moreAutomationStatus} />}
+        {moreProjectUnread > 0 && <span className="project-unread-badge" aria-hidden="true">{moreProjectUnread > 99 ? "99+" : moreProjectUnread}</span>}
       </button>
       {open && (
         <div
@@ -538,12 +543,13 @@ function MoreDropdown({
                   (isSidebarMenuItemActive(id, activeNav) ? " sidebar__more-item--active" : "")
                 }
                 role="menuitem"
-                aria-description={id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
+                aria-description={id === "projects" && projectUnread ? `${projectUnread} 条项目未读消息` : id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
                 onClick={() => { closeMenu(); onNavigate(route); }}
               >
                 <span className="sidebar__more-item-icon"><Icon size="md" /></span>
                 <span className="sidebar__more-item-label">{label}</span>
                 {id === "automation" && automationStatus && <AutomationNavStatus status={automationStatus} />}
+                {id === "projects" && projectUnread > 0 && <span className="project-unread-badge" aria-hidden="true">{projectUnread > 99 ? "99+" : projectUnread}</span>}
               </button>
             );
           })}
@@ -674,6 +680,7 @@ export function Sidebar({
   const setTasksOpen = useSessionsStore((s) => s.setTasksOpen);
   const setProjectsOpen = useSessionsStore((s) => s.setProjectsOpen);
   const organizationSession = useOrgSessionStore((s) => s.session);
+  const projectUnread = useSharedProjectCatalog().projects.reduce((total, project) => total + (project.unreadCount ?? 0), 0);
   const organizationUserLabel = organizationSession?.loggedIn
     ? organizationSession.user?.displayName?.trim()
       || organizationSession.user?.username?.trim()
@@ -1338,7 +1345,7 @@ export function Sidebar({
             <button
               key={id}
               aria-label={label}
-              aria-description={id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
+              aria-description={id === "projects" && projectUnread ? `${projectUnread} 条项目未读消息` : id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
               aria-current={isSidebarMenuItemActive(id, activeNav) ? "page" : undefined}
               title={id === "capabilities" ? "管理专家、技能与连接器" : undefined}
               className={
@@ -1350,10 +1357,11 @@ export function Sidebar({
               <Icon size={18} />
               <span>{label}</span>
               {id === "automation" && automationStatus && <AutomationNavStatus status={automationStatus} />}
+              {id === "projects" && projectUnread > 0 && <span className="project-unread-badge" aria-hidden="true">{projectUnread > 99 ? "99+" : projectUnread}</span>}
             </button>
           );
         })}
-        <MoreDropdown onNavigate={navigateMenu} activeNav={activeNav} items={menuLayout.more} automationStatus={automationStatus}
+        <MoreDropdown onNavigate={navigateMenu} activeNav={activeNav} items={menuLayout.more} automationStatus={automationStatus} projectUnread={projectUnread}
           onCustomize={returnFocus => { menuReturnFocus.current = returnFocus; setCustomizingMenu(true); }} />
       </nav>
       {customizingMenu && <SidebarMenuCustomizer layout={menuLayout} returnFocus={menuReturnFocus.current}
@@ -1479,8 +1487,8 @@ export function Sidebar({
                     <button
                       type="button"
                       className="sidebar__node-action"
-                      aria-label={`在${proj.name}中新建对话`}
-                      data-tip="新建对话"
+                      aria-label={`在${proj.name}中新建任务`}
+                      data-tip="新建任务"
                       onClick={() => onOpenProjectDraft?.(proj.id)}
                     >
                       <AddIcon size="sm" />

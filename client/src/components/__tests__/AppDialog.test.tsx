@@ -89,6 +89,25 @@ function AwaitableConfirmHarness() {
 }
 
 describe("AppDialog", () => {
+  it("can explicitly select the only available expert when the required field starts empty", async () => {
+    const action = vi.fn();
+    function ExpertPrompt() {
+      const { requestInput, dialog } = useAppDialog();
+      return <><button onClick={() => requestInput({ title: "添加项目专家",
+        fields: [{ name: "expert", label: "专家", required: true, options: [{ value: "only-expert", label: "验收专家" }] }], action,
+      })}>添加专家</button>{dialog}</>;
+    }
+    render(<ExpertPrompt />);
+    fireEvent.click(screen.getByRole("button", { name: "添加专家" }));
+    const expert = screen.getByRole("combobox", { name: "专家" });
+    expect(expert).toHaveValue("");
+    fireEvent.click(expert);
+    const choices = screen.getByRole("listbox", { name: /专家/ });
+    fireEvent.click(within(choices).getByRole("option", { name: "验收专家" }));
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
+    await waitFor(() => expect(action).toHaveBeenCalledWith({ expert: "only-expert" }));
+  });
+
   it("输入法候选 Enter 的 composing 或 229 不提交，普通 Enter 正常提交", async () => {
     const action = vi.fn();
     render(<PromptHarness action={action} />);

@@ -2515,8 +2515,28 @@ pub async fn org_project_request(
     }
     let (method, mut path) =
         project_request_route(&action, project_id.as_deref(), resource_id.as_deref())?;
-    let body = if action == "memberCandidates" {
+    let body = if matches!(
+        action.as_str(),
+        "memberCandidates" | "searchConversationDocuments"
+    ) {
         path = project_member_search_path(&path, body.as_ref())?;
+        None
+    } else if action == "conversation" {
+        if let Some(before) = body.as_ref().and_then(|value| value.get("before")) {
+            let sequence = before
+                .as_u64()
+                .filter(|number| *number > 0)
+                .ok_or("项目消息位置无效")?;
+            path.push_str(&format!("?before={sequence}"));
+        }
+        None
+    } else if action == "retractConversationMessage" {
+        let revision = body
+            .as_ref()
+            .and_then(|value| value["expectedRevision"].as_u64())
+            .filter(|number| *number > 0)
+            .ok_or("项目消息版本无效")?;
+        path.push_str(&format!("?expectedRevision={revision}"));
         None
     } else {
         body
@@ -2625,6 +2645,48 @@ fn project_request_route(
         "createDecision" => (Method::POST, format!("{base}/decisions")),
         "createComment" => (Method::POST, format!("{base}/comments")),
         "ask" => (Method::POST, format!("{base}/ask")),
+        "conversation" => (Method::GET, format!("{base}/conversation")),
+        "conversationSettings" => (Method::GET, format!("{base}/conversation/settings")),
+        "updateConversationSettings" => (Method::PATCH, format!("{base}/conversation/settings")),
+        "readConversation" => (Method::POST, format!("{base}/conversation/read")),
+        "searchConversationDocuments" => (Method::GET, format!("{base}/conversation/documents")),
+        "sendConversationMessage" => (Method::POST, format!("{base}/conversation")),
+        "editConversationMessage" | "retractConversationMessage" => {
+            let resource = resource.ok_or("缺少项目消息 ID")?;
+            uuid::Uuid::parse_str(resource).map_err(|_| "项目消息 ID 无效")?;
+            let method = if action == "editConversationMessage" {
+                Method::PATCH
+            } else {
+                Method::DELETE
+            };
+            (method, format!("{base}/conversation/{resource}"))
+        }
+        "retryConversationReply" => {
+            let resource = resource.ok_or("缺少项目消息 ID")?;
+            uuid::Uuid::parse_str(resource).map_err(|_| "项目消息 ID 无效")?;
+            (
+                Method::POST,
+                format!("{base}/conversation/{resource}/retry"),
+            )
+        }
+        "setConversationExpert" | "removeConversationExpert" | "clearConversationExpertMemory" => {
+            let resource = resource.ok_or("缺少项目专家 ID")?;
+            uuid::Uuid::parse_str(resource).map_err(|_| "项目专家 ID 无效")?;
+            let method = if action == "setConversationExpert" {
+                Method::PUT
+            } else {
+                Method::DELETE
+            };
+            let suffix = if action == "clearConversationExpertMemory" {
+                "/memory"
+            } else {
+                ""
+            };
+            (
+                method,
+                format!("{base}/conversation/experts/{resource}{suffix}"),
+            )
+        }
         "removeMember" | "updateMember" | "updateTask" | "claimTask" | "updateDecision" => {
             let resource = resource.ok_or("缺少项目资源 ID")?;
             uuid::Uuid::parse_str(resource).map_err(|_| "项目资源 ID 无效")?;
@@ -2662,14 +2724,6 @@ pub async fn org_project_upload(
     expected_version: Option<u64>,
     expected_generation: u64,
 ) -> Result<Value, String> {
-    uuid::Uuid::parse_str(&project_id).map_err(|_| "项目 ID 无效")?;
-    let context = project_operation_context(&state.inner, expected_generation).await?;
-    let path = filesystem.require_authorized_file(Path::new(&file_path))?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("文件名无效")?
-        .to_string();
     let mut fields = vec![];
     if let Some(family) = family_id {
         uuid::Uuid::parse_str(&family).map_err(|_| "文档 ID 无效")?;
@@ -2679,10 +2733,78 @@ pub async fn org_project_upload(
             expected_version.ok_or("缺少资料版本")?.to_string(),
         ));
     }
-    authenticated_multipart(
+    upload_project_file(
         &state.inner,
-        &format!("/api/v1/projects/{project_id}/assets"),
+        &filesystem,
+        &project_id,
+        &file_path,
         &fields,
+        expected_generation,
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectDiscussionUpload {
+    project_id: String,
+    file_path: String,
+    source_message_id: String,
+    client_request_id: String,
+}
+
+#[tauri::command]
+pub async fn org_project_publish_discussion_output(
+    state: State<'_, OrgState>,
+    filesystem: State<'_, crate::shell_fs::FilesystemAccess>,
+    request: ProjectDiscussionUpload,
+    expected_generation: u64,
+) -> Result<Value, String> {
+    uuid::Uuid::parse_str(&request.source_message_id).map_err(|_| "项目消息 ID 无效")?;
+    if request.client_request_id.is_empty()
+        || request.client_request_id.len() > 128
+        || !request
+            .client_request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':'))
+    {
+        return Err("项目资料请求 ID 无效".into());
+    }
+    let fields = [
+        ("sourceMessageId".into(), request.source_message_id),
+        ("clientRequestId".into(), request.client_request_id),
+    ];
+    upload_project_file(
+        &state.inner,
+        &filesystem,
+        &request.project_id,
+        &request.file_path,
+        &fields,
+        expected_generation,
+    )
+    .await
+}
+
+async fn upload_project_file(
+    inner: &Arc<OrgInner>,
+    filesystem: &crate::shell_fs::FilesystemAccess,
+    project_id: &str,
+    file_path: &str,
+    fields: &[(String, String)],
+    expected_generation: u64,
+) -> Result<Value, String> {
+    uuid::Uuid::parse_str(project_id).map_err(|_| "项目 ID 无效")?;
+    let context = project_operation_context(inner, expected_generation).await?;
+    let path = filesystem.require_authorized_file(Path::new(file_path))?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("文件名无效")?
+        .to_string();
+    authenticated_multipart(
+        inner,
+        &format!("/api/v1/projects/{project_id}/assets"),
+        fields,
         &name,
         &MultipartUpload::File {
             path,
@@ -2783,7 +2905,7 @@ fn project_binding_path(session: &str) -> Result<PathBuf, String> {
         .join("project-sessions")
         .join(format!("{session}.json")))
 }
-fn project_binding(session: &str) -> Result<Option<ProjectSessionBinding>, String> {
+pub(crate) fn project_binding(session: &str) -> Result<Option<ProjectSessionBinding>, String> {
     if uuid::Uuid::parse_str(session).is_err() {
         return Ok(None);
     }

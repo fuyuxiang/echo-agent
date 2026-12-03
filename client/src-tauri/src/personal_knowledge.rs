@@ -482,7 +482,7 @@ fn scan_files() -> Result<(Vec<SourceFile>, bool), String> {
     Ok((out, truncated))
 }
 
-fn read_source_file(path: &Path) -> Result<String, String> {
+pub(crate) fn read_source_file(path: &Path) -> Result<String, String> {
     let metadata = std::fs::symlink_metadata(path)
         .map_err(|error| format!("read personal knowledge metadata: {error}"))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {

@@ -366,6 +366,25 @@ pub(crate) fn team_agents() -> Result<Vec<AgentEntry>, String> {
     collect_agents(None)
 }
 
+pub(crate) fn project_chat_expert(
+    cwd: Option<&str>,
+    name: &str,
+    path: &str,
+) -> Result<AgentEntry, String> {
+    let expected = Path::new(path)
+        .canonicalize()
+        .map_err(|_| "专家定义已不存在，请重新选择")?;
+    collect_agents(cwd)?
+        .into_iter()
+        .find(|agent| {
+            agent.name == name
+                && Path::new(&agent.path)
+                    .canonicalize()
+                    .is_ok_and(|actual| actual == expected)
+        })
+        .ok_or_else(|| "请选择当前项目可用的专家定义".into())
+}
+
 pub(crate) fn require_runtime_identity(
     name: &str,
     expected: &Path,

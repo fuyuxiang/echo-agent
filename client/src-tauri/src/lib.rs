@@ -61,6 +61,7 @@ mod paths;
 mod personal_knowledge;
 mod process_identity;
 mod process_supervisor;
+mod project_chat;
 mod project_output;
 mod projects;
 mod provider_response;
@@ -944,6 +945,7 @@ pub fn run() {
             weixin::init(app.handle());
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             setup_desktop_lifecycle(app)?;
+            native_project_validation::prepare_at_startup(app.handle()).map_err(std::io::Error::other)?;
             Ok(())
         })
         .on_page_load(|webview, payload| {
@@ -1114,6 +1116,7 @@ pub fn run() {
             org::org_bootstrap,
             org::org_project_request,
             org::org_project_upload,
+            org::org_project_publish_discussion_output,
             org::org_bind_project_session,
             org::org_project_session_scope,
             org::org_list_scopes,
@@ -1353,7 +1356,15 @@ pub fn run() {
             projects::project_assets_use,
             projects::project_asset_make_dir,
             projects::project_asset_remove,
-            projects::project_assets_remove_all,
+            project_chat::project_conversation_snapshot,
+            project_chat::project_conversation_find_documents,
+            project_chat::project_conversation_send,
+            project_chat::project_conversation_edit,
+            project_chat::project_conversation_retract,
+            project_chat::project_conversation_set_expert,
+            project_chat::project_conversation_remove_expert,
+            project_chat::project_conversation_clear_expert_memory,
+            project_chat::project_conversation_retry,
             // persisted WebDAV cloud storage
             storage::storage_providers_list,
             storage::storage_provider_upsert,

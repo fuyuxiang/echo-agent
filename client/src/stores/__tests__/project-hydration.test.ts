@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { projectsLoad, projectsSave } from "@/lib/agent-client";
+import { useSessionsStore } from "@/stores/sessions-store";
 import { hydrateProjectsFromBackend, useProjectsStore, type ProjectMeta } from "../projects-store";
 
 vi.mock("@/lib/agent-client", () => ({
@@ -43,10 +44,30 @@ describe("project hydration concurrency", () => {
     let resolve!: (projects: ProjectMeta[]) => void;
     vi.mocked(projectsLoad).mockReturnValue(new Promise((accept) => { resolve = accept; }));
     const hydration = hydrateProjectsFromBackend();
-    useProjectsStore.getState().remove("p1");
+    const removal = useProjectsStore.getState().remove("p1");
     resolve([project("p1"), project("backend-only")]);
     await hydration;
+    await removal;
     expect(useProjectsStore.getState().projects.map((item) => item.id)).toEqual(["backend-only"]);
+  });
+
+  it("恢复待同步的项目删除后清理本机草稿并保留组织讨论草稿", async () => {
+    const drafts = useSessionsStore.getState();
+    const localKeys = ["project-chat:p1", "project-chat:p1:request", "project:p1"];
+    const sharedKey = "project-chat:org:p1";
+    for (const key of [...localKeys, sharedKey]) drafts.setDraft(key, "草稿");
+    useProjectsStore.setState({ projects: [] });
+    localStorage.setItem("echoagent.projects.pending-backend-sync", "1");
+    localStorage.setItem("echoagent.projects.pending-deletions", '["p1"]');
+    try {
+      await hydrateProjectsFromBackend();
+      expect(projectsSave).toHaveBeenCalledWith([], undefined, ["p1"]);
+      for (const key of localKeys) expect(useSessionsStore.getState().drafts[key]).toBeUndefined();
+      expect(useSessionsStore.getState().drafts[sharedKey]).toBe("草稿");
+      expect(localStorage.getItem("echoagent.projects.pending-deletions")).toBeNull();
+    } finally {
+      for (const key of [...localKeys, sharedKey]) drafts.clearDraft(key);
+    }
   });
 
   it("启动读取期间解除共享会保留后端独有的组织关联与资料", async () => {

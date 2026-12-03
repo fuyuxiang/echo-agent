@@ -208,6 +208,7 @@ try {
       await navigationPage.locator('.project-grid[data-view="list"]').waitFor();
       await navigationPage.getByRole("button", { name: "卡片视图", exact: true }).click();
       await navigationPage.getByRole("button", { name: "打开项目 产品需求全流程", exact: true }).click();
+      await navigationPage.getByRole("button", { name: "工作台", exact: true }).click();
       await navigationPage.locator(".pd-crumb").waitFor();
       const verifyLegacyParticipants = async () => {
         await navigationPage.getByRole("button", { name: "项目设置", exact: true }).click();

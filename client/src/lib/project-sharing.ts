@@ -3,7 +3,7 @@ import { create } from "zustand";
 import type { OrgSession } from "./org-client";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { captureTeamProjectOperation, projectCollaborationError, projectConnectionIssue, teamProjectRequest, type TeamProject } from "./team-project-client";
+import { captureTeamProjectOperation, projectCollaborationError, projectConnectionIssue, teamProjectRequest, type ProjectReadState, type TeamProject } from "./team-project-client";
 
 /** Matches the legacy publication key so existing shared projects are never recreated. */
 export function projectSharingAccount(session: OrgSession | null): string {
@@ -42,6 +42,23 @@ interface SharedCatalogState { boundary: number; projects: TeamProject[]; delete
 const emptyCatalog = (boundary: number, loading: boolean): SharedCatalogState => ({ boundary, projects: [], deletedIds: new Set(), error: "", loading });
 const useCatalogState = create<SharedCatalogState>(() => emptyCatalog(-1, false));
 let requestRevision = 0;
+let catalogRequest: { boundary: number; promise: Promise<void> } | undefined;
+let catalogSubscribers = 0;
+let stopCatalogRefresh: (() => void) | undefined;
+
+export function updateSharedProjectReadState(boundary: number, id: string, receipt: ProjectReadState) {
+  const state = useCatalogState.getState();
+  if (state.boundary !== boundary || useOrgSessionStore.getState().boundaryRevision !== boundary) return;
+  useCatalogState.setState({ projects: state.projects.map(project => project.id === id
+    && receipt.lastReadSequence >= (project.lastReadSequence ?? 0) && receipt.latestSequence >= (project.latestSequence ?? 0)
+    ? { ...project, ...receipt } : project) });
+  // An older list request may have taken its snapshot before the receipt committed.
+  if (catalogRequest?.boundary === boundary) {
+    ++requestRevision;
+    catalogRequest = undefined;
+  }
+  void reloadSharedProjectCatalog(boundary, false);
+}
 
 /** Apply a confirmed deletion only to the affected account's link. */
 export function recordSharedProjectDeletion(boundary: number, account: string, id: string): boolean {
@@ -65,19 +82,18 @@ export function recordSharedProjectDeletion(boundary: number, account: string, i
 useOrgSessionStore.subscribe((state, previous) => {
   if (state.boundaryRevision === previous.boundaryRevision && state.session?.loggedIn === previous.session?.loggedIn) return;
   ++requestRevision;
+  catalogRequest = undefined;
   useCatalogState.setState(emptyCatalog(state.boundaryRevision, state.session?.loggedIn === true));
 });
 
-/** Shared metadata is memory-only and disappears immediately at an account boundary. */
-export function useSharedProjectCatalog() {
-  const session = useOrgSessionStore(state => state.session), boundary = useOrgSessionStore(state => state.boundaryRevision);
-  const enabled = session?.loggedIn === true;
-  const catalog = useCatalogState();
-  const reload = useCallback(async () => {
-    if (!enabled || useOrgSessionStore.getState().boundaryRevision !== boundary) return;
+function reloadSharedProjectCatalog(boundary: number, showLoading: boolean) {
+  const org = useOrgSessionStore.getState();
+  if (!org.session?.loggedIn || org.boundaryRevision !== boundary) return Promise.resolve();
+  if (catalogRequest?.boundary === boundary) return catalogRequest.promise;
+  const promise = (async () => {
     const revision = ++requestRevision;
     const identity = captureTeamProjectOperation();
-    useCatalogState.setState(previous => previous.boundary === boundary ? { loading: true } : emptyCatalog(boundary, true));
+    if (showLoading) useCatalogState.setState(previous => previous.boundary === boundary ? { loading: true } : emptyCatalog(boundary, true));
     try {
       const projects = await teamProjectRequest<TeamProject[]>("list", undefined, undefined, undefined, identity);
       identity.assertCurrent();
@@ -89,19 +105,42 @@ export function useSharedProjectCatalog() {
       if (revision === requestRevision && useOrgSessionStore.getState().boundaryRevision === boundary) {
         const message = projectCollaborationError(error);
         useCatalogState.setState(previous => ({
-          projects: projectConnectionIssue(message) === "connection" ? previous.projects : [],
+          projects: projectConnectionIssue(message) === "connection" ? previous.projects.map(project => ({ ...project, unreadCount: undefined })) : [],
           error: message,
           loading: false,
         }));
       }
     }
-  }, [boundary, enabled]);
+  })().finally(() => { if (catalogRequest?.promise === promise) catalogRequest = undefined; });
+  catalogRequest = { boundary, promise };
+  return promise;
+}
+
+/** Shared metadata is memory-only and disappears immediately at an account boundary. */
+export function useSharedProjectCatalog() {
+  const session = useOrgSessionStore(state => state.session), boundary = useOrgSessionStore(state => state.boundaryRevision);
+  const enabled = session?.loggedIn === true;
+  const catalog = useCatalogState();
+  const reload = useCallback(() => reloadSharedProjectCatalog(boundary, true), [boundary]);
   useEffect(() => {
+    if (!enabled) return;
     void reload();
-    const refresh = () => { if (document.visibilityState !== "hidden") void reload(); };
-    window.addEventListener("focus", refresh);
-    window.addEventListener("echo:project-sharing-changed", refresh);
-    return () => { window.removeEventListener("focus", refresh); window.removeEventListener("echo:project-sharing-changed", refresh); };
-  }, [reload]);
+    if (catalogSubscribers++ === 0) {
+      const refresh = () => {
+        if (!document.hidden) void reloadSharedProjectCatalog(useOrgSessionStore.getState().boundaryRevision, false);
+      };
+      const timer = window.setInterval(refresh, 8_000);
+      window.addEventListener("focus", refresh);
+      document.addEventListener("visibilitychange", refresh);
+      window.addEventListener("echo:project-sharing-changed", refresh);
+      stopCatalogRefresh = () => {
+        window.clearInterval(timer);
+        window.removeEventListener("focus", refresh);
+        document.removeEventListener("visibilitychange", refresh);
+        window.removeEventListener("echo:project-sharing-changed", refresh);
+      };
+    }
+    return () => { if (--catalogSubscribers === 0) stopCatalogRefresh?.(); };
+  }, [enabled, reload]);
   return { ...(catalog.boundary === boundary && enabled ? catalog : emptyCatalog(boundary, enabled)), reload, enabled, account: projectSharingAccount(session) };
 }

@@ -8,7 +8,7 @@ import { findModelChoiceLabel, modelChoiceLabel, modelDisplayName } from "@/lib/
  *  - 资产: 从用户选择的文件复制到项目私有目录，支持打开、新建目录和删除
  */
 import { useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { useProjectsStore, PLAN_COLUMNS, type PlanStatus, type AssetItem } from "@/stores/projects-store";
+import { flushProjectPersistence, useProjectsStore, PLAN_COLUMNS, type PlanStatus, type AssetItem } from "@/stores/projects-store";
 import { projectSessionTitle } from "@/lib/project-context";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { filesystemPickFiles, openLocalPath, projectAssetMakeDir, projectAssetRemove, projectAssetsImport, type PermissionMode } from "@/lib/agent-client";
@@ -846,6 +846,7 @@ export function AssetsTab({ projectId, onToast, onUseAsset, selectedAssetIds = [
       validate: ({ name }) => validateAssetName(name),
       confirmLabel: "创建",
       action: async ({ name }) => {
+        await flushProjectPersistence();
         const asset = await projectAssetMakeDir(projectId, name.trim());
         addAsset(projectId, asset);
       },
@@ -857,6 +858,7 @@ export function AssetsTab({ projectId, onToast, onUseAsset, selectedAssetIds = [
       setUploading(true);
       const paths = await filesystemPickFiles({ title: "选择要导入项目的文件" });
       if (paths.length === 0) return;
+      await flushProjectPersistence();
       const imported = await projectAssetsImport(projectId, paths);
       addAssets(projectId, imported);
       onToast?.(`已导入 ${imported.length} 个文件（原文件未修改）`);

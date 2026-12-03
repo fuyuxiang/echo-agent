@@ -10,12 +10,12 @@ import { RefPickerDialog, type ProjectPickerOptions } from "./project-picker";
 import { findModelDisplayName } from "@/lib/model-presentation";
 import { displayPath } from "@/lib/display-path";
 
-export function ProjectSettingsDialog({ project, sharedId, workspace, picker, models, defaultModelId, onClose, onOpenModelSettings }: {
+export function ProjectSettingsDialog({ project, sharedId, workspace, picker, models, defaultModelId, onClose, onOpenModelSettings, onOpenSharedConversationSettings }: {
   project: ProjectMeta; sharedId?: string; workspace: ProjectWorkspace;
   picker: { options: ProjectPickerOptions; loading: boolean; error: string | null };
-  models: ModelOption[]; defaultModelId?: string; onClose: () => void; onOpenAutomation?: () => void; onOpenModelSettings?: () => void;
+  models: ModelOption[]; defaultModelId?: string; onClose: () => void; onOpenAutomation?: () => void; onOpenModelSettings?: () => void; onOpenSharedConversationSettings?: () => void;
 }) {
-  const [initial] = useState(() => ({ name: workspace.snapshot?.name ?? project.name, description: sharedId ? workspace.snapshot?.goal ?? "" : project.description ?? "", instructions: project.instructions ?? "", cwd: project.cwd, model: project.defaultModelId, refs: { experts: project.experts, skills: project.skills, connectors: project.connectors }, revision: workspace.snapshot?.revision }));
+  const [initial] = useState(() => ({ name: (sharedId ? workspace.snapshot?.name : undefined) ?? project.name, description: sharedId ? workspace.snapshot?.goal ?? "" : project.description ?? "", instructions: project.instructions ?? "", cwd: project.cwd, model: project.defaultModelId, refs: { experts: project.experts, skills: project.skills, connectors: project.connectors }, revision: sharedId ? workspace.snapshot?.revision : undefined }));
   const [name, setName] = useState(initial.name);
   const [description, setDescription] = useState(initial.description);
   const [instructions, setInstructions] = useState(initial.instructions);
@@ -53,6 +53,7 @@ export function ProjectSettingsDialog({ project, sharedId, workspace, picker, mo
   return <><div className="modal-overlay" onClick={requestClose}><div ref={focus} className="create-colleague-dialog project-settings-dialog" role="dialog" aria-modal="true" aria-label="项目设置" tabIndex={-1} onClick={e => e.stopPropagation()}>
     <div className="create-colleague-header"><h3>项目设置</h3><button className="create-colleague-close" aria-label="关闭项目设置" onClick={requestClose}><X size={18} /></button></div>
     <div className="create-colleague-body project-settings-fields">
+      {onOpenSharedConversationSettings && <div className="project-settings-choice"><span>共享对话模型与知识范围</span><button type="button" className="pd-btn pd-btn--small" disabled={busy} onClick={onOpenSharedConversationSettings}>共享对话设置</button></div>}
       <label className="project-settings-field">项目名称<input value={name} maxLength={120} disabled={busy || !sharedWritable} onChange={e => setName(e.target.value)} /></label>
       <label className="project-settings-field">项目说明<textarea rows={3} value={description} maxLength={12000} disabled={busy || !sharedWritable} onChange={e => setDescription(e.target.value)} placeholder="项目目标、背景和交付要求" /></label>
       <label className="project-settings-field">{sharedId ? "本机项目指令" : "项目指令"}<textarea rows={5} value={instructions} maxLength={128000} disabled={busy} onChange={e => setInstructions(e.target.value)} placeholder="长期适用的工作规范、风格与输出要求" /><small>{sharedId ? "这些指令与以下偏好仅用于你在本机发起的新任务。共享项目背景由管理员维护。" : "新任务自动沿用；已有任务保留原会话上下文。"}</small></label>

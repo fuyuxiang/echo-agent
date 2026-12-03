@@ -34,6 +34,16 @@ pub(crate) async fn complete_text(
     system: &str,
     user: &str,
 ) -> Result<String, String> {
+    complete_text_with_usage(client, access, system, user, |_| {}).await
+}
+
+pub(crate) async fn complete_text_with_usage(
+    client: &reqwest::Client,
+    access: &crate::providers::ConfiguredModelAccess,
+    system: &str,
+    user: &str,
+    report_usage: impl FnOnce(&serde_json::Value),
+) -> Result<String, String> {
     let body = match access.api_backend.as_str() {
         "responses" => serde_json::json!({
             "model": access.remote_model_id, "instructions": system, "input": user,
@@ -64,6 +74,9 @@ pub(crate) async fn complete_text(
     let bytes = response_bytes_bounded(response).await?;
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| "模型返回了无效响应")?;
+    if value["usage"].is_object() {
+        report_usage(&value["usage"]);
+    }
     check_response_complete(&value, &access.api_backend)?;
     let text = access.response_text(&value).ok_or("模型没有返回文本")?;
     let visible = visible_completion_text(&text);

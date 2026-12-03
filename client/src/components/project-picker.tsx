@@ -18,17 +18,14 @@ export function useProjectPickerOptions(cwd?: string): {
   loading: boolean;
   error: string | null;
 } {
-  const [options, setOptions] = useState<ProjectPickerOptions>(EMPTY_OPTIONS);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<{ cwd?: string; options: ProjectPickerOptions; error: string | null }>();
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     Promise.all([mcpList(), agentsList(cwd), skillsList(cwd)])
       .then(([connectors, experts, skills]) => {
         if (cancelled) return;
-        setOptions({
+        setResult({ cwd, error: null, options: {
           connectors: connectors
             .filter((item) => item.enabled)
             .map((item) => ({ id: item.name, name: item.name })),
@@ -36,19 +33,16 @@ export function useProjectPickerOptions(cwd?: string): {
           skills: skills
             .filter((item) => item.enabled)
             .map((item) => ({ id: item.path ?? item.name, name: item.displayName ?? item.name })),
-        });
-        setError(null);
+        } });
       })
       .catch((reason) => {
-        if (!cancelled) setError(String(reason).replace(/^Error:\s*/, ""));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setResult({ cwd, options: EMPTY_OPTIONS, error: String(reason).replace(/^Error:\s*/, "") });
       });
     return () => { cancelled = true; };
   }, [cwd]);
 
-  return { options, loading, error };
+  if (!result || result.cwd !== cwd) return { options: EMPTY_OPTIONS, loading: true, error: null };
+  return { options: result.options, loading: false, error: result.error };
 }
 
 export interface ProjectTemplate {

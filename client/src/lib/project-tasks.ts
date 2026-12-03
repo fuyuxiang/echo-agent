@@ -1,4 +1,4 @@
-import type { ProjectConversation, TaskItem, ProjectMeta, AssetItem } from "@/stores/projects-store";
+import type { ProjectConversation, TaskItem, ProjectMeta, AssetItem, ProjectOrganizationOrigin } from "@/stores/projects-store";
 import type { TeamProjectSnapshot, TeamTask, SharedAsset } from "./team-project-client";
 
 /** Session records remain untouched; only their project entry becomes a task. */
@@ -9,24 +9,63 @@ export function unifyProjectTasks(tasks: readonly TaskItem[], conversations: rea
     if (represented.has(conversation.sessionId)) continue;
     let id = `session:${conversation.sessionId}`;
     while (result.some(task => task.id === id)) id = `session:${id}`;
-    result.push({ id, title: conversation.title, sessionId: conversation.sessionId, modelId: conversation.modelId, sessionArchived: conversation.archived, createdAt: conversation.createdAt, source: "conversation", scope: "personal", status: "pending" });
+    const origin = conversation.originShared;
+    result.push({ id, title: conversation.title, sessionId: conversation.sessionId, modelId: conversation.modelId,
+      sessionArchived: conversation.archived, createdAt: conversation.createdAt, source: "conversation", scope: "personal", status: "pending",
+      ...(origin && { originShared: origin, sharedTasks: { [origin.account]: { projectId: origin.projectId, taskId: origin.taskId } } }),
+    });
     represented.add(conversation.sessionId);
   }
   return result;
 }
 export interface SharedTaskLink { projectId: string; taskId?: string; requestId?: string }
-export interface SharedAssetLink { projectId: string; documentId: string; familyId?: string }
+export interface SharedAssetLink { projectId: string; documentId: string; familyId?: string; discussionSourceId?: string; discussionRequest?: { sourceMessageId: string; id: string } }
 export interface UnifiedTask { id: string; title: string; local?: TaskItem; remote?: TeamTask; remoteId?: string; sessionId?: string; private: boolean }
+
+export function isProjectOriginVisible(origin: ProjectOrganizationOrigin | undefined, account: string, sharedId?: string): boolean {
+  return !origin || (origin.account === account && origin.projectId === sharedId);
+}
+
+function isOrganizationMessageId(id: string | undefined): boolean {
+  return typeof id === "string" && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id);
+}
+
+export function taskDiscussionSource(row: UnifiedTask, account: string, sharedId?: string) {
+  if (row.remote?.sourceMessageId && sharedId) return { id: row.remote.sourceMessageId, shared: true };
+  const task = row.local;
+  if (!task?.sourceMessageId) return undefined;
+  if (task.originShared) {
+    if (!row.remote && task.originShared.account === account && task.originShared.projectId === sharedId) {
+      return { id: task.sourceMessageId, shared: true };
+    }
+    return undefined;
+  }
+  // Local message IDs have a type prefix. Older shared drafts copied the
+  // server's bare UUID into the same field.
+  if (isOrganizationMessageId(task.sourceMessageId)) {
+    return !row.remote && sharedId && task.sharedTasks?.[account]?.projectId === sharedId
+      ? { id: task.sourceMessageId, shared: true } : undefined;
+  }
+  return { id: task.sourceMessageId, shared: false };
+}
 export function projectTaskRows(project: ProjectMeta, snapshot: TeamProjectSnapshot | null, account: string, legacyLinks: Record<string, string> = {}, actorId?: string, sharedId = snapshot?.id): UnifiedTask[] {
   const locals = unifyProjectTasks(project.tasks, project.conversations);
   const represented = new Set<string>();
-  const rows: UnifiedTask[] = locals.map(local => {
+  const rows: UnifiedTask[] = locals.filter(local => {
+    if (local.source === "conversation" && local.originShared
+      && snapshot?.tasks.some(task => task.id === local.sharedTasks?.[account]?.taskId)) return false;
+    if (local.originShared) return isProjectOriginVisible(local.originShared, account, sharedId);
+    if (local.source === "project-draft" || isOrganizationMessageId(local.sourceMessageId)) {
+      return !!sharedId && local.sharedTasks?.[account]?.projectId === sharedId;
+    }
+    return true;
+  }).map(local => {
     const link = local.sharedTasks?.[account];
     const remoteId = link && link.projectId === sharedId ? link.taskId : legacyLinks[local.id];
     const remote = snapshot?.tasks.find(task => task.id === remoteId);
     if (remote) represented.add(remote.id);
     const ownRun = remote ? snapshot?.runs?.find(run => run.taskId === remote.id && run.actorId === actorId) : undefined;
-    return { id: local.id, title: remote?.title ?? local.title, local, remote, remoteId, sessionId: local.sessionId ?? ownRun?.sessionId, private: !remoteId && !(link && link.projectId === sharedId && link.requestId) };
+    return { id: local.id, title: remote?.title ?? local.title, local, remote, remoteId, sessionId: local.sessionId ?? ownRun?.sessionId, private: !local.originShared && !remoteId && !(link && link.projectId === sharedId && link.requestId) };
   });
   for (const remote of snapshot?.tasks ?? []) {
     if (represented.has(remote.id)) continue;
@@ -38,10 +77,11 @@ export function projectTaskRows(project: ProjectMeta, snapshot: TeamProjectSnaps
   return rows;
 }
 export interface UnifiedAsset { id: string; name: string; local?: AssetItem; remote?: SharedAsset; previousLocals?: AssetItem[] }
-export function projectAssetRows(project: ProjectMeta, snapshot: TeamProjectSnapshot | null, account: string, legacyLinks: Record<string, string> = {}): UnifiedAsset[] {
+export function projectAssetRows(project: ProjectMeta, snapshot: TeamProjectSnapshot | null, account: string, legacyLinks: Record<string, string> = {}, sharedId = snapshot?.id): UnifiedAsset[] {
   const represented = new Set<string>();
   const rows: UnifiedAsset[] = [];
   for (const local of project.assets) {
+    if (!isProjectOriginVisible(local.originShared, account, sharedId)) continue;
     const link = local.sharedAssets?.[account];
     const remote = snapshot?.assets.find(asset => (link?.projectId === snapshot.id && ((link.familyId && asset.familyId === link.familyId) || asset.id === link.documentId)) || asset.id === legacyLinks[local.id]);
     if (remote) {

@@ -39,4 +39,13 @@ describe("buildProjectPrompt", () => {
     const later = projectPromptForTurn(project, { ...conversation, pendingProjectContext: false }, false, "下一步");
     expect(later).toEqual({ promptText: "下一步", consumedPendingContext: false });
   });
+
+  it("组织任务继续执行时只使用发送内容，不注入本机项目契约", () => {
+    const conversation = {
+      sessionId: "organization-run", title: "组织任务", createdAt: "2026-01-01",
+      originShared: { account: "account", projectId: "shared", taskId: "remote" },
+    };
+    expect(projectPromptForTurn(project, conversation, true, "处理返工意见"))
+      .toEqual({ promptText: "处理返工意见", consumedPendingContext: false });
+  });
 });

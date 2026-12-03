@@ -302,7 +302,12 @@ function AppActionDialog({
                 <label key={field.name} className="app-dialog__field" htmlFor={inputId}>
                   <span>{field.label}{field.required ? <span aria-hidden="true"> *</span> : null}</span>
                   {field.options ? (
-                    <Select {...common}>{field.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</Select>
+                    <Select {...common}>
+                      {!field.defaultValue && !field.options.some(option => option.value === "") && (
+                        <option value="" disabled={field.required}>{field.placeholder ?? `请选择${field.label}`}</option>
+                      )}
+                      {field.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </Select>
                   ) : field.multiline ? (
                     <textarea {...common} rows={field.rows ?? 5} />
                   ) : (

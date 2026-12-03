@@ -59,6 +59,13 @@ test('the selected project review profile stays in its own private login home', 
   const identity={serverUrl:'https://org.example:8787',userId:'user',username:'reviewer',deviceId:'qa-device'};
   writeFileSync(profile,JSON.stringify(identity),{mode:0o600});
   assert.deepEqual(readPreparedProjectReviewProfile(profile),{home,original:identity});
+  const loopback = { ...identity, serverUrl: 'http://127.0.0.1:8787' };
+  writeFileSync(profile, JSON.stringify(loopback));
+  assert.throws(() => readPreparedProjectReviewProfile(profile), /selected real account/);
+  assert.deepEqual(readPreparedProjectReviewProfile(profile, { allowLoopbackHttp: true }), { home, original: loopback });
+  writeFileSync(profile, JSON.stringify({ ...identity, serverUrl: 'http://127.0.0.1.example.org:8787' }));
+  assert.throws(() => readPreparedProjectReviewProfile(profile, { allowLoopbackHttp: true }), /selected real account/);
+  writeFileSync(profile,JSON.stringify(identity));
   const alias=join(other,'organization-profile.json');
   symlinkSync(profile,alias);
   assert.throws(()=>readPreparedProjectReviewProfile(alias));

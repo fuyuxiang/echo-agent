@@ -39,6 +39,22 @@ describe("one task per project session", () => {
   const local={...project,assets:[{id:"file",name:"需求.md",kind:"file" as const,sharedAssets:{account:{projectId:"shared",documentId:"doc1",familyId:"family"}}},{id:"private",name:"需求.md",kind:"file" as const}]};
   const rows=projectAssetRows(local,{...snapshot,assets:[asset]},"account");expect(rows).toHaveLength(2);expect(rows[0].remote).toEqual(asset);expect(rows[1].remote).toBeUndefined();
  });
+
+ it("keeps organization runs and copied documents in their owning account and project", () => {
+  const origin = { account: "account", projectId: "shared" };
+  const run = { id: "run", taskId: "r", actorId: "a", sessionId: "org-run", status: "completed" as const, summary: "", modelId: null, expertName: null, expertVersion: null, updatedAt: 100 };
+  const linked = {
+   ...project,
+   conversations: [...project.conversations, { sessionId: run.sessionId, title: "组织执行", createdAt: "2026-01-01", originShared: { ...origin, taskId: "r" } }],
+   assets: [{ id: "copy", name: "组织资料", kind: "file" as const, originShared: origin }, { id: "local", name: "本机资料", kind: "file" as const }],
+  };
+  const current = projectTaskRows(linked, { ...snapshot, runs: [run] }, "account", {}, "a");
+  expect(current.filter(row => row.remoteId === "r")).toEqual([expect.objectContaining({ sessionId: run.sessionId })]);
+  expect(projectTaskRows(linked, { ...snapshot, runs: [run] }, "other", {}, "b").some(row => row.sessionId === run.sessionId)).toBe(false);
+  expect(projectAssetRows(linked, null, "account", {}, "shared").map(row => row.id)).toEqual(["copy", "local"]);
+  expect(projectAssetRows(linked, null, "account", {}, "other-project").map(row => row.id)).toEqual(["local"]);
+  expect(projectAssetRows(linked, null, "other", {}, "shared").map(row => row.id)).toEqual(["local"]);
+ });
 });
 it("keeps earlier local file versions under the same shared material",()=>{
  const link={projectId:"shared",documentId:"doc1",familyId:"family"};

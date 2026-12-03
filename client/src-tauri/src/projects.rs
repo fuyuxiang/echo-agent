@@ -110,7 +110,114 @@ fn asset_root_at(data_home: &Path, project_id: &str) -> Result<PathBuf, String> 
 }
 
 fn asset_root(project_id: &str) -> Result<PathBuf, String> {
-    asset_root_at(&crate::paths::echo_agent_home_dir(), project_id)
+    with_project_storage(project_id, |home| asset_root_at(home, project_id))
+}
+
+fn with_project_storage<T>(
+    project_id: &str,
+    work: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    validate_project_id(project_id)?;
+    let _guard = access().lock().map_err(|_| "项目存储锁已损坏")?;
+    if !read_from(&store_path())?
+        .iter()
+        .any(|project| project["id"] == project_id)
+    {
+        return Err("项目已删除或尚未保存".into());
+    }
+    work(&crate::paths::echo_agent_home_dir())
+}
+
+pub(crate) fn project_conversation_path(project_id: &str) -> Result<PathBuf, String> {
+    with_project_storage(project_id, |home| {
+        Ok(project_root_at(home, project_id)?.join("conversation.sqlite"))
+    })
+}
+
+pub(crate) fn project_conversation_asset(
+    project_id: &str,
+    assets: &[Value],
+    id: &str,
+) -> Result<PathBuf, String> {
+    let path = assets
+        .iter()
+        .find(|asset| asset["id"].as_str() == Some(id) && local_project_chat_asset(asset))
+        .and_then(|asset| asset["path"].as_str())
+        .ok_or("资料已移除或仅可在所属组织项目中使用")?;
+    validate_project_id(project_id)?;
+    let home = crate::paths::echo_agent_home_dir();
+    let project_dir = home.join("projects").join(project_id);
+    let root = project_dir.join("assets");
+    if [home.join("projects").as_path(), &project_dir, &root]
+        .iter()
+        .any(|directory| {
+            !std::fs::symlink_metadata(directory)
+                .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+        })
+    {
+        return Err("项目资料目录不可用".into());
+    }
+    validate_selected_assets_with_limits(
+        &root.canonicalize().map_err(|error| error.to_string())?,
+        assets,
+        &[path.to_owned()],
+        MAX_ASSET_FILE_BYTES,
+        MAX_ASSET_BATCH_BYTES,
+    )?
+    .into_iter()
+    .next()
+    .ok_or_else(|| "项目资料已移除".into())
+}
+
+/// Personal discussion cannot retain or query a downloaded organization copy.
+/// A newly imported local original may have been explicitly published later.
+pub(crate) fn local_project_chat_asset(asset: &Value) -> bool {
+    if !matches!(
+        asset.get("originShared"),
+        None | Some(Value::Null | Value::Bool(false))
+    ) {
+        return false;
+    }
+    if asset["sourceSessionId"]
+        .as_str()
+        .is_some_and(|id| !matches!(crate::org::project_binding(id), Ok(None)))
+    {
+        return false;
+    }
+    if asset["localDocumentSource"] == true {
+        return true;
+    }
+    match asset.get("sharedAssets") {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(links)) => links.is_empty(),
+        _ => false,
+    }
+}
+
+pub(crate) fn local_project_chat_task(task: &Value) -> bool {
+    if !task["originShared"].is_null()
+        || task["scope"] == "shared"
+        || task["sessionId"]
+            .as_str()
+            .is_some_and(|id| !matches!(crate::org::project_binding(id), Ok(None)))
+    {
+        return false;
+    }
+    if task["localTaskSource"] == true {
+        return true;
+    }
+    if task["source"] == "project-draft"
+        || task["sourceMessageId"]
+            .as_str()
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    {
+        return false;
+    }
+    match task.get("sharedTasks") {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(links)) => links.is_empty(),
+        _ => false,
+    }
 }
 
 fn destination_at_index(root: &Path, name: &str, index: usize) -> PathBuf {
@@ -443,6 +550,7 @@ pub fn projects_load() -> Result<Vec<Value>, String> {
         .lock()
         .map_err(|_| "项目存储锁已损坏".to_string())?;
     let mut projects = read_from(&store_path())?;
+    finish_project_removals(&crate::paths::echo_agent_home_dir(), &projects);
     let metadata = crate::meta::read_state();
     add_unlisted_conversations(&mut projects, &metadata);
     Ok(projects)
@@ -910,6 +1018,7 @@ fn build_automation_context(
 pub fn projects_save(
     projects: Vec<Value>,
     detached_session_id: Option<String>,
+    removed_project_ids: Option<Vec<String>>,
 ) -> Result<(), String> {
     let _guard = access()
         .lock()
@@ -917,6 +1026,19 @@ pub fn projects_save(
     validate(&projects)?;
     let path = store_path();
     let previous = read_from(&path)?;
+    let removals = removed_project_ids.unwrap_or_default();
+    if removals.len() > MAX_PROJECTS {
+        return Err("待删除项目数量超过上限".into());
+    }
+    for id in removals.iter().map(String::as_str) {
+        validate_project_id(id)?;
+        if projects.iter().any(|row| row["id"].as_str() == Some(id)) {
+            return Err("删除项目请求仍包含该项目".into());
+        }
+        if previous.iter().any(|row| row["id"].as_str() == Some(id)) {
+            crate::paths::write_private_file(&project_removals_dir().join(id), b"")?;
+        }
+    }
     let next = project_memberships(&projects);
     let retired: HashSet<String> = project_memberships(&previous)
         .into_iter()
@@ -932,6 +1054,7 @@ pub fn projects_save(
     if let Some(detached) = detached_session_id.filter(|id| !retired.contains(id)) {
         crate::meta::clear_project_reservations(&HashSet::from([detached]))?;
     }
+    finish_project_removals(&crate::paths::echo_agent_home_dir(), &projects);
     Ok(())
 }
 
@@ -961,7 +1084,7 @@ pub fn project_assets_use(
         .get("assets")
         .and_then(Value::as_array)
         .ok_or("项目资料目录不可读")?;
-    let root = asset_root(&project_id)?;
+    let root = asset_root_at(&crate::paths::echo_agent_home_dir(), &project_id)?;
     let validated = if purpose.as_deref() == Some("share") {
         validate_selected_assets_with_limits(
             &root,
@@ -1129,12 +1252,35 @@ pub fn project_asset_remove(project_id: String, path: String) -> Result<(), Stri
     }
 }
 
-/// Remove the private asset copies owned by a project. Original source files
-/// and EchoAgent conversations are outside this directory and remain intact.
-#[tauri::command]
-pub fn project_assets_remove_all(project_id: String) -> Result<(), String> {
-    validate_project_id(&project_id)?;
-    let data_home = crate::paths::echo_agent_home_dir();
+fn project_removals_dir() -> PathBuf {
+    crate::paths::echo_agent_home_dir().join("project-removals")
+}
+
+fn finish_project_removals(data_home: &Path, projects: &[Value]) {
+    let Ok(entries) = std::fs::read_dir(data_home.join("project-removals")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().filter(|id| validate_project_id(id).is_ok()) else {
+            continue;
+        };
+        if !entry.file_type().is_ok_and(|kind| kind.is_file())
+            || projects.iter().any(|row| row["id"].as_str() == Some(id))
+        {
+            continue;
+        }
+        if let Err(error) = remove_project_directory(data_home, id)
+            .and_then(|()| std::fs::remove_file(entry.path()).map_err(|error| error.to_string()))
+        {
+            tracing::warn!(%error, project_id = id, "project cleanup remains pending");
+        }
+    }
+}
+
+/// Only called while holding the catalogue lock, after the project is absent
+/// from the durable catalogue. A crash or a locked file leaves the marker for retry.
+fn remove_project_directory(data_home: &Path, project_id: &str) -> Result<(), String> {
     let projects_root_path = data_home.join("projects");
     if !projects_root_path.exists() {
         return Ok(());
@@ -1153,7 +1299,7 @@ pub fn project_assets_remove_all(project_id: String) -> Result<(), String> {
     if projects_root == canonical_home || !projects_root.starts_with(&canonical_home) {
         return Err("拒绝从 EchoPilot 数据目录之外删除项目".into());
     }
-    let project_root = projects_root.join(&project_id);
+    let project_root = projects_root.join(project_id);
     if !project_root.exists() {
         return Ok(());
     }
@@ -1179,6 +1325,39 @@ mod tests {
         validate_selected_assets, write_to, MAX_BYTES,
     };
     use serde_json::json;
+
+    #[test]
+    fn project_directory_cleanup_waits_for_the_durable_removal() {
+        let home = tempfile::tempdir().unwrap();
+        let marker = home.path().join("project-removals").join("project-1");
+        let directory = super::project_root_at(home.path(), "project-1").unwrap();
+        let conversation = directory.join("conversation.sqlite");
+        std::fs::write(&conversation, b"discussion data").unwrap();
+        crate::paths::write_private_file(&marker, b"").unwrap();
+
+        super::finish_project_removals(home.path(), &[json!({ "id": "project-1" })]);
+        assert!(conversation.is_file());
+        assert!(marker.is_file());
+
+        super::finish_project_removals(home.path(), &[]);
+        assert!(!directory.exists());
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn personal_project_chat_cannot_use_mirrored_organization_documents() {
+        let eligible = super::local_project_chat_asset;
+        assert!(eligible(&json!({"id":"local"})));
+        assert!(!eligible(
+            &json!({"id":"legacy","sharedAssets":{"account":{"documentId":"org"}}})
+        ));
+        assert!(eligible(&json!({
+            "id":"published-local","localDocumentSource":true,"sharedAssets":{"account":{"documentId":"org"}}
+        })));
+        assert!(!eligible(&json!({
+            "id":"organization-copy","originShared":true,"localDocumentSource":true
+        })));
+    }
 
     #[test]
     fn weekly_report_includes_only_current_week_and_project_records() {

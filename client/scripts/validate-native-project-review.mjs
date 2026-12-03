@@ -98,7 +98,7 @@ function physicalProof(home,scope,e,sourceMarker) {
     runtimeFiles:transcripts.map(t=>({name:basename(t.path),sha256:sha(t.text)})),automation:{id:schedule.id,status:schedule.status,recordId:r.id,scheduledFor:r.scheduledFor,startedAt:r.startedAt,sessionId:r.sessionId}};
 }
 
-export function readPreparedProjectReviewProfile(accountProfile) {
+export function readPreparedProjectReviewProfile(accountProfile, { allowLoopbackHttp = false } = {}) {
   const path = resolve(accountProfile);
   const home = realpathSync(dirname(path));
   assert(/^\/private\/tmp\/echo-native-review-project-[A-Za-z0-9_-]+$/.test(home));
@@ -111,7 +111,12 @@ export function readPreparedProjectReviewProfile(accountProfile) {
     assert(!existsSync(join(home, name)), 'Use a fresh dedicated data home with only organization sign-in completed');
   }
   const original=JSON.parse(readFileSync(path));
-  assert(original.serverUrl?.startsWith('https://') && original.userId && original.username && original.deviceId,'Provide the explicitly selected real account profile');
+  let url;
+  try { url = new URL(original.serverUrl); } catch { throw new Error('Provide the explicitly selected real account profile'); }
+  const loopback = allowLoopbackHttp && url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  assert((url.protocol === 'https:' || loopback) && !url.username && !url.password && !url.search && !url.hash
+    && url.pathname === '/' && original.userId && original.username && original.deviceId,
+  'Provide the explicitly selected real account profile');
   return { home, original };
 }
 

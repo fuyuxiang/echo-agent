@@ -111,6 +111,24 @@ it("explains an unconfirmed local start instead of silently resetting the task",
  expect(await screen.findByRole("alert")).toHaveTextContent("任务尚未启动");expect(useProjectsStore.getState().projects[0].tasks[0].status).toBe("pending");
 });
 
+it("accepts a manual task again after returning it for rework", async () => {
+  const project: ProjectMeta = { ...baseProject, tasks: [{ id: "task", title: "手工交付", status: "completed", scope: "personal", source: "manual" }] };
+  resetStores(project);
+  render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} picker={picker} />);
+  fireEvent.click(screen.getByRole("button", { name: /手工交付/ }));
+  fireEvent.click(screen.getByRole("button", { name: "退回修改" }));
+  const rework = screen.getByRole("dialog", { name: "退回任务修改" });
+  fireEvent.change(within(rework).getByRole("textbox", { name: /退回原因/ }), { target: { value: "补充验收来源" } });
+  fireEvent.click(within(rework).getByRole("button", { name: "退回任务" }));
+  const task = screen.getByRole("region", { name: "任务：手工交付" });
+  expect(await within(task).findByText("有阻塞")).toBeVisible();
+  await waitFor(() => expect(rework).not.toBeInTheDocument());
+  fireEvent.change(within(task).getByRole("combobox", { name: "任务状态" }), { target: { value: "completed" } });
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "确认验收任务？" })).getByRole("button", { name: "确认验收" }));
+  await waitFor(() => expect(within(task).queryByText("有阻塞")).toBeNull());
+  expect(useProjectsStore.getState().projects[0].tasks[0]).toMatchObject({ status: "completed", returnedAt: undefined });
+});
+
 describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
   it("only explicitly selected project assets are granted and forwarded, then consumed", async () => {
     const project = { ...baseProject, assets: [

@@ -9,7 +9,7 @@ import type { TaskArtifact } from "@/lib/artifact-catalog";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { projectTaskRows, type UnifiedTask } from "@/lib/project-tasks";
+import { projectTaskRows, taskDiscussionSource, type UnifiedTask } from "@/lib/project-tasks";
 import { projectPublicationLinks } from "@/lib/project-sharing";
 import { canEditTeamProject, captureTeamProjectOperation, projectCollaborationCapabilities, TEAM_TASK_LABELS, type StartTeamWork, type OpenTeamExecution } from "@/lib/team-project-client";
 import type { ProjectWorkspace } from "@/lib/use-project-workspace";
@@ -19,6 +19,7 @@ import { SessionInteractionNotice } from "./SessionInteractionNotice";
 import { ModelSelector, type ModelOption } from "./ModelSelector";
 import { Markdown } from "./markdown/Markdown";
 import { displayPath } from "@/lib/display-path";
+import type { ProjectChatMessage } from "@/lib/project-conversation";
 
 interface Props {
   project: ProjectMeta; account: string; sharedId?: string; workspace: ProjectWorkspace;
@@ -29,6 +30,11 @@ interface Props {
   onOpenSession?: (sessionId: string) => void; onRenameSession?: (sessionId: string, title: string) => Promise<void>; onArchiveSession?: (sessionId: string, archived: boolean) => Promise<void>;
   selectedTaskId?: string; onSelectedTaskChange?: (id?: string) => void; inlineDetails?: boolean;
   outputs?: TaskArtifact[]; onPreviewOutput?: (output: TaskArtifact) => void;
+  createFromMessage?: { message: ProjectChatMessage; shared: boolean };
+  onCreateFromMessageHandled?: () => void;
+  onOpenSourceMessage?: (id: string, shared: boolean) => void;
+  onPublishOutput?: (output: TaskArtifact, task: UnifiedTask) => void;
+  sharedConversationEnabled?: boolean;
 }
 export function ProjectTasks(props: Props) {
   const { project, account, sharedId, workspace, models, defaultModelId, onRun, runDisabled, onStartTeamWork, onOpenTeamExecution, onOpenSession, onArchiveSession, onRenameSession } = props;
@@ -73,26 +79,47 @@ export function ProjectTasks(props: Props) {
     const caps = await projectCollaborationCapabilities(identity);
     identity.assertCurrent();
     if (!caps.taskIdentity) throw new Error("组织服务需升级后才能新建协作任务；已有任务和历史记录仍保留");
-    const created = await workspace.mutate<{ id: string }>("createTask", { title: local.title, description: local.description ?? "", acceptance: local.acceptance ?? "", clientRequestId: link.requestId });
+    const created = await workspace.mutate<{ id: string }>("createTask", { title: local.title, description: local.description ?? "", acceptance: local.acceptance ?? "", clientRequestId: link.requestId, sourceMessageId: local.sourceMessageId, assigneeId: local.assigneeId });
     if (!created?.id) throw new Error("创建结果尚未确认，请重试同步同一任务");
     identity.assertCurrent();
     await useProjectsStore.getState().linkSharedTask(project.id, local.id, account, { ...link, taskId: created.id });
     await workspace.refresh();
   };
-  const create = () => requestInput({ title: "新建任务", description: sharedId ? "新任务对项目成员可见。" : undefined,
-    fields: [{ name: "title", label: "任务名称", required: true, maxLength: 300 }, { name: "description", label: "任务说明", multiline: true, maxLength: 12000 }, { name: "acceptance", label: "验收要求", multiline: true, maxLength: 4000 }], confirmLabel: "创建任务",
+  const create = (from?: Props["createFromMessage"]) => {
+    const source = from?.message;
+    const targetId = from?.shared === false ? undefined : sharedId;
+    return requestInput({ title: source ? "从讨论创建任务" : "新建任务", description: targetId ? "新任务对项目成员可见。" : "新任务仅保存在本机。",
+    fields: [
+      { name: "title", label: "任务名称", required: true, maxLength: 300, defaultValue: source?.text.trim().split("\n")[0].slice(0, 100) },
+      { name: "description", label: "任务说明", multiline: true, maxLength: 12000, defaultValue: source?.text },
+      { name: "acceptance", label: "验收要求", multiline: true, maxLength: 4000 },
+      ...(targetId ? [{ name: "assigneeId", label: "负责人", options: [{ value: "", label: "待认领" }, ...(workspace.snapshot?.members ?? []).filter(member => member.status === "active" && canEditTeamProject(member.role)).map(member => ({ value: member.userId, label: member.displayName }))] }] : []),
+    ], confirmLabel: "创建任务",
     action: async values => {
-      if (sharedId && !writable) throw new Error("当前无法创建协作任务，请刷新项目或检查权限");
+      if (targetId && !writable) throw new Error("当前无法创建协作任务，请刷新项目或检查权限");
       const store = useProjectsStore.getState();
-      const id = store.addTask(project.id, values.title.trim());
-      store.updateTask(project.id, id, { description: values.description, acceptance: values.acceptance });
+      const id = store.addTask(project.id, values.title.trim(), undefined, {
+        description: values.description, acceptance: values.acceptance, sourceMessageId: source?.id, assigneeId: values.assigneeId || undefined,
+        ...(targetId && {
+          originShared: { account, projectId: targetId },
+          sharedTasks: { [account]: { projectId: targetId, requestId: crypto.randomUUID() } },
+        }),
+      });
       await flushProjectPersistence();
       select(id);
-      if (sharedId) {
-        await store.linkSharedTask(project.id, id, account, { projectId: sharedId, requestId: crypto.randomUUID() });
+      if (targetId) {
         try { await publishTask(id); } catch (error) { setError(`${String(error)}。任务已保存在本机，可在详情中重试同步。`); }
       }
     } });
+  };
+  const consumedSource = useRef<Props["createFromMessage"]>();
+  useEffect(() => {
+    const source = props.createFromMessage;
+    if (!source || consumedSource.current === source) return;
+    consumedSource.current = source;
+    create(source);
+    props.onCreateFromMessageHandled?.();
+  }, [props.createFromMessage]);
   const edit = (row: UnifiedTask) => requestInput({ title: "编辑任务", fields: [
     { name: "title", label: "任务名称", required: true, maxLength: 300, defaultValue: row.title },
     { name: "description", label: "任务说明", multiline: true, maxLength: 12000, defaultValue: row.remote?.description ?? row.local?.description ?? "" },
@@ -116,7 +143,8 @@ export function ProjectTasks(props: Props) {
       const previous = row.local.status;
       useProjectsStore.getState().moveTask(project.id, row.local.id, "in_progress");
       try {
-        const sessionId = await onRun(`请执行项目任务「${row.title}」。\n${row.local.description ?? ""}\n验收要求：${row.local.acceptance || "产出可验收结果，如有阻塞请说明。"}`, modelId);
+        const feedback = row.local.returnedAt && row.local.reviewNote ? `\n本次返工要求：${row.local.reviewNote}` : "";
+        const sessionId = await onRun(`请执行项目任务「${row.title}」。\n${row.local.description ?? ""}\n验收要求：${row.local.acceptance || "产出可验收结果，如有阻塞请说明。"}${feedback}`, modelId);
         if (sessionId) useProjectsStore.getState().linkTaskSession(project.id, row.local.id, sessionId, modelId);
         else { useProjectsStore.getState().moveTask(project.id, row.local.id, previous); throw new Error("任务尚未启动，请检查提示后重试。"); }
       } catch (error) { useProjectsStore.getState().moveTask(project.id, row.local.id, previous); throw error; }
@@ -130,16 +158,58 @@ export function ProjectTasks(props: Props) {
   };
   const taskStatus = (row: UnifiedTask) => PROJECT_TASK_STATES[state(row)].label;
   const inline = props.inlineDetails && !!current;
+  const discussionSource = current && taskDiscussionSource(current, account, sharedId);
+  const originalDiscussion = current?.remote && discussionSource?.shared
+    ? taskDiscussionSource({ ...current, remote: undefined }, account, sharedId) : undefined;
+  const canPublishOutput = discussionSource && (discussionSource.shared ? !!current?.remote && writable && props.sharedConversationEnabled : !!current?.private);
+  const acceptLocalTask = async (id: string, title: string) => {
+    const store = useProjectsStore.getState();
+    store.updateTask(project.id, id, { status: "completed", acceptedAt: new Date().toISOString(), returnedAt: undefined });
+    store.recordActivity(project.id, { kind: "task", content: `验收了任务「${title}」`, resourceId: id });
+    await flushProjectPersistence();
+  };
+  const returnForRework = (row: UnifiedTask) => requestInput({
+    title: "退回任务修改",
+    fields: [{ name: "reason", label: "退回原因", required: true, multiline: true, maxLength: 2000 }],
+    confirmLabel: "退回任务",
+    action: async ({ reason }) => {
+      if (row.remote) await workspace.mutate("updateTask", { expectedRevision: row.remote.revision, status: "blocked", reviewNote: reason.trim() }, row.remote.id);
+      else if (row.local) {
+        const store = useProjectsStore.getState();
+        store.updateTask(project.id, row.local.id, { status: "pending", acceptedAt: undefined, reviewNote: reason.trim(), returnedAt: new Date().toISOString() });
+        store.recordActivity(project.id, { kind: "task", content: `退回「${row.title}」：${reason.trim()}`, resourceId: row.id });
+        await flushProjectPersistence();
+      }
+    },
+  });
+  const continueLocalTask = async (row: UnifiedTask, sessionId: string) => {
+    if (archived(row)) {
+      if (!onArchiveSession) throw new Error("请先在任务列表恢复归档");
+      await onArchiveSession(sessionId, false);
+    }
+    if (row.local?.returnedAt && row.local.reviewNote) {
+      const store = useSessionsStore.getState();
+      const draft = store.drafts[sessionId];
+      const instruction = `本次返工要求：${row.local.reviewNote}`;
+      if (!draft?.includes(instruction)) {
+        store.setDraft(sessionId, draft ? `${draft}\n\n${instruction}` : instruction);
+      }
+    }
+    onOpenSession?.(sessionId);
+  };
   return <div className="project-unified-tasks">
-    {!inline && <><div className="pd-toolbar"><div className="project-state-filters">{[['all','全部'],['running','进行中'],['attention','需处理'],['review','待验收'],['completed','已验收']].map(([value,label]) => <button type="button" className="pd-btn pd-btn--ghost" key={value} aria-pressed={stateFilter === value} onClick={() => setStateFilter(value)}>{label}</button>)}</div><button type="button" className="pd-btn" onClick={create} disabled={busy || !writable}><Plus size={14} />添加待办</button></div><div className="project-material-search"><span>{rows.length} 项任务</span><div className="pd-toolbar__right"><Select aria-label="任务范围" value={filter} onChange={e => setFilter(e.target.value)}><option value="active">当前任务</option><option value="all">全部任务</option><option value="archived">已归档</option></Select><input className="pd-search-inline" aria-label="搜索任务" placeholder="搜索任务…" value={query} onChange={e => setQuery(e.target.value)} /></div></div></>}
+    {!inline && <><div className="pd-toolbar"><div className="project-state-filters">{[['all','全部'],['running','进行中'],['attention','需处理'],['review','待验收'],['completed','已验收']].map(([value,label]) => <button type="button" className="pd-btn pd-btn--ghost" key={value} aria-pressed={stateFilter === value} onClick={() => setStateFilter(value)}>{label}</button>)}</div><button type="button" className="pd-btn" onClick={() => create()} disabled={busy || !writable}><Plus size={14} />添加待办</button></div><div className="project-material-search"><span>{rows.length} 项任务</span><div className="pd-toolbar__right"><Select aria-label="任务范围" value={filter} onChange={e => setFilter(e.target.value)}><option value="active">当前任务</option><option value="all">全部任务</option><option value="archived">已归档</option></Select><input className="pd-search-inline" aria-label="搜索任务" placeholder="搜索任务…" value={query} onChange={e => setQuery(e.target.value)} /></div></div></>}
     {error && !current && <p className="project-inline-error" role="alert">{error}</p>}
     {!inline && !visible.length && <div className="project-workspace-empty"><Circle size={24} /><strong>{query || filter === "archived" || stateFilter !== "all" ? "没有符合条件的任务" : "从一个任务开始"}</strong><p>在下方发起新任务，或添加待办后再执行。</p></div>}
     {!inline && <div className="project-task-list">{visible.map(row => <button type="button" className="project-task-row" key={row.id} onClick={() => { select(row.id); setModelOverride(undefined); }}><span className="project-task-dot" data-status={state(row)} /><span className="project-task-row__name">{row.title}<small>{row.remote?.assigneeName ?? (sharedId && row.private ? "仅自己" : !row.private && !row.remote ? "等待同步到项目" : "我")} · {PROJECT_TASK_STATES[state(row)].hint}</small></span><span className="project-status" data-state={state(row)}>{archived(row) ? "已归档" : taskStatus(row)}</span><ArrowUpRight size={14} /></button>)}</div>}
     {current && <TaskSurface inline={!!props.inlineDetails} title={current.title} onClose={() => { if (!busy) select(undefined); }}>
       <div className="project-task-detail-meta"><span>{taskStatus(current)}</span><span>{current.remote?.assigneeName ?? (current.private ? "仅自己" : "项目成员可见")}</span></div>
+      {discussionSource && props.onOpenSourceMessage && <button type="button" className="pd-btn pd-btn--ghost" onClick={() => props.onOpenSourceMessage?.(discussionSource.id, discussionSource.shared)}>查看来源讨论<ArrowUpRight size={14} /></button>}
+      {originalDiscussion && !originalDiscussion.shared && props.onOpenSourceMessage && <button type="button" className="pd-btn pd-btn--ghost" onClick={() => props.onOpenSourceMessage?.(originalDiscussion.id, false)}>查看本机来源讨论<ArrowUpRight size={14} /></button>}
       {current.sessionId && <SessionInteractionNotice sessionId={current.sessionId} />}
       <p className="project-task-description">{current.remote?.description || current.local?.description || "尚未填写任务说明"}</p>
-      {!!props.outputs?.some(o => o.sessionId === current.sessionId) && <section><h4>交付成果</h4><div className="project-output-grid">{props.outputs.filter(o => o.sessionId === current.sessionId).map(o => <button className="project-output-card" key={o.id} onClick={() => props.onPreviewOutput?.(o)}><FileText size={21} /><span><strong>{o.path.replace(/\\/g, "/").split("/").pop()}</strong><small>打开文件预览</small></span></button>)}</div></section>}
+      {(current.remote?.reviewNote || current.local?.reviewNote) && <section><h4>验收反馈</h4><p className="project-task-description">{current.remote?.reviewNote || current.local?.reviewNote}</p></section>}
+      {!!props.outputs?.some(o => o.sessionId === current.sessionId) && <section><h4>交付成果</h4><div className="project-output-grid">{props.outputs.filter(o => o.sessionId === current.sessionId).map(o => <div key={o.id}><button className="project-output-card" onClick={() => props.onPreviewOutput?.(o)}><FileText size={21} /><span><strong>{o.path.replace(/\\/g, "/").split("/").pop()}</strong><small>打开文件预览</small></span></button>{canPublishOutput && props.onPublishOutput && <button type="button" className="pd-btn pd-btn--small" onClick={() => props.onPublishOutput?.(o, current)}>发布到项目讨论</button>}</div>)}</div></section>}
       {(current.remote?.acceptance || current.local?.acceptance) && <section><h4>验收要求</h4><p>{current.remote?.acceptance ?? current.local?.acceptance}</p></section>}
       {originalSessionId && onOpenSession && <section aria-label="本机原会话"><h4>本机原会话</h4><p className="project-workspace-hint">原讨论上下文保留在本机。共享任务与公开执行报告可在本页查看。</p><button className="pd-btn" disabled={busy} onClick={() => void run(async () => {
         if (originalArchived) {
@@ -150,19 +220,25 @@ export function ProjectTasks(props: Props) {
       })}>{originalArchived ? "恢复并打开本机原会话" : "打开本机原会话"}</button></section>}
       <div className="project-task-actions">
         {(current.private || current.remote && writable) && <button className="pd-btn" disabled={busy} onClick={() => edit(current)}>编辑任务</button>}
-        {current.sessionId && current.private && onOpenSession && <button className="pd-btn" disabled={busy} onClick={() => void run(async () => { if (archived(current)) { if (!onArchiveSession) throw new Error("请先在任务列表恢复归档"); await onArchiveSession(current.sessionId!, false); } onOpenSession(current.sessionId!); })}>{archived(current) ? "恢复并继续任务" : "继续任务"}</button>}
+        {current.sessionId && current.private && onOpenSession && <button className="pd-btn" disabled={busy} onClick={() => void run(() => continueLocalTask(current, current.sessionId!))}>{archived(current) ? "恢复并继续任务" : "继续任务"}</button>}
         {canPause(current) && (current.private || current.remote && writable) && <button className="pd-btn" disabled={busy} onClick={() => void run(() => pauseProjectSession(current.sessionId!))}><Pause size={14} />暂停任务</button>}
-        {current.private && current.local && state(current) === "review" && <button className="pd-btn pd-btn--primary" disabled={busy} onClick={() => requestConfirmation({ title: "确认验收任务？", description: "请先检查交付成果并核对验收要求。", confirmLabel: "确认验收", action: () => run(async () => { useProjectsStore.getState().updateTask(project.id, current.local!.id, { status: "completed", acceptedAt: new Date().toISOString() }); useProjectsStore.getState().recordActivity(project.id, { kind: "task", content: `验收了任务「${current.title}」`, resourceId: current.id }); await flushProjectPersistence(); }) })}>确认验收</button>}
+        {current.private && current.local && state(current) === "review" && <button className="pd-btn pd-btn--primary" disabled={busy} onClick={() => requestConfirmation({ title: "确认验收任务？", description: "请先检查交付成果并核对验收要求。", confirmLabel: "确认验收", action: () => acceptLocalTask(current.local!.id, current.title) })}>确认验收</button>}
+        {(current.private || props.sharedConversationEnabled && workspace.snapshot?.role === "admin") && ["review", "completed"].includes(state(current)) && <button type="button" className="pd-btn" disabled={busy} onClick={() => returnForRework(current)}>退回修改</button>}
         {!current.private && !current.remote && current.local?.sharedTasks?.[account]?.requestId && <button className="pd-btn" disabled={busy || !writable} onClick={() => void run(() => publishTask(current.local!.id))}>重试同步</button>}
         {(current.private && !current.sessionId || current.remote && writable) && <label>工作项状态<Select aria-label="任务状态" disabled={busy || state(current) === "running" || state(current) === "attention"} value={current.remote?.status ?? current.local?.status} onChange={e => {
           const status = e.target.value;
           if (status === "in_progress") return;
+          if (current.remote && props.sharedConversationEnabled && ["review", "accepted"].includes(current.remote.status) && ["pending", "blocked"].includes(status)) {
+            returnForRework(current);
+            return;
+          }
           const save = async () => {
             if (current.remote) await workspace.mutate("updateTask", { expectedRevision: current.remote.revision, status }, current.remote.id);
-            else { useProjectsStore.getState().updateTask(project.id, current.local!.id, { status: status as "pending" | "completed", acceptedAt: status === "completed" ? new Date().toISOString() : undefined }); await flushProjectPersistence(); }
+            else if (status === "completed") await acceptLocalTask(current.local!.id, current.title);
+            else { useProjectsStore.getState().updateTask(project.id, current.local!.id, { status: "pending", acceptedAt: undefined, returnedAt: undefined }); await flushProjectPersistence(); }
           };
-          if (status === "accepted" || status === "completed") requestConfirmation({ title: "确认验收任务？", description: "请先查看成果并核对验收要求。", confirmLabel: "确认验收", action: () => run(save) }); else void run(save);
-        }}>{current.remote ? Object.entries(TEAM_TASK_LABELS).map(([value,label]) => <option value={value} key={value} disabled={value === "in_progress" || value === "accepted" && workspace.snapshot?.role !== "admin"}>{label}</option>) : <><option value="pending">待开始</option><option value="completed">已验收</option></>}</Select></label>}
+          if (status === "accepted" || status === "completed") requestConfirmation({ title: "确认验收任务？", description: "请先查看成果并核对验收要求。", confirmLabel: "确认验收", action: save }); else void run(save);
+        }}>{current.remote ? Object.entries(TEAM_TASK_LABELS).map(([value,label]) => <option value={value} key={value} disabled={value === "in_progress" || workspace.snapshot?.role !== "admin" && (value === "accepted" || !!props.sharedConversationEnabled && ["review", "accepted"].includes(current.remote!.status) && ["pending", "blocked"].includes(value))}>{label}</option>) : <><option value="pending">待开始</option><option value="completed">已验收</option></>}</Select></label>}
       </div>
       {(current.private || current.remote && writable) && !archived(current) && <section><h4>交给 Agent</h4>{props.onSelectExecutionWorkspace && (!current.private || !current.sessionId) && <div className="project-task-actions"><span className="project-workspace-hint">执行目录：{props.executionCwd ? displayPath(props.executionCwd) : "自动分配独立任务目录"}</span><button type="button" className="pd-btn" disabled={busy} onClick={() => void run(props.onSelectExecutionWorkspace!)}>选择执行目录</button></div>}<div className="project-task-actions"><ModelSelector models={models} modelId={modelOverride ?? current.local?.modelId ?? defaultModelId} onModelChange={setModelOverride} ariaLabel="任务执行模型" menuZIndex="var(--echo-layer-dialog-popover)" /><button className="pd-btn pd-btn--primary" disabled={busy || runDisabled || (current.remote ? !onStartTeamWork || current.remote.status === "accepted" : !onRun || !!current.sessionId)} onClick={() => requestStart(current)}>开始执行</button></div></section>}
       {current.remote && <section><h4>执行记录与成果</h4>{!workspace.snapshot?.runs?.some(r => r.taskId === current.remote?.id) && <p className="project-collaboration-hint">执行后，进展和报告会显示在这里。</p>}{workspace.snapshot?.runs?.filter(r => r.taskId === current.remote?.id).map((execution, i) => <article className="project-task-run" key={execution.id}><strong>{({ running:"执行中",completed:"本轮已结束",failed:"执行失败",cancelled:"已取消" })[execution.status]}</strong><small>{workspace.snapshot?.members.find(m => m.userId === execution.actorId)?.displayName ?? "原项目成员"} · {new Date(execution.updatedAt).toLocaleString()}</small>{execution.summary && <details open={i === 0}><summary>执行报告</summary><Markdown complete>{execution.summary}</Markdown></details>}{onOpenTeamExecution && writable && execution.actorId === session?.user?.id && <button className="pd-btn" disabled={busy} onClick={() => void run(() => onOpenTeamExecution(workspace.snapshot!, execution))}>打开并继续任务</button>}</article>)}</section>}

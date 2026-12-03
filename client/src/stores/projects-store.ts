@@ -4,6 +4,7 @@ import { PROJECT_DELETED_MESSAGE } from "@/lib/team-project-client";
 import { create } from "zustand";
 import { projectsLoad, projectsSave, type PermissionMode } from "@/lib/agent-client";
 import type { SessionSummary } from "@/lib/types";
+import { useSessionsStore } from "@/stores/sessions-store";
 
 /**
  * 本地「项目」实体存储。Rust 后端私有数据目录是权威副本，
@@ -22,6 +23,7 @@ export interface ProjectConversation {
   sessionId: string;
   title: string;
   createdAt: string;
+  originShared?: ProjectOrganizationOrigin & { taskId: string };
   /** Concrete local catalog model bound to this conversation. */
   modelId?: string;
   /** Source for excluding generated reports from future report evidence. */
@@ -32,7 +34,7 @@ export interface ProjectConversation {
   pendingProjectContext?: boolean;
 }
 
-export type ProjectTab = "overview" | "activity" | "task" | "asset";
+export type ProjectTab = "conversation" | "overview" | "activity" | "task" | "asset";
 export const canonicalProjectTab = (tab?: ProjectTab): ProjectTab => tab ?? "overview";
 
 export interface LocalProjectDecision {
@@ -42,6 +44,7 @@ export interface LocalProjectDecision {
   status: "active" | "retired";
   createdAt: string;
   updatedAt: string;
+  sourceMessageId?: string;
   history?: { content: string; rationale: string; updatedAt: string }[];
 }
 export interface LocalProjectActivity {
@@ -75,7 +78,13 @@ export interface TaskItem {
   createdAt?: string;
   description?: string;
   acceptance?: string;
+  sourceMessageId?: string;
+  assigneeId?: string;
+  reviewNote?: string;
+  returnedAt?: string;
   sharedTasks?: Record<string, SharedTaskLink>;
+  originShared?: ProjectOrganizationOrigin;
+  localTaskSource?: boolean;
   id: string;
   title: string;
   scope: "personal" | "shared";
@@ -88,6 +97,8 @@ export interface TaskItem {
   sessionArchived?: boolean;
 }
 
+export interface ProjectOrganizationOrigin { account: string; projectId: string }
+
 export interface AssetItem {
   purpose?: "reference" | "output";
   sourceSessionId?: string;
@@ -95,6 +106,8 @@ export interface AssetItem {
   sourceUpdatedAt?: number;
   sourceToolCallId?: string;
   sharedAssets?: Record<string, SharedAssetLink>;
+  originShared?: ProjectOrganizationOrigin & { documentId?: string };
+  localDocumentSource?: boolean;
   id: string;
   name: string;
   kind: "folder" | "file";
@@ -136,6 +149,7 @@ export interface ProjectMeta {
   conversations: ProjectConversation[];
   /** Shared workspace IDs partitioned by organization account; local data stays intact. */
   sharedProjects?: Record<string, string>;
+  originShared?: ProjectOrganizationOrigin;
   /** Confirmed deletions override legacy publication recovery for the same account. */
   deletedSharedProjects?: Record<string, string>;
 }
@@ -156,6 +170,7 @@ export const PLAN_COLUMNS: { status: PlanStatus; label: string }[] = [
 
 const STORAGE_KEY = "echoagent.projects";
 const DIRTY_KEY = "echoagent.projects.pending-backend-sync";
+const DELETIONS_KEY = "echoagent.projects.pending-deletions";
 let persistChain: Promise<void> = Promise.resolve();
 let persistRevision = 0;
 
@@ -223,6 +238,7 @@ function normalize(x: unknown): ProjectMeta | null {
     members: Array.isArray(o.members) ? o.members : [],
     conversations: Array.isArray(o.conversations) ? o.conversations.map(clearRemovedModelBinding) : [],
     sharedProjects: projectIdsByAccount(o.sharedProjects),
+    originShared: o.originShared,
     deletedSharedProjects: projectIdsByAccount(o.deletedSharedProjects),
   };
 }
@@ -248,16 +264,51 @@ function saveLocal(list: ProjectMeta[]) {
   }
 }
 
-function persist(list: ProjectMeta[], detachedSessionId?: string): Promise<void> {
-  saveLocal(list);
+function rememberedProjectDeletions(): Set<string> {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(DELETIONS_KEY) ?? "[]");
+    if (Array.isArray(value)) return new Set(value.filter((id): id is string => typeof id === "string"));
+  } catch { /* Proceed with the in-process deletion request. */ }
+  return new Set();
+}
+
+function saveProjectDeletions(ids: Set<string>) {
+  try {
+    if (ids.size) window.localStorage.setItem(DELETIONS_KEY, JSON.stringify([...ids]));
+    else window.localStorage.removeItem(DELETIONS_KEY);
+  } catch { /* The host still journals authorized cleanup before changing the catalogue. */ }
+}
+
+function persist(list: ProjectMeta[], detachedSessionId?: string, removedProjectId?: string): Promise<void> {
+  const deletions = rememberedProjectDeletions();
+  if (removedProjectId) {
+    deletions.add(removedProjectId);
+    saveProjectDeletions(deletions);
+  }
+  const removals = [...deletions].filter(id => !list.some(project => project.id === id));
   try { window.localStorage.setItem(DIRTY_KEY, "1"); } catch { /* cache unavailable */ }
+  saveLocal(list);
   const revision = ++persistRevision;
   useProjectsStore.setState({ persisting: true });
   // Serialize snapshots so a slower old write can never overwrite a newer one.
   persistChain = persistChain
     .catch(() => {})
-    .then(() => detachedSessionId ? projectsSave(list, detachedSessionId) : projectsSave(list));
+    .then(() => removals.length ? projectsSave(list, detachedSessionId, removals)
+      : detachedSessionId ? projectsSave(list, detachedSessionId) : projectsSave(list));
   void persistChain.then(() => {
+    if (removals.length) {
+      const outstanding = rememberedProjectDeletions();
+      const { clearDraft } = useSessionsStore.getState();
+      for (const id of removals) {
+        const chatKey = `project-chat:${id}`;
+        for (const key of [chatKey, `${chatKey}:composition`, `${chatKey}:attachments`, `${chatKey}:request`,
+          `project:${id}`, `project-workspace:${id}`, `project-assets:${id}`]) {
+          clearDraft(key);
+        }
+        outstanding.delete(id);
+      }
+      saveProjectDeletions(outstanding);
+    }
     if (revision !== persistRevision) return;
     try { window.localStorage.removeItem(DIRTY_KEY); } catch { /* cache unavailable */ }
     useProjectsStore.setState({ persisting: false, persistError: null });
@@ -298,19 +349,20 @@ interface ProjectsState {
     experts?: RefItem[];
     skills?: RefItem[];
     sharedProjects?: ProjectMeta["sharedProjects"];
+    originShared?: ProjectOrganizationOrigin;
   }) => ProjectMeta;
   rename: (id: string, name: string) => void;
   linkSharedProject: (id: string, account: string, sharedId: string) => Promise<void>;
   detachDeletedSharedProject: (localIds: ReadonlySet<string>, account: string, sharedId: string) => void;
-  remove: (id: string) => void;
+  remove: (id: string) => Promise<void>;
   updateConfig: (
     id: string,
     patch: Partial<Pick<ProjectMeta, "name" | "description" | "cwd" | "templateId" | "instructions" | "defaultModelId" | "connectors" | "experts" | "skills" | "automationIds">>,
   ) => void;
   recordActivity: (id: string, entry: Omit<LocalProjectActivity, "id" | "createdAt"> & { id?: string }) => void;
-  saveDecision: (id: string, decision: Pick<LocalProjectDecision, "content" | "rationale">, decisionId?: string) => void;
+  saveDecision: (id: string, decision: Pick<LocalProjectDecision, "content" | "rationale" | "sourceMessageId">, decisionId?: string) => void;
   setDecisionRetired: (id: string, decisionId: string, retired: boolean) => void;
-  addTask: (id: string, title: string, modelId?: string) => string;
+  addTask: (id: string, title: string, modelId?: string, details?: Partial<Pick<TaskItem, "description" | "acceptance" | "sourceMessageId" | "assigneeId" | "source" | "originShared" | "sharedTasks">>) => string;
   updateTask: (id: string, taskId: string, patch: Partial<TaskItem>) => void;
   linkSharedTask: (id: string, taskId: string, account: string, link: SharedTaskLink) => Promise<void>;
   linkSharedAsset: (id: string, assetId: string, account: string, link: SharedAssetLink) => Promise<void>;
@@ -320,6 +372,7 @@ interface ProjectsState {
   removeTask: (id: string, taskId: string) => void;
   addAsset: (id: string, a: Pick<AssetItem, "name" | "kind"> & Partial<AssetItem>) => void;
   addAssets: (id: string, assets: Array<Pick<AssetItem, "name" | "kind"> & Partial<AssetItem>>) => void;
+  markAssetOrganizationOrigin: (id: string, assetId: string, originShared: ProjectOrganizationOrigin) => void;
   removeAsset: (id: string, assetId: string) => void;
   addConversation: (id: string, conv: ProjectConversation) => void;
   removeConversation: (id: string, sessionId: string) => void;
@@ -348,18 +401,23 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
     set({ projects: next });
     persist(next);
   };
-  const commitMembership = async (next: ProjectMeta[], detachedSessionId?: string): Promise<void> => {
+  const commitMembership = async (next: ProjectMeta[], detachedSessionId?: string, removedProjectId?: string): Promise<void> => {
     next = next.map(project => ({ ...project, schemaVersion: 3, tasks: unifyProjectTasks(project.tasks, project.conversations) }));
     const previous = get().projects;
     set({ projects: next });
     try {
-      await persist(next, detachedSessionId);
+      await persist(next, detachedSessionId, removedProjectId);
     } catch (error) {
       // A later edit may already contain this move. Only roll back the exact
       // snapshot we submitted; otherwise keep the dirty cache for retry.
       if (get().projects === next) {
         set({ projects: previous });
         saveLocal(previous);
+        if (removedProjectId) {
+          const deletions = rememberedProjectDeletions();
+          deletions.delete(removedProjectId);
+          saveProjectDeletions(deletions);
+        }
       }
       throw error;
     }
@@ -402,6 +460,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
         members: [],
         conversations: [],
         ...(p.sharedProjects && { sharedProjects: p.sharedProjects }),
+        ...(p.originShared && { originShared: p.originShared }),
       };
       const next = [item, ...get().projects];
       set({ projects: next });
@@ -440,12 +499,13 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
       set({ projects: next });
       void persist(next);
     },
-    remove: (id) => {
-      const next = get().projects.filter((p) => p.id !== id);
-      const draftPermissions = { ...get().draftPermissions };
-      delete draftPermissions[id];
-      set({ projects: next, draftPermissions });
-      persist(next);
+    remove: async (id) => {
+      await commitMembership(get().projects.filter(project => project.id !== id), undefined, id);
+      set(state => {
+        const draftPermissions = { ...state.draftPermissions };
+        delete draftPermissions[id];
+        return { draftPermissions };
+      });
     },
     updateConfig: (id, cfg) => patch(id, (p) => ({ ...p, ...cfg })),
     recordActivity: (id, entry) => patch(id, p => entry.id && p.activity?.some(e => e.id === entry.id) ? p : ({ ...p, activity: [{ ...entry, id: entry.id ?? uid("event"), createdAt: new Date().toISOString() }, ...(p.activity ?? [])].slice(0, 500) })),
@@ -458,9 +518,12 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
       return { ...p, decisions: [decision, ...(p.decisions ?? []).filter(d => d.id !== decision.id)] };
     }),
     setDecisionRetired: (id, decisionId, retired) => patch(id, p => ({ ...p, decisions: p.decisions?.map(d => d.id === decisionId ? { ...d, status: retired ? "retired" : "active", updatedAt: new Date().toISOString() } : d) })),
-    addTask: (id, title, modelId) => {
+    addTask: (id, title, modelId, details) => {
       const taskId = uid("task");
-      patch(id, p => ({ ...p, tasks: [...p.tasks, { id: taskId, title, scope: "personal", source: "manual", status: "pending", modelId, createdAt: new Date().toISOString() }] }));
+      patch(id, p => ({ ...p, tasks: [...p.tasks, {
+        scope: "personal", source: "manual", status: "pending", ...details, id: taskId, title, modelId,
+        createdAt: new Date().toISOString(), localTaskSource: !details?.originShared,
+      }] }));
       return taskId;
     },
     updateTask: (id, taskId, value) => patch(id, p => ({ ...p, tasks: p.tasks.map(task => task.id === taskId ? { ...task, ...value, id: task.id } : task) })),
@@ -516,6 +579,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
             sizeBytes: a.sizeBytes,
             purpose: a.purpose, sourceSessionId: a.sourceSessionId, sourcePath: a.sourcePath,
             sourceUpdatedAt: a.sourceUpdatedAt, sourceToolCallId: a.sourceToolCallId,
+            originShared: a.originShared, localDocumentSource: a.localDocumentSource,
           },
         ],
       })),
@@ -538,10 +602,15 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
             sizeBytes: asset.sizeBytes,
             purpose: asset.purpose, sourceSessionId: asset.sourceSessionId, sourcePath: asset.sourcePath,
             sourceUpdatedAt: asset.sourceUpdatedAt, sourceToolCallId: asset.sourceToolCallId,
+            originShared: asset.originShared, localDocumentSource: asset.localDocumentSource,
           })),
         ],
       }));
     },
+    markAssetOrganizationOrigin: (id, assetId, originShared) => patch(id, project => ({
+      ...project,
+      assets: project.assets.map(asset => asset.id === assetId && !asset.originShared ? { ...asset, originShared } : asset),
+    })),
     removeAsset: (id, assetId) =>
       patch(id, (p) => ({ ...p, assets: p.assets.filter((a) => a.id !== assetId) })),
     addConversation: (id, conv) =>
@@ -602,6 +671,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
           createdAt: new Date().toISOString(),
           modelId: fork.currentModelId,
           archived: !!fork.archived,
+          ...(conversation?.originShared && { originShared: conversation.originShared }),
           // Work-item-only legacy references have no context provenance;
           // their new conversation receives the current contract once.
           pendingProjectContext: conversation ? !!conversation.pendingProjectContext : true,

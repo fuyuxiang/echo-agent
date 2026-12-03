@@ -39,7 +39,7 @@ import {
   type ProjectPickerOptions,
 } from "./project-picker";
 import { ProjectDetailView } from "./ProjectDetailView";
-import { filesystemPickDirectory, projectAssetsRemoveAll, type PermissionMode, type WorkspaceInfo } from "@/lib/agent-client";
+import { filesystemPickDirectory, type PermissionMode, type WorkspaceInfo } from "@/lib/agent-client";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { useUnsavedClose } from "@/lib/use-unsaved-close";
 import { useAppDialog } from "./AppDialog";
@@ -121,22 +121,24 @@ export function ProjectsPanel({
   const [openId, setOpenId] = useState<string | null>(null);
   const [checkedSnapshot, setCheckedSnapshot] = useState<CheckedProjectSnapshot>();
   const [sharedAttempt, setSharedAttempt] = useState<{ id: string; boundary: number; focusDraft: boolean; opening: boolean; error?: string }>();
-  const [initialTab, setInitialTab] = useState<ProjectTab>("overview");
+  const [initialTab, setInitialTab] = useState<ProjectTab>("conversation");
+  const [navigationRequest, setNavigationRequest] = useState(0);
   const [draftFocusRequest, setDraftFocusRequest] = useState(0);
   const createButtonRef = useRef<HTMLButtonElement>(null);
-  const picker = useProjectPickerOptions(cwd);
+  const picker = useProjectPickerOptions(openId ? projects.find(project => project.id === openId)?.cwd : cwd);
   const { requestInput, requestConfirmation, dialog } = useAppDialog(`${sharedCatalog.boundary}:${openId ?? ""}`);
   const navigationRevision = useRef(0);
   const cancelSharedOpen = useCallback(() => {
     ++navigationRevision.current;
     setSharedAttempt(undefined);
   }, []);
-  const navigateProject = useCallback((id: string | null, focusDraft = false, tab: ProjectTab = "overview", checked?: CheckedProjectSnapshot) => {
+  const navigateProject = useCallback((id: string | null, focusDraft = false, tab: ProjectTab = focusDraft ? "overview" : "conversation", checked?: CheckedProjectSnapshot) => {
     cancelSharedOpen();
     onNavigate?.();
     setOpenId(id);
     setCheckedSnapshot(checked);
     setInitialTab(tab);
+    setNavigationRequest(value => value + 1);
     setDraftFocusRequest(current => focusDraft ? current + 1 : 0);
   }, [cancelSharedOpen, onNavigate]);
 
@@ -193,9 +195,9 @@ export function ProjectsPanel({
       identity.assertCurrent();
       const store = useProjectsStore.getState();
       const existing = store.projects.find(project => sharedProjectId(project, sharedCatalog.account) === id);
-      const local = existing ?? store.add({ name: snapshot.name, sharedProjects: { [sharedCatalog.account]: id } });
+      const local = existing ?? store.add({ name: snapshot.name, sharedProjects: { [sharedCatalog.account]: id }, originShared: { account: sharedCatalog.account, projectId: id } });
       const canEdit = snapshot.role === "admin" || snapshot.role === "collaborator";
-      navigateProject(local.id, focusDraft && canEdit, "overview", { boundary: attempt.boundary, snapshot });
+      navigateProject(local.id, focusDraft && canEdit, focusDraft && canEdit ? "overview" : "conversation", { boundary: attempt.boundary, snapshot });
       if (focusDraft && !canEdit) onToast?.("当前账号只能查看此共享项目。");
     } catch (error) {
       if (revision !== navigationRevision.current || useOrgSessionStore.getState().boundaryRevision !== attempt.boundary) return;
@@ -220,6 +222,7 @@ export function ProjectsPanel({
           onStartTeamWork={onStartTeamWork}
           onOpenTeamExecution={onOpenTeamExecution}
           initialTab={initialTab}
+          navigationRequest={navigationRequest}
           draftFocusRequest={draftFocusRequest}
           workspaces={workspaces}
           onBack={() => navigateProject(null)}
@@ -292,12 +295,12 @@ export function ProjectsPanel({
   const startLocalProject = (project: ProjectMeta, returnFocus: HTMLButtonElement | null) => {
     if (!onStartProject) return;
     requestConfirmation({
-      title: `开始「${project.name}」的项目对话？`,
+      title: `为「${project.name}」发起项目任务？`,
       description: <>
         <p>工作目录为{project.cwd ? `「${displayPath(project.cwd)}」` : "自动分配的独立任务目录"}。确认后立即发送项目开场消息。</p>
         <div>任务默认权限 <PermissionPicker inheritTaskDefault showLockedAsText /></div>
       </>,
-      confirmLabel: "开始项目对话",
+      confirmLabel: "发起项目任务",
       returnFocus,
       action: () => {
         const permissionMode = selectProjectPermissionMode(usePermissionModeStore.getState());
@@ -311,15 +314,14 @@ export function ProjectsPanel({
       title: sharedRecord ? `移除「${name}」的本机记录？` : `确定删除项目「${name}」？`,
       description: <>
         {sharedRecord && <p>移除会清理此设备上的项目记录，组织端的共享项目仍可访问。</p>}
-        <p>此设备上的任务和项目设置会移除。{project.assets.length > 0 && `${project.assets.length} 项本机资料副本会一并移除。`}原始文件和历史会话会保留。</p>
+        <p>此设备上的项目任务、设置、本机讨论和专家工作记忆会删除。{project.assets.length > 0 && `${project.assets.length} 项本机资料副本也会删除。`}</p>
+        <p>原始文件和 Agent 执行会话会保留。</p>
       </>,
       confirmLabel: sharedRecord ? "移除本机记录" : "删除项目",
       danger: true,
       returnFocus,
       action: async () => {
-        await projectAssetsRemoveAll(project.id);
-        remove(project.id);
-        await flushProjectPersistence();
+        await remove(project.id);
         if (sharedRecord) onToast?.("已移除本机记录。组织端的共享项目仍可访问。");
         window.requestAnimationFrame(() => createButtonRef.current?.focus());
       },
@@ -442,7 +444,7 @@ export function ProjectsPanel({
               const sharedRecord = Boolean(sharedId || local?.sharedProjects && Object.keys(local.sharedProjects).length);
               const visibility = shared ? `已共享 · ${PROJECT_ROLE_LABELS[shared.role] ?? "成员"}`
                 : sharedId ? "已共享 · 本机记录" : "仅自己";
-              return <ProjectCard key={key} name={name} local={local} visibility={visibility}
+              return <ProjectCard key={key} name={name} local={local} visibility={visibility} unreadCount={shared?.unreadCount}
                 description={shared?.goal || local?.description || local?.instructions}
                 onEnter={() => enter()} onStart={start} opening={attempt?.opening}
                 connectionNotice={attempt?.error ? <ProjectConnectionNotice error={attempt.error} openingProject
@@ -506,6 +508,7 @@ function ProjectCard({
   name,
   description,
   visibility,
+  unreadCount = 0,
   local,
   onEnter,
   onStart,
@@ -519,6 +522,7 @@ function ProjectCard({
   name: string;
   description?: string;
   visibility: string;
+  unreadCount?: number;
   local?: ProjectMeta;
   onEnter: () => void;
   onStart?: (returnFocus: HTMLButtonElement | null) => void;
@@ -541,6 +545,7 @@ function ProjectCard({
             {description && <span className="resource-row__description resource-clamp">{description}</span>}
             <span className="resource-row__meta">
               <span>{visibility}</span>
+              {unreadCount > 0 && <span className="project-unread-badge" title={`${unreadCount} 条未读消息`}>{unreadCount > 99 ? "99+" : unreadCount} 条未读</span>}
               {local && <><span>{local.tasks.length} 个任务</span><span>{local.assets.length} 份资料</span></>}
             </span>
             {local && <span className="project-card2__sub resource-row__meta">{addedLabel(local.createdAt)}</span>}
@@ -559,7 +564,7 @@ function ProjectCard({
             {onStart && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
               close(true);
               onStart(triggerRef.current);
-            }}>开始项目对话</button>}
+            }}>发起项目任务</button>}
             {onRename && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onRename(); }}>重命名</button>}
             {(onDelete || onDeleteShared) && <div className="project-card2__menu-sep" role="separator" />}
             {onDelete && <button type="button" role="menuitem" className="topbar-actions__item resource-action--danger"

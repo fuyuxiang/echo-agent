@@ -1,4 +1,5 @@
 import { bindTeamProjectSession, canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, teamProjectRequest, type OpenTeamExecution, type TeamProjectSnapshot, type StartTeamWork } from "@/lib/team-project-client";
+import { projectSharingAccount } from "@/lib/project-sharing";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
 import { documentEditPrompt, forgetDocumentSessions, refreshDocumentEdit, type DocumentEditContext } from "@/lib/document-workspace";
 import { findModelDisplayName } from "@/lib/model-presentation";
@@ -145,7 +146,7 @@ import {
   usePermissionModeStore,
 } from "./stores/permission-mode-store";
 import { agentsValidateReferences } from "./lib/agent-client";
-import { buildProjectPrompt, projectSessionTitle, type ProjectConversationOptions, type StartProjectConversation } from "./lib/project-context";
+import { projectSessionTitle, type ProjectConversationOptions, type StartProjectConversation } from "./lib/project-context";
 import { migrateCatalogRootStorage } from "./lib/catalog-root-storage";
 import { parseRememberArguments, type SlashCommandInvocation } from "./lib/slash-commands";
 import { useUpdateStore } from "./stores/update-store";
@@ -208,7 +209,7 @@ class SessionNavigationSupersededError extends TrayActionCancelled {
 function publishQuotaAlert(
   records: UsageRecord[],
   config: QuotaConfig | null,
-  sessionId: string,
+  sessionId?: string,
 ): void {
   const level = consumeQuotaAlert(records, config);
   if (!level || !config) return;
@@ -356,6 +357,26 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const automationSessionRunsRef = useRef(new Map<string, { recordId: string; promptId?: string }>());
   const [commandRefreshKey, setCommandRefreshKey] = useState(0);
   const [placeholderView, setPlaceholderView] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    const subscription = listen<{
+      id: string; projectId: string; modelId: string; occurredAt: number;
+      usage: Parameters<typeof recordTurnUsage>[1]["usage"];
+    }>("project-conversation://usage", ({ payload }) => {
+      if (!active) return;
+      const config = loadQuotaConfig();
+      const next = recordTurnUsage(loadUsage(), {
+        sessionId: `project-discussion:${payload.projectId}`,
+        promptId: payload.id,
+        usage: payload.usage,
+        occurredAt: payload.occurredAt,
+        fallbackModelId: payload.modelId,
+        projectId: payload.projectId,
+      }, config ?? undefined);
+      publishQuotaAlert(next, config);
+    }).catch(() => undefined);
+    return () => { active = false; void subscription.then(unlisten => unlisten?.()).catch(() => {}); };
+  }, []);
   const [capabilityVisit, setCapabilityVisit] = useState<{
     destination: ComposerCapabilityDestination;
     cwd?: string;
@@ -1684,7 +1705,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     showToast(`${label} 即将上线`);
   };
 
-  const handleOpenProject = (projectId: string | null, focusDraft = false, tab: ProjectTab = "overview") => {
+  const handleOpenProject = (projectId: string | null, focusDraft = false, tab: ProjectTab = focusDraft ? "overview" : "conversation") => {
     navigate("项目", () => useProjectsStore.getState().setActiveProjectId(projectId, focusDraft, tab));
   };
 
@@ -3293,7 +3314,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const handleStartTeamWork: StartTeamWork = async (project, task, requestedModel, capability) => {
     if (!canEditTeamProject(project.role)) throw new Error(project.role === "viewer" ? "当前项目权限只允许查看，请使用项目问答" : projectRoleUnavailable);
     const identity = captureTeamProjectOperation();
-    if (await isPrivateMemoryLookup(task.title) || await isPrivateMemoryLookup(task.description)) {
+    const account = projectSharingAccount(useOrgSessionStore.getState().session);
+    if (await isPrivateMemoryLookup(task.title) || await isPrivateMemoryLookup(task.description)
+      || task.reviewNote && await isPrivateMemoryLookup(task.reviewNote)) {
       throw new Error(privateMemoryInSharedProject);
     }
     identity.assertCurrent();
@@ -3307,7 +3330,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     identity.assertCurrent();
     const permissionMode = capability?.options?.expectedPermissionMode ?? "ask";
     const cwd = capability?.options?.cwd || await agentPrepareTaskWorkspace(crypto.randomUUID());
-    if (localProject) await agentsValidateReferences(cwd, localProject.experts);
     identity.assertCurrent();
     let claimed = false;
     let claimAttempted = false;
@@ -3321,7 +3343,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       claimed = true;
       const current = updated.tasks.find(item => item.id === task.id);
       if (!current) throw new Error("任务已不存在，请刷新项目");
-      return `项目：${updated.name}\n任务：${current.title}\n${current.description}\n验收要求：${current.acceptance || "请与项目负责人确认"}\n请先核对项目最新依据，再执行此工作。执行完成后请说明成果文件和待验收事项。本轮公开输出会作为执行报告共享给项目成员；本机文件需要在项目资料中明确发布。`;
+      const feedback = current.reviewNote?.trim();
+      const goal = updated.goal?.trim();
+      return `项目：${updated.name}${goal ? `\n项目目标：${goal}` : ""}\n任务：${current.title}\n${current.description}\n验收要求：${current.acceptance || "请与项目负责人确认"}${feedback ? `\n本次返工要求：${feedback}` : ""}\n请先核对项目最新依据，再执行此工作。执行完成后请说明成果文件和待验收事项。本轮公开输出会作为执行报告共享给项目成员；本机文件需要在项目资料中明确发布。`;
     };
     try {
       if (capability?.team) {
@@ -3357,12 +3381,14 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       await bindTeamProjectSession(sessionId, project.id, task.id, identity);
       if (expert) await agentSetSessionExpert(sessionId, expert.name, expert.name, "local", undefined, expert.path, expert.raw);
       const actualModel = (await agentSessionInfo(sessionId))?.model || model;
-      const sharedPrompt = await claim();
-      const prompt = localProject ? buildProjectPrompt(localProject, sharedPrompt) : sharedPrompt;
+      const prompt = await claim();
       identity.assertCurrent();
       useKnowledgeStore.getState().setSessionSources(sessionId, ["organization"]);
       useKnowledgeStore.getState().setSessionOrganizationScopeIds(sessionId, [project.scopeId]);
-      if (localProject) useProjectsStore.getState().addConversation(localProject.id, { sessionId, title: task.title, createdAt: new Date().toISOString(), modelId: actualModel });
+      if (localProject) useProjectsStore.getState().addConversation(localProject.id, {
+        sessionId, title: task.title, createdAt: new Date().toISOString(), modelId: actualModel,
+        originShared: { account, projectId: project.id, taskId: task.id },
+      });
       sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, currentModelId: actualModel, permissionMode, status: "working" });
       if (selectionGenerationRef.current === selection) {
         if (localProject) setProjectWorkItemSource({ projectId: localProject.id, sessionId });

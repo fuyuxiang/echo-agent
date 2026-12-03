@@ -12,6 +12,7 @@ import { useOrgSessionStore } from "../../src/stores/org-session-store";
 import { useSessionsStore } from "../../src/stores/sessions-store";
 import { useKnowledgeStore } from "../../src/stores/knowledge-store";
 import type { TeamProjectSnapshot } from "../../src/lib/team-project-client";
+import type { ProjectChatDraft, ProjectChatExpert, ProjectChatMessage } from "../../src/lib/project-conversation";
 
 const params = new URLSearchParams(location.search);
 const theme = params.get("theme") ?? "light";
@@ -24,6 +25,13 @@ const shared:TeamProjectSnapshot = {id:"00000000-0000-4000-8000-000000000001",na
 const remote:TeamProjectSnapshot = {...structuredClone(shared),id:"00000000-0000-4000-8000-000000000002",name:"客户交付",role:params.has("remoteAdmin") ? "admin" : "viewer"};
 shared.comments=[]; remote.comments=[];
 const workspaceReview=params.get("surface")==="workspace";
+const scopeReview=params.has("discussionScopes");
+const projectMessages: ProjectChatMessage[] = workspaceReview || scopeReview ? [{
+ id: "review-project-topic", sequence: 1, createdAt: Date.now() - 2000, text: "本轮验收使用项目需求说明中的三项关键场景。",
+ author: { id: "self", name: "我", kind: "human" },
+}] : [];
+const projectExperts: ProjectChatExpert[] = [];
+const projectReceipts = new Set<string>();
 if(workspaceReview){
  project.name="客户洞察与产品规划";project.description="汇总客户反馈，形成有依据、可落地的产品规划与交付文档。";
  project.skills=[{id:"/review/skills/analysis",name:"数据分析"}];
@@ -51,7 +59,8 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
    if(organizationOffline)throw new Error("refresh organization session: error sending request for url (https://isolated.example/api/v1/auth/refresh)");
    if(params.get("service")==="unsupported")throw new Error("接口不存在");
    if(args.action==="list")return structuredClone([...(created?[shared]:[]),remote].filter(project=>!deletedProjects.has(project.id)));
-   if(args.action==="capabilities")return {version:5,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true};
+   if(args.action==="capabilities")return {version:5,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversation:scopeReview};
+   if(args.action==="conversation"&&scopeReview)return {messages:[{id:"org-discussion",sequence:1,createdAt:Date.now(),author:{id:"a",name:"项目负责人",kind:"human"},text:"这条消息只在组织讨论中显示。"}],experts:[],hasOlder:false};
    if(args.action==="delete"){
     const target=args.projectId===remote.id?remote:args.projectId===shared.id?shared:undefined;
     if(!target||target.role!=="admin")throw new Error("当前项目角色无权执行此操作");
@@ -71,6 +80,19 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
   case "org_fetch_document":return {text:"项目规范原文：结论需保留来源，任务完成后由负责人验收。"};
   case "projects_save":return;
   case "projects_load":return [project];
+  case "project_conversation_snapshot":return {messages:structuredClone(projectMessages.filter(message=>!args.before||message.sequence<args.before)),experts:structuredClone(projectExperts),pendingReplies:0,hasOlder:false};
+  case "project_conversation_send":{
+   const message = args.message as ProjectChatDraft & {clientRequestId:string};
+   if(projectReceipts.has(message.clientRequestId))return;
+   projectReceipts.add(message.clientRequestId);
+   const author = {id:"self",name:"我",kind:"human" as const};
+   projectMessages.push({id:message.clientRequestId,sequence:projectMessages.length+1,author,text:message.text,createdAt:Date.now(),replyTo:message.replyTo,
+    attachments:project.assets.filter(file=>message.attachmentIds?.includes(file.id)).map(file=>({id:file.id,title:file.name,version:1}))});
+   if(message.mentionIds.includes("echo"))projectMessages.push({id:`echo-${message.clientRequestId}`,sequence:projectMessages.length+1,author:{id:"echo",name:"Echo",kind:"echo"},
+    text:"已确认本轮验收使用项目需求说明中的三项关键场景。",createdAt:Date.now(),replyTo:message.clientRequestId,
+    references:[{kind:"message",id:"review-project-topic",title:"原始验收讨论"}],attachments:[{id:"local-file",title:"需求说明.md",version:1}]});
+   return;
+  }
   case "project_assets_use":return args.paths??["/review/reference.md"];
   case "project_assets_import":return args.sources.map((path:string,i:number)=>({name:path.split('/').pop(),path:`/review/project-files/${Date.now()}-${i}.md`,kind:"file",ext:"md",sizeBytes:120,updatedAt:new Date().toISOString()}));
   case "filesystem_pick_files":return workspaceReview?["/review/new-reference.md"]:[];

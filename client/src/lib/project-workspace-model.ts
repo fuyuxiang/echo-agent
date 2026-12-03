@@ -27,7 +27,12 @@ export function projectTaskState(row: UnifiedTask, summary?: SessionSummary): Pr
   if (summary?.status?.startsWith("awaiting_")) return "attention";
   if (summary?.status === "failed") return "blocked";
   if (summary?.status === "paused" || summary?.status === "stopped") return "paused";
-  if (row.local?.status === "completed" && (!row.local.acceptedAt || !summary?.updatedAt || Date.parse(summary.updatedAt) <= Date.parse(row.local.acceptedAt))) return "completed";
+  const returnedAt = row.local?.returnedAt;
+  const acceptedAt = row.local?.acceptedAt;
+  if (row.local?.status === "completed"
+    && (!returnedAt || !!acceptedAt && Date.parse(acceptedAt) >= Date.parse(returnedAt))
+    && (!acceptedAt || !summary?.updatedAt || Date.parse(summary.updatedAt) <= Date.parse(acceptedAt))) return "completed";
+  if (returnedAt && (!summary?.updatedAt || Date.parse(summary.updatedAt) <= Date.parse(returnedAt))) return "blocked";
   if (summary?.status === "completed") return "review";
   if (row.sessionId && !summary?.status) return "unknown";
   if (row.local?.status === "in_progress") return "running";

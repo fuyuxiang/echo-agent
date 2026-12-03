@@ -63,7 +63,7 @@ export function projectPromptForTurn(
   isFirstUserTurn: boolean,
   promptBody: string,
 ): { promptText: string; consumedPendingContext: boolean } {
-  if (!project || !conversation) return { promptText: promptBody, consumedPendingContext: false };
+  if (!project || !conversation || conversation.originShared) return { promptText: promptBody, consumedPendingContext: false };
   const consumedPendingContext = !!conversation.pendingProjectContext;
   return {
     promptText: isFirstUserTurn || consumedPendingContext

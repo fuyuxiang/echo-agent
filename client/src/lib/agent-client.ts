@@ -2080,8 +2080,8 @@ export async function projectsLoad<T>(): Promise<T[]> {
 }
 
 /** Atomically replace the canonical project collection. */
-export async function projectsSave(projects: unknown[], detachedSessionId?: string): Promise<void> {
-  await invoke<void>("projects_save", { projects, ...(detachedSessionId ? { detachedSessionId } : {}) });
+export async function projectsSave(projects: unknown[], detachedSessionId?: string, removedProjectIds?: string[]): Promise<void> {
+  await invoke<void>("projects_save", { projects, ...(detachedSessionId ? { detachedSessionId } : {}), ...(removedProjectIds?.length ? { removedProjectIds } : {}) });
 }
 
 export interface ImportedProjectAsset {
@@ -2111,9 +2111,6 @@ export async function projectAssetRemove(projectId: string, path: string): Promi
   await invoke<void>("project_asset_remove", { projectId, path });
 }
 
-export async function projectAssetsRemoveAll(projectId: string): Promise<void> {
-  await invoke<void>("project_assets_remove_all", { projectId });
-}
 
 export async function openLocalPath(path: string, cwd?: string): Promise<void> {
   await invoke<void>("open_path", { path, cwd: cwd ?? null });

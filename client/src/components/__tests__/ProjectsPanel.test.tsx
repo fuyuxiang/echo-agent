@@ -3,10 +3,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { ProjectsPanel } from "../ProjectsPanel";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
-import { projectAssetsRemoveAll, projectsSave } from "@/lib/agent-client";
+import { projectsSave } from "@/lib/agent-client";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { publicationKey, sharedProjectId } from "@/lib/project-sharing";
-import { projectCollaborationCapabilities, teamProjectRequest, type TeamProjectSnapshot } from "@/lib/team-project-client";
+import { useSessionsStore } from "@/stores/sessions-store";
+import { publicationKey, sharedProjectId, updateSharedProjectReadState } from "@/lib/project-sharing";
+import { projectCollaborationCapabilities, teamProjectRequest, type ProjectConversationSettings, type TeamProjectSnapshot } from "@/lib/team-project-client";
 
 vi.mock("@/lib/team-project-client", async original => ({
   ...await original<object>(), teamProjectRequest: vi.fn().mockResolvedValue([]),
@@ -30,7 +31,6 @@ vi.mock("@/lib/agent-client", async () => {
   return {
     ...actual,
     projectsSave: vi.fn().mockResolvedValue(undefined),
-    projectAssetsRemoveAll: vi.fn().mockResolvedValue(undefined),
     permissionModeGet: vi.fn().mockResolvedValue({
       permissionMode: "always-approve", configuredPermissionMode: "always-approve", locked: true,
     }),
@@ -98,6 +98,90 @@ describe("ProjectsPanel 项目操作菜单", () => {
 
   afterEach(() => vi.restoreAllMocks());
 
+  it("shows shared unread counts and refreshes the card after a confirmed read", async () => {
+    login();
+    let receipt = { unreadCount: 4, lastReadSequence: 3, latestSequence: 7 };
+    vi.mocked(teamProjectRequest).mockImplementation(async action => action === "list" ? [{ ...shared, ...receipt }] : undefined);
+    render(<ProjectsPanel />);
+    const card = await screen.findByRole("button", { name: "打开项目 共享交付" });
+    expect(within(card).getByText("4 条未读")).toBeVisible();
+    expect(within(screen.getByRole("button", { name: "打开项目 测试项目" })).queryByText(/未读/)).toBeNull();
+    receipt = { ...receipt, unreadCount: 0, lastReadSequence: 7 };
+    await act(async () => updateSharedProjectReadState(1, shared.id, receipt));
+    expect(within(card).queryByText(/未读/)).toBeNull();
+  });
+
+  it("keeps local and organization discussion drafts separate when switching scope", async () => {
+    login();
+    useProjectsStore.setState({ projects: [linked] });
+    const drafts = useSessionsStore.getState();
+    drafts.setDraft(`project-chat:${linked.id}`, "留在本机的讨论");
+    drafts.setDraft(`project-chat:org:${shared.id}`, "组织讨论草稿");
+    vi.mocked(projectCollaborationCapabilities).mockResolvedValue({ ...deletionCapabilities, projectConversation: true });
+    vi.mocked(teamProjectRequest).mockImplementation(async action => {
+      if (action === "list") return [shared];
+      if (action === "snapshot") return shared;
+      return { messages: [], experts: [], pendingReplies: 0, hasOlder: false };
+    });
+    const view = render(<ProjectsPanel />);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "打开项目 共享交付" }));
+      expect(await screen.findByRole("textbox", { name: "项目消息" })).toHaveValue("组织讨论草稿");
+      fireEvent.click(screen.getByRole("button", { name: "本机讨论" }));
+      expect(await screen.findByRole("textbox", { name: "项目消息" })).toHaveValue("留在本机的讨论");
+      fireEvent.click(screen.getByRole("button", { name: "组织讨论" }));
+      expect(await screen.findByRole("textbox", { name: "项目消息" })).toHaveValue("组织讨论草稿");
+    } finally {
+      view.unmount();
+      drafts.setDraft(`project-chat:${linked.id}`, "");
+      drafts.setDraft(`project-chat:org:${shared.id}`, "");
+    }
+  });
+
+  it.each(["details", "workbench"])("saves the shared model and scope through the %s entry", async entry => {
+    login();
+    const projectSettings: ProjectConversationSettings = {
+      modelId: null, activeModelId: "default", modelOptions: [{ id: "default", label: "组织默认模型" }, { id: "review", label: "核验模型" }],
+      scopeIds: [], scopeOptions: [{ id: "standards", name: "组织验收标准" }], revision: 1, canManage: true,
+    };
+    vi.mocked(projectCollaborationCapabilities).mockResolvedValue({ ...deletionCapabilities, projectConversation: true, projectConversationSettings: true });
+    vi.mocked(teamProjectRequest).mockImplementation(async action => {
+      if (action === "list") return [shared];
+      if (action === "snapshot") return shared;
+      if (action === "conversation") return { messages: [], experts: [] };
+      if (action === "conversationSettings") return projectSettings;
+      if (action === "updateConversationSettings") return { ...projectSettings, activeModelId: "review", modelId: "review", scopeIds: ["standards"], revision: 2 };
+      throw new Error(`Unexpected action ${action}`);
+    });
+    const user = userEvent.setup();
+    render(<ProjectsPanel />);
+    await user.click(await screen.findByRole("button", { name: "打开项目 共享交付" }));
+    if (entry === "workbench") {
+      await user.click(await screen.findByRole("button", { name: "工作台" }));
+      const settings = await screen.findByRole("button", { name: "项目设置" });
+      await waitFor(() => expect(settings).toBeEnabled());
+      await user.click(settings);
+    } else await user.click(await screen.findByRole("button", { name: "项目详情" }));
+    await user.click(await screen.findByRole("button", { name: "共享对话设置" }));
+    const dialog = await screen.findByRole("dialog", { name: "共享对话设置" });
+    const model = await within(dialog).findByRole("combobox", { name: "共享对话模型" });
+    expect(within(dialog).getByRole("checkbox", { name: /项目文档/ })).toBeChecked();
+    await user.click(model);
+    const menu = await screen.findByRole("listbox", { name: "共享对话模型" });
+    await user.click(within(menu).getByRole("option", { name: "核验模型" }));
+    await user.click(within(dialog).getByRole("checkbox", { name: "组织验收标准" }));
+    await user.click(within(dialog).getByRole("button", { name: "保存共享设置" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(teamProjectRequest).toHaveBeenCalledWith("updateConversationSettings", shared.id, { expectedRevision: 1, modelId: "review", scopeIds: ["standards"] }, undefined, expect.anything());
+    if (entry === "workbench") {
+      await user.click(screen.getByRole("button", { name: "关闭项目设置" }));
+      await user.click(screen.getByRole("button", { name: "项目对话" }));
+      const details = screen.getByRole("button", { name: "项目详情" });
+      if (details.getAttribute("aria-pressed") !== "true") await user.click(details);
+    }
+    expect(screen.getByText("模型 · 核验模型")).toBeInTheDocument();
+  });
+
   it("通过 body portal 渲染，不受项目卡片堆叠上下文限制", () => {
     render(<ProjectsPanel />);
     const trigger = screen.getByRole("button", { name: "测试项目 更多操作" });
@@ -155,7 +239,9 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(useProjectsStore.getState().projects).toEqual([project]);
     vi.mocked(teamProjectRequest).mockResolvedValueOnce(shared);
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
-    expect(await screen.findByRole("heading", { name: shared.name })).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("heading", { name: shared.name })).toBeVisible());
+    expect(await screen.findByRole("tab", { name: "任务" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "本机讨论" })).toBeVisible();
     expect(useProjectsStore.getState().projects.find(item => item.name === shared.name)?.sharedProjects).toEqual({ org: shared.id });
     expect(vi.mocked(teamProjectRequest).mock.calls.filter(([action]) => action === "snapshot")).toHaveLength(2);
   });
@@ -171,9 +257,20 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(screen.getByText(/此设备上的任务和资料仍可查看/)).toBeVisible();
     expect(screen.queryByText(/位参与者/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "问项目" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "工作台" }));
     fireEvent.click(screen.getByRole("tab", { name: "资料与成果" }));
     expect(within(screen.getByRole("tabpanel")).getByRole("button", { name: asset.name })).toBeVisible();
     expect(screen.getByRole("button", { name: "添加资料" })).toBeDisabled();
+  });
+
+  it("在同一项目中仍可通过导航分别打开项目对话和执行草稿", async () => {
+    render(<ProjectsPanel models={[{ id: "model-a", label: "模型" }]} defaultModelId="model-a" />);
+    fireEvent.click(screen.getByRole("button", { name: "打开项目 测试项目" }));
+    expect(screen.getByRole("textbox", { name: "项目消息" })).toBeVisible();
+    act(() => useProjectsStore.getState().setActiveProjectId(project.id, true, "overview"));
+    expect(await screen.findByRole("textbox", { name: "输入问题或任务" })).toBeVisible();
+    act(() => useProjectsStore.getState().setActiveProjectId(project.id, false, "conversation"));
+    expect(await screen.findByRole("textbox", { name: "项目消息" })).toBeVisible();
   });
 
   it("共享列表加载失败时保留关联卡片并提供目录重试", async () => {
@@ -201,13 +298,14 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(await screen.findByRole("button", { name: "打开项目 共享交付" }));
     expect(await screen.findByText("共享项目已删除")).toBeVisible();
     expect(screen.queryByRole("button", { name: "问项目" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "工作台" }));
     fireEvent.click(screen.getByRole("tab", { name: "资料与成果" }));
     expect(within(screen.getByRole("tabpanel")).getByRole("button", { name: asset.name })).toBeVisible();
     expect(screen.getByRole("button", { name: "添加资料" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "项目" }));
     expect(screen.getByRole("button", { name: "打开项目 测试项目" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "打开项目 共享交付" })).not.toBeInTheDocument();
-    expect(projectAssetsRemoveAll).not.toHaveBeenCalled();
+    expect(vi.mocked(projectsSave).mock.calls.some(([, , removals]) => removals?.length)).toBe(false);
   });
 
   it("首次进入前就能打开共享项目菜单，共享对话先进入草稿", async () => {
@@ -221,7 +319,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(within(menu).getByRole("menuitem", { name: "删除共享项目" })).toBeVisible();
     expect(within(menu).queryByRole("menuitem", { name: "移除本机记录" })).not.toBeInTheDocument();
     expect(vi.mocked(teamProjectRequest).mock.calls.map(([action]) => action)).toEqual(["list"]);
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "开始项目对话" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "发起项目任务" }));
     const input = await screen.findByRole("textbox", { name: "输入问题或任务" });
     expect(screen.getByText("执行报告对项目成员可见")).toBeVisible();
     await waitFor(() => expect(input).toHaveFocus());
@@ -257,7 +355,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     await act(async () => resolveOldList([shared]));
     expect(screen.queryByRole("button", { name: "打开项目 共享交付" })).not.toBeInTheDocument();
     expect(useProjectsStore.getState().projects).toEqual([project]);
-    expect(projectAssetsRemoveAll).not.toHaveBeenCalled();
+    expect(vi.mocked(projectsSave).mock.calls.some(([, , removals]) => removals?.length)).toBe(false);
   });
 
   it("旧服务明确提示无法删除共享项目，本机记录和共享卡片都保留", async () => {
@@ -273,7 +371,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("当前组织服务版本尚不支持删除共享项目");
     expect(vi.mocked(teamProjectRequest).mock.calls.map(([action]) => action)).toEqual(["list"]);
     expect(useProjectsStore.getState().projects).toEqual([linked]);
-    expect(projectAssetsRemoveAll).not.toHaveBeenCalled();
+    expect(vi.mocked(projectsSave).mock.calls.some(([, , removals]) => removals?.length)).toBe(false);
   });
 
   it("删除组织端只解除当前关联，保留本机数据和其他组织的旧版关联", async () => {
@@ -302,7 +400,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(sharedProjectId(saved, "other")).toBe("other-shared");
     expect(sharedProjectId(savedLegacy, "org")).toBeUndefined();
     expect(await screen.findByRole("button", { name: "打开项目 旧版关联项目" })).toBeVisible();
-    expect(projectAssetsRemoveAll).not.toHaveBeenCalled();
+    expect(vi.mocked(projectsSave).mock.calls.some(([, , removals]) => removals?.length)).toBe(false);
     expect(screen.queryByRole("button", { name: "打开项目 共享交付" })).not.toBeInTheDocument();
   });
 
@@ -322,7 +420,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     await waitFor(() => expect(retry).not.toBeInTheDocument());
     expect(projectsSave).toHaveBeenLastCalledWith([expect.objectContaining({ deletedSharedProjects: { org: shared.id } })]);
     expect(vi.mocked(teamProjectRequest).mock.calls.filter(([action]) => action === "delete")).toHaveLength(1);
-    expect(projectAssetsRemoveAll).not.toHaveBeenCalled();
+    expect(vi.mocked(projectsSave).mock.calls.some(([, , removals]) => removals?.length)).toBe(false);
   });
 
   it("移除本机记录后解释仍可看到共享卡片", async () => {
@@ -396,12 +494,12 @@ describe("ProjectsPanel 项目操作菜单", () => {
     const onStartProject = vi.fn();
     render(<ProjectsPanel onStartProject={onStartProject} />);
     fireEvent.click(screen.getByRole("button", { name: "测试项目 更多操作" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "开始项目对话" }));
-    const confirmation = screen.getByRole("dialog", { name: "开始「测试项目」的项目对话？" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "发起项目任务" }));
+    const confirmation = screen.getByRole("dialog", { name: "为「测试项目」发起项目任务？" });
     expect(confirmation).toHaveTextContent("/project");
     await waitFor(() => expect(confirmation).toHaveTextContent("免审批"));
     expect(onStartProject).not.toHaveBeenCalled();
-    fireEvent.click(within(confirmation).getByRole("button", { name: "开始项目对话" }));
+    fireEvent.click(within(confirmation).getByRole("button", { name: "发起项目任务" }));
     await waitFor(() => expect(onStartProject).toHaveBeenCalledWith(item, "always-approve"));
   });
 
@@ -439,11 +537,31 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
     const dialog = screen.getByRole("alertdialog", { name: "确定删除项目「测试项目」？" });
+    expect(dialog).toHaveTextContent("本机讨论和专家工作记忆会删除");
     fireEvent.click(within(dialog).getByRole("button", { name: "删除项目" }));
 
-    await waitFor(() => expect(projectAssetsRemoveAll).toHaveBeenCalledWith("project-1"));
+    await waitFor(() => expect(projectsSave).toHaveBeenCalledWith([], undefined, ["project-1"]));
     await waitFor(() => expect(useProjectsStore.getState().projects).toEqual([]));
     await waitFor(() => expect(screen.getByRole("button", { name: "新建项目" })).toHaveFocus());
+  });
+
+  it("保留本机项目和讨论草稿直到宿主确认删除", async () => {
+    vi.mocked(projectsSave).mockRejectedValueOnce(new Error("磁盘空间不足"));
+    const drafts = useSessionsStore.getState();
+    drafts.setDraft("project-chat:project-1", "仍要保留的本机讨论草稿");
+    const view = render(<ProjectsPanel />);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "测试项目 更多操作" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
+      const dialog = screen.getByRole("alertdialog", { name: "确定删除项目「测试项目」？" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "删除项目" }));
+      expect(await within(dialog).findByText("磁盘空间不足")).toBeVisible();
+      expect(useProjectsStore.getState().projects).toEqual([project]);
+      expect(useSessionsStore.getState().drafts["project-chat:project-1"]).toBe("仍要保留的本机讨论草稿");
+    } finally {
+      view.unmount();
+      drafts.setDraft("project-chat:project-1", "");
+    }
   });
 
   it("删除确认默认聚焦取消，圈定 Tab 并在 Escape 后恢复菜单触发器", () => {

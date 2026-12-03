@@ -6684,13 +6684,29 @@ button.diff__path {
   overflow: hidden;
 }
 /* Label text takes remaining space; sub-label stays right-aligned. */
-.sidebar__nav-item > span:not(.sidebar__nav-sub, .sidebar__automation-status) {
+.sidebar__nav-item > span:not(.sidebar__nav-sub, .sidebar__automation-status, .project-unread-badge) {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.project-unread-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--echo-button-primary-bg);
+  color: var(--echo-button-primary-fg);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar__nav-item > .project-unread-badge { margin-inline-start: auto; }
 .sidebar__nav-item:hover {
   background: color-mix(in srgb, var(--echo-palette-black-100) 5%, transparent);
 }

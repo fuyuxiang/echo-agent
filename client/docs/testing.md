@@ -37,10 +37,31 @@ cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custo
 | Browser Use | [`validate-native-browser-review.mjs`](../scripts/validate-native-browser-review.mjs) | 合成站点、下载字节、暂停和清理 |
 | 专家团与调度 | [`validate-native-collaboration-review.mjs`](../scripts/validate-native-collaboration-review.mjs) | 多成员实际输出和定时到点 |
 | 项目与组织服务 | [`validate-native-project-review.mjs`](../scripts/validate-native-project-review.mjs) | 真实账号、实际成果、服务端状态与重启恢复 |
+| 共享项目双账号 | [`validate-two-account-project.mjs`](../scripts/validate-two-account-project.mjs) | 讨论、专家回复、桌面执行、成果下载比对、独立验收及 Echo 引用 |
+| 共享项目双账号桌面界面 | [`validate-two-account-project-ui.mjs`](../scripts/validate-two-account-project-ui.mjs) | 界面讨论与建任务、真实专家及执行、发布、系统保存、验收和点击来源引用 |
 | 扩展与知识 | [`validate-native-extensions-review.mjs`](../scripts/validate-native-extensions-review.mjs)、[`validate-native-knowledge-review.mjs`](../scripts/validate-native-knowledge-review.mjs) | 工具的取消与允许、来源撤销、引用与重启 |
 | 自动记忆与生命周期 | [`validate-native-memoryauto-review.mjs`](../scripts/validate-native-memoryauto-review.mjs)、[`validate-native-lifecycle-review.mjs`](../scripts/validate-native-lifecycle-review.mjs) | 自动提取、恢复、全新会话召回、退出和持续运行 |
 
 项目联调先让本次构建用 `--data-home` 打开专用数据目录，在应用中用获授权的测试账号登录后退出。运行 `pnpm test:project:native <程序> <专用目录中的 organization-profile.json>`。驱动在真实服务上创建验收项目和合成成果，等待调度实际到点。需要服务账号、微信、麦克风和云端转写的场景使用专用测试账号与合成输入。
+
+共享项目双账号验收使用两个获授权的组织测试账号、已迁移到 021 或以上的组织服务，以及至少一个已配置的真实组织模型。将 `origin` 和两个 `accounts` 对象写入专用私有 JSON，账号字段为 `username` 和 `password`。目录权限为 `0700`，文件权限为 `0600`。可选字段 `projectModelId` 和 `knowledgeScopeIds` 用于指定获批准的对话模型和知识范围。仅测试本机服务时可显式设置 `allowLoopbackHttp` 为 `true`。使用随桌面应用分发的组织 CA 时，给 Node 提供相同的信任证书。
+
+```sh
+NODE_EXTRA_CA_CERTS="$PWD/src-tauri/certs/echo-agent-server-ca.pem" \
+  node scripts/validate-two-account-project.mjs src-tauri/target/debug/echoagent --prepare-owner "$PRIVATE_PLAN"
+```
+
+`--prepare-owner` 通过桌面组织登录服务创建独立的测试配置。也可用已完成登录的全新专用配置文件替换此参数。第一个测试账号交付合成成果，第二个账号下载后完成验收。驱动保留创建的验收项目，并在只限所有者访问的临时目录输出 `result.json`。
+
+双账号桌面界面验收在已解锁的 macOS 图形会话运行。使用相同的私有验收配置、已迁移到 023 或以上的测试组织服务和真实模型。驱动依次打开两套隔离的桌面配置，经正常项目界面完成协作操作，并核对第二个账号通过系统保存窗口下载的文件字节。构建时启用专用的 `project-ui-review` 特性。
+
+```sh
+cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol,project-ui-review --bin echoagent -j 2
+NODE_EXTRA_CA_CERTS="$PWD/src-tauri/certs/echo-agent-server-ca.pem" \
+  node scripts/validate-two-account-project-ui.mjs src-tauri/target/debug/echoagent "$PRIVATE_PLAN"
+```
+
+驱动在权限为 `0700` 的临时目录记录 `result.json` 与各阶段证据。重试未完成的验收时，将该目录作为最后一个参数，继续使用同一组账号与验收项目。已登记的桌面执行通过运行状态和成果对账，已提交的验收通过任务修订、组织事件和下载哈希对账。执行已尝试派发但没有可核验运行时，驱动停止并保留证据。
 
 ## 电脑操作实机验收
 
