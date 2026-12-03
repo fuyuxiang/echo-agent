@@ -259,6 +259,7 @@ async fn create_test_actor(
         turn_summary_enabled: false,
         title_refresh_enabled: false,
         session_turn_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        history_rewind_lock: tokio::sync::Mutex::new(()),
         streaming_turn_capture: parking_lot::Mutex::new(
             crate::session::acp_session::StreamingTurnCapture::default(),
         ),

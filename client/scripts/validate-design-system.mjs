@@ -168,8 +168,8 @@ try {
       }
       await inspect(page,spec,scenario,["capabilities","page:项目","general","modal-long","meeting"].includes(spec));
       if(surface === "model") await assertSettingsActionsSeparated(page);
-      if(surface==="organization") for(const tab of ["经验","文档","Skills"]) {
-        await page.locator(".org-memory__nav button").filter({hasText:tab}).click();
+      if(surface==="organization") for(const tab of ["经验","文档","Skill"]) {
+        await page.getByRole("navigation",{name:"组织功能",exact:true}).getByRole("button",{name:tab,exact:true}).click();
         await inspect(page,`organization-${tab}`,scenario,true);
       }
       await page.close();

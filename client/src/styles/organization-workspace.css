@@ -178,13 +178,6 @@
   min-width: 0;
 }
 .org-workspace__page-actions .org-memory__primary { flex: none; white-space: nowrap; }
-.org-workspace__page-actions .org-memory__primary:not(:disabled),
-.org-detail-panel .echo-button--primary:not(:disabled) {
-  background: var(--echo-text-strong);
-  color: var(--echo-surface-content);
-}
-.org-workspace__page-actions .org-memory__primary:hover:not(:disabled),
-.org-detail-panel .echo-button--primary:hover:not(:disabled) { background: var(--echo-text-medium); }
 .org-workspace__page-actions .org-resource-search { flex: 1 1 320px; max-width: 320px; min-width: 0; }
 .org-resource-toolbar { flex: none; padding: 14px 0 10px; }
 .org-resource-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
