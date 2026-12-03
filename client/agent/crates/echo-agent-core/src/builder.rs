@@ -963,8 +963,10 @@ impl AgentBuilder {
                         recognized_but_unavailable.push(t);
                     }
                     #[cfg(feature = "desktop")]
-                    None if tool_id_eq(t, echo_agent_tools::registry::types::RETIRED_LSP_TOOL_ID)
-                        || t == "LSP" =>
+                    None if tool_id_eq(
+                        t,
+                        echo_agent_tools::registry::types::RETIRED_LSP_TOOL_ID,
+                    ) || t == "LSP" =>
                     {
                         recognized_but_unavailable.push(t);
                     }
@@ -978,7 +980,7 @@ impl AgentBuilder {
                     "tools allowlist named recognized tools that aren't enabled; ignoring them"
                 );
             }
-            if unresolved.is_empty() {
+            if unresolved.is_empty() || definition.strict_tools {
                 tool_config.tools.retain(|tc| {
                     tool_id_matches(&definition.tools, &tc.id)
                         || tc.kind.is_some_and(|k| allow_kinds.contains(&k))
@@ -2222,6 +2224,33 @@ mod tests {
         assert!(
             names.contains(&"run_terminal_command".to_string()),
             "got: {names:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn portable_allowlist_keeps_its_limits_when_a_tool_is_unavailable() {
+        use echo_agent_tools::computer::local::LocalTerminalBackend;
+        use echo_agent_tools::notification::ToolNotificationHandle;
+        let definition = crate::config::AgentDefinition::parse(
+            "---\nname: Published reviewer\ndescription: Reviews files\ntools: [read_file, unavailable_tool]\nstrictTools: true\n---\nReview the file.",
+        )
+        .unwrap();
+        let agent = AgentBuilder::new(
+            std::env::temp_dir(),
+            Arc::new(LocalTerminalBackend::new()),
+            ToolNotificationHandle::noop(),
+        )
+        .from_definition(definition)
+        .build()
+        .await
+        .unwrap();
+        let tools = agent.tool_definitions().await;
+        assert!(tools.iter().any(|tool| tool.function.name == "read_file"));
+        assert!(
+            !tools
+                .iter()
+                .any(|tool| tool.function.name == "search_replace"
+                    || tool.function.name == "run_terminal_command")
         );
     }
     /// End-to-end: an on-disk plugin agent parsed via `from_file_frontmatter_only`

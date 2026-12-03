@@ -178,6 +178,39 @@ const orgSemanticPartial = query.get("orgSemanticPartial") === "1";
 let orgLoggedIn = true;
 const orgLibraryCalls: unknown[] = [];
 Object.assign(window, { orgLibraryCalls });
+const organizationExpertGeneration = 7;
+const orgExpertCapabilities = {
+  tools: ["read_file"], disallowedTools: ["shell"], discoverSkills: false, inheritSkills: true,
+  mcpServers: ["reports"], mcpInheritance: { named: ["reports"] }, agentsMd: true,
+  injectDefaultTools: true, promptMode: "extend",
+};
+const orgExpertFixture = {
+  id: "org-review-expert", name: "研发协作专家",
+  description: query.has("longExpertDescription") ? "查看需求和交付标准。".repeat(300) : "梳理需求和交付检查。",
+  scopeId: "team", scopeName: "产品研发团队", scopeKind: "team", ownerName: "验收发布人",
+  prompt: "请整理验收要求。\n逐项核对结果。", skills: ["文档检查"], capabilities: orgExpertCapabilities,
+};
+const orgLocalExpertFixture = {
+  name: "本机评审专家", description: "整理验收记录", scope: "user",
+  path: "/review/agents/local-expert.md", raw: "---\nname: 本机评审专家\n---\n整理验收记录。",
+};
+const orgExpertCalls: unknown[] = [];
+let orgExpertRevision = 1;
+let orgExpertLocalVersion = 0;
+let orgExpertUploaded = false;
+let orgExpertWithdrawn = false;
+Object.assign(window, { orgExpertCalls, bumpOrgExpertRevision: () => { orgExpertRevision++; } });
+const currentOrgExpert = () => ({
+  ...orgExpertFixture, revision: orgExpertRevision, updatedAt: orgExpertRevision, state: "published",
+  canWithdraw: false, installation: orgExpertLocalVersion === orgExpertRevision ? "installed"
+    : orgExpertLocalVersion > 0 ? "updateAvailable" : "available",
+});
+const uploadedOrgExpert = () => ({
+  ...currentOrgExpert(), id: "uploaded-expert", name: orgLocalExpertFixture.name,
+  ownerName: orgUser.displayName, description: orgLocalExpertFixture.description, prompt: "整理验收记录。",
+  revision: orgExpertWithdrawn ? 2 : 1, state: orgExpertWithdrawn ? "withdrawn" : "published",
+  canWithdraw: !orgExpertWithdrawn, installation: "available",
+});
 const orgScopeSample = (index: number) => index % 3 === 0
   ? { scopeId: "mine", scopeKind: "personal", scopeName: "我的空间" }
   : { scopeId: "team", scopeKind: "team", scopeName: "产品研发团队" };
@@ -676,7 +709,7 @@ Object.assign(window, {
         case "agent_list_workspaces": return [{ cwd: "/review/EchoAgent", sessionCount: 3 }, { cwd: "/review/设计系统", sessionCount: 2 }];
         case "weixin_qr_start": return { qrUrl: "https://weixin.qq.com/x/review-qr" };
         case "weixin_qr_poll": return { status: "expired", connected: false };
-        case "agents_list": return agents;
+        case "agents_list": return query.get("orgExperts") === "1" ? [orgLocalExpertFixture] : agents;
         case "skills_list": return extensionSkills;
         case "skills_toggle": extensionSkills = extensionSkills.map(skill => skill.name === args.name ? { ...skill, enabled: args.enabled } : skill); return;
         case "mcp_list": return extensionConnectors;
@@ -734,6 +767,38 @@ Object.assign(window, {
             (args.resource==="memories"?item.kind===args.filter:args.resource==="skills"?args.filter==="installed"?item.enabled:args.filter==="mandatory"?item.mandatory:!item.enabled:args.resource==="documents"?args.filter==="keywordOnly"?item.vectorStatus==="degraded"&&item.vectorChunkCount===0:args.filter==="semanticPartial"?item.vectorStatus==="degraded"&&item.vectorChunkCount>0:item.status===args.filter:item.state===args.filter)));
           return {items:items.slice(((args.page??1)-1)*(args.size??20),(args.page??1)*(args.size??20)),total:items.length,page:args.page??1,size:args.size??20};
         }
+        case "org_experts": {
+          orgExpertCalls.push({ command, ...args });
+          const source = args.mine ? (orgExpertUploaded ? [uploadedOrgExpert()] : [])
+            : [currentOrgExpert(), ...(orgExpertUploaded && !orgExpertWithdrawn ? [uploadedOrgExpert()] : [])];
+          const items = source.filter(expert => (!args.scopeId || args.scopeId === expert.scopeId)
+            && (!args.query || expert.name.includes(args.query) || expert.description.includes(args.query)))
+            .map(({ prompt, skills, capabilities, ...expert }) => expert);
+          return { items, total: items.length, page: args.page, size: 20 };
+        }
+        case "org_expert_detail":
+          orgExpertCalls.push({ command, ...args });
+          return args.id === "uploaded-expert" ? uploadedOrgExpert() : currentOrgExpert();
+        case "org_preview_expert_publish":
+          orgExpertCalls.push({ command, ...args });
+          return { name: orgLocalExpertFixture.name, description: orgLocalExpertFixture.description,
+            prompt: "整理验收记录。", skills: [], capabilities: orgExpertCapabilities, fingerprint: "reviewed-local-expert" };
+        case "org_publish_expert":
+          orgExpertCalls.push({ command, ...args });
+          if (args.expectedFingerprint !== "reviewed-local-expert") throw new Error("本机专家已修改，请重新预览后发布。");
+          orgExpertUploaded = true;
+          orgExpertWithdrawn = false;
+          return { id: "uploaded-expert", revision: 1 };
+        case "org_download_expert":
+          orgExpertCalls.push({ command, ...args });
+          if (args.expectedRevision !== orgExpertRevision) throw new Error("专家版本已变化，请刷新详情后重试。");
+          orgExpertLocalVersion = args.expectedRevision;
+          return { ...orgLocalExpertFixture, name: orgExpertFixture.name, path: "/review/agents/shared-expert.md" };
+        case "org_withdraw_expert":
+          orgExpertCalls.push({ command, ...args });
+          if (args.id !== "uploaded-expert" || args.expectedRevision !== 1) throw new Error("专家版本已变化");
+          orgExpertWithdrawn = true;
+          return { id: "uploaded-expert", revision: 2, state: "withdrawn" };
         case "org_logout": orgLoggedIn=false;return;
         case "org_set_skill_preference": {
           const failed = orgSkillInstallFailure && args.enabled;
@@ -755,7 +820,7 @@ Object.assign(window, {
         case "org_submit_memory_candidate": orgPromotionSamples=[{id:"review-new-promotion",payloadType:"memory",payload:{kind:args.kind,content:args.content},source:"user",state:"pending",createdAt:1,scopeId:args.targetScopeId,scopeKind:"team",scopeName:"产品研发团队"},...orgPromotionSamples];return {promotionId:"review-new-promotion",state:"pending"};
         case "org_session":
           await organizationConnectionReady;
-          return { loggedIn: orgLoggedIn && query.get("surface") !== "organization-login", organizationMemoryEnabled: !orgCapability, serverUrl: "https://10.132.19.82:8787", user: orgUser, bootstrap: { apiVersion: 1, user: orgUser, scopes: orgScopes, policy: { allowPersonalCloud: true, allowSkillSubmission: true }, serverTime: 1 } };
+          return { loggedIn: orgLoggedIn && query.get("surface") !== "organization-login", accountGeneration: organizationExpertGeneration, organizationMemoryEnabled: !orgCapability, serverUrl: "https://10.132.19.82:8787", user: orgUser, bootstrap: { apiVersion: 1, user: orgUser, scopes: orgScopes, organizationExperts: query.get("orgExperts") === "1" ? { version: 2 } : undefined, policy: { allowPersonalCloud: true, allowSkillSubmission: true }, serverTime: 1 } };
         case "org_list_scopes":
           if (query.get("orgError") === "1" && organizationScopeAttempts++ === 0) throw new Error("refresh organization session: error sending request for url (https://review.invalid/api/v1/auth/refresh)");
           return orgScopes;
@@ -941,7 +1006,7 @@ function ManagementReviewFixture({ surface }: { surface: string }) {
       <SidebarResizeHandle layout={layout} />
       <main className="app__main">
         <PageChromeProvider macOS={query.get("platform") === "mac"} sidebarCollapsed={layout.collapsed} onToggleSidebar={() => layout.setCollapsed(false)} onNewTask={() => {}}>
-          {surface === "resource-groups" ? <GroupWorkspace cwd="/review/EchoAgent" models={[]} workspaces={[]} onToast={() => {}} onOpenSettings={() => {}} /> : <PlaceholderPage label={label} cwd="/review/EchoAgent" onOpenAutomationSettings={(section) => { if (section === "general") setBackgroundSettingsOpen(true); }} onStartOrganizationConversation={() => {}} />}
+          {surface === "resource-groups" ? <GroupWorkspace cwd="/review/EchoAgent" models={[]} workspaces={[]} onToast={() => {}} onOpenSettings={() => {}} /> : <PlaceholderPage label={label} cwd="/review/EchoAgent" onOpenAutomationSettings={(section) => { if (section === "general") setBackgroundSettingsOpen(true); }} onStartOrganizationConversation={() => {}} onStartOrganizationExpert={agent => orgExpertCalls.push({ command: "summon", name: agent.name })} />}
         </PageChromeProvider>
       </main>
     </div>

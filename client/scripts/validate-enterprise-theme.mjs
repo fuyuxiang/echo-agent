@@ -171,7 +171,7 @@ try {
     await projectSchedules.getByRole("button", { name: "关闭任务详情", exact: true }).click();
 
     await go(shared, { surface: "organization-shell", orgState: "many" });
-    for (const tab of ["概览", "经验", "文档", "Skills"]) {
+    for (const tab of ["概览", "经验", "文档", "Skill"]) {
       await page.locator(".org-memory__nav button").filter({ hasText: tab }).click();
       await capture(`organization-${tab}`);
       if (tab !== "概览") {

@@ -4447,6 +4447,232 @@ pub async fn org_document_submissions_mine(state: State<'_, OrgState>) -> Result
     .await
 }
 
+async fn organization_expert_context(
+    inner: &Arc<OrgInner>,
+    expected_generation: u64,
+) -> Result<(AccountContext, String), String> {
+    let context = project_operation_context(inner, expected_generation).await?;
+    let session = inner.session.lock().await;
+    require_account_context_locked(inner, &session, &context)?;
+    if session
+        .bootstrap
+        .as_ref()
+        .and_then(|bootstrap| bootstrap.pointer("/organizationExperts/version"))
+        .and_then(Value::as_u64)
+        != Some(2)
+    {
+        return Err("当前组织服务尚未启用专家库，请联系管理员更新服务。".into());
+    }
+    let profile = session.profile.as_ref().ok_or("请先连接组织。")?;
+    Ok((
+        context,
+        profile.server_url.trim_end_matches('/').to_string(),
+    ))
+}
+
+async fn organization_expert_inventory() -> Option<crate::agents_store::OrganizationExpertInventory>
+{
+    match tokio::task::spawn_blocking(crate::agents_store::OrganizationExpertInventory::load).await
+    {
+        Ok(Ok(inventory)) => Some(inventory),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "organization expert local inventory unavailable");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, "organization expert inventory task failed");
+            None
+        }
+    }
+}
+
+fn organization_expert_revision(expert: &Value) -> Result<u64, String> {
+    expert
+        .get("revision")
+        .and_then(Value::as_u64)
+        .filter(|revision| *revision > 0)
+        .ok_or_else(|| "组织返回的专家版本无效。".into())
+}
+
+fn set_organization_expert_installation(
+    expert: &mut Value,
+    server: &str,
+    inventory: Option<&crate::agents_store::OrganizationExpertInventory>,
+) -> Result<(), String> {
+    let id = expert
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("组织返回的专家 ID 无效。")?;
+    let revision = organization_expert_revision(expert)?;
+    expert["installation"] =
+        json!(inventory.map_or("unknown", |items| items.status(server, id, revision)));
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn org_experts(
+    state: State<'_, OrgState>,
+    scope_id: String,
+    query: String,
+    mine: bool,
+    page: u32,
+    expected_generation: u64,
+) -> Result<Value, String> {
+    if !scope_id.is_empty() {
+        validate_resource_id(&scope_id, "organization scope id")?;
+    }
+    validate_bounded_text(&query, "organization expert query", 2_000, true)?;
+    let mut url = Url::parse("http://local/api/v1/experts").map_err(|error| error.to_string())?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        if !scope_id.is_empty() {
+            pairs.append_pair("scopeId", &scope_id);
+        }
+        pairs.append_pair("q", &query);
+        pairs.append_pair("mine", if mine { "true" } else { "false" });
+        pairs.append_pair("page", &page.clamp(1, 1_000_000).to_string());
+    }
+    let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
+    let (context, server) = organization_expert_context(&state.inner, expected_generation).await?;
+    let mut data =
+        authenticated_json_for_context(&state.inner, Method::GET, &path, None, &context).await?;
+    let items = data
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .ok_or("组织返回的专家列表无效。")?;
+    if !items.is_empty() {
+        let inventory = organization_expert_inventory().await;
+        for item in items {
+            set_organization_expert_installation(item, &server, inventory.as_ref())?;
+        }
+    }
+    require_account_context(&state.inner, &context).await?;
+    Ok(data)
+}
+
+async fn fetch_organization_expert(
+    inner: &Arc<OrgInner>,
+    id: &str,
+    context: &AccountContext,
+) -> Result<Value, String> {
+    validate_resource_id(id, "organization expert id")?;
+    let path = format!("/api/v1/experts/{}?protocol=2", urlencoding::encode(id));
+    let expert = authenticated_json_for_context(inner, Method::GET, &path, None, context).await?;
+    if expert.get("id").and_then(Value::as_str) != Some(id) {
+        return Err("组织返回的专家与所选记录不一致。".into());
+    }
+    Ok(expert)
+}
+
+#[tauri::command]
+pub async fn org_expert_detail(
+    state: State<'_, OrgState>,
+    id: String,
+    expected_generation: u64,
+) -> Result<Value, String> {
+    let (context, server) = organization_expert_context(&state.inner, expected_generation).await?;
+    let mut expert = fetch_organization_expert(&state.inner, &id, &context).await?;
+    let inventory = organization_expert_inventory().await;
+    set_organization_expert_installation(&mut expert, &server, inventory.as_ref())?;
+    require_account_context(&state.inner, &context).await?;
+    Ok(expert)
+}
+
+#[tauri::command]
+pub async fn org_preview_expert_publish(
+    state: State<'_, OrgState>,
+    agent_path: String,
+    expected_generation: u64,
+) -> Result<Value, String> {
+    let (context, _) = organization_expert_context(&state.inner, expected_generation).await?;
+    let preview = tokio::task::spawn_blocking(move || {
+        crate::agents_store::organization_expert_preview(agent_path)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    require_account_context(&state.inner, &context).await?;
+    serde_json::to_value(preview).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn org_publish_expert(
+    state: State<'_, OrgState>,
+    scope_id: String,
+    agent_path: String,
+    expected_fingerprint: String,
+    expected_generation: u64,
+) -> Result<Value, String> {
+    validate_resource_id(&scope_id, "organization scope id")?;
+    let (context, _) = organization_expert_context(&state.inner, expected_generation).await?;
+    let preview = tokio::task::spawn_blocking(move || {
+        crate::agents_store::organization_expert_preview(agent_path)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    if preview.fingerprint != expected_fingerprint {
+        return Err("本机专家已修改，请重新预览后发布。".into());
+    }
+    let mut payload = serde_json::to_value(preview.content).map_err(|error| error.to_string())?;
+    payload["scopeId"] = json!(scope_id);
+    authenticated_json_for_context(
+        &state.inner,
+        Method::POST,
+        "/api/v1/experts",
+        Some(payload),
+        &context,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn org_download_expert(
+    state: State<'_, OrgState>,
+    id: String,
+    expected_revision: u64,
+    save_copy: bool,
+    expected_generation: u64,
+) -> Result<crate::agents_store::AgentEntry, String> {
+    let (context, server) = organization_expert_context(&state.inner, expected_generation).await?;
+    let data = fetch_organization_expert(&state.inner, &id, &context).await?;
+    let revision = organization_expert_revision(&data)?;
+    if revision != expected_revision {
+        return Err("专家版本已变化，请刷新详情后重试。".into());
+    }
+    if data.get("state").and_then(Value::as_str) != Some("published") {
+        return Err("当前专家尚未发布，或需要发布者重新发布。".into());
+    }
+    let expert: crate::agents_store::OrganizationExpertContent =
+        serde_json::from_value(data).map_err(|_| "组织返回的专家定义无效。")?;
+    let inner = state.inner.clone();
+    tokio::task::spawn_blocking(move || {
+        let session = inner.session.blocking_lock();
+        require_account_context_locked(&inner, &session, &context)?;
+        crate::agents_store::install_organization_expert(expert, &server, &id, revision, save_copy)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn org_withdraw_expert(
+    state: State<'_, OrgState>,
+    id: String,
+    expected_revision: u64,
+    expected_generation: u64,
+) -> Result<Value, String> {
+    validate_resource_id(&id, "organization expert id")?;
+    let (context, _) = organization_expert_context(&state.inner, expected_generation).await?;
+    let path = format!("/api/v1/experts/{}/withdraw", urlencoding::encode(&id));
+    authenticated_json_for_context(
+        &state.inner,
+        Method::POST,
+        &path,
+        Some(json!({ "revision": expected_revision })),
+        &context,
+    )
+    .await
+}
+
 #[tauri::command]
 pub async fn org_list_skills(state: State<'_, OrgState>) -> Result<Value, String> {
     authenticated_json(&state.inner, Method::GET, "/api/v1/skills", None).await
@@ -7419,6 +7645,58 @@ mod tests {
             account_generation: AtomicU64::new(0),
             reporting: Mutex::new(ClientReportingState::default()),
         })
+    }
+
+    #[tokio::test]
+    async fn organization_expert_download_checks_protocol_account_and_viewed_revision_before_writing(
+    ) {
+        use axum::{extract::Query, routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let inner = test_org_inner(&format!("http://{}", listener.local_addr().unwrap()));
+        let generation = active_account_context(&inner).await.unwrap().generation;
+        let app = tauri::test::mock_builder()
+            .manage(OrgState {
+                inner: inner.clone(),
+            })
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        assert!(
+            org_download_expert(app.state(), "expert".into(), 1, false, generation)
+                .await
+                .unwrap_err()
+                .contains("尚未启用")
+        );
+        inner.session.lock().await.bootstrap = Some(json!({"organizationExperts":{"version":2}}));
+        let router = Router::new().route(
+            "/api/v1/experts/expert",
+            get(|Query(query): Query<HashMap<String, String>>| async move {
+                assert_eq!(query.get("protocol").map(String::as_str), Some("2"));
+                Json(json!({"code":0,"data":{"id":"expert","revision":2,"state":"withdrawn"}}))
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        assert!(
+            org_download_expert(app.state(), "expert".into(), 1, false, generation)
+                .await
+                .unwrap_err()
+                .contains("版本已变化")
+        );
+        assert!(
+            org_download_expert(app.state(), "expert".into(), 2, false, generation)
+                .await
+                .unwrap_err()
+                .contains("尚未发布")
+        );
+        inner.account_generation.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            org_download_expert(app.state(), "expert".into(), 2, false, generation)
+                .await
+                .unwrap_err()
+                .contains("组织账号已改变")
+        );
+        server.abort();
     }
 
     #[tokio::test]

@@ -64,6 +64,12 @@ function documentAction(name: string, index = 0) {
   return trigger;
 }
 
+async function openOrganizationOverview() {
+  const button = await screen.findByRole("button", { name: "概览" });
+  fireEvent.click(button);
+  return screen.findByLabelText("组织知识概况");
+}
+
 describe("OrganizationMemoryPanel", () => {
   it("从空白地址输入框粘贴完整 HTTPS 服务地址", async () => {
     api.orgSession.mockResolvedValueOnce({ loggedIn: false });
@@ -117,14 +123,14 @@ describe("OrganizationMemoryPanel", () => {
     expect(screen.queryByLabelText("组织知识概况")).toBeNull();
     expect(screen.getByText("组织资料暂不可用，恢复连接后刷新查看。")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
-    expect(await screen.findByLabelText("组织知识概况")).toHaveTextContent("可检索文档");
+    expect(await openOrganizationOverview()).toHaveTextContent("可检索文档");
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(api.orgListScopes).toHaveBeenCalledTimes(2);
   });
 
   it("刷新失败保留已加载内容，明确提示资料未更新", async () => {
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     api.orgListScopes.mockRejectedValueOnce(new Error("network connection failed"));
     fireEvent.click(screen.getByRole("button", { name: "刷新" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法连接组织服务");
@@ -150,10 +156,12 @@ describe("OrganizationMemoryPanel", () => {
     expect(api.orgListScopes).not.toHaveBeenCalled();
   });
 
-  it("登录后进入管理概览且不再提供独立组织问答", async () => {
+  it("进入组织时打开经验，概览保留组织对话入口", async () => {
     const onStartConversation = vi.fn();
     render(<OrganizationMemoryPanel onStartConversation={onStartConversation} />);
     await screen.findByRole("button", { name: "组织账号：Alice" });
+    expect(screen.getByRole("heading", { name: "经验" })).toBeInTheDocument();
+    await openOrganizationOverview();
     expect(screen.getByRole("heading", { name: "组织知识" })).toBeInTheDocument();
     expect(screen.getByText("在对话中使用组织知识")).toBeInTheDocument();
     expect(screen.queryByText("组织问答")).not.toBeInTheDocument();
@@ -167,7 +175,7 @@ describe("OrganizationMemoryPanel", () => {
     const summary = api.orgLibrarySummary.getMockImplementation()!;
     api.orgLibrarySummary.mockImplementation(async () => ({ ...await summary(), documentKeywordOnly: 1, documentSemanticPartial: 0 }));
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     expect(screen.getByRole("note")).toHaveTextContent("语义检索暂不可用");
     fireEvent.click(screen.getByRole("button", { name: /^文档/ }));
     expect(screen.getByText("可检索 · 关键词模式")).toBeInTheDocument();
@@ -182,7 +190,7 @@ describe("OrganizationMemoryPanel", () => {
     const summary = api.orgLibrarySummary.getMockImplementation()!;
     api.orgLibrarySummary.mockImplementation(async () => ({ ...await summary(), documentKeywordOnly: 0, documentSemanticPartial: 1 }));
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     expect(screen.getByRole("note")).toHaveTextContent("部分内容支持语义检索");
     expect(screen.queryByText(/语义检索暂不可用/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^文档/ }));
@@ -199,7 +207,7 @@ describe("OrganizationMemoryPanel", () => {
     const summary = api.orgLibrarySummary.getMockImplementation()!;
     api.orgLibrarySummary.mockImplementation(async () => ({ ...await summary(), documentKeywordOnly: 1 }));
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     expect(screen.getByRole("note")).toHaveTextContent("语义索引尚未完整");
     expect(screen.queryByText(/语义检索暂不可用/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^文档/ }));
@@ -220,7 +228,7 @@ describe("OrganizationMemoryPanel", () => {
       documentSemanticPartial: !recovered && filter === "semanticPartial" ? 1 : 0,
       skills: 0, skillInstalled: 0, skillMandatory: 0, memoryPending: 0, documentPending: 0, skillPending: 0 }));
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button", { name: /^文档/ }));
     fireEvent.change(screen.getByLabelText("文档状态"), { target: { value: filter } });
     await waitFor(() => expect(api.orgLibraryQuery).toHaveBeenCalledWith("documents", expect.objectContaining({ filter })));
@@ -300,9 +308,9 @@ describe("OrganizationMemoryPanel", () => {
     }));
     const onToast = vi.fn();
     render(<OrganizationMemoryPanel onToast={onToast} />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button", { name: /^经验/ }));
-    fireEvent.click(screen.getByRole("button", { name: "提交经验" }));
+    fireEvent.click(screen.getByRole("button", { name: "新增经验" }));
     fireEvent.change(screen.getByLabelText("经验内容"), { target: { value: "Alice 经验" } });
     fireEvent.submit(screen.getByLabelText("经验内容").closest("form")!);
     await waitFor(() => expect(api.orgSubmitMemoryCandidate).toHaveBeenCalledTimes(1));
@@ -311,10 +319,10 @@ describe("OrganizationMemoryPanel", () => {
       user: { ...previous.user!, id: "u2", username: "bob", displayName: "Bob" },
     }));
     await screen.findByRole("button", { name: "组织账号：Bob" });
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button", { name: /^经验/ }));
-    expect(screen.getByRole("button", { name: "提交经验" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "提交经验" }));
+    expect(screen.getByRole("button", { name: "新增经验" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "新增经验" }));
     fireEvent.change(screen.getByLabelText("经验内容"), { target: { value: "Bob 的新草稿" } });
     await act(async () => { finish(); });
     expect(screen.getByLabelText("经验内容")).toHaveValue("Bob 的新草稿");
@@ -325,9 +333,9 @@ describe("OrganizationMemoryPanel", () => {
   it("同一帧重复提交只创建一条经验", async () => {
     api.orgSubmitMemoryCandidate.mockReturnValue(new Promise(() => {}));
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button", { name: /^经验/ }));
-    fireEvent.click(screen.getByRole("button", { name: "提交经验" }));
+    fireEvent.click(screen.getByRole("button", { name: "新增经验" }));
     fireEvent.change(screen.getByLabelText("经验内容"), { target: { value: "只创建一次" } });
     const form = screen.getByLabelText("经验内容").closest("form")!;
     act(() => { fireEvent.submit(form); fireEvent.submit(form); });
@@ -369,7 +377,7 @@ describe("OrganizationMemoryPanel", () => {
     agentClientMocks.filesystemPickFiles.mockResolvedValueOnce(["/workspace/new.md"]);
     api.orgNewDocumentVersion.mockResolvedValueOnce({ docId: "d1", version: 2, status: "parsing" });
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button", { name: /^文档/ }));
     documentAction("新版本");
     await waitFor(() => expect(api.orgNewDocumentVersion).toHaveBeenCalledWith("d1", "/workspace/new.md", 7));
@@ -379,9 +387,9 @@ describe("OrganizationMemoryPanel", () => {
     agentClientMocks.filesystemPickFiles.mockResolvedValueOnce(["/workspace/skill.zip"]);
     api.orgSubmitSkill.mockResolvedValueOnce({ submissionId: "skill-submission", state: "approved" });
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
-    fireEvent.click(screen.getByRole("button", { name: /^Skills/ }));
-    fireEvent.click(screen.getByRole("button", { name: "提交 Skill" }));
+    await openOrganizationOverview();
+    fireEvent.click(screen.getByRole("button", { name: /^Skill/ }));
+    fireEvent.click(screen.getByRole("button", { name: "新增 Skill" }));
     const dialog = screen.getByRole("dialog", { name: "提交 Skill" });
     fireEvent.change(within(dialog).getByLabelText("Skill 提交范围"), { target: { value: teamScope.id } });
     fireEvent.click(within(dialog).getByRole("button", { name: "选择文件" }));
@@ -393,7 +401,7 @@ describe("OrganizationMemoryPanel", () => {
     await screen.findByRole("button", { name: "组织账号：Alice" });
     fireEvent.click(screen.getByRole("button", { name: /^经验/ }));
     fireEvent.change(screen.getByLabelText("查看范围"), { target: { value: teamScope.id } });
-    fireEvent.click(screen.getByRole("button", { name: "提交经验" }));
+    fireEvent.click(screen.getByRole("button", { name: "新增经验" }));
     expect(screen.getByLabelText("发布范围")).toHaveValue(personalScope.id);
     fireEvent.change(screen.getByLabelText("发布范围"), { target: { value: teamScope.id } });
     fireEvent.change(screen.getByPlaceholderText("写成可直接指导下一次任务的明确结论或步骤"), { target: { value: "发布前先验证回滚脚本" } });
@@ -532,6 +540,7 @@ describe("OrganizationMemoryPanel", () => {
     api.orgListScopes.mockResolvedValue([personalScope]);
     render(<OrganizationMemoryPanel onStartConversation={vi.fn()} />);
     await screen.findByRole("button", { name: "组织账号：Alice" });
+    await openOrganizationOverview();
     expect(screen.getAllByText("暂无团队或组织共享权限").length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "发起对话" })).toBeDisabled();
   });
@@ -545,7 +554,7 @@ describe("OrganizationMemoryPanel", () => {
     api.orgSetSkillPreference.mockResolvedValue({ skillId: "skill-1", enabled: true });
     render(<OrganizationMemoryPanel />);
     await screen.findByRole("button", { name: "组织账号：Alice" });
-    fireEvent.click(screen.getByRole("button", { name: /^Skills/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Skill/ }));
     fireEvent.click(await screen.findByRole("button", { name: "安装" }));
     await waitFor(() => expect(api.orgSetSkillPreference).toHaveBeenCalledWith("skill-1", true));
   });
@@ -569,7 +578,7 @@ describe("OrganizationMemoryPanel", () => {
     });
     render(<OrganizationMemoryPanel />);
     await screen.findByRole("button", { name: "组织账号：Alice" });
-    fireEvent.click(screen.getByRole("button", { name: /^Skills/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Skill/ }));
     fireEvent.click(await screen.findByRole("button", { name: "安装" }));
     expect(await screen.findByText("本机同步失败 · v1.0.0")).toBeInTheDocument();
     expect(screen.getByText("package hash mismatch")).toBeVisible();
@@ -614,6 +623,7 @@ describe("OrganizationMemoryPanel", () => {
     }]);
 
     render(<OrganizationMemoryPanel />);
+    await openOrganizationOverview();
     expect(await screen.findByText("1 条经验待处理")).toBeInTheDocument();
     expect(screen.getByText("1 项文档正在扫描或建立索引")).toBeInTheDocument();
     expect(screen.getByText("1 个 Skill 待处理")).toBeInTheDocument();
@@ -625,7 +635,7 @@ describe("OrganizationMemoryPanel", () => {
     expect(screen.getByRole("heading", { name: "文档" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "概览" }));
     fireEvent.click(screen.getByRole("button", { name: "查看 Skills" }));
-    expect(screen.getByRole("heading", { name: "组织 Skills" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Skill" })).toBeInTheDocument();
   });
 
   it("经验或 Skill 处理时持续刷新工作区状态", async () => {
@@ -784,7 +794,7 @@ describe("OrganizationMemoryPanel", () => {
       return {items:nested?[]:[document("legacy","已有文档",teamScope.id,teamScope.name)],total:nested?0:2,page:1,size:20,supportsFolders:true,folders:nested?[]:[folder],breadcrumbs:nested?[folder]:[],documentTotal:nested?0:1,folderTotal:nested?0:1};
     });
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button",{name:/^文档/}));
     expect(await screen.findByText("已有文档")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button",{name:/项目资料.*文件夹/}));
@@ -802,7 +812,7 @@ describe("OrganizationMemoryPanel", () => {
 
   it("旧服务器保留平铺文档和单文件上传，文件夹上传明确要求升级", async () => {
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button",{name:/^文档/}));
     expect(screen.getByText("个人文档")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button",{name:"更多上传方式"}));
@@ -822,7 +832,7 @@ describe("OrganizationMemoryPanel", () => {
     api.orgLibraryQuery.mockImplementation(async(resource,criteria)=>({...await original(resource,criteria),...(resource==="documents"?{supportsFolders:true,folders:criteria.folderId===folder.id?[]:[folder],breadcrumbs:criteria.folderId===folder.id?[folder]:[]}:{} )}));
     agentClientMocks.filesystemPickFiles.mockResolvedValue(["/workspace/a.md"]);
     api.orgSubmitDocument.mockResolvedValue({state:"approved"});
-    render(<OrganizationMemoryPanel />);await screen.findByLabelText("组织知识概况");
+    render(<OrganizationMemoryPanel />);await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button",{name:/^文档/}));
     fireEvent.click(screen.getByRole("button",{name:/团队资料.*文件夹/}));
     await waitFor(()=>expect(within(screen.getByRole("navigation",{name:"文档目录"})).getByRole("button",{name:"团队资料"})).toHaveAttribute("aria-current","page"));
@@ -843,7 +853,7 @@ describe("OrganizationMemoryPanel", () => {
     agentClientMocks.filesystemPickDirectory.mockResolvedValue("/workspace/空文件夹");
     api.orgScanDocumentFolder.mockResolvedValue({rootName:"空文件夹",directories:[],items:[],totalBytes:0,skipped:0});
     api.orgImportDocumentFolders.mockResolvedValue({folders:[{id:"empty",path:"空文件夹",name:"空文件夹",scopeId:personalScope.id}]});
-    const onToast=vi.fn();render(<OrganizationMemoryPanel onToast={onToast}/>);await screen.findByLabelText("组织知识概况");
+    const onToast=vi.fn();render(<OrganizationMemoryPanel onToast={onToast}/>);await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button",{name:/^文档/}));fireEvent.click(screen.getByRole("button",{name:"更多上传方式"}));
     fireEvent.click(screen.getByRole("menuitem",{name:"上传文件夹"}));
     fireEvent.click(within(screen.getByRole("dialog",{name:"选择上传位置"})).getByRole("button",{name:"选择文件夹"}));
@@ -858,7 +868,7 @@ describe("OrganizationMemoryPanel", () => {
     agentClientMocks.filesystemPickDirectory.mockResolvedValue("/workspace/资料");
     api.orgScanDocumentFolder.mockResolvedValue({rootName:"资料",directories:[],items:[{path:"/workspace/资料/a.md",relativePath:"a.md",size:1}],totalBytes:1,skipped:0});
     api.orgImportDocumentFolders.mockRejectedValue(new Error("目录创建失败"));
-    render(<OrganizationMemoryPanel />);await screen.findByLabelText("组织知识概况");
+    render(<OrganizationMemoryPanel />);await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button",{name:/^文档/}));
     fireEvent.click(screen.getByRole("button",{name:"更多上传方式"}));fireEvent.click(screen.getByRole("menuitem",{name:"上传文件夹"}));
     fireEvent.click(within(screen.getByRole("dialog",{name:"选择上传位置"})).getByRole("button",{name:"选择文件夹"}));
@@ -868,17 +878,17 @@ describe("OrganizationMemoryPanel", () => {
     expect(screen.getByRole("dialog",{name:"文件夹上传确认"})).toBeInTheDocument();
   });
 
-  it("概览与左侧显示服务端总数，翻页与刷新不丢失当前页", async () => {
+  it("概览显示服务端总数，翻页与刷新不丢失当前页", async () => {
     api.orgLibrarySummary.mockResolvedValue({ memories: 245, documents: 126, documentReady: 120, documentProcessing: 6, skills: 67, skillInstalled: 12, skillMandatory: 3, memoryPending: 0, documentPending: 0, skillPending: 0 });
     const original = api.orgLibraryQuery.getMockImplementation()!;
     api.orgLibraryQuery.mockImplementation(async (resource, query) => resource === "documents"
       ? { items: [document(`page-${query.page}`, `第 ${query.page} 页文档`, teamScope.id, teamScope.name)], total: 126, page: query.page, size: query.size }
       : original(resource, query));
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
-    expect(screen.getByRole("button", { name: "文档 126" })).toBeInTheDocument();
+    await openOrganizationOverview();
+    expect(screen.getByRole("button", { name: "文档" })).toBeInTheDocument();
     expect(screen.getByLabelText("组织知识概况")).toHaveTextContent("120");
-    fireEvent.click(screen.getByRole("button", { name: "文档 126" }));
+    fireEvent.click(screen.getByRole("button", { name: "文档" }));
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     expect(await screen.findByText("第 2 页文档")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "刷新" }));
@@ -889,7 +899,7 @@ describe("OrganizationMemoryPanel", () => {
 
   it("三个资源及我的提交分别保存筛选条件，不互相改变", async () => {
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button", { name: /^经验/ }));
     fireEvent.change(screen.getByLabelText("查看范围"), { target: { value: teamScope.id } });
     fireEvent.change(screen.getByLabelText("经验类型"), { target: { value: "howto" } });
@@ -914,7 +924,7 @@ describe("OrganizationMemoryPanel", () => {
       return { items: [document("new", "新搜索结果", teamScope.id, teamScope.name)], total: 1, page: 1, size: 20 };
     });
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button", { name: /^文档/ }));
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "旧搜索" } });
     await waitFor(() => expect(finishOld).toBeTypeOf("function"));
@@ -928,7 +938,7 @@ describe("OrganizationMemoryPanel", () => {
   it("我的提交显示完整分页，不再截断为8条", async () => {
     api.orgMemoryPromotionsMine.mockResolvedValue(Array.from({ length: 31 }, (_, index) => ({ id: `p-${index}`, payloadType: "memory", payload: { content: `经验记录 ${index+1}` }, state: "approved", scopeId: teamScope.id, scopeName: teamScope.name, scopeKind: "team" })));
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button", { name: /^经验/ }));
     fireEvent.click(screen.getByRole("button", { name: "我的提交" }));
     expect(screen.getByText("经验记录 20")).toBeInTheDocument();
@@ -940,9 +950,9 @@ describe("OrganizationMemoryPanel", () => {
 
   it("经验弹窗关闭后保留草稿并恢复提交入口焦点", async () => {
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button", { name: /^经验/ }));
-    const trigger=screen.getByRole("button", { name: "提交经验" });
+    const trigger=screen.getByRole("button", { name: "新增经验" });
     trigger.focus(); fireEvent.click(trigger);
     fireEvent.change(screen.getByLabelText("经验内容"), { target: { value: "发布前检查回滚脚本" } });
     fireEvent.keyDown(globalThis.document, { key: "Escape" });
@@ -954,10 +964,10 @@ describe("OrganizationMemoryPanel", () => {
 
   it("真实策略签发时间续期保留经验草稿、当前视图及搜索，权限收紧时清除", async () => {
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button", { name: /^经验/ }));
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "灰度" } });
-    fireEvent.click(screen.getByRole("button", { name: "提交经验" }));
+    fireEvent.click(screen.getByRole("button", { name: "新增经验" }));
     fireEvent.change(screen.getByLabelText("经验内容"), { target: { value: "灰度后再正式发布" } });
     const previous = useOrgSessionStore.getState().session!;
     act(() => useOrgSessionStore.getState().setSession({ ...previous, bootstrap: {
@@ -980,7 +990,7 @@ describe("OrganizationMemoryPanel", () => {
       return original(resource,query);
     });
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button", { name: /^文档/ }));
     fireEvent.change(screen.getByLabelText("查看范围"), { target: { value: teamScope.id } });
     await screen.findByRole("alert");
@@ -992,11 +1002,11 @@ describe("OrganizationMemoryPanel", () => {
 
   it("Skill共享目标只在操作弹窗中选择，提交范围与查看范围分离", async()=>{
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
-    fireEvent.click(screen.getByRole("button", { name: /^Skills/ }));
+    await openOrganizationOverview();
+    fireEvent.click(screen.getByRole("button", { name: /^Skill/ }));
     expect(screen.queryByLabelText("Skill 提交范围")).toBeNull();
     fireEvent.change(screen.getByLabelText("查看范围"),{target:{value:teamScope.id}});
-    fireEvent.click(screen.getByRole("button", { name: "提交 Skill" }));
+    fireEvent.click(screen.getByRole("button", { name: "新增 Skill" }));
     const dialog=screen.getByRole("dialog",{name:"提交 Skill"});
     expect(within(dialog).getByLabelText("Skill 提交范围")).toHaveValue(personalScope.id);
     fireEvent.click(within(dialog).getByRole("button",{name:"取消"}));
@@ -1017,7 +1027,7 @@ describe("OrganizationMemoryPanel", () => {
     render(<OrganizationMemoryPanel />);
     await screen.findByRole("button", { name: "组织账号：Alice" });
     fireEvent.click(screen.getByRole("button", { name: /^经验/ }));
-    fireEvent.click(screen.getByRole("button", { name: "提交经验" }));
+    fireEvent.click(screen.getByRole("button", { name: "新增经验" }));
     expect(screen.getByRole("button", { name: "提交" })).toBeInTheDocument();
     expect(screen.queryByText(/安全检查通过后自动发布/)).toBeNull();
   });
@@ -1038,8 +1048,8 @@ describe("OrganizationMemoryPanel", () => {
       scopeId: teamScope.id, scopeName: teamScope.name, scopeKind: "team", createdAt: 1,
     }]);
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
-    fireEvent.click(screen.getByRole("button", { name: /^Skills/ }));
+    await openOrganizationOverview();
+    fireEvent.click(screen.getByRole("button", { name: /^Skill/ }));
     fireEvent.click(screen.getByRole("button", { name: "我的提交" }));
     expect(await screen.findByText(label, { selector: ".org-state" })).toBeInTheDocument();
     expect(screen.queryByText("安全检查与发布中")).toBeNull();
@@ -1062,7 +1072,7 @@ describe("OrganizationMemoryPanel", () => {
       scopeId: teamScope.id, scopeName: teamScope.name, scopeKind: "team", createdAt: 1,
     }], total: 1, page: 1, size: 20 });
     render(<OrganizationMemoryPanel />);
-    await screen.findByLabelText("组织知识概况");
+    await openOrganizationOverview();
     fireEvent.click(screen.getByRole("button", { name: /^文档/ }));
     fireEvent.click(screen.getByRole("button", { name: "我的提交" }));
     expect(await screen.findByText(label, { selector: ".org-state" })).toBeInTheDocument();

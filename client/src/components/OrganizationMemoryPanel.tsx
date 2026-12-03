@@ -4,7 +4,6 @@ import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Archive,
-  BrainCircuit,
   Building2,
   ChevronDown,
   ChevronRight,
@@ -20,12 +19,8 @@ import {
   LogOut,
   RefreshCw,
   History,
-  LayoutDashboard,
   PackageOpen,
-  Plus,
-  Upload,
   UserRound,
-  UsersRound,
   Trash2,
   X,
   XCircle,
@@ -71,9 +66,20 @@ import { ManagementToolbar } from "./PageToolbar";
 import { ActionMenu } from "./ActionMenu";
 import { useOrganizationLibrary } from "./organization/use-organization-library";
 import { useModalFocus } from "@/lib/use-modal-focus";
+import type { AgentEntry } from "@/lib/types";
+import type { OrgExpertQuery } from "@/lib/org-client";
+import { OrganizationExperts } from "./organization/OrganizationExperts";
+import { OrganizationDetailDialog } from "./organization/OrganizationDetailDialog";
+import { OrganizationResourceIcon } from "./organization/OrganizationResourceIcon";
 
-type Tab = "overview" | "memories" | "documents" | "skills";
+const organizationTabs = [
+  ["memories", "经验"], ["documents", "文档"], ["skills", "Skill"], ["experts", "专家"], ["overview", "概览"],
+] as const;
+type Tab = typeof organizationTabs[number][0];
 type OrganizationAccount = { boundary: number; expectedGeneration?: number };
+const emptyExpertQuery: OrgExpertQuery = { query: "", scopeId: "", mine: false, page: 1 };
+const memoryIcons: Record<OrgMemoryKind, number> = { fact: 1, decision: 8, convention: 6, pitfall: 7, howto: 2 };
+const documentIcons: Record<string, number> = { pdf: 5, docx: 3, xlsx: 4, pptx: 2, md: 8, image: 2 };
 
 function OrganizationError({ reason, onRetry, busy = false, onDismiss }: {
   reason: string; onRetry?: () => void; busy?: boolean; onDismiss?: () => void;
@@ -190,10 +196,19 @@ async function settleWithConcurrency<T, I>(
   return results;
 }
 
-function ScopeIcon({ kind }: { kind: OrgScope["kind"] }) {
-  if (kind === "personal") return <UserRound size={14} />;
-  if (kind === "team") return <UsersRound size={14} />;
-  return <Building2 size={14} />;
+function memoryTrustLabel(memory: OrgMemory) {
+  return memory.trust === "verified" ? "已验证" : memory.trust === "reviewed" ? "已复核" : "内容待验证";
+}
+
+function OrganizationSearch({ label, query, onChange, mine, placeholder }: {
+  label: string; query: string; onChange: (value: string) => void; mine: boolean; placeholder?: string;
+}) {
+  return <div className="org-resource-search">
+    <Search size={15} aria-hidden="true" />
+    <input type="search" aria-label={label} placeholder={placeholder ?? (mine ? "搜索我的提交" : `${label}、关键词`)}
+      maxLength={2000} value={query} onChange={event => onChange(event.target.value)} />
+    {query && <button type="button" aria-label="清空搜索" onClick={() => onChange("")}><X size={14} /></button>}
+  </div>;
 }
 
 function SkillInstallation({ skill }: { skill: OrgSkill }) {
@@ -216,10 +231,12 @@ export function OrganizationMemoryPanel({
   onToast,
   cwd,
   onStartConversation,
+  onStartExpert,
 }: {
   onToast?: (message: string) => void;
   cwd?: string;
   onStartConversation?: () => void;
+  onStartExpert?: (agent: AgentEntry) => void;
 }) {
   const library = useOrganizationLibrary();
   const { pages, queries, summary: librarySummary } = library;
@@ -234,7 +251,13 @@ export function OrganizationMemoryPanel({
   const scrollPositions = useRef<Record<string, number>>({});
   const [actionInvoker, setActionInvoker] = useState<HTMLElement | null>(null);
   const [memoryDetail, setMemoryDetail] = useState<OrgMemory | null>(null);
-  const memoryDetailRef = useModalFocus<HTMLDivElement>(!!memoryDetail, () => setMemoryDetail(null));
+  const [skillDetailId, setSkillDetailId] = useState<string | null>(null);
+  const skillDetail = skills.find(skill => skill.skillId === skillDetailId);
+  const [expertQuery, setExpertQuery] = useState(emptyExpertQuery);
+  const [expertUploadOpen, setExpertUploadOpen] = useState(false);
+  const updateExpertQuery = useCallback((patch: Partial<OrgExpertQuery>) => {
+    setExpertQuery(current => ({ ...current, page: 1, ...patch }));
+  }, []);
   const [skillDialog, setSkillDialog] = useState<{ kind: "upload" } | { kind: "publish"; skill: OrgSkill } | null>(null);
   const skillDialogRef = useModalFocus<HTMLDivElement>(!!skillDialog, () => { if (!busyRef.current) setSkillDialog(null); }, actionInvoker);
   const [session, setSession] = useState<OrgSession | null>(null);
@@ -260,7 +283,7 @@ export function OrganizationMemoryPanel({
   const [serverUrl, setServerUrl] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>("memories");
   const [scopes, setScopes] = useState<OrgScope[]>([]);
   const [writeScope, setWriteScope] = useState("");
   const [publishScope, setPublishScope] = useState("");
@@ -272,7 +295,6 @@ export function OrganizationMemoryPanel({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<{ id: string; name: string; submission: boolean } | null>(null);
   const [publishDocumentTarget, setPublishDocumentTarget] = useState<OrgDocument | null>(null);
-  const previewDialogRef = useModalFocus<HTMLDivElement>(Boolean(preview), () => closePreview());
   const closePublishDialog = () => { if (!busy) setPublishDocumentTarget(null); };
   const closeRemoveDialog = () => { if (!busy) setRemoveTarget(null); };
   const publishDialogRef = useModalFocus<HTMLDivElement>(Boolean(publishDocumentTarget), closePublishDialog, actionInvoker);
@@ -312,6 +334,9 @@ export function OrganizationMemoryPanel({
     setResourceViews({});
     scrollPositions.current = {};
     setMemoryDetail(null);
+    setSkillDetailId(null);
+    setExpertQuery(emptyExpertQuery);
+    setExpertUploadOpen(false);
     setSkillDialog(null);
     setActionInvoker(null);
     setWriteScope("");
@@ -329,7 +354,7 @@ export function OrganizationMemoryPanel({
     setMemoryWorkspace("");
     setMemoryValidUntil("");
     setPassword("");
-    setTab("overview");
+    setTab("memories");
   }, [library.clear, setBusy]);
 
   useEffect(() => {
@@ -970,6 +995,7 @@ export function OrganizationMemoryPanel({
   };
 
   const view = resourceViews[tab] ?? "published";
+  const libraryTab = tab !== "overview" && tab !== "experts";
   const activeResource: OrgLibraryResource = tab === "memories" ? (view === "mine" ? "memory-submissions" : "memories")
     : tab === "skills" ? (view === "mine" ? "skill-submissions" : "skills") : (view === "mine" ? "document-submissions" : "documents");
   const activeQuery = queries[activeResource];
@@ -1035,7 +1061,11 @@ export function OrganizationMemoryPanel({
   const pendingDocumentCount = (librarySummary?.documentPending ?? 0) + (librarySummary?.documentProcessing ?? 0);
   const pendingSkillCount = librarySummary?.skillPending ?? 0;
   const pendingCount = pendingMemoryCount + pendingDocumentCount + pendingSkillCount;
-  const pageTitle = tab === "overview" ? "组织知识" : tab === "memories" ? "经验" : tab === "documents" ? "文档" : "组织 Skills";
+  const pageTitle = tab === "overview" ? "组织知识" : organizationTabs.find(([key]) => key === tab)?.[1] ?? "组织";
+  const expertScopes = (workspaceLoaded ? scopes : session.bootstrap?.scopes ?? scopes)
+    .filter(scope => scope.kind !== "personal");
+  const expertsSupported = session.accountGeneration !== undefined && session.bootstrap?.organizationExperts?.version === 2;
+  const canPublishExpert = expertScopes.some(scope => scope.canPublishDocuments === true);
   const orgName = session.bootstrap?.scopes.find(scope => scope.kind === "org")?.name ?? "组织";
   const identity = session.user?.displayName || session.user?.username || session.username || "组织账号";
   const role = (session.user ?? session.bootstrap?.user)?.role;
@@ -1062,27 +1092,46 @@ export function OrganizationMemoryPanel({
         </ActionMenu>
       </ManagementToolbar>
       <div className="org-workspace__body">
-        <nav className="org-memory__nav" aria-label="组织功能">
-          {([["overview", "概览", LayoutDashboard], ["memories", "经验", BrainCircuit], ["documents", "文档", FileText], ["skills", "Skills", PackageOpen]] as const).map(([key, label, Icon]) =>
-            <button type="button" key={key} className={tab === key ? "active" : ""} aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)}><Icon size={17} aria-hidden="true" /><span>{label}</span>{" "}{key !== "overview" && <em>{workspaceLoaded ? librarySummary?.[key] ?? "—" : "—"}</em>}</button>)}
-        </nav>
         <main className="org-memory__content">
           <header className="org-workspace__page-header">
-            <h2>{pageTitle}</h2>
+            <h2 className="sr-only">{pageTitle}</h2>
+            <nav className="org-memory__nav" aria-label="组织功能">
+              {organizationTabs.map(([key, label]) => <button type="button" key={key}
+                className={key === "overview" ? "org-overview-link" : undefined}
+                aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)}>{label}</button>)}
+            </nav>
             <div className="org-workspace__page-actions">
+              {libraryTab && <OrganizationSearch label={`搜索${pageTitle}`} query={activeQuery.query}
+                onChange={query => updateQuery({ query })} mine={view === "mine"} />}
+              {tab === "experts" && expertsSupported && <OrganizationSearch label="搜索专家" query={expertQuery.query}
+                onChange={query => updateExpertQuery({ query })} mine={expertQuery.mine}
+                placeholder={expertQuery.mine ? "搜索我的发布" : "搜索专家名称或描述"} />}
               {tab === "overview" && !workspaceUnavailable && <button type="button" className="org-icon-button" aria-label="刷新" title="更新组织资料" disabled={busy} onClick={() => void refreshWorkspace()}><RefreshCw size={16} className={busy ? "org-memory__spin" : undefined} /></button>}
-              {tab === "memories" && <button className="org-memory__primary" disabled={busy || !writeScope} onClick={() => { setMemoryWorkspace(value => value || cwd || ""); setShowMemoryForm(true); }}><Plus size={15} />提交经验</button>}
-              {tab === "documents" && <div className="org-upload-button"><button className="org-memory__primary" onClick={() => openDocumentUpload("files")} disabled={busy || availableDocumentScopes.length === 0}><Upload size={15} />上传文档</button>
+              {tab === "memories" && <button className="org-memory__primary" disabled={busy || !writeScope} onClick={() => { setMemoryWorkspace(value => value || cwd || ""); setShowMemoryForm(true); }}>新增经验</button>}
+              {tab === "documents" && <div className="org-upload-button"><button className="org-memory__primary" onClick={() => openDocumentUpload("files")} disabled={busy || availableDocumentScopes.length === 0}>上传文档</button>
                 <ActionMenu label="更多上传方式" menuLabel="上传方式" busy={busy || availableDocumentScopes.length === 0} triggerClassName="org-memory__primary" menuClassName="topbar-actions__menu org-upload-menu" resetKey={`${tab}:${writeScope}`} trigger={<ChevronDown size={15} />}>
                   {({ close }) => <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); openDocumentUpload("folder"); }}><FolderUp size={15} />上传文件夹</button>}
                 </ActionMenu></div>}
-              {tab === "skills" && <><button type="button" className="echo-button" onClick={() => void syncSkills()} disabled={busy}><RefreshCw size={15} />同步技能</button><button className="org-memory__primary" onClick={() => { setActionInvoker(null); setSkillDialog({ kind: "upload" }); }} disabled={busy || !uploadScope || !allowSkillSubmission}><Upload size={15} />提交 Skill</button></>}
+              {tab === "skills" && <button className="org-memory__primary" onClick={() => { setActionInvoker(null); setSkillDialog({ kind: "upload" }); }} disabled={busy || !uploadScope || !allowSkillSubmission}>新增 Skill</button>}
+              {tab === "experts" && expertsSupported && <button className="org-memory__primary" disabled={!canPublishExpert}
+                title={canPublishExpert ? undefined : "当前账号没有可发布专家的共享范围"}
+                onClick={() => setExpertUploadOpen(true)}>发布专家</button>}
             </div>
           </header>
-          {tab !== "overview" && <div className="org-resource-toolbar">
-            <div className="org-resource-views" role="group" aria-label="资源视图"><button type="button" aria-pressed={view === "published"} onClick={() => setResourceViews(previous => ({ ...previous, [tab]: "published" }))}>已发布</button><button type="button" aria-pressed={view === "mine"} onClick={() => setResourceViews(previous => ({ ...previous, [tab]: "mine" }))}>我的提交</button></div>
+          {tab === "experts" && (expertsSupported && session.accountGeneration !== undefined
+            ? <OrganizationExperts key={sessionBoundary} query={expertQuery} updateQuery={updateExpertQuery}
+              generation={session.accountGeneration} boundary={sessionBoundary} scopes={expertScopes} uploadOpen={expertUploadOpen}
+              onCloseUpload={() => setExpertUploadOpen(false)} onToast={onToast} onSummon={onStartExpert} />
+            : <div className="org-resource-scroll">
+              {error ? <OrganizationError reason={error} onRetry={() => void refreshWorkspace()} busy={busy} />
+                : <div className="org-resource-empty"><PackageOpen size={28} aria-hidden="true" />
+                  <strong>当前组织服务尚未启用专家库</strong>
+                  <p>请联系组织管理员确认服务已更新，然后重新检查。</p>
+                  <Button onClick={() => void refreshWorkspace()} loading={busy}>重新检查</Button>
+                </div>}
+            </div>)}
+          {libraryTab && <div className="org-resource-toolbar">
             <div className="org-resource-filters">
-              <div className="org-resource-search"><Search size={16} aria-hidden="true" /><input type="search" aria-label={`搜索${pageTitle}`} placeholder={view === "mine" ? "搜索我的提交" : `搜索${tab === "skills" ? "技能" : pageTitle}`} maxLength={2000} value={activeQuery.query} onChange={event => updateQuery({ query: event.target.value })} />{activeQuery.query && <button type="button" aria-label="清空搜索" onClick={() => updateQuery({ query: "" })}><X size={14} /></button>}</div>
               <div className="org-resource-select"><Select aria-label="查看范围" value={activeQuery.scopeId} onChange={event => updateQuery({ scopeId: event.target.value })}><option value="">全部授权范围</option>{scopes.map(scope => <option key={scope.id} value={scope.id}>{scopeLabel(scope.kind)} · {scope.name}</option>)}</Select></div>
               <div className="org-resource-select org-resource-select--status"><Select aria-label={view === "mine" ? "提交状态" : tab === "memories" ? "经验类型" : tab === "documents" ? "文档状态" : "同步偏好"} value={activeQuery.filter} onChange={event => updateQuery({ filter: event.target.value })}>
                 <option value="">{view === "mine" ? "全部状态" : tab === "memories" ? "全部类型" : tab === "documents" ? "全部状态" : "全部技能"}</option>
@@ -1091,6 +1140,8 @@ export function OrganizationMemoryPanel({
               <div className="org-resource-list-actions"><span className="org-resource-count" role="status">{activePage.loading ? "正在更新…" : activePage.error ? "更新失败" : folderBrowsing
                 ? `${pages.documents.folderTotal ?? 0} 个文件夹 · ${pages.documents.documentTotal ?? 0} 份文档` : `共 ${activePage.total} 项`}</span>
                 {!workspaceUnavailable && <button type="button" className="org-icon-button" aria-label="刷新" title="刷新当前列表" disabled={busy} onClick={() => void refreshWorkspace()}><RefreshCw size={16} className={busy ? "org-memory__spin" : undefined} /></button>}
+                {tab === "skills" && <button type="button" className="org-icon-button" aria-label="同步技能" title="同步技能" onClick={() => void syncSkills()} disabled={busy}><Download size={16} /></button>}
+                <div className="org-resource-views" role="group" aria-label="资源视图"><button type="button" aria-pressed={view === "published"} onClick={() => setResourceViews(previous => ({ ...previous, [tab]: "published" }))}>已发布</button><button type="button" aria-pressed={view === "mine"} onClick={() => setResourceViews(previous => ({ ...previous, [tab]: "mine" }))}>我的提交</button></div>
               </div>
             </div>
           </div>}
@@ -1099,8 +1150,8 @@ export function OrganizationMemoryPanel({
             {documentBreadcrumbs.map((folder, index) => <span key={folder.id}><ChevronRight size={13} aria-hidden="true" /><button type="button" aria-current={index === documentBreadcrumbs.length - 1 && !activeQuery.query ? "page" : undefined} disabled={activePage.loading} onClick={() => openFolder(folder.id, folder.scopeId)}>{folder.name}</button></span>)}
             {activeQuery.query && <span className="org-document-search-context">当前授权范围的搜索结果</span>}
           </nav>}
-          <div className="org-resource-scroll" ref={contentRef} tabIndex={0} aria-label={`${pageTitle}资源区域`} onScroll={event => { scrollPositions.current[scrollKey] = event.currentTarget.scrollTop; }}>
-            {error && !showMemoryForm && !skillDialog && !folderBatch && <OrganizationError reason={error} busy={busy} onRetry={workspaceUnavailable || !workspaceLoaded ? () => void refreshWorkspace() : undefined} onDismiss={() => setError(null)} />}
+          {tab !== "experts" && <div className="org-resource-scroll" ref={contentRef} tabIndex={0} aria-label={`${pageTitle}资源区域`} onScroll={event => { scrollPositions.current[scrollKey] = event.currentTarget.scrollTop; }}>
+            {error && !showMemoryForm && !skillDialog && !folderBatch && !preview && !skillDetail && <OrganizationError reason={error} busy={busy} onRetry={workspaceUnavailable || !workspaceLoaded ? () => void refreshWorkspace() : undefined} onDismiss={() => setError(null)} />}
             {workspaceUnavailable && workspaceLoaded && <p className="org-workspace-status" role="status">组织资料更新失败，下方保留上次加载的内容。</p>}
             {uploadProgress && <div className="org-memory__upload-progress" role="status"><Loader2 className="org-memory__spin" size={15} /><span>{uploadProgress.label}</span><strong>{uploadProgress.completed}/{uploadProgress.total}</strong></div>}
             {tab !== "overview" && activePage.error && !workspaceUnavailable && <OrganizationError reason={activePage.error} onRetry={() => library.retry(activeResource)} />}
@@ -1122,9 +1173,18 @@ export function OrganizationMemoryPanel({
             </section>}
             {workspaceLoaded && tab !== "overview" && <div className={`org-resource-results${activePage.loading ? " is-loading" : ""}`} aria-busy={activePage.loading}>
               {view === "mine" && activePage.items.some(item => "state" in item && item.state === "pending") && <p className="org-submission-guidance" role="note">安全检查通过后，服务器会按组织策略发布；需要人工审核时，请联系组织管理员。</p>}
-              {activePage.items.length === 0 && !activePage.loading && !activePage.error && <div className="org-resource-empty"><PackageOpen size={28} /><strong>{activeQuery.query || activeQuery.scopeId || activeQuery.filter ? "没有找到匹配的内容" : view === "mine" ? "还没有提交记录" : "当前范围暂无已发布内容"}</strong><p>{activeQuery.query || activeQuery.scopeId || activeQuery.filter ? "试试其他关键词，或调整筛选条件。" : view === "mine" ? "提交后的安全检查与发布进度会显示在这里。" : "上传或提交后，通过处理的内容会显示在这里。"}</p>{(activeQuery.query || activeQuery.scopeId || activeQuery.filter) && <button className="echo-button" onClick={() => updateQuery({ query: "", scopeId: "", filter: "" })}>清空筛选</button>}</div>}
-              {view === "published" && tab === "memories" && <div className="org-library__list">{memories.map(memory => <article className="org-library__row org-memory-row" key={memory.id}><div className="org-library__icon"><BrainCircuit size={18} /></div><div className="org-library__main"><span className="org-memory-kind">{memoryKindLabel[memory.kind]}</span><button type="button" className="org-memory-summary" onClick={() => setMemoryDetail(memory)}>{memory.content}</button><span>{memory.scopeName} · {memory.trust === "verified" ? "已验证" : memory.trust === "reviewed" ? "已复核" : "内容待验证"}{memory.workspaceRef ? ` · ${memory.workspaceRef}` : ""}</span></div><span className={`org-state org-state--${memory.stale ? "failed" : "ready"}`}>{memory.stale ? "已过期" : "可用于任务"}</span></article>)}</div>}
-              {view === "published" && tab === "documents" && <div className="org-library__list">
+              {activePage.items.length === 0 && !(folderBrowsing && documentFolders.length > 0) && !activePage.loading && !activePage.error && <div className="org-resource-empty"><PackageOpen size={28} /><strong>{activeQuery.query || activeQuery.scopeId || activeQuery.filter ? "没有找到匹配的内容" : view === "mine" ? "还没有提交记录" : "当前范围暂无已发布内容"}</strong><p>{activeQuery.query || activeQuery.scopeId || activeQuery.filter ? "试试其他关键词，或调整筛选条件。" : view === "mine" ? "提交后的安全检查与发布进度会显示在这里。" : "上传或提交后，通过处理的内容会显示在这里。"}</p>{(activeQuery.query || activeQuery.scopeId || activeQuery.filter) && <button className="echo-button" onClick={() => updateQuery({ query: "", scopeId: "", filter: "" })}>清空筛选</button>}</div>}
+              {view === "published" && tab === "memories" && <div className="org-resource-grid">{memories.map(memory => <article className="org-library__row org-memory-row" key={memory.id}>
+                <button type="button" className="org-memory-summary org-resource-open" onClick={() => setMemoryDetail(memory)}>
+                  <OrganizationResourceIcon kind="memory" name={memory.content} fallback={memoryIcons[memory.kind]} />
+                  <span className="org-library__main">
+                    <strong className="org-resource-description">{memory.content}</strong>
+                    <span>{memoryKindLabel[memory.kind]} · {memory.scopeName} · {memoryTrustLabel(memory)}</span>
+                  </span>
+                </button>
+                {memory.stale && <span className="org-state org-state--failed">已过期</span>}
+              </article>)}</div>}
+              {view === "published" && tab === "documents" && <div className="org-resource-grid">
                 {documentFolders.map(folder => <button type="button" className="org-document-folder" key={folder.id} onClick={() => openFolder(folder.id, folder.scopeId)} disabled={activePage.loading}>
                   <Folder size={22} aria-hidden="true" /><span><strong>{folder.name}</strong><small>{folder.scopeName ?? ""} · 文件夹</small></span><ChevronRight size={16} aria-hidden="true" />
                 </button>)}
@@ -1133,24 +1193,26 @@ export function OrganizationMemoryPanel({
                 const retrievalState = documentRetrievalState(document);
                 const canPublishCopy = document.scopeKind === "personal" && scopes.some(scope => scope.kind !== "personal" && scope.canPublishDocuments !== false);
                 const fileName = document.title.match(/\.[A-Za-z0-9]{1,8}$/) ? document.title : `${document.title}.${document.sourceType === "image" ? "png" : document.sourceType}`;
-                return <article className="org-library__row org-document-library__row" key={document.id}><div className="org-library__icon"><FileText size={19} /></div><div className="org-library__main"><strong title={document.title}>{document.title}</strong><span>{document.scopeName} · {document.sourceType.toUpperCase()} · {readableBytes(document.byteSize)}</span>{folderBrowsing && activeQuery.query && <button type="button" className="org-document-location" onClick={() => openFolder(document.folderId ?? "root", document.scopeId)} aria-label={`打开所在目录：${document.folderPath || "根目录"}`}>{document.folderPath || "根目录"}</button>}{document.failReason && <em>{document.failReason}</em>}</div><span className={`org-state org-state--${document.status}`} title={retrievalState.title}>{retrievalState.label}</span><div className="org-library__actions">{document.status === "ready" && <><button onClick={() => void showDocumentPreview(document.id, fileName, document.sourceType, false)} disabled={previewLoading}><Eye size={14} />查看</button><button onClick={() => void downloadDocument(document.id, fileName, false)}><Download size={14} />下载</button></>}{(mayManage || canPublishCopy) && <ActionMenu label={`更多文档操作：${document.title}`} menuLabel="文档操作" resetKey={document.id} busy={busy} triggerClassName="org-icon-button" trigger={<MoreHorizontal size={18} />}>{({ close, triggerRef }) => <>{canPublishCopy && <button role="menuitem" disabled={document.status !== "ready"} className="topbar-actions__item" onClick={() => { setActionInvoker(triggerRef.current); close(); setPublishDocumentTarget(document); }}>发布副本</button>}{mayManage && <><button role="menuitem" className="topbar-actions__item" disabled={document.status !== "ready"} onClick={() => { close(true); void uploadNewVersion(document); }}><History size={15} />新版本</button><button role="menuitem" className="topbar-actions__item" disabled={document.status !== "ready"} onClick={() => { setActionInvoker(triggerRef.current); close(); setRemoveTarget({ id: document.id, name: document.title, submission: false }); }}><Archive size={15} />归档</button></>}</>}</ActionMenu>}</div></article>;
+                return <article className="org-library__row org-document-library__row" key={document.id}><OrganizationResourceIcon kind="document" name={document.title} fallback={documentIcons[document.sourceType.toLowerCase()] ?? 3} /><div className="org-library__main">{document.status === "ready" ? <button type="button" className="org-resource-title" title={document.title} disabled={previewLoading} onClick={() => void showDocumentPreview(document.id, fileName, document.sourceType, false)}>{document.title}</button> : <strong title={document.title}>{document.title}</strong>}<span>{document.scopeName} · {document.sourceType.toUpperCase()} · {readableBytes(document.byteSize)}</span>{folderBrowsing && activeQuery.query && <button type="button" className="org-document-location" onClick={() => openFolder(document.folderId ?? "root", document.scopeId)} aria-label={`打开所在目录：${document.folderPath || "根目录"}`}>{document.folderPath || "根目录"}</button>}{document.failReason && <em>{document.failReason}</em>}</div><span className={`org-state org-state--${document.status}`} title={retrievalState.title}>{retrievalState.label}</span><div className="org-library__actions">{document.status === "ready" && <><button onClick={() => void showDocumentPreview(document.id, fileName, document.sourceType, false)} disabled={previewLoading}><Eye size={14} />查看</button><button onClick={() => void downloadDocument(document.id, fileName, false)}><Download size={14} />下载</button></>}{(mayManage || canPublishCopy) && <ActionMenu label={`更多文档操作：${document.title}`} menuLabel="文档操作" resetKey={document.id} busy={busy} triggerClassName="org-icon-button" trigger={<MoreHorizontal size={18} />}>{({ close, triggerRef }) => <>{canPublishCopy && <button role="menuitem" disabled={document.status !== "ready"} className="topbar-actions__item" onClick={() => { setActionInvoker(triggerRef.current); close(); setPublishDocumentTarget(document); }}>发布副本</button>}{mayManage && <><button role="menuitem" className="topbar-actions__item" disabled={document.status !== "ready"} onClick={() => { close(true); void uploadNewVersion(document); }}><History size={15} />新版本</button><button role="menuitem" className="topbar-actions__item" disabled={document.status !== "ready"} onClick={() => { setActionInvoker(triggerRef.current); close(); setRemoveTarget({ id: document.id, name: document.title, submission: false }); }}><Archive size={15} />归档</button></>}</>}</ActionMenu>}</div></article>;
               })}</div>}
-              {view === "published" && tab === "skills" && <div className="org-skill-grid">{skills.map(skill => {
+              {view === "published" && tab === "skills" && <div className="org-resource-grid org-skill-grid">{skills.map(skill => {
                 const installed = skill.deviceInstallation?.state === "installed";
                 const needsSync = skill.deviceInstallation?.state === "failed"
                   || (skill.enabled || skill.mandatory) !== installed;
                 return <article className="org-skill-card" key={skill.skillId}>
-                  <div><strong>{skill.name}</strong><span className="org-skill-card__version">v{skill.version}</span></div>
-                  <p>{skill.description}</p>
-                  <div className="org-skill-card__meta">
-                    <span className={`org-scope-badge org-scope-badge--${skill.scopeKind}`}><ScopeIcon kind={skill.scopeKind} />{skill.scopeName}</span>
-                    <SkillInstallation skill={skill} />
-                  </div>
+                  <button type="button" className="org-resource-open" onClick={() => setSkillDetailId(skill.skillId)}>
+                    <OrganizationResourceIcon kind="skill" name={skill.name} fallback={1} />
+                    <span className="org-library__main">
+                      <strong>{skill.name}</strong>
+                      <span className="org-resource-description">{skill.description}</span>
+                      <span className="org-skill-card__meta"><span>{skill.scopeName} · v{skill.version}</span><SkillInstallation skill={skill} /></span>
+                    </span>
+                  </button>
                   {skill.deviceInstallation?.state === "failed" && skill.deviceInstallation.error &&
-                    <p>{skill.deviceInstallation.error}</p>}
+                    <p className="org-skill-card__error">{skill.deviceInstallation.error}</p>}
                   <footer>
                     {skill.mandatory ? <span className="org-skill-card__managed"><LockKeyhole size={13} />组织必装</span> :
-                      <button className={skill.enabled ? "echo-button" : "org-memory__primary"} disabled={busy}
+                      <button className="echo-button" disabled={busy}
                         onClick={() => void toggleSkill(skill)}>{skill.enabled ? (installed ? "卸载" : "停止同步") : "安装"}</button>}
                     {needsSync && <button className="echo-button" disabled={busy} onClick={() => void syncSkills()}>重试同步</button>}
                     {skill.scopeKind === "personal" && scopes.some(scope => scope.kind !== "personal") && <button className="org-skill-card__publish" disabled={busy} onClick={() => { setActionInvoker(null); setSkillDialog({ kind: "publish", skill }); }}>发布副本</button>}
@@ -1166,8 +1228,8 @@ export function OrganizationMemoryPanel({
                 return <article className="org-document-submissions__row" key={id}><div className="org-document-submissions__main"><strong>{name}</strong><small>{submission.scopeName} · {submission.byteSize ? readableBytes(submission.byteSize) : "文件"}</small>{submission.reviewNote && <em>{submission.reviewNote}</em>}</div><span className={`org-state org-state--${submission.state === "approved" ? "ready" : submission.scanStatus ?? submission.state}`}>{documentSubmissionLabel(submission)}</span><div className="org-document-submissions__actions">{submission.scanStatus === "passed" && <><button onClick={() => void showDocumentPreview(id, fileName, submission.sourceType ?? "txt", true, submission.resultDocumentId)} disabled={previewLoading}><Eye size={14} />查看</button><button onClick={() => void downloadDocument(id, fileName, true)}><Download size={14} />下载</button></>}<button onClick={() => { setActionInvoker(null); setRemoveTarget({ id, name, submission: true }); }} disabled={busy || !id}><Trash2 size={14} />删除</button></div></article>;
               })}</div>}
             </div>}
-          </div>
-          {tab !== "overview" && workspaceLoaded && !(activePage.error && activePage.items.length === 0) && <footer className="org-resource-pagination"><span>{activePage.total ? `${(activePage.page - 1) * activePage.size + 1}–${Math.min(activePage.page * activePage.size, activePage.total)} / ${activePage.total} 项` : "0 项"}</span><label>每页<Select aria-label="每页数量" value={activeQuery.size} onChange={event => updateQuery({ size: Number(event.target.value) })}><option value={20}>20</option><option value={50}>50</option></Select></label><div><button type="button" disabled={activePage.loading || activePage.page <= 1} onClick={() => updateQuery({ page: activePage.page - 1 })}>上一页</button><span>{activePage.page} / {Math.max(1, Math.ceil(activePage.total / activePage.size))}</span><button type="button" disabled={activePage.loading || activePage.page * activePage.size >= activePage.total} onClick={() => updateQuery({ page: activePage.page + 1 })}>下一页</button></div></footer>}
+          </div>}
+          {libraryTab && workspaceLoaded && !(activePage.error && activePage.items.length === 0) && <footer className="org-resource-pagination"><span>{activePage.total ? `${(activePage.page - 1) * activePage.size + 1}–${Math.min(activePage.page * activePage.size, activePage.total)} / ${activePage.total} 项` : "0 项"}</span><label>每页<Select aria-label="每页数量" value={activeQuery.size} onChange={event => updateQuery({ size: Number(event.target.value) })}><option value={20}>20</option><option value={50}>50</option></Select></label><div><button type="button" disabled={activePage.loading || activePage.page <= 1} onClick={() => updateQuery({ page: activePage.page - 1 })}>上一页</button><span>{activePage.page} / {Math.max(1, Math.ceil(activePage.total / activePage.size))}</span><button type="button" disabled={activePage.loading || activePage.page * activePage.size >= activePage.total} onClick={() => updateQuery({ page: activePage.page + 1 })}>下一页</button></div></footer>}
           {createPortal(<div className="org-memory org-dialog-layer">
           {showMemoryForm && <div ref={memoryFormRef} tabIndex={-1} className="org-document-modal" role="dialog" aria-modal="true" aria-label="提交经验">
             <div className="org-editor-dialog"><header><h3>提交经验</h3><button type="button" aria-label="关闭经验表单" disabled={busy} onClick={() => setShowMemoryForm(false)}><X size={18} /></button></header>
@@ -1183,25 +1245,50 @@ export function OrganizationMemoryPanel({
               </div><footer><button type="button" disabled={busy} onClick={() => setShowMemoryForm(false)}>取消</button><button className="org-memory__primary" disabled={busy || !memoryContent.trim() || !writeScope}>{busy ? "提交中…" : "提交"}</button></footer></form>
             </div>
           </div>}
-          {memoryDetail && <div ref={memoryDetailRef} tabIndex={-1} className="org-document-modal" role="dialog" aria-modal="true" aria-label="经验详情" onClick={event => { if(event.target === event.currentTarget) setMemoryDetail(null); }}>
-            <div className="org-editor-dialog"><header><div><h3>{memoryKindLabel[memoryDetail.kind]}</h3><span>{memoryDetail.scopeName} · {memoryDetail.trust === "verified" ? "已验证" : memoryDetail.trust === "reviewed" ? "已复核" : "内容待验证"}</span></div><button data-modal-initial-focus aria-label="关闭经验详情" onClick={() => setMemoryDetail(null)}><X size={18} /></button></header><div className="org-memory-detail"><p>{memoryDetail.content}</p>{memoryDetail.stale && <span className="org-state org-state--failed">已过期，仅供参考</span>}{memoryDetail.rationale && <><h4>适用背景与依据</h4><p>{memoryDetail.rationale}</p></>}{memoryDetail.outcome && <><h4>结果</h4><p>{memoryDetail.outcome}</p></>}{memoryDetail.workspaceRef && <><h4>项目/工作空间</h4><p>{memoryDetail.workspaceRef}</p></>}{memoryDetail.validUntil && <><h4>有效期至</h4><p>{new Date(memoryDetail.validUntil).toLocaleDateString()}</p></>}</div></div>
-          </div>}
+          {memoryDetail && <OrganizationDetailDialog label="经验详情" title={memoryKindLabel[memoryDetail.kind]}
+            icon={<OrganizationResourceIcon kind="memory" name={memoryDetail.content} fallback={memoryIcons[memoryDetail.kind]} />}
+            footer={<span>{memoryDetail.scopeName} · {memoryTrustLabel(memoryDetail)}</span>} onClose={() => setMemoryDetail(null)}>
+            <p className="org-detail-panel__text">{memoryDetail.content}</p>
+            {memoryDetail.stale && <span className="org-state org-state--failed">已过期，仅供参考</span>}
+            {memoryDetail.rationale && <><h4>适用背景与依据</h4><p className="org-detail-panel__text">{memoryDetail.rationale}</p></>}
+            {memoryDetail.outcome && <><h4>结果</h4><p>{memoryDetail.outcome}</p></>}
+            {memoryDetail.workspaceRef && <><h4>项目/工作空间</h4><p>{memoryDetail.workspaceRef}</p></>}
+            {memoryDetail.validUntil && <><h4>有效期至</h4><p>{new Date(memoryDetail.validUntil).toLocaleDateString()}</p></>}
+          </OrganizationDetailDialog>}
+          {skillDetail && !skillDialog && <OrganizationDetailDialog label="Skill 详情" title={skillDetail.name}
+            icon={<OrganizationResourceIcon kind="skill" name={skillDetail.name} fallback={1} />}
+            summary={skillDetail.description} onClose={() => setSkillDetailId(null)}
+            footer={<><span>{skillDetail.scopeName} · v{skillDetail.version}</span>
+              {!skillDetail.mandatory && <Button variant="primary" disabled={busy} onClick={() => void toggleSkill(skillDetail)}>
+                {skillDetail.enabled ? (skillDetail.deviceInstallation?.state === "installed" ? "卸载" : "停止同步") : "安装"}
+              </Button>}</>}>
+            {error && <OrganizationError reason={error} onDismiss={() => setError(null)} />}
+            <h4>本机安装状态</h4><SkillInstallation skill={skillDetail} />
+            {skillDetail.mandatory && <p>组织必装</p>}
+            {skillDetail.deviceInstallation?.error && <p role="alert">{skillDetail.deviceInstallation.error}</p>}
+            {(skillDetail.deviceInstallation?.state === "failed"
+              || (skillDetail.enabled || skillDetail.mandatory) !== (skillDetail.deviceInstallation?.state === "installed"))
+              && <Button disabled={busy} onClick={() => void syncSkills()}>重试同步</Button>}
+          </OrganizationDetailDialog>}
           {skillDialog && <div ref={skillDialogRef} tabIndex={-1} className="org-document-modal" role="dialog" aria-modal="true" aria-label={skillDialog.kind === "upload" ? "提交 Skill" : "发布 Skill 副本"}>
             <div className="org-document-modal__confirm"><h3>{skillDialog.kind === "upload" ? "提交 Skill" : "发布 Skill 副本"}</h3><p>{skillDialog.kind === "upload" ? "选择共享范围后，选择本地 Skill ZIP 技能包。服务器将进行安全检查，并按组织策略发布。技能执行仍受客户端权限控制。" : `将“${skillDialog.skill.name}”发布到共享范围，个人版本保持不变。`}</p><label className="org-document-publish__scope"><span>{skillDialog.kind === "upload" ? "提交到" : "发布到"}</span><Select data-modal-initial-focus aria-label={skillDialog.kind === "upload" ? "Skill 提交范围" : "Skill 副本发布目标"} value={skillDialog.kind === "upload" ? writeScope : publishScope} onChange={event => skillDialog.kind === "upload" ? setWriteScope(event.target.value) : setPublishScope(event.target.value)}><option value="">选择范围</option>{scopes.filter(scope => skillDialog.kind === "upload" || scope.kind !== "personal").map(scope => <option key={scope.id} value={scope.id}>{scopeLabel(scope.kind)} · {scope.name}</option>)}</Select></label>{error && <OrganizationError reason={error} />}<div><button disabled={busy} onClick={() => setSkillDialog(null)}>取消</button><button className="org-memory__primary" disabled={busy || (skillDialog.kind === "upload" ? !writeScope || !allowSkillSubmission : !publishScope)} onClick={() => { if(skillDialog.kind === "publish") void publishSkill(skillDialog.skill); else { setSkillDialog(null); void pickAndUploadSkill(); } }}>{busy ? "处理中…" : skillDialog.kind === "upload" ? "选择文件" : "确认发布"}</button></div></div>
           </div>}
           {folderBatch && <div ref={folderBatchRef} tabIndex={-1} className="org-document-modal" role="dialog" aria-modal="true" aria-label="文件夹上传确认"><div className="org-editor-dialog"><header><h3>准备上传 {folderBatch.files.length} 个文档</h3></header><div className="org-document-batch"><p>目标：{folderBatch.scopeName} · 共 {readableBytes(folderBatch.totalBytes)} · 已跳过 {folderBatch.skipped} 项不支持或不符合限制的内容</p><p>保留“{folderBatch.rootName}”及其子目录结构{folderBatch.parentFolderId ? "，上传到当前目录" : "，上传到范围根目录"}。</p><small>{folderBatch.folder}</small><ul>{folderBatch.files.map(file => <li key={file.path}>{file.relativePath}<span>{readableBytes(file.size)}</span></li>)}</ul>{error && <OrganizationError reason={error} />}</div><footer><button disabled={busy} onClick={() => setFolderBatch(null)}>取消</button><button className="org-memory__primary" disabled={busy} onClick={() => void uploadDocumentsInBatch(folderBatch.files.map(file => ({ path:file.path, title:file.relativePath.split("/").pop(), folderPath:[folderBatch.rootName, ...file.relativePath.split("/").slice(0,-1)].join("/") })),folderBatch.scopeId,folderBatch.account,
               { paths:[folderBatch.rootName, ...folderBatch.directories.map(path => `${folderBatch.rootName}/${path}`), ...folderBatch.files.map(file => [folderBatch.rootName, ...file.relativePath.split("/").slice(0,-1)].join("/"))], parentFolderId:folderBatch.parentFolderId, rootName:folderBatch.rootName })}>开始上传</button></footer></div></div>}
-          {preview && <div ref={previewDialogRef} tabIndex={-1} onClick={(event) => { if (event.target === event.currentTarget) closePreview(); }} className="org-document-modal" role="dialog" aria-modal="true" aria-label={`查看文档 ${preview.name}`}>
-            <div className="org-document-modal__panel">
-              <header><div><strong>{preview.name}</strong>{preview.parsed && <small>内容来自知识索引，原件排版请下载查看</small>}</div><div className="org-document-modal__header-actions">{!preview.unavailableReason && <button onClick={() => void downloadDocument(preview.resourceId, preview.name, preview.submission, preview.account)}><Download size={14} />下载原件</button>}<button data-modal-initial-focus aria-label="关闭预览" onClick={closePreview}><X size={18} /></button></div></header>
-              <div className="org-document-modal__body">{preview.unavailableReason
-                ? <div className="org-parsed-preview__unavailable"><FileText size={28} /><strong>暂时无法在线预览</strong><p>{preview.unavailableReason}</p><button className="org-memory__primary" onClick={() => void downloadDocument(preview.resourceId, preview.name, preview.submission, preview.account)}><Download size={15} />下载原件</button></div>
-                : preview.parsed
+          {preview && <OrganizationDetailDialog label={`查看文档 ${preview.name}`} title={preview.name} closeLabel="关闭预览"
+            icon={<OrganizationResourceIcon kind="document" name={preview.name} fallback={documentIcons[preview.sourceType.toLowerCase()] ?? 3} />}
+            summary={preview.parsed ? "内容来自知识索引，原件排版请下载查看" : undefined}
+            onClose={closePreview} footer={<>
+              {preview.more && <Button onClick={() => void loadMorePreview()} disabled={previewLoading}>{previewLoading ? "加载中…" : "加载后续内容"}</Button>}
+              <Button variant="primary" onClick={() => void downloadDocument(preview.resourceId, preview.name, preview.submission, preview.account)}><Download size={15} />下载原件</Button>
+            </>}>
+            {error && <OrganizationError reason={error} onDismiss={() => setError(null)} />}
+            {preview.unavailableReason
+              ? <div className="org-parsed-preview__unavailable"><FileText size={28} /><strong>暂时无法在线预览</strong><p>{preview.unavailableReason}</p></div>
+              : preview.parsed
                 ? <ParsedDocumentPreview name={preview.name} sourceType={preview.sourceType} content={preview.content} />
-                : <FilePreview filename={preview.name} content={preview.content} />}</div>
-              {preview.more && <footer><button onClick={() => void loadMorePreview()} disabled={previewLoading}>{previewLoading ? "加载中…" : "加载后续内容"}</button></footer>}
-            </div>
-          </div>}
+                : <FilePreview filename={preview.name} content={preview.content} />}
+          </OrganizationDetailDialog>}
           {publishDocumentTarget && <div ref={publishDialogRef} tabIndex={-1} onClick={(event) => { if (event.target === event.currentTarget) closePublishDialog(); }} aria-busy={busy} className="org-document-modal" role="dialog" aria-modal="true" aria-label="发布文档副本">
             <div className="org-document-modal__confirm"><h3>发布文档副本</h3><p>将“{publishDocumentTarget.title}”发布到指定共享范围。原文档仍留在我的空间。</p><label className="org-document-publish__scope"><span>发布到</span><Select aria-label="文档副本发布目标" value={publishScope} onChange={(event) => setPublishScope(event.target.value)}><option value="">选择共享范围</option>{scopes.filter((scope) => scope.kind !== "personal").map((scope) => <option key={scope.id} value={scope.id} disabled={scope.canPublishDocuments === false}>{scopeLabel(scope.kind)} · {scope.name}{scope.canPublishDocuments === false ? "（仅管理员可发布）" : ""}</option>)}</Select></label><div><button data-modal-initial-focus onClick={closePublishDialog} disabled={busy}>取消</button><button className="org-memory__primary" onClick={() => void publishDocument(publishDocumentTarget)} disabled={busy || !publishScope || scopes.find((scope) => scope.id === publishScope)?.canPublishDocuments === false}>{busy ? "发布中…" : "确认发布"}</button></div></div>
           </div>}

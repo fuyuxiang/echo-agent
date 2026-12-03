@@ -796,6 +796,10 @@ pub struct AgentDefinition {
     /// Tool allowlist. Empty = inherit all. Also carries `Agent(type)` directives.
     #[serde(default, deserialize_with = "deserialize_string_or_vec")]
     pub tools: Vec<String>,
+    /// For portable profiles, an unavailable allowlist entry must not enable
+    /// other tools on a recipient's machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_tools: bool,
     /// Tool denylist. `Agent(type)` entries strip spawn permissions.
     #[serde(default, deserialize_with = "deserialize_string_or_vec")]
     pub disallowed_tools: Vec<String>,
@@ -1531,6 +1535,7 @@ impl AgentDefinition {
             inject_default_tools: true,
             disallowed_tools: vec![],
             tools: vec![],
+            strict_tools: false,
             effort: None,
             max_turns: None,
             isolation: None,

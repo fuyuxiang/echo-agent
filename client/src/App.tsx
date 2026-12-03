@@ -3467,6 +3467,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     onOpenSession: handleSelectSession,
     onGoHome: handleGoHome,
     onStartOrganizationConversation: handleStartOrganizationConversation,
+    onStartOrganizationExpert: handleStartWithExpert,
     onToast: showToast,
     workspaces,
     sessionId: currentSessionId ?? undefined,

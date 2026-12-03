@@ -1,0 +1,20 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Icon" clip-path="url(#clip0_0_775)">
+<path id="Vector" d="M36 0H12C5.37258 0 0 5.37258 0 12V36C0 42.6274 5.37258 48 12 48H36C42.6274 48 48 42.6274 48 36V12C48 5.37258 42.6274 0 36 0Z" fill="url(#paint0_linear_0_775)"/>
+<path id="Vector_2" d="M12 0.45H36C42.3789 0.45 47.55 5.62111 47.55 12V36C47.55 42.3789 42.3789 47.55 36 47.55H12C5.62111 47.55 0.45 42.3789 0.45 36V12C0.45 5.62111 5.62111 0.45 12 0.45Z" stroke-width="1.2" stroke="#459DB1" stroke-opacity="0.08"/>
+<g id="Group">
+<path id="Vector_3" d="M11.25 11.25H31.5V26.25H21L15 30.75V26.25H11.25V11.25Z" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" stroke="#459DB1"/>
+<path id="Vector_4" d="M23.25 26.25V34.5H30.75L36.75 38.25V34.5H38.25V20.25H31.5" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" stroke="#459DB1"/>
+<path id="Vector_5" d="M16.5 21.75L20.25 13.5L24 21.75M18 18.75H22.5M28.5 27.75H34.5M31.5 24.75V32.25M28.5 26.25C28.5 30 30.75 31.5 34.5 33" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" stroke="#459DB1"/>
+</g>
+</g>
+<defs>
+<linearGradient id="paint0_linear_0_775" x1="0" y1="0" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+<stop stop-color="#EDF7F9"/>
+<stop offset="1" stop-color="white"/>
+</linearGradient>
+<clipPath id="clip0_0_775">
+<rect width="48" height="48" fill="white"/>
+</clipPath>
+</defs>
+</svg>

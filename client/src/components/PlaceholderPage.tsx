@@ -7,6 +7,7 @@ import type { WorkspaceInfo } from "@/lib/agent-client";
 import type { ModelOption } from "./ModelSelector";
 import type { SlashCommandInvocation } from "@/lib/slash-commands";
 import type { AutomationNavigation } from "@/lib/automation-notifications";
+import type { AgentEntry } from "@/lib/types";
 import { CapabilitySection } from "./CapabilitySection";
 
 const ProjectsPanel = lazy(() =>
@@ -72,6 +73,7 @@ interface PlaceholderPageProps {
   initialConnectorName?: string;
   /** Start a new task with organization knowledge selected once. */
   onStartOrganizationConversation?: () => void;
+  onStartOrganizationExpert?: (agent: AgentEntry) => void;
   /** Surface transient feedback (errors, success toasts). */
   onToast?: (message: string) => void;
   /** Current cwd (for memory workspace scope, projects panel). */
@@ -114,6 +116,7 @@ export function PlaceholderPage({
   configureConnector,
   initialConnectorName,
   onStartOrganizationConversation,
+  onStartOrganizationExpert,
   onToast,
   cwd,
   defaultWorkspaceCwd,
@@ -170,7 +173,7 @@ export function PlaceholderPage({
   }
 
   if (label === "组织") {
-    return <DeferredPanel><OrganizationMemoryPanel onToast={onToast} cwd={cwd} onStartConversation={onStartOrganizationConversation} /></DeferredPanel>;
+    return <DeferredPanel><OrganizationMemoryPanel onToast={onToast} cwd={cwd} onStartConversation={onStartOrganizationConversation} onStartExpert={onStartOrganizationExpert} /></DeferredPanel>;
   }
 
   if (["专家·技能·连接器", "技能", "连接器"].includes(label)) {

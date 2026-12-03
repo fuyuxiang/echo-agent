@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { AgentEntry } from "./types";
 
 export type OrgScopeKind = "personal" | "team" | "org";
 
@@ -22,6 +23,7 @@ export interface OrgUser {
 
 export interface OrgBootstrap {
   apiVersion: number;
+  organizationExperts?: { version: number };
   user: OrgUser;
   scopes: OrgScope[];
   policy: Record<string, unknown>;
@@ -93,6 +95,68 @@ export interface OrgLibrarySummary {
 export const orgLibraryQuery = <T>(resource: OrgLibraryResource, query: OrgLibraryQuery) =>
   invoke<OrgLibraryPage<T>>("org_library_query", { resource, ...query });
 export const orgLibrarySummary = () => invoke<OrgLibrarySummary>("org_library_query", { resource: "summary" });
+
+export interface OrgExpert {
+  id: string;
+  name: string;
+  description: string;
+  scopeId: string;
+  scopeName: string;
+  scopeKind: "team" | "org";
+  ownerName: string;
+  updatedAt: number;
+  revision: number;
+  state: "published" | "withdrawn" | "legacy";
+  canWithdraw: boolean;
+  installation: "available" | "installed" | "updateAvailable" | "edited" | "unknown";
+}
+
+export interface OrgExpertCapabilities {
+  tools: string[];
+  disallowedTools: string[];
+  discoverSkills: boolean;
+  inheritSkills: boolean;
+  mcpServers: string[];
+  mcpInheritance: "all" | "none" | { named: string[] } | { except: string[] };
+  agentsMd: boolean;
+  injectDefaultTools: boolean;
+  promptMode: "extend" | "full";
+}
+
+export interface OrgExpertDefinition extends OrgExpert {
+  prompt: string;
+  skills: string[];
+  capabilities: OrgExpertCapabilities | null;
+}
+
+export interface OrgExpertPublishPreview {
+  name: string;
+  description: string;
+  prompt: string;
+  skills: string[];
+  capabilities: OrgExpertCapabilities;
+  fingerprint: string;
+}
+
+export interface OrgExpertQuery {
+  scopeId: string;
+  query: string;
+  mine: boolean;
+  page: number;
+}
+
+export const orgExperts = (query: OrgExpertQuery, expectedGeneration: number) =>
+  invoke<OrgLibraryPage<OrgExpert>>("org_experts", { ...query, expectedGeneration });
+export const orgExpertDetail = (id: string, expectedGeneration: number) =>
+  invoke<OrgExpertDefinition>("org_expert_detail", { id, expectedGeneration });
+export const orgPreviewExpertPublish = (agentPath: string, expectedGeneration: number) =>
+  invoke<OrgExpertPublishPreview>("org_preview_expert_publish", { agentPath, expectedGeneration });
+export const orgPublishExpert = (scopeId: string, agentPath: string, expectedFingerprint: string, expectedGeneration: number) =>
+  invoke<{ id: string; revision: number }>("org_publish_expert", { scopeId, agentPath, expectedFingerprint, expectedGeneration });
+export const orgDownloadExpert = (id: string, expectedRevision: number, saveCopy: boolean, expectedGeneration: number) =>
+  invoke<AgentEntry>("org_download_expert", { id, expectedRevision, saveCopy, expectedGeneration });
+export const orgWithdrawExpert = (id: string, expectedRevision: number, expectedGeneration: number) =>
+  invoke<{ id: string; revision: number; state: "withdrawn" }>("org_withdraw_expert", { id, expectedRevision, expectedGeneration });
 
 export interface Submission {
   id?: string;

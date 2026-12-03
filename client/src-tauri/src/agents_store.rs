@@ -23,6 +23,12 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+mod organization;
+pub(crate) use organization::{
+    install_organization_expert, organization_expert_preview, OrganizationExpertContent,
+    OrganizationExpertInventory,
+};
+
 const MAX_AGENT_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_AGENT_FILES: usize = 256;
 const MAX_SCANNED_DIRECTORY_ENTRIES: usize = 1024;

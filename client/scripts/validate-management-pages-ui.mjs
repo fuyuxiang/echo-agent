@@ -243,7 +243,7 @@ try {
   assert.match(await navigationPage.getByRole("alert").innerText(), /暂时无法连接组织服务/);
   assert.equal(await navigationPage.getByLabel("组织知识概况").count(), 0, "Load failure must not look like zero resources");
   await navigationPage.getByRole("button", { name: "重试", exact: true }).click();
-  await navigationPage.getByLabel("组织知识概况").waitFor();
+  await navigationPage.locator(".org-resource-results").waitFor();
   assert.equal(await navigationPage.getByRole("alert").count(), 0);
   for (const [capability, label, text] of [
     ["unavailable", "组织知识暂不可用", "暂不可用"],
@@ -272,7 +272,7 @@ try {
   await settings.getByText(/关闭窗口会停止任务和调度/).waitFor();
   assert.equal(await toggleBackground.isChecked(), false);
   await toggleBackground.press("Space");
-  await settings.getByText("已开启后台运行。", { exact: true }).waitFor();
+  await settings.getByText("已保存。关闭窗口后继续运行。", { exact: true }).waitFor();
   await backgroundNotice.waitFor({ state: "hidden" });
   await settings.getByRole("button", { name: "关闭设置", exact: true }).click();
   await settings.waitFor({ state: "hidden" });
