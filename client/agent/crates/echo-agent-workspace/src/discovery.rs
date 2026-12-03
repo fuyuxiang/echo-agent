@@ -300,6 +300,7 @@ mod tests {
             paths: vec![],
             ignore: vec![tmp.path().to_string_lossy().to_string()],
             disabled: vec![],
+            enabled_overrides: vec![],
             server_skill_dirs: vec![],
             bundled_skill_dirs: vec![],
             server_enforced_skill_names: vec![],

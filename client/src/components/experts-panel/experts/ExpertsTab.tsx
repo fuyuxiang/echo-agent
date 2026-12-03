@@ -15,7 +15,7 @@ interface Props {
 /** Local experts are available immediately, including when no external catalog exists. */
 export function ExpertsTab({ cwd, pills, onGoHome, onToast, createExpertRequested, onCreateExpertRequestHandled }: Props) {
   const setPendingExpert = usePendingExpertStore((state) => state.set);
-  const handleUseLocal = useCallback((a: AgentEntry) => {
+  const handleUseLocal = useCallback((a: AgentEntry, quickPrompt?: string) => {
     // Extract body from raw.
     let body = a.raw || a.description || "";
     const trimmed = body.trimStart();
@@ -37,6 +37,7 @@ export function ExpertsTab({ cwd, pills, onGoHome, onToast, createExpertRequeste
       definitionPath: a.path,
       definitionRaw: a.raw,
       source: "local",
+      quickPrompt,
     });
     onGoHome?.();
   }, [setPendingExpert, onGoHome]);

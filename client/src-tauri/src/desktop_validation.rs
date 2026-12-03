@@ -559,6 +559,8 @@ pub async fn desktop_validation_ready(
         "office/node/LICENSE",
         "office/worker.mjs",
         "office/fonts/NotoSansCJKsc-Regular.otf",
+        "desktop-capabilities/agents/演示表达专家.md",
+        "desktop-capabilities/skills/echo-presentation-outline/SKILL.md",
     ] {
         if !resources.join(relative).is_file() {
             return Err(format!("Packaged resource missing: {relative}"));

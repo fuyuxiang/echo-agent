@@ -1160,6 +1160,17 @@ pub(crate) async fn spawn_session_actor(
         &system_prompt,
     );
     if !startup_hints.preserve_inherited_system
+        && !agent.definition().skills.is_empty()
+        && let Some(ConversationItem::System(system)) = conversation.first_mut()
+        && let Some(updated) = echo_agent_core::prompt::skills::reconcile_preloaded_skill_prompt(
+            &system.content,
+            &system_prompt,
+            &agent.definition().skills,
+        )
+    {
+        system.content = updated.into();
+    }
+    if !startup_hints.preserve_inherited_system
         && !conversation_has_project_instructions(&conversation)
         && let Some(agents_md_reminder) = agent.agents_md_user_reminder()
     {

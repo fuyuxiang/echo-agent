@@ -10,7 +10,7 @@ mod conditional;
 mod listing;
 mod skill_path_suggestion;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::implementations::skills::types::SkillInfo;
@@ -88,6 +88,8 @@ pub struct SkillManager {
     /// Skills loaded at session start (or refreshed on plugin reload).
     /// This is the non-dynamic baseline.
     startup_skills: Vec<SkillInfo>,
+    /// Current availability for catalogued sources, including gated skills.
+    catalog_availability: HashMap<PathBuf, bool>,
 
     /// A desktop automation turn supplies its immutable revision in-band.
     /// Hide the mutable catalog entry of that same skill for the turn.
@@ -338,6 +340,10 @@ impl SkillManager {
         }
         self.cwd = cwd.map(|p| dunce::canonicalize(&p).unwrap_or(p));
         self.git_root = git_root.map(|p| dunce::canonicalize(&p).unwrap_or(p));
+        self.catalog_availability = startup_skills
+            .iter()
+            .map(|skill| (canonical_path(&skill.path), skill.enabled))
+            .collect();
         let unconditional = self.conditional.take_unconditional(startup_skills);
         let has_skills = !unconditional.is_empty();
         self.startup_skills = unconditional;
@@ -353,17 +359,31 @@ impl SkillManager {
     /// Replace the startup baseline (plugin reload / bundle sync).
     ///
     /// Marks a pending baseline-change reconciliation only if the skill set
-    /// actually changed (by canonical path). This prevents duplicate
+    /// actually changed (by canonical path or enablement). This prevents duplicate
     /// `<system-reminder>` injections when a bundle sync completes with the
     /// same skills that were already seeded at startup.
     ///
     /// Dynamic discoveries are preserved.
     pub fn update_startup_baseline(&mut self, new_skills: Vec<SkillInfo>) {
-        let old_paths: HashSet<String> =
-            self.startup_skills.iter().map(|s| s.path.clone()).collect();
+        let availability: HashMap<_, _> = new_skills
+            .iter()
+            .map(|skill| (canonical_path(&skill.path), skill.enabled))
+            .collect();
+        let availability_changed = self.catalog_availability != availability;
+        for skill in &mut self.discovered_skills {
+            if let Some(enabled) = availability.get(&canonical_path(&skill.path)) {
+                skill.enabled = *enabled;
+            }
+        }
+        self.catalog_availability = availability;
         let unconditional = self.conditional.take_unconditional(new_skills);
-        let new_paths: HashSet<String> = unconditional.iter().map(|s| s.path.clone()).collect();
-        let changed = old_paths != new_paths;
+        let old_paths: HashSet<_> = self
+            .startup_skills
+            .iter()
+            .map(|skill| &skill.path)
+            .collect();
+        let new_paths: HashSet<_> = unconditional.iter().map(|skill| &skill.path).collect();
+        let changed = availability_changed || old_paths != new_paths;
         self.startup_skills = unconditional;
         if changed {
             self.pending = Some(PendingKind::BaselineChange);
@@ -377,8 +397,11 @@ impl SkillManager {
     /// the listing before a matching file is touched.
     pub fn add_discovered(&mut self, skills: Vec<SkillInfo>) -> bool {
         let mut any_new = false;
-        for skill in skills {
+        for mut skill in skills {
             let canonical = canonical_path(&skill.path);
+            if let Some(enabled) = self.catalog_availability.get(&canonical) {
+                skill.enabled = *enabled;
+            }
             if self.discovered_canonical_paths.contains(&canonical) {
                 continue;
             }
@@ -1086,6 +1109,26 @@ mod tests {
             tracker.take_pending_reconciliation().is_none(),
             "same paths must not produce a duplicate system-reminder"
         );
+    }
+
+    #[test]
+    fn update_startup_baseline_reconciles_enablement_for_a_discovered_copy() {
+        let mut tracker = SkillManager::default();
+        let path = "/skills/toggle/SKILL.md";
+        tracker.update_startup_baseline(vec![make_skill("toggle", path)]);
+        tracker.take_pending().unwrap();
+        tracker.add_discovered(vec![make_skill("toggle", path)]);
+        tracker.take_pending().unwrap();
+
+        for enabled in [false, true] {
+            let mut skill = make_skill("toggle", path);
+            skill.enabled = enabled;
+            tracker.update_startup_baseline(vec![skill]);
+            let (skills, _) = tracker.take_pending().unwrap();
+            assert_eq!(skills.len(), 1);
+            assert_eq!(skills[0].enabled, enabled);
+            assert_eq!(tracker.slash_skills()[0].enabled, enabled);
+        }
     }
 
     #[test]

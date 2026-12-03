@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AttachmentList } from "./AttachmentList";
 import { Composer } from "./Composer";
 import { WaitingIndicator } from "./WaitingIndicator";
@@ -83,7 +83,7 @@ export function HomePage({
 
   // Pending expert (set after "召唤" in the detail modal).
   const pendingExpert = usePendingExpertStore((s) => s.expert);
-  const pendingHandledRef = useRef<string | null>(null);
+  const hasDraft = homeDraft.length > 0;
 
   useEffect(() => {
     if (!creatingSession && sendError && document.activeElement === document.body) {
@@ -91,33 +91,29 @@ export function HomePage({
     }
   }, [creatingSession, sendError]);
 
-  // When a pending expert arrives with a quickPrompt, pre-fill the composer.
-  useEffect(() => {
-    if (!pendingExpert) {
-      // 已被 dismiss 或未召唤:重置处理记录,使再次召唤同一专家能重新预填。
-      pendingHandledRef.current = null;
-      return;
-    }
-    // Only auto-fill once per expert (avoid re-filling on store churn).
-    if (pendingHandledRef.current === pendingExpert.expertId) return;
-    pendingHandledRef.current = pendingExpert.expertId;
-    const currentDraft = useSessionsStore.getState().drafts[HOME_DRAFT_KEY] ?? "";
-    if (pendingExpert.quickPrompt && currentDraft.length === 0) {
-      fillComposer(pendingExpert.quickPrompt);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingExpert]);
-
-  /** Dismiss the active expert: clear pending store + drop pre-fill guard. */
   const dismissPendingExpert = () => {
     usePendingExpertStore.getState().clear();
-    pendingHandledRef.current = null;
   };
 
   /** 写入 Composer 并聚焦。 */
-  const fillComposer = (text: string) => {
+  const fillComposer = useCallback((text: string) => {
     setExternalText(text);
     setExternalTextNonce((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    if (creatingSession || !pendingExpert?.quickPrompt
+      || useSessionsStore.getState().drafts[HOME_DRAFT_KEY]?.length) return;
+    const example = usePendingExpertStore.getState().takeQuickPrompt(pendingExpert);
+    if (example) fillComposer(example);
+  }, [creatingSession, pendingExpert, fillComposer]);
+
+  const insertExpertExample = () => {
+    if (creatingSession || !pendingExpert) return;
+    const example = usePendingExpertStore.getState().takeQuickPrompt(pendingExpert);
+    if (!example) return;
+    const draft = useSessionsStore.getState().drafts[HOME_DRAFT_KEY] ?? "";
+    fillComposer(draft ? `${draft}\n\n${example}` : example);
   };
 
   return (<>
@@ -128,6 +124,12 @@ export function HomePage({
         </header>
 
         <section className="home__composer-area">
+          {hasDraft && pendingExpert?.quickPrompt && <div className="home__expert-example">
+            <p>{pendingExpert.quickPrompt}</p>
+            <button type="button" className="capability-button" disabled={creatingSession} onClick={insertExpertExample}>
+              添加示例到草稿
+            </button>
+          </div>}
           <Composer
             streaming={streaming}
             disabled={creatingSession}

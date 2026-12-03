@@ -66,6 +66,7 @@
       "resources/office": "office",
       "resources/retrieval-models": "retrieval-models",
       "resources/meeting-speech": "meeting-speech",
+      "resources/desktop-capabilities": "desktop-capabilities",
       "../LICENSES/meeting-speech": "licenses/meeting-speech",
       "../browser-extension": "browser-extension"
     }

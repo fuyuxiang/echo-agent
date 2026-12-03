@@ -105,6 +105,7 @@ impl SessionNotification {
 #[derive(Debug)]
 pub(crate) enum SessionEvent {
     Notification(SessionNotification),
+    ReloadDiscoveredSkills,
     FlushReplay {
         respond_to: Option<oneshot::Sender<()>>,
     },

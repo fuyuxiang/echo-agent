@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 use echo_agent_tools::types::config_source::ConfigSource;
 
@@ -16,6 +17,17 @@ use crate::prompt::context::TemplateOverride;
 
 /// Project-level agent directories to scan (`.echo-agent/agents/` + `.claude/agents/` compat).
 const PROJECT_AGENT_SUBDIRS: &[&str] = &[".echo-agent/agents", ".claude/agents"];
+
+static DESKTOP_CAPABILITIES_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// The desktop host registers its installed resources before starting the Runtime.
+pub fn set_desktop_capabilities_root(root: PathBuf) {
+    let _ = DESKTOP_CAPABILITIES_ROOT.set(root);
+}
+
+pub fn desktop_capabilities_root() -> Option<&'static Path> {
+    DESKTOP_CAPABILITIES_ROOT.get().map(PathBuf::as_path)
+}
 
 /// Existing project-level agent dirs (`.echo-agent/agents` / `.claude/agents`), walked
 /// from `cwd` up to the git worktree root (inclusive). Returns
@@ -225,6 +237,9 @@ pub(crate) fn user_agent_dirs(
     if let Some(l) = &legacy_echo_agent {
         dirs.push((l.join("bundled").join("agents"), AgentScope::Bundled));
     }
+    if let Some(root) = desktop_capabilities_root() {
+        dirs.push((root.join("agents"), AgentScope::Bundled));
+    }
     dirs
 }
 
@@ -263,13 +278,34 @@ fn discover_with_home(
 
     load_project_definitions(cwd, &mut definitions, &mut seen_names);
 
+    load_global_definitions(home, echo_agent_home, &mut definitions, &mut seen_names);
+    definitions
+}
+
+/// Effective file-backed global definitions in discovery order.
+pub fn discover_global_agents() -> Vec<AgentDefinition> {
+    let mut definitions = Vec::new();
+    load_global_definitions(
+        echo_agent_config::discovery_home_dir().as_deref(),
+        echo_agent_config::user_echo_agent_home().as_deref(),
+        &mut definitions,
+        &mut Default::default(),
+    );
+    definitions.retain(|definition| BuiltinAgentName::from_str(&definition.name).is_err());
+    definitions
+}
+
+fn load_global_definitions(
+    home: Option<&Path>,
+    echo_agent_home: Option<&Path>,
+    definitions: &mut Vec<AgentDefinition>,
+    seen_names: &mut std::collections::HashSet<String>,
+) {
     for (dir, scope) in user_agent_dirs(home, echo_agent_home) {
         if dir.is_dir() {
-            load_definitions_from_dir(&dir, scope, &mut definitions, &mut seen_names);
+            load_definitions_from_dir(&dir, scope, definitions, seen_names);
         }
     }
-
-    definitions
 }
 
 /// Find an agent definition by name.

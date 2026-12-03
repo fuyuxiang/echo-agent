@@ -81,6 +81,10 @@ function GroupCreate({ cwd, modelId, models, workspaces, onClose, onCreated, onO
   const [model, setModel] = useState(saved?.model || sourceSession?.currentModelId || template?.defaultModelId || modelId || models[0]?.id || "");
   const [selected, setSelected] = useState<string[]>(saved?.selected ?? source?.team.members ?? template?.members.map(member => member.name) ?? []);
   const [experts, setExperts] = useState<AgentEntry[]>([]);
+  const [expertSearch, setExpertSearch] = useState("");
+  const expertQuery = expertSearch.trim().toLowerCase();
+  const visibleExperts = experts.filter(expert => selected.includes(expert.name)
+    || `${expert.name} ${expert.description ?? ""}`.toLowerCase().includes(expertQuery));
   const [reference, setReference] = useState(saved?.reference === true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -93,7 +97,7 @@ function GroupCreate({ cwd, modelId, models, workspaces, onClose, onCreated, onO
     const request = ++expertGeneration.current;
     setLoading(true);
     void agentsList().then(items => {
-      if (request === expertGeneration.current) { setExperts(items.filter(item => item.scope === "user")); setExpertLoadError(null); }
+      if (request === expertGeneration.current) { setExperts(items.filter(item => item.scope === "user" || item.scope === "bundled")); setExpertLoadError(null); }
     }).catch(cause => {
       if (request === expertGeneration.current) setExpertLoadError(errorText(cause));
     }).finally(() => { if (request === expertGeneration.current) setLoading(false); });
@@ -166,7 +170,7 @@ function GroupCreate({ cwd, modelId, models, workspaces, onClose, onCreated, onO
     <header className="groups-page__header"><h1>创建专家团</h1></header>
     <form className="group-form group-form--create" onSubmit={submit}>
       <label>专家团名称<input autoFocus maxLength={80} value={name} onChange={event => setName(event.target.value)} placeholder={suggestedName} /></label>
-      <fieldset><legend>选择专家 <small>{selected.length}/8</small></legend><p className="groups-muted">协调员会自动加入，负责组织协作。成员使用你已有的本地专家配置。</p>{loading ? <p role="status">正在读取本地专家…</p> : expertLoadError ? <p className="groups-error" role="alert">本地专家读取失败：{expertLoadError}。请重新读取专家后继续。</p> : experts.length ? <div className="group-expert-grid">{experts.map(expert => <label className={`group-expert${selected.includes(expert.name) ? " is-selected" : ""}`} key={expert.name}><input type="checkbox" checked={selected.includes(expert.name)} disabled={!selected.includes(expert.name) && selected.length >= 8} onChange={event => setSelected(previous => event.target.checked ? [...previous, expert.name] : previous.filter(name => name !== expert.name))} /><span><strong>{expert.name}</strong><small>{expert.description || "本地专家"}</small></span></label>)}</div> : <p>还没有本地专家，请先创建专家。{onOpenExperts && <button type="button" className="groups-text-button" onClick={onOpenExperts}>去创建专家</button>}</p>}<button type="button" className="btn btn--ghost" disabled={loading} onClick={load}>重新读取专家</button></fieldset>
+      <fieldset><legend>选择专家 <small>{selected.length}/8</small></legend><p className="groups-muted">协调员会自动加入。可从内置专家和我的专家中选择成员。</p>{experts.length > 8 && <label>搜索可用专家<input type="search" value={expertSearch} onChange={event => setExpertSearch(event.target.value)} /></label>}{loading ? <p role="status">正在读取本地专家…</p> : expertLoadError ? <p className="groups-error" role="alert">本地专家读取失败：{expertLoadError}。请重新读取专家后继续。</p> : visibleExperts.length ? <div className="group-expert-grid">{visibleExperts.map(expert => <label className={`group-expert${selected.includes(expert.name) ? " is-selected" : ""}`} key={expert.name}><input type="checkbox" checked={selected.includes(expert.name)} disabled={!selected.includes(expert.name) && selected.length >= 8} onChange={event => setSelected(previous => event.target.checked ? [...previous, expert.name] : previous.filter(name => name !== expert.name))} /><span><strong>{expert.name}</strong><small>{expert.description || "本地专家"}</small></span></label>)}</div> : experts.length ? <p role="status">没有匹配的专家。</p> : <p>还没有可用的专家，请先创建专家。{onOpenExperts && <button type="button" className="groups-text-button" onClick={onOpenExperts}>去创建专家</button>}</p>}<button type="button" className="btn btn--ghost" disabled={loading} onClick={load}>重新读取专家</button></fieldset>
       {missingExperts && <p className="groups-error" role="alert">缺少本地专家：{missingExpertNames.join("、")}。请恢复专家配置，或移除后重新选择。<button type="button" className="groups-text-button" onClick={() => setSelected(names => names.filter(name => experts.some(expert => expert.name === name)))}>移除失效选择</button></p>}
       {selected.length > 8 && <p className="groups-error" role="alert">每个专家团最多选择 8 名专家，请取消多余成员。</p>}
       <div><span className="group-form__label">工作区</span><WorkspacePicker cwd={directory} workspaces={workspaces} onSelectWorkspace={setDirectory} menuPlacement="bottom" /><p className="groups-muted">成员在此目录工作。进入专家团后，可在输入框中统一调整协调员与全部成员的权限。</p></div>

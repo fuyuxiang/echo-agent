@@ -883,6 +883,20 @@ pub fn run() {
                 }
             }
             retrieval_models::initialize_from_resources(app.handle());
+            let capabilities = app.path().resource_dir()
+                .ok()
+                .map(|root| root.join("desktop-capabilities"))
+                .filter(|root| root.join("agents").is_dir() && root.join("skills").is_dir());
+            #[cfg(debug_assertions)]
+            let capabilities = capabilities.or_else(|| {
+                let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("resources/desktop-capabilities");
+                (root.join("agents").is_dir() && root.join("skills").is_dir()).then_some(root)
+            });
+            match capabilities {
+                Some(root) => echo_agent_core::discovery::set_desktop_capabilities_root(root),
+                None => tracing::warn!("could not locate bundled desktop capabilities"),
+            }
             if let Err(error) = host_watchdog::start() {
                 tracing::warn!(%error, "host crash recovery could not start; renderer recovery remains available");
             }
@@ -1086,6 +1100,7 @@ pub fn run() {
             harness::agent_config::memory_config_save,
             // skills (echo.agent/skills/*)
             harness::skills::skills_list,
+            harness::skills::skills_preview,
             harness::skills::skills_add,
             harness::skills::skills_remove,
             harness::skills::skills_toggle,

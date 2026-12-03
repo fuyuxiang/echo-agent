@@ -8,6 +8,7 @@ import { basename, join } from 'node:path';
 import { prepareMacosTestSignatures } from './prepare-macos-test-signatures.mjs';
 import { runNativeTestProcess, reportNativeTestFailure } from './lib/native-test-process.mjs';
 const verifyAutomationRestart = process.argv[2] === '--with-automation-restart' && process.platform === 'darwin';
+const skillReloadSmoke = 'harness::skills::runtime_tests::resident_skill_reload_smoke';
 assert.equal(process.argv.length, verifyAutomationRestart ? 3 : 2,
   'This entry runs all host tests and optionally --with-automation-restart on macOS');
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'echo-host-tests-')));
@@ -50,13 +51,21 @@ if (process.platform === 'darwin') {
       break;
     }
   }
-  if (verifyAutomationRestart && !process.exitCode) {
+  if (!process.exitCode) {
     const library = preparation.signed.find(path => basename(path).startsWith('echoagent_lib-'));
     assert.ok(library, 'Expected the signed desktop library harness');
-    process.exitCode = await runNativeTestProcess(process.execPath,
-      ['scripts/validate-automation-runtime-restart.mjs', library, '--fixture-stream-eof'], { env });
+    process.exitCode = await runNativeTestProcess(library, ['--ignored', '--exact', skillReloadSmoke],
+      { cwd: realpathSync('src-tauri'), env });
+    if (verifyAutomationRestart && !process.exitCode) {
+      process.exitCode = await runNativeTestProcess(process.execPath,
+        ['scripts/validate-automation-runtime-restart.mjs', library, '--fixture-stream-eof'], { env });
+    }
   }
 } else {
   process.exitCode = await runNativeTestProcess('cargo', ['test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml',
     '--lib', '--tests', '-j', '2', '--', '--test-threads=2'], { env });
+  if (!process.exitCode) {
+    process.exitCode = await runNativeTestProcess('cargo', ['test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml',
+      '--lib', '-j', '2', '--', '--ignored', '--exact', skillReloadSmoke], { env });
+  }
 }

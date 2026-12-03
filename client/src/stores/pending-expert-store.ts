@@ -33,13 +33,20 @@ interface PendingExpertState {
   expert: PendingExpert | null;
   /** Set the pending expert (called after "召唤" in the detail modal). */
   set: (expert: PendingExpert) => void;
+  /** Consume the selected example only while the initiating expert is current. */
+  takeQuickPrompt: (expert: PendingExpert) => string | undefined;
   /** Clear the pending expert (called after send or manual dismiss). */
   clear: () => void;
 }
 
-export const usePendingExpertStore = create<PendingExpertState>((set) => ({
+export const usePendingExpertStore = create<PendingExpertState>((set, get) => ({
   expert: null,
   // Scope (user/project) describes discovery, not the native source contract.
   set: (expert) => set({ expert: { ...expert, source: "local" } }),
+  takeQuickPrompt: (expert) => {
+    if (get().expert !== expert || !expert.quickPrompt) return undefined;
+    set({ expert: { ...expert, quickPrompt: undefined } });
+    return expert.quickPrompt;
+  },
   clear: () => set({ expert: null }),
 }));

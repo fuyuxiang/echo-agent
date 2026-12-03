@@ -1002,6 +1002,9 @@ pub(crate) async fn run_shell_child(
     }
     if let Some(skill) = &ctx.inherited_workflow_skill {
         ctx.parent_skills_config.disabled.push(skill.clone());
+        ctx.parent_skills_config
+            .enabled_overrides
+            .retain(|entry| entry.rsplit_once(':').is_none_or(|(_, name)| name != skill));
         if let Some(parent_skills) = ctx.parent_skills.as_mut() {
             parent_skills.retain(|entry| &entry.name != skill);
         }

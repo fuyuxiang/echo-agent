@@ -35,6 +35,7 @@ pub struct Agent {
 
     /// The tool bridge — owns ToolRegistry + ToolState + SessionContext.
     tool_bridge: Arc<ToolBridge>,
+    skill_refresh: Arc<tokio::sync::Mutex<()>>,
 
     /// Session-level policies.
     reminder_policy: ReminderPolicy,
@@ -70,6 +71,7 @@ impl Agent {
             prompt_context,
             system_prompt,
             tool_bridge,
+            skill_refresh: Arc::new(tokio::sync::Mutex::new(())),
             reminder_policy,
             compaction_policy,
             hosted_tools,
@@ -157,6 +159,27 @@ impl Agent {
     /// The structured prompt context for inspection and re-rendering.
     pub fn prompt_context(&self) -> &PromptContext {
         &self.prompt_context
+    }
+
+    /// Rebuild the prompt from the original expert instructions and current preloads.
+    pub fn prompt_context_with_skills(
+        &self,
+        skills: &[echo_agent_tools::implementations::skills::types::SkillInfo],
+    ) -> PromptContext {
+        let mut context = self.prompt_context.clone();
+        context.prompt_body =
+            crate::prompt::skills::prompt_body_with_preloaded_skills(&self.definition, skills);
+        context
+    }
+
+    pub fn update_rendered_prompt(&mut self, context: PromptContext, prompt: String) {
+        self.prompt_context = context;
+        self.system_prompt = prompt;
+    }
+
+    /// Serializes skill discovery, prompt updates and publication to the bridge.
+    pub fn skill_refresh_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.skill_refresh.clone()
     }
 
     /// Audience this agent's prompt was rendered for (Primary or Subagent).

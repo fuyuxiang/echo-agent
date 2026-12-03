@@ -1130,6 +1130,10 @@ export async function skillsList(cwd?: string): Promise<SkillInfo[]> {
   return invoke<SkillInfo[]>("skills_list", { cwd: cwd ?? null });
 }
 
+export async function skillsPreview(name: string, cwd?: string): Promise<string> {
+  return invoke<string>("skills_preview", { name, cwd: cwd ?? null });
+}
+
 /** Add a skill path (directory or file) to `[skills].paths` and rescan. */
 export async function skillsAdd(path: string, cwd?: string): Promise<void> {
   await invoke<void>("skills_add", { path, cwd: cwd ?? null });

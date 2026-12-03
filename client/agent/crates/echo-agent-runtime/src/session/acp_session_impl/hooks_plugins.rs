@@ -1013,7 +1013,13 @@ impl SessionActor {
 
         // Refresh skills: re-scan from disk using the (already-updated) plugin registry.
         let t_skills = std::time::Instant::now();
-        let skill_count = self.reload_skills_from_disk().await;
+        let skill_count = self
+            .reload_skills_from_disk()
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "skill reload after plugin update failed");
+                0
+            });
         echo_agent_telemetry::unified_log::info(
             "reload_plugins_impl: skills done",
             Some(sid),

@@ -80,7 +80,8 @@ impl MvpAgent {
         for (sid, receive) in acknowledgements {
             tokio::time::timeout(std::time::Duration::from_secs(30), receive).await
                 .map_err(|_| format!("session {sid}: skill reload acknowledgement timed out"))?
-                .map_err(|_| format!("session {sid}: skill reload actor closed"))?;
+                .map_err(|_| format!("session {sid}: skill reload actor closed"))?
+                .map_err(|error| format!("session {sid}: {error}"))?;
         }
         Ok(count)
     }

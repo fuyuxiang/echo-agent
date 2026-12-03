@@ -4299,6 +4299,9 @@ fn require_authorized_skill_upload_source(
     filesystem: &crate::shell_fs::FilesystemAccess,
     raw: &str,
 ) -> Result<PathBuf, String> {
+    if crate::harness::skills::is_desktop_builtin_path(Path::new(raw)) {
+        return Err("应用内置技能随应用分发，无法上传到组织".into());
+    }
     if let Some(managed) = crate::skill_installer::canonical_managed_skill_directory(raw) {
         return Ok(managed);
     }

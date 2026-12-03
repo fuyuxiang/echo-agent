@@ -473,6 +473,8 @@ export interface SessionSummaryEvent {
 /** One discovered skill. Mirrors EchoAgent's `SkillInfo`. */
 export interface SkillInfo {
   name: string;
+  /** Runtime identity, including the plugin namespace for plugin skills. */
+  qualifiedName?: string;
   displayName?: string;
   description?: string;
   /** Where the skill was discovered: "local" | "repo" | "user" | "server" | "bundled" | "plugin". */
@@ -483,6 +485,8 @@ export interface SkillInfo {
   path?: string;
   /** Package is copied into and owned by EchoAgent's managed local installer. */
   managed?: boolean;
+  /** Shipped as part of the desktop application. */
+  desktopBuiltin?: boolean;
   /** Signed package synchronized from the organization server. */
   orgManaged?: boolean;
   orgSkillId?: string;
@@ -721,8 +725,10 @@ export interface McpAuthStatusEntry {
 export interface AgentEntry {
   name: string;
   description?: string;
-  /** "user" | "project". */
+  /** "user" | "project" | "bundled". */
   scope: string;
+  /** True for expert definitions shipped by the desktop app. */
+  desktopBuiltin?: boolean;
   /** Absolute path to the `.md` file. */
   path: string;
   /** Full file contents (frontmatter + body), for the editor view. */
@@ -731,6 +737,8 @@ export interface AgentEntry {
   avatar?: number;
   /** Model capability tags: subset of ["default", "multimodal", "reasoning"]. */
   modelTags?: string[];
+  /** Runtime names of the skills loaded by this expert. */
+  skills?: string[];
 }
 
 // ---------- permission rules (~/.echo-agent/config.toml [permission]) ----------

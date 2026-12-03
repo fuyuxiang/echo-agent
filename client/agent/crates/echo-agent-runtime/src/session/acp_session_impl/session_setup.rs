@@ -196,11 +196,30 @@ impl SessionActor {
     /// Re-discover skills from disk, update the SkillManager baseline,
     /// and re-advertise slash commands to the client. Returns the number
     /// of skills discovered.
-    pub(super) async fn reload_skills_from_disk(&self) -> usize {
+    pub(super) async fn reload_skills_from_disk(&self) -> Result<usize, String> {
+        use echo_agent_core::prompt::skills::{
+            reconcile_preloaded_skill_prompt, resolve_preloaded_skills,
+        };
+
+        let lock = self.agent.borrow().skill_refresh_lock();
+        let _refresh = lock.lock().await;
+        let (names, bridge) = {
+            let agent = self.agent.borrow();
+            if !Arc::ptr_eq(&lock, &agent.skill_refresh_lock()) {
+                return Err("agent changed while waiting to reload skills".into());
+            }
+            if !agent.definition().discover_skills && !self.startup_hints.is_subagent {
+                return Ok(0);
+            }
+            (
+                agent.definition().skills.clone(),
+                agent.tool_bridge().clone(),
+            )
+        };
         let cwd = &self.session_info.cwd;
         let skills_config = crate::util::config::load_config().await.skills;
         let plugin_snapshot = self.plugin_registry.borrow().clone();
-        let new_skills = echo_agent_core::prompt::skills::list_skills_with_plugins(
+        let mut new_skills = echo_agent_core::prompt::skills::list_skills_with_plugins(
             Some(cwd),
             &skills_config,
             plugin_snapshot.as_deref(),
@@ -208,18 +227,59 @@ impl SessionActor {
         )
         .await;
         let skill_count = new_skills.len();
+        let preloaded = resolve_preloaded_skills(&names, &new_skills).await;
+        if !Arc::ptr_eq(&bridge, self.agent.borrow().tool_bridge()) {
+            return Err("agent changed while discovering skills".into());
+        }
+        if !names.is_empty() {
+            let context = self.agent.borrow().prompt_context_with_skills(&preloaded);
+            let rendered = context
+                .render(&bridge)
+                .await
+                .ok_or("could not render the updated expert prompt")?;
+            if !Arc::ptr_eq(&bridge, self.agent.borrow().tool_bridge()) {
+                return Err("agent changed while rendering skill instructions".into());
+            }
+            if !self.startup_hints.preserve_inherited_system
+                && let Some(ConversationItem::System(current)) =
+                    self.chat_state_handle.get_system_message().await
+                && let Some(updated) =
+                    reconcile_preloaded_skill_prompt(&current.content, &rendered, &names)
+            {
+                self.abort_and_clear_prefire().await;
+                if !Arc::ptr_eq(&bridge, self.agent.borrow().tool_bridge()) {
+                    return Err("agent changed before applying skill instructions".into());
+                }
+                self.chat_state_handle
+                    .replace_system_head(&updated)
+                    .await
+                    .ok_or("chat-state actor unavailable during skill reload")?;
+                save_system_prompt(&self.session_info, &updated);
+            }
+            if !Arc::ptr_eq(&bridge, self.agent.borrow().tool_bridge()) {
+                return Err("agent changed before updating the rendered skill catalog".into());
+            }
+            let mut persisted = context.clone();
+            persisted.normalize_for_persistence();
+            save_prompt_context(&self.session_info, &persisted);
+            self.agent
+                .borrow_mut()
+                .update_rendered_prompt(context, rendered);
+            let preloaded_paths: std::collections::HashSet<_> =
+                preloaded.iter().map(|skill| skill.path.as_str()).collect();
+            new_skills.retain(|skill| !preloaded_paths.contains(skill.path.as_str()));
+        }
         tracing::info!(
             session_id = %self.session_info.id.0,
             skill_count,
             "Reloaded skills from disk",
         );
-        let bridge = self.agent.borrow().tool_bridge().clone();
         bridge.update_skill_baseline(new_skills).await;
         match bridge.apply_pending_skill_update().await {
             Some(effects) => self.apply_skill_update_effects(effects).await,
             None => self.send_available_commands_update().await,
         }
-        skill_count
+        Ok(skill_count)
     }
     /// Skills used for slash resolve, mid-turn interjection expansion, and
     /// prompt skill listings. Same source as ACU: product REST for chat-kind

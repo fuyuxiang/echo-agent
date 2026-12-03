@@ -198,16 +198,38 @@ pub(crate) fn prepare_prompt(
 ) -> Result<String, String> {
     validate_session_id(session_id)?;
     validate_session_id(prompt_id)?;
+    use crate::harness::team_orchestration::{explicit_team_request, referenced_team};
+
+    let mut teams = team_snapshot(session_id.to_string())?;
+    let mentions_team = ["任务编组", "专家团", "团队"]
+        .iter()
+        .any(|word| visible_text.contains(word))
+        || visible_text.to_ascii_lowercase().contains("team");
+    let mut selected_id = None;
+    if !mentions_team {
+        selected_id = referenced_team(
+            visible_text,
+            &teams
+                .iter()
+                .map(|team| team.team_id.clone())
+                .collect::<Vec<_>>(),
+        )?;
+        if selected_id.is_none() {
+            return Ok(String::new());
+        }
+    }
     let agents = crate::agents_store::team_agents()?;
     let names = agents
         .iter()
         .map(|agent| agent.name.clone())
         .collect::<Vec<_>>();
-    let request = crate::harness::team_orchestration::explicit_team_request(visible_text, &names)?;
-    let mut selected_id = None;
-    if let Some(request) = request {
+    if let Some(request) = if mentions_team {
+        explicit_team_request(visible_text, &names)?
+    } else {
+        None
+    } {
         selected_id = Some(request.name.clone());
-        create_team_for_session(
+        create_team_from_catalog(
             CreateTeamInput {
                 team_id: request.name,
                 members: request
@@ -225,11 +247,12 @@ pub(crate) fn prepare_prompt(
                 description: None,
             },
             Some(session_id),
+            &agents,
         )?;
+        teams = team_snapshot(session_id.to_string())?;
     }
-    let mut teams = team_snapshot(session_id.to_string())?;
-    if selected_id.is_none() {
-        selected_id = crate::harness::team_orchestration::referenced_team(
+    if mentions_team && selected_id.is_none() {
+        selected_id = referenced_team(
             visible_text,
             &teams
                 .iter()
@@ -279,14 +302,6 @@ pub(crate) fn prepare_prompt(
         })?;
         teams = team_snapshot(session_id.to_string())?;
         notify_changed(session_id);
-    }
-    if selected_id.is_none()
-        && !visible_text.contains("任务编组")
-        && !visible_text.contains("专家团")
-        && !visible_text.contains("团队")
-        && !visible_text.to_lowercase().contains("team")
-    {
-        return Ok(String::new());
     }
     let catalog = agents
         .iter()
@@ -569,7 +584,6 @@ const MAX_TOOL_ERROR_TEXT_BYTES: usize = 16 * 1024;
 const MAX_RPC_METHOD_BYTES: usize = 128;
 const MAX_RPC_ID_STRING_BYTES: usize = 256;
 const MAX_RPC_RESPONSE_BYTES: usize = 384 * 1024;
-const MAX_AVAILABLE_AGENT_SCAN_ENTRIES: usize = 1_024;
 const MAX_AVAILABLE_AGENT_NAMES: usize = 128;
 const TEAM_STORE_LOCK_ATTEMPTS: usize = 200;
 const TEAM_STORE_LOCK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
@@ -1166,6 +1180,15 @@ pub(crate) fn create_team_for_session(
     input: CreateTeamInput,
     session_id: Option<&str>,
 ) -> Result<CreateTeamOutput, String> {
+    let definitions = crate::agents_store::team_agents()?;
+    create_team_from_catalog(input, session_id, &definitions)
+}
+
+fn create_team_from_catalog(
+    input: CreateTeamInput,
+    session_id: Option<&str>,
+    definitions: &[crate::agents_store::AgentEntry],
+) -> Result<CreateTeamOutput, String> {
     if let Some(session) = session_id {
         validate_session_id(session)?;
     }
@@ -1201,9 +1224,7 @@ pub(crate) fn create_team_for_session(
         }
     }
 
-    let canonical_agents_dir = canonical_agents_directory(&agents_dir)?;
     let workspace = team_workspace(session_id)?;
-    let definitions = crate::agents_store::team_agents()?;
     let mut registered = Vec::new();
     let mut team_members = Vec::new();
     for member in &input.members {
@@ -1216,76 +1237,39 @@ pub(crate) fn create_team_for_session(
                     "本地专家“{name}”不存在。可用专家：{}。请使用专家的完整名称（区分大小写）。",
                     definitions
                         .iter()
+                        .take(MAX_AVAILABLE_AGENT_NAMES)
                         .map(|agent| agent.name.as_str())
                         .collect::<Vec<_>>()
                         .join("、")
                 )
             })?;
-        let filename = Path::new(&definition.path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or("专家定义文件名无效")?
-            .to_string();
-        let display_file = agents_dir.join(&filename);
-        let agent_file = canonical_agents_dir
-            .as_ref()
-            .map(|root| root.join(&filename));
-        let metadata = match agent_file.as_ref() {
-            Some(path) => match std::fs::symlink_metadata(path) {
-                Ok(metadata) => Some(metadata),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => {
-                    return Err(format!("检查成员 '{}' 的 agent 文件失败：{error}", name));
-                }
-            },
-            None => None,
+        let root = match definition.scope.as_str() {
+            "user" => agents_dir.clone(),
+            "bundled" => echo_agent_core::discovery::desktop_capabilities_root()
+                .ok_or("内置专家目录未加载")?
+                .join("agents"),
+            _ => return Err(format!("专家“{name}”的来源无法用于当前团队")),
         };
-        if metadata
-            .as_ref()
-            .is_some_and(|metadata| !metadata.file_type().is_symlink() && metadata.is_file())
+        let root = canonical_agents_directory(&root)?.ok_or("专家目录已不存在")?;
+        let path = Path::new(&definition.path);
+        let metadata = std::fs::symlink_metadata(path)
+            .map_err(|error| format!("检查专家“{name}”的定义失败：{error}"))?;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || path.extension().and_then(|value| value.to_str()) != Some("md")
+            || path.parent() != Some(root.as_path())
+            || crate::agents_store::agent_definition_name(path)? != name
         {
-            let agent_file = agent_file.expect("checked above");
-            if let Some(cwd) = workspace.as_deref() {
-                crate::agents_store::require_runtime_identity(&name, &agent_file, cwd)?;
-            }
-            registered.push(name.clone());
-            team_members.push(TeamMember {
-                name,
-                file: agent_file.to_string_lossy().to_string(),
-            });
-        } else if metadata.is_some_and(|metadata| metadata.file_type().is_symlink()) {
-            return Err(format!(
-                "拒绝使用符号链接 agent 文件：{}",
-                display_file.display()
-            ));
-        } else if agent_file.as_ref().is_some_and(|path| path.exists()) {
-            return Err(format!(
-                "agent 定义必须是普通 .md 文件：{}",
-                display_file.display()
-            ));
-        } else {
-            // 成员名不匹配是团队功能最常见的报错来源：列出目录里实际存在的
-            // agent 文件，并给出目录路径，让 LLM / 用户能立刻看到可选成员。
-            let available = list_available_agents(&agents_dir);
-            let hint = if available.is_empty() {
-                format!(
-                    "目录 {} 下还没有任何 agent 定义文件（*.md）。请先在该目录创建成员的 .md 文件。",
-                    agents_dir.display()
-                )
-            } else {
-                format!(
-                    "可用成员: {}。请确认名称完全匹配（区分大小写）。目录: {}",
-                    available.join(", "),
-                    agents_dir.display()
-                )
-            };
-            return Err(format!(
-                "成员 '{}' 的 agent 文件不存在: {}。\n{}",
-                name,
-                display_file.display(),
-                hint
-            ));
+            return Err(format!("专家“{name}”的定义已变更，请重新选择"));
         }
+        if let Some(cwd) = workspace.as_deref() {
+            crate::agents_store::require_runtime_identity(&name, path, cwd)?;
+        }
+        registered.push(name.clone());
+        team_members.push(TeamMember {
+            name,
+            file: definition.path.clone(),
+        });
     }
     let created_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1532,31 +1516,6 @@ fn remove_validated_agent_file(file: &ValidatedAgentFile) -> Result<bool, String
         .map_err(|error| format!("删除 agent 文件失败：{error}"))
 }
 
-/// 列出 agents 目录里实际存在的 `*.md` agent 定义文件名（去后缀）。
-/// 用于 `create_team` 报错时给 LLM / 用户展示可选项。
-fn list_available_agents(agents_dir: &Path) -> Vec<String> {
-    let mut names = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(agents_dir) {
-        for entry in entries.take(MAX_AVAILABLE_AGENT_SCAN_ENTRIES).flatten() {
-            let path = entry.path();
-            let is_regular_file = std::fs::symlink_metadata(&path)
-                .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink());
-            if is_regular_file && path.extension().and_then(|e| e.to_str()) == Some("md") {
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    if normalized_member_name(stem).as_deref() == Ok(stem) {
-                        names.push(stem.to_string());
-                    }
-                }
-            }
-            if names.len() >= MAX_AVAILABLE_AGENT_NAMES {
-                break;
-            }
-        }
-    }
-    names.sort();
-    names
-}
-
 // ---------- 持久化注册（config.toml，经 EchoAgent 的 echo.agent/mcp/upsert）----------
 
 /// 进程级守卫：upsert 幂等且便宜，但每次会话都发一遍 ACP 往返没
@@ -1740,6 +1699,58 @@ mod tests {
                 "{name}: schema properties"
             );
         }
+    }
+
+    #[test]
+    fn explicit_team_preflight_resolves_packaged_experts_without_a_user_copy() {
+        const MARKER: &str = "ECHO_REVIEW_PACKAGED_TEAM_CHILD";
+        if std::env::var_os(MARKER).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("ECHO_AGENT_HOME", home.path())
+                .env("GROK_HOME", home.path().join("legacy"))
+                .env("ECHO_AGENT_REVIEW_ISOLATED", "1")
+                .env(MARKER, "1")
+                .args(["--exact", "team_mcp::tests::explicit_team_preflight_resolves_packaged_experts_without_a_user_copy"])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+        let app_resources =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/desktop-capabilities");
+        echo_agent_core::discovery::set_desktop_capabilities_root(app_resources.clone());
+        let user = crate::agents_store::user_agents_dir_pub();
+        std::fs::write(&user, "unreadable as a directory").unwrap();
+        assert_eq!(
+            prepare_prompt("session", "plain", "请分析这份数据").unwrap(),
+            ""
+        );
+        std::fs::remove_file(user).unwrap();
+
+        let context =
+            prepare_prompt("session", "team", "请用演示表达专家创建团队「复盘」").unwrap();
+        assert!(context.contains("演示表达专家"));
+        let stored = read_teams_from_disk().unwrap();
+        let member = &stored[&team_key(Some("session"), "复盘")].members[0];
+        assert_eq!(
+            Path::new(&member.file),
+            app_resources
+                .join("agents/演示表达专家.md")
+                .canonicalize()
+                .unwrap()
+        );
+        let workspace = tempfile::tempdir().unwrap();
+        crate::agents_store::require_runtime_identity(
+            &member.name,
+            Path::new(&member.file),
+            workspace.path(),
+        )
+        .unwrap();
     }
 
     #[test]

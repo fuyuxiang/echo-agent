@@ -341,6 +341,7 @@
 .org-detail-panel > header { flex: none; padding: 18px 24px 4px; }
 .org-detail-panel__top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .org-detail-panel h3 { margin: 8px 0 0; font-size: 1.25rem; line-height: 1.5; overflow-wrap: anywhere; }
+.org-detail-panel__heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 .org-detail-panel__summary { margin-top: 8px; color: var(--echo-text-medium); font-size: .875rem; overflow-wrap: anywhere; }
 .org-detail-panel__body { flex: 1; min-height: 0; padding: 0 24px 16px; overflow: auto; overflow-wrap: anywhere; font-size: .875rem; line-height: 1.65; }
 .org-detail-panel__body:focus-visible { outline-offset: -3px; }

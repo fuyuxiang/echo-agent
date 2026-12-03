@@ -129,6 +129,17 @@ for (const name of ['test_encrypted_templates_not_stale', 'test_base_template_re
 }
 const coreStatus = await runNativeTestProcess(coreProgram, [templateFilter, '--test-threads=2'], coreOptions);
 if (coreStatus !== 0) status = coreStatus;
+const skillPromptFilter = 'prompt::skills::tests::';
+const skillPromptTests = spawnSync(coreProgram, [skillPromptFilter, '--list'], coreOptions);
+assert.equal(skillPromptTests.status, 0, skillPromptTests.stderr);
+for (const name of [
+  'disabled_bundled_skill_is_not_loaded_by_an_expert',
+  'preloaded_skill_reconciliation_preserves_session_instructions_and_migrates_legacy',
+]) {
+  assert(skillPromptTests.stdout.includes(`${skillPromptFilter}${name}: test`), `Missing expert skill prompt regression: ${name}`);
+}
+const skillPromptStatus = await runNativeTestProcess(coreProgram, [skillPromptFilter, '--test-threads=1'], coreOptions);
+if (skillPromptStatus !== 0) status = skillPromptStatus;
 const toolsWorkspace = realpathSync(join(root, 'agent/crates/echo-agent-tools'));
 const toolsProgram = buildHarness('echo-agent-tools', toolsWorkspace);
 const reminderFilter = 'reminders::task_completion::tests::';
@@ -147,6 +158,12 @@ for (const name of ['format_bash_completion_pointer_form_is_small', 'format_betw
 console.log(`Running tool reminder contracts: ${testNames(reminderTests.stdout).length} discovered`);
 const toolsStatus = await runNativeTestProcess(toolsProgram, [reminderFilter, '--test-threads=2'], toolsOptions);
 if (toolsStatus !== 0) status = toolsStatus;
+const skillTrackerTest = 'types::skill_discovery_tracker::tests::update_startup_baseline_reconciles_enablement_for_a_discovered_copy';
+const skillTrackerList = spawnSync(toolsProgram, [skillTrackerTest, '--list'], toolsOptions);
+assert.equal(skillTrackerList.status, 0, skillTrackerList.stderr);
+assert(skillTrackerList.stdout.includes(`${skillTrackerTest}: test`));
+const skillTrackerStatus = await runNativeTestProcess(toolsProgram, ['--exact', skillTrackerTest], toolsOptions);
+if (skillTrackerStatus !== 0) status = skillTrackerStatus;
 const samplerWorkspace = realpathSync(join(root, 'agent/crates/echo-agent-sampler'));
 const samplerProgram = buildHarness('echo-agent-sampler', samplerWorkspace, 'chat_stream_termination');
 console.log('Running Chat Completions, Messages and Responses stream contracts');

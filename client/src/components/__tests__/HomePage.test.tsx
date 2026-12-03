@@ -69,6 +69,31 @@ describe("HomePage", () => {
     expect(base.onSend).not.toHaveBeenCalled();
   });
 
+  it("把选中的专家示例显式添加到已有草稿，并保留附件", async () => {
+    useSessionsStore.getState().setDraft(HOME_DRAFT_KEY, "原有需求");
+    saveDraftAttachments(HOME_DRAFT_KEY, ["/work/brief.txt"]);
+    usePendingExpertStore.getState().set({
+      expertId: "presentation",
+      name: "演示表达专家",
+      description: "准备演示",
+      prompt: "先明确受众",
+      source: "local",
+      quickPrompt: "把附件整理为汇报提纲。",
+    });
+    const first = render(<HomePage {...base} />);
+    const input = screen.getByRole("textbox");
+    expect(input).toHaveValue("原有需求");
+    expect(screen.getByText("把附件整理为汇报提纲。")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "添加示例到草稿" }));
+    await waitFor(() => expect(input).toHaveValue("原有需求\n\n把附件整理为汇报提纲。"));
+    expect(draftAttachments(HOME_DRAFT_KEY)).toEqual(["/work/brief.txt"]);
+    expect(base.onSend).not.toHaveBeenCalled();
+    first.unmount();
+    render(<HomePage {...base} />);
+    expect(screen.queryByRole("button", { name: "添加示例到草稿" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toHaveValue("原有需求\n\n把附件整理为汇报提纲。");
+  });
+
   it("重返首页时恢复附件和引导，发送被拒绝后保留，成功后恢复空白入口", async () => {
     saveDraftAttachments(HOME_DRAFT_KEY, ["/work/brief.txt", "/work/notes.md"]);
     const onSend = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);

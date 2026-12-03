@@ -67,9 +67,13 @@ export function TeamStatusView({ sessionId, messages = EMPTY_MESSAGES, onUseTeam
 
   const [formOpen, setFormOpen] = useState(false);
   const [experts, setExperts] = useState<AgentEntry[]>([]);
+  const [expertSearch, setExpertSearch] = useState("");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [selected, setSelected] = useState<Record<string, string>>({});
+  const expertQuery = expertSearch.trim().toLowerCase();
+  const visibleExperts = experts.filter(expert => Object.prototype.hasOwnProperty.call(selected, expert.name)
+    || `${expert.name} ${expert.description ?? ""}`.toLowerCase().includes(expertQuery));
   const [formBusy, setFormBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [disbanding, setDisbanding] = useState<string | null>(null);
@@ -96,9 +100,9 @@ export function TeamStatusView({ sessionId, messages = EMPTY_MESSAGES, onUseTeam
   const openForm = async (recover = false) => {
     const target = sessionId;
     setFormOpen(true); setFormBusy(true); setFormError(null); setNotice(null);
-    setName(recover && recovery ? recovery.name : ""); setDescription(""); setSelected({});
+    setName(recover && recovery ? recovery.name : ""); setDescription(""); setSelected({}); setExpertSearch("");
     try {
-      const entries = (await agentsList(sessionCwd)).filter((agent) => agent.scope === "user");
+      const entries = (await agentsList(sessionCwd)).filter((agent) => agent.scope === "user" || agent.desktopBuiltin);
       if (activeSession.current !== target) return;
       setExperts(entries);
       if (recover && recovery) setSelected(Object.fromEntries(entries.filter((agent) => recovery.text.includes(agent.name)).map((agent) => [agent.name, agent.description ?? ""])));
@@ -145,13 +149,16 @@ export function TeamStatusView({ sessionId, messages = EMPTY_MESSAGES, onUseTeam
     {formOpen && <form className="team-status-view__form" aria-label="创建团队" onSubmit={(event) => void create(event)}>
       <label>团队名称<input value={name} onChange={(event) => setName(event.target.value)} maxLength={80} required disabled={formBusy} placeholder="例如：需求交付团队" /></label>
       <label>团队目标（选填）<textarea value={description} onChange={(event) => setDescription(event.target.value)} maxLength={4096} rows={2} disabled={formBusy} /></label>
-      <fieldset disabled={formBusy}><legend>选择本地专家，并设置团队分工</legend><p>仅显示当前工作区实际生效的用户专家。同名项目定义会优先生效，请先解决名称冲突。</p>
-        {experts.map((expert) => <div className="team-status-view__expert" key={expert.name}>
+      <fieldset disabled={formBusy}><legend>选择专家，并设置团队分工</legend><p>可选择当前工作区生效的内置专家和我的专家。</p>
+        {experts.length > 8 && <label>搜索可用专家<input type="search" value={expertSearch}
+          onChange={event => setExpertSearch(event.target.value)} /></label>}
+        {visibleExperts.map((expert) => <div className="team-status-view__expert" key={expert.name}>
           <label className="team-status-view__check"><input type="checkbox" checked={Object.prototype.hasOwnProperty.call(selected, expert.name)} onChange={(event) => setSelected((previous) => {
             if (event.target.checked) return { ...previous, [expert.name]: expert.description ?? "" }; const next = { ...previous }; delete next[expert.name]; return next;
           })} />{expert.name}</label>
           {Object.prototype.hasOwnProperty.call(selected, expert.name) && <input aria-label={`${expert.name}的分工`} maxLength={500} value={selected[expert.name]} onChange={(event) => setSelected((previous) => ({ ...previous, [expert.name]: event.target.value }))} placeholder="例如：分析需求与验收标准" />}
         </div>)}
+        {experts.length > 0 && visibleExperts.length === 0 && <p role="status">没有匹配的专家。</p>}
         {!formBusy && experts.length === 0 && !formError && <p>还没有本地专家。请先到“专家”页面创建，再回来组队。</p>}
       </fieldset>
       {formError && <p className="runtime-panel-empty--error" role="alert">{formError}</p>}

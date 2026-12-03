@@ -695,25 +695,10 @@ impl AgentBuilder {
         } else {
             vec![]
         };
-        let preloaded_skill_paths: std::collections::HashSet<String> = if !definition
-            .skills
-            .is_empty()
-        {
-            let preloaded =
-                crate::prompt::skills::resolve_preloaded_skills(&definition.skills, &skill_info)
-                    .await;
-            let paths = preloaded.iter().map(|s| s.path.clone()).collect();
-            if !preloaded.is_empty() {
-                let injection = crate::prompt::skills::format_skills_for_injection(&preloaded);
-                if !injection.is_empty() {
-                    definition.prompt_body =
-                        Some(injection + &definition.prompt_body.unwrap_or_default());
-                }
-            }
-            paths
-        } else {
-            std::collections::HashSet::new()
-        };
+        let preloaded =
+            crate::prompt::skills::resolve_preloaded_skills(&definition.skills, &skill_info).await;
+        let preloaded_skill_paths: std::collections::HashSet<_> =
+            preloaded.iter().map(|skill| skill.path.as_str()).collect();
         let tool_bridge_builder = ToolBridge::get_builder();
         let state_path = self.state_path.clone().unwrap_or_default();
         let mut tool_config = definition.tool_config.clone();
@@ -1167,7 +1152,7 @@ impl AgentBuilder {
             } else {
                 skill_info
                     .iter()
-                    .filter(|s| !preloaded_skill_paths.contains(&s.path))
+                    .filter(|s| !preloaded_skill_paths.contains(s.path.as_str()))
                     .cloned()
                     .collect()
             };
@@ -1202,7 +1187,10 @@ impl AgentBuilder {
             version: 1,
             prompt_mode: definition.prompt_mode.clone(),
             audience: self.prompt_audience,
-            prompt_body: definition.prompt_body.clone(),
+            prompt_body: crate::prompt::skills::prompt_body_with_preloaded_skills(
+                &definition,
+                &preloaded,
+            ),
             include_browser_verification: definition.include_browser_verification(),
             system_prompt: definition.system_prompt.clone(),
             agents_md_files,

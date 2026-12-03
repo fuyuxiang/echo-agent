@@ -3,11 +3,13 @@ import type { ReactNode } from "react";
 import { IconButton } from "../Button";
 import { useModalFocus } from "@/lib/use-modal-focus";
 
-export function OrganizationDetailDialog({ label, title, icon, summary, footer, closeLabel = `关闭${label}`, role = "dialog", compact = false, busy = false, onClose, fallbackFocus, children }: {
+export function OrganizationDetailDialog({ label, title, icon, summary, titleAction, panelClassName, footer, closeLabel = `关闭${label}`, role = "dialog", compact = false, busy = false, onClose, fallbackFocus, children }: {
   label: string;
   title: string;
   icon: ReactNode;
   summary?: ReactNode;
+  titleAction?: ReactNode;
+  panelClassName?: string;
   footer?: ReactNode;
   closeLabel?: string;
   role?: "dialog" | "alertdialog";
@@ -23,14 +25,14 @@ export function OrganizationDetailDialog({ label, title, icon, summary, footer, 
     aria-modal="true" aria-label={label} aria-busy={busy} onClick={event => {
       if (event.target === event.currentTarget) close();
     }}>
-    <section className={compact ? "org-detail-panel org-detail-panel--compact" : "org-detail-panel"}>
+    <section className={["org-detail-panel", compact && "org-detail-panel--compact", panelClassName].filter(Boolean).join(" ")}>
       <header>
         <div className="org-detail-panel__top">{icon}
           <IconButton label={closeLabel} data-modal-initial-focus disabled={busy} onClick={close}><X size={18} /></IconButton>
         </div>
       </header>
       <div className="org-detail-panel__body" tabIndex={0} role="region" aria-label={`${label}内容`}>
-        <h3>{title}</h3>
+        {titleAction ? <div className="org-detail-panel__heading"><h3>{title}</h3>{titleAction}</div> : <h3>{title}</h3>}
         {summary && <div className="org-detail-panel__summary">{summary}</div>}
         {children}
       </div>

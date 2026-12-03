@@ -5,6 +5,7 @@
 //!   - project: `<cwd>/.echo-agent/agents/*.md` and `<cwd>/.claude/agents/*.md`
 //!     (walking up to the git worktree root)
 //!   - user: `~/.echo-agent/agents/*.md`
+//!   - bundled: experts shipped as desktop resources
 //!
 //! Each file is markdown with YAML frontmatter (the `AgentDefinition` fields
 //! from `echo-agent-core/src/config.rs:714`) plus a body used as the system
@@ -31,6 +32,7 @@ pub(crate) use organization::{
 
 const MAX_AGENT_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_AGENT_FILES: usize = 256;
+const MAX_DESKTOP_BUNDLED_AGENTS: usize = 64;
 const MAX_SCANNED_DIRECTORY_ENTRIES: usize = 1024;
 const MAX_AGENT_NAME_CHARS: usize = 256;
 const MAX_AGENT_DESCRIPTION_CHARS: usize = 4_096;
@@ -93,9 +95,10 @@ pub struct AgentEntry {
     /// Short description (frontmatter `description`).
     #[serde(default)]
     pub description: Option<String>,
-    /// Where the file lives: "user" (`~/.echo-agent/agents/`) or "project"
-    /// (`<cwd>/.echo-agent/agents/`).
+    /// Where the file lives: "user", "project", or "bundled".
     pub scope: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop_builtin: bool,
     /// Absolute path to the `.md` file.
     pub path: String,
     /// Full file contents (frontmatter + body), for the editor view.
@@ -110,6 +113,8 @@ pub struct AgentEntry {
     /// Used by the assistant card to show capability badges.
     #[serde(default)]
     pub model_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
 }
 
 /// Parsed YAML frontmatter (only the fields we display). Unknown keys are
@@ -124,6 +129,8 @@ struct AgentFrontmatter {
     avatar: Option<u32>,
     #[serde(default)]
     model_tags: Vec<String>,
+    #[serde(default)]
+    skills: Vec<String>,
 }
 
 fn user_agents_dir() -> PathBuf {
@@ -223,9 +230,11 @@ fn scan_dir_all(dir: &Path, scope: &str) -> Result<Vec<AgentEntry>, String> {
             name,
             description: fm.description.clone(),
             scope: scope.to_string(),
+            desktop_builtin: scope == "bundled",
             path: path.to_string_lossy().into_owned(),
             avatar: fm.avatar,
             model_tags: fm.model_tags.clone(),
+            skills: fm.skills,
             raw,
         });
     }
@@ -318,6 +327,7 @@ fn parse_frontmatter(raw: &str) -> AgentFrontmatter {
     if let Ok(definition) = echo_agent_core::AgentDefinition::parse(raw) {
         fm.name = Some(definition.name);
         fm.description = Some(definition.description);
+        fm.skills = definition.skills;
     }
     fm
 }
@@ -329,6 +339,8 @@ fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
         // Use exactly the runtime resolver, including project ancestors,
         // compatibility directories and built-in shadowing rules.
         let root = Path::new(cwd);
+        let desktop_root = echo_agent_core::discovery::desktop_capabilities_root()
+            .and_then(|root| root.join("agents").canonicalize().ok());
         for directory in echo_agent_core::discovery::agent_scan_directories(root) {
             scan_dir_all(&directory, "project")?;
         }
@@ -342,6 +354,10 @@ fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
                     Err(error) => return Some(Err(error)),
                 };
                 let fm = parse_frontmatter(&raw);
+                let desktop_builtin = desktop_root.as_ref().is_some_and(|root| {
+                    path.canonicalize()
+                        .is_ok_and(|path| path.parent() == Some(root.as_path()))
+                });
                 Some(Ok(AgentEntry {
                     name: entry.name,
                     description: Some(definition.description),
@@ -351,20 +367,47 @@ fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
                         _ => "bundled",
                     }
                     .into(),
+                    desktop_builtin,
                     path: path.to_string_lossy().into_owned(),
                     raw,
                     avatar: fm.avatar,
                     model_tags: fm.model_tags,
+                    skills: definition.skills,
                 }))
             })
-            .take(MAX_AGENT_FILES)
+            .take(MAX_AGENT_FILES + MAX_DESKTOP_BUNDLED_AGENTS)
             .collect();
     }
     let mut out = scan_dir(&user_agents_dir(), "user")?;
-    // Global management shows user definitions, independent of workspace overrides.
-    let mut seen = std::collections::HashSet::new();
+    if let Some(root) = echo_agent_core::discovery::desktop_capabilities_root() {
+        let bundled = scan_dir_all(&root.join("agents"), "bundled")?;
+        if !bundled.is_empty() {
+            let effective: std::collections::HashMap<_, _> =
+                echo_agent_core::discovery::discover_global_agents()
+                    .into_iter()
+                    .filter(|definition| {
+                        definition.scope == echo_agent_core::config::AgentScope::Bundled
+                    })
+                    .filter_map(|definition| {
+                        let path = definition.source_path?.canonicalize().ok()?;
+                        Some((definition.name, path))
+                    })
+                    .collect();
+            out.extend(
+                bundled
+                    .into_iter()
+                    .filter(|agent| {
+                        effective
+                            .get(&agent.name)
+                            .is_some_and(|path| path == Path::new(&agent.path))
+                    })
+                    .take(MAX_DESKTOP_BUNDLED_AGENTS),
+            );
+        }
+    }
+    // Global management shows definitions independent of workspace overrides.
+    let mut seen = HashSet::new();
     out.retain(|a| seen.insert(a.name.clone()));
-    out.truncate(MAX_AGENT_FILES);
     Ok(out)
 }
 
@@ -709,6 +752,43 @@ mod expert_capability_tests {
     const RAW: &str = "---\nname: Reviewer\ndescription: Interface review\nmodel: expert-model\nskills: [traceability]\ntools: [read_file]\ndisallowedTools: [shell]\ndiscoverSkills: false\nmcpServers: [repository]\nmcpInheritance: none\nfuture:\n  retained: true\n---\nReview with evidence.";
 
     #[test]
+    fn bundled_experts_reference_shipped_skill_packages() {
+        use echo_agent_tools::implementations::skills::{discovery, types::SkillScope};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/desktop-capabilities");
+        let packages = discovery::find_skill_paths(&root);
+        let skills = discovery::parse_skill_files(
+            packages
+                .iter()
+                .map(|path| (path.clone(), SkillScope::Bundled))
+                .collect(),
+        );
+        let skill_names: HashSet<_> = skills.iter().map(|skill| skill.name.as_str()).collect();
+        assert_eq!(packages.len(), skill_names.len());
+        assert!(skills.iter().all(|skill| skill.display_name.is_some()));
+        assert!(skill_names.contains("echo-meeting-minutes"));
+
+        let agents = scan_dir_all(&root.join("agents"), "bundled").unwrap();
+        assert_eq!(agents.len(), 50);
+        let mut referenced = 0;
+        for agent in agents {
+            let definition = echo_agent_core::AgentDefinition::parse(&agent.raw).unwrap();
+            assert!(!markdown_body(&agent.raw).is_empty());
+            assert_eq!(agent.skills, definition.skills);
+            for skill in &definition.skills {
+                assert!(definition.discover_skills);
+                assert!(
+                    skill_names.contains(skill.as_str()),
+                    "{}: {skill}",
+                    agent.name
+                );
+                referenced += 1;
+            }
+        }
+        assert!(referenced >= 30);
+    }
+
+    #[test]
     fn primary_and_group_profiles_use_the_same_capabilities_and_explicit_model_precedence() {
         let (primary, model) = resolve_profile(RAW, "project-model", None).unwrap();
         let (group, override_model) =
@@ -903,9 +983,11 @@ fn save_agent_with_registry_at(
         name: fm.name.unwrap_or_else(|| name.trim().to_string()),
         description: fm.description,
         scope: "user".into(),
+        desktop_builtin: false,
         path: path.to_string_lossy().into_owned(),
         avatar: fm.avatar,
         model_tags: fm.model_tags.clone(),
+        skills: fm.skills,
         raw,
     };
     trusted.insert(entry.name.clone());
@@ -1501,10 +1583,12 @@ mod tests {
             name: name.into(),
             description: None,
             scope: "user".into(),
+            desktop_builtin: false,
             path: "/managed/agent.md".into(),
             raw: "prompt".into(),
             avatar: None,
             model_tags: Vec::new(),
+            skills: Vec::new(),
         }])
         .unwrap();
         assert!(require_listed_local_expert(name, name, None).is_ok());

@@ -129,6 +129,8 @@ async fn resident_reload_child() {
         Ok("1")
     );
     let cwd = home.join("workspace");
+    let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/desktop-capabilities");
+    echo_agent_core::discovery::set_desktop_capabilities_root(resources.clone());
     let handle = crate::harness::agent_runtime::spawn_agent_runtime().unwrap();
     let run = async {
         let init = crate::harness::agent_runtime::initialize(&handle.tx)
@@ -170,6 +172,52 @@ async fn resident_reload_child() {
             .await
             .iter()
             .any(|name| name.trim_start_matches('/') == "reload-marker"));
+        let packaged = skills_list_with_tx(&handle.tx, Some(cwd.to_string_lossy().into_owned()))
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|skill| skill.name == "echo-presentation-outline")
+            .unwrap();
+        assert!(packaged.desktop_builtin);
+        assert_eq!(
+            packaged.qualified_name.as_deref(),
+            Some("bundled:echo-presentation-outline")
+        );
+        let raw = std::fs::read_to_string(resources.join("agents/演示表达专家.md")).unwrap();
+        let (profile, model) =
+            crate::agents_store::resolve_profile(&raw, "review/mock", None).unwrap();
+        let expert_id = uuid::Uuid::now_v7().to_string();
+        crate::harness::agent_runtime::new_desktop_session(
+            &handle.tx,
+            &expert_id,
+            &cwd,
+            Some(&model),
+            "default",
+            Some(&profile),
+        )
+        .await
+        .unwrap();
+        let history_dir =
+            echo_agent_runtime::session::persistence::find_session_dir_by_id(&expert_id).unwrap();
+        let system_prompt =
+            || std::fs::read_to_string(history_dir.join("system_prompt.txt")).unwrap();
+        assert!(system_prompt().contains("<skill name=\"echo-presentation-outline\""));
+        for enabled in [false, true] {
+            let _: serde_json::Value = call_ext(
+                &handle.tx,
+                "echo.agent/skills/toggle",
+                raw_params(&serde_json::json!({"name": "bundled:echo-presentation-outline", "enabled": enabled, "cwd": cwd})),
+            )
+            .await
+            .unwrap();
+            refresh_skills_with_tx(&handle.tx).await.unwrap();
+            let prompt = system_prompt();
+            assert_eq!(
+                prompt.contains("<skill name=\"echo-presentation-outline\""),
+                enabled
+            );
+            assert!(prompt.contains("你是 EchoAgent 的演示表达专家"));
+        }
         let skill = cwd.join(".agents/skills/reload-marker");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "---\nname: reload-marker\ndescription: Controlled reload marker\n---\nUse the synthetic marker.\n").unwrap();

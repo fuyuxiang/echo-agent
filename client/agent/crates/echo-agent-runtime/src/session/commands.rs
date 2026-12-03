@@ -843,7 +843,7 @@ pub enum SessionCommand {
     ReloadSkills,
     /// Acknowledge only after the actor applied its refreshed skill baseline.
     ReloadSkillsChecked {
-        respond_to: oneshot::Sender<usize>,
+        respond_to: oneshot::Sender<Result<usize, String>>,
     },
     /// Dispatch session_start hook using the actor's loaded HookRegistry.
     DispatchSessionStartHook {

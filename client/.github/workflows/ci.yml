@@ -236,6 +236,8 @@ jobs:
             command: node scripts/validate-design-system.mjs
           - suite: select
             command: pnpm test:ui:select
+          - suite: capability-catalog
+            command: pnpm test:ui:capability-catalog
           - suite: themes
             command: pnpm test:ui:theme-states
           - suite: theme-lifecycle

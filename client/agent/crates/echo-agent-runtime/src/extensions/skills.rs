@@ -5,6 +5,7 @@ use crate::util::config as cli_config;
 use echo_agent_core::prompt::skills::{
     CompatConfig, SkillInfo, SkillsConfig, list_skills_with_plugins,
 };
+use echo_agent_tools::implementations::skills::skill::format_skill_name;
 
 use super::ExtResult;
 
@@ -14,6 +15,23 @@ use super::ExtResult;
 struct CwdParams {
     #[serde(default)]
     cwd: Option<String>,
+}
+
+fn set_skill_preference(config: &mut SkillsConfig, name: &str, bare_name: &str, enabled: bool) {
+    let qualified = name != bare_name;
+    let targets = |entry: &String| {
+        entry == name
+            || (!qualified && entry.rsplit_once(':').is_some_and(|(_, tail)| tail == name))
+    };
+    config.enabled_overrides.retain(|entry| !targets(entry));
+    if enabled {
+        config.disabled.retain(|entry| !targets(entry));
+        if qualified && config.disabled.iter().any(|entry| entry == bare_name) {
+            config.enabled_overrides.push(name.to_owned());
+        }
+    } else if !config.disabled.iter().any(|entry| entry == name) {
+        config.disabled.push(name.to_owned());
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -502,21 +520,20 @@ pub async fn handle(
 
             // Validate the skill name exists before modifying config.
             let current_skills = reload_skills(cwd, plugin_registry, compat).await;
-            if !current_skills.iter().any(|s| s.name == req.name) {
+            let Some(selected) = current_skills
+                .iter()
+                .find(|skill| format_skill_name(skill) == req.name)
+                .or_else(|| current_skills.iter().find(|skill| skill.name == req.name))
+            else {
                 return super::to_ext_response(Err::<SkillsListResponse, _>(anyhow::anyhow!(
                     "Skill '{}' not found",
                     req.name
                 )));
-            }
+            };
 
-            let name = req.name.clone();
-            let enabled = req.enabled;
+            let bare_name = selected.name.clone();
             if let Err(e) = cli_config::update_config(|cfg| {
-                if enabled {
-                    cfg.skills.disabled.retain(|d| d != &name);
-                } else if !cfg.skills.disabled.contains(&name) {
-                    cfg.skills.disabled.push(name.clone());
-                }
+                set_skill_preference(&mut cfg.skills, &req.name, &bare_name, req.enabled);
             })
             .await
             {
@@ -528,12 +545,10 @@ pub async fn handle(
             // Re-apply disabled marking against the already-loaded skills
             // to reflect the config change without a second full discovery.
             let config = cli_config::load_config().await.skills;
-            let disabled_set: std::collections::HashSet<&str> =
-                config.disabled.iter().map(|s| s.as_str()).collect();
             let skills: Vec<SkillInfo> = current_skills
                 .into_iter()
                 .map(|mut s| {
-                    s.enabled = !disabled_set.contains(s.name.as_str());
+                    s.enabled = config.skill_is_enabled(&s);
                     s
                 })
                 .collect();
@@ -547,6 +562,22 @@ pub async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qualified_toggle_does_not_reenable_other_sources_with_the_same_name() {
+        let mut config = SkillsConfig {
+            disabled: vec!["deploy".to_owned()],
+            ..Default::default()
+        };
+        set_skill_preference(&mut config, "my-plugin:deploy", "deploy", true);
+        assert_eq!(config.disabled, ["deploy"]);
+        assert_eq!(config.enabled_overrides, ["my-plugin:deploy"]);
+        set_skill_preference(&mut config, "my-plugin:deploy", "deploy", false);
+        assert!(config.enabled_overrides.is_empty());
+        assert_eq!(config.disabled, ["deploy", "my-plugin:deploy"]);
+        set_skill_preference(&mut config, "deploy", "deploy", true);
+        assert!(config.disabled.is_empty());
+    }
 
     #[test]
     fn test_add_request_with_cwd() {

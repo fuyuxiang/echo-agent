@@ -38,6 +38,10 @@ pub struct SkillsConfig {
     #[serde(default)]
     pub disabled: Vec<String>,
 
+    /// Qualified exceptions to older name-wide disables.
+    #[serde(default)]
+    pub enabled_overrides: Vec<String>,
+
     /// Launcher-injected server-synced skill dirs (tagged `Server` scope).
     #[serde(default)]
     pub server_skill_dirs: Vec<String>,
@@ -50,6 +54,18 @@ pub struct SkillsConfig {
     /// Launcher-injected platform bundled skill dirs (tagged `Bundled` scope).
     #[serde(default)]
     pub bundled_skill_dirs: Vec<String>,
+}
+
+impl SkillsConfig {
+    /// Organization-enforced Skills always remain enabled.
+    pub fn skill_is_enabled(&self, skill: &SkillInfo) -> bool {
+        if self.server_enforced_skill_names.contains(&skill.name) {
+            return true;
+        }
+        let qualified = echo_agent_tools::implementations::skills::skill::format_skill_name(skill);
+        !self.disabled.contains(&qualified)
+            && (!self.disabled.contains(&skill.name) || self.enabled_overrides.contains(&qualified))
+    }
 }
 
 /// List all discovered skills with their metadata.
@@ -129,6 +145,14 @@ pub async fn list_skills_with_plugins(
         &config.bundled_skill_dirs,
         SkillScope::Bundled,
     ));
+    if let Some(root) = crate::discovery::desktop_capabilities_root() {
+        skills.extend(parse_skill_files(
+            find_skill_paths(root)
+                .into_iter()
+                .map(|path| (path, SkillScope::Bundled))
+                .collect(),
+        ));
+    }
 
     let mut skills = filter_skills(skills, &config.ignore);
     skills.sort_by_key(|s| s.scope);
@@ -144,18 +168,8 @@ pub async fn list_skills_with_plugins(
     // Mark disabled skills. Disabled skills remain in the list (unlike
     // `ignore` which hides them) but are excluded from the system prompt
     // and skill tool invocation.
-    if !config.disabled.is_empty() {
-        let disabled_set: HashSet<&str> = config.disabled.iter().map(|s| s.as_str()).collect();
-        for skill in &mut merged {
-            if disabled_set.contains(skill.name.as_str())
-                && !config
-                    .server_enforced_skill_names
-                    .iter()
-                    .any(|name| name == &skill.name)
-            {
-                skill.enabled = false;
-            }
-        }
+    for skill in &mut merged {
+        skill.enabled = config.skill_is_enabled(skill);
     }
 
     merged
@@ -750,20 +764,108 @@ pub(crate) fn format_skills_for_injection(skills: &[SkillInfo]) -> String {
     format!("\n\n{}\n\n", parts.join("\n\n"))
 }
 
+const PRELOADED_START: &str = "<echoagent_preloaded_skills>";
+const PRELOADED_END: &str = "</echoagent_preloaded_skills>";
+
+pub(crate) fn prompt_body_with_preloaded_skills(
+    definition: &crate::AgentDefinition,
+    skills: &[SkillInfo],
+) -> Option<String> {
+    if definition.skills.is_empty() {
+        return definition.prompt_body.clone();
+    }
+    let body = format_skills_for_injection(skills)
+        .replace(PRELOADED_START, "&lt;echoagent_preloaded_skills&gt;")
+        .replace(PRELOADED_END, "&lt;/echoagent_preloaded_skills&gt;");
+    Some(format!(
+        "{PRELOADED_START}{body}{PRELOADED_END}\n\n{}",
+        definition.prompt_body.as_deref().unwrap_or_default()
+    ))
+}
+
+fn preloaded_prompt_range(prompt: &str) -> Option<std::ops::Range<usize>> {
+    let start = prompt.find(PRELOADED_START)?;
+    let end = start + prompt[start..].find(PRELOADED_END)? + PRELOADED_END.len();
+    Some(start..end)
+}
+
+/// Refresh only the runtime-owned skill section in an existing system prompt.
+/// Older sessions stored consecutive skill envelopes without a section wrapper.
+pub fn reconcile_preloaded_skill_prompt(
+    current: &str,
+    rebuilt: &str,
+    names: &[String],
+) -> Option<String> {
+    let replacement = &rebuilt[preloaded_prompt_range(rebuilt)?];
+    let range = preloaded_prompt_range(current).or_else(|| {
+        static LEGACY_SKILL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"(?ms)^<skill name="([^"\n]+)" description="[^\n]*" path="[^\n]*">\r?\n.*?^</skill>"#)
+                .expect("valid legacy preloaded skill envelope")
+        });
+        let mut range: Option<std::ops::Range<usize>> = None;
+        for captures in LEGACY_SKILL.captures_iter(current) {
+            let name = captures.get(1)?.as_str();
+            if !names.iter().any(|configured| {
+                configured
+                    .rsplit(':')
+                    .next()
+                    .is_some_and(|configured| configured.eq_ignore_ascii_case(name))
+            }) {
+                continue;
+            }
+            let next = captures.get(0)?.range();
+            match range.as_mut() {
+                Some(range) if current[range.end..next.start].trim().is_empty() => {
+                    range.end = next.end;
+                }
+                Some(_) => break,
+                None => range = Some(next),
+            }
+        }
+        range
+    })?;
+    if &current[range.clone()] == replacement {
+        return None;
+    }
+    let mut updated = current.to_owned();
+    updated.replace_range(range, replacement);
+    Some(updated)
+}
+
 /// Resolve agent definition `skills:` names to SkillInfo with body populated.
-pub(crate) async fn resolve_preloaded_skills(
+pub async fn resolve_preloaded_skills(
     names: &[String],
     discovered: &[SkillInfo],
 ) -> Vec<SkillInfo> {
     let mut result = Vec::new();
 
     for name in names {
-        // Find matching skill (case-insensitive name match, also try qualified name)
-        let skill = discovered.iter().find(|s| {
-            s.name.eq_ignore_ascii_case(name)
-                || echo_agent_tools::implementations::skills::skill::format_skill_name(s)
+        // Keep qualified names authoritative and accept legacy path references
+        // only when they identify a currently discovered package.
+        let skill = discovered
+            .iter()
+            .find(|s| {
+                echo_agent_tools::implementations::skills::skill::format_skill_name(s)
                     .eq_ignore_ascii_case(name)
-        });
+            })
+            .or_else(|| {
+                discovered
+                    .iter()
+                    .find(|s| s.name.eq_ignore_ascii_case(name))
+            })
+            .or_else(|| {
+                let reference = Path::new(name);
+                if !reference.is_absolute() {
+                    return None;
+                }
+                let reference = dunce::canonicalize(reference).ok()?;
+                let directory = reference.is_dir();
+                discovered.iter().find(|s| {
+                    dunce::canonicalize(&s.path).is_ok_and(|path| {
+                        path == reference || (directory && path.parent() == Some(reference.as_path()))
+                    })
+                })
+            });
 
         let Some(skill) = skill else {
             tracing::warn!(
@@ -772,6 +874,9 @@ pub(crate) async fn resolve_preloaded_skills(
             );
             continue;
         };
+        if !skill.enabled {
+            continue;
+        }
 
         // Load the skill with body content
         match echo_agent_tools::implementations::skills::skill::load_skill_with_body(skill).await {
@@ -806,6 +911,41 @@ mod tests {
             "---\nname: {name}\ndescription: A test skill called {name}\n---\n\nSkill body here.\n"
         );
         fs::write(dir.join("SKILL.md"), content).unwrap();
+    }
+
+    #[test]
+    fn preloaded_skill_reconciliation_preserves_session_instructions_and_migrates_legacy() {
+        let names = vec!["bundled:slide-outline".into()];
+        let legacy = "Existing system\n\n<skill name=\"slide-outline\" description=\"Outline\" path=\"/skills/SKILL.md\">\nOld outline body.\n</skill>\n\nExpert instructions";
+        let disabled =
+            format!("New base\n\n{PRELOADED_START}{PRELOADED_END}\n\nNew expert instructions");
+        let current = reconcile_preloaded_skill_prompt(legacy, &disabled, &names).unwrap();
+        assert_eq!(
+            current,
+            format!("Existing system\n\n{PRELOADED_START}{PRELOADED_END}\n\nExpert instructions")
+        );
+        assert!(reconcile_preloaded_skill_prompt(&current, &disabled, &names).is_none());
+        let enabled = format!("{PRELOADED_START}\nNew outline body.\n{PRELOADED_END}");
+        let updated = reconcile_preloaded_skill_prompt(&current, &enabled, &names).unwrap();
+        assert_eq!(
+            updated,
+            format!("Existing system\n\n{enabled}\n\nExpert instructions")
+        );
+        assert!(
+            reconcile_preloaded_skill_prompt("Client prompt override", &enabled, &names).is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn disabled_bundled_skill_is_not_loaded_by_an_expert() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("test-bundled-skill");
+        write_skill_md(&dir, "test-bundled-skill");
+        let mut skills = parse_skill_files(vec![(dir.join("SKILL.md"), SkillScope::Bundled)]);
+        let names = vec!["test-bundled-skill".to_string()];
+        assert_eq!(resolve_preloaded_skills(&names, &skills).await.len(), 1);
+        skills[0].enabled = false;
+        assert!(resolve_preloaded_skills(&names, &skills).await.is_empty());
     }
 
     // ── Server-synced skills (injected server_skill_dirs) ────────────────
@@ -862,6 +1002,7 @@ mod tests {
 
         let config = SkillsConfig {
             disabled: vec!["policy".into()],
+            enabled_overrides: vec![],
             server_skill_dirs: vec![server.path().to_string_lossy().into_owned()],
             server_enforced_skill_names: vec!["policy".into()],
             ..Default::default()
@@ -1918,6 +2059,7 @@ mod tests {
             paths: vec![custom_dir.to_str().unwrap().to_string()],
             ignore: vec![],
             disabled: vec![],
+            enabled_overrides: vec![],
             server_skill_dirs: vec![],
             server_enforced_skill_names: vec![],
             bundled_skill_dirs: vec![],
@@ -1952,6 +2094,7 @@ mod tests {
             paths: vec![custom_dir.to_str().unwrap().to_string()],
             ignore: vec![unwanted_path.to_str().unwrap().to_string()],
             disabled: vec![],
+            enabled_overrides: vec![],
             server_skill_dirs: vec![],
             server_enforced_skill_names: vec![],
             bundled_skill_dirs: vec![],
@@ -1996,6 +2139,7 @@ mod tests {
             ],
             ignore: vec![],
             disabled: vec![],
+            enabled_overrides: vec![],
             server_skill_dirs: vec![],
             server_enforced_skill_names: vec![],
             bundled_skill_dirs: vec![],
@@ -2123,6 +2267,7 @@ mod tests {
                     .to_string(),
             ],
             disabled: vec![],
+            enabled_overrides: vec![],
             server_skill_dirs: vec![],
             server_enforced_skill_names: vec![],
             bundled_skill_dirs: vec![],
@@ -2176,6 +2321,7 @@ mod tests {
             paths: vec![],
             ignore: vec![],
             disabled: vec!["commit".to_string()],
+            enabled_overrides: vec![],
             server_skill_dirs: vec![],
             server_enforced_skill_names: vec![],
             bundled_skill_dirs: vec![],
@@ -2221,6 +2367,7 @@ mod tests {
             paths: vec![],
             ignore: vec![],
             disabled: vec![],
+            enabled_overrides: vec![],
             server_skill_dirs: vec![],
             server_enforced_skill_names: vec![],
             bundled_skill_dirs: vec![],

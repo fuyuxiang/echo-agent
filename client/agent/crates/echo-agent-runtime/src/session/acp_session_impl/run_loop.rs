@@ -582,7 +582,7 @@ pub(super) async fn run_session(
                 watcher.refresh_new_dirs();
                 match change {
                     crate::config::watcher::DiscoveryChange::Skills => {
-                        session.reload_skills_from_disk().await;
+                        let _ = session.event_tx.send(SessionEvent::ReloadDiscoveredSkills);
                     }
                     crate::config::watcher::DiscoveryChange::Workflows => {
                         session.send_available_commands_update().await;
@@ -833,6 +833,11 @@ pub(super) async fn run_session(
                                 // Always ack (independent of whether anything was buffered).
                                 if let Some(tx) = respond_to {
                                     let _ = tx.send(());
+                                }
+                            }
+                            SessionEvent::ReloadDiscoveredSkills => {
+                                if let Err(error) = session.reload_skills_from_disk().await {
+                                    tracing::warn!(%error, "workspace skill reload failed");
                                 }
                             }
                         }
@@ -2233,11 +2238,13 @@ pub(super) async fn run_session(
                             });
                         }
                         SessionCommand::ReloadSkills => {
-                            session.reload_skills_from_disk().await;
+                            if let Err(error) = session.reload_skills_from_disk().await {
+                                tracing::warn!(%error, "session skill reload failed");
+                            }
                         }
                         SessionCommand::ReloadSkillsChecked { respond_to } => {
-                            let count = session.reload_skills_from_disk().await;
-                            let _ = respond_to.send(count);
+                            let result = session.reload_skills_from_disk().await;
+                            let _ = respond_to.send(result);
                         }
                         SessionCommand::DispatchSessionStartHook { source } => {
                             let envelope = session.fire_hook(

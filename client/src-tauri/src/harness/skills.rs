@@ -17,7 +17,7 @@ use echo_agent_tools::implementations::skills::capability::{
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::State;
 
@@ -141,6 +141,10 @@ fn command_cwd(
 #[serde(rename_all = "camelCase")]
 pub struct SkillInfo {
     pub name: String,
+    #[serde(default, alias = "plugin_name", skip_serializing)]
+    plugin_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualified_name: Option<String>,
     // Runtime SkillInfo itself uses snake_case even though the extension
     // response wrapper uses camelCase. Accept both wire generations.
     #[serde(default, alias = "display_name")]
@@ -161,6 +165,8 @@ pub struct SkillInfo {
     /// True for packages copied into and owned by EchoAgent's local installer.
     #[serde(default)]
     pub managed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop_builtin: bool,
     /// True for a signed package synchronized from echo-agent-server. Kept
     /// separate from `managed`, which means the local package installer owns
     /// the directory and may safely uninstall it.
@@ -196,6 +202,46 @@ pub struct SkillInfo {
     /// optional echo.skill.json package contract.
     #[serde(default)]
     pub capability: Option<SkillCapabilityReport>,
+}
+
+impl SkillInfo {
+    fn runtime_name(&self) -> String {
+        match self.plugin_name.as_deref().or(self.scope.as_deref()) {
+            Some(namespace) => format!("{namespace}:{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+pub(crate) fn is_desktop_builtin_path(path: &Path) -> bool {
+    echo_agent_core::discovery::desktop_capabilities_root()
+        .and_then(|root| root.join("skills").canonicalize().ok())
+        .zip(path.canonicalize().ok())
+        .is_some_and(|(root, path)| path.starts_with(root))
+}
+
+fn preview_skill_markdown(path: &Path) -> Result<String, String> {
+    const PREVIEW_BYTES: usize = 64 * 1024;
+    let metadata =
+        std::fs::symlink_metadata(path).map_err(|error| format!("读取技能说明失败：{error}"))?;
+    let file = if metadata.is_dir() {
+        path.join("SKILL.md")
+    } else if metadata.is_file()
+        && path
+            .extension()
+            .is_some_and(|value| value.eq_ignore_ascii_case("md"))
+    {
+        path.to_path_buf()
+    } else {
+        return Err("技能说明必须是普通 Markdown 文件".into());
+    };
+    let bytes = crate::shell_fs::read_regular_file_prefix(&file, PREVIEW_BYTES as u64 + 1)?;
+    let truncated = bytes.len() > PREVIEW_BYTES;
+    let mut text = String::from_utf8_lossy(&bytes[..bytes.len().min(PREVIEW_BYTES)]).into_owned();
+    if truncated {
+        text.push_str("\n\n…（仅预览前 64 KB）");
+    }
+    Ok(text)
 }
 
 /// Generic list shape returned by `echo.agent/skills/list` and `echo.agent/skills/config`:
@@ -249,6 +295,69 @@ pub async fn skills_list(
         }
     }
     Ok(skills)
+}
+
+/// Read the instruction file of a Skill currently available to this workspace.
+/// The renderer supplies an identity, and the Runtime supplies the file path.
+#[tauri::command]
+pub async fn skills_preview(
+    state: State<'_, HarnessState>,
+    access: State<'_, crate::shell_fs::FilesystemAccess>,
+    name: String,
+    cwd: Option<String>,
+) -> Result<String, String> {
+    let generation = state
+        .init_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    let tx = state
+        .tx
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("agent not initialized")?;
+    let cwd = command_cwd(&state, &access, cwd)?;
+    let (skills, _) = skills_config_with_tx(&tx, Some(cwd)).await?;
+    if !state.is_current_generation(generation) || !state.is_runtime_current(&tx) {
+        return Err("执行环境已切换，请重新打开技能详情".into());
+    }
+    let skill = skills
+        .iter()
+        .find(|skill| skill.runtime_name() == name)
+        .or_else(|| skills.iter().find(|skill| skill.name == name))
+        .ok_or("当前工作区没有找到技能说明，请刷新列表")?;
+    let path = skill
+        .path
+        .as_deref()
+        .map(PathBuf::from)
+        .ok_or("当前工作区没有找到技能说明，请刷新列表")?;
+    if !path.is_absolute() {
+        return Err("技能说明路径无效，请刷新列表".into());
+    }
+    let server_path = (skill.scope.as_deref() == Some("server")).then(|| path.clone());
+    if server_path.as_ref().is_some_and(|path| {
+        crate::org::canonical_org_managed_skill_directory(&path.to_string_lossy()).is_none()
+    }) {
+        return Err("组织技能已不可用，请重新同步".into());
+    }
+    if matches!(skill.scope.as_deref(), Some("local" | "repo")) {
+        if path.is_dir() {
+            access.require_workspace(&path.to_string_lossy())?;
+        } else {
+            access.require_authorized_file(&path)?;
+        }
+    }
+    let preview = tauri::async_runtime::spawn_blocking(move || preview_skill_markdown(&path))
+        .await
+        .map_err(|error| format!("读取技能说明失败：{error}"))??;
+    if !state.is_current_generation(generation) || !state.is_runtime_current(&tx) {
+        return Err("执行环境已切换，请重新打开技能详情".into());
+    }
+    if server_path.as_ref().is_some_and(|path| {
+        crate::org::canonical_org_managed_skill_directory(&path.to_string_lossy()).is_none()
+    }) {
+        return Err("组织技能已不可用，请重新同步".into());
+    }
+    Ok(preview)
 }
 
 pub(crate) async fn skills_config_with_tx(
@@ -305,7 +414,10 @@ pub async fn skills_list_with_tx(
     Ok(skills
         .into_iter()
         .map(|mut skill| {
+            skill.qualified_name = Some(skill.runtime_name());
             if let Some(path) = skill.path.clone() {
+                skill.desktop_builtin = skill.scope.as_deref() == Some("bundled")
+                    && is_desktop_builtin_path(Path::new(&path));
                 if let Some((_, meta)) = organization_metadata
                     .iter()
                     .find(|(root, _)| Path::new(&path).starts_with(root))
@@ -424,6 +536,7 @@ mod tests {
                 "display_name": "Deploy Service",
                 "description": "Deploy safely",
                 "scope": "user",
+                "plugin_name": "my-plugin",
                 "enabled": true,
                 "user_invocable": false,
                 "path": "/tmp/skills/deploy/SKILL.md",
@@ -439,7 +552,33 @@ mod tests {
         assert_eq!(skills[0].display_name.as_deref(), Some("Deploy Service"));
         assert_eq!(skills[0].user_invocable, Some(false));
         assert_eq!(skills[0].when_to_use.as_deref(), Some("release requests"));
+        assert_eq!(skills[0].runtime_name(), "my-plugin:deploy");
         assert!(skills[0].capability.is_none());
+    }
+
+    #[test]
+    fn installed_package_preview_reads_only_its_skill_document() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("installed");
+        std::fs::create_dir(&package).unwrap();
+        let instructions = package.join("SKILL.md");
+        std::fs::write(&instructions, "# Installed Skill\n\nPreview body.").unwrap();
+        assert_eq!(
+            preview_skill_markdown(&package).unwrap(),
+            "# Installed Skill\n\nPreview body."
+        );
+        assert_eq!(
+            preview_skill_markdown(&instructions).unwrap(),
+            "# Installed Skill\n\nPreview body."
+        );
+        std::fs::write(package.join("other.txt"), "another file").unwrap();
+        assert!(preview_skill_markdown(&package.join("other.txt")).is_err());
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&instructions).unwrap();
+            std::os::unix::fs::symlink(package.join("other.txt"), instructions).unwrap();
+            assert!(preview_skill_markdown(&package).is_err());
+        }
     }
 
     #[test]
