@@ -740,10 +740,12 @@ export function ProjectDetailView({
               focusMessageId={focusMessage} onOpenTask={openTask} onOpenMessage={conversation.findMessage} onOpenReference={openChatReference}
               onAddExpert={!chatSharedId || workspace.snapshot?.role === "admin" ? () => setContextOpen(true) : undefined}
               hasOlder={conversation.hasOlder} onLoadOlder={conversation.loadOlder} pendingReplies={conversation.pendingReplies}
+              collaborationEnabled={!chatSharedId && conversation.experts.filter(expert => expert.mode !== "paused").length >= 2}
+              collaborationFailures={conversation.replyFailures} onRetryCollaboration={retryChatReply}
               onReadLatest={chatSharedId && capability?.unread ? conversation.markRead : undefined}
               loading={conversation.loading} error={conversation.error} onRetry={() => void conversation.refresh()}
             />}
-            {conversationEnabled && canSendChat && conversation.replyFailures?.map(failure => <p key={failure.messageId} className="project-inline-error" role="status">
+            {conversationEnabled && canSendChat && conversation.replyFailures?.filter(failure => !conversation.messages.some(message => message.id === failure.messageId && message.collaboration)).map(failure => <p key={failure.messageId} className="project-inline-error" role="status">
               {failure.error ?? "有专家回复未完成。"}<button type="button" className="pd-btn pd-btn--small" onClick={() => {
                 if (failure.uncertain) requestConfirmation({ title: "重新生成这条回复？", description: "请先查看原讨论。确认后 Echo 或专家将重新生成只读回复。", confirmLabel: "重新生成", action: () => retryChatReply(failure.messageId) });
                 else void retryChatReply(failure.messageId).catch(error => onToast?.(friendlyError(error)));

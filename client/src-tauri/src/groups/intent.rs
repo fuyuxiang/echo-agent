@@ -1,7 +1,7 @@
 use regex::Regex;
 use std::sync::OnceLock;
 
-pub(super) fn discussion_only_request(text: &str) -> bool {
+pub(crate) fn discussion_only_request(text: &str) -> bool {
     struct Rules {
         code: Regex,
         mentions: Regex,

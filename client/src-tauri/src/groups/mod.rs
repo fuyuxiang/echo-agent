@@ -10,7 +10,7 @@ mod runtime;
 mod store;
 #[cfg(test)]
 mod tests;
-use intent::discussion_only_request;
+pub(crate) use intent::discussion_only_request;
 pub use model::*;
 pub(crate) use permissions::set_permission_mode;
 use serde::Deserialize;
@@ -136,13 +136,28 @@ pub async fn group_create(
     state: State<'_, crate::harness::state::HarnessState>,
     input: CreateInput,
 ) -> Result<Group, String> {
+    let (group, is_new) = prepare_group(&app, &state, input, None).await?;
+    if !is_new {
+        return Ok(group);
+    }
+    let group = db()?.create(&group)?;
+    changed(&group.id);
+    Ok(group)
+}
+
+async fn prepare_group(
+    app: &tauri::AppHandle,
+    state: &crate::harness::state::HarnessState,
+    input: CreateInput,
+    project_experts: Option<&std::collections::HashMap<String, String>>,
+) -> Result<(Group, bool), String> {
     let project_binding = if let Some(project_id) = &input.project_id {
         let generation = input
             .expected_organization_generation
             .ok_or("项目账号信息缺失，请重新打开项目")?;
-        crate::org::require_project_account_generation(&app, generation).await?;
-        let mut binding = crate::org::authorize_project(&app, project_id).await?;
-        crate::org::require_project_account_generation(&app, generation).await?;
+        crate::org::require_project_account_generation(app, generation).await?;
+        let mut binding = crate::org::authorize_project(app, project_id).await?;
+        crate::org::require_project_account_generation(app, generation).await?;
         if let Some(task_id) = &input.project_task_id {
             uuid::Uuid::parse_str(task_id).map_err(|_| "项目工作项 ID 无效")?;
         }
@@ -185,11 +200,15 @@ pub async fn group_create(
         input.source_session_id.as_deref(),
         input.source_team_id.as_deref(),
     )? {
-        return Ok(existing);
+        return Ok((existing, false));
     }
-    crate::harness::commands::ensure_runtime_ready(&app, &state, Some(&input.model_id)).await?;
+    crate::harness::commands::ensure_runtime_ready(app, state, Some(&input.model_id)).await?;
     crate::harness::policy::require_model(&input.model_id)?;
-    let definitions = crate::agents_store::team_agents()?;
+    let definitions = if project_experts.is_none() {
+        crate::agents_store::team_agents()?
+    } else {
+        Vec::new()
+    };
     let name = text(&input.name, 80, "专家团名称")?;
     let goal = input.goal.unwrap_or_default();
     if goal.chars().count() > 4096 {
@@ -232,12 +251,13 @@ pub async fn group_create(
         if !names.insert(expert.clone()) {
             return Err("不能重复添加同一专家".into());
         }
-        let def = definitions
-            .iter()
-            .find(|d| d.name == expert)
+        let def = definitions.iter().find(|d| d.name == expert);
+        let raw = project_experts
+            .and_then(|profiles| profiles.get(&expert))
+            .or_else(|| def.map(|agent| &agent.raw))
             .ok_or_else(|| format!("本地专家“{expert}”不存在"))?;
         let (profile, effective_model) = crate::agents_store::resolve_profile(
-            &def.raw,
+            raw,
             &input.model_id,
             input
                 .models
@@ -245,8 +265,7 @@ pub async fn group_create(
                 .and_then(|models| models.get(&expert))
                 .map(String::as_str),
         )?;
-        crate::harness::commands::ensure_runtime_ready(&app, &state, Some(&effective_model))
-            .await?;
+        crate::harness::commands::ensure_runtime_ready(app, state, Some(&effective_model)).await?;
         crate::harness::policy::require_model(&effective_model)?;
         let role = input
             .roles
@@ -259,7 +278,7 @@ pub async fn group_create(
                     .and_then(|t| t.roles.get(&expert))
                     .cloned()
             })
-            .or_else(|| def.description.clone())
+            .or_else(|| def.and_then(|agent| agent.description.clone()))
             .unwrap_or_default();
         if role.chars().count() > 1000 {
             return Err("成员职责不能超过 1000 字".into());
@@ -333,9 +352,55 @@ pub async fn group_create(
             g.post(None, "reference", reference, None);
         }
     }
-    let g = db()?.create(&g)?;
-    changed(&g.id);
-    Ok(g)
+    Ok((g, true))
+}
+
+pub(crate) async fn prepare_project_group(
+    app: &tauri::AppHandle,
+    input: CreateInput,
+    experts: &std::collections::HashMap<String, String>,
+) -> Result<(Group, bool), String> {
+    let state = app.state::<crate::harness::state::HarnessState>();
+    prepare_group(app, &state, input, Some(experts)).await
+}
+
+/// Persist the group and initial work together, before any member can run.
+/// The caller checks its project message while holding its write lock.
+pub(crate) fn admit_project_group(
+    app: &tauri::AppHandle,
+    mut group: Group,
+    is_new: bool,
+    request: &SendInput,
+) -> Result<bool, String> {
+    if group
+        .messages
+        .iter()
+        .any(|message| message.id == request.id)
+    {
+        return Ok(false);
+    }
+    if !is_new {
+        return Err("项目消息与现有协作记录不匹配".into());
+    }
+    let filesystem = app.state::<crate::shell_fs::FilesystemAccess>();
+    let root = filesystem.require_workspace(&group.cwd)?;
+    crate::legacy_workspace::ensure_workspace_available(&root)?;
+    send(&mut group, request)?;
+    validate_send_attachments(&group, &request.id, &filesystem)?;
+    let saved = db()?.create(&group)?;
+    if !saved
+        .messages
+        .iter()
+        .any(|message| message.id == request.id)
+    {
+        return Err("项目消息与现有协作记录不匹配".into());
+    }
+    Ok(true)
+}
+
+pub(crate) fn kick_project_group(app: tauri::AppHandle, group_id: String) {
+    changed(&group_id);
+    runtime::kick(app, group_id);
 }
 
 #[tauri::command]

@@ -214,7 +214,8 @@ try {
     await checkPlans(page,address(server),scenario);
     assert.deepEqual(errors,[],`${scenario}: browser errors`);
     // Group list is rendered by the existing IPC-isolated production fixture.
-    await page.goto(`${address(groupServer)}/__ui-review?theme=${theme}&groupShell=1`,{waitUntil:"networkidle"});
+    const groupUrl = `${address(groupServer)}/__ui-review?theme=${theme}&groupShell=1`;
+    await page.goto(groupUrl,{waitUntil:"networkidle"});
     await page.getByRole("heading",{name:"专家团",exact:true}).waitFor();
     await inspect(page,"groups",scenario,true);
     const search=page.getByRole("textbox",{name:"搜索专家团",exact:true});await search.focus();
@@ -224,7 +225,8 @@ try {
     const before=await page.locator(".capability-page__title").evaluate(e=>getComputedStyle(e).fontSize);
     await page.locator(".panel-navigation").getByRole("button",{name:"技能",exact:true}).click();
     await page.getByRole("heading",{name:"已安装技能",exact:true}).waitFor();
-    await page.locator(".panel-navigation").getByRole("button",{name:"专家团",exact:true}).click();
+    assert.equal(await page.locator(".panel-navigation").getByRole("button",{name:"专家团",exact:true}).count(),0);
+    await page.goto(groupUrl,{waitUntil:"networkidle"});
     await page.getByRole("heading",{name:"专家团",exact:true}).waitFor();
     assert.equal(await page.locator(".capability-page__title").evaluate(e=>getComputedStyle(e).fontSize),before);
     // Use the actual available pane width, including a maximum-width sidebar.

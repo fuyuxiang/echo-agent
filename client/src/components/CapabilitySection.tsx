@@ -1,12 +1,11 @@
 import type { ReactNode } from "react";
-import { UsersRound, Puzzle } from "lucide-react";
+import { Puzzle } from "lucide-react";
 import { ChevronLeftIcon, ExpertTabIcon, SkillTabIcon, ConnectorTabIcon } from "@/foundation/components/Icon/icons";
 import { ManagementToolbar, NestedPageChrome } from "./PageToolbar";
 import { CAPABILITY_NAV_ITEMS, CAPABILITY_SECTION_LABEL } from "@/lib/capability-navigation";
 
 const capabilityIcons = {
   "专家·技能·连接器": ExpertTabIcon,
-  专家团: UsersRound,
   技能: SkillTabIcon,
   连接器: ConnectorTabIcon,
   插件: Puzzle,

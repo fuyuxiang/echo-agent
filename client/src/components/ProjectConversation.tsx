@@ -4,6 +4,7 @@ import { atTokenAtCursor, replaceAtToken } from "@/lib/at-commands";
 import type { ProjectChatAuthor, ProjectChatComposition, ProjectChatDraft, ProjectChatMessage, ProjectChatReference } from "@/lib/project-conversation";
 import { ActionMenu } from "./ActionMenu";
 import { Button, IconButton } from "./Button";
+import { ProjectCollaboration } from "./ProjectCollaboration";
 import { Markdown } from "./Markdown";
 import { isNearScrollBottom, useStickToBottom } from "./use-stick-to-bottom";
 import "@/styles/project-conversation.css";
@@ -46,6 +47,9 @@ export interface ProjectConversationProps {
   hasOlder?: boolean;
   onLoadOlder?: () => Promise<void> | void;
   onReadLatest?: (sequence: number) => void;
+  collaborationEnabled?: boolean;
+  collaborationFailures?: { messageId: string; error?: string }[];
+  onRetryCollaboration?: (messageId: string) => Promise<void>;
 }
 
 const authorLabels = { human: "成员", expert: "专家", echo: "项目助手", system: "系统" };
@@ -123,7 +127,7 @@ function messageSummary(message: ProjectChatMessage) {
 export function ProjectConversation({ scopeKey, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
   composition, onDraftChange, onCompositionChange, onSend, onAskEcho, onAddExpert, onAddFiles, selectedAttachments = [], onRemoveAttachment, onOpenAttachment,
   onOpenReference, onProposeDecision, onCreateTask, onEditMessage, onRetractMessage, onOpenTask, onOpenMessage, focusMessageId, loading, error, onRetry,
-  pendingReplies = 0, hasOlder, onLoadOlder, onReadLatest }: ProjectConversationProps) {
+  pendingReplies = 0, hasOlder, onLoadOlder, onReadLatest, collaborationEnabled, collaborationFailures, onRetryCollaboration }: ProjectConversationProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composer = useRef<HTMLFormElement>(null);
   const menuId = useId();
@@ -446,6 +450,10 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
                     </Button>;
                   })}
                 </div>}
+                {message.collaboration && <ProjectCollaboration key={message.collaboration.groupId}
+                  messageId={message.id} link={message.collaboration}
+                  failure={collaborationFailures?.find(item => item.messageId === message.id)?.error}
+                  onRetry={message.retracted || !canSend ? undefined : onRetryCollaboration} />}
               </div>
             </article>
           </Fragment>;
@@ -476,7 +484,7 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
           {selectedAttachments.map(file => <div key={file.id}><Paperclip size={13} aria-hidden="true" /><span>{file.title}</span>{onRemoveAttachment && <IconButton label={`移除附件 ${file.title}`} disabled={pending} onClick={() => onRemoveAttachment(file.id)}><X size={14} aria-hidden="true" /></IconButton>}</div>)}
         </div>}
         <label className="project-conversation__sr" id={composerLabel} htmlFor={`${composerLabel}-field`}>项目消息</label>
-        <textarea id={`${composerLabel}-field`} ref={textarea} value={draft} rows={2} maxLength={MAX_MESSAGE_LENGTH} placeholder="输入消息，或用 @ 提及成员和专家"
+        <textarea id={`${composerLabel}-field`} ref={textarea} value={draft} rows={2} maxLength={MAX_MESSAGE_LENGTH} placeholder={collaborationEnabled ? "输入消息，或请几位专家分工执行" : "输入消息，或用 @ 提及成员和专家"}
           aria-autocomplete="list" aria-controls={options.length ? menuId : undefined} aria-activedescendant={options.length ? `${menuId}-${activeIndex}` : undefined}
           onChange={event => updateText(event.target.value, event.target.selectionStart)}
           onFocus={event => { setFocused(true); setCaret(event.target.selectionStart); }}

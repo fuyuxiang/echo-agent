@@ -1,8 +1,12 @@
 import { useState } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { readProjectChatComposition, type ProjectChatMessage } from "@/lib/project-conversation";
 import { ProjectConversation, type ProjectConversationProps } from "../ProjectConversation";
+import { ThemeProvider } from "../ThemeProvider";
+import * as groupClient from "@/features/groups/group-client";
+import { useGroupStore } from "@/features/groups/group-store";
+import { usePermissionStore } from "@/stores/permission-store";
 
 const members: ProjectConversationProps["members"] = [
   { id: "echo", name: "Echo", kind: "echo" },
@@ -20,6 +24,54 @@ function Conversation(props: Partial<ProjectConversationProps>) {
   return <ProjectConversation messages={[]} members={members} canSend onSend={vi.fn()} {...props}
     draft={draft} onDraftChange={setDraft} />;
 }
+
+it("shows the group approval and eventual result under the message that launched it", async () => {
+  const assignment: ProjectChatMessage = {
+    ...origin,
+    id: "assignment",
+    text: "让开发专家修复，让测试专家验证",
+    collaboration: { groupId: "project-group", state: "done" },
+  };
+  const expert = {
+    id: "dev", name: "开发专家", expert: "开发专家", role: "修复", modelId: "local/test",
+    sessionId: "dev-session", discussionSessionId: null, generation: 0,
+  };
+  const work = {
+    id: "work", rootId: assignment.id, parentId: null, continuationOf: null, memberId: expert.id,
+    prompt: "修复项目问题", status: "running", discussion: false, sessionId: expert.sessionId,
+    output: "", error: null, tokens: 0, createdAt: origin.createdAt,
+  };
+  const group: groupClient.Group = {
+    id: "project-group", name: "项目协作", goal: "", cwd: "/workspace", sourceSessionId: null, sourceTeamId: null,
+    coordinatorId: expert.id, members: [expert], messages: [], works: [work], decisions: [], archived: false,
+    pinned: false, paused: false, revision: 1, updatedAt: origin.createdAt,
+  };
+  const snapshot = vi.spyOn(groupClient, "groupSnapshot").mockResolvedValue(group);
+  const previousGroups = useGroupStore.getState().groups;
+  const previousPermissions = usePermissionStore.getState().queues;
+  try {
+    usePermissionStore.getState().request({
+      requestId: "group-permission", sessionId: "dev-session", toolCallId: "write", toolKind: "edit",
+      title: "更新项目文件", options: [{ optionId: "allow", kind: "allow", title: "允许" }],
+    });
+    render(<ThemeProvider><Conversation messages={[origin, assignment]} /></ThemeProvider>);
+    const card = within(screen.getByText(assignment.text).closest("article")!);
+    expect(await card.findByText("开发专家 需要你处理")).toBeVisible();
+    expect(card.getByRole("button", { name: "允许一次" })).toBeVisible();
+    expect(card.getByRole("button", { name: "停止协作" })).toBeVisible();
+    const complete = { ...group, revision: 2, works: [{ ...work, status: "completed", output: "修复已完成，验证通过。" }] };
+    snapshot.mockResolvedValue(complete);
+    act(() => { useGroupStore.setState({ groups: [complete] }); });
+    expect(await card.findByText("修复已完成，验证通过。")).toBeVisible();
+    expect(card.getByText("本次结论")).toBeVisible();
+  } finally {
+    snapshot.mockRestore();
+    act(() => {
+      useGroupStore.setState({ groups: previousGroups });
+      usePermissionStore.setState({ queues: previousPermissions });
+    });
+  }
+});
 
 it("routes a same-name expert through the selected stable identity and captures attachments", async () => {
   const onSend = vi.fn().mockResolvedValue(undefined);

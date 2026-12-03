@@ -1651,7 +1651,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     // Extension management uses the active Runtime session's trusted workspace
     // and broadcasts changes from it. Clearing that session on entry made all
     // install/source/toggle actions unreachable, even after opening a chat.
-    if (isCapabilityView(label)) {
+    if (label === "专家团" || isCapabilityView(label)) {
       return;
     }
     sessionsStore.getState().setCurrent(null);

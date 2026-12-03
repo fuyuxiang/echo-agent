@@ -8,6 +8,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 
+mod collaboration;
+
 const ECHO: &str = "echo";
 const USER: &str = "self";
 const PAGE_SIZE: usize = 100;
@@ -67,6 +69,8 @@ pub struct Message {
     attachments: Vec<Attachment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mention_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    collaboration: Option<collaboration::Link>,
 }
 
 fn first_revision() -> u32 {
@@ -596,6 +600,7 @@ fn migrate_legacy(connection: &mut Connection, project: &Value) -> Result<(), St
                 references: Vec::new(),
                 attachments: Vec::new(),
                 mention_ids: Vec::new(),
+                collaboration: None,
             },
             &message_id,
         )?;
@@ -625,6 +630,9 @@ fn read_page(connection: &Connection, before: Option<u64>) -> Result<Snapshot, S
     let has_older = messages.len() > PAGE_SIZE;
     messages.truncate(PAGE_SIZE);
     messages.reverse();
+    for message in &mut messages {
+        collaboration::read_state(connection, message)?;
+    }
     let pending_replies = connection
         .query_row(
             "SELECT COUNT(*) FROM replies WHERE state IN ('queued','running')",
@@ -812,6 +820,10 @@ fn add_message(
             title: asset["name"].as_str().unwrap_or("项目文档").into(),
         });
     }
+    let collaboration = collaboration::from_message(&input.text, &active);
+    if collaboration.is_some() && !allow_replies {
+        return Err("已达到本机 Token 限额，无法启动专家协作".into());
+    }
     let message = Message {
         id: id.clone(),
         sequence: 0,
@@ -825,10 +837,12 @@ fn add_message(
         references,
         attachments,
         mention_ids: input.mention_ids.clone(),
+        collaboration,
     };
     insert_message(&tx, &message, &id)?;
     if allow_replies
-        && (!input.mention_ids.is_empty()
+        && (message.collaboration.is_some()
+            || !input.mention_ids.is_empty()
             || (!input.text.is_empty() && input.references.is_empty())
                 && active
                     .iter()
@@ -2080,6 +2094,7 @@ fn save_answer(
                 references: references(context, answer.references),
                 attachments: Vec::new(),
                 mention_ids: Vec::new(),
+                collaboration: None,
             };
             insert_message(&tx, &message, &job.message_id)?;
             for source_id in &message_ids {
@@ -2320,6 +2335,10 @@ async fn infer(app: &AppHandle, project_id: &str, job: &Job) -> Result<(), Strin
         .ok_or("项目消息已撤回")?;
     drop(connection);
     let fallback = fallback_model(app, &project, job)?;
+    if let Some(link) = &source.collaboration {
+        return collaboration::launch(app, project_id, &project, job, &source, link, fallback)
+            .await;
+    }
     let model = ProjectModelCall {
         app,
         project_id,
@@ -2421,6 +2440,104 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let connection = open(&dir.path().join("test.sqlite")).unwrap();
         (dir, connection)
+    }
+
+    #[test]
+    fn saved_assignment_has_one_launch_and_edit_cancels_pending_execution() {
+        let (_dir, mut connection) = database();
+        for (id, name) in [("developer", "开发专家"), ("tester", "测试专家")] {
+            let expert = Expert {
+                id: id.into(),
+                profile: ExpertProfile {
+                    name: name.into(),
+                    role: None,
+                    mode: ExpertMode::Mention,
+                },
+                revision: 1,
+            };
+            connection
+                .execute(
+                    "INSERT INTO experts VALUES (?1,?2,'{}')",
+                    params![id, json_text(&expert).unwrap()],
+                )
+                .unwrap();
+        }
+        let draft = |client_request_id: &str, text: &str| SendInput {
+            client_request_id: client_request_id.into(),
+            text: text.into(),
+            mention_ids: Vec::new(),
+            reply_to: None,
+            attachment_ids: Vec::new(),
+            references: Vec::new(),
+        };
+        let command = "让开发专家修这个问题，让测试专家验证，最后汇总给我";
+        let first = add_message(
+            &mut connection,
+            "project",
+            &Value::Null,
+            draft("go", command),
+            None,
+            true,
+        )
+        .unwrap();
+        let retry = add_message(
+            &mut connection,
+            "project",
+            &Value::Null,
+            draft("go", command),
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(first.collaboration.is_some());
+        assert_eq!(
+            json_text(&first.collaboration).unwrap(),
+            json_text(&retry.collaboration).unwrap()
+        );
+        for (i, text) in [
+            "能不能让开发专家修这个问题，让测试专家验证？",
+            "先回答，设想让开发专家修，让测试专家验证",
+            "「让开发专家修，让测试专家验证」是一个例子",
+            "不要让开发专家修，让测试专家验证",
+            "> 让开发专家修，让测试专家验证",
+            "请开发专家修这个问题",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let discussion = add_message(
+                &mut connection,
+                "project",
+                &Value::Null,
+                draft(&format!("discussion-{i}"), text),
+                None,
+                true,
+            )
+            .unwrap();
+            assert!(discussion.collaboration.is_none(), "{text}");
+        }
+        assert!(add_message(
+            &mut connection,
+            "project",
+            &Value::Null,
+            draft("blocked", command),
+            None,
+            false
+        )
+        .is_err());
+        assert_eq!(read_page(&connection, None).unwrap().pending_replies, 1);
+        change_message(&mut connection, &first.id, Some("先讨论方案".into()), 1).unwrap();
+        let page = read_page(&connection, None).unwrap();
+        assert_eq!(page.pending_replies, 0);
+        let entry = page
+            .messages
+            .iter()
+            .find(|message| message.id == first.id)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&entry.collaboration).unwrap()["state"],
+            "cancelled"
+        );
     }
 
     #[test]

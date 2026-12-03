@@ -13,12 +13,13 @@ try {
   for (const width of [420, 1280]) for (const theme of ["light", "dark"]) {
     const page = await browser.newPage({ viewport: { width, height: 1000 } });
     const errors = []; page.on("pageerror", error => errors.push(error.message));
-    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?theme=${theme}&groupShell=${width === 1280 ? 1 : 0}`);
+    const groupUrl = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review?theme=${theme}&groupShell=${width === 1280 ? 1 : 0}`;
+    await page.goto(groupUrl);
     const capabilityNav = page.getByRole("navigation", { name: "专家·技能·连接器管理" });
-    assert.equal(await capabilityNav.getByRole("button", { name: "专家团", exact: true }).getAttribute("aria-current"), "page");
+    assert.equal(await capabilityNav.getByRole("button", { name: "专家团", exact: true }).count(), 0);
     await capabilityNav.getByRole("button", { name: "专家", exact: true }).click();
     await page.getByRole("heading", { name: "我的专家", exact: true }).waitFor();
-    await capabilityNav.getByRole("button", { name: "专家团", exact: true }).click();
+    await page.goto(groupUrl);
     await page.evaluate(() => window.groupReview.failTemplates());
     await page.getByRole("button", { name: "专家团模板", exact: true }).click();
     await page.getByRole("alert").filter({ hasText: "模板暂不可读" }).waitFor();
@@ -43,7 +44,7 @@ try {
     if (width === 1280) {
       const sidebarNav = page.locator(".sidebar__nav");
       assert.equal(await sidebarNav.getByRole("button", { name: "专家团", exact: true }).count(), 0);
-      assert.match(await sidebarNav.getByRole("button", { name: "专家·技能·连接器", exact: true }).getAttribute("class"), /sidebar__nav-item--active/);
+      assert.doesNotMatch(await sidebarNav.getByRole("button", { name: "专家·技能·连接器", exact: true }).getAttribute("class"), /sidebar__nav-item--active/);
       assert.equal(await capabilityNav.count(),0,"chat hides management navigation");
       await page.getByRole("button", {name:"返回专家团列表",exact:true}).click();
       await capabilityNav.getByRole("button", { name: "专家", exact: true }).click();

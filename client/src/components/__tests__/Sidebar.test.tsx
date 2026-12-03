@@ -1019,7 +1019,7 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("menu", { name: "更多功能" })).toBeNull();
   });
 
-  it.each(["专家·技能·连接器", "专家团", "技能", "连接器", "插件"])("扩展子页 %s 始终选中同一个侧栏入口", activeNav => {
+  it.each(["专家·技能·连接器", "技能", "连接器", "插件"])("扩展子页 %s 始终选中同一个侧栏入口", activeNav => {
     const onNavigate = vi.fn();
     render(<Sidebar {...base} activeNav={activeNav} onNavigate={onNavigate} />);
     expect(screen.getByRole("button", { name: "专家·技能·连接器" })).toHaveClass("sidebar__nav-item--active");

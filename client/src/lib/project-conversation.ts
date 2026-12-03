@@ -36,6 +36,10 @@ export interface ProjectChatMessage {
   revision?: number;
   retracted?: boolean;
   editedAt?: number;
+  collaboration?: {
+    groupId: string;
+    state?: "queued" | "running" | "done" | "failed" | "uncertain" | "cancelled";
+  };
 }
 
 export type ProjectExpertMode = "mention" | "proactive" | "paused";

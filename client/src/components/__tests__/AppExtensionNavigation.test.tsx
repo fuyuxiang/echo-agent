@@ -104,7 +104,7 @@ describe('extension navigation preserves the live management context', () => {
     if (route === '专家·技能·连接器') fireEvent.click(await screen.findByRole('button', { name: '管理本地插件' }));
     if (route === '专家团') {
       await screen.findByText('专家团工作区');
-      expect(screen.getByRole('button', { name: '专家团' })).toHaveAttribute('aria-current', 'page');
+      expect(screen.queryByRole('button', { name: /^专家团$/ })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: '插件' }));
     }
     fireEvent.click(await screen.findByRole('button', { name: '禁用插件 本地插件' }));

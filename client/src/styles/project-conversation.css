@@ -174,6 +174,29 @@
 .project-conversation__actions-trigger[aria-expanded="true"] { background: var(--echo-bg-hover); color: var(--echo-text-strong); }
 
 .project-conversation__text { box-sizing: border-box; width: fit-content; min-width: 0; max-width: 100%; font-size: var(--echo-body-size); line-height: 1.7; white-space: pre-wrap; }
+.project-collaboration {
+  display: grid;
+  gap: .65rem;
+  min-width: 0;
+  padding: .75rem;
+  border: 1px solid var(--echo-border-weak);
+  border-radius: var(--echo-radius-lg);
+  background: var(--echo-surface-content);
+  overflow-wrap: anywhere;
+}
+.project-collaboration__header, .project-collaboration__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem .75rem;
+}
+.project-collaboration__header [role="status"],
+.project-collaboration > details > summary {
+  color: var(--echo-text-medium);
+  font-size: var(--echo-caption-size);
+}
+.project-collaboration > details > summary { cursor: pointer; }
+.project-collaboration > details[open] > summary { margin-bottom: .5rem; }
 .project-conversation__text .markdown-body { font-size: inherit; white-space: normal; }
 .project-conversation__text .markdown-body > :first-child { margin-top: 0; }
 .project-conversation__text .markdown-body > :last-child { margin-bottom: 0; }
