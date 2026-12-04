@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 
 export type CatalogSection = "tasks" | "projects" | "groups";
@@ -25,7 +25,12 @@ const outerHeight = (element: Element) => element.getBoundingClientRect().height
 
 export function useSidebarCatalog(enabled: boolean) {
   const ref = useRef<HTMLDivElement>(null);
-  const [active, setActive] = useState<CatalogSection | null>(null);
+  const [expandedSections, setExpandedSections] = useState<Record<CatalogSection, boolean>>({
+    tasks: false, projects: false, groups: false,
+  });
+  const setSectionExpanded = useCallback((section: CatalogSection, expanded: boolean) => {
+    setExpandedSections(previous => previous[section] === expanded ? previous : { ...previous, [section]: expanded });
+  }, []);
   const [previews, setPreviews] = useState<Partial<Record<CatalogSection, Preview>>>({});
   const [compactDisclosures, setCompactDisclosures] = useState(false);
   const disclosureFocus = useRef<string>();
@@ -77,27 +82,19 @@ export function useSidebarCatalog(enabled: boolean) {
         targets.add(rows);
         const id = list.dataset.catalogList as CatalogSection;
         const sizes = [0];
-        let projectContextHeight = 0;
         for (const row of rows.children) {
           const item = id === "projects" ? row.firstElementChild ?? row : row;
-          const height = outerHeight(item);
-          sizes.push(sizes[sizes.length - 1] + height);
-          const conversations = id === "projects" ? row.querySelector(":scope > .sidebar__children") : null;
-          if (conversations?.firstElementChild) {
-            projectContextHeight = Math.max(projectContextHeight,
-              height + margins(conversations) + outerHeight(conversations.firstElementChild));
-          }
+          sizes.push(sizes[sizes.length - 1] + outerHeight(item));
         }
         const count = rows.children.length;
-        return [{ id, rows, sizes, projectContextHeight, hasHeading: Boolean(heading),
-          count, visible: Math.min(1, count) }];
+        return [{ id, sizes, hasHeading: Boolean(heading), count, visible: Math.min(1, count) }];
       });
       for (const element of observed) if (!targets.has(element)) resize.unobserve(element);
       for (const element of targets) if (!observed.has(element)) resize.observe(element);
       observed = targets;
 
       const rowHeight = (list: typeof lists[number], visible: number) =>
-        Math.ceil(Math.max(list.sizes[visible], list.projectContextHeight));
+        Math.ceil(list.sizes[visible]);
       const minimumWithFooters = lists.reduce((total, list) =>
         total + rowHeight(list, list.visible) + (list.visible < list.count ? moreHeight : 0), 0);
       const compact = minimumWithFooters > space;
@@ -105,8 +102,7 @@ export function useSidebarCatalog(enabled: boolean) {
       const cost = (list: typeof lists[number], visible: number) =>
         rowHeight(list, visible) + (visible < list.count && !(compact && list.hasHeading) ? moreHeight : 0);
 
-      // Reserve a whole row per section and room for an open project's heading
-      // and first conversation before giving any section additional preview rows.
+      // Give every section a complete row before adding more preview rows.
       for (const list of lists) space -= cost(list, list.visible);
       let added = true;
       while (added && space >= 0) {
@@ -123,10 +119,11 @@ export function useSidebarCatalog(enabled: boolean) {
 
       const next: Partial<Record<CatalogSection, Preview>> = {};
       for (const list of lists) {
-        const height = rowHeight(list, list.visible);
-        const extra = active === "projects" && list.projectContextHeight
-          ? Math.max(0, Math.min(space, list.rows.getBoundingClientRect().height - height)) : 0;
-        next[list.id] = { height: Math.ceil(height + extra), remaining: list.count - list.visible, visible: list.visible };
+        next[list.id] = {
+          height: rowHeight(list, list.visible),
+          remaining: list.count - list.visible,
+          visible: list.visible,
+        };
       }
       const focused = document.activeElement;
       if (focused?.classList.contains("sidebar__catalog-more") && catalog.contains(focused)) {
@@ -148,7 +145,7 @@ export function useSidebarCatalog(enabled: boolean) {
       resize.disconnect();
       mutations.disconnect();
     };
-  }, [active, compactDisclosures, enabled]);
+  }, [compactDisclosures, enabled]);
 
   useLayoutEffect(() => {
     const listId = disclosureFocus.current;
@@ -158,7 +155,7 @@ export function useSidebarCatalog(enabled: boolean) {
     if (list && document.activeElement === document.body) focusCatalogDisclosure(list);
   }, [compactDisclosures, previews]);
 
-  return { ref, active, setActive, previews, reveal, compactDisclosures };
+  return { ref, expandedSections, setSectionExpanded, previews, reveal, compactDisclosures };
 }
 
 export type SidebarCatalogState = ReturnType<typeof useSidebarCatalog>;
@@ -176,14 +173,14 @@ export function SidebarCatalogMore({ section, catalog, inHeading = false }: {
 }) {
   const preview = catalog?.previews[section];
   if (!catalog || !preview?.remaining || inHeading !== catalog.compactDisclosures) return null;
-  const expanded = catalog.active === section;
+  const expanded = catalog.expandedSections[section];
   const label = expanded ? `收起更多${sectionNames[section]}`
     : `查看更多${sectionNames[section]}（${preview.remaining}）`;
   return <button type="button" className={`sidebar__catalog-more${inHeading ? " sidebar__catalog-more--compact" : ""}`}
     aria-controls={listIds[section]} aria-expanded={expanded} aria-label={label} title={label}
     onClick={() => {
       catalog.reveal.current = expanded ? null : { section, index: preview.visible };
-      catalog.setActive(expanded ? null : section);
+      catalog.setSectionExpanded(section, !expanded);
     }}>
     {expanded ? "收起" : inHeading ? `更多 ${preview.remaining}` : `查看更多（${preview.remaining}）`}
   </button>;
@@ -200,7 +197,7 @@ export function SidebarCatalogList({ section, catalog, label, className = "", al
   const listRef = useRef<HTMLDivElement>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   const preview = alwaysExpanded ? undefined : catalog?.previews[section];
-  const expanded = alwaysExpanded || catalog?.active === section;
+  const expanded = alwaysExpanded || catalog?.expandedSections[section];
   const id = listIds[section];
 
   useLayoutEffect(() => {
@@ -211,7 +208,6 @@ export function SidebarCatalogList({ section, catalog, label, className = "", al
     if (!expanded && preview && items.slice(preview.visible).some(row => row.contains(document.activeElement))) {
       focusCatalogDisclosure(list);
     }
-    if (!expanded) list.scrollTop = 0;
     items.forEach((row, index) => {
       row.inert = !!preview && !expanded && index >= preview.visible;
     });
@@ -221,23 +217,21 @@ export function SidebarCatalogList({ section, catalog, label, className = "", al
       catalog.reveal.current = null;
       const firstNew = items[reveal.index];
       const target = firstNew?.querySelector<HTMLElement>("button:not(:disabled)") ?? list;
+      // Focusing the revealed row scrolls the common sidebar viewport.
       target.focus();
-      if (firstNew) {
-        list.scrollTop += firstNew.getBoundingClientRect().top - list.getBoundingClientRect().top;
-      }
     }
   }, [alwaysExpanded, catalog?.reveal, children, expanded, preview, section]);
 
   return <>
     <div id={id} ref={listRef} className={`sidebar__group ${className}`} data-catalog-list={section}
-      data-catalog-preview={preview && !expanded ? "" : undefined} style={preview ? { height: preview.height } : undefined}
+      data-catalog-preview={preview && !expanded ? "" : undefined} style={preview && !expanded ? { height: preview.height } : undefined}
       role="region" aria-label={label} tabIndex={expanded ? 0 : undefined}
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented || alwaysExpanded || !expanded || !catalog) return;
         event.preventDefault();
         event.stopPropagation();
         focusCatalogDisclosure(event.currentTarget);
-        catalog.setActive(null);
+        catalog.setSectionExpanded(section, false);
       }}>
       <div ref={rowsRef} className="sidebar__catalog-rows">{children}</div>
     </div>

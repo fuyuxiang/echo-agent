@@ -30,9 +30,9 @@ export async function validateSidebarScroll(page, output) {
         typography: [style.fontFamily, style.fontSize, style.fontWeight, style.color, style.padding, box.height],
       };
     }));
-    assert.deepEqual(headings.map(heading => heading.name), ["任务", "项目"], "sidebar should only expose task and project lists");
+    assert.deepEqual(headings.map(heading => heading.name), ["项目", "任务"], "projects precede tasks in document order");
     for (const heading of headings) {
-      assert.deepEqual(heading.typography, headings[0].typography, `${heading.name}: list heading style should match tasks`);
+      assert.deepEqual(heading.typography, headings[0].typography, `${heading.name}: list headings should share a style`);
       assert.equal(heading.left, headings[0].left, `${heading.name}: list headings should align`);
       assert.equal(heading.borderTopWidth, "0px", `${heading.name}: list sections should have no separator`);
       assert.ok(heading.chevronBeforeText, `${heading.name}: collapse arrow should precede the label`);
@@ -40,7 +40,7 @@ export async function validateSidebarScroll(page, output) {
     assert.ok(headings[0].top < headings[1].top, "list headings should follow their document order visually");
     const contentBottom = await page.locator(".sidebar__content").evaluate(element => element.getBoundingClientRect().bottom);
     const catalogFits = await page.locator(".sidebar__content").evaluate(element => element.scrollHeight <= element.clientHeight + 1);
-    if (catalogFits) assert.ok(headings[1].top + headings[1].typography.at(-1) <= contentBottom + 1, "project heading should remain visible inside the sidebar");
+    if (catalogFits) assert.ok(headings[1].top + headings[1].typography.at(-1) <= contentBottom + 1, "task heading should remain visible when the catalog fits");
   };
   const snapshot = () => page.evaluate(() => {
     const rect = (selector) => {
@@ -49,16 +49,38 @@ export async function validateSidebarScroll(page, output) {
     };
     const scroll = (selector) => {
       const element = document.querySelector(selector);
-      return { top: element.scrollTop, clientHeight: element.clientHeight, scrollHeight: element.scrollHeight };
+      return { top: element.scrollTop, clientHeight: element.clientHeight,
+        scrollHeight: element.scrollHeight, overflowY: getComputedStyle(element).overflowY };
     };
     return {
       content: rect(".sidebar__content"),
+      catalog: scroll(".sidebar__content"),
       taskHeader: rect(".sidebar__list-section--tasks > .sidebar__section-head"),
       projectHeader: rect(".sidebar__list-section--projects > .sidebar__section-head"),
       taskListRect: rect("#sidebar-task-list"),
+      projectListRect: rect("#sidebar-project-list"),
       tasks: scroll("#sidebar-task-list"),
       projects: scroll("#sidebar-project-list"),
     };
+  });
+  const catalog = page.locator(".sidebar__content");
+  const wheelInList = async (id) => {
+    await page.locator(`#${id} :is(.sidebar__conv-select, .sidebar__node-open)`).first().hover();
+    const before = await snapshot();
+    await page.mouse.wheel(0, 240);
+    await page.waitForFunction(top => document.querySelector(".sidebar__content").scrollTop > top, before.catalog.top);
+    const after = await snapshot();
+    const distance = after.catalog.top - before.catalog.top;
+    assert.equal(after.tasks.top, 0, "task rows have no independent wheel position");
+    assert.equal(after.projects.top, 0, "project rows have no independent wheel position");
+    assert.ok(Math.abs(before.taskHeader.top - after.taskHeader.top - distance) < 1, "task heading moves with the shared scroller");
+    assert.ok(Math.abs(before.projectHeader.top - after.projectHeader.top - distance) < 1, "project heading moves with the shared scroller");
+  };
+  const fullyInCatalog = control => control.evaluate(element => {
+    const box = element.getBoundingClientRect();
+    const content = element.closest(".sidebar__content").getBoundingClientRect();
+    return box.top >= content.top - 1 && box.bottom <= content.bottom + 1
+      && element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
   });
 
   let layouts = 0;
@@ -67,11 +89,12 @@ export async function validateSidebarScroll(page, output) {
     await page.goto(`http://127.0.0.1:1439/__ui-review?surface=sidebar-scroll&variant=${variant}`);
     await ready();
     const before = await snapshot();
-    assert.ok(before.taskHeader.top >= before.content.top - 1, `${variant}: task heading escapes the sidebar`);
-    assert.ok(before.projectHeader.bottom <= before.content.bottom + 1, `${variant}: project heading is hidden below the sidebar`);
+    assert.ok(before.projectHeader.top >= before.content.top - 1, `${variant}: project heading escapes the sidebar`);
+    assert.ok(before.projectHeader.top < before.taskHeader.top, `${variant}: projects must appear above tasks`);
+    assert.equal(before.catalog.overflowY, "auto", "the catalog contains the vertical scrollbar");
     assert.ok(before.tasks.clientHeight > 30 && before.projects.clientHeight > 30, `${variant}: a list has no usable height`);
     if (variant === "short") {
-      assert.ok(before.projectHeader.top - before.taskListRect.bottom < 20, "short lists should stay grouped together");
+      assert.ok(before.taskHeader.top - before.projectListRect.bottom < 20, "short lists should stay grouped together");
     }
     await page.screenshot({ path: join(output, `sidebar-scroll-${variant}.png`) });
     layouts += 1;
@@ -90,47 +113,54 @@ export async function validateSidebarScroll(page, output) {
       assert.equal(await moreTasks.getAttribute("aria-expanded"), "false");
       assert.ok(await moreTasks.evaluate(button => button === document.activeElement), "Escape restores focus to the task disclosure");
       await openMore("sidebar-task-list");
-      await page.locator("#sidebar-task-list").evaluate(element => { element.scrollTop = element.scrollHeight; });
-      const after = await snapshot();
-      assert.ok(after.tasks.top > 0, `${variant}: tasks do not scroll`);
-      assert.equal(after.projects.top, before.projects.top, `${variant}: task scrolling moved projects`);
-      assert.ok(Math.abs(after.taskHeader.top - before.taskHeader.top) < 1, `${variant}: task heading moved`);
-      assert.ok(Math.abs(after.projectHeader.top - before.projectHeader.top) < 1, `${variant}: project heading moved`);
+      const { tasks } = await snapshot();
+      assert.ok(tasks.scrollHeight <= tasks.clientHeight + 1 && tasks.overflowY === "visible", "the complete task list has natural height");
+      await wheelInList("sidebar-task-list");
       await closeMore("sidebar-task-list");
     }
     if (["projects", "both"].includes(variant)) {
-      const previous = await snapshot();
       await openMore("sidebar-project-list");
-      await page.locator("#sidebar-project-list").evaluate(element => { element.scrollTop = element.scrollHeight; });
-      const after = await snapshot();
-      assert.ok(after.projects.top > 0, `${variant}: projects do not scroll`);
-      assert.equal(after.tasks.top, previous.tasks.top, `${variant}: project scrolling moved tasks`);
-      assert.ok(Math.abs(after.taskHeader.top - previous.taskHeader.top) < 1, `${variant}: task heading moved`);
-      assert.ok(Math.abs(after.projectHeader.top - previous.projectHeader.top) < 1, `${variant}: project heading moved`);
-      await closeMore("sidebar-project-list");
+      const { projects } = await snapshot();
+      assert.ok(projects.scrollHeight <= projects.clientHeight + 1 && projects.overflowY === "visible", "the complete project list has natural height");
+      await wheelInList("sidebar-project-list");
+      if (variant !== "both") await closeMore("sidebar-project-list");
     }
     if (variant === "both") {
-      const previous = await snapshot();
-      await page.getByRole("button", { name: /^项目 \(/ }).click();
-      await page.waitForFunction(height => document.querySelector("#sidebar-task-list").clientHeight > height, previous.tasks.clientHeight);
-      const expandedTaskHeight = await page.locator("#sidebar-task-list").evaluate(element => element.clientHeight);
-      assert.ok(expandedTaskHeight > previous.tasks.clientHeight + 20, "collapsing projects should give tasks more room");
-      await page.getByRole("button", { name: /^项目 \(/ }).click();
-      await page.locator("#sidebar-project-list[data-catalog-preview]").waitFor();
-      const beforeTaskCollapse = await snapshot();
-      await page.getByRole("button", { name: /^任务 \(/ }).click();
-      await page.waitForFunction(height => document.querySelector("#sidebar-project-list").clientHeight > height, beforeTaskCollapse.projects.clientHeight);
-      const expandedProjectHeight = await page.locator("#sidebar-project-list").evaluate(element => element.clientHeight);
-      assert.ok(expandedProjectHeight > beforeTaskCollapse.projects.clientHeight + 20, "collapsing tasks should give projects more room");
+      await openMore("sidebar-task-list");
+      await page.locator("#sidebar-project-list:not([data-catalog-preview])").waitFor();
+      const lastProject = page.locator("#sidebar-project-list .sidebar__node-open").last();
+      await lastProject.focus();
+      assert.ok(await fullyInCatalog(lastProject), "focus reveals the last project through the shared scroller");
+      const taskHeading = page.getByRole("button", { name: /^任务 \(/ });
+      for (let tab = 0; tab < 8 && !await taskHeading.evaluate(button => button === document.activeElement); tab++) {
+        await page.keyboard.press("Tab");
+      }
+      assert.ok(await taskHeading.evaluate(button => button === document.activeElement), "Tab proceeds from the last project to tasks");
+      assert.ok(await fullyInCatalog(taskHeading), "the task heading is visible as keyboard focus moves into it");
+      const lastTask = page.locator("#sidebar-task-list .sidebar__conv-select").last();
+      await lastTask.focus();
+      assert.ok(await fullyInCatalog(lastTask), "focus reveals the last task through the shared scroller");
+      await page.keyboard.press("Escape");
+      await page.locator("#sidebar-task-list[data-catalog-preview]").waitFor();
+      await page.locator("#sidebar-project-list:not([data-catalog-preview])").waitFor();
+      assert.ok(await more("sidebar-task-list").evaluate(button => button === document.activeElement));
+      await closeMore("sidebar-project-list");
+      for (const [id, heading] of [["sidebar-project-list", /^项目 \(/], ["sidebar-task-list", /^任务 \(/]]) {
+        const toggle = page.getByRole("button", { name: heading });
+        await toggle.click();
+        await page.locator(`#${id}`).waitFor({ state: "hidden" });
+        await toggle.click();
+        await page.locator(`#${id}[data-catalog-preview]`).waitFor();
+      }
     }
   }
 
-  await page.setViewportSize({ width: 1024, height: 900 });
+  await page.setViewportSize({ width: 1024, height: 1000 });
   await page.goto("http://127.0.0.1:1439/__ui-review?surface=home&platform=mac&windowChrome=1&sidebarCatalog=fits");
   const tasks = page.locator("#sidebar-task-list .sidebar__conv");
   await ready();
   const fits = await snapshot();
-  assert.equal(await tasks.count(), 8, "the expanded task section should render all eight tasks");
+  assert.equal(await tasks.count(), 8, "the task section should render all eight tasks");
   assert.equal(fits.tasks.clientHeight, fits.tasks.scrollHeight, "all eight rows fit when the catalog has room");
   assert.equal(await more("sidebar-task-list").isVisible(), false);
   const lastTask = await tasks.last().boundingBox();
@@ -142,7 +172,7 @@ export async function validateSidebarScroll(page, output) {
   await ready();
   const compact = await snapshot();
   assert.ok(compact.projectHeader.bottom <= compact.content.bottom + 1, "project heading should remain visible at compact window height");
-  assert.ok(compact.tasks.clientHeight > 20 && compact.projects.clientHeight > 20, "both lists should remain usable at compact window height");
+  assert.ok(compact.tasks.clientHeight > 20 && compact.projects.clientHeight > 20, "both compact previews retain at least one row");
 
   for (const height of [600, 832]) {
     await page.setViewportSize({width:1024,height});
@@ -167,7 +197,6 @@ export async function validateSidebarScroll(page, output) {
     const before = await snapshot();
     assert.ok(before.tasks.clientHeight >= 36 && before.projects.clientHeight >= 36, `both lists must retain a full row at height ${height}: ${JSON.stringify(before)}`);
     assert.ok(before.projectHeader.bottom <= before.content.bottom + 1, "project heading must remain inside the sidebar");
-    const catalog = page.locator(".sidebar__content");
     if (await catalog.evaluate(element => element.scrollHeight > element.clientHeight + 1)) {
       await page.locator("#sidebar-task-list").hover();
       await page.mouse.wheel(0, 200);
@@ -175,11 +204,10 @@ export async function validateSidebarScroll(page, output) {
       await catalog.evaluate(element => { element.scrollTop = 0; });
     }
     await openMore("sidebar-task-list");
-    assert.equal((await snapshot()).projects.clientHeight, before.projects.clientHeight);
     const openProject = page.getByRole("button", { name: /展开项目 01.*对话/ });
     await openProject.focus();
     await page.keyboard.press("Enter");
-    assert.equal(await page.locator("#sidebar-task-list").getAttribute("data-catalog-preview"), "");
+    assert.equal(await page.locator("#sidebar-task-list").getAttribute("data-catalog-preview"), null);
     assert.equal(await page.locator("#sidebar-project-list .sidebar__children .sidebar__conv").count(), 14);
     assert.equal(await page.locator("#sidebar-project-list .sidebar__children").evaluate(element => getComputedStyle(element).overflowY), "visible");
     const collapseProject = page.getByRole("button", { name: /收起项目 01.*对话/ });
@@ -193,14 +221,7 @@ export async function validateSidebarScroll(page, output) {
     assert.match(await page.locator(":focus").getAttribute("aria-label"), /^项目会话 1\b/);
     const lastChild = page.locator("#sidebar-project-list .sidebar__children .sidebar__conv-select").last();
     await lastChild.focus();
-    assert.ok(await lastChild.evaluate(element => {
-      const row = element.getBoundingClientRect();
-      const list = element.closest(".sidebar__group").getBoundingClientRect();
-      const project = element.closest("[data-catalog-project]").querySelector("[data-catalog-project-heading]").getBoundingClientRect();
-      return row.top >= project.bottom - 1 && row.bottom <= list.bottom + 1 && project.top >= list.top - 1;
-    }), "the last project conversation must be reachable through the project scroller");
-    const children = await snapshot();
-    assert.ok(children.tasks.clientHeight >= 36, "project children must leave a complete task row");
+    assert.ok(await fullyInCatalog(lastChild), "the last project conversation is reachable through the shared scroller");
     assert.match(await page.getByRole("button", { name: /^项目 \(/ }).textContent(), /项目 \(18\)/);
     await page.screenshot({path:join(output,`sidebar-project-children-${height}.png`)});
     await collapseProject.click();
@@ -208,9 +229,7 @@ export async function validateSidebarScroll(page, output) {
       const box = button.getBoundingClientRect();
       return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
     }), "Collapsing a scrolled project returns to its heading");
-    await page.waitForFunction(({ tasks, projects }) =>
-      document.querySelector("#sidebar-task-list").clientHeight === tasks.clientHeight
-      && document.querySelector("#sidebar-project-list").clientHeight === projects.clientHeight, before);
+    await page.locator("#sidebar-project-list .sidebar__children").waitFor({ state: "hidden" });
     layouts++;
   }
 
@@ -229,10 +248,9 @@ export async function validateSidebarScroll(page, output) {
   await page.getByRole("button", { name: "筛选任务" }).click();
   const filterVisible = await page.locator("#sidebar-task-filter-menu").evaluate((menu) => {
     const box = menu.getBoundingClientRect();
-    const projectHeader = document.querySelector(".sidebar__list-section--projects > .sidebar__section-head").getBoundingClientRect();
-    const element = document.elementFromPoint(box.left + box.width / 2, Math.max(box.top + 12, projectHeader.top + 12));
+    const element = document.elementFromPoint(box.left + box.width / 2, box.top + 12);
     return element !== null && menu.contains(element);
   });
-  assert.ok(filterVisible, "task filter popover should remain above the project section");
+  assert.ok(filterVisible, "task filter popover should remain on top of the sidebar catalog");
   return layouts;
 }

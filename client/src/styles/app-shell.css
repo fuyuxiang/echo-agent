@@ -174,6 +174,8 @@ body.vscode-dark #sidebar-task-filter-menu {
   --sidebar-section-gap: 16px;
   --sidebar-collapsed-section-gap: 16px;
   --sidebar-catalog-more-height: 28px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--echo-text-weak) 35%, transparent) transparent;
   padding: var(--sidebar-section-gap) var(--sidebar-content-inset) 14px;
 }
 
@@ -255,20 +257,19 @@ body.vscode-dark #sidebar-task-filter-menu {
 .sidebar__section-label:hover { background: var(--sidebar-hover); }
 .sidebar__section-label .sidebar__chevron { order: -1; color: inherit; }
 
-.sidebar__content[data-catalog-ready] > .sidebar__list-section {
+.sidebar__content:not(.sidebar__content--batch) > .sidebar__list-section {
   position: relative;
   flex: none;
   min-height: 0;
 }
 
-.sidebar__content[data-catalog-ready] .sidebar__group[data-catalog-list] {
+.sidebar__content:not(.sidebar__content--batch) .sidebar__group[data-catalog-list] {
   flex: none;
-  scrollbar-gutter: stable;
+  overflow: visible;
 }
 
-.sidebar__content[data-catalog-ready] .sidebar__group[data-catalog-preview] {
-  overflow-y: hidden;
-  overscroll-behavior-y: auto;
+.sidebar__content:not(.sidebar__content--batch) .sidebar__group[data-catalog-preview] {
+  overflow: clip;
 }
 
 .sidebar__content--batch .sidebar__list-section--tasks,

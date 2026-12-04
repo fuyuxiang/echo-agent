@@ -6900,8 +6900,7 @@ button.diff__path {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  /* Lists scroll independently. If the window cannot fit even one row per
-     section, scroll the catalog rather than compressing rows to a sliver. */
+  /* Projects and tasks share this scroll area. */
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;

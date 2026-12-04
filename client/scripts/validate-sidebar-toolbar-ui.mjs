@@ -346,13 +346,17 @@ try {
           overflow: document.documentElement.scrollWidth > innerWidth + 1,
           lists: [...content.querySelectorAll(".sidebar__group")].map(list => ({
             id: list.id, ...rect(list), clientHeight: list.clientHeight, scrollHeight: list.scrollHeight,
+            overflowY: getComputedStyle(list).overflowY,
             firstRow: rect(list.querySelector(".sidebar__conv, .sidebar__node")),
           })),
         };
       });
       const context = `${name}: ${JSON.stringify(geometry)}`;
       assert.equal(geometry.overflow, false, `catalog horizontal overflow: ${context}`);
-      assert.equal(geometry.lists.length, 2);
+      assert.deepEqual(geometry.lists.map(list => list.id), ["sidebar-project-list", "sidebar-task-list"]);
+      assert.ok(geometry.lists[0].y < geometry.lists[1].y, `projects precede tasks visually: ${context}`);
+      assert.ok(geometry.lists.every(list => !["auto", "scroll"].includes(list.overflowY)),
+        `catalog previews have no independent scrollbars: ${context}`);
       assert.equal(await catalogPage.locator("#sidebar-group-list").count(), 0);
       assert.ok(geometry.content.bottom <= geometry.footer.y + 1, `catalog overlaps account controls: ${context}`);
       assert.ok(geometry.footer.y >= 0 && geometry.footer.bottom <= height, `account controls stay inside the window: ${context}`);
@@ -421,7 +425,6 @@ try {
       await catalogPage.keyboard.press("Escape");
       assert.ok(await projectsMore.evaluate(button => button === document.activeElement));
       await catalogPage.locator(".sidebar__content").evaluate(element => { element.scrollTop = 0; });
-      await catalogPage.locator("#sidebar-project-list").evaluate(element => { element.scrollTop = 0; });
       await catalogPage.screenshot({ path: join(output, `${name}.png`) });
       catalogEvidence.push({ name, ...geometry });
     }

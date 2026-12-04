@@ -696,36 +696,32 @@ export function Sidebar({
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [batchMode, setBatchMode] = useState(false);
   const catalog = useSidebarCatalog(!batchMode);
-  const { setActive: setCatalogSection } = catalog;
+  const { setSectionExpanded } = catalog;
+  const projectsExpanded = catalog.expandedSections.projects;
   const revealProject = useRef<string | null>(null);
 
   useEffect(() => {
     if (activeNav !== "项目" || !projectView?.projectId) return;
     const id = projectView.projectId;
     setProjectsOpen(true);
-    setCatalogSection("projects");
+    setSectionExpanded("projects", true);
     setExpandedProjects(current => current[id] ? current : { ...current, [id]: true });
-  }, [activeNav, projectView?.projectId, setProjectsOpen, setCatalogSection]);
+  }, [activeNav, projectView?.projectId, setProjectsOpen, setSectionExpanded]);
 
   useLayoutEffect(() => {
     const id = revealProject.current;
     if (!id) return;
-    const list = catalog.ref.current?.querySelector<HTMLElement>("#sidebar-project-list");
-    const project = Array.from(list?.querySelectorAll<HTMLElement>("[data-catalog-project]") ?? [])
+    const viewport = catalog.ref.current;
+    const project = Array.from(viewport?.querySelectorAll<HTMLElement>("#sidebar-project-list [data-catalog-project]") ?? [])
       .find(row => row.dataset.catalogProject === id);
-    if (!list || !project || catalog.active !== "projects") {
-      revealProject.current = null;
-      return;
-    }
-    const viewport = list.getBoundingClientRect();
+    revealProject.current = null;
+    if (!viewport || !project || !projectsExpanded) return;
+    const bounds = viewport.getBoundingClientRect();
     const start = project.getBoundingClientRect().top;
     const end = project.querySelector(".sidebar__children > :first-child")?.getBoundingClientRect().bottom
       ?? project.getBoundingClientRect().bottom;
-    // Wait for the catalog to make room for the heading and first child.
-    if (end - start > viewport.height + 1) return;
-    revealProject.current = null;
-    if (start < viewport.top || end > viewport.bottom) list.scrollTop += start - viewport.top;
-  }, [catalog.active, catalog.previews.projects, catalog.ref, expandedProjects]);
+    if (start < bounds.top || end > bounds.bottom) viewport.scrollTop += start - bounds.top;
+  }, [catalog.ref, expandedProjects, projectsExpanded]);
 
   const [filterOpen, setFilterOpen] = useState(false);
   const sidebarRef = useRef<HTMLElement>(null);
@@ -995,10 +991,10 @@ export function Sidebar({
       await useProjectsStore.getState().moveSessionToProject(projectId, session);
     }
     setProjectsOpen(true);
-    setCatalogSection("projects");
+    setSectionExpanded("projects", true);
     setExpandedProjects((current) => ({ ...current, [projectId]: true }));
     setFocusMovedSessionId(moveDialog.session.sessionId);
-  }, [moveDialog, setCatalogSection, setProjectsOpen]);
+  }, [moveDialog, setSectionExpanded, setProjectsOpen]);
 
   useEffect(() => {
     if (!focusMovedSessionId || moveDialog || !projectsOpen) return;
@@ -1389,60 +1385,6 @@ export function Sidebar({
             {independent.length === 0 ? "正在加载会话…" : "正在刷新会话…"}
           </div>
         )}
-        <div className="sidebar__list-section sidebar__list-section--tasks">
-        {(!showEmptyTaskState || registerWindowNavigation || batchMode) && <div className="sidebar__section-head">
-          {batchMode ? <div className="sidebar__section-label sidebar__section-label--static">{taskCount}</div> : <button
-            ref={tasksHeadingRef}
-            type="button"
-            className="sidebar__section-label"
-            aria-expanded={tasksOpen}
-            aria-controls="sidebar-task-list"
-            onClick={() => {
-              if (tasksOpen && catalog.active === "tasks") setCatalogSection(null);
-              setTasksOpen(!tasksOpen);
-            }}
-          >
-            <ChevronDownIcon
-              size="sm"
-              className={"sidebar__chevron" + (tasksOpen ? "" : " sidebar__chevron--collapsed")}
-            />
-            {taskCount}
-          </button>}
-          {tasksOpen && !batchMode && <SidebarCatalogMore section="tasks" catalog={catalog} inHeading />}
-          {registerWindowNavigation && taskFilter}
-        </div>}
-        {(tasksOpen || (!registerWindowNavigation && showEmptyTaskState)) && (
-          <SidebarCatalogList section="tasks" catalog={catalog} label="任务列表" alwaysExpanded={batchMode}>
-            {filteredIndependent.length === 0 && scopedIndependentCount > 0 && (
-              <div className="sidebar__empty sidebar__empty--filter">{sessionHistory?.hasMore ? "已加载历史中没有匹配的任务" : "无匹配筛选条件的任务"}</div>
-            )}
-            {filteredIndependent.length === 0 && scopedIndependentCount === 0 && !sessionsLoading && (
-              <div className={showEmptyTaskState ? "sidebar__empty-state" : "sidebar__empty"}>
-                {sessionHistory?.hasMore ? "已加载历史中暂无任务" : showEmptyTaskState ? <strong>暂无任务</strong> : "暂无任务"}
-              </div>
-            )}
-            {sortedTasks.map(session => renderConv(session))}
-          </SidebarCatalogList>
-        )}
-        {tasksOpen && sessionHistory?.hasMore && (
-          <button type="button" className="sidebar__catalog-more sidebar__history-load"
-            disabled={sessionHistory.loading || sessionsLoading}
-            onClick={() => {
-              if (!batchMode) setCatalogSection("tasks");
-              sessionHistory.loadMore();
-            }}>
-            {sessionHistory.loading ? "正在加载历史…" : "加载更多历史"}
-          </button>
-        )}
-        {tasksOpen && sessionHistory?.incomplete && (
-          <div className="sidebar__empty sidebar__history-status">
-            <span role="status">部分历史暂未列出，可用搜索查找。</span>
-            <button type="button" className="btn btn--ghost" disabled={sessionsLoading}
-              onClick={sessionHistory.refresh}>刷新历史</button>
-          </div>
-        )}
-        </div>
-
         {/* 项目分组: 仅展示真实项目实体。 */}
         {!batchMode && (projectCount > 0 || sharedCatalog.enabled) && <div className="sidebar__list-section sidebar__list-section--projects">
         <div className="sidebar__section-head">
@@ -1452,7 +1394,7 @@ export function Sidebar({
           aria-expanded={projectsOpen}
           aria-controls="sidebar-project-list"
           onClick={() => {
-            if (projectsOpen && catalog.active === "projects") setCatalogSection(null);
+            if (projectsOpen) setSectionExpanded("projects", false);
             setProjectsOpen(!projectsOpen);
           }}
         >
@@ -1467,7 +1409,7 @@ export function Sidebar({
         {projectsOpen && (
           <SidebarCatalogList section="projects" catalog={catalog} label="项目列表">
             {projects.map((proj) => {
-              const open = catalog.active === "projects" && !!expandedProjects[proj.id];
+              const open = projectsExpanded && !!expandedProjects[proj.id];
               const projectConversations = proj.conversations.filter((conversation) => (
                 !(sessionSummaryById.get(conversation.sessionId)?.archived ?? conversation.archived)
                 && !hiddenSessionIds.has(conversation.sessionId)
@@ -1475,7 +1417,7 @@ export function Sidebar({
               const selected = activeNav === "项目" && projectView?.projectId === proj.id;
               const toggleProject = () => {
                 revealProject.current = proj.id;
-                if (!open) setCatalogSection("projects");
+                if (!open) setSectionExpanded("projects", true);
                 setExpandedProjects(prev => ({ ...prev, [proj.id]: !open }));
               };
               return (
@@ -1552,10 +1494,10 @@ export function Sidebar({
             })}
             {remoteProjects.map(project => {
               const id = `shared:${project.id}`;
-              const open = catalog.active === "projects" && !!expandedProjects[id];
+              const open = projectsExpanded && !!expandedProjects[id];
               const toggle = () => {
                 revealProject.current = id;
-                if (!open) setCatalogSection("projects");
+                if (!open) setSectionExpanded("projects", true);
                 setExpandedProjects(current => ({ ...current, [id]: !open }));
               };
               return <div key={id} className="sidebar__node-wrap" data-catalog-project={id} data-project-expanded={open || undefined}>
@@ -1588,6 +1530,60 @@ export function Sidebar({
           </SidebarCatalogList>
         )}
         </div>}
+
+        <div className="sidebar__list-section sidebar__list-section--tasks">
+        {(!showEmptyTaskState || registerWindowNavigation || batchMode) && <div className="sidebar__section-head">
+          {batchMode ? <div className="sidebar__section-label sidebar__section-label--static">{taskCount}</div> : <button
+            ref={tasksHeadingRef}
+            type="button"
+            className="sidebar__section-label"
+            aria-expanded={tasksOpen}
+            aria-controls="sidebar-task-list"
+            onClick={() => {
+              if (tasksOpen) setSectionExpanded("tasks", false);
+              setTasksOpen(!tasksOpen);
+            }}
+          >
+            <ChevronDownIcon
+              size="sm"
+              className={"sidebar__chevron" + (tasksOpen ? "" : " sidebar__chevron--collapsed")}
+            />
+            {taskCount}
+          </button>}
+          {tasksOpen && !batchMode && <SidebarCatalogMore section="tasks" catalog={catalog} inHeading />}
+          {registerWindowNavigation && taskFilter}
+        </div>}
+        {(tasksOpen || (!registerWindowNavigation && showEmptyTaskState)) && (
+          <SidebarCatalogList section="tasks" catalog={catalog} label="任务列表" alwaysExpanded={batchMode}>
+            {filteredIndependent.length === 0 && scopedIndependentCount > 0 && (
+              <div className="sidebar__empty sidebar__empty--filter">{sessionHistory?.hasMore ? "已加载历史中没有匹配的任务" : "无匹配筛选条件的任务"}</div>
+            )}
+            {filteredIndependent.length === 0 && scopedIndependentCount === 0 && !sessionsLoading && (
+              <div className={showEmptyTaskState ? "sidebar__empty-state" : "sidebar__empty"}>
+                {sessionHistory?.hasMore ? "已加载历史中暂无任务" : showEmptyTaskState ? <strong>暂无任务</strong> : "暂无任务"}
+              </div>
+            )}
+            {sortedTasks.map(session => renderConv(session))}
+          </SidebarCatalogList>
+        )}
+        {tasksOpen && sessionHistory?.hasMore && (
+          <button type="button" className="sidebar__catalog-more sidebar__history-load"
+            disabled={sessionHistory.loading || sessionsLoading}
+            onClick={() => {
+              if (!batchMode) setSectionExpanded("tasks", true);
+              sessionHistory.loadMore();
+            }}>
+            {sessionHistory.loading ? "正在加载历史…" : "加载更多历史"}
+          </button>
+        )}
+        {tasksOpen && sessionHistory?.incomplete && (
+          <div className="sidebar__empty sidebar__history-status">
+            <span role="status">部分历史暂未列出，可用搜索查找。</span>
+            <button type="button" className="btn btn--ghost" disabled={sessionsLoading}
+              onClick={sessionHistory.refresh}>刷新历史</button>
+          </div>
+        )}
+        </div>
       </div>
 
       {batchMode && <div className="sidebar__batch-bar" role="group" aria-label="批量任务操作">

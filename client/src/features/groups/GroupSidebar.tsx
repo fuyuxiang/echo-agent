@@ -23,7 +23,7 @@ export function GroupSidebar({ onOpen, active = false, catalog, hidden = false }
   return <section className="sidebar__list-section sidebar__list-section--chats group-sidebar" aria-label="专家团">
     <div className="sidebar__section-head">
       <button type="button" className="sidebar__section-label" aria-expanded={!collapsed} aria-controls="sidebar-group-list" onClick={() => {
-        if (!collapsed && catalog?.active === "groups") catalog.setActive(null);
+        if (!collapsed) catalog?.setSectionExpanded("groups", false);
         setCollapsed(value => !value);
       }}>
         <span>专家团 ({visible.length})</span>
