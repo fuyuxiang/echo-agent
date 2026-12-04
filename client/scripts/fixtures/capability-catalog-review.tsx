@@ -4,7 +4,7 @@ import "../../src/styles/index.css";
 import { CapabilitySection } from "../../src/components/CapabilitySection";
 import { ExpertsPanel } from "../../src/components/experts-panel";
 import { ThemeProvider } from "../../src/components/ThemeProvider";
-import type { AgentEntry, SkillInfo } from "../../src/lib/types";
+import type { AgentEntry, McpServerEntry, SkillInfo } from "../../src/lib/types";
 import { usePendingExpertStore } from "../../src/stores/pending-expert-store";
 
 const theme = new URLSearchParams(location.search).get("theme") ?? "light";
@@ -22,6 +22,16 @@ const personalSkill: SkillInfo = { name: "personal-writing", qualifiedName: "use
 const pluginSkill: SkillInfo = { name: "personal-writing", qualifiedName: "review-plugin:personal-writing",
   displayName: "插件文档撰写", scope: "plugin", path: "/review/plugin/skills/writing/SKILL.md", enabled: true };
 const enabled = new Map<string, boolean>();
+const connector = (name: string, options: Partial<McpServerEntry>): McpServerEntry => ({
+  name, enabled: true, live: true, authRequired: false, setupRequired: false,
+  status: "ready", source: "user", setupValues: {}, args: [], env: {}, editable: true, tools: [], ...options,
+});
+const connectors = [
+  connector("project-files", { displayName: "项目文件", transport: "stdio", target: "project-files",
+    tools: [{ name: "read-file", displayName: "读取文件", description: "读取当前任务允许访问的项目文件。", enabled: true }] }),
+  connector("workspace-document-service", { displayName: "工作区文档与资料服务", transport: "streamable_http", target: "https://example.invalid/mcp", authRequired: true }),
+  connector("knowledge-search", { displayName: "知识检索", transport: "stdio", status: "unavailable" }),
+];
 let nextCallback = 0;
 
 Object.assign(window, {
@@ -33,6 +43,7 @@ Object.assign(window, {
     unregisterCallback: () => {},
     invoke: async (command: string, args: { name: string; enabled: boolean } = { name: "", enabled: false }) => {
       if (command === "agents_list") return [personal, ...catalog.experts];
+      if (command === "mcp_list") return connectors;
       if (command === "skills_list") return [
         ...[...catalog.skills, personalSkill, pluginSkill].map(skill => ({
           ...skill, enabled: enabled.get(skill.qualifiedName ?? skill.name) ?? true,

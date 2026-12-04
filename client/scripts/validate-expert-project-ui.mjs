@@ -6,6 +6,14 @@ import { createUiReviewServer, reviewChromium } from './ui-review-runtime.mjs';
 const output=process.env.UI_REVIEW_OUTPUT || mkdtempSync(join(tmpdir(),'echo-expert-project-ui-'));
 const server=await createUiReviewServer(0,{fixture:'/scripts/fixtures/expert-project-review.tsx'});
 let browser;
+async function openProject(page, id) {
+ await page.evaluate(async id => {
+  const { useProjectsStore } = await import('/src/stores/projects-store.ts');
+  useProjectsStore.getState().setActiveProjectId(id, false, 'conversation');
+ }, id);
+ const name = id.startsWith('shared:') ? '客户交付' : '产品需求梳理';
+ await page.locator('.project-surface-heading').getByRole('heading', { name, exact: true }).waitFor();
+}
 try {
  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
  for(const width of [420,1280])for(const theme of ['light','dark']){
@@ -25,10 +33,10 @@ try {
   await page.getByRole('dialog').waitFor({state:'hidden'});
   assert(await page.evaluate(()=>window.reviewCalls.some(call=>call.command==='agents_configure_definition'&&call.args.settings.skills.includes('analysis')&&call.args.settings.model==='organization/model')));
   await page.goto(base+'&surface=projects');
-  await page.getByRole('button',{name:'打开项目 产品需求梳理'}).waitFor();
-  assert.equal(await page.getByRole('button',{name:'新建项目',exact:true}).count(),1);assert.equal(await page.getByRole('button',{name:'新建团队项目'}).count(),0);
+  await page.getByRole('heading',{name:'从模板创建',exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:/^空白模板/}).count(),1);assert.equal(await page.getByRole('button',{name:'新建团队项目'}).count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-projects.png`),fullPage:true});
-  await page.getByRole('button',{name:'打开项目 产品需求梳理'}).click();
+  await openProject(page, 'review-local-project');
   await page.getByRole('button',{name:'工作台',exact:true}).click();
   await page.getByRole('button',{name:/参与者/}).click();
   await page.getByRole('button',{name:'开启协作并选择共享内容'}).click();
@@ -75,10 +83,10 @@ try {
   await page.getByRole('button',{name:'选择技能',exact:true}).waitFor();
   await page.screenshot({path:join(output,`${width}-${theme}-project-settings.png`),fullPage:true});
   await page.getByRole('button',{name:'关闭项目设置'}).click();
-  await page.getByRole('button',{name:'项目',exact:true}).click();
-  await page.getByRole('button',{name:'打开项目 客户交付'}).click();
+  await openProject(page, 'shared:00000000-0000-4000-8000-000000000002');
+  await page.getByRole('button',{name:'工作台',exact:true}).click();
   await page.locator('nav[aria-label="项目内容"] button').first().waitFor();
-  await page.getByRole('button',{name:'本机讨论',exact:true}).waitFor();
+  await page.getByRole('button',{name:'讨论会话',exact:true}).waitFor();
   assert.equal(await page.locator('nav[aria-label="项目内容"] button').count(),4);
   await page.getByRole('tab',{name:'任务',exact:true}).click();
   assert(await page.getByRole('button',{name:'添加待办',exact:true}).isDisabled());
@@ -97,11 +105,9 @@ try {
  const offline=await browser.newPage({viewport:{width:1280,height:1000}});
  const offlineErrors=[];offline.on('pageerror',error=>offlineErrors.push(error.message));
  await offline.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=projects&service=unsupported`);
- await offline.getByRole('button',{name:'打开项目 产品需求梳理'}).waitFor();
- assert.equal(await offline.locator('.project-connection-notice').count(),0);
- await offline.getByRole('combobox',{name:'项目范围'}).selectOption('shared');
- await offline.getByText(/个人项目仍可正常使用/).waitFor();
- await offline.getByRole('button',{name:'新建项目',exact:true}).click();
+ await offline.getByRole('heading',{name:'从模板创建',exact:true}).waitFor();
+ await offline.locator('.project-connection-notice').waitFor();
+ await offline.getByRole('button',{name:/^空白模板/}).click();
  await offline.getByRole('textbox',{name:'项目名称',exact:true}).fill('离线个人项目');
  await offline.getByRole('button',{name:'创建项目',exact:true}).click();
  await offline.getByRole('button',{name:'工作台',exact:true}).click();

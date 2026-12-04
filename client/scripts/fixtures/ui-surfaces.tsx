@@ -1086,7 +1086,7 @@ function Fixture() {
     {query.get("platform") === "other" && <div className="titlebar" aria-hidden="true" />}
     <div className="app__body">
     <Sidebar
-      activeNav="新建任务" onNewSession={() => {}} onSelect={() => {}} onNavigate={() => {}}
+      activeNav={query.get("sessionTimes") === "1" ? "" : "新建任务"} onNewSession={() => {}} onSelect={() => {}} onNavigate={() => {}}
       onOpenSettings={() => {}} onOpenSearch={() => {}} onToggleCollapse={() => {}}
       onPlaceholder={() => {}}
     />

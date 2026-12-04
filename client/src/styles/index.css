@@ -1,5 +1,6 @@
 /* Application-owned styles load exactly once, in this order. Third-party
  * math/editor styles retain their own scope and lifecycle. */
+@import "./fonts.css";
 @import "./global.css";
 @import "./app.css";
 @import "./markdown-content.css";

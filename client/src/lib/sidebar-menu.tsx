@@ -1,15 +1,21 @@
 import {
   EchoProjectNavIcon, BuildingIcon, EchoExpertNavIcon,
-  MoreMenuImaKnowledgeIcon, EchoAutomationNavIcon,
+  MoreMenuImaKnowledgeIcon,
 } from "@/foundation/components/Icon/icons";
+import { AudioLines, Timer } from "lucide-react";
+import { createIcon } from "@/foundation/components/Icon/Icon";
 import { CAPABILITY_SECTION_LABEL, isCapabilityView } from "./capability-navigation";
+
+const MeetingNavIcon = createIcon(AudioLines, { strokeWidth: "var(--echo-icon-stroke-width, 1.75)" });
+const TimerNavIcon = createIcon(Timer, { strokeWidth: "var(--echo-icon-stroke-width, 1.75)" });
 
 export const SIDEBAR_MENU_ITEMS = {
   projects: { label: "项目", route: "项目", icon: EchoProjectNavIcon },
   organization: { label: "组织", route: "组织", icon: BuildingIcon },
+  meetings: { label: "会议记录", route: "录音转写", icon: MeetingNavIcon },
   capabilities: { label: CAPABILITY_SECTION_LABEL, route: "专家·技能·连接器", icon: EchoExpertNavIcon },
   knowledge: { label: "知识库", route: "知识库", icon: MoreMenuImaKnowledgeIcon },
-  automation: { label: "定时任务", route: "自动化", icon: EchoAutomationNavIcon },
+  automation: { label: "定时器", route: "自动化", icon: TimerNavIcon },
 } as const;
 
 export type SidebarMenuId = keyof typeof SIDEBAR_MENU_ITEMS;
@@ -18,7 +24,7 @@ export type SidebarMenuLayout = Record<SidebarMenuGroup, SidebarMenuId[]>;
 export const SIDEBAR_MENU_STORAGE_KEY = "echoagent.sidebar-menu.v1";
 
 const DEFAULT_LAYOUT: SidebarMenuLayout = {
-  primary: ["projects", "organization", "capabilities"],
+  primary: ["projects", "organization", "meetings", "capabilities"],
   more: ["knowledge", "automation"],
 };
 

@@ -139,6 +139,14 @@ body[data-vscode-theme-name="IDE Light"] {
   --echo-task-filter-divider: #F0F0F0;
   --echo-task-filter-selected-bg: #F6F6F6;
   --echo-task-filter-check: #009673;
+  --echo-search-surface: #FFFFFF;
+  --echo-search-text: #242424;
+  --echo-search-secondary: #626262;
+  --echo-search-muted: #737373;
+  --echo-search-subtle: #FAFAFA;
+  --echo-search-hover: #F2F2F2;
+  --echo-search-selected: #E8E8E8;
+  --echo-search-border: #E7E7E7;
   --echo-success: var(--echo-status-success);
   --echo-warning: var(--echo-status-warning);
   --echo-error: var(--echo-status-error);
@@ -390,6 +398,14 @@ body.vscode-dark {
   --echo-task-filter-divider: var(--echo-border-default);
   --echo-task-filter-selected-bg: #363940;
   --echo-task-filter-check: #45D7AF;
+  --echo-search-surface: #202020;
+  --echo-search-text: #FFFFFF;
+  --echo-search-secondary: #ABABAB;
+  --echo-search-muted: #969696;
+  --echo-search-subtle: #191919;
+  --echo-search-hover: #303030;
+  --echo-search-selected: #303030;
+  --echo-search-border: #393939;
   --echo-success: var(--echo-status-success);
   --echo-warning: var(--echo-status-warning);
   --echo-error: var(--echo-status-error);
@@ -587,6 +603,7 @@ body {
   --echo-shadow-popover: 0 8px 24px -6px rgb(20 24 35 / 12%), 0 2px 6px rgb(20 24 35 / 5%);
   --echo-shadow-input: 0 2px 8px -2px rgb(20 24 35 / 5%);
   --echo-shadow-modal: 0 16px 40px -8px rgb(20 24 35 / 20%), 0 2px 8px rgb(20 24 35 / 6%);
+  --echo-shadow-search: 0 20px 56px rgb(0 0 0 / 14%);
   --echo-shadow-floating: var(--echo-shadow-popover);
 }
 

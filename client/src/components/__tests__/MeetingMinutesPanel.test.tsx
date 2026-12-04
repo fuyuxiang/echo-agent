@@ -51,6 +51,12 @@ import { meetingDrafts } from "@/lib/meeting-drafts";
 
 const target = { modelId: "review/chat", recipient: "https://review.example", revision: "revision-1" };
 
+function renameMeeting(title: string) {
+  fireEvent.click(screen.getByRole("button", { name: "重命名录音" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "录音名称" }), { target: { value: title } });
+  fireEvent.click(screen.getByRole("button", { name: "保存录音名称" }));
+}
+
 beforeEach(() => {
   meetingDrafts.clear();
   mocks.meetingMinutesTarget.mockResolvedValue(target);
@@ -138,7 +144,6 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     mocks.meetingList.mockResolvedValue([record]); mocks.meetingRegenerateMinutes.mockResolvedValue(record);
     render(<MeetingMinutesPanel />);
     await screen.findByRole("heading", { name: record.title });
-    fireEvent.click(screen.getByRole("button", { name: "更多录音操作" }));
     fireEvent.click(screen.getByRole("button", { name: "重新生成纪要" }));
     await waitFor(() => expect(mocks.meetingRegenerateMinutes).toHaveBeenCalledWith(record.id, target));
     expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining(target.recipient));
@@ -182,6 +187,93 @@ describe("meeting content preservation", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     mocks.captureSupport.mockResolvedValue({ systemAudio: true });
   });
+  it("edits the title inline, rejects an empty name, and cancels without saving", async () => {
+    render(<MeetingMinutesPanel />);
+    await screen.findByRole("heading", { name: historic.title });
+    expect(screen.queryByRole("button", { name: "更多录音操作" })).toBeNull();
+    const trigger = screen.getByRole("button", { name: "重命名录音" });
+    expect(trigger).toHaveAttribute("title", "点击重命名");
+    fireEvent.click(trigger);
+    const input = screen.getByRole("textbox", { name: "录音名称" });
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue(historic.title);
+    fireEvent.change(input, { target: { value: "   " } });
+    expect(screen.getByRole("button", { name: "保存录音名称" })).toBeDisabled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByRole("alert")).toHaveTextContent("录音名称不能为空");
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.getByRole("heading", { name: historic.title })).toBeVisible();
+    expect(screen.getByRole("button", { name: "重命名录音" })).toHaveFocus();
+    expect(mocks.meetingUpdate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "重命名录音" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "录音名称" }), { target: { value: "不保存的名称" } });
+    fireEvent.click(screen.getByRole("button", { name: "取消重命名" }));
+    expect(screen.getByRole("heading", { name: historic.title })).toBeVisible();
+    expect(mocks.meetingUpdate).not.toHaveBeenCalled();
+  });
+  it("keeps a failed inline rename for retry and submits Enter only once outside composition", async () => {
+    let rejectRename!: (error: Error) => void;
+    const renamed = { ...historic, title: "新的会议名称" };
+    const toast = vi.fn();
+    mocks.meetingUpdate.mockImplementationOnce(() => new Promise((_, reject) => { rejectRename = reject; }))
+      .mockResolvedValueOnce(renamed);
+    mocks.meetingList.mockResolvedValueOnce([historic]).mockResolvedValue([renamed]);
+    render(<MeetingMinutesPanel onToast={toast} />);
+    await screen.findByRole("heading", { name: historic.title });
+    fireEvent.click(screen.getByRole("button", { name: "重命名录音" }));
+    const input = screen.getByRole("textbox", { name: "录音名称" });
+    fireEvent.change(input, { target: { value: `  ${renamed.title}  ` } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(mocks.meetingUpdate).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(mocks.meetingUpdate).toHaveBeenCalledTimes(1);
+    expect(mocks.meetingUpdate).toHaveBeenCalledWith(historic.id, { title: renamed.title });
+    expect(input).toBeDisabled();
+    await act(async () => rejectRename(new Error("磁盘已满")));
+    expect(screen.getByRole("alert")).toHaveTextContent("磁盘已满");
+    expect(input).toHaveValue(`  ${renamed.title}  `);
+    expect(input).toBeEnabled();
+    expect(toast).toHaveBeenCalledWith("磁盘已满");
+    fireEvent.click(screen.getByRole("button", { name: "保存录音名称" }));
+    await screen.findByRole("heading", { name: renamed.title });
+    expect(screen.getByRole("button", { name: "重命名录音" })).toHaveFocus();
+  });
+  it("retains confirmation and failure recovery on the direct delete action", async () => {
+    const toast = vi.fn();
+    vi.mocked(window.confirm).mockReturnValueOnce(false).mockReturnValueOnce(true);
+    mocks.meetingDelete.mockRejectedValueOnce(new Error("回收站不可用"));
+    render(<MeetingMinutesPanel onToast={toast} />);
+    await screen.findByRole("heading", { name: historic.title });
+    fireEvent.click(screen.getByRole("button", { name: "删除录音" }));
+    expect(mocks.meetingDelete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "删除录音" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("删除失败：回收站不可用"));
+    expect(screen.getByRole("heading", { name: historic.title })).toBeVisible();
+    expect(screen.getByRole("button", { name: "删除录音" })).toBeEnabled();
+  });
+  it("keeps title and destructive operations read-only while processing and exposes conditional minutes recovery", async () => {
+    const record = { ...historic, previousMinutes: "# 上一版", status: "summarizing" };
+    mocks.meetingList.mockResolvedValue([record]);
+    mocks.meetingJobActive.mockResolvedValue(true);
+    render(<MeetingMinutesPanel />);
+    await screen.findByRole("heading", { name: historic.title });
+    expect(screen.getByRole("button", { name: "重命名录音" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "删除录音" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "重新生成纪要" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "恢复上次纪要" })).toBeDisabled();
+  });
+  it("keeps the previous minutes reachable even when the current generation has no minutes", async () => {
+    const record = { ...historic, status: "failed", minutes: undefined, previousMinutes: "# 可恢复的纪要", error: "生成失败" };
+    mocks.meetingList.mockResolvedValue([record]);
+    mocks.meetingRestoreMinutes.mockResolvedValue({ ...record, minutes: record.previousMinutes });
+    render(<MeetingMinutesPanel />);
+    await screen.findByRole("heading", { name: historic.title });
+    fireEvent.click(screen.getByRole("tab", { name: "会议纪要" }));
+    fireEvent.click(screen.getByRole("button", { name: "恢复上次纪要" }));
+    await screen.findByRole("heading", { name: "可恢复的纪要" });
+    expect(mocks.meetingRestoreMinutes).toHaveBeenCalledWith(record.id);
+  });
   it("reopens saved capture issues and seeks to the affected audio with context", async () => {
     const record = { ...historic, recordedSamples: 96_000, durationSeconds: 6,
       captureIssues: [{ source: "microphone", startSample: 64_000, endSample: 70_400, occurrences: 1 }] };
@@ -224,23 +316,18 @@ describe("meeting content preservation", () => {
     mutation.mockImplementationOnce(() => new Promise(resolve => {
       finish = () => resolve(action === "删除录音" ? undefined : updated);
     }));
-    const prompt = vi.spyOn(window, "prompt").mockReturnValue(updated.title);
-    try {
-      render(<MeetingMinutesPanel />);
-      await screen.findByRole("heading", { name: original.title });
-      fireEvent.click(screen.getByRole("button", { name: "更多录音操作" }));
-      fireEvent.click(screen.getByRole("button", { name: action }));
-      expect(mutation).toHaveBeenCalledWith(original.id, ...(action === "重命名" ? [{ title: updated.title }] : []));
-      fireEvent.click(screen.getByRole("button", { name: new RegExp(other.title) }));
-      await screen.findByRole("heading", { name: other.title });
-      await act(async () => finish());
-      expect(screen.getByRole("heading", { name: other.title })).toBeVisible();
-      expect(screen.getByRole("heading", { name: "另一场纪要" })).toBeVisible();
-      if (action === "删除录音") expect(screen.queryByRole("button", { name: new RegExp(original.title) })).toBeNull();
-      if (action === "重命名") expect(screen.getByRole("button", { name: new RegExp(updated.title) })).toBeVisible();
-    } finally {
-      prompt.mockRestore();
-    }
+    render(<MeetingMinutesPanel />);
+    await screen.findByRole("heading", { name: original.title });
+    if (action === "重命名") renameMeeting(updated.title);
+    else fireEvent.click(screen.getByRole("button", { name: action }));
+    expect(mutation).toHaveBeenCalledWith(original.id, ...(action === "重命名" ? [{ title: updated.title }] : []));
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(other.title) }));
+    await screen.findByRole("heading", { name: other.title });
+    await act(async () => finish());
+    expect(screen.getByRole("heading", { name: other.title })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "另一场纪要" })).toBeVisible();
+    if (action === "删除录音") expect(screen.queryByRole("button", { name: new RegExp(original.title) })).toBeNull();
+    if (action === "重命名") expect(screen.getByRole("button", { name: new RegExp(updated.title) })).toBeVisible();
   });
 
   it.each([true, false])("连续重命名后保留最新列表和详情（旧列表先返回=%s）", async (olderFirst) => {
@@ -252,26 +339,19 @@ describe("meeting content preservation", () => {
       .mockImplementationOnce(() => new Promise(resolve => { publishOlder = () => resolve([older]); }))
       .mockImplementationOnce(() => new Promise(resolve => { publishLatest = () => resolve([latest]); }));
     mocks.meetingUpdate.mockResolvedValueOnce(older).mockResolvedValueOnce(latest);
-    const prompt = vi.spyOn(window, "prompt").mockReturnValueOnce(older.title).mockReturnValueOnce(latest.title);
-    try {
-      render(<MeetingMinutesPanel />);
-      await screen.findByRole("heading", { name: historic.title });
-      fireEvent.click(screen.getByRole("button", { name: "更多录音操作" }));
-      fireEvent.click(screen.getByRole("button", { name: "重命名" }));
-      await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(2));
-      const renameAgain = screen.getByRole("button", { name: "重命名" });
-      expect(renameAgain).toBeEnabled();
-      fireEvent.click(renameAgain);
-      await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(3));
-      await act(async () => (olderFirst ? publishOlder() : publishLatest()));
-      expect(screen.getByRole("button", { name: new RegExp(latest.title) })).toBeVisible();
-      expect(screen.getByRole("heading", { name: latest.title })).toBeVisible();
-      await act(async () => (olderFirst ? publishLatest() : publishOlder()));
-      expect(screen.getByRole("button", { name: new RegExp(latest.title) })).toBeVisible();
-      expect(screen.getByRole("heading", { name: latest.title })).toBeVisible();
-    } finally {
-      prompt.mockRestore();
-    }
+    render(<MeetingMinutesPanel />);
+    await screen.findByRole("heading", { name: historic.title });
+    renameMeeting(older.title);
+    await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(2));
+    await screen.findByRole("button", { name: "重命名录音" });
+    renameMeeting(latest.title);
+    await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(3));
+    await act(async () => (olderFirst ? publishOlder() : publishLatest()));
+    expect(screen.getByRole("button", { name: new RegExp(latest.title) })).toBeVisible();
+    expect(screen.getByRole("heading", { name: latest.title })).toBeVisible();
+    await act(async () => (olderFirst ? publishLatest() : publishOlder()));
+    expect(screen.getByRole("button", { name: new RegExp(latest.title) })).toBeVisible();
+    expect(screen.getByRole("heading", { name: latest.title })).toBeVisible();
   });
 
   it("相继删除两场会议且回执乱序时，打开列表中剩余的会议", async () => {
@@ -289,7 +369,6 @@ describe("meeting content preservation", () => {
     render(<MeetingMinutesPanel />);
     await screen.findByRole("heading", { name: historic.title });
     const deleteSelected = () => {
-      fireEvent.click(screen.getByRole("button", { name: "更多录音操作" }));
       fireEvent.click(screen.getByRole("button", { name: "删除录音" }));
     };
     deleteSelected();
@@ -444,7 +523,6 @@ describe("meeting content preservation", () => {
     await screen.findByText("新纪要");
     fireEvent.click(screen.getByRole("button", { name: /^(保存并导出|导出)$/ }));
     expect(screen.getByRole("button", { name: "Word" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "更多录音操作" }));
     expect(screen.getByRole("button", { name: "重新生成纪要" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "编辑纪要" })).toBeDisabled();
     expect(screen.getByText(/原文校对尚未保存/)).toBeInTheDocument();
@@ -486,7 +564,6 @@ describe("meeting content preservation", () => {
     fireEvent.click(screen.getByRole("button", { name: /^(保存并导出|导出)$/ }));
     expect(screen.getByRole("button", { name: "Word" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "返回阅读（保留草稿）" }));
-    fireEvent.click(screen.getByRole("button", { name: "更多录音操作" }));
     fireEvent.click(screen.getByRole("button", { name: "重新生成纪要" }));
     await screen.findByText("最新纪要");
     expect(screen.getByRole("alert")).toHaveTextContent("原纪要草稿已保留");

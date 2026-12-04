@@ -5,6 +5,7 @@ import { Select } from "./Select";
 import { agentsGet } from "@/lib/agent-client";
 import type { ProjectChatAuthor, ProjectChatExpert, ProjectExpertMode } from "@/lib/project-conversation";
 import type { RefItem } from "@/stores/projects-store";
+import { useModalFocus } from "@/lib/use-modal-focus";
 
 const modes: { value: ProjectExpertMode; label: string }[] = [
   { value: "mention", label: "仅被 @" },
@@ -34,6 +35,7 @@ export function ProjectConversationDetails({ scope, shared, members, experts, ch
   onClearMemory: (id: string) => Promise<void>;
 }) {
   const { requestInput, requestConfirmation, dialog } = useAppDialog(scope);
+  const drawerRef = useModalFocus<HTMLElement>(true, onClose);
   const add = () => {
     const id = crypto.randomUUID();
     requestInput({
@@ -67,7 +69,10 @@ export function ProjectConversationDetails({ scope, shared, members, experts, ch
     confirmLabel: "更新参与方式",
     action: () => onSaveExpert({ ...expert, mode }),
   });
-  return <aside className="project-workspace-context project-conversation-details" aria-label="项目详情">
+  return <div className="project-conversation-details__overlay" onClick={event => {
+    if (event.target === event.currentTarget) onClose();
+  }}>
+    <aside ref={drawerRef} className="project-workspace-context project-conversation-details" role="dialog" aria-modal="true" aria-label="项目详情" tabIndex={-1}>
     <div className="project-context-heading"><h2>项目详情</h2><button type="button" className="pd-btn pd-btn--ghost" aria-label="关闭项目详情" onClick={onClose}><X size={16} /></button></div>
     <section>
       <div className="project-context-heading"><h3><Users size={16} />成员 <span>{members.length + experts.length}</span></h3>{invite}</div>
@@ -92,5 +97,5 @@ export function ProjectConversationDetails({ scope, shared, members, experts, ch
       {documents.length ? documents.map(document => <button className="project-context-file" type="button" key={document.id} onClick={() => onDocument(document.id)}>{document.title}</button>) : <small>项目资料和发布成果会显示在这里。</small>}
     </section>
     {dialog}
-  </aside>;
+  </aside></div>;
 }

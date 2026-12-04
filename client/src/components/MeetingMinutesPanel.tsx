@@ -13,8 +13,10 @@ import {
   Sparkles,
   Trash2,
   PanelLeft,
-  Plus,
-  MoreHorizontal,
+  Check,
+  X,
+  RotateCcw,
+  RefreshCw,
   Search,
   Pencil,
   ArrowDown,
@@ -81,6 +83,7 @@ function needsLocalTranscription(record: MeetingRecord) {
 
 function meetingStatusLabel(record: MeetingRecord) {
   if (["transcribed", "completed"].includes(record.status) && needsLocalTranscription(record)) return "待补齐转写";
+  if (record.status === "completed" && record.minutes) return "纪要已生成";
   return STATUS_LABELS[record.status] ?? record.status;
 }
 
@@ -102,6 +105,70 @@ function defaultMeetingTitle(): string {
     hour: "2-digit",
     minute: "2-digit",
   }).format(new Date())}`;
+}
+
+function MeetingRecordTitle({ title, readOnly, onRename }: {
+  title: string;
+  readOnly: boolean;
+  onRename: (title: string) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(title);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const mounted = useRef(true);
+  const input = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(false);
+
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    if (editing) { input.current?.focus(); input.current?.select(); }
+    else if (wasEditing.current) trigger.current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
+
+  const cancel = () => {
+    if (savingRef.current) return;
+    setEditing(false);
+    setError(null);
+  };
+  const save = async () => {
+    if (readOnly || savingRef.current) return;
+    const next = value.trim();
+    if (!next) { setError("录音名称不能为空"); input.current?.focus(); return; }
+    savingRef.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await onRename(next);
+      if (mounted.current) setEditing(false);
+    } catch (error) {
+      if (mounted.current) setError(errorText(error));
+    } finally {
+      savingRef.current = false;
+      if (mounted.current) setSaving(false);
+    }
+  };
+
+  return <div className="meeting-title">
+    {editing ? <div className="meeting-title__editor">
+      <div className="meeting-title__controls">
+        <input ref={input} aria-label="录音名称" aria-invalid={!!error} value={value} disabled={readOnly || saving}
+          onChange={event => { setValue(event.target.value); setError(null); }}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === "Enter") { event.preventDefault(); void save(); }
+            if (event.key === "Escape") { event.preventDefault(); cancel(); }
+          }} />
+        <button type="button" className="meeting-icon-button" aria-label="保存录音名称" title="保存" disabled={readOnly || saving || !value.trim()} onClick={() => void save()}>{saving ? <Loader2 size={16} className="meeting-spin" /> : <Check size={16} />}</button>
+        <button type="button" className="meeting-icon-button" aria-label="取消重命名" title="取消" disabled={saving} onClick={cancel}><X size={16} /></button>
+      </div>
+      {error && <p className="meeting-title__error" role="alert">{error}</p>}
+    </div> : <h2 aria-label={title}><button ref={trigger} type="button" className="meeting-title__trigger" aria-label="重命名录音" title="点击重命名" disabled={readOnly}
+      onClick={() => { setValue(title); setError(null); setEditing(true); }}><span>{title}</span><Pencil size={18} aria-hidden="true" /></button></h2>}
+  </div>;
 }
 
 export function MeetingMinutesPanel({
@@ -145,7 +212,7 @@ export function MeetingMinutesPanel({
   const seekSequence = useRef(0);
   const [playPosition, setPlayPosition] = useState(-1);
   const [follow, setFollow] = useState(true);
-  const [menu, setMenu] = useState<"export" | "more" | null>(null);
+  const [menu, setMenu] = useState<"export" | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const workbenchRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<number, HTMLDivElement>());
@@ -375,7 +442,7 @@ export function MeetingMinutesPanel({
       const target = await meetingMinutesTarget();
       setMinutesTarget(target);
       if (selectedIdRef.current !== selected.id) return;
-      const replacement = selected.minutes ? "生成后可从更多操作恢复当前纪要。\n" : "";
+      const replacement = selected.minutes ? "生成后可通过“恢复上次纪要”恢复当前纪要。\n" : "";
       if (!window.confirm(`将「${selected.title}」的标题和转写原文发送给 ${target.modelId}（${target.recipient}）生成纪要。\n${replacement}继续生成？`)) return;
       const record = await meetingRegenerateMinutes(selected.id, target);
       await refreshList(record.id, record.id);
@@ -536,9 +603,9 @@ export function MeetingMinutesPanel({
   return <div ref={workbenchRef} className={`meeting-workbench${libraryOpen ? " meeting-workbench--library" : ""}`}>
     <PageToolbar className="meeting-workbench__toolbar">
       <button type="button" className="meeting-icon-button" aria-label={libraryOpen ? "收起录音列表" : "展开录音列表"} aria-expanded={libraryOpen} aria-controls="meeting-library" onClick={() => setLibraryOpen(value => !value)}><PanelLeft size={18} /></button>
-      <h1>录音转写</h1>
+      <h1>会议记录</h1>
       {recorder.active && !recordingThis && <button type="button" onClick={() => recorder.meeting && void chooseRecord(recorder.meeting)}>返回正在录音</button>}
-      <button type="button" className="meeting-primary meeting-workbench__new" onClick={beginCreate} disabled={recorder.active || busy === "start"}><Plus size={16} />新建录音</button>
+      <button type="button" className="meeting-primary meeting-workbench__new" onClick={beginCreate} disabled={recorder.active || busy === "start"}>新建录音</button>
     </PageToolbar>
     {loadError && <div className="meeting-workbench__notice" role="alert">录音列表读取失败：{loadError}<button type="button" onClick={() => void refreshList()}>重试</button></div>}
           {meetingDrafts.persistenceError() && <div className="meeting-error" role="alert">
@@ -598,12 +665,23 @@ export function MeetingMinutesPanel({
           {captureError && <p className="meeting-error-text" role="alert">录音未开始：{captureError}</p>}
           <div className="meeting-start__actions"><button type="button" className="meeting-primary" disabled={busy === "start" || recordingSource !== "microphone" && !captureSupport?.systemAudio} onClick={() => void startRecording()}>{busy === "start" ? <Loader2 size={16} className="meeting-spin" /> : <Mic size={16} />}开始录音</button>{selected && <button type="button" disabled={busy === "start"} onClick={() => setShowCreate(false)}>返回录音</button>}</div>
         </div> : selected && <>
+          <div className="meeting-workbench__detail-body">
           <header className="meeting-workbench__record-header">
-            <div><h2>{selected.title}</h2><p className="meeting-muted">{new Date(selected.createdAt).toLocaleString("zh-CN")} · {recordingThis ? SOURCE_LABELS[recorder.source ?? "microphone"] : `${formatMeetingDuration(selected.durationSeconds)} · ${meetingStatusLabel(selected)}`}</p></div>
+            <div className="meeting-workbench__record-info">
+              <MeetingRecordTitle key={selected.id} title={selected.title} readOnly={readOnly} onRename={async title => {
+                try {
+                  const record = await meetingUpdate(selected.id, { title });
+                  applyUpdatedRecord(record);
+                  void refreshList(record.id, record.id);
+                } catch (error) { onToast?.(errorText(error)); throw error; }
+              }} />
+              <p className="meeting-muted meeting-workbench__record-meta"><span>{new Date(selected.createdAt).toLocaleString("zh-CN")} · {recordingThis ? SOURCE_LABELS[recorder.source ?? "microphone"] : formatMeetingDuration(selected.durationSeconds)}</span>{!recordingThis && <span className={`meeting-status${["failed", "partial"].includes(selected.status) ? " meeting-status--error" : selected.minutes ? " meeting-status--success" : ""}`}>{meetingStatusLabel(selected)}</span>}</p>
+            </div>
             {recordingThis ? <span className="meeting-live-status" role="status">{recorder.pendingSave ? "等待保存" : recorder.paused ? "已暂停" : "录音中"} · {recorder.transcription?.state === "unavailable" ? "转写等待恢复" : recorder.transcription?.state === "recognizing" ? "正在识别短句" : "实时转写"}</span> : <div className="meeting-workbench__record-actions">
-              <button type="button" onClick={() => void (tab === "minutes" ? copyMinutes() : copyShareText((editingTranscript ? draftTranscript : selected.transcript).map(segment => `${segment.speaker}: ${segment.text}`).join("\n")).then(ok => onToast?.(ok ? "原文已复制" : "复制失败，请重试")))} disabled={tab === "minutes" && !selected.minutes}><Copy size={14} />复制</button>
-              <button type="button" aria-expanded={menu === "export"} onClick={() => setMenu(value => value === "export" ? null : "export")}><Download size={14} />{exportedDraft ? "保存并导出" : "导出"}</button>
-              <button type="button" className="meeting-icon-button" aria-label="更多录音操作" aria-expanded={menu === "more"} onClick={() => setMenu(value => value === "more" ? null : "more")}><MoreHorizontal size={18} /></button>
+              <button type="button" onClick={() => void (tab === "minutes" ? copyMinutes() : copyShareText((editingTranscript ? draftTranscript : selected.transcript).map(segment => `${segment.speaker}: ${segment.text}`).join("\n")).then(ok => onToast?.(ok ? "原文已复制" : "复制失败，请重试")))} disabled={tab === "minutes" && !selected.minutes}><Copy size={18} />复制</button>
+              <button type="button" aria-expanded={menu === "export"} onClick={() => setMenu(value => value === "export" ? null : "export")}><Download size={18} />{exportedDraft ? "保存并导出" : "导出"}</button>
+              <button type="button" className="meeting-delete" aria-label="删除录音" disabled={readOnly} onClick={() => void removeMeeting()}><Trash2 size={18} />删除</button>
+              {!selected.minutes && (tab === "transcript" || !canGenerateMinutes) && <button type="button" className="meeting-workbench__generate" disabled={readOnly || hasTranscriptDraft || !canGenerateMinutes} onClick={() => void regenerate()}>生成会议纪要</button>}
             </div>}
           </header>
           {menu === "export" && <div className="meeting-workbench__menu" aria-label="导出选项">
@@ -611,18 +689,18 @@ export function MeetingMinutesPanel({
             <button type="button" disabled={readOnly || !selected.transcript.length || !!transcriptConflict} onClick={() => void doExport("transcript")}>原文 TXT</button><button type="button" disabled={readOnly || !selected.transcript.length || !!transcriptConflict} onClick={() => void doExport("srt")}>字幕 SRT</button><button type="button" disabled={!selected.recordedSamples} onClick={() => void doExport("audio")}>音频</button>
             {hasTranscriptDraft && <span className="meeting-muted">原文尚有校对草稿，请保存原文并更新纪要后再导出纪要。</span>}
           </div>}
-          {menu === "more" && <div className="meeting-workbench__menu" aria-label="更多录音操作">
-            <button type="button" disabled={readOnly} onClick={() => { const next = window.prompt("录音名称", selected.title); if (next?.trim()) void meetingUpdate(selected.id, { title: next.trim() }).then(record => { applyUpdatedRecord(record); void refreshList(record.id, record.id); }).catch(error => onToast?.(errorText(error))); }}>重命名</button>
-            <button type="button" disabled={readOnly || hasTranscriptDraft || needsTranscription || !selected.transcript.length} onClick={() => void regenerate()}>{selected.minutes ? "重新生成纪要" : "生成会议纪要"}</button>
-            {selected.previousMinutes && <button type="button" disabled={readOnly || hasMinutesDraft} onClick={() => void meetingRestoreMinutes(selected.id).then(applyUpdatedRecord).catch(error => onToast?.(errorText(error)))}>恢复上次纪要</button>}
-            <button type="button" className="meeting-error-text" disabled={readOnly} onClick={() => void removeMeeting()}><Trash2 size={14} />删除录音</button>
-          </div>}
           {!recordingThis && <nav className="meeting-tabs" aria-label="会议内容">
             <div role="tablist" aria-label="会议内容" onKeyDown={event => { if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return; event.preventDefault(); const next = event.key === "Home" ? "minutes" : event.key === "End" ? "transcript" : tab === "minutes" ? "transcript" : "minutes"; switchTab(next); event.currentTarget.querySelector<HTMLButtonElement>(`[data-tab="${next}"]`)?.focus(); }}><button type="button" role="tab" data-tab="minutes" id={`${tabPrefix}-minutes`} aria-controls={`${tabPrefix}-content`} aria-selected={tab === "minutes"} className={tab === "minutes" ? "is-active" : ""} onClick={() => switchTab("minutes")}>会议纪要</button><button type="button" role="tab" data-tab="transcript" id={`${tabPrefix}-transcript`} aria-controls={`${tabPrefix}-content`} aria-selected={tab === "transcript"} className={tab === "transcript" ? "is-active" : ""} onClick={() => switchTab("transcript")}>转写原文</button></div>
-            <div className="meeting-tabs__actions">{tab === "transcript" && <label className="meeting-search"><Search size={14} /><input aria-label="查找原文" placeholder="查找原文" value={query} onChange={event => setQuery(event.target.value)} /></label>}
-              {tab === "minutes" ? <button type="button" disabled={readOnly || hasTranscriptDraft || !!minutesConflict || !selected.minutes} onClick={() => setEditingMinutes(true)}><Pencil size={14} />编辑纪要</button> : <button type="button" disabled={readOnly || !!transcriptConflict || !selected.transcript.length} onClick={() => setEditingTranscript(true)}><Pencil size={14} />校对原文</button>}
-            </div>
+            {tab === "minutes" && (selected.minutes || selected.previousMinutes) && <div className="meeting-tabs__actions">
+              {selected.minutes && <button type="button" disabled={readOnly || hasTranscriptDraft || needsTranscription || !selected.transcript.length} onClick={() => void regenerate()}><RefreshCw size={18} />重新生成纪要</button>}
+              {selected.previousMinutes && <button type="button" disabled={readOnly || hasMinutesDraft} onClick={() => void meetingRestoreMinutes(selected.id).then(applyUpdatedRecord).catch(error => onToast?.(errorText(error)))}><RotateCcw size={18} />恢复上次纪要</button>}
+              {selected.minutes && <button type="button" disabled={readOnly || hasTranscriptDraft || !!minutesConflict} onClick={() => setEditingMinutes(true)}><Pencil size={18} />编辑纪要</button>}
+            </div>}
           </nav>}
+          {!recordingThis && tab === "transcript" && <div className="meeting-transcript-toolbar">
+            <label className="meeting-search"><Search size={14} /><input aria-label="查找原文" placeholder="查找转写原文" value={query} onChange={event => setQuery(event.target.value)} /></label>
+            <button type="button" disabled={readOnly || !!transcriptConflict || !selected.transcript.length} onClick={() => setEditingTranscript(true)}><Pencil size={18} />校对原文</button>
+          </div>}
           {recordingThis && unstableSources.length > 0 && <div className="meeting-workbench__notice meeting-workbench__notice--quality" role="status">
             {unstableSources.join("、")}曾多次出现采集异常，部分声音可能缺失。{!recorder.paused && !recorder.error && !recorder.pendingSave && "录音仍在进行。"}
           </div>}
@@ -652,8 +730,8 @@ export function MeetingMinutesPanel({
           {processingThis && <div className="meeting-workbench__notice" role="status"><Loader2 size={15} className="meeting-spin" />{selected.status === "summarizing" || busy === "regenerate" ? "音频与原文已保存，正在整理纪要…" : "录音已保存，正在补齐本地转写…"}可以先查看原文或离开页面。</div>}
           {!recordingThis && selected.captureSource !== "imported" && selected.recordedSamples >= MAX_MEETING_RECORDING_SAMPLES &&
             <div className="meeting-workbench__notice" role="status">已达到 24 小时录音上限，音频已保存到上限处。</div>}
-          {!recordingThis && !processingThis && (selected.error || needsTranscription) && <div className="meeting-workbench__notice" role="status">
-            <span>{needsTranscription ? "录音已保存，尚有内容需要转写。" : canGenerateMinutes ? "本次纪要生成失败，录音和转写原文可以继续使用。" : "录音处理未完成。"}</span>
+          {!recordingThis && !processingThis && (selected.error || needsTranscription) && <div className="meeting-workbench__notice meeting-workbench__notice--recovery" role="status">
+            <div className="meeting-workbench__notice-copy"><p>{needsTranscription ? "录音已保存，尚有内容需要转写。" : canGenerateMinutes ? "本次纪要生成失败，录音和转写原文可以继续使用。" : "录音处理未完成。"}</p>{needsTranscription && <p className="meeting-muted">可回听现有录音，或重试未完成部分。</p>}</div>
             {(needsTranscription || canGenerateMinutes) && <button type="button" disabled={busy !== null || !needsTranscription && hasTranscriptDraft} onClick={() => void (needsTranscription ? processMeeting(selected) : regenerate())}>{needsTranscription ? retryLocalTranscription ? "重试未完成部分" : "继续本地转写" : "重试生成纪要"}</button>}
             {canGenerateMinutes && selected.error && onOpenModelSettings && <button type="button" onClick={onOpenModelSettings}>检查默认纪要模型</button>}
             {selected.error && <details><summary>错误详情</summary><p>{selected.error}</p></details>}
@@ -709,6 +787,7 @@ export function MeetingMinutesPanel({
               {!transcriptRows.length && <div className="meeting-workbench__empty"><FileText size={28} /><h3>{query ? "没有匹配的原文" : recordingThis ? "正在聆听" : "尚无转写内容"}</h3><p>{recordingThis ? "开始说话后，文字会按短句出现在这里。" : "音频仍保存在本机，可以回听或重试转写。"}</p></div>}
               {recordingThis && !recorder.paused && <p className="meeting-transcript__pending" role="status">{recorder.transcription?.state === "recognizing" ? "正在识别最近一段语音…" : "等待下一段语音，文字按短句更新"}</p>}
             </div>}
+          </div>
           </div>
           {!follow && (recordingThis || playPosition >= 0 && tab === "transcript") && <button type="button" className="meeting-follow" onClick={() => setFollow(true)}><ArrowDown size={14} />{recordingThis ? "回到最新" : "跟随播放"}</button>}
           {recordingThis && <footer className="meeting-recording-controls" aria-label="录音控制">

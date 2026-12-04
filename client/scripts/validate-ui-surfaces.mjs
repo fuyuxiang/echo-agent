@@ -29,11 +29,11 @@ page.setDefaultNavigationTimeout(60000);
       for (const width of [1440, 768]) {
         await page.setViewportSize({ width, height: 720 });
         await page.goto(`http://127.0.0.1:1439/__ui-review?surface=${surface}&platform=${platform}`);
-        await page.locator(surface === "collapsed-project" ? ".pd-crumb" : ".panel-navigation__links").waitFor();
+        await page.locator(surface === "collapsed-project" ? ".pd-crumb__link" : ".panel-navigation__links").waitFor();
         const layout = await page.evaluate((surface) => {
           const box = (selector) => document.querySelector(selector).getBoundingClientRect();
           const controls = box(".page-toolbar__navigation");
-          const heading = box(surface === "collapsed-project" ? ".pd-crumb" : ".panel-navigation__links");
+          const heading = box(surface === "collapsed-project" ? ".pd-crumb__link" : ".panel-navigation__links");
           const content = box(surface === "collapsed-project" ? ".pd-page" : ".panel-section");
           const main = box(".app__main");
           const buttons = [...document.querySelectorAll(".page-toolbar__navigation button")].map((element) => element.getBoundingClientRect());
@@ -183,7 +183,9 @@ page.setDefaultNavigationTimeout(60000);
           };
         });
         assert.ok(geometry.title.right <= geometry.actions.left + 1 || geometry.title.bottom <= geometry.actions.top + 1, "document upload actions overlap heading");
-        assert.ok(geometry.sectionTitle.right <= geometry.filter.left + 1 || geometry.sectionTitle.bottom <= geometry.filter.top + 1, "document scope filter overlaps section title");
+        assert.ok(geometry.sectionTitle.right <= geometry.filter.left + 1 || geometry.filter.right <= geometry.sectionTitle.left + 1
+          || geometry.sectionTitle.bottom <= geometry.filter.top + 1 || geometry.filter.bottom <= geometry.sectionTitle.top + 1,
+        `document scope filter overlaps view controls: ${JSON.stringify(geometry)}`);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "organization: horizontal page overflow");
         await page.screenshot({ path: join(output, `${surface}-${width}-${theme}.png`) });
         layouts += 1;
@@ -195,7 +197,7 @@ page.setDefaultNavigationTimeout(60000);
         await page.screenshot({ path: join(output, `${surface}-upload-${width}-${theme}.png`) });
         layouts += 1;
         await uploadDialog.getByRole("button", { name: "取消" }).click();
-        await page.locator(".org-memory__nav button", { hasText: "Skills" }).click();
+        await page.getByRole("navigation", { name: "组织功能" }).getByRole("button", { name: "Skill", exact: true }).click();
         await page.getByText("当前范围暂无已发布内容").waitFor();
         const skillsGeometry = await page.evaluate(() => {
           const summary = document.querySelector(".org-workspace__page-header > h2").getBoundingClientRect();
@@ -208,7 +210,7 @@ page.setDefaultNavigationTimeout(60000);
         layouts += 1;
         continue;
       }
-      if (surface === "capabilities") await page.getByRole("heading", { name: "我的专家" }).waitFor();
+      if (surface === "capabilities") await page.getByRole("region", { name: "我的专家" }).waitFor();
       else await page.getByRole("dialog", { name: "设置" }).waitFor();
       await page.locator("select.form-control:disabled:visible").first().waitFor({ state: "hidden" });
       const controls = await page.locator("select.form-control:visible").evaluateAll(elements => elements.map(element => ({ appearance: getComputedStyle(element).appearance, height: element.getBoundingClientRect().height })));
@@ -309,7 +311,7 @@ page.setDefaultNavigationTimeout(60000);
     await page.waitForFunction(() => !document.querySelector(".placeholder-page[role='status']"));
 
   }
-  await page.getByRole("heading", { name: "我的专家" }).waitFor();
+  await page.getByRole("region", { name: "我的专家" }).waitFor();
   layouts += await validateExtensionLayouts(page, output);
 
   await page.setViewportSize({ width: 1440, height: 900 });

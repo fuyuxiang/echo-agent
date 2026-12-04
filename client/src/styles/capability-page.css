@@ -36,8 +36,8 @@
 .capability-search input:focus { outline: 2px solid color-mix(in srgb, var(--echo-brand) 24%, transparent); outline-offset: 1px; border-color: var(--echo-brand); }
 .capability-search input::placeholder { color: var(--echo-text-weak); }
 .capability-search__icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--echo-text-weak); pointer-events: none; }
-.capability-search__clear { position: absolute; top: 50%; right: 3px; transform: translateY(-50%); display: flex; align-items: center; justify-content: center; width: var(--echo-size-control-sm); height: var(--echo-size-control-sm); border: 0; border-radius: 5px; background: transparent; color: var(--echo-text-medium); cursor: pointer; }
-.capability-search__clear:hover { background: var(--echo-bg-hover); }
+.capability-search > .capability-search__clear { position: absolute; top: 50%; right: 3px; transform: translateY(-50%); display: flex; align-items: center; justify-content: center; width: var(--echo-size-control-sm); height: var(--echo-size-control-sm); padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--echo-text-medium); cursor: pointer; }
+.capability-search > .capability-search__clear:hover { background: var(--echo-bg-hover); }
 .capability-empty { display: flex; align-items: center; gap: 16px; min-width: 0; padding: 24px; border: 1px solid var(--echo-border-default); border-radius: var(--echo-radius-card); background: var(--echo-bg-primary); color: var(--echo-text-medium); }
 .capability-empty__icon { display: inline-flex; flex: 0 0 auto; color: var(--echo-text-weak); }
 .capability-empty__copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }

@@ -55,7 +55,7 @@ describe("MCP 服务管理列表渲染契约", () => {
     mocks.onMcpStatusEvent.mockReset().mockResolvedValue(() => {});
   });
 
-  it("渲染多个条目时,每个条目都包在 .mcp-item-wrap 内且包含开关与名称", async () => {
+  it("渲染多个条目时,每个条目保留名称和详情入口，展开后显示服务开关", async () => {
     mocks.mcpList.mockResolvedValue([
       makeEntry({ name: "ai-search", displayName: "AI Search" }),
       makeEntry({ name: "echogent", displayName: "EchoGent" }),
@@ -72,11 +72,13 @@ describe("MCP 服务管理列表渲染契约", () => {
       expect(wraps.length).toBe(4);
     });
 
-    // 每条目都有 toggle 开关(checkbox)
     const wraps = document.querySelectorAll(".mcp-item-wrap");
     wraps.forEach((wrap) => {
+      expect(wrap.querySelector('input[type="checkbox"]')).toBeNull();
+      fireEvent.click(wrap.querySelector(".mcp-item-main")!);
       const checkboxes = wrap.querySelectorAll('input[type="checkbox"]');
       expect(checkboxes.length).toBeGreaterThanOrEqual(1);
+      expect(wrap).toHaveTextContent("对本机任务生效");
     });
   });
 

@@ -23,7 +23,7 @@ import { findModelDisplayName } from "@/lib/model-presentation";
 import { PageToolbar } from "./PageToolbar";
 import { useSessionsStore } from "@/stores/sessions-store";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ProjectConnectionNotice } from "./ProjectConnectionNotice";
 import {
@@ -51,6 +51,7 @@ import { draftRevision, touchDraft } from "@/lib/draft-lifecycle";
 import { displayPath } from "@/lib/display-path";
 import { hasRelativeWorkspaceMention } from "@/lib/at-commands";
 import type { StartProjectConversation } from "@/lib/project-context";
+import type { ProjectViewSelection } from "@/lib/project-view";
 import { selectProjectPermissionMode, usePermissionModeStore } from "@/stores/permission-mode-store";
 import { flushProjectPersistence } from "@/stores/projects-store";
 import { ProjectConversation } from "./ProjectConversation";
@@ -66,12 +67,14 @@ export function ProjectDetailView({
   onStartTeamWork,
   onOpenTeamExecution,
   project,
+  actions,
   checkedSnapshot,
   initialTab = "overview",
   navigationRequest,
   draftFocusRequest,
   workspaces = [],
   onBack,
+  onViewChange,
   onToast,
   onStartConversation,
   onOpenSession,
@@ -89,6 +92,7 @@ export function ProjectDetailView({
   onOpenOrganization,
 }: {
   project: ProjectMeta;
+  actions?: ReactNode;
   checkedSnapshot?: CheckedProjectSnapshot;
   onTeamPublished?: (id: string) => void;
   onStartTeamWork?: StartTeamWork;
@@ -98,6 +102,8 @@ export function ProjectDetailView({
   draftFocusRequest?: number;
   workspaces?: WorkspaceInfo[];
   onBack: () => void;
+  /** Report the visible surface for navigation highlighting only. */
+  onViewChange?: (view: ProjectViewSelection | null) => void;
   onToast?: (msg: string) => void;
   /** Start a new conversation within this project (creates a real EchoAgent session). */
   onStartConversation?: StartProjectConversation;
@@ -154,6 +160,10 @@ export function ProjectDetailView({
     return all;
   };
   const [tab, setTab] = useState<ProjectTab>(canonicalProjectTab(initialTab));
+  useEffect(() => {
+    onViewChange?.({ projectId: project.id, tab });
+  }, [onViewChange, project.id, tab]);
+  useEffect(() => () => onViewChange?.(null), [onViewChange]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(() => { if (initialTab === "conversation") return false; try { const saved = localStorage.getItem("echoagent.project-context-hidden"); return saved === null ? window.innerWidth >= 900 : saved !== "1"; } catch { return true; } });
   const [selectedTaskId, setSelectedTaskId] = useState<string>();
@@ -690,39 +700,35 @@ export function ProjectDetailView({
 
   return (
     <div className="pd-page project-workspace">
-      <PageToolbar className="pd-topbar">
-        <div className="pd-crumb">
-          <FolderIcon size="sm" />
-          <button className="pd-crumb__link" onClick={onBack}>项目</button>
-          {!useChatTab && <><span className="pd-crumb__sep">/</span><span className="pd-crumb__name">{live.name}</span></>}
+      <PageToolbar className="pd-topbar"><button type="button" className="pd-crumb__link" onClick={onBack}>我的工作空间</button></PageToolbar>
+      <div className="project-surface-heading">
+        <div className="project-surface-heading__title"><h1>{workspace.snapshot?.name ?? live.name}</h1>
+          <p>{sharedId ? "已共享" : "仅自己可见"}{useChatTab && ` · ${chatSharedId ? "组织讨论" : "本机讨论"}`}</p>
         </div>
         <div className="project-detail-members">
-          <button type="button" className="pd-btn pd-btn--ghost" onClick={() => {
-            if (useChatTab) setTab("overview");
-            else {
-              if (sharedId && capability?.supported === false) setLocalDiscussion(true);
-              setTab("conversation");
-            }
-            setSelectedTaskId(undefined);
-          }}>{useChatTab ? "工作台" : sharedId && capability?.supported === false ? "本机讨论" : "项目对话"}</button>
+          {actions}
           {useChatTab && sharedId && capability?.supported !== false && <button type="button" className="pd-btn pd-btn--ghost" onClick={() => {
             closeChatLibrary(); setFocusMessage(undefined); setSourceRequest(undefined); setLocalDiscussion(!localDiscussion);
           }}>{chatSharedId ? "本机讨论" : "组织讨论"}</button>}
-          {useChatTab ? <button type="button" className="pd-btn" onClick={toggleContext} aria-pressed={contextOpen}><PanelRight size={16} />项目详情</button> : <>
+          {!useChatTab && <>
             {members && <span className="project-members-avatars" aria-label={`${members.length} 位参与者`}>{members.slice(0, 3).map(m => <span key={m.userId}>{m.displayName.slice(-1)}</span>)}</span>}
             <ProjectParticipantsButton key={deletedSharedId} project={live} sharedId={sharedId} onLinked={onTeamPublished} onOpenOrganization={onOpenOrganization} label="邀请" />
-            <button type="button" className="pd-btn pd-btn--ghost" onClick={toggleContext} aria-label={contextOpen ? "收起项目上下文" : "展开项目上下文"} aria-pressed={contextOpen}><PanelRight size={17} /></button>
-            <button type="button" className="pd-btn pd-btn--ghost" aria-label="项目设置" disabled={!!sharedId && !workspace.snapshot} onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button>
           </>}
+          <button type="button" className="pd-btn project-details-trigger" onClick={toggleContext} aria-label={useChatTab ? undefined : contextOpen ? "收起项目上下文" : "展开项目上下文"} aria-pressed={contextOpen}><PanelRight size={16} />项目详情</button>
+          <button type="button" className="pd-btn pd-btn--ghost" aria-label="项目设置" disabled={!!settingsProjectId && !workspace.snapshot} onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button>
         </div>
-      </PageToolbar>
-
+      </div>
       <div className={`pd-body project-unified-body project-workspace-body${contextOpen ? "" : " project-workspace-body--wide"}${useChatTab ? " project-conversation-shell" : ""}`}>
+        <nav className="project-view-tabs" aria-label="项目视图">
+          <button type="button" className={useChatTab ? "project-view-tabs__item project-view-tabs__item--active" : "project-view-tabs__item"} aria-current={useChatTab ? "page" : undefined} onClick={() => {
+            if (sharedId && capability?.supported === false) setLocalDiscussion(true);
+            setTab("conversation"); setSelectedTaskId(undefined);
+          }}>讨论会话</button>
+          <button type="button" className={!useChatTab ? "project-view-tabs__item project-view-tabs__item--active" : "project-view-tabs__item"} aria-current={!useChatTab ? "page" : undefined} onClick={() => { setTab("overview"); setSelectedTaskId(undefined); }}>工作台</button>
+          {sharedId && <button type="button" className="pd-btn pd-btn--ghost project-view-tabs__question" disabled={!workspace.snapshot} onClick={() => setQuestionsOpen(true)}>问项目</button>}
+        </nav>
         <div className="pd-main">
           {useChatTab ? <>
-            <div className="project-conversation-heading"><div><h1>{workspace.snapshot?.name ?? live.name}</h1><p>{chatSharedId ? "组织讨论" : "本机讨论"}{chatSharedId && members ? ` · ${members.length} 位同事` : ""}</p></div>
-              {chatSharedId && <button type="button" className="pd-btn pd-btn--ghost" disabled={!workspace.snapshot} onClick={() => setQuestionsOpen(true)}>问项目</button>}
-            </div>
             {sharingDeleted && <ProjectConnectionNotice error={PROJECT_DELETED_MESSAGE} localRecord />}
             {chatSharedId && workspace.error && <ProjectConnectionNotice error={workspace.error} loading={workspace.loading} localRecord openingProject onRetry={() => void workspace.refresh()} onOpenOrganization={onOpenOrganization} />}
             {chatSharedId && capability?.error && <p className="project-inline-error" role="alert">{capability.error}<button className="pd-btn" type="button" onClick={() => setSupportAttempt(attempt => attempt + 1)}>重试</button></p>}
@@ -751,13 +757,14 @@ export function ProjectDetailView({
                 else void retryChatReply(failure.messageId).catch(error => onToast?.(friendlyError(error)));
               }}>{failure.uncertain ? "核对后重试回复" : "重试回复"}</button>
             </p>)}
+
           </> : <>
-          <div className="project-workspace-title"><h1>{workspace.snapshot?.name ?? live.name}</h1><p>{workspace.snapshot?.goal || live.description || "集中管理相关任务、背景资料与交付成果。"}</p><div><span>{sharedId ? <Users size={14} /> : <LockKeyhole size={14} />}{sharedId ? "共享项目" : "仅自己可见"}</span>{members && <span>{members.length} 位参与者</span>}<span><Check size={13} />{persistError ? "本机保存失败" : persisting ? "正在保存…" : "本机更改已保存"}</span></div></div>
+          <div className="project-workspace-title"><p>{workspace.snapshot?.goal || live.description || "集中管理相关任务、背景资料与交付成果。"}</p><div><span>{sharedId ? <Users size={14} /> : <LockKeyhole size={14} />}{sharedId ? "共享项目" : "仅自己可见"}</span>{members && <span>{members.length} 位参与者</span>}<span><Check size={13} />{persistError ? "本机保存失败" : persisting ? "正在保存…" : "本机更改已保存"}</span></div></div>
           <div className="pd-tabs-row">
             <nav className="pd-tabs" aria-label="项目内容" role="tablist">
               {([['overview','概览',LayoutDashboard],['task','任务',SquareCheck],['asset','资料与成果',FolderIcon],['activity','动态',Activity]] as const).map(([id,label,Icon]) => <button key={id} type="button" role="tab" id={`project-tab-${id}`} aria-label={label} aria-selected={tab === id} aria-controls="project-content-panel" className={`pd-tab-btn${tab === id ? " pd-tab-btn--on" : ""}`} onClick={() => { setTab(id); setSelectedTaskId(undefined); }}><Icon size={16} aria-hidden="true" />{label}{id === "task" && <span>{rows.length}</span>}{id === "asset" && <span>{visibleAssets.length + outputs.length}</span>}</button>)}
             </nav>
-            {sharedId && <div className="project-sync-state"><button type="button" className="pd-btn pd-btn--small" disabled={!workspace.snapshot} onClick={() => setQuestionsOpen(true)}>问项目</button><span>{workspace.loading ? "同步中…" : workspace.error ? "共享暂不可用" : workspace.snapshot ? "已同步" : "待连接"}</span>{!workspace.error && <button className="pd-btn pd-btn--small" disabled={workspace.loading} onClick={() => void workspace.refresh()}>刷新</button>}</div>}
+            {sharedId && <div className="project-sync-state"><span>{workspace.loading ? "同步中…" : workspace.error ? "共享暂不可用" : workspace.snapshot ? "已同步" : "待连接"}</span>{!workspace.error && <button className="pd-btn pd-btn--small" disabled={workspace.loading} onClick={() => void workspace.refresh()}>刷新</button>}</div>}
           </div>
           {sharingDeleted && <ProjectConnectionNotice error={PROJECT_DELETED_MESSAGE} localRecord />}
           {sharedId && workspace.error && <ProjectConnectionNotice error={workspace.error} loading={workspace.loading} localRecord openingProject onRetry={() => void workspace.refresh()} onOpenOrganization={onOpenOrganization} />}
@@ -884,13 +891,13 @@ export function ProjectDetailView({
           </div>}
           </>}
         </div>
-        {contextOpen && (useChatTab ? <ProjectConversationDetails scope={chatScope} shared={!!chatSharedId} members={[...chatHumans, echoProjectMember]} experts={conversation.experts} choices={picker.options.experts}
+            {contextOpen && useChatTab && <ProjectConversationDetails scope={chatScope} shared={!!chatSharedId} members={[...chatHumans, echoProjectMember]} experts={conversation.experts} choices={picker.options.experts}
           canManage={conversationEnabled && (!chatSharedId || workspace.snapshot?.role === "admin")} modelName={chatSharedId ? projectConversationModelLabel(sharedConversationSettings?.scope === sharedChatScope ? sharedConversationSettings.value : undefined) : projectModelId ? findModelDisplayName(models, projectModelId) : "跟随应用默认"}
           memories={chatDecisions.filter(decision => decision.status === "active").slice(0, 3)} documents={chatDocuments.slice(0, 3)}
           onClose={toggleContext} onSettings={() => setSettingsOpen(true)} onSharedSettings={chatSharedId ? openSharedSettings : undefined} onMemory={id => openChatLibrary("memory", false, id)} onDocuments={() => openChatLibrary("documents")} onDocument={openChatDocument}
           invite={<ProjectParticipantsButton key={deletedSharedId} project={live} sharedId={sharedId} onLinked={onTeamPublished} onOpenOrganization={onOpenOrganization} label={sharedId ? "邀请" : "共享项目"} />}
-          onSaveExpert={conversation.saveExpert} onRemoveExpert={conversation.removeExpert} onClearMemory={conversation.clearExpertMemory} /> :
-          <ProjectContextSidebar project={live} workspace={workspace} modelName={live.defaultModelId ? findModelDisplayName(models, live.defaultModelId) : "跟随应用默认"} onClose={toggleContext} onSettings={() => setSettingsOpen(true)} onFiles={() => showFiles("reference")} onAddFiles={addFiles} onDecisions={() => openChatLibrary("memory")} onAutomations={() => setAutomationsOpen(true)} automationCount={automation.automations.length} />)}
+          onSaveExpert={conversation.saveExpert} onRemoveExpert={conversation.removeExpert} onClearMemory={conversation.clearExpertMemory} />}
+        {contextOpen && !useChatTab && <ProjectContextSidebar project={live} workspace={workspace} modelName={live.defaultModelId ? findModelDisplayName(models, live.defaultModelId) : "跟随应用默认"} onClose={toggleContext} onSettings={() => setSettingsOpen(true)} onFiles={() => showFiles("reference")} onAddFiles={addFiles} onDecisions={() => openChatLibrary("memory")} onAutomations={() => setAutomationsOpen(true)} automationCount={automation.automations.length} />}
       </div>
       {settingsOpen && createPortal(<ProjectSettingsDialog key={`${live.id}:${sharingAccount}`} project={live} sharedId={settingsProjectId} workspace={workspace} picker={picker} models={models} defaultModelId={inheritedModelId} onClose={() => setSettingsOpen(false)} onOpenAutomation={onOpenAutomation} onOpenModelSettings={onOpenModelSettings} onOpenSharedConversationSettings={settingsProjectId ? openSharedSettings : undefined} />, document.body)}
       {sharedId && sharedSettingsEnabled && sharedSettingsOpen === sharedChatScope && createPortal(<ProjectConversationSettingsDialog key={sharedChatScope} scope={sharedChatScope} projectId={sharedId} onSettings={value => setSharedConversationSettings({ scope: sharedChatScope, value })} onClose={() => setSharedSettingsOpen(undefined)} />, document.body)}

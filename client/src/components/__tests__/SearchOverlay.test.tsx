@@ -203,9 +203,9 @@ describe("SearchOverlay", () => {
       await act(async () => { rejectSearch(new Error("索引不可用")); });
       expect(screen.getAllByRole("alert")).toHaveLength(2);
       expect(screen.getByText("打开失败：会话不可读")).toBeInTheDocument();
-      expect(screen.getByText("搜索失败：索引不可用")).toBeInTheDocument();
+      expect(screen.getByText("索引不可用")).toBeInTheDocument();
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重试搜索" })); });
-      expect(screen.queryByText("搜索失败：索引不可用")).toBeNull();
+      expect(screen.queryByText("索引不可用")).toBeNull();
       expect(screen.getByText("打开失败：会话不可读")).toBeInTheDocument();
       expect(onSelect).toHaveBeenCalledOnce();
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重试打开" })); });

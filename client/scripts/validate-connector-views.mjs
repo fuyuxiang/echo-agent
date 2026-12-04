@@ -62,12 +62,8 @@ export async function validateConnectorViews(browser, base, output) {
       assert.equal(await page.getByText("0 个工具", { exact: true }).count(), 0);
       assert.equal(await page.getByText("已启用，启动任务后连接", { exact: true }).count(), 0);
 
-      const layouts = {};
-      for (const view of ["list", "cards"]) {
-        const button = page.getByRole("button", { name: view === "cards" ? "卡片视图" : "列表视图", exact: true });
-        await button.focus();
-        await button.press("Enter");
-        assert.ok(await button.evaluate(element => element === document.activeElement));
+      for (const view of ["list"]) {
+        assert.equal(await page.locator('.resource-view').count(), 0, "Connectors use a fixed list without view switches");
         const geometry = await page.locator(".mcp-list").evaluate(list => {
           const box = element => {
             const { left, right, top, bottom, width, height } = element.getBoundingClientRect();
@@ -77,7 +73,7 @@ export async function validateConnectorViews(browser, base, output) {
             overflow: document.documentElement.scrollWidth > innerWidth + 1 || list.scrollWidth > list.clientWidth + 1,
             rows: [...list.querySelectorAll(":scope > .mcp-item-wrap")].map(row => ({ ...box(row),
               overflow: row.scrollWidth > row.clientWidth + 1,
-              cells: [".mcp-item-main", ".mcp-item-transport", ".mcp-item-health", ".resource-row__actions"].map(selector => box(row.querySelector(selector))),
+              cells: [".mcp-item-main", ".mcp-item-health", ".mcp-item-actions", ".mcp-item-more"].map(selector => box(row.querySelector(selector))),
             })) };
         });
         assert.equal(geometry.view, view);
@@ -91,44 +87,38 @@ export async function validateConnectorViews(browser, base, output) {
               cell.left >= previous.right - 1 || cell.right <= previous.left + 1 || cell.top >= previous.bottom - 1 || cell.bottom <= previous.top + 1,
               `${width}/${view}: connector fields overlap`);
           }
-          if (view === "cards") assert.ok(row.cells[3].top >= Math.max(...row.cells.slice(0, 3).map(cell => cell.bottom)), "Card actions belong below the information");
         }
-        if (view === "cards" && geometry.width >= 40 * font) assert.ok(geometry.columns >= 2, "Wide connector cards must use multiple columns");
         if (view === "list" && geometry.width > 52 * font) {
           for (const column of [1, 2, 3]) assert.ok(geometry.rows.every(row => Math.abs(row.cells[column].left - geometry.rows[0].cells[column].left) <= 1), "List columns must align across connectors");
-          assert.ok(geometry.rows[0].height <= 80, "List view must remain compact at the standard font size");
+          assert.ok(geometry.rows[0].height <= 120, "Connector rows retain the approved spacing at the standard font size");
         }
-        layouts[view] = geometry;
         evidence.push({ viewport: { width, height }, font, theme, ...geometry });
         await page.mouse.move(width - 4, height - 4);
         await page.screenshot({ path: join(output, `connector-${width}-${font}-${theme}-${view}.png`) });
       }
-      assert.ok(layouts.cards.rows[0].height >= layouts.list.rows[0].height + 24, "The two views must have a meaningful density difference");
-      assert.equal(await page.evaluate(() => window.connectorViewReview.calls.length), 0, "Changing views must not mutate any connector");
+      assert.equal(await page.evaluate(() => window.connectorViewReview.calls.length), 0, "Rendering the directory must not mutate any connector");
 
-      const first = page.locator(".mcp-item-main").filter({ hasText: /^echoagent$/ });
+      const first = page.locator(".mcp-item-main").filter({ has: page.locator(".mcp-item-name", { hasText: /^echoagent$/ }) });
       await first.click();
       const detailId = await first.getAttribute("aria-controls");
       await page.getByText("启动任务后将连接服务并获取工具", { exact: true }).waitFor();
-      await page.getByRole("button", { name: "列表视图", exact: true }).click();
       assert.equal(await first.getAttribute("aria-expanded"), "true");
       assert.equal(await first.getAttribute("aria-controls"), detailId);
       assert.ok(await page.locator(".mcp-item-details").isVisible());
       await first.click();
+      assert.equal(await first.getAttribute("aria-expanded"), "false");
+      await first.click();
 
-      for (const view of ["卡片视图", "列表视图"]) {
-        await page.getByRole("button", { name: view, exact: true }).click();
+      for (const attempt of [0, 1]) {
         await page.getByRole("checkbox", { name: "停用 MCP 服务 echoagent", exact: true }).click();
         await page.getByRole("checkbox", { name: "启用 MCP 服务 echoagent", exact: true }).waitFor();
         await page.getByRole("checkbox", { name: "启用 MCP 服务 echoagent", exact: true }).click();
         await page.getByRole("checkbox", { name: "停用 MCP 服务 echoagent", exact: true }).waitFor();
       }
-      await page.getByRole("button", { name: "卡片视图", exact: true }).click();
       await page.getByRole("button", { name: "授权 MCP 服务 需授权的知识服务", exact: true }).click();
       await page.getByRole("button", { name: "授权 MCP 服务 需授权的知识服务", exact: true }).waitFor({ state: "hidden" });
       await page.locator(".mcp-item-main").filter({ hasText: "工作区检索" }).click();
-      for (const [view, action, nextAction] of [["卡片视图", "停用", "启用"], ["列表视图", "启用", "停用"]]) {
-        await page.getByRole("button", { name: view, exact: true }).click();
+      for (const [view, action, nextAction] of [["停用工具", "停用", "启用"], ["启用工具", "启用", "停用"]]) {
         await page.getByRole("checkbox", { name: `${action}工具 搜索资料`, exact: true }).click();
         await page.getByRole("checkbox", { name: `${nextAction}工具 搜索资料`, exact: true }).waitFor();
         const detail = page.locator(".mcp-item-details");
@@ -141,7 +131,6 @@ export async function validateConnectorViews(browser, base, output) {
         assert.ok(detailGeometry.scrollWidth <= detailGeometry.width + 1, `Expanded tools must fit: ${width}/${font}/${view} ${JSON.stringify(detailGeometry)}`);
       }
 
-      await page.getByRole("button", { name: "卡片视图", exact: true }).click();
       const more = page.getByRole("button", { name: "连接器 echoagent更多操作", exact: true });
       await more.click();
       const menu = page.getByRole("menu", { name: "连接器 echoagent操作菜单", exact: true });
@@ -153,10 +142,10 @@ export async function validateConnectorViews(browser, base, output) {
       const search = page.getByRole("textbox", { name: "搜索连接器", exact: true });
       await search.fill("没有这个连接器");
       await page.getByRole("button", { name: "清空搜索", exact: true }).click();
-      await page.locator('.mcp-list[data-view="cards"]').waitFor();
+      await page.locator('.mcp-list[data-view="list"]').waitFor();
       assert.equal(await page.locator(".mcp-item-wrap").count(), 4);
       await open();
-      assert.equal(await page.locator(".mcp-list").getAttribute("data-view"), "cards", "Reload must preserve a user's saved card preference");
+      assert.equal(await page.locator(".mcp-list").getAttribute("data-view"), "list", "Reload preserves the fixed connector layout");
       assert.deepEqual(errors, []);
     } finally {
       await page.close();

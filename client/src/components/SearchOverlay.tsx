@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { FileText, MessageCircle, Search, UsersRound, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useGroupStore } from "@/features/groups/group-store";
 import { agentFindSessionSummary, sessionSearchPage } from "@/lib/agent-client";
@@ -304,7 +304,7 @@ export function SearchOverlay({
             ref={inputRef}
             data-modal-initial-focus
             className="conversation-search-modal__input"
-            placeholder="搜索会话标题或内容…"
+            placeholder={onSelectGroup ? "搜索任务标题、对话内容或专家团…" : "搜索任务标题、对话内容…"}
             aria-label="搜索会话标题或内容"
             value={query}
             readOnly={openingId !== null}
@@ -336,21 +336,23 @@ export function SearchOverlay({
           {openingId && <div className="conversation-search-modal__count" role="status">正在打开…</div>}
           {failedOpen && (
             <div className="conversation-search-modal__error" role="alert">
-              <div>打开失败：{failedOpen.message}</div>
+              <div className="conversation-search-modal__error-title">打开失败：{failedOpen.message}</div>
               <button type="button" className="conversation-search-modal__retry" disabled={openingId !== null} onClick={() => void (failedOpen.target.kind === "group"
                 ? openGroup(failedOpen.target.groupId) : openSession(failedOpen.target.sessionId, failedOpen.target.cwd))}>重试打开</button>
             </div>
           )}
           {searchError && (
             <div className="conversation-search-modal__error" role="alert">
-              <div>搜索失败：{searchError.message}</div>
+              <div className="conversation-search-modal__error-title">全文搜索暂时不可用</div>
+              <div className="conversation-search-modal__description">你仍可查看标题匹配的任务，稍后重试全文搜索。</div>
+              <div className="conversation-search-modal__description">{searchError.message}</div>
               {query.trim().length >= 2 && (
                 <button type="button" className="conversation-search-modal__retry" disabled={searching} onClick={() => void runRemoteSearch(query, searchError.offset)}>重试搜索</button>
               )}
             </div>
           )}
           {localOnly.length > 0 && (
-            <>
+            <section className="conversation-search-modal__section">
               <h2 className="conversation-search-modal__count">
                 {hasQuery ? "任务标题匹配" : "最近任务"}
               </h2>
@@ -365,91 +367,92 @@ export function SearchOverlay({
                       disabled={openingId !== null}
                       title={s.title}
                     >
-                      <MessageCircle
-                        size={16}
-                        strokeWidth={1.75}
-                        className="conversation-search-modal__item-icon"
-                        aria-hidden="true"
-                      />
-                      <span className="conversation-search-modal__item-title">{s.title || "未命名任务"}</span>{" "}
-                      <SearchWorkspace cwd={s.cwd} homeCwd={homeCwd} />
+                      <span className="conversation-search-modal__item-heading">
+                        <span className="conversation-search-modal__item-title">{s.title || "未命名任务"}</span>{" "}
+                        <SearchWorkspace cwd={s.cwd} homeCwd={homeCwd} />
+                      </span>
                     </button>
                   </li>
                 ))}
               </ul>
               {localOnly.length > localLimit && <button type="button" className="conversation-search-modal__more" disabled={openingId !== null}
                 onClick={() => setLocalLimit(value => value + 30)}>显示更多本地会话（还有 {localOnly.length - localLimit} 项）</button>}
-            </>
+            </section>
           )}
 
-          {visibleRemoteHits.length > 0 && (
-            <>
-              <h2 className="conversation-search-modal__count">
-                全文检索结果
-              </h2>
-              <ul className="conversation-search-modal__list">
-                {visibleRemoteHits.map((h) => (
-                  <li key={h.sessionId}>
-                    <button
-                      type="button"
-                      className="conversation-search-modal__item conversation-search-modal__item--remote"
-                      data-result-key={`session:${h.sessionId}`}
-                      onClick={() => void openSession(h.sessionId, h.cwd)}
-                      disabled={openingId !== null}
-                      title={h.cwd ?? h.sessionId}
-                    >
-                      <FileText
-                        size={16}
-                        strokeWidth={1.75}
-                        className="conversation-search-modal__item-icon"
-                        aria-hidden="true"
-                      />
-                      <span className="conversation-search-modal__item-body">
-                        <span className="conversation-search-modal__item-title">
-                          {h.title || h.sessionId.slice(0, 8)}
-                        </span>
-                        {h.snippet && (
-                          <span className="conversation-search-modal__item-snippet">
-                            {h.snippet}
+          {(visibleRemoteHits.length > 0 || indexBootstrapping || (nextRemoteOffset !== null && !searchError)) && (
+            <section className="conversation-search-modal__section">
+              {visibleRemoteHits.length > 0 && <>
+                <h2 className="conversation-search-modal__count">
+                  全文检索结果
+                </h2>
+                <ul className="conversation-search-modal__list">
+                  {visibleRemoteHits.map((h) => (
+                    <li key={h.sessionId}>
+                      <button
+                        type="button"
+                        className="conversation-search-modal__item conversation-search-modal__item--remote"
+                        data-result-key={`session:${h.sessionId}`}
+                        onClick={() => void openSession(h.sessionId, h.cwd)}
+                        disabled={openingId !== null}
+                        title={h.cwd ?? h.sessionId}
+                      >
+                        <span className="conversation-search-modal__item-body">
+                          <span className="conversation-search-modal__item-heading">
+                            <span className="conversation-search-modal__item-title">
+                              {h.title || h.sessionId.slice(0, 8)}
+                            </span>{" "}
+                            {h.cwd && <SearchWorkspace cwd={h.cwd} homeCwd={homeCwd} />}
                           </span>
-                        )}
-                      </span>
-                      {h.cwd && <SearchWorkspace cwd={h.cwd} homeCwd={homeCwd} />}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
+                          {h.snippet && (
+                            <span className="conversation-search-modal__item-snippet">
+                              {h.snippet}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>}
+              {indexBootstrapping && (
+                <div className="conversation-search-modal__count" role="status">
+                  正在建立历史索引，全文结果可能尚未完整。
+                  <button type="button" className="conversation-search-modal__more" disabled={searching || openingId !== null}
+                    onClick={() => void runRemoteSearch(query)}>刷新全文结果</button>
+                </div>
+              )}
+              {!indexBootstrapping && nextRemoteOffset !== null && !searchError && (
+                <button type="button" className="conversation-search-modal__more" disabled={searching || openingId !== null}
+                  onClick={() => void runRemoteSearch(query, nextRemoteOffset)}>继续检索历史正文</button>
+              )}
+            </section>
           )}
 
-          {matchingGroups.length > 0 && <>
+          {searching && (
+            <div className="conversation-search-modal__search-status">
+              <span>正在检索对话内容…</span>
+              {localOnly.length > 0 && <span className="conversation-search-modal__description">标题匹配结果已可直接打开。</span>}
+            </div>
+          )}
+
+          {matchingGroups.length > 0 && <section className="conversation-search-modal__section">
             <h2 className="conversation-search-modal__count">{hasQuery ? "专家团" : "最近专家团"}</h2>
             <ul className="conversation-search-modal__list">
               {matchingGroups.slice(0, groupLimit).map(group => <li key={group.id}>
                 <button type="button" className="conversation-search-modal__item" title={group.name} disabled={openingId !== null}
                   data-result-key={`group:${group.id}`}
                   onClick={() => void openGroup(group.id)}>
-                  <UsersRound size={16} strokeWidth={1.75} className="conversation-search-modal__item-icon" aria-hidden="true" />
-                  <span className="conversation-search-modal__item-title">{group.name}</span>{" "}
-                  <SearchWorkspace cwd={group.cwd} homeCwd={homeCwd} />
+                  <span className="conversation-search-modal__item-heading">
+                    <span className="conversation-search-modal__item-title">{group.name}</span>{" "}
+                    <SearchWorkspace cwd={group.cwd} homeCwd={homeCwd} />
+                  </span>
                 </button>
               </li>)}
             </ul>
             {matchingGroups.length > groupLimit && <button type="button" className="conversation-search-modal__more" disabled={openingId !== null}
               onClick={() => setGroupLimit(value => value + 30)}>显示更多专家团（还有 {matchingGroups.length - groupLimit} 项）</button>}
-          </>}
-
-          {indexBootstrapping && (
-            <div className="conversation-search-modal__count" role="status">
-              正在建立历史索引，全文结果可能尚未完整。
-              <button type="button" className="conversation-search-modal__more" disabled={searching || openingId !== null}
-                onClick={() => void runRemoteSearch(query)}>刷新全文结果</button>
-            </div>
-          )}
-          {!indexBootstrapping && nextRemoteOffset !== null && !searchError && (
-            <button type="button" className="conversation-search-modal__more" disabled={searching || openingId !== null}
-              onClick={() => void runRemoteSearch(query, nextRemoteOffset)}>继续检索历史正文</button>
-          )}
+          </section>}
 
           {!searching &&
             !searchError &&
@@ -461,7 +464,8 @@ export function SearchOverlay({
             visibleRemoteHits.length === 0 &&
             hasQuery && (
               <div className="conversation-search-modal__empty">
-                没有匹配的会话
+                <span>没有匹配的会话</span>
+                <span className="conversation-search-modal__description">试试其他关键词，或缩短搜索内容。</span>
               </div>
             )}
           {!searching &&
@@ -475,6 +479,11 @@ export function SearchOverlay({
                 暂无最近任务
               </div>
             )}
+        </div>
+        <div className="conversation-search-modal__footer">
+          <span className="conversation-search-modal__shortcut"><kbd>↑ ↓</kbd>选择</span>
+          <span className="conversation-search-modal__shortcut"><kbd>Enter</kbd>打开</span>
+          <span className="conversation-search-modal__shortcut"><kbd>Esc</kbd>关闭</span>
         </div>
       </div>
     </div>

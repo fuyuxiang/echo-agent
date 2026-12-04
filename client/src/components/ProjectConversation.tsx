@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowDown, ArrowUpRight, AtSign, Bot, FileText, ListChecks, MessageSquare, MoreHorizontal, Paperclip, Pencil, Reply, Send, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUpRight, AtSign, Bot, FileText, ListChecks, MoreHorizontal, Paperclip, Pencil, Reply, Send, Sparkles, Trash2, X } from "lucide-react";
 import { atTokenAtCursor, replaceAtToken } from "@/lib/at-commands";
 import type { ProjectChatAuthor, ProjectChatComposition, ProjectChatDraft, ProjectChatMessage, ProjectChatReference } from "@/lib/project-conversation";
 import { ActionMenu } from "./ActionMenu";
@@ -125,7 +125,7 @@ function messageSummary(message: ProjectChatMessage) {
 }
 
 export function ProjectConversation({ scopeKey, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
-  composition, onDraftChange, onCompositionChange, onSend, onAskEcho, onAddExpert, onAddFiles, selectedAttachments = [], onRemoveAttachment, onOpenAttachment,
+  composition, onDraftChange, onCompositionChange, onSend, onAddFiles, selectedAttachments = [], onRemoveAttachment, onOpenAttachment,
   onOpenReference, onProposeDecision, onCreateTask, onEditMessage, onRetractMessage, onOpenTask, onOpenMessage, focusMessageId, loading, error, onRetry,
   pendingReplies = 0, hasOlder, onLoadOlder, onReadLatest, collaborationEnabled, collaborationFailures, onRetryCollaboration }: ProjectConversationProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -382,18 +382,8 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
         {hasOlder && onLoadOlder && <div className="project-conversation__more"><Button size="compact" variant="ghost" loading={olderPending} onClick={() => void loadOlder()}>查看更早消息</Button></div>}
         {loading && !messages.length && <p className="project-conversation__more" role="status">正在读取项目对话…</p>}
         {!messages.length && !loading && !error && <div className="project-conversation__empty">
-          <MessageSquare size={28} aria-hidden="true" />
           <h2>{canSend ? "开始项目讨论" : "暂无项目消息"}</h2>
-          {canSend && <p>记录进展、共享参考资料，或向 Echo 询问项目。</p>}
-          <div>
-            {(onAskEcho || (canSend && recipients.some(member => member.kind === "echo"))) && <Button size="compact" onClick={onAskEcho ?? (() => {
-              if (draft.trim()) { textarea.current?.focus(); return; }
-              updateText("@Echo ", 6);
-              restoreCaret(6);
-            })}><AtSign size={14} aria-hidden="true" />问 Echo</Button>}
-            {canSend && onAddFiles && <Button size="compact" disabled={pending} onClick={onAddFiles}><Paperclip size={14} aria-hidden="true" />添加资料</Button>}
-            {onAddExpert && <Button size="compact" onClick={onAddExpert}><Sparkles size={14} aria-hidden="true" />添加专家</Button>}
-          </div>
+          {canSend && <p>讨论项目目标、背景和下一步安排。</p>}
         </div>}
         {messages.map((message, index) => {
           const date = new Date(message.createdAt);

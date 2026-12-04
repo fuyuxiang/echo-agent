@@ -11,6 +11,17 @@ import { loadSidebarMenuLayout, SIDEBAR_MENU_STORAGE_KEY } from "@/lib/sidebar-m
 import type { SessionStatus } from "@/lib/types";
 import { agentDeleteSession, agentSetSessionPinned, automationsSnapshot, notificationList } from "@/lib/agent-client";
 import { persistSessionStatus } from "@/lib/session-status-persistence";
+import type { TeamProject } from "@/lib/team-project-client";
+
+const sharedCatalogReview = vi.hoisted(() => ({
+  projects: [] as TeamProject[], account: "test-account", enabled: false,
+  boundary: 0, deletedIds: new Set<string>(), error: "", loading: false,
+  reload: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("@/lib/project-sharing", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/project-sharing")>(),
+  useSharedProjectCatalog: () => sharedCatalogReview,
+}));
 
 vi.mock("@/lib/session-status-persistence", () => ({ persistSessionStatus: vi.fn() }));
 
@@ -55,6 +66,11 @@ describe("Sidebar", () => {
   afterEach(() => vi.useRealTimers());
 
   beforeEach(() => {
+    sharedCatalogReview.projects = [];
+    sharedCatalogReview.enabled = false;
+    sharedCatalogReview.error = "";
+    sharedCatalogReview.loading = false;
+    sharedCatalogReview.reload.mockClear();
     localStorage.removeItem(SIDEBAR_MENU_STORAGE_KEY);
     resetOrgSessionMirror();
     useSessionsStore.setState({ deletedSessionIds: [],
@@ -189,7 +205,7 @@ describe("Sidebar", () => {
     vi.mocked(notificationList).mockResolvedValueOnce([failed]);
     const view = render(<Sidebar {...base} automationRefreshSignal={1} />);
     await userEvent.hover(screen.getByRole("button", { name: /更多/ }));
-    const schedule = await screen.findByRole("menuitem", { name: "定时任务" });
+    const schedule = await screen.findByRole("menuitem", { name: "定时器" });
     await waitFor(() => expect(schedule).toHaveAttribute("aria-description", "有未读的定时任务失败结果"));
     vi.mocked(automationsSnapshot).mockResolvedValueOnce({ automations: [], records });
     vi.mocked(notificationList).mockResolvedValueOnce([{ ...failed, read: true }]);
@@ -256,7 +272,7 @@ describe("Sidebar", () => {
     const nav = container.querySelector(".sidebar__nav");
     expect(nav).not.toBeNull();
     expect(within(nav as HTMLElement).getAllByRole("button").map((button) => button.textContent?.trim())).toEqual([
-      "新建任务", "项目", "组织", "专家·技能·连接器", "更多知识与工具",
+      "新建任务", "项目", "组织", "会议记录", "专家·技能·连接器", "更多知识与工具",
     ]);
     expect(screen.queryByText("助理")).not.toBeInTheDocument();
   });
@@ -290,6 +306,17 @@ describe("Sidebar", () => {
     expect(screen.getByRole("button", { name: /更多/ })).not.toHaveClass("sidebar__nav-item--active");
     fireEvent.click(entry);
     expect(onNavigate).toHaveBeenCalledWith("组织");
+  });
+
+  it("会议记录沿用录音转写入口并显示实际页面选中状态", () => {
+    const onNavigate = vi.fn();
+    render(<Sidebar {...base} activeNav="录音转写" onNavigate={onNavigate} />);
+    const entry = screen.getByRole("button", { name: "会议记录" });
+    expect(entry).toHaveClass("sidebar__nav-item--active");
+    expect(entry).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: /更多/ })).not.toHaveClass("sidebar__nav-item--active");
+    fireEvent.click(entry);
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("录音转写");
   });
 
   it.each(["新建任务", "专家·技能·连接器", "项目", "自动化"])("新建任务在 %s 保持操作语义并可正常触发", activeNav => {
@@ -371,7 +398,7 @@ describe("Sidebar", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(within(container.querySelector(".sidebar__nav") as HTMLElement).getAllByRole("button").map(el => el.textContent)).toEqual([
-      "新建任务", "项目", "知识库", "专家·技能·连接器", "更多",
+      "新建任务", "项目", "会议记录", "知识库", "专家·技能·连接器", "更多",
     ]);
     fireEvent.click(screen.getByRole("button", { name: "知识库" }));
     expect(onNavigate).toHaveBeenCalledWith("知识库");
@@ -391,12 +418,12 @@ describe("Sidebar", () => {
     const primary = within(dialog).getByRole("list", { name: "一级菜单入口" });
     await dragMenuEntry(dialog, "知识库", 82);
     expect(Array.from(primary.querySelectorAll("[data-menu-id]")).map(el => el.getAttribute("data-menu-id"))).toEqual([
-      "knowledge", "projects", "organization", "capabilities",
+      "knowledge", "projects", "organization", "meetings", "capabilities",
     ]);
     await dragMenuEntry(dialog, "知识库", 247);
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
     expect(JSON.parse(localStorage.getItem(SIDEBAR_MENU_STORAGE_KEY)!).primary).toEqual([
-      "projects", "organization", "knowledge", "capabilities",
+      "projects", "organization", "knowledge", "meetings", "capabilities",
     ]);
   });
 
@@ -427,7 +454,7 @@ describe("Sidebar", () => {
     menuPointer(window, "pointermove", 204, 460, 1, 0);
     menuPointer(window, "pointerup", 204, 460, 1, 0);
     expect([...within(dialog).getByRole("list", { name: "一级菜单入口" }).querySelectorAll<HTMLElement>("[data-menu-id]")].map(row => row.dataset.menuId)).toEqual([
-      "organization", "projects", "capabilities",
+      "organization", "projects", "meetings", "capabilities",
     ]);
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   });
@@ -450,20 +477,20 @@ describe("Sidebar", () => {
     const onNavigate = vi.fn();
     const { rerender } = render(<Sidebar {...base} onNavigate={onNavigate} />);
     let dialog = openMenuCustomizer();
-    for (const label of ["知识库", "定时任务"]) moveMenuEntry(dialog, label, "ArrowLeft");
+    for (const label of ["知识库", "定时器"]) moveMenuEntry(dialog, label, "ArrowLeft");
     expect(within(dialog).getByText("将入口拖到这里")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
-    fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "定时器" }));
     expect(onNavigate).toHaveBeenCalledWith("自动化");
     rerender(<Sidebar {...base} activeNav="自动化" onNavigate={onNavigate} />);
-    expect(screen.getByRole("button", { name: "定时任务" })).toHaveClass("sidebar__nav-item--active");
+    expect(screen.getByRole("button", { name: "定时器" })).toHaveClass("sidebar__nav-item--active");
     fireEvent.click(screen.getByRole("button", { name: "更多" }));
     expect(screen.getAllByRole("menuitem")).toHaveLength(1);
     fireEvent.click(screen.getByRole("menuitem", { name: "自定义菜单栏" }));
     dialog = screen.getByRole("dialog", { name: "自定义菜单栏" });
     fireEvent.click(within(dialog).getByRole("button", { name: "恢复默认" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
-    expect(screen.queryByRole("button", { name: "定时任务" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "定时器" })).not.toBeInTheDocument();
     expect(JSON.parse(localStorage.getItem(SIDEBAR_MENU_STORAGE_KEY)!).more).toEqual(["knowledge", "automation"]);
   });
 
@@ -490,6 +517,29 @@ describe("Sidebar", () => {
     render(<Sidebar {...base} onSelect={onSelect} />);
     fireEvent.click(screen.getByText("测试会话"));
     expect(onSelect).toHaveBeenCalledWith("s1", "");
+  });
+
+  it("会话选中状态跟随实际页面，普通与接续会话不占用图标位", () => {
+    const onSelect = vi.fn();
+    useSessionsStore.getState().setIndependent([
+      { sessionId: "parent", title: "原任务", cwd: "/workspace" },
+      { sessionId: "fork", title: "接续任务", cwd: "/workspace", sessionKind: "fork" },
+    ]);
+    useSessionsStore.getState().setCurrent("fork");
+    const { rerender } = render(<Sidebar {...base} activeNav="" onSelect={onSelect} />);
+    const parent = screen.getByRole("button", { name: "原任务" });
+    const continuation = screen.getByRole("button", { name: "接续任务 · 接续对话" });
+    expect(parent.querySelector("svg")).toBeNull();
+    expect(continuation.querySelector("svg")).toBeNull();
+    expect(continuation).toHaveAttribute("title", "接续任务 · 接续对话");
+    expect(continuation).toHaveAttribute("aria-current", "page");
+    expect(continuation.closest(".sidebar__conv")).toHaveClass("sidebar__conv--active");
+    fireEvent.click(continuation);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("fork", "/workspace");
+    rerender(<Sidebar {...base} activeNav="组织" onSelect={onSelect} />);
+    expect(continuation).not.toHaveAttribute("aria-current");
+    expect(continuation.closest(".sidebar__conv")).not.toHaveClass("sidebar__conv--active");
+    expect(screen.getByRole("button", { name: "组织" })).toHaveAttribute("aria-current", "page");
   });
 
   it("不把隐藏子代理会话当作顶层任务", () => {
@@ -568,7 +618,7 @@ describe("Sidebar", () => {
     const session = { sessionId: "live", title: "后台分析", cwd: "/workspace", updatedAt: "2026-10-18T10:00:00Z" };
     useSessionsStore.getState().setIndependent([{ ...session, status: "working" }]);
     useSessionsStore.getState().setCurrent("live");
-    render(<Sidebar {...base} onSelect={onSelect} />);
+    render(<Sidebar {...base} activeNav="" onSelect={onSelect} />);
     const button = screen.getByRole("button", { name: /后台分析 · 运行中/ });
     fireEvent.click(within(button).getByRole("img", { name: "运行中" }));
     expect(onSelect).toHaveBeenCalledWith("live", "/workspace");
@@ -786,6 +836,95 @@ describe("Sidebar", () => {
     expect(screen.queryByText("项目对话", { exact: true })).toBeNull();
   });
 
+  it("共享项目没有本机记录时仍可从侧栏进入讨论，建立本机关联后不重复显示", () => {
+    sharedCatalogReview.enabled = true;
+    sharedCatalogReview.projects = [{ id: "remote-1", name: "组织协作项目", goal: "协作", scopeId: "scope", ownerId: "owner", revision: 1, updatedAt: 1, role: "viewer", unreadCount: 3 }];
+    const onOpenProject = vi.fn();
+    render(<Sidebar {...base} onOpenProject={onOpenProject} />);
+    fireEvent.click(screen.getByRole("button", { name: "组织协作项目" }));
+    fireEvent.click(screen.getByRole("button", { name: "讨论会话" }));
+    expect(onOpenProject).toHaveBeenCalledExactlyOnceWith("shared:remote-1");
+    expect(screen.getByText("项目 (1)")).toBeVisible();
+    act(() => useProjectsStore.setState({ projects: [{
+      id: "local-1", name: "组织协作项目", createdAt: "2026-12-04T00:00:00.000Z",
+      connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [], conversations: [],
+      sharedProjects: { "test-account": "remote-1" },
+    }] }));
+    expect(screen.getAllByRole("button", { name: "组织协作项目" })).toHaveLength(1);
+    expect(screen.getByText("项目 (1)")).toBeVisible();
+  });
+
+  it("进入新项目讨论时自动展开对应项目，只选中讨论会话", () => {
+    useSessionsStore.setState({ projectsOpen: false });
+    useProjectsStore.setState({ projects: [{
+      id: "new-project", name: "新建项目", createdAt: "2026-12-04T00:00:00.000Z",
+      connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [], conversations: [],
+    }] });
+    render(<Sidebar {...base} activeNav="项目" projectView={{ projectId: "new-project", tab: "conversation" }} />);
+    expect(screen.getByRole("button", { name: "新建项目" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "讨论会话" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "新建项目" }).closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
+    expect(screen.getByRole("button", { name: "项目" })).not.toHaveAttribute("aria-current");
+  });
+
+  it("项目名称展开列表，讨论会话沿用项目入口并按实际页面显示选中", () => {
+    const onOpenProject = vi.fn();
+    const onOpenProjectDraft = vi.fn();
+    const onSelect = vi.fn();
+    useSessionsStore.getState().setIndependent([
+      { sessionId: "project-session", title: "项目任务", cwd: "/workspace" },
+    ]);
+    useSessionsStore.getState().setCurrent("project-session");
+    useProjectsStore.setState({ projects: [
+      { id: "project-1", name: "客户项目", cwd: "/workspace", createdAt: "2026-09-05T00:00:00.000Z",
+        connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [],
+        conversations: [{ sessionId: "project-session", title: "项目任务", createdAt: "2026-09-05T00:00:00.000Z" }] },
+      { id: "project-2", name: "其他项目", cwd: "/other", createdAt: "2026-09-05T00:00:00.000Z",
+        connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [], conversations: [] },
+    ] });
+    const props = { ...base, activeNav: "项目", onOpenProject, onOpenProjectDraft, onSelect };
+    const { rerender } = render(<Sidebar {...props} />);
+    const project = screen.getByRole("button", { name: "客户项目" });
+    expect(project).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(project);
+    expect(project).toHaveAttribute("aria-expanded", "true");
+    expect(onOpenProject).not.toHaveBeenCalled();
+    const children = document.getElementById("sidebar-project-conversations-project-1")!;
+    const discussion = within(children).getByRole("button", { name: "讨论会话" });
+    expect(within(children).getAllByRole("button")[0]).toBe(discussion);
+    expect(discussion).not.toHaveAttribute("aria-current");
+    expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
+    fireEvent.click(discussion);
+    expect(onOpenProject).toHaveBeenCalledExactlyOnceWith("project-1");
+
+    rerender(<Sidebar {...props} projectView={{ projectId: "project-1", tab: "conversation" }} />);
+    expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
+    expect(screen.getByRole("button", { name: "项目" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("button", { name: "项目" })).not.toHaveClass("sidebar__nav-item--active");
+    expect(discussion).toHaveAttribute("aria-current", "page");
+    expect(discussion).toHaveClass("sidebar__project-discussion--active");
+    expect(screen.getByRole("button", { name: "其他项目" }).closest(".sidebar__node"))
+      .not.toHaveClass("sidebar__node--active");
+    const conversation = within(children).getByRole("button", { name: /^项目任务(?: ·|$)/ });
+    expect(conversation).not.toHaveAttribute("aria-current");
+
+    rerender(<Sidebar {...props} projectView={{ projectId: "project-1", tab: "overview" }} />);
+    expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
+    expect(discussion).not.toHaveAttribute("aria-current");
+    rerender(<Sidebar {...props} activeNav="" projectView={{ projectId: "project-1", tab: "conversation" }} />);
+    expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
+    expect(discussion).not.toHaveAttribute("aria-current");
+    expect(conversation).toHaveAttribute("aria-current", "page");
+    fireEvent.click(conversation);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("project-session", "/workspace");
+    fireEvent.click(screen.getByRole("button", { name: "在客户项目中新建任务" }));
+    expect(onOpenProjectDraft).toHaveBeenCalledExactlyOnceWith("project-1");
+    fireEvent.click(project);
+    expect(project).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "讨论会话" })).toBeNull();
+    expect(onOpenProject).toHaveBeenCalledTimes(1);
+  });
+
   it("任务会话可选择项目移入，保留原工作目录和会话记录", async () => {
     useSessionsStore.getState().setIndependent([
       { sessionId: "task-session", title: "需求探索", cwd: "/original", currentModelId: "model-a" },
@@ -926,10 +1065,10 @@ describe("Sidebar", () => {
     expect(settings).toHaveFocus();
     expect(onNavigate).not.toHaveBeenCalled();
     expect(within(menu).getByText("知识库")).toBeInTheDocument();
-    expect(within(menu).getByRole("menuitem", { name: "定时任务" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "定时器" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "自定义菜单栏" })).toBeInTheDocument();
     expect(within(menu).getAllByRole("menuitem").map(item => item.textContent)).toEqual([
-      "知识库", "定时任务", "自定义菜单栏",
+      "知识库", "定时器", "自定义菜单栏",
     ]);
     for (const settingsEntry of ["我的文件", "个人记忆", "用量统计", "通知渠道", "云存储", "已归档"]) {
       expect(within(menu).queryByText(settingsEntry)).not.toBeInTheDocument();
@@ -1044,14 +1183,14 @@ describe("Sidebar", () => {
     const { rerender } = render(<Sidebar {...base} onNavigate={onNavigate} />);
     const trigger = screen.getByRole("button", { name: /更多/ });
     fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole("menuitem", { name: "定时任务" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "定时器" }));
     expect(onNavigate).toHaveBeenCalledWith("自动化");
     expect(screen.queryByRole("menu", { name: "更多功能" })).toBeNull();
 
     rerender(<Sidebar {...base} activeNav="自动化" onNavigate={onNavigate} />);
     expect(trigger).toHaveClass("sidebar__nav-item--active");
     fireEvent.click(trigger);
-    expect(screen.getByRole("menuitem", { name: "定时任务" })).toHaveClass("sidebar__more-item--active");
+    expect(screen.getByRole("menuitem", { name: "定时器" })).toHaveClass("sidebar__more-item--active");
   });
 
   it("旧菜单配置移除退役入口并保留其它排序", () => {
@@ -1060,7 +1199,7 @@ describe("Sidebar", () => {
       more: ["automation", "knowledge"],
     }));
     expect(loadSidebarMenuLayout()).toEqual({
-      primary: ["organization", "projects", "capabilities"],
+      primary: ["organization", "projects", "capabilities", "meetings"],
       more: ["automation", "knowledge"],
     });
   });

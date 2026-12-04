@@ -9,3 +9,6 @@ src-tauri/icons/tray/mark.svg text eol=lf
 # Keep the vendored ONNX manifest, build inputs and provenance hashes portable.
 third-party/rust/ort-sys/** text eol=lf
 third-party/rust/faster-hex/** text eol=lf
+# Preserve bundled font binaries and the upstream license's original bytes.
+src/assets/fonts/noto-sans-sc/*.woff2 binary
+src/assets/fonts/noto-sans-sc/OFL.txt text eol=lf -whitespace

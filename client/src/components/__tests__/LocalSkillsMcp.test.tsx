@@ -220,7 +220,7 @@ describe("本地 Skills / MCP 完整流程", () => {
     render(<ConnectorsTab pills={<span>连接器页签</span>} />);
 
     expect(await screen.findByText("还没有已配置的连接器")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "已配置连接器" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "已配置连接器" })).toBeInTheDocument();
     expect(screen.queryByText("查看全局连接器")).not.toBeInTheDocument();
     expect(document.querySelector(".modal-overlay")).not.toBeInTheDocument();
   });

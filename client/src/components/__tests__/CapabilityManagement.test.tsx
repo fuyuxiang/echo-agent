@@ -53,7 +53,7 @@ describe("统一扩展管理的真实页面交互", () => {
     { title: "已安装插件", search: "搜索插件", item: "测试插件", page: () => <PluginsPanel sessionId="review-session" /> },
   ])("$title 搜索无结果后可清空并恢复条目", async ({ title, search, item, page }) => {
     render(page());
-    expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: title })).toBeInTheDocument();
     await waitFor(() => expect(document.body.textContent).toContain(item.startsWith("查看专家") ? "测试专家" : item));
     fireEvent.change(screen.getByRole("textbox", { name: search }), { target: { value: "   测试   " } });
     expect(screen.queryByText(/没有找到与/)).toBeNull();
@@ -127,6 +127,7 @@ describe("统一扩展管理的真实页面交互", () => {
 
   it("连接器页面支持无会话启停，继续调用原持久化接口", async () => {
     render(<ConnectorsTab pills={null} />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看详情 测试连接器" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: "停用 MCP 服务 测试连接器" }));
     await waitFor(() => expect(api.mcpToggle).toHaveBeenCalledWith(undefined, "review", false));
     expect(useSessionStore.getState().sessionId).toBeNull();
@@ -137,6 +138,7 @@ describe("统一扩展管理的真实页面交互", () => {
       warnings: ["新工具调用已阻止，仍有会话未确认卸载"] });
     api.mcpList.mockResolvedValueOnce([connector]).mockResolvedValue([{ ...connector, enabled: false }]);
     render(<ConnectorsTab pills={null} />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看详情 测试连接器" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: "停用 MCP 服务 测试连接器" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("仍有会话未确认卸载");
     const retry = screen.getByRole("button", { name: "重试切换" });
@@ -153,6 +155,7 @@ describe("统一扩展管理的真实页面交互", () => {
       warnings: ["启用状态已保存，仍有会话未确认恢复"] });
     api.mcpList.mockResolvedValueOnce([{ ...connector, enabled: false }]).mockResolvedValue([connector]);
     render(<ConnectorsTab pills={null} />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看详情 测试连接器" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: "启用 MCP 服务 测试连接器" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("仍有会话未确认恢复");
     const retry = screen.getByRole("button", { name: "重试切换" });
@@ -176,12 +179,13 @@ describe("统一扩展管理的真实页面交互", () => {
     expect(screen.getByText("启动任务后将连接服务并获取工具")).toBeInTheDocument();
   });
 
-  it("连接器默认紧凑列表，切换卡片保留已展开详情、控件及视图偏好", async () => {
+  it("连接器固定紧凑列表，忽略旧卡片偏好并保留展开详情和控件", async () => {
+    localStorage.setItem("echo.resource-view.connectors", "cards");
     const view = render(<ConnectorsTab pills={null} />);
     const name = await screen.findByText("测试连接器");
     const list = screen.getByRole("list", { name: "已配置连接器" });
     expect(list).toHaveAttribute("data-view", "list");
-    expect(list).toHaveAttribute("data-layout", "grid");
+    expect(list).toHaveAttribute("data-layout", "compact");
     expect(screen.queryByText("已启用，启动任务后连接")).toBeNull();
     fireEvent.click(name);
     const main = name.closest("button")!;
@@ -189,11 +193,9 @@ describe("统一扩展管理的真实页面交互", () => {
     expect(details).toHaveTextContent("review-tool");
     const toggle = screen.getByRole("checkbox", { name: "停用 MCP 服务 测试连接器" });
 
-    const cards = screen.getByRole("button", { name: "卡片视图" });
-    cards.focus();
-    fireEvent.click(cards);
-    expect(cards).toHaveFocus();
-    expect(list).toHaveAttribute("data-view", "cards");
+    expect(screen.queryByRole("button", { name: "卡片视图" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "列表视图" })).toBeNull();
+    expect(list).toHaveAttribute("data-view", "list");
     expect(main).toHaveAttribute("aria-expanded", "true");
     expect(document.getElementById(main.getAttribute("aria-controls")!)).toBe(details);
     expect(screen.getByRole("checkbox", { name: "停用 MCP 服务 测试连接器" })).toBe(toggle);
@@ -202,7 +204,7 @@ describe("统一扩展管理的真实页面交互", () => {
     view.unmount();
     render(<ConnectorsTab pills={null} />);
     await screen.findByText("测试连接器");
-    expect(screen.getByRole("list", { name: "已配置连接器" })).toHaveAttribute("data-view", "cards");
+    expect(screen.getByRole("list", { name: "已配置连接器" })).toHaveAttribute("data-view", "list");
   });
 
   it("配置入口保留已有内容，拒绝无效 JSON，保存后可回到连接器列表", async () => {
@@ -220,7 +222,7 @@ describe("统一扩展管理的真实页面交互", () => {
     await waitFor(() => expect(api.mcpConfigSave).toHaveBeenCalledWith(content, undefined));
     await waitFor(() => expect(screen.getByRole("button", { name: "保存" })).toBeDisabled());
     fireEvent.click(screen.getByRole("button", { name: "返回连接器列表" }));
-    expect(await screen.findByRole("heading", { name: "已配置连接器" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "已配置连接器" })).toBeInTheDocument();
   });
 
   it("读取配置失败时无法用空配置覆盖原文件，重试后才允许编辑", async () => {

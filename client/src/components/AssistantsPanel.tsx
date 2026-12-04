@@ -5,7 +5,7 @@ import { avatarTextColor } from "../lib/avatar-color";
  * Profile, configuration and creation workflows remain feature-owned.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, MessageCircle } from "lucide-react";
 import {
   AssistantIcon,
   AddCircleIcon,
@@ -18,7 +18,6 @@ import {
   DeleteIcon,
   EditToolIcon,
   XCloseIcon,
-  ChatBubbleIcon,
   ChevronLeftIcon,
   PuzzlePieceIcon,
 } from "@/foundation/components/Icon/icons";
@@ -40,6 +39,7 @@ import { CapabilityEmptyState, CapabilityError, CapabilityPage } from "./experts
 import { builtinExpert, builtinExpertAvatar, builtinSkill, builtinSkillIcon, capabilityGroups, type CapabilityGroup } from "@/lib/builtin-capabilities";
 import { CatalogNavigation, type CatalogGroupFilter } from "./experts-panel/shared/CatalogNavigation";
 import { LinkedSkillDetailsDialog } from "./experts-panel/skills/SkillDetailsDialog";
+import { IconButton } from "./Button";
 
 const expertGroup = (agent: AgentEntry): CapabilityGroup => builtinExpert(agent.name)?.group ?? "other";
 
@@ -290,7 +290,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
 
   return (
     <>
-    <CapabilityPage title={builtinExperts.length ? "专家" : "我的专家"} className={embedded ? "capability-page--experts capability-page--embedded" : "capability-page--experts"}
+    <CapabilityPage title={builtinExperts.length ? "专家" : "我的专家"} hideHeading className={embedded ? "capability-page--experts capability-page--embedded" : "capability-page--experts"}
       search={{ value: searchQuery, onChange: setSearchQuery, label: "搜索专家", placeholder: "搜索全部专家…" }}
       actions={<>
         <button type="button" className="capability-button" disabled={loading} onClick={() => void reload()} aria-label="刷新专家" title="刷新专家">
@@ -324,7 +324,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
           )}
 
           {filteredAssistants.length > 0 && (
-            <ResourceList collectionKey="experts" className={showingBuiltin ? "capability-catalog-results capability-catalog-results--experts" : ""}
+            <ResourceList collectionKey="experts" hideViewSwitch layout="compact" defaultView="cards" className={`capability-expert-results${showingBuiltin ? " capability-catalog-results capability-catalog-results--experts" : ""}`}
               summary={query ? `${filteredAssistants.length} 个搜索结果` : `${filteredAssistants.length} 个专家`}
               aria-label={query ? "专家搜索结果" : showingBuiltin ? "内置专家目录" : "已创建专家"}>
               {filteredAssistants.map((agent) => {
@@ -336,7 +336,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
                       else expertButtons.current.delete(agent.path);
                     }}
                     onClick={() => setProfileAgent(agent)} aria-label={`查看专家 ${agent.name} 详情`}>
-                    <ColleagueAvatar index={agent.avatar} name={agent.name} size={bundled ? 52 : 36}
+                    <ColleagueAvatar index={agent.avatar} name={agent.name} size={48}
                       image={bundled ? builtinExpertAvatar(agent.name) : undefined} />
                     <span className="resource-row__body">
                       <span className="resource-row__title">{agent.name}</span>
@@ -349,9 +349,9 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
                     </span>
                   </button>
                   <div className="resource-row__actions">
-                    <button type="button" className="capability-button" onClick={() => onUseAssistant?.(agent)} aria-label={`与${agent.name}对话`}>
-                      <ChatBubbleIcon size="sm" /><span>对话</span>
-                    </button>
+                    <IconButton className="capability-expert-chat" label={`与${agent.name}对话`} title="开始对话" onClick={() => onUseAssistant?.(agent)}>
+                      <MessageCircle size={20} aria-hidden="true" />
+                    </IconButton>
                     <ResourceMenu label={`专家 ${agent.name}`} actions={bundled ? [
                       { label: `复制专家 ${agent.name}`, text: "创建副本", onSelect: () => openFromHireExpert(agent) },
                     ] : [
@@ -473,9 +473,9 @@ function ColleagueProfile({
             </div>
           </div>
           <div className="colleague-profile-actions">
-            {onChat && <button type="button" className="btn btn--primary colleague-profile-btn" onClick={() => onChat()}>
-              <ChatBubbleIcon size="sm" /><span>开始对话</span>
-            </button>}
+            {onChat && <IconButton className="capability-expert-chat" label="开始对话" title="开始对话" onClick={() => onChat()}>
+              <MessageCircle size={20} aria-hidden="true" />
+            </IconButton>}
             <button type="button" className="btn btn--ghost colleague-profile-btn" onClick={onEdit}>
               <EditToolIcon size="sm" /><span>{bundled ? "创建副本" : "编辑"}</span>
             </button>

@@ -33,11 +33,42 @@ try {
   browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   for (const width of [420, 1280]) for (const theme of ["light", "dark"]) {
     const page = await browser.newPage({ viewport: { width, height: 950 } });
+    await page.addInitScript(() => {
+      localStorage.setItem("echo.resource-view.experts", "list");
+      localStorage.setItem("echo.resource-view.skills", "list");
+      localStorage.setItem("echo.resource-view.connectors", "cards");
+    });
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?theme=${theme}`, { waitUntil: "commit" });
     const experts = page.getByRole("list", { name: "内置专家目录" });
     await experts.waitFor({ timeout: 60_000 });
+    assert(await page.evaluate(async () => {
+      await document.fonts.load('14px "Noto Sans SC"', "专家技能连接器");
+      await document.fonts.ready;
+      return getComputedStyle(document.body).fontFamily.includes("Noto Sans SC") && document.fonts.check('14px "Noto Sans SC"', "专家技能连接器");
+    }), "catalog fixtures render the bundled Noto Sans SC font");
+    assert.equal(await page.getByRole("heading", { name: "专家", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: /^(卡片视图|列表视图)$/ }).count(), 0);
+    assert.equal(await experts.getAttribute("data-view"), "cards");
+    assert.equal(await experts.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(" ").length), width < 700 ? 1 : 2);
+    const chatAction = experts.getByRole("button", { name: "与演示表达专家对话", exact: true });
+    assert.equal(await chatAction.getAttribute("title"), "开始对话");
+    assert.equal((await chatAction.innerText()).trim(), "");
+    const toolbar = await page.evaluate(() => {
+      const selected = document.querySelector('.panel-navigation__links > button[aria-current]');
+      const search = document.querySelector('.capability-toolbar-slot .capability-search');
+      const collections = document.querySelector('.capability-catalog-collections').getBoundingClientRect();
+      const groups = document.querySelector('.capability-catalog-groups').getBoundingClientRect();
+      const primary = document.querySelector('.capability-toolbar-slot .capability-button--primary');
+      return { tabY: selected.getBoundingClientRect().y, searchY: search.getBoundingClientRect().y,
+        tabIconCount: selected.querySelectorAll('svg').length, collectionsBottom: collections.bottom, groupsY: groups.y,
+        primaryBackground: getComputedStyle(primary).backgroundColor };
+    });
+    assert.equal(toolbar.tabIconCount, 0, "the approved tabs use text with an underline");
+    if (width > 700) assert(Math.abs(toolbar.tabY - toolbar.searchY) < 8, "tabs, search and primary action share one toolbar row");
+    assert(toolbar.groupsY >= toolbar.collectionsBottom, "collection and domain filters occupy separate rows");
+    assert.equal(toolbar.primaryBackground, theme === "light" ? "rgb(36, 36, 36)" : "rgb(255, 255, 255)");
     assert.equal(await experts.getByRole("listitem").count(), payload.experts.length);
     await page.waitForFunction(() => Array.from(document.querySelectorAll(".capability-catalog-portrait")).some(img => img.naturalWidth > 0));
     await page.screenshot({ path: join(output, `${width}-${theme}-builtin-experts.png`) });
@@ -94,6 +125,9 @@ try {
     await page.getByRole("button", { name: "技能", exact: true }).click();
     const skills = page.getByRole("list", { name: "内置技能目录" });
     await skills.waitFor();
+    assert.equal(await skills.getAttribute("data-view"), "cards");
+    assert.equal(await page.getByRole("heading", { name: "技能", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: /^(卡片视图|列表视图)$/ }).count(), 0);
     assert.equal(await skills.getByRole("listitem").count(), payload.skills.length);
     assert.equal(await skills.getByRole("button", { name: /更多操作/ }).count(), 0);
     await page.waitForFunction(() => Array.from(document.querySelectorAll(".capability-catalog-skill-icon img")).some(img => img.naturalWidth > 0));
@@ -114,7 +148,25 @@ try {
     assert(await personal.getByRole("checkbox", { name: "停用本机文档撰写" }).isChecked());
     await personal.getByRole("button", { name: "关闭技能详情" }).click();
     await page.getByRole("button", { name: "连接器", exact: true }).click();
-    await page.getByRole("heading", { name: "已配置连接器" }).waitFor();
+    const connectorList = page.getByRole("list", { name: "已配置连接器" });
+    await connectorList.waitFor();
+    assert.equal(await connectorList.getAttribute("data-view"), "list");
+    assert.equal(await page.getByRole("heading", { name: "已配置连接器" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: /^(卡片视图|列表视图)$/ }).count(), 0);
+    const connectorTracks = await connectorList.evaluate(element => Array.from(element.querySelectorAll(".mcp-item")).map(row => {
+      const health = row.querySelector(".mcp-item-health").getBoundingClientRect();
+      const actions = row.querySelector(".mcp-item-actions").getBoundingClientRect();
+      return { statusX: health.x, statusWidth: health.width, actionX: actions.x, actionWidth: actions.width };
+    }));
+    assert.equal(connectorTracks.length, 3);
+    assert(connectorTracks.every(track => Math.abs(track.statusX - connectorTracks[0].statusX) < 1), "connection states share one vertical column");
+    assert(connectorTracks.every(track => track.statusWidth === 112 && track.actionWidth === 84), "status and action columns keep their Figma widths");
+    assert(connectorTracks.every(track => Math.abs(track.actionX - connectorTracks[0].actionX) < 1));
+    await page.screenshot({ path: join(output, `${width}-${theme}-connectors.png`) });
+    assert.equal(await page.getByRole("checkbox", { name: "停用 MCP 服务 项目文件", exact: true }).count(), 0);
+    await connectorList.getByRole("button", { name: "查看详情 项目文件", exact: true }).click();
+    assert.equal(await page.getByRole("checkbox", { name: "停用 MCP 服务 项目文件", exact: true }).locator("..").getAttribute("title"), "停用本机各任务中的此连接器");
+    assert.equal(await page.getByRole("checkbox", { name: "停用工具 读取文件" }).locator("..").getAttribute("title"), "仅影响当前会话");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
     assert.deepEqual(errors, []);
     console.log(`Catalog verified at ${width}px in ${theme} mode`);

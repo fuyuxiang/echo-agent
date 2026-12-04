@@ -18,11 +18,18 @@ export async function inspectButtonBackgrounds(page, theme) {
   await page.mouse.move(0, 0);
   return page.evaluate(({primarySelector, theme}) => {
     const probe = document.createElement("span");
-    probe.style.backgroundColor = "var(--echo-button-primary-bg)";
-    probe.style.color = "var(--echo-button-primary-fg)";
-    document.body.append(probe);
-    const expected = { background:getComputedStyle(probe).backgroundColor, color:getComputedStyle(probe).color };
+    const buttonPalette = (scope, variant) => {
+      probe.style.backgroundColor = `var(--echo-button-${variant}-bg)`;
+      probe.style.color = `var(--echo-button-${variant}-fg)`;
+      scope.append(probe);
+      const colors = { background:getComputedStyle(probe).backgroundColor, color:getComputedStyle(probe).color };
+      probe.remove();
+      return colors;
+    };
+    const expected = buttonPalette(document.body, "primary");
+    const brand = buttonPalette(document.body, "brand");
     probe.style.backgroundColor = "var(--echo-color-mask-color)";
+    document.body.append(probe);
     const mask = getComputedStyle(probe).backgroundColor;
     probe.remove();
     const buttons = [...document.querySelectorAll('button,[role="button"]')].filter(e => {
@@ -38,10 +45,14 @@ export async function inspectButtonBackgrounds(page, theme) {
         && e.getAttribute("aria-label") === "关闭专家团详情" && !e.textContent.trim() && !e.children.length
         && style.position === "absolute" && [style.top,style.right,style.bottom,style.left].every(value => value === "0px")
         && style.backgroundColor === mask;
+      const primary = e.matches(primarySelector) && !e.matches(".echo-composer__send--empty,.pd-pill--stat");
+      const scope = primary && e.closest(".panel-section--capabilities,.capability-page--directory,.capability-skill-dialog,.meeting-workbench,.project-workspace,.project-task-drawer,.project-settings-dialog,.create-project-dialog,.project-resource-preview");
+      const variant = e.matches(".echo-button--brand") ? "brand" : "primary";
+      const palette = scope ? buttonPalette(scope, variant) : variant === "brand" ? brand : expected;
+      const matchesPrimaryPalette = style.backgroundColor === palette.background && style.color === palette.color;
       return { name:(e.getAttribute("aria-label") || e.textContent || e.getAttribute("title") || "").trim().slice(0, 100),
         classes:e.className, background:style.backgroundColor, color:style.color, disabled:e.matches(":disabled,[aria-disabled=true]"),
-        backdrop,
-        primary:e.matches(primarySelector) && !e.matches(".echo-composer__send--empty,.pd-pill--stat") };
+        backdrop, primary, matchesPrimaryPalette, followsScopedPalette: Boolean(scope && matchesPrimaryPalette) };
     });
     // color-mix() may serialize as color(srgb ...) with 0..1 channels.
     // Let the browser convert CSS Color 4 values instead of parsing them as RGB.
@@ -49,15 +60,14 @@ export async function inspectButtonBackgrounds(page, theme) {
     canvas.width = canvas.height = 1;
     const context = canvas.getContext("2d", {willReadFrequently:true});
     const black = theme === "light" ? buttons.filter(button => {
-      if (button.backdrop) return false;
+      if (button.backdrop || button.followsScopedPalette) return false;
       context.clearRect(0, 0, 1, 1);
       context.fillStyle = button.background;
       context.fillRect(0, 0, 1, 1);
       const [r,g,b,a] = context.getImageData(0, 0, 1, 1).data;
       return a >= 128 && Math.max(r,g,b) < 90 && Math.max(r,g,b) - Math.min(r,g,b) < 15;
     }) : [];
-    const drift = buttons.filter(button => button.primary && !button.disabled
-      && (button.background !== expected.background || button.color !== expected.color));
+    const drift = buttons.filter(button => button.primary && !button.disabled && !button.matchesPrimaryPalette);
     return { expected, buttons, black, drift };
   }, {primarySelector, theme});
 }

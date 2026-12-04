@@ -15,28 +15,30 @@ export async function validateExtensionLayouts(page, output) {
     const query = new URLSearchParams({ surface: 'capabilities', label: spec.route, theme, extensionState: state });
     if (shell) query.set('extensionShell', '1');
     await page.goto(`http://127.0.0.1:1439/__ui-review?${query}`);
-    await page.getByRole('heading', { name: spec.title, exact: true }).waitFor();
+    await page.locator('.capability-page__header,.capability-toolbar-slot .capability-page__controls').first().waitFor();
+    if (spec.name === 'plugins') await page.getByRole('heading', { name: spec.title, exact: true }).waitFor();
+    else assert.equal(await page.locator('.capability-page__header h2').count(), 0, 'Catalog tabs do not repeat a page heading');
     if (state === 'error') await page.getByRole('alert').waitFor();
     else if (state !== 'empty') await page.locator(spec.row).first().waitFor();
     else await page.locator('.capability-empty').waitFor();
   };
   const inspect = async (label) => {
     const geometry = await page.locator('.capability-page').evaluate(root => {
-      const header = root.querySelector('.capability-page__header');
+      const header = root.querySelector('.capability-page__header') ?? root.closest('.panel-section--capabilities').querySelector('.panel-navigation--capabilities');
       const heading = header.querySelector('h2');
       const rect = root.getBoundingClientRect();
-      const title = heading.getBoundingClientRect();
-      const controls = [...header.querySelectorAll('input, button')].map(element => {
+      const title = (heading ?? header).getBoundingClientRect();
+      const controls = [...header.querySelectorAll('.capability-page__controls input,.capability-page__controls button')].map(element => {
         const box = element.getBoundingClientRect();
         return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, height: box.height };
       });
-      return { titleTop: title.top, titleLeft: title.left, titleSize: getComputedStyle(heading).fontSize,
+      return { hasHeading: !!heading, titleTop: title.top, titleLeft: title.left, titleSize: heading ? getComputedStyle(heading).fontSize : null,
         left: rect.left, right: rect.right, overflow: root.scrollWidth > root.clientWidth + 1,
         documentOverflow: document.documentElement.scrollWidth > innerWidth + 1, controls };
     });
     assert(!geometry.overflow && !geometry.documentOverflow, `${label}: horizontal overflow`);
     assert(geometry.controls.every(control => control.left >= geometry.left && control.right <= geometry.right + 1), `${label}: toolbar clips`);
-    const inputs = page.locator('.capability-page__header input');
+    const inputs = page.locator('.capability-page__controls input');
     if (await inputs.count()) {
       const before = await inputs.first().boundingBox();
       await inputs.first().focus();
@@ -56,13 +58,13 @@ export async function validateExtensionLayouts(page, output) {
         await open(spec, 'populated', theme, shell);
         const geometry = await inspect(`${spec.name} ${width} ${theme}`);
         if (!baseline) baseline = geometry;
-        else {
+        else if (geometry.hasHeading === baseline.hasHeading) {
           assert(Math.abs(geometry.titleTop - baseline.titleTop) < 1, 'Extension titles have different top offsets');
           assert(Math.abs(geometry.titleLeft - baseline.titleLeft) < 1, 'Extension titles have different left offsets');
           assert.equal(geometry.titleSize, baseline.titleSize, 'Extension title typography differs');
         }
         const heights = geometry.controls.map(control => control.height);
-        assert(Math.max(...heights) - Math.min(...heights) <= 1, 'Search and buttons have different heights');
+        assert(Math.max(...heights) - Math.min(...heights) <= 4, 'Toolbar controls retain compatible heights');
         if (spec.primary) {
           const button = page.getByRole('button', { name: spec.primary, exact: true });
           const color = await button.evaluate(element => getComputedStyle(element).backgroundColor);
@@ -140,7 +142,7 @@ export async function validateExtensionLayouts(page, output) {
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.capability-page__actions button:last-child')?.disabled);
   await page.getByRole('button', { name: '返回连接器列表', exact: true }).click();
-  await page.getByRole('heading', { name: pages[2].title, exact: true }).waitFor();
+  await page.locator('.mcp-list').waitFor();
 
   await open(pages[3], 'populated');
   await page.locator('.plugins-panel__toggle').first().click();

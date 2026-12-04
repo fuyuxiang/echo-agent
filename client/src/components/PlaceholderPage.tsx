@@ -89,6 +89,7 @@ interface PlaceholderPageProps {
   /** 项目页：进入项目（新建会话并注入说明）。 */
   onStartProject?: ComponentProps<typeof ProjectsPanel>["onStartProject"];
   onProjectNavigate?: () => void;
+  onProjectViewChange?: ComponentProps<typeof ProjectsPanel>["onViewChange"];
   onOpenProjectWorkItemSession?: ComponentProps<typeof ProjectsPanel>["onOpenProjectWorkItemSession"];
   /** 项目页：在项目中新建对话（创建真实 EchoAgent 会话）。 */
   onStartProjectConversation?: StartProjectConversation;
@@ -126,6 +127,7 @@ export function PlaceholderPage({
   sessionId,
   onStartProject,
   onProjectNavigate,
+  onProjectViewChange,
   onOpenProjectWorkItemSession,
   onStartProjectConversation,
   onStartTeamWork,
@@ -150,6 +152,7 @@ export function PlaceholderPage({
           onToast={onToast}
           onStartProject={onStartProject}
           onNavigate={onProjectNavigate}
+          onViewChange={onProjectViewChange}
           onStartProjectConversation={onStartProjectConversation}
           onStartTeamWork={onStartTeamWork}
           onOpenTeamExecution={onOpenTeamExecution}

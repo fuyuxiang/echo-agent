@@ -1,15 +1,8 @@
-import type { ReactNode } from "react";
-import { Puzzle } from "lucide-react";
-import { ChevronLeftIcon, ExpertTabIcon, SkillTabIcon, ConnectorTabIcon } from "@/foundation/components/Icon/icons";
+import { useState, type ReactNode } from "react";
+import { ChevronLeftIcon } from "@/foundation/components/Icon/icons";
 import { ManagementToolbar, NestedPageChrome } from "./PageToolbar";
 import { CAPABILITY_NAV_ITEMS, CAPABILITY_SECTION_LABEL } from "@/lib/capability-navigation";
-
-const capabilityIcons = {
-  "专家·技能·连接器": ExpertTabIcon,
-  技能: SkillTabIcon,
-  连接器: ConnectorTabIcon,
-  插件: Puzzle,
-};
+import { CapabilityToolbarContext } from "@/lib/capability-toolbar";
 
 export function CapabilitySection({ active, onNavigate, onBack, children, hideNavigation = false }: {
   active: string;
@@ -18,19 +11,19 @@ export function CapabilitySection({ active, onNavigate, onBack, children, hideNa
   children: ReactNode;
   hideNavigation?: boolean;
 }) {
-  return <div className="panel-section panel-section--capabilities">
+  const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
+  return <CapabilityToolbarContext.Provider value={hideNavigation ? null : toolbarHost}><div className="panel-section panel-section--capabilities">
     {!hideNavigation && <ManagementToolbar className="panel-navigation panel-navigation--capabilities"><nav aria-label={`${CAPABILITY_SECTION_LABEL}管理`}>
       <div className="panel-navigation__links">
         {onBack && <button type="button" autoFocus onClick={onBack}><ChevronLeftIcon size="sm" />返回输入</button>}
         {CAPABILITY_NAV_ITEMS.map(({ route, title }) => {
-          const Icon = capabilityIcons[route];
           return (
             <button key={route} type="button" aria-current={route === active ? "page" : undefined}
-              onClick={() => onNavigate?.(route)}><Icon size={16} aria-hidden="true" />{title}</button>
+              onClick={() => onNavigate?.(route)}>{title}</button>
           );
         })}
       </div>
-    </nav></ManagementToolbar>}
+    </nav><div ref={setToolbarHost} className="capability-toolbar-slot" /></ManagementToolbar>}
     <NestedPageChrome>{children}</NestedPageChrome>
-  </div>;
+  </div></CapabilityToolbarContext.Provider>;
 }

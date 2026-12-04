@@ -3,8 +3,8 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ResourceList, ResourceMenu, ResourceRow } from "../ResourceList";
 
-function Collection({ scope = "experts", defaultView }: { scope?: "experts" | "skills" | "connectors"; defaultView?: "cards" | "list" }) {
-  return <ResourceList collectionKey={scope} defaultView={defaultView} aria-label="测试资源">
+function Collection({ scope = "experts", defaultView, hideViewSwitch }: { scope?: "experts" | "skills" | "connectors"; defaultView?: "cards" | "list"; hideViewSwitch?: boolean }) {
+  return <ResourceList collectionKey={scope} defaultView={defaultView} hideViewSwitch={hideViewSwitch} aria-label="测试资源">
     <ResourceRow><button type="button">打开资源</button></ResourceRow>
   </ResourceList>;
 }
@@ -12,6 +12,19 @@ function Collection({ scope = "experts", defaultView }: { scope?: "experts" | "s
 describe("资源视图偏好与操作", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => vi.restoreAllMocks());
+
+  it("固定布局忽略旧显示偏好及跨窗口变更，并保留偏好供其他页面使用", () => {
+    localStorage.setItem("echo.resource-view.connectors", "cards");
+    const { rerender } = render(<Collection scope="connectors" defaultView="list" hideViewSwitch />);
+    expect(screen.queryByRole("group", { name: "测试资源显示方式" })).toBeNull();
+    expect(screen.getByRole("list")).toHaveAttribute("data-view", "list");
+    fireEvent(window, new StorageEvent("storage", { key: "echo.resource-view.connectors", newValue: "cards" }));
+    expect(screen.getByRole("list")).toHaveAttribute("data-view", "list");
+    expect(localStorage.getItem("echo.resource-view.connectors")).toBe("cards");
+    rerender(<Collection scope="connectors" defaultView="list" />);
+    expect(screen.getByRole("list")).toHaveAttribute("data-view", "cards");
+    expect(screen.getByRole("button", { name: "卡片视图" })).toHaveAttribute("aria-pressed", "true");
+  });
 
   it.each([
     [null, "list"], ["invalid", "list"], ["cards", "cards"], ["list", "list"],

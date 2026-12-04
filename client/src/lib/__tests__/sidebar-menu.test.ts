@@ -13,7 +13,7 @@ describe("sidebar menu preferences", () => {
       more: ["projects", "automation"],
     });
     expect(result).toEqual({
-      primary: ["automation", "organization", "capabilities"],
+      primary: ["automation", "organization", "meetings", "capabilities"],
       more: ["projects", "knowledge"],
     });
     expect(normalizeSidebarMenuLayout({ primary: "projects" })).toEqual(normalizeSidebarMenuLayout(null));
@@ -28,9 +28,9 @@ describe("sidebar menu preferences", () => {
     const initial = normalizeSidebarMenuLayout(null);
     const moved = moveSidebarMenuItem(initial, "knowledge", "primary", 0);
     const reordered = moveSidebarMenuItem(moved, "knowledge", "primary", 3);
-    expect(reordered.primary).toEqual(["projects", "organization", "knowledge", "capabilities"]);
+    expect(reordered.primary).toEqual(["projects", "organization", "knowledge", "meetings", "capabilities"]);
     expect(reordered.more).toEqual(["automation"]);
-    expect(initial.primary).toHaveLength(3);
+    expect(initial.primary).toHaveLength(4);
     expect(moveSidebarMenuItem(reordered, "knowledge", "primary", 2)).toEqual(reordered);
   });
 
@@ -43,11 +43,13 @@ describe("sidebar menu preferences", () => {
     for (const id of [...layout.primary]) layout = moveSidebarMenuItem(layout, id, "more");
     saveSidebarMenuLayout(layout);
     expect(loadSidebarMenuLayout().primary).toEqual([]);
-    expect(loadSidebarMenuLayout().more).toHaveLength(5);
+    expect(loadSidebarMenuLayout().more).toHaveLength(6);
   });
 
   it("recognizes aliases independently of the entry's placement", () => {
     expect(isSidebarMenuItemActive("automation", "自动化")).toBe(true);
+    expect(isSidebarMenuItemActive("meetings", "录音转写")).toBe(true);
+    expect(isSidebarMenuItemActive("meetings", "自动化")).toBe(false);
     expect(isSidebarMenuItemActive("capabilities", "插件")).toBe(true);
     expect(isSidebarMenuItemActive("organization", "插件")).toBe(false);
   });

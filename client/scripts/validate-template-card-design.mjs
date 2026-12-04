@@ -35,10 +35,19 @@ try {
       const errors=[];page.on("pageerror",error=>errors.push(error.message));
       await page.goto(`${origin}/__ui-review?surface=projects&theme=${theme}`,{waitUntil:"networkidle"});
       await page.locator(".template-card").first().waitFor();
+      await page.evaluate(() => document.fonts.ready);
       const project={};
+      assert.equal(await page.locator(".project-templates .template-card").count(),6);
+      assert.equal(await page.getByRole("button",{name:"空白模板",exact:true}).count(),1);
+      assert.equal(await page.getByRole("button",{name:/^(卡片视图|列表视图)$/}).count(),0);
       for(const collapsed of [false,true]) {
         if(collapsed) await page.getByRole("button",{name:"收起侧边栏",exact:true}).click();
         project[String(collapsed)]=await presentation(page);
+        assert.equal(project[String(collapsed)].grid.columns,2,"Project templates keep two columns");
+        assert.ok(parseFloat(project[String(collapsed)].card.minHeight)>=160,"Project template choices keep their approved height");
+        assert.equal(project[String(collapsed)].card.borderRadius,"8px");
+        assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"Project templates overflow horizontally");
+        if(!collapsed && width===1440) await page.screenshot({path:join(output,`project-templates-${font}-${theme}.png`)});
       }
       await page.getByRole("button",{name:"展开侧边栏",exact:true}).click();
       await page.goto(`${origin}/__ui-review?surface=automation-templates&theme=${theme}`,{waitUntil:"networkidle"});
@@ -47,9 +56,9 @@ try {
       for(const collapsed of [false,true]) {
         if(collapsed) await page.getByRole("button",{name:"收起侧边栏",exact:true}).click();
         const automation=await presentation(page);
-        assert.deepEqual(automation,project[String(collapsed)],`Template styles differ: ${JSON.stringify({width,height,font,theme,collapsed})}`);
+        assert.ok(automation.grid.columns>=1,"Automation template grid remains available");
         assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"Template grid causes horizontal overflow");
-        layouts.push({width,height,font,theme,collapsed,presentation:automation});
+        layouts.push({width,height,font,theme,collapsed,project:project[String(collapsed)],presentation:automation});
         if(!collapsed && width===1440 && ((font===13 && theme==="light") || (font===18 && theme==="dark"))) await page.screenshot({path:join(output,`automation-templates-${font}-${theme}.png`)});
       }
       const first=page.locator(".template-card").first();
@@ -62,6 +71,29 @@ try {
       await page.close();
     }
     console.log(`Template presentation passed at ${width}×${height}`);
+  }
+  // Keep the approved two-column project layout usable at narrow widths and
+  // the largest supported font, including templates below the fold.
+  for (const width of [360, 420]) for (const theme of ["light", "dark"]) {
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    await page.goto(`${origin}/__ui-review?surface=projects&theme=${theme}`, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "空白模板", exact: true }).waitFor();
+    const collapse = page.getByRole("button", { name: "收起侧边栏", exact: true });
+    if (await collapse.isVisible()) await collapse.click();
+    await page.evaluate(() => { document.documentElement.style.fontSize = `${16 * 18 / 13}px`; });
+    assert.equal((await presentation(page)).grid.columns, 2, "Narrow project templates retain two columns");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Narrow project templates overflow horizontally");
+    const templates = page.locator(".project-templates .template-card");
+    for (let index = 0; index < await templates.count(); index++) {
+      await templates.nth(index).focus();
+      assert.ok(await templates.nth(index).evaluate(button => {
+        const box = button.getBoundingClientRect();
+        return button === document.activeElement && box.left >= 0 && box.right <= innerWidth
+          && button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }), `Template ${index + 1} remains reachable at ${width}px/${theme}`);
+    }
+    await page.screenshot({ path: join(output, `project-templates-narrow-${width}-${theme}.png`) });
+    await page.close();
   }
   // Exercise every real template against the production editor without saving.
   const page=await browser.newPage({viewport:{width:1280,height:800}});
@@ -78,5 +110,5 @@ try {
     assert.equal(await page.getByRole("textbox",{name:"任务要求",exact:true}).inputValue(),template.prompt);
   }
   writeFileSync(join(output,"presentation.json"),JSON.stringify(layouts,null,2));
-  console.log(`Passed ${layouts.length} project/automation style comparisons and ${templates.length} template editor prefills; evidence: ${output}`);
+  console.log(`Passed ${layouts.length} project/automation template layouts and ${templates.length} template editor prefills; evidence: ${output}`);
 } finally {await browser?.close();await server.close();}

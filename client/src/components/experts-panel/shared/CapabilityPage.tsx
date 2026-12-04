@@ -1,8 +1,10 @@
-import { useRef, type ReactNode } from "react";
+import { useContext, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { SearchIcon, XCloseIcon } from "@/foundation/components/Icon/icons";
 import { PageToolbar } from "@/components/PageToolbar";
 import { Button, IconButton } from "@/components/Button";
 import { PageHeading } from "@/components/PageHeading";
+import { CapabilityToolbarContext } from "@/lib/capability-toolbar";
 
 interface SearchProps {
   value: string;
@@ -13,6 +15,7 @@ interface SearchProps {
 
 interface Props {
   title: string;
+  hideHeading?: boolean;
   headingLevel?: 1 | 2;
   description?: string;
   metadata?: ReactNode;
@@ -25,22 +28,25 @@ interface Props {
 }
 
 /** The extension pages share one toolbar, content gutter and scroll owner. */
-export function CapabilityPage({ title, headingLevel = 2, description, metadata, className = "", search, actions, illustration, summary, children }: Props) {
+export function CapabilityPage({ title, hideHeading = false, headingLevel = 2, description, metadata, className = "", search, actions, illustration, summary, children }: Props) {
+  const toolbarHost = useContext(CapabilityToolbarContext);
+  const sharedToolbar = hideHeading && toolbarHost;
+  const controls = <div className="capability-page__controls">
+    {search && <CapabilitySearch {...search} />}
+    {actions && <div className="capability-page__actions">{actions}</div>}
+  </div>;
   return (
-    <section className={`capability-page ${className}`} aria-label={title}>
+    <section className={`capability-page${hideHeading ? " capability-page--directory" : ""} ${className}`} aria-label={title}>
       <div className="capability-page__inner">
-        <PageToolbar className={`capability-page__header${illustration ? " capability-page__header--illustrated" : ""}`}>
-          <PageHeading title={title} description={description} level={headingLevel}
+        {sharedToolbar ? createPortal(controls, sharedToolbar) : <PageToolbar className={`capability-page__header${illustration ? " capability-page__header--illustrated" : ""}`}>
+          {!hideHeading && <PageHeading title={title} description={description} level={headingLevel}
             className="capability-page__heading" titleClassName="capability-page__title"
             descriptionClassName="capability-page__description">
             {metadata && <div className="capability-page__metadata">{metadata}</div>}
-          </PageHeading>
-          <div className="capability-page__controls">
-            {search && <CapabilitySearch {...search} />}
-            {actions && <div className="capability-page__actions">{actions}</div>}
-          </div>
+          </PageHeading>}
+          {controls}
           {illustration && <div className="capability-page__illustration">{illustration}</div>}
-        </PageToolbar>
+        </PageToolbar>}
         {summary && <div className="capability-page__summary">{summary}</div>}
         <div className="capability-page__content">{children}</div>
       </div>

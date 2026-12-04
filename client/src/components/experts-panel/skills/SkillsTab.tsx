@@ -265,7 +265,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, cwd }: Props) {
   return (
     <div className="capability-tab">
       {pills && <header className="um-topbar"><div className="um-topbar-left">{pills}</div></header>}
-      <CapabilityPage title={showWorkflows ? "可复用技能" : builtinCount ? "技能" : "已安装技能"} className="capability-page--skills"
+      <CapabilityPage title={showWorkflows ? "可复用技能" : builtinCount ? "技能" : "已安装技能"} hideHeading={!showWorkflows} className="capability-page--skills"
         search={showWorkflows ? undefined : { value: search, onChange: setSearch, label: builtinCount ? "搜索技能" : "搜索已安装技能", placeholder: builtinCount ? "搜索全部技能…" : "搜索技能…" }}
         actions={<>
           {cwd && <button type="button" className="capability-button" onClick={() => setShowWorkflows(!showWorkflows)}>
@@ -304,7 +304,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, cwd }: Props) {
             title={search.trim() ? `没有找到与「${search}」匹配的技能` : showingBuiltin ? "该领域暂无内置技能" : "还没有添加其他技能"}
             onClear={search.trim() ? () => setSearch("") : undefined} />
         ) : (
-          <ResourceList collectionKey="skills" summary={query ? `${visible.length} 个搜索结果` : `${visible.length} 个技能 · ${visible.filter(skill => skill.enabled).length} 个已启用`}
+          <ResourceList collectionKey="skills" hideViewSwitch layout="compact" defaultView="cards" summary={query ? `${visible.length} 个搜索结果` : `${visible.length} 个技能 · ${visible.filter(skill => skill.enabled).length} 个已启用`}
             className={`sk-inst-list${showingBuiltin ? " capability-catalog-results capability-catalog-results--skills" : ""}`}
             aria-label={query ? "技能搜索结果" : showingBuiltin ? "内置技能目录" : "已安装技能"}>
             {visible.map((skill) => (

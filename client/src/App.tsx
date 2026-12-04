@@ -102,6 +102,7 @@ import {
 } from "./lib/agent-client";
 import type { AgentEntry, SessionSummary, ContinuationTarget, ConversationNavigationRequest } from "./lib/types";
 import { flushProjectPersistence, hydrateProjectsFromBackend, projectOwnsSession, useProjectsStore, type ProjectMeta, type ProjectTab } from "./stores/projects-store";
+import type { ProjectViewSelection } from "./lib/project-view";
 import {
   onSessionStatusPersistenceIssue,
   retryPendingSessionStatuses,
@@ -357,6 +358,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const automationSessionRunsRef = useRef(new Map<string, { recordId: string; promptId?: string }>());
   const [commandRefreshKey, setCommandRefreshKey] = useState(0);
   const [placeholderView, setPlaceholderView] = useState<string | null>(null);
+  const [projectView, setProjectView] = useState<ProjectViewSelection | null>(null);
   useEffect(() => {
     let active = true;
     const subscription = listen<{
@@ -3475,6 +3477,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     projectModels: models,
     projectDefaultModelId: newSessionModelId,
     onProjectNavigate: handleProjectNavigation,
+    onProjectViewChange: setProjectView,
     onOpenProjectWorkItemSession: (projectId: string, sessionId: string, cwd?: string) =>
       handleSelectSession(sessionId, cwd, false, false, { kind: "project-work-item", projectId }),
     onOpenMeetingMinutes: () => handleNavigate("录音转写"),
@@ -3536,6 +3539,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           sessionHistory={historyControls(false)}
           automationRefreshSignal={automationRefreshSignal}
           activeNav={activeNav}
+          projectView={projectView}
         />
         <SidebarResizeHandle layout={sidebarLayout} />
         <main className="app__main">

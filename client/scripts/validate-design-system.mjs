@@ -34,7 +34,7 @@ function checkBrandAction(control, label, theme, state = "default") {
 }
 async function checkSearch(page) {
   const input = page.locator(".capability-search input");
-  const header = page.locator(".capability-page__header, .project-management .resource-collection__toolbar");
+  const header = page.locator(".page-toolbar").filter({ has: input });
   const before = await header.boundingBox();
   await input.fill("用于检查清除按钮位置的搜索词");
   const boxes = await page.locator(".capability-search").evaluate(root => {
@@ -152,13 +152,13 @@ try {
         await container.evaluate(e => e.style.width = "calc(100% - 360px)");
         const bounds = await container.evaluate(e => {
           const area = e.getBoundingClientRect();
-          return [...e.querySelectorAll(".management-toolbar button, .project-list-tools input")].map(child => {
+          return [...e.querySelectorAll(".project-templates button.template-card")].map(child => {
             const box = child.getBoundingClientRect();
             return {visible:box.width > 0 && box.height > 0, inside:box.left >= area.left && box.right <= area.right};
           });
         });
-        assert.equal(bounds.length, 2);
-        assert.ok(bounds.every(box => box.visible && box.inside), "Project search or creation overflows a narrow content area");
+        assert.ok(bounds.length > 0, "Project creation templates are missing");
+        assert.ok(bounds.every(box => box.visible && box.inside), "Project creation templates overflow a narrow content area");
         await container.evaluate(e => e.style.removeProperty("width"));
       }
       if(surface==="automation-edit") {
@@ -224,7 +224,7 @@ try {
     // Navigation order must not introduce CSS or alter management header metrics.
     const before=await page.locator(".capability-page__title").evaluate(e=>getComputedStyle(e).fontSize);
     await page.locator(".panel-navigation").getByRole("button",{name:"技能",exact:true}).click();
-    await page.getByRole("heading",{name:"已安装技能",exact:true}).waitFor();
+    await page.getByRole("region",{name:"已安装技能",exact:true}).waitFor();
     assert.equal(await page.locator(".panel-navigation").getByRole("button",{name:"专家团",exact:true}).count(),0);
     await page.goto(groupUrl,{waitUntil:"networkidle"});
     await page.getByRole("heading",{name:"专家团",exact:true}).waitFor();

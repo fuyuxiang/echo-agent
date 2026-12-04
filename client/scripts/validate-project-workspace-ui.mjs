@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createUiReviewServer, reviewChromium } from './ui-review-runtime.mjs';
@@ -15,10 +15,14 @@ try {
     const errors = []; page.on('pageerror', e => errors.push(e.message));
     try {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=workspace&theme=${theme}`);
-      await page.getByRole('button', { name: '打开项目 客户洞察与产品规划' }).click();
+      await page.evaluate(async () => {
+        const { useProjectsStore } = await import('/src/stores/projects-store.ts');
+        useProjectsStore.getState().setActiveProjectId('review-local-project', false, 'conversation');
+      });
       const conversation = page.getByRole('region', { name: '项目对话', exact: true });
       const projectMessage = conversation.getByRole('textbox', { name: '项目消息', exact: true });
       await conversation.getByText('本轮验收使用项目需求说明中的三项关键场景。', { exact: true }).waitFor();
+      await page.evaluate(() => document.fonts.ready);
       await projectMessage.fill('@Ec');
       await conversation.getByRole('option', { name: /Echo/ }).waitFor();
       await projectMessage.press('Enter');
@@ -40,10 +44,23 @@ try {
       await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '查看文档 需求说明.md 版本 1');
       await page.screenshot({ path: join(output, `${width}-${theme}-conversation.png`), fullPage: true });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, `conversation overflow at ${width}/${theme}`);
-      await page.getByRole('button', { name: '项目详情', exact: true }).click();
-      const projectDetails = page.getByRole('complementary', { name: '项目详情' });
+      const chatBeforeDetails = await conversation.boundingBox();
+      const detailsTrigger = page.getByRole('button', { name: '项目详情', exact: true });
+      await detailsTrigger.click();
+      const projectDetails = page.getByRole('dialog', { name: '项目详情' });
       await projectDetails.getByRole('heading', { name: '项目文档' }).waitFor();
+      assert.deepEqual(await conversation.boundingBox(), chatBeforeDetails, 'Opening details must not resize the discussion');
+      assert.equal((await projectDetails.boundingBox()).width, Math.min(384, width), 'Details retain the approved overlay width');
+      assert.ok(await projectDetails.getByRole('button', { name: '关闭项目详情' }).evaluate(button => button === document.activeElement), 'Drawer close control receives keyboard focus');
       await page.screenshot({ path: join(output, `${width}-${theme}-conversation-details.png`), fullPage: true });
+      await page.keyboard.press('Escape');
+      await projectDetails.waitFor({ state: 'hidden' });
+      assert.ok(await detailsTrigger.evaluate(button => button === document.activeElement), 'Escape restores details trigger focus');
+      await detailsTrigger.click();
+      const overlay = await page.locator('.project-conversation-details__overlay').boundingBox();
+      await page.mouse.click(overlay.x + 4, overlay.y + overlay.height / 2);
+      await projectDetails.waitFor({ state: 'hidden' });
+      await detailsTrigger.click();
       await projectDetails.getByRole('button', { name: '关闭项目详情' }).click();
       if (width === 1280 && theme === 'light') {
         const origin = conversation.locator('[data-msg-id="review-project-topic"]');
@@ -150,11 +167,74 @@ try {
     } catch (e) { await page.screenshot({ path: join(output, `${width}-${theme}-failure.png`), fullPage: true }); throw e; }
     finally { await page.close(); }
   }
+  const emptyPresentations = [];
+  for (const width of [1440, 420]) for (const theme of ['light', 'dark']) {
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    try {
+      await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=projects&theme=${theme}`);
+      await page.getByRole('button', { name: '空白模板', exact: true }).click();
+      const creation = page.getByRole('dialog', { name: '新建项目', exact: true });
+      await creation.getByRole('textbox', { name: '项目名称', exact: true }).fill('EchoPilot 产品迭代');
+      await creation.getByRole('button', { name: '创建项目', exact: true }).click();
+      const discussion = page.getByRole('region', { name: '项目对话', exact: true });
+      await discussion.getByRole('heading', { name: '开始项目讨论', exact: true }).waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      assert.equal(await page.getByRole('button', { name: '讨论会话', exact: true }).getAttribute('aria-current'), 'page');
+      const input = discussion.getByRole('textbox', { name: '项目消息', exact: true });
+      await discussion.getByRole('button', { name: '提及成员', exact: true }).click();
+      assert.equal(await input.inputValue(), '@');
+      await input.fill('@Ec');
+      await discussion.getByRole('option', { name: /Echo/ }).click();
+      assert.equal(await input.inputValue(), '@Echo ');
+      await input.fill('');
+      assert.ok(await discussion.getByRole('button', { name: '添加项目资料', exact: true }).isVisible());
+      assert.equal(await discussion.locator('.project-conversation__empty :is(svg, button)').count(), 0);
+      assert.equal(await discussion.getByText('讨论项目目标、背景和下一步安排。', { exact: true }).count(), 1);
+      assert.ok(await discussion.locator('.project-conversation__empty').evaluate(element => {
+        const box = element.getBoundingClientRect();
+        const viewport = element.closest('.project-conversation__scroll').getBoundingClientRect();
+        return Math.abs((box.top + box.bottom - viewport.top - viewport.bottom) / 2) < 3;
+      }), 'Empty discussion remains centered in the available message area');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
+      const type = await discussion.locator('.project-conversation__empty h2').evaluate(element => ({
+        family: getComputedStyle(element).fontFamily,
+        color: getComputedStyle(element).color,
+        loaded: document.fonts.check('20px "Noto Sans SC"', element.textContent),
+      }));
+      assert.match(type.family, /Noto Sans SC/);
+      assert.equal(type.loaded, true);
+      assert.equal(type.color, theme === 'light' ? 'rgb(36, 36, 36)' : 'rgb(255, 255, 255)');
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('DOM.enable'); await cdp.send('CSS.enable');
+      const { root } = await cdp.send('DOM.getDocument');
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.project-conversation__empty h2' });
+      const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId });
+      assert.ok(fonts.some(font => font.isCustomFont && /Noto Sans SC/.test(font.familyName)), 'Empty discussion renders the locally bundled Noto font');
+      emptyPresentations.push({ width, theme, ...type, fonts });
+      await cdp.detach();
+      await discussion.locator('.project-conversation__empty').click();
+      await page.screenshot({ path: join(output, `${width}-${theme}-empty-discussion.png`), fullPage: true });
+      await page.getByRole('button', { name: '项目详情', exact: true }).click();
+      const details = page.getByRole('dialog', { name: '项目详情', exact: true });
+      await details.getByRole('heading', { name: '项目文档', exact: true }).waitFor();
+      await page.screenshot({ path: join(output, `${width}-${theme}-empty-details.png`), fullPage: true });
+      await page.keyboard.press('Escape');
+      await details.waitFor({ state: 'hidden' });
+      console.log(`PASS ${width}px ${theme}: blank template → empty discussion; mention/attachment access; centered local Noto text; details`);
+    } catch (error) {
+      await page.screenshot({ path: join(output, `${width}-${theme}-empty-failure.png`), fullPage: true });
+      throw error;
+    } finally { await page.close(); }
+  }
+  writeFileSync(join(output, 'empty-discussion-fonts.json'), JSON.stringify(emptyPresentations, null, 2));
   for (const [width, theme] of [[420, 'light'], [1280, 'dark']]) {
     const page = await browser.newPage({ viewport: { width, height: 860 } });
     try {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=projects&theme=${theme}&linked=1&discussionScopes=1`);
-      await page.getByRole('button', { name: '打开项目 产品需求梳理' }).click();
+      await page.evaluate(async () => {
+        const { useProjectsStore } = await import('/src/stores/projects-store.ts');
+        useProjectsStore.getState().setActiveProjectId('review-local-project', false, 'conversation');
+      });
       const thread = page.getByRole('region', { name: '项目对话', exact: true });
       const input = thread.getByRole('textbox', { name: '项目消息' });
       const localText = '本轮验收使用项目需求说明中的三项关键场景。';
@@ -175,7 +255,7 @@ try {
       await personal.click();
       assert.equal(await input.inputValue(), '本机讨论草稿');
       await page.getByRole('button', { name: '工作台', exact: true }).click();
-      await page.getByRole('button', { name: '项目对话', exact: true }).click();
+      await page.getByRole('button', { name: '讨论会话', exact: true }).click();
       await thread.getByText(localText).waitFor();
       assert.equal(await input.inputValue(), '本机讨论草稿');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);

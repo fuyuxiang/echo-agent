@@ -181,7 +181,7 @@ async function verifySessionLayout() {
       assert.ok(item.title.width >= 4 * item.titleSize, `${item.id}: title must retain room for at least three Chinese characters and an ellipsis (${item.title.width}px at ${item.titleSize}px)`);
       assert.ok(Math.abs(item.titleSize - fontSize) < 0.01, "titles must use the 13px base and respect the font preference");
       assert.equal(item.titleWeight, item.id === "sidebar-task-0" ? "500" : "400");
-      assert.ok(item.row.height >= 36 && item.row.height <= 64, "rows must stay compact at all supported font sizes");
+      assert.ok(item.row.height >= 32 && item.row.height <= 64, "rows must retain the confirmed 32px minimum and adapt to enlarged text");
       assert.ok(item.heading.right <= item.action.left - 1, "the menu must have its own space beside the title and metadata");
       const parts = [item.title, item.pin, item.status, item.time, item.action].filter(Boolean);
       for (const part of parts) {

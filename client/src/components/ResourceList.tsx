@@ -12,30 +12,36 @@ function savedView(key: string, fallback: ResourceView): ResourceView {
 }
 
 /** Shared collection chrome. Features retain ownership of actions and state. */
-export function ResourceList({ className = "", collectionKey, layout = "grid", defaultView = "cards", summary, toolbarStart, emptyState, children, ...props }:
+export function ResourceList({ className = "", collectionKey, layout = "grid", defaultView = "cards", hideViewSwitch = false, summary, toolbarStart, emptyState, children, ...props }:
   HTMLAttributes<HTMLDivElement> & {
     collectionKey?: CollectionKey;
     layout?: "grid" | "compact";
     defaultView?: ResourceView;
+    /** Use the page's fixed layout without restoring a saved display preference. */
+    hideViewSwitch?: boolean;
     summary?: ReactNode;
     toolbarStart?: ReactNode;
     emptyState?: ReactNode;
   }) {
   const storageKey = `echo.resource-view.${collectionKey}`;
-  const [view, setView] = useState<ResourceView>(() => savedView(storageKey, defaultView));
+  const [view, setView] = useState<ResourceView>(() => hideViewSwitch ? defaultView : savedView(storageKey, defaultView));
   useEffect(() => {
+    if (hideViewSwitch) {
+      setView(defaultView);
+      return;
+    }
     setView(savedView(storageKey, defaultView));
     const sync = (event: StorageEvent) => {
       if (event.key === storageKey || event.key === null) setView(savedView(storageKey, defaultView));
     };
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
-  }, [storageKey, defaultView]);
+  }, [storageKey, defaultView, hideViewSwitch]);
   const label = props["aria-label"] || "资源";
   return <div className="resource-collection">
     {(collectionKey || toolbarStart) && <div className="resource-collection__toolbar">
       {toolbarStart ?? <span className="resource-collection__count">{summary ?? `${Children.count(children)} 项`}</span>}
-      {collectionKey && <div className="resource-view" role="group" aria-label={`${label}显示方式`}>
+      {collectionKey && !hideViewSwitch && <div className="resource-view" role="group" aria-label={`${label}显示方式`}>
         {(["cards", "list"] as const).map(value => <button key={value} type="button"
           aria-label={value === "cards" ? "卡片视图" : "列表视图"} aria-pressed={view === value}
           onClick={() => {
@@ -47,7 +53,7 @@ export function ResourceList({ className = "", collectionKey, layout = "grid", d
         </button>)}
       </div>}
     </div>}
-    {emptyState ?? <div role="list" {...props} data-view={collectionKey ? view : "list"} data-layout={layout}
+    {emptyState ?? <div role="list" {...props} data-view={hideViewSwitch ? defaultView : collectionKey ? view : "list"} data-layout={layout}
       className={`resource-list ${className}`}>{children}</div>}
   </div>;
 }

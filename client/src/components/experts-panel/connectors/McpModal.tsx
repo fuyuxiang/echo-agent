@@ -263,7 +263,7 @@ export function McpModal({
         <CapabilityEmptyState icon={<McpIcon size="lg" />}
           title={`没有找到与「${search}」匹配的连接器`} onClear={() => setSearch("")} />
       ) : (
-        <ResourceList collectionKey="connectors" layout="grid" defaultView="list" summary={`${filtered.length} 个连接器 · ${filtered.filter(server => server.enabled).length} 个已启用`} className="mcp-list" aria-label="已配置连接器">
+        <ResourceList collectionKey="connectors" hideViewSwitch layout="compact" defaultView="list" summary={`${filtered.length} 个连接器 · ${filtered.filter(server => server.enabled).length} 个已启用`} className="mcp-list" aria-label="已配置连接器">
           {filtered.map((server) => {
             const state = statusOf(server);
             const isExpanded = expanded === server.name;
@@ -271,7 +271,7 @@ export function McpModal({
             return (
               <ResourceRow key={server.name} className={`mcp-item-wrap resource-row--expandable${isExpanded ? " mcp-item-wrap--expanded" : ""}`}>
                 <div className="mcp-item">
-                  <button type="button" className="mcp-item-main" aria-expanded={isExpanded} aria-controls={detailsId}
+                  <button type="button" className="mcp-item-main" aria-label={server.displayName || server.name} aria-expanded={isExpanded} aria-controls={detailsId}
                     ref={pendingServerFocus.current === server.name ? (element) => {
                       if (!element) return;
                       pendingServerFocus.current = undefined;
@@ -284,33 +284,30 @@ export function McpModal({
                         {server.displayName || server.name}
                         {server.displayName && server.displayName !== server.name && <code>{server.name}</code>}
                       </div>
+                      <div className="mcp-item-transport">{transportLabel(server.transport)}</div>
                     </div>
                     <ChevronDownIcon size="sm" className="mcp-item-chevron" aria-hidden="true" />
                   </button>
-                  <div className="mcp-item-transport">{transportLabel(server.transport)}</div>
                   <div className="mcp-item-health">
                     <div className="mcp-item-meta" role="status" aria-label={`连接器 ${server.displayName || server.name} 的连接状态`}>
                       <span className={`mcp-state mcp-state--${state.tone}`}><span aria-hidden="true" className={`mcp-dot mcp-dot--${state.tone}`} />{state.label}</span>
-                      {server.live && server.status === "ready" && <><span>·</span><span>{server.tools.length} 个工具</span></>}
+                      {server.live && server.status === "ready" && <span className="mcp-item-tools">{server.tools.length} 个工具</span>}
                     </div>
-                    {server.authRequired && (
-                      <button type="button" className="um-btn um-btn--primary"
-                        aria-label={`授权 MCP 服务 ${server.displayName || server.name}`}
-                        disabled={mutating !== null || !server.enabled || server.setupRequired}
-                        onClick={() => void handleAuthorize(server)}>
-                        {mutating === `auth:${server.name}` ? "等待浏览器授权…" : "授权连接"}
-                      </button>
-                    )}
                   </div>
-                  <div className="resource-row__actions">
-                    <label className="sk-toggle" title={server.enabled ? "停用本机各任务中的此连接器" : "在允许使用的任务中启用此连接器"}>
-                      <input type="checkbox" checked={server.enabled}
-                        aria-label={`${server.enabled ? "停用" : "启用"} MCP 服务 ${server.displayName || server.name}`}
-                        disabled={mutating !== null || server.setupRequired}
-                        onChange={() => void handleToggle(server, !server.enabled)} />
-                      <span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span>
-                    </label>
-                    <span className="resource-switch-status">{server.enabled ? "已启用" : "已停用"}</span>
+                  <div className="resource-row__actions mcp-item-actions">
+                    {server.authRequired ? <button type="button" className="um-btn um-btn--primary"
+                      aria-label={`授权 MCP 服务 ${server.displayName || server.name}`}
+                      disabled={mutating !== null || !server.enabled || server.setupRequired}
+                      title={mutating === `auth:${server.name}` ? "等待浏览器授权…" : "授权连接"}
+                      onClick={() => void handleAuthorize(server)}>
+                      {mutating === `auth:${server.name}` ? "授权中…" : "授权"}
+                    </button> : <button type="button" className="capability-button" aria-expanded={isExpanded} aria-controls={detailsId}
+                      aria-label={`${server.setupRequired ? "配置" : "查看详情"} ${server.displayName || server.name}`}
+                      onClick={() => setExpanded(isExpanded ? null : server.name)}>
+                      {server.setupRequired ? "配置" : isExpanded ? "收起详情" : "查看详情"}
+                    </button>}
+                  </div>
+                  <div className="mcp-item-more">
                     <ResourceMenu label={`连接器 ${server.displayName || server.name}`} disabled={mutating !== null}
                       actions={server.editable ? [{ label: `删除 MCP 服务 ${server.displayName || server.name}`, text: "删除用户配置", danger: true, onSelect: () => { void handleDelete(server); } }] : []} />
                   </div>
@@ -322,6 +319,16 @@ export function McpModal({
                 {authError?.name === server.name && <div className="ec-error" role="alert">授权失败：{authError.message}。可点击「授权连接」重试。</div>}
                 {isExpanded && (
                   <div className="mcp-item-details" id={detailsId}>
+                    <div className="mcp-service-preference">
+                      <div><strong>{server.enabled ? "服务已启用" : "服务已停用"}</strong><span>对本机任务生效</span></div>
+                      <label className="sk-toggle" title={server.enabled ? "停用本机各任务中的此连接器" : "在允许使用的任务中启用此连接器"}>
+                        <input type="checkbox" checked={server.enabled}
+                          aria-label={`${server.enabled ? "停用" : "启用"} MCP 服务 ${server.displayName || server.name}`}
+                          disabled={mutating !== null || server.setupRequired}
+                          onChange={() => void handleToggle(server, !server.enabled)} />
+                        <span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span>
+                      </label>
+                    </div>
                     <div className="mcp-detail-grid">
                       {server.target && <><span>地址 / 命令</span><strong className="mcp-detail-target">{server.target}</strong></>}
                       <span>来源</span><strong>{server.source || "本地"}{server.vendor ? ` · ${server.vendor}` : ""}</strong>
@@ -404,7 +411,7 @@ export function McpModal({
 
   if (embedded) {
     if (editing) return editor;
-    return <CapabilityPage title="已配置连接器" className="capability-page--connectors"
+    return <CapabilityPage title="已配置连接器" hideHeading className="capability-page--connectors"
       search={{ value: search, onChange: setSearch, label: "搜索连接器", placeholder: "搜索名称、命令或 URL…" }}
       actions={<>
         <button type="button" className="capability-button" aria-label="刷新诊断" title="重新检查连接状态"

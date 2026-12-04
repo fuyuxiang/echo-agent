@@ -3,33 +3,27 @@ import { ProjectConnectionNotice } from "./ProjectConnectionNotice";
 import { captureTeamProjectOperation, projectCollaborationCapabilities, projectCollaborationError, projectConnectionIssue, teamProjectRequest, type OpenTeamExecution, type StartTeamWork, type TeamProject } from "@/lib/team-project-client";
 import { loadTeamProjectSnapshot, type CheckedProjectSnapshot } from "@/lib/use-project-workspace";
 import { recordSharedProjectDeletion, sharedProjectId, useSharedProjectCatalog } from "@/lib/project-sharing";
-import { ResourceIcon, ResourceList, ResourceRow } from "./ResourceList";
 import { modelChoiceLabel } from "@/lib/model-presentation";
 /**
- * 项目面板 — 对齐 EchoAgent 项目列表页 + 新建项目弹窗。
+ * 项目面板 — 模板创建入口与项目详情。
  *
- *  - 我的项目: 搜索、视图切换和项目列表（点击进入详情）
- *  - 从模版创建: 业务模板卡片
- *  - CreateProjectDialog: 对齐目标截图（项目名称 + 指令[选择模板] + 连接器/专家/技能 +添加 + 取消/确定）
- *  - 内部 openId 切换 列表 / ProjectDetailView（无需改 App 路由）
+ *  - 项目目录与已有项目操作沿用侧栏及项目页头。
+ *  - 从模板创建：业务模板卡片与 CreateProjectDialog。
+ *  - 内部 openId 切换创建入口 / ProjectDetailView（无需改 App 路由）。
  */
 import {
   useCallback,
   useEffect,
-  useId,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
-import { AddIcon, MoreDotsIcon } from "@/foundation/components/Icon/icons";
+import { MoreDotsIcon } from "@/foundation/components/Icon/icons";
 import { ActionMenu } from "./ActionMenu";
-import { Button } from "./Button";
 import { TemplateCard } from "./TemplateCard";
-import { CapabilitySearch, CapabilityEmptyState } from "./experts-panel/shared/CapabilityPage";
 import { ManagementToolbar } from "./PageToolbar";
 import { flushProjectPersistence, useProjectsStore, type ProjectMeta, type ProjectTab, type RefItem } from "@/stores/projects-store";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { ChevronRight, FolderOpen } from "lucide-react";
+import { ArrowRight, BookOpen, FolderOpen, Plus } from "lucide-react";
 import {
   TEMPLATE_OPTIONS,
   getTemplate,
@@ -46,6 +40,7 @@ import { useAppDialog } from "./AppDialog";
 import type { ModelOption } from "./ModelSelector";
 import type { SlashCommandInvocation } from "@/lib/slash-commands";
 import type { StartProjectConversation } from "@/lib/project-context";
+import type { ProjectViewSelection } from "@/lib/project-view";
 import { displayPath } from "@/lib/display-path";
 import { PermissionPicker } from "./PermissionPicker";
 import { selectProjectPermissionMode, usePermissionModeStore } from "@/stores/permission-mode-store";
@@ -59,6 +54,8 @@ interface ProjectsPanelProps {
   onStartProject?: (project: ProjectMeta, expectedPermissionMode: PermissionMode) => void | Promise<void>;
   /** Internal project navigation supersedes pending task-opening requests. */
   onNavigate?: () => void;
+  /** Report the visible surface for navigation highlighting only. */
+  onViewChange?: (view: ProjectViewSelection | null) => void;
   /** Start a new conversation within a project (creates a real EchoAgent session). */
   onStartProjectConversation?: StartProjectConversation;
   workspaces?: WorkspaceInfo[];
@@ -77,8 +74,8 @@ interface ProjectsPanelProps {
   onOpenOrganization?: () => void;
 }
 
-const FROM_TEMPLATES = TEMPLATE_OPTIONS.filter((t) => t.id !== "custom");
-const PROJECT_ROLE_LABELS = { admin: "管理员", collaborator: "可编辑", viewer: "仅查看" };
+const FROM_TEMPLATES = TEMPLATE_OPTIONS;
+
 
 export function ProjectsPanel({
   onStartTeamWork,
@@ -87,6 +84,7 @@ export function ProjectsPanel({
   onToast,
   onStartProject,
   onNavigate,
+  onViewChange,
   onStartProjectConversation,
   workspaces,
   onOpenSession,
@@ -113,9 +111,6 @@ export function ProjectsPanel({
   const focusProjectDraft = useProjectsStore((s) => s.focusProjectDraft);
   const activeProjectTab = useProjectsStore((s) => s.activeProjectTab);
   const setActiveProjectId = useProjectsStore((s) => s.setActiveProjectId);
-  const [query, setQuery] = useState("");
-  const [scope, setScope] = useState("all");
-  const [templateDisclosure, setTemplateDisclosure] = useState<boolean>();
   const sharedCatalog = useSharedProjectCatalog();
   const [create, setCreate] = useState<CreatePreset | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -124,7 +119,7 @@ export function ProjectsPanel({
   const [initialTab, setInitialTab] = useState<ProjectTab>("conversation");
   const [navigationRequest, setNavigationRequest] = useState(0);
   const [draftFocusRequest, setDraftFocusRequest] = useState(0);
-  const createButtonRef = useRef<HTMLButtonElement>(null);
+  const createTemplatesRef = useRef<HTMLDivElement>(null);
   const picker = useProjectPickerOptions(openId ? projects.find(project => project.id === openId)?.cwd : cwd);
   const { requestInput, requestConfirmation, dialog } = useAppDialog(`${sharedCatalog.boundary}:${openId ?? ""}`);
   const navigationRevision = useRef(0);
@@ -152,30 +147,13 @@ export function ProjectsPanel({
   // Auto-open a project when navigated from the sidebar.
   useEffect(() => {
     if (activeProjectId) {
-      navigateProject(activeProjectId, focusProjectDraft, activeProjectTab);
+      if (activeProjectId.startsWith("shared:")) void openSharedProject(activeProjectId.slice("shared:".length), focusProjectDraft);
+      else navigateProject(activeProjectId, focusProjectDraft, activeProjectTab);
       setActiveProjectId(null);
     }
   }, [activeProjectId, activeProjectTab, focusProjectDraft, setActiveProjectId, navigateProject]);
 
   const sharedById = new Map(sharedCatalog.projects.map(project => [project.id, project]));
-  const localItems = projects.map(local => {
-    const sharedId = sharedCatalog.enabled ? sharedProjectId(local, sharedCatalog.account) : undefined;
-    const shared = sharedId ? sharedById.get(sharedId) : undefined;
-    return { key: local.id, name: shared?.name ?? local.name, local, sharedId, shared };
-  });
-  const linkedIds = new Set(localItems.flatMap(item => item.sharedId ? [item.sharedId] : []));
-  const items = [...localItems, ...sharedCatalog.projects.filter(project => !linkedIds.has(project.id)).map(shared => ({
-    key: `shared:${shared.id}`, name: shared.name, local: undefined, sharedId: shared.id, shared,
-  }))];
-  const normalizedQuery = query.trim().toLowerCase();
-  const filtered = items.filter(item => item.name.toLowerCase().includes(normalizedQuery)
-    && (scope === "all" || (scope === "shared") === Boolean(item.sharedId)));
-  const hasSharedItems = items.some(item => item.sharedId);
-  const loadingSharedEmpty = scope === "shared" && !hasSharedItems && sharedCatalog.loading && !sharedCatalog.error;
-  const catalogNotice = scope === "shared" && sharedCatalog.error ? <ProjectConnectionNotice
-    error={sharedCatalog.error} loading={sharedCatalog.loading} partialResults={hasSharedItems}
-    onRetry={() => void sharedCatalog.reload()} onOpenOrganization={onOpenOrganization} /> : undefined;
-
   const assertCatalogCurrent = () => {
     if (useOrgSessionStore.getState().boundaryRevision !== sharedCatalog.boundary) {
       throw new Error("组织身份或权限已变化，请重新打开项目后操作");
@@ -211,43 +189,9 @@ export function ProjectsPanel({
   };
 
   const openProject = projects.find((p) => p.id === openId) ?? null;
-  if (openProject) {
-    return (
-      <>
-        <ProjectDetailView
-          key={openProject.id}
-          project={openProject}
-          checkedSnapshot={checkedSnapshot}
-          onTeamPublished={() => { void sharedCatalog.reload(); }}
-          onStartTeamWork={onStartTeamWork}
-          onOpenTeamExecution={onOpenTeamExecution}
-          initialTab={initialTab}
-          navigationRequest={navigationRequest}
-          draftFocusRequest={draftFocusRequest}
-          workspaces={workspaces}
-          onBack={() => navigateProject(null)}
-          onToast={onToast}
-          onStartConversation={onStartProjectConversation}
-          onOpenSession={onOpenSession}
-          onOpenProjectWorkItemSession={onOpenProjectWorkItemSession}
-          onRenameSession={onRenameSession}
-          onArchiveSession={onArchiveSession}
-          onDeleteSession={onDeleteSession}
-          picker={picker}
-          onOpenAutomation={onOpenAutomation}
-          models={models}
-          defaultModelId={defaultModelId}
-          onOpenModelSettings={onOpenModelSettings}
-          onClientSlashCommand={onClientSlashCommand}
-          onOpenKnowledgeBase={onOpenKnowledgeBase}
-          onOpenMeetingMinutes={onOpenMeetingMinutes}
-          onOpenOrganization={onOpenOrganization}
-        />
-        {dialog}
-      </>
-    );
-  }
-
+  useEffect(() => {
+    if (!openProject) onViewChange?.(null);
+  }, [onViewChange, openProject]);
   const handleRename = (name: string, local?: ProjectMeta, sharedId?: string) => {
     const identity = sharedId ? captureTeamProjectOperation() : undefined;
     let confirmedName = name;
@@ -323,7 +267,7 @@ export function ProjectsPanel({
       action: async () => {
         await remove(project.id);
         if (sharedRecord) onToast?.("已移除本机记录。组织端的共享项目仍可访问。");
-        window.requestAnimationFrame(() => createButtonRef.current?.focus());
+        window.requestAnimationFrame(() => createTemplatesRef.current?.querySelector<HTMLButtonElement>("button")?.focus());
       },
     });
   };
@@ -336,7 +280,7 @@ export function ProjectsPanel({
       title: `删除共享项目「${shared.name}」？`,
       description: <>
         <p>删除后，所有成员都会失去对此项目及其共享任务和资料的访问。此操作会记入组织审计。</p>
-        <p>此设备上已有的项目记录和资料副本会保留，可在「全部项目」中继续查看。</p>
+        <p>此设备上已有的项目记录和资料副本会保留，可从左侧项目栏目进入。</p>
       </>,
       confirmLabel: "删除共享项目",
       danger: true,
@@ -372,111 +316,91 @@ export function ProjectsPanel({
         void sharedCatalog.reload();
         try {
           if (keptLocal) await flushProjectPersistence();
-          onToast?.(keptLocal ? "共享项目已删除。本机记录可在「全部项目」中查看。" : "共享项目已删除。");
+          onToast?.(keptLocal ? "共享项目已删除。本机记录可从左侧项目栏目进入。" : "共享项目已删除。");
         } catch (error) {
-          onToast?.(`共享项目已删除。本机关联保存失败，请在项目列表重试保存：${projectCollaborationError(error)}`);
+          onToast?.(`共享项目已删除。本机关联保存失败，请返回项目入口重试保存：${projectCollaborationError(error)}`);
         }
-        window.requestAnimationFrame(() => { if (!returnFocus?.isConnected) createButtonRef.current?.focus(); });
+        window.requestAnimationFrame(() => { if (!returnFocus?.isConnected) createTemplatesRef.current?.querySelector<HTMLButtonElement>("button")?.focus(); });
       },
     });
   };
 
-  let emptyTitle = normalizedQuery ? "没有匹配的项目" : "还没有项目";
-  let emptyDescription = normalizedQuery ? "试试其他项目名称。" : "可以新建项目，也可以从下方模板开始。";
-  if (scope === "shared") {
-    emptyTitle = normalizedQuery ? "没有匹配的共享项目" : "还没有共享项目";
-    emptyDescription = normalizedQuery ? "试试其他项目名称。" : "可以在项目中邀请成员，也可以等待成员邀请你加入。";
-    if (!sharedCatalog.enabled) {
-      emptyTitle = "登录组织后查看共享项目";
-      emptyDescription = "本机项目可在「仅自己」中查看。";
-    } else if (loadingSharedEmpty) {
-      emptyTitle = "正在读取共享项目";
-      emptyDescription = "";
-    }
-  } else if (!normalizedQuery && (scope === "private" || sharedCatalog.loading || sharedCatalog.error)) {
-    emptyTitle = "还没有本机项目";
+  if (openProject) {
+    const sharedId = sharedCatalog.enabled ? sharedProjectId(openProject, sharedCatalog.account) : undefined;
+    const shared = sharedId ? sharedById.get(sharedId) ?? checkedSnapshot?.snapshot : undefined;
+    const sharedRecord = Boolean(sharedId || openProject.sharedProjects && Object.keys(openProject.sharedProjects).length);
+    const name = shared?.name ?? openProject.name;
+    const start = sharedId && onStartTeamWork && (shared?.role === "admin" || shared?.role === "collaborator")
+      ? () => navigateProject(openProject.id, true)
+      : !sharedId && onStartProject ? (returnFocus: HTMLButtonElement | null) => startLocalProject(openProject, returnFocus) : undefined;
+    return (
+      <>
+        <ProjectDetailView
+          key={openProject.id}
+          project={openProject}
+          actions={<ProjectActions name={name} onEnter={() => navigateProject(openProject.id)} onStart={start}
+            onRename={!sharedId || shared?.role === "admin" ? () => handleRename(name, openProject, sharedId) : undefined}
+            onDelete={returnFocus => confirmLocalRemoval(openProject, name, sharedRecord, returnFocus)}
+            onDeleteShared={shared?.role === "admin" ? returnFocus => confirmSharedDeletion(shared, returnFocus) : undefined}
+            deleteLabel={sharedRecord ? "移除本机记录" : "删除"} />}
+          checkedSnapshot={checkedSnapshot}
+          onTeamPublished={() => { void sharedCatalog.reload(); }}
+          onStartTeamWork={onStartTeamWork}
+          onOpenTeamExecution={onOpenTeamExecution}
+          initialTab={initialTab}
+          navigationRequest={navigationRequest}
+          draftFocusRequest={draftFocusRequest}
+          workspaces={workspaces}
+          onBack={() => navigateProject(null)}
+          onViewChange={onViewChange}
+          onToast={onToast}
+          onStartConversation={onStartProjectConversation}
+          onOpenSession={onOpenSession}
+          onOpenProjectWorkItemSession={onOpenProjectWorkItemSession}
+          onRenameSession={onRenameSession}
+          onArchiveSession={onArchiveSession}
+          onDeleteSession={onDeleteSession}
+          picker={picker}
+          onOpenAutomation={onOpenAutomation}
+          models={models}
+          defaultModelId={defaultModelId}
+          onOpenModelSettings={onOpenModelSettings}
+          onClientSlashCommand={onClientSlashCommand}
+          onOpenKnowledgeBase={onOpenKnowledgeBase}
+          onOpenMeetingMinutes={onOpenMeetingMinutes}
+          onOpenOrganization={onOpenOrganization}
+        />
+        {dialog}
+      </>
+    );
   }
 
   return (
-    <section className="management-workspace project-management" aria-label="项目">
-      <ManagementToolbar title="项目">
-        <Button ref={createButtonRef} size="compact" variant="brand" onClick={() => showCreateProject({})}>
-          <AddIcon size="sm" />新建项目
-        </Button>
-      </ManagementToolbar>
-      <div className="capability-page">
+    <>
+      <section className="management-workspace project-management" aria-label="项目">
+      <ManagementToolbar title="我的工作空间" />
+      <div className="capability-page project-template-page">
         <div className="capability-page__inner capability-page__content">
-      {persistError && (
-        <div className="project-persist-alert" role="alert">
-          <span>项目已保存在本机缓存，但项目文件保存失败，请重试：{persistError}</span>
-          <button type="button" onClick={() => void retryPersist().catch(() => {})} disabled={persisting}>
-            {persisting ? "正在保存…" : "重试保存"}
-          </button>
-        </div>
-      )}
-      <section className="project-section">
-          {filtered.length > 0 && catalogNotice}
-          {scope === "shared" && hasSharedItems && !catalogNotice && sharedCatalog.loading
-            && <div className="project-collaboration-status" role="status">正在更新共享项目…</div>}
-          <ResourceList collectionKey={items.length ? "projects" : undefined} className="project-grid" aria-label="所有项目"
-            toolbarStart={<div className="project-list-tools">
-              <div className="project-list-tools__label">
-                <h2 className="project-section__title">所有项目</h2>
-                <span className="resource-collection__count">{filtered.length} 项</span>
-              </div>
-              <Select aria-label="项目范围" className="project-scope-select" value={scope} onChange={event => setScope(event.target.value)}><option value="all">全部项目</option><option value="private">仅自己</option><option value="shared">已共享</option></Select>
-              <CapabilitySearch value={query} onChange={setQuery} label="搜索项目" />
-            </div>}
-            emptyState={!filtered.length ? catalogNotice ?? <CapabilityEmptyState
-              icon={<ProjectGlyph />} title={emptyTitle} description={emptyDescription} onClear={query ? () => setQuery("") : undefined} /> : undefined}>
-            {filtered.map(({ key, name, local, sharedId, shared }) => {
-              const attempt = sharedId && sharedAttempt?.id === sharedId && sharedAttempt.boundary === sharedCatalog.boundary ? sharedAttempt : undefined;
-              const enter = (focusDraft = false) => {
-                if (local) navigateProject(local.id, focusDraft);
-                else if (sharedId) void openSharedProject(sharedId, focusDraft);
-              };
-              let start: ((returnFocus: HTMLButtonElement | null) => void) | undefined;
-              if (sharedId && onStartTeamWork && (shared?.role === "admin" || shared?.role === "collaborator")) {
-                start = () => enter(true);
-              } else if (!sharedId && local && onStartProject) {
-                start = returnFocus => startLocalProject(local, returnFocus);
-              }
-              const sharedRecord = Boolean(sharedId || local?.sharedProjects && Object.keys(local.sharedProjects).length);
-              const visibility = shared ? `已共享 · ${PROJECT_ROLE_LABELS[shared.role] ?? "成员"}`
-                : sharedId ? "已共享 · 本机记录" : "仅自己";
-              return <ProjectCard key={key} name={name} local={local} visibility={visibility} unreadCount={shared?.unreadCount}
-                description={shared?.goal || local?.description || local?.instructions}
-                onEnter={() => enter()} onStart={start} opening={attempt?.opening}
-                connectionNotice={attempt?.error ? <ProjectConnectionNotice error={attempt.error} openingProject
-                  loading={attempt.opening} onRetry={() => enter(attempt.focusDraft)} onOpenOrganization={onOpenOrganization} /> : undefined}
-                onRename={!sharedId || shared?.role === "admin" ? () => handleRename(name, local, sharedId) : undefined}
-                onDelete={local ? returnFocus => confirmLocalRemoval(local, name, sharedRecord, returnFocus) : undefined}
-                onDeleteShared={shared?.role === "admin" ? returnFocus => confirmSharedDeletion(shared, returnFocus) : undefined}
-                deleteLabel={sharedRecord ? "移除本机记录" : "删除"} />;
-            })}
-          </ResourceList>
-      </section>
-
-      <details className="project-section project-templates" open={templateDisclosure ?? items.length === 0}>
-        <summary onClick={event => {
-          event.preventDefault();
-          setTemplateDisclosure(!event.currentTarget.parentElement?.hasAttribute("open"));
-        }}>
-          <span className="project-section__title">从模板创建</span>
-          <span className="resource-collection__count">{FROM_TEMPLATES.length} 个</span>
-        </summary>
-        <div className="template-grid">
-          {FROM_TEMPLATES.map((t) => (
-            <TemplateCard
-              key={t.id}
-              icon={<ProjectGlyph />}
-              title={t.title}
-              description={t.desc}
-              onSelect={() => showCreateProject({ templateId: t.id })}
-            />
-          ))}
-        </div>
-      </details>
+          {persistError && <div className="project-persist-alert" role="alert">
+            <span>项目已保存在本机缓存，但项目文件保存失败，请重试：{persistError}</span>
+            <button type="button" onClick={() => void retryPersist().catch(() => {})} disabled={persisting}>{persisting ? "正在保存…" : "重试保存"}</button>
+          </div>}
+          {sharedAttempt?.opening && <p className="project-collaboration-status" role="status">正在连接共享项目…</p>}
+          {sharedAttempt?.error ? <ProjectConnectionNotice error={sharedAttempt.error} openingProject loading={sharedAttempt.opening}
+            onRetry={() => void openSharedProject(sharedAttempt.id, sharedAttempt.focusDraft)} onOpenOrganization={onOpenOrganization} />
+            : sharedCatalog.error && <ProjectConnectionNotice error={sharedCatalog.error} loading={sharedCatalog.loading}
+              partialResults={sharedCatalog.projects.length > 0} onRetry={() => void sharedCatalog.reload()} onOpenOrganization={onOpenOrganization} />}
+          <section className="project-section project-templates" aria-labelledby="project-templates-title">
+            <div className="project-template-heading"><div><h1 id="project-templates-title">从模板创建</h1><p>从空白开始，或选择适合目标的项目模板。</p></div><span>{FROM_TEMPLATES.length} 个模板</span></div>
+            <div className="template-grid" ref={createTemplatesRef}>
+              {FROM_TEMPLATES.map(template => <TemplateCard key={template.id}
+                icon={template.id === "custom" ? <Plus size={16} /> : template.id === "team-knowledge-base" ? <BookOpen size={16} /> : <FolderOpen size={16} />}
+                title={template.id === "custom" ? "空白模板" : template.title}
+                description={template.id === "custom" ? "不使用预设，从空白项目开始。" : template.desc}
+                metadata={<span className="project-template-use">使用模板<ArrowRight size={14} aria-hidden="true" /></span>}
+                onSelect={() => showCreateProject(template.id === "custom" ? {} : { templateId: template.id })} />)}
+            </div>
+          </section>
         </div>
       </div>
 
@@ -495,88 +419,38 @@ export function ProjectsPanel({
           onOpenModelSettings={onOpenModelSettings}
         />
       )}
+      </section>
       {dialog}
-    </section>
+    </>
   );
 }
 
 // ============================================================
-// Project Card
+// Project actions
 // ============================================================
 
-function ProjectCard({
-  name,
-  description,
-  visibility,
-  unreadCount = 0,
-  local,
-  onEnter,
-  onStart,
-  onRename,
-  onDelete,
-  onDeleteShared,
-  deleteLabel,
-  opening = false,
-  connectionNotice,
-}: {
+function ProjectActions({ name, onEnter, onStart, onRename, onDelete, onDeleteShared, deleteLabel }: {
   name: string;
-  description?: string;
-  visibility: string;
-  unreadCount?: number;
-  local?: ProjectMeta;
   onEnter: () => void;
   onStart?: (returnFocus: HTMLButtonElement | null) => void;
   onRename?: () => void;
   onDelete?: (returnFocus: HTMLButtonElement | null) => void;
   onDeleteShared?: (returnFocus: HTMLButtonElement | null) => void;
   deleteLabel: string;
-  opening?: boolean;
-  connectionNotice?: ReactNode;
 }) {
-  const detailsId = useId();
-  return (
-    <ResourceRow className={connectionNotice ? "project-card2 project-card2--connection-notice" : "project-card2"}>
-      <button type="button" className="project-card2__main resource-row__main" disabled={opening} onClick={onEnter}
-        aria-busy={opening} aria-label={`${opening ? "正在连接" : "打开项目"} ${name}`} aria-describedby={detailsId}>
-        <ResourceIcon><ProjectGlyph /></ResourceIcon>
-        <span className="project-card2__body">
-          <span className="project-card2__name resource-row__title">{name}</span>
-          <span id={detailsId}>
-            {description && <span className="resource-row__description resource-clamp">{description}</span>}
-            <span className="resource-row__meta">
-              <span>{visibility}</span>
-              {unreadCount > 0 && <span className="project-unread-badge" title={`${unreadCount} 条未读消息`}>{unreadCount > 99 ? "99+" : unreadCount} 条未读</span>}
-              {local && <><span>{local.tasks.length} 个任务</span><span>{local.assets.length} 份资料</span></>}
-            </span>
-            {local && <span className="project-card2__sub resource-row__meta">{addedLabel(local.createdAt)}</span>}
-          </span>
-        </span>
-        <span className="project-card2__open-indicator" aria-hidden="true">
-          {opening ? "正在连接…" : <ChevronRight size={16} />}
-        </span>
-      </button>
-      {(onStart || onRename || onDelete || onDeleteShared) && <div className="resource-row__actions">
-        <ActionMenu label={`${name} 更多操作`} menuLabel={`${name} 操作菜单`}
-          trigger={<MoreDotsIcon size="sm" />} triggerClassName="resource-more" busy={opening}
-          menuClassName="topbar-actions__menu resource-menu">
-          {({ close, triggerRef }) => <>
-            <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onEnter(); }}>进入项目</button>
-            {onStart && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
-              close(true);
-              onStart(triggerRef.current);
-            }}>发起项目任务</button>}
-            {onRename && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onRename(); }}>重命名</button>}
-            {(onDelete || onDeleteShared) && <div className="project-card2__menu-sep" role="separator" />}
-            {onDelete && <button type="button" role="menuitem" className="topbar-actions__item resource-action--danger"
-              onClick={() => { close(true); onDelete(triggerRef.current); }}>{deleteLabel}</button>}
-            {onDeleteShared && <button type="button" role="menuitem" className="topbar-actions__item resource-action--danger"
-              onClick={() => { close(true); onDeleteShared(triggerRef.current); }}>删除共享项目</button>}
-          </>}
-        </ActionMenu>
-      </div>}
-      {connectionNotice && <div className="project-card2__feedback">{connectionNotice}</div>}
-    </ResourceRow>
-  );
+  if (!onStart && !onRename && !onDelete && !onDeleteShared) return null;
+  return <ActionMenu label={`${name} 更多操作`} menuLabel={`${name} 操作菜单`}
+    trigger={<MoreDotsIcon size="sm" />} triggerClassName="pd-btn pd-btn--ghost"
+    menuClassName="topbar-actions__menu resource-menu">
+    {({ close, triggerRef }) => <>
+      <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onEnter(); }}>进入项目</button>
+      {onStart && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onStart(triggerRef.current); }}>发起项目任务</button>}
+      {onRename && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onRename(); }}>重命名</button>}
+      {(onDelete || onDeleteShared) && <div className="project-card2__menu-sep" role="separator" />}
+      {onDelete && <button type="button" role="menuitem" className="topbar-actions__item resource-action--danger" onClick={() => { close(true); onDelete(triggerRef.current); }}>{deleteLabel}</button>}
+      {onDeleteShared && <button type="button" role="menuitem" className="topbar-actions__item resource-action--danger" onClick={() => { close(true); onDeleteShared(triggerRef.current); }}>删除共享项目</button>}
+    </>}
+  </ActionMenu>;
 }
 
 // ============================================================
@@ -756,27 +630,4 @@ function CreateProjectDialog({
       )}
     </div>
   );
-}
-
-// ============================================================
-// Glyph + helpers
-// ============================================================
-
-function ProjectGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
-      <circle cx="6" cy="7" r="2.2" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="18" cy="7" r="2.2" stroke="currentColor" strokeWidth="1.6" />
-      <circle cx="12" cy="17.5" r="2.2" stroke="currentColor" strokeWidth="1.6" />
-      <path d="M7.7 8.4 10.5 15.6M16.3 8.4 13.5 15.6M8 7h8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function addedLabel(iso: string): string {
-  const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return "";
-  const days = Math.floor((Date.now() - t) / 86_400_000);
-  if (days <= 0) return "添加于 今天";
-  return `添加于 ${days} 天前`;
 }

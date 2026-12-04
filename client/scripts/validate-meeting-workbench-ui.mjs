@@ -19,6 +19,18 @@ try {
     assert.equal(await page.getByRole("combobox",{name:"本次处理模型"}).count(),0);
     assert.equal(await page.getByRole("button",{name:/导入音频|导入录音/}).count(),0);
     assert.equal(await page.getByRole("button",{name:"系统播放器",exact:true}).count(),0);
+    assert.equal(await page.getByRole("heading",{name:"会议记录",exact:true}).count(),1);
+    assert.equal(await page.getByRole("button",{name:"更多录音操作",exact:true}).count(),0);
+    assert(await page.getByRole("button",{name:"删除录音",exact:true}).isEnabled());
+    assert(await page.getByRole("button",{name:"重新生成纪要",exact:true}).isEnabled());
+    assert.equal(await page.getByRole("button",{name:"恢复上次纪要",exact:true}).count(),0);
+    const appearance=await page.locator(".meeting-workbench").evaluate(element=>{
+      const css=getComputedStyle(element), selected=element.querySelector(".meeting-library__item.is-selected");
+      return {background:css.backgroundColor,surface:css.getPropertyValue("--echo-search-surface").trim(),selected:selected?getComputedStyle(selected).backgroundColor:null,selectedToken:css.getPropertyValue("--echo-search-selected").trim(),font:parseFloat(getComputedStyle(element.querySelector(".meeting-minutes .markdown-body")).fontSize)};
+    });
+    assert.equal(appearance.background,theme==="light"?"rgb(255, 255, 255)":"rgb(32, 32, 32)");
+    if(appearance.selected) assert.equal(appearance.selected,theme==="light"?"rgb(232, 232, 232)":"rgb(48, 48, 48)");
+    assert(appearance.font>=font,"minutes text must respect the chosen font size");
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     const playerBox=await page.locator(".meeting-player").boundingBox();assert(playerBox.y+playerBox.height<=801);
     if(width===1440&&theme==="light"&&font===13) await page.screenshot({path:join(output,"workbench-initial.png")});
@@ -45,6 +57,53 @@ try {
     await page.getByRole("heading",{name:"人工校对",exact:true}).waitFor();
     await page.screenshot({path:join(output,`minutes-${width}-${theme}-${font}.png`)});
     assert.deepEqual(errors,[]);layouts+=1;await page.close();
+  }
+  const title=await browser.newPage({viewport:{width:1440,height:900}});
+  await title.goto(base);
+  await title.getByRole("heading",{name:"产品评审周会",exact:true}).waitFor();
+  const rename=title.getByRole("button",{name:"重命名录音",exact:true});
+  await rename.hover();
+  assert.equal(await rename.locator("svg").evaluate(element=>getComputedStyle(element).opacity),"1");
+  await rename.click();
+  const name=title.getByRole("textbox",{name:"录音名称",exact:true});
+  await name.fill("   ");
+  assert(await title.getByRole("button",{name:"保存录音名称",exact:true}).isDisabled());
+  await name.press("Enter");
+  await title.getByRole("alert").filter({hasText:"录音名称不能为空"}).waitFor();
+  await name.press("Escape");
+  assert.equal(await title.evaluate(()=>window.__meetingWorkbench.calls.filter(call=>call.command==="meeting_update").length),0);
+  await rename.click();
+  await name.fill("  交互验收会议  ");
+  await name.press("Enter");
+  await title.getByRole("heading",{name:"交互验收会议",exact:true}).waitFor();
+  const titleCalls=await title.evaluate(()=>window.__meetingWorkbench.calls.filter(call=>call.command==="meeting_update"));
+  assert.equal(titleCalls.length,1);assert.equal(titleCalls[0].args.title,"交互验收会议");
+  title.once("dialog",dialog=>dialog.dismiss());
+  await title.getByRole("button",{name:"删除录音",exact:true}).click();
+  assert.equal(await title.evaluate(()=>window.__meetingWorkbench.calls.filter(call=>call.command==="meeting_delete").length),0);
+  title.once("dialog",async dialog=>{assert.match(dialog.message(),/review\.example/);assert.match(dialog.message(),/恢复上次纪要/);await dialog.accept();});
+  await title.getByRole("button",{name:"重新生成纪要",exact:true}).click();
+  await title.getByRole("heading",{name:"更新后的纪要",exact:true}).waitFor();
+  await title.getByRole("button",{name:"恢复上次纪要",exact:true}).click();
+  await title.getByRole("heading",{name:"会议摘要",exact:true}).waitFor();
+  assert.equal(await title.evaluate(()=>window.__meetingWorkbench.calls.filter(call=>call.command==="meeting_restore_minutes").length),1);
+  await title.screenshot({path:join(output,"direct-title-and-minutes-actions.png")});
+  await title.close();
+  for(const theme of ["light","dark"]) {
+    const failed=await browser.newPage({viewport:{width:640,height:480}});
+    await failed.goto(`${base}?scenario=failed&theme=${theme}&font=18`);
+    await failed.getByRole("button",{name:"重试生成纪要",exact:true}).waitFor();
+    await failed.getByText("错误详情",{exact:true}).click();
+    await failed.getByText("服务连接暂时中断",{exact:true}).waitFor();
+    const player=await failed.locator(".meeting-player").boundingBox();
+    assert(player&&player.y>=0&&player.y+player.height<=481,"player must remain inside a short window");
+    assert.equal(await failed.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+    await failed.screenshot({path:join(output,`failure-short-${theme}.png`)});
+    failed.once("dialog",dialog=>dialog.accept());
+    await failed.getByRole("button",{name:"重试生成纪要",exact:true}).click();
+    await failed.getByRole("heading",{name:"更新后的纪要",exact:true}).waitFor();
+    assert.equal(await failed.evaluate(()=>window.__meetingWorkbench.calls.filter(call=>call.command==="meeting_regenerate_minutes").length),1);
+    await failed.close();
   }
   const repair=await browser.newPage({viewport:{width:720,height:800}});
   await repair.goto(`${base}?scenario=recording-retry`);
@@ -144,5 +203,5 @@ try {
   await long.getByRole("textbox",{name:"查找原文"}).fill("第 1800 段");
   assert.equal(await long.locator(".meeting-transcript__passage").count(),1);
   await long.close();
-  console.log(`Passed ${layouts} meeting layouts, actual WAV playback/seeking/speed, draft retention, incremental updates, local transcription retry, automatic minutes, 1800 passages and fallback. Evidence: ${output}`);
+  console.log(`Passed ${layouts} meeting layouts, inline rename/cancel, direct delete confirmation, regenerate/restore, short-window failure recovery, actual WAV playback/seeking/speed, draft retention, incremental updates, local transcription retry, automatic minutes, 1800 passages and fallback. Evidence: ${output}`);
 } finally {await browser.close();await server.close();}

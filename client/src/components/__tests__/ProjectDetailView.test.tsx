@@ -62,6 +62,28 @@ async function send() {
   fireEvent.click(button);
 }
 
+it("reports the actual project tab for navigation and clears selection on unmount", () => {
+  resetStores();
+  resetOrgSessionMirror();
+  const onViewChange = vi.fn();
+  const props = { project: baseProject, onBack: vi.fn(), picker, onViewChange };
+  const view = render(<ProjectDetailView {...props} initialTab="overview" navigationRequest={0} />);
+  expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "overview" });
+
+  fireEvent.click(screen.getByRole("tab", { name: "任务" }));
+  expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "task" });
+  fireEvent.click(screen.getByRole("button", { name: "讨论会话" }));
+  expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "conversation" });
+
+  view.rerender(<ProjectDetailView {...props} initialTab="asset" navigationRequest={1} />);
+  expect(screen.getByRole("tab", { name: "资料与成果" })).toHaveAttribute("aria-selected", "true");
+  expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "asset" });
+  expect(onViewChange.mock.calls.every(([selection]) => selection !== null)).toBe(true);
+
+  view.unmount();
+  expect(onViewChange).toHaveBeenLastCalledWith(null);
+});
+
 it("共享资料预览绑定打开时的组织账号，切换账号不会重新读取旧资料", () => {
   const project = { ...baseProject, sharedProjects: { alice: "team-project" } };
   resetStores(project);

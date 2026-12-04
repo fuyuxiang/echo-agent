@@ -138,6 +138,20 @@ staged into `office/licenses/` in the app resources during the build; remaining
 MIT license metadata for `@pdf-lib/fontkit` is staged there from its published
 package manifest. Exact package versions are pinned in `pnpm-lock.yaml`.
 
+## Noto Sans SC UI webfont
+
+- Source: https://github.com/google/fonts/tree/main/ofl/notosanssc
+- Webfont distribution: Google Fonts CDN `v41`, variable normal weights 100–900.
+- Integration: 101 unmodified WOFF2 unicode-range subsets under
+  `src/assets/fonts/noto-sans-sc/`, loaded locally by `src/styles/fonts.css` for
+  offline desktop UI rendering. No font requests are made to Google at runtime.
+- License: SIL Open Font License 1.1.
+- Copyright: Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved
+  Font Name 'Source'.
+- Local license copy: `src/assets/fonts/noto-sans-sc/OFL.txt`; the full copyright
+  and license are also retained in the UI font stylesheet's license comment.
+- Download sources and SHA256 digests: `src/assets/fonts/noto-sans-sc/SOURCE.json`.
+
 ## Tiptap and ProseMirror
 
 - Source: https://github.com/ueberdosis/tiptap and https://github.com/ProseMirror

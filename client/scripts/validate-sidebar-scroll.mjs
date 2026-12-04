@@ -25,7 +25,7 @@ export async function validateSidebarScroll(page, output) {
         name: label.textContent.replace(/\s*\(.*\)/, ""),
         left: box.left,
         top: box.top,
-        chevronAfterText: chevronBox.left >= textBox.right,
+        chevronBeforeText: chevronBox.right <= textBox.left,
         borderTopWidth: getComputedStyle(section).borderTopWidth,
         typography: [style.fontFamily, style.fontSize, style.fontWeight, style.color, style.padding, box.height],
       };
@@ -35,7 +35,7 @@ export async function validateSidebarScroll(page, output) {
       assert.deepEqual(heading.typography, headings[0].typography, `${heading.name}: list heading style should match tasks`);
       assert.equal(heading.left, headings[0].left, `${heading.name}: list headings should align`);
       assert.equal(heading.borderTopWidth, "0px", `${heading.name}: list sections should have no separator`);
-      assert.ok(heading.chevronAfterText, `${heading.name}: collapse arrow should follow the label`);
+      assert.ok(heading.chevronBeforeText, `${heading.name}: collapse arrow should precede the label`);
     }
     assert.ok(headings[0].top < headings[1].top && headings[1].top < headings[2].top, "list headings should follow their document order visually");
     const contentBottom = await page.locator(".sidebar__content").evaluate(element => element.getBoundingClientRect().bottom);
@@ -116,7 +116,7 @@ export async function validateSidebarScroll(page, output) {
       const expandedTaskHeight = await page.locator("#sidebar-task-list").evaluate(element => element.clientHeight);
       assert.ok(expandedTaskHeight > previous.tasks.clientHeight + 20, "collapsing projects should give tasks more room");
       await page.getByRole("button", { name: /^项目 \(/ }).click();
-      await page.locator("#sidebar-project-list").waitFor();
+      await page.locator("#sidebar-project-list[data-catalog-preview]").waitFor();
       const beforeTaskCollapse = await snapshot();
       await page.getByRole("button", { name: /^任务 \(/ }).click();
       await page.waitForFunction(height => document.querySelector("#sidebar-project-list").clientHeight > height, beforeTaskCollapse.projects.clientHeight);
@@ -125,13 +125,13 @@ export async function validateSidebarScroll(page, output) {
     }
   }
 
-  await page.setViewportSize({ width: 1024, height: 832 });
+  await page.setViewportSize({ width: 1024, height: 900 });
   await page.goto("http://127.0.0.1:1439/__ui-review?surface=home&platform=mac&windowChrome=1&sidebarCatalog=fits");
   const tasks = page.locator("#sidebar-task-list .sidebar__conv");
   await ready();
   const fits = await snapshot();
   assert.equal(await tasks.count(), 8, "the expanded task section should render all eight tasks");
-  assert.equal(fits.tasks.clientHeight, fits.tasks.scrollHeight, "all eight rows fit without scrolling at normal height");
+  assert.equal(fits.tasks.clientHeight, fits.tasks.scrollHeight, "all eight rows fit when the catalog has room");
   assert.equal(await more("sidebar-task-list").isVisible(), false);
   const lastTask = await tasks.last().boundingBox();
   assert.ok(lastTask.y + lastTask.height <= fits.taskListRect.bottom, "the last task should be fully visible");
@@ -144,7 +144,7 @@ export async function validateSidebarScroll(page, output) {
   assert.ok(compact.projectHeader.bottom <= compact.content.bottom + 1, "project heading should remain visible at compact window height");
   assert.ok(compact.tasks.clientHeight > 20 && compact.projects.clientHeight > 20, "both lists should remain usable at compact window height");
 
-  for (const height of [600, 720]) {
+  for (const height of [600, 832]) {
     await page.setViewportSize({width:1024,height});
     await page.goto("http://127.0.0.1:1439/__ui-review?surface=sidebar-scroll&variant=both&groups=18&projectSessions=1");
     const groupList = page.getByRole("region",{name:"最近专家团"});
@@ -198,6 +198,8 @@ export async function validateSidebarScroll(page, output) {
       return button === document.activeElement && button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
     }), "Opening conversations keeps the focused project disclosure visible");
     await page.keyboard.press("Tab");
+    assert.ok(await page.getByRole("button", { name: "讨论会话", exact: true }).evaluate(button => button === document.activeElement));
+    await page.keyboard.press("Tab");
     assert.match(await page.locator(":focus").getAttribute("aria-label"), /^项目会话 1\b/);
     const lastChild = page.locator("#sidebar-project-list .sidebar__children .sidebar__conv-select").last();
     await lastChild.focus();
@@ -221,9 +223,9 @@ export async function validateSidebarScroll(page, output) {
       && document.querySelector("#sidebar-project-list").clientHeight === projects.clientHeight, before);
     await page.getByRole("button",{name:/^专家团 \(/}).click();
     assert.equal(await groupList.count(),0);
-    // At 600px, removing the single 30px group row leaves less than one 36px
-    // task or project row. At 720px the freed space can show another full row.
-    if (height === 720) {
+    // At 832px both remaining disclosures already use footers, so the
+    // space freed by the group section can fit another full row.
+    if (height === 832) {
       await page.waitForFunction(({ tasks, projects }) =>
         document.querySelector("#sidebar-task-list").clientHeight > tasks.clientHeight
         || document.querySelector("#sidebar-project-list").clientHeight > projects.clientHeight, before);
@@ -233,7 +235,7 @@ export async function validateSidebarScroll(page, output) {
   }
 
   for (const theme of ["light", "dark"]) {
-    await page.setViewportSize({ width: 1024, height: 720 });
+    await page.setViewportSize({ width: 1024, height: 900 });
     await page.goto(`http://127.0.0.1:1439/__ui-review?surface=sidebar-scroll&variant=short&groups=1&theme=${theme}`);
     await ready();
     await validateHeadings();

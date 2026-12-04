@@ -51,7 +51,7 @@ describe("从对话创建专家", () => {
 
     render(<Harness />);
     const dialog = await screen.findByRole("dialog", { name: "创建专家" });
-    expect(screen.getByRole("heading", { name: "我的专家" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "我的专家" })).toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox", { name: "专家名称" }), { target: { value: "评审专家" } });
     fireEvent.change(screen.getByRole("textbox", { name: "专家指令" }), { target: { value: "专家提示词" } });
     fireEvent.click(dialog.querySelector("button.btn--primary") as HTMLButtonElement);
@@ -62,6 +62,6 @@ describe("从对话创建专家", () => {
     fireEvent.click(expertCard);
     fireEvent.click(screen.getByRole("button", { name: "再次创建专家" }));
     expect(await screen.findByRole("dialog", { name: "创建专家" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "我的专家" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "我的专家" })).toBeInTheDocument();
   });
 });

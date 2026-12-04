@@ -18,7 +18,7 @@ try {
     const capabilityNav = page.getByRole("navigation", { name: "专家·技能·连接器管理" });
     assert.equal(await capabilityNav.getByRole("button", { name: "专家团", exact: true }).count(), 0);
     await capabilityNav.getByRole("button", { name: "专家", exact: true }).click();
-    await page.getByRole("heading", { name: "我的专家", exact: true }).waitFor();
+    await page.getByRole("region", { name: "我的专家", exact: true }).waitFor();
     await page.goto(groupUrl);
     await page.evaluate(() => window.groupReview.failTemplates());
     await page.getByRole("button", { name: "专家团模板", exact: true }).click();
@@ -48,7 +48,7 @@ try {
       assert.equal(await capabilityNav.count(),0,"chat hides management navigation");
       await page.getByRole("button", {name:"返回专家团列表",exact:true}).click();
       await capabilityNav.getByRole("button", { name: "专家", exact: true }).click();
-      await page.getByRole("heading", { name: "我的专家", exact: true }).waitFor();
+      await page.getByRole("region", { name: "我的专家", exact: true }).waitFor();
       await page.locator(".group-sidebar").getByRole("button").filter({ hasText: "需求交付协作组" }).click();
       await page.locator(".group-chat__heading").getByRole("heading", { name: "需求交付协作组", exact: true }).waitFor();
     }

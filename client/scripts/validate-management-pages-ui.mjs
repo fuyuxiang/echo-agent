@@ -21,7 +21,7 @@ const browser = await (
 });
 const errors = [];
 const layouts = [];
-const surfaces = [
+const availableSurfaces = [
   "projects",
   "management-experts",
   "management-knowledge",
@@ -30,16 +30,27 @@ const surfaces = [
   "automation-templates",
   "management-meetings",
 ];
+const surfaceArgument = process.argv.find(argument => argument.startsWith("--surfaces="));
+const surfaces = surfaceArgument ? surfaceArgument.slice("--surfaces=".length).split(",") : availableSurfaces;
+assert(surfaces.length > 0 && surfaces.every(surface => availableSurfaces.includes(surface)), "Unknown management page surface");
 
 async function assertProjectAlignment(page) {
-  const elements = page.locator(".project-section__title, .project-grid, .template-grid");
+  const elements = page.locator(".project-template-heading, .template-grid");
   const positions = await elements.evaluateAll(nodes => nodes.map(node => ({
     className: node.className,
     left: node.getBoundingClientRect().left,
   })));
-  assert.equal(positions.length, 4, "Both project sections must be visible");
+  assert.equal(positions.length, 2, "The template heading and template grid must be visible");
   assert(positions.every(({ left }) => Math.abs(left - positions[0].left) < 1),
     `Project content edges must align: ${JSON.stringify(positions)}`);
+}
+
+async function openProject(page, projectId) {
+  await page.evaluate(async (id) => {
+    const { useProjectsStore } = await import("/src/stores/projects-store.ts");
+    useProjectsStore.getState().setActiveProjectId(id, false, "conversation");
+  }, projectId);
+  await page.locator(".project-surface-heading").waitFor();
 }
 
 console.log(`Management page screenshots: ${output}`);
@@ -75,7 +86,7 @@ try {
       const geometry = await page.evaluate(() => {
         const bounds = (selector) => {
           const rect = document.querySelector(selector)?.getBoundingClientRect();
-          return rect && { left: rect.left, top: rect.top, right: rect.right };
+          return rect && { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
         };
         const main = document
           .querySelector(".app__main")
@@ -118,6 +129,13 @@ try {
           compactEnd: compact?.lastElementChild?.getBoundingClientRect().right,
           caption: bounds(".titlebar--caption-only"),
           headerDescription: !!compact?.querySelector("p, input"),
+          headerSearch: compact?.querySelectorAll("input").length ?? 0,
+          toolbarControls: compact ? [...compact.querySelectorAll("button, input")]
+            .filter(element => !element.closest(".page-toolbar__navigation") && element.checkVisibility())
+            .map(element => {
+              const rect = element.getBoundingClientRect();
+              return { label: element.getAttribute("aria-label") ?? element.textContent, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+            }) : [],
           mainPadding: parseFloat(getComputedStyle(document.querySelector(".app__main")).paddingBlockStart),
           navigation: navigation.length,
           overflow,
@@ -146,15 +164,28 @@ try {
       assert.deepEqual(geometry.windowToggle, { x: platform === "mac" ? 88 : 12, y: 10, width: 32, height: 32 }, `${surface}: window toggle must use the same coordinates on every page`);
       if (surface !== "management-meetings") {
         assert(geometry.compact, `${surface}: missing shared management toolbar`);
-        assert.equal(geometry.headerHeight, 52, `${surface}: toolbar height`);
         assert.equal(geometry.offset, 0, `${surface}: toolbar starts at the top`);
-        assert(Math.abs(geometry.headerLeftGap) <= 1 && Math.abs(geometry.headerRightGap) <= 1, `${surface}: toolbar must span the main column`);
-        assert(!geometry.headerDescription, `${surface}: description or search crowds the toolbar`);
+        if (surface === "management-experts") {
+          assert(geometry.headerHeight >= 72, `${surface}: toolbar must fit the tabs and directory controls`);
+          assert(Math.abs(geometry.headerLeftGap - geometry.headerRightGap) <= 1, `${surface}: toolbar must be centered in the main column`);
+          assert.equal(geometry.headerSearch, 1, `${surface}: directory search belongs in the toolbar`);
+        } else {
+          assert.equal(geometry.headerHeight, 52, `${surface}: toolbar height`);
+          assert(Math.abs(geometry.headerLeftGap) <= 1 && Math.abs(geometry.headerRightGap) <= 1, `${surface}: toolbar must span the main column`);
+          assert(!geometry.headerDescription, `${surface}: description or search crowds the toolbar`);
+        }
         if (collapsed)
           assert(geometry.compactContent >= geometry.navigationRight + 12, `${surface}: overlaps window controls`);
         if (platform === "other") {
           assert.equal(geometry.caption.top, geometry.headerTop, `${surface}: Windows controls sit in the same row`);
-          assert(geometry.compactEnd <= geometry.caption.left - 12, `${surface}: page actions overlap Windows controls`);
+          if (surface === "management-experts") {
+            for (const control of geometry.toolbarControls) {
+              assert(control.right <= geometry.caption.left - 12 || control.top >= geometry.caption.bottom,
+                `${surface}: ${control.label} overlaps Windows controls`);
+            }
+          } else {
+            assert(geometry.compactEnd <= geometry.caption.left - 12, `${surface}: page actions overlap Windows controls`);
+          }
         }
         if (geometry.scheduleTabs)
           assert(geometry.scheduleTabs.top >= geometry.headerTop + geometry.headerHeight, "Schedule tabs belong with the list controls");
@@ -170,7 +201,7 @@ try {
         `${surface} ${width}: horizontal overflow`,
       );
       if (surface === "projects") {
-        await page.locator(".project-grid").waitFor();
+        await page.locator(".template-grid").waitFor();
         await assertProjectAlignment(page);
       }
       layouts.push({ surface, width, theme, font, platform, collapsed, ...geometry });
@@ -197,19 +228,14 @@ try {
     assert.ok(await toggle.evaluate((element, original) => element === original, original), `${surface}: toggle replaced while expanding`);
     await original.dispose();
     if (surface === "projects") {
-      await navigationPage.locator(".project-grid").waitFor();
+      await navigationPage.getByRole("heading", { name: "从模板创建", exact: true }).waitFor();
       await assertProjectAlignment(navigationPage);
-      const search = navigationPage.getByRole("textbox", { name: "搜索项目", exact: true });
-      await search.fill("没有这个项目");
-      await navigationPage.getByText("没有匹配的项目", { exact: true }).waitFor();
-      await navigationPage.getByRole("button", { name: "清空搜索项目", exact: true }).click();
-      assert.equal(await search.inputValue(), "");
-      await navigationPage.getByRole("button", { name: "列表视图", exact: true }).click();
-      await navigationPage.locator('.project-grid[data-view="list"]').waitFor();
-      await navigationPage.getByRole("button", { name: "卡片视图", exact: true }).click();
-      await navigationPage.getByRole("button", { name: "打开项目 产品需求全流程", exact: true }).click();
+      assert.equal(await navigationPage.locator(".template-grid > button").count(), 6);
+      assert.equal(await navigationPage.getByRole("textbox", { name: "搜索项目", exact: true }).count(), 0);
+      assert.equal(await navigationPage.getByRole("button", { name: /^(列表视图|卡片视图)$/ }).count(), 0);
+      await openProject(navigationPage, "collection-project-0");
       await navigationPage.getByRole("button", { name: "工作台", exact: true }).click();
-      await navigationPage.locator(".pd-crumb").waitFor();
+      await navigationPage.getByRole("heading", { name: "产品需求全流程", exact: true }).waitFor();
       const verifyLegacyParticipants = async () => {
         await navigationPage.getByRole("button", { name: "项目设置", exact: true }).click();
         const settings = navigationPage.getByRole("dialog", { name: "项目设置", exact: true });
@@ -220,10 +246,10 @@ try {
       await verifyLegacyParticipants();
       await toggle.click();
       await navigationPage.locator(".pd-topbar.page-toolbar--window-navigation").waitFor();
-      const crumb = await navigationPage.locator(".pd-crumb").boundingBox();
+      const heading = await navigationPage.locator(".project-surface-heading").boundingBox();
       const tabs = await navigationPage.locator(".pd-tabs-row").boundingBox();
-      assert.equal(crumb.x, tabs.x, "Project breadcrumb and detail tabs must align after collapsing");
-      assert(crumb.y >= before.y + before.height, "Project breadcrumb must clear the window controls");
+      assert(heading.y >= before.y + before.height, "Project heading must clear the window controls");
+      assert(tabs.y >= heading.y + heading.height, "Project workbench tabs must follow the heading");
       await verifyLegacyParticipants();
     }
   }
@@ -235,7 +261,7 @@ try {
     assert.equal(await navigation.count(), 1);
     const bounds = await navigation.boundingBox();
     assert(bounds.x >= (platform === "mac" ? 84 : 12), `${surface}: native window controls overlap navigation`);
-    const title = await navigationPage.locator(surface === "collapsed-project" ? ".pd-crumb" : ".panel-navigation__links").boundingBox();
+    const title = await navigationPage.locator(surface === "collapsed-project" ? ".project-surface-heading" : ".panel-navigation__links").boundingBox();
     assert(title.x >= bounds.x + bounds.width - 1 || title.y >= bounds.y + bounds.height - 1, `${surface}: title overlaps navigation`);
   }
   await navigationPage.goto(`${baseUrl}/__ui-review?surface=organization-shell&orgError=1`);

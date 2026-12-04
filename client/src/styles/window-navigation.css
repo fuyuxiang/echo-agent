@@ -30,7 +30,7 @@
   height: var(--window-chrome-height);
   z-index: 22;
   border-bottom: 1px solid var(--echo-border-weak);
-  background: linear-gradient(to right, var(--ui-sidebar) var(--window-sidebar-width), var(--echo-surface-canvas) var(--window-sidebar-width));
+  background: linear-gradient(to right, var(--sidebar-surface, var(--ui-sidebar)) var(--window-sidebar-width), var(--echo-surface-canvas) var(--window-sidebar-width));
   -webkit-app-region: drag;
 }
 
@@ -98,8 +98,13 @@
 }
 
 .window-sidebar-toggle[aria-expanded="false"] {
-  background: var(--echo-bg-hover);
-  color: var(--echo-text-strong);
+  background: var(--sidebar-hover);
+  color: var(--sidebar-text);
+}
+
+.window-sidebar-navigation .main-topbar__btn:hover {
+  background: var(--sidebar-hover);
+  color: var(--sidebar-text);
 }
 
 .window-sidebar-navigation ~ .sidebar {
@@ -110,16 +115,17 @@
   display: flex;
   align-items: center;
   flex: none;
-  gap: 8px;
-  min-height: 32px;
-  margin: 10px var(--sidebar-content-inset) 8px;
-  padding: 4px 9px;
+  gap: 10px;
+  min-height: 36px;
+  margin: 8px var(--sidebar-content-inset);
+  padding: 6px 12px;
+  box-sizing: border-box;
   border: 1px solid var(--echo-border-default);
   border-radius: var(--echo-radius-control);
   background: var(--echo-surface-canvas);
   color: var(--echo-text-medium);
   font: inherit;
-  font-size: .8125rem;
+  font-size: .875rem;
   text-align: start;
   cursor: pointer;
 }
@@ -131,6 +137,8 @@
 
 .sidebar__task-search svg {
   flex: none;
+  width: 18px;
+  height: 18px;
 }
 
 .sidebar__task-search > span {
@@ -143,7 +151,7 @@
 .window-sidebar-navigation .main-topbar__btn:focus-visible,
 .sidebar__task-search:focus-visible,
 .sidebar__section-action.task-filter-trigger:focus-visible {
-  outline: 2px solid var(--echo-focus-ring);
+  outline: 2px solid var(--sidebar-focus);
   outline-offset: -2px;
 }
 

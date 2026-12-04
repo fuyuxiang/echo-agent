@@ -15,6 +15,7 @@ let browser;
 try {
   browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   const page = await browser.newPage();
+  page.setDefaultNavigationTimeout(60000);
   page.on("pageerror", error => errors.push(error.message));
   // Only clipped descriptions need an expander; it must work with a keyboard
   // and keep both the full text and controls usable as the available width changes.
@@ -74,7 +75,7 @@ try {
   const extensionLayouts = await validateExtensionLayouts(page, output);
   const connectorViews = await validateConnectorViews(browser, base, output);
   const surfaces = [
-    ["projects", "项目", "grid"], ["capabilities", "专家·技能·连接器", "grid"],
+    ["capabilities", "专家·技能·连接器", "grid"],
     ["resource-groups", "专家团", "grid"], ["capabilities", "技能", "grid"],
     ["capabilities", "连接器", "grid"], ["capabilities", "插件", "grid"],
     ["management-schedules", "定时任务", "grid"],
@@ -86,11 +87,15 @@ try {
       await page.goto(url);
       await page.locator(".resource-list .resource-row").first().waitFor();
       await page.evaluate(font => { document.documentElement.style.fontSize = `${font}px`; }, font);
-      for (const view of ["cards", "list"]) {
+      const fixedView = label === "连接器" ? "list" : ["专家·技能·连接器", "技能"].includes(label) ? "cards" : undefined;
+      for (const view of fixedView ? [fixedView] : ["cards", "list"]) {
         const toggle = page.getByRole("button", { name: view === "cards" ? "卡片视图" : "列表视图", exact: true });
-        await toggle.focus();
-        await page.keyboard.press("Enter");
-        assert(await toggle.evaluate(el => el === document.activeElement), "changing views retains keyboard focus");
+        if (fixedView) assert.equal(await page.locator('.resource-view').count(), 0, "Approved directories do not expose a view switch");
+        else {
+          await toggle.focus();
+          await page.keyboard.press("Enter");
+          assert(await toggle.evaluate(el => el === document.activeElement), "changing views retains keyboard focus");
+        }
         const geometry = await page.locator(".resource-list").first().evaluate(list => {
           const bounds = list.getBoundingClientRect();
           const rows = [...list.querySelectorAll(":scope > .resource-row")].map(row => {
@@ -122,17 +127,19 @@ try {
         await page.screenshot({ path: join(output, `resources-${label}-${view}-${width}-${font}-${theme}.png`) });
       }
       await page.reload();
-      await page.locator('.resource-list[data-view="list"]').waitFor();
-      await page.getByRole("button", { name: "卡片视图", exact: true }).click();
-      await page.reload();
-      await page.locator('.resource-list[data-view="cards"]').waitFor();
+      await page.locator(`.resource-list[data-view="${fixedView ?? "list"}"]`).waitFor();
+      if (!fixedView) {
+        await page.getByRole("button", { name: "卡片视图", exact: true }).click();
+        await page.reload();
+        await page.locator('.resource-list[data-view="cards"]').waitFor();
+      }
       if (label === "项目") assert.equal(await page.locator(".capability-page__illustration").count(), 0, "populated projects use the compact heading");
       if (label === "专家·技能·连接器") assert.equal(await page.locator(".colleague-avatar-dot,.colleague-card-status-pill").count(), 0, "expert definitions have no invented live status");
       if (label === "连接器") assert.equal(await page.locator(".mcp-item-wrap").filter({ hasText: "0 个工具" }).count(), 0, "unloaded connectors do not imply tool discovery failure");
       if (label === "定时任务") assert.equal(await page.getByRole("listitem", { name: "定时任务 每周交付报告", exact: true }).locator(".atm-task-card__next").count(), 0, "paused tasks have no next execution promise");
     }
   }
-  // Expert, project and automation templates use the production TemplateCard.
+  // All templates retain the production TemplateCard, with project geometry from the approved design.
   const templates = [];
   for (const surface of ["management-experts", "projects", "automation-templates"]) {
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -153,7 +160,9 @@ try {
   for (const template of templates.slice(1)) {
     const { surface, ...style } = template;
     const { surface: firstSurface, ...reference } = templates[0];
-    assert.deepEqual(style, reference, `${surface} and ${firstSurface} share template presentation`);
+    if (surface === "projects") {
+      assert.deepEqual(style, { padding: "20px", radius: "8px", shadow: "none", title: "14px", icon: 32 }, "Project templates match the approved layout");
+    } else assert.deepEqual(style, reference, `${surface} and ${firstSurface} share template presentation`);
   }
   assert.deepEqual(errors, []);
   writeFileSync(join(output, "layouts.json"), JSON.stringify({ extensionLayouts, connectorViews, resources: evidence, templates }, null, 2));

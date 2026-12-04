@@ -136,7 +136,7 @@ describe('extension navigation preserves the live management context', () => {
     }
 
     await choose('连接器', '服务二');
-    expect(await screen.findByRole('heading', { name: '已配置连接器' })).toBeVisible();
+    expect(await screen.findByRole('region', { name: '已配置连接器' })).toBeVisible();
     expect(await screen.findByRole('button', { name: '服务二' })).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByRole('button', { name: '服务一' })).toHaveAttribute('aria-expanded', 'false');
     expect(input).not.toBeVisible();
@@ -153,7 +153,7 @@ describe('extension navigation preserves the live management context', () => {
     await returnToDraft();
 
     await choose('技能', '管理技能');
-    expect(await screen.findByRole('heading', { name: '已安装技能' })).toBeVisible();
+    expect(await screen.findByRole('region', { name: '已安装技能' })).toBeVisible();
     expect(client.skillsList).toHaveBeenLastCalledWith('/workspace');
     await returnToDraft();
 

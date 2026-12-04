@@ -15,8 +15,8 @@ const server = await createUiReviewServer(0);
 const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 const evidence = [], manual = [];
 const projectHeader = [
-  { className: "management-toolbar__title", text: "项目" },
-  { className: "echo-button__content", text: "新建项目" },
+  { className: "management-toolbar__title", text: "我的工作空间" },
+  { className: "resource-template__title", text: "空白模板" },
 ];
 const headerClasses = ["capability-page__title", "capability-page__description",
   ...projectHeader.map(({ className }) => className)];
@@ -49,8 +49,9 @@ try {
       await page.evaluate(font=>document.documentElement.style.fontSize=`${16*font/13}px`,font);
       if (surface === "projects") {
         const toolbar = page.locator(".project-management .management-toolbar");
-        await toolbar.getByRole("heading", { name: "项目", exact: true }).waitFor();
-        await toolbar.getByRole("button", { name: "新建项目", exact: true }).waitFor();
+        await toolbar.getByRole("heading", { name: "我的工作空间", exact: true }).waitFor();
+        await page.getByRole("heading", { name: "从模板创建", exact: true }).waitFor();
+        await page.locator(".resource-template").filter({ hasText: "空白模板" }).waitFor();
       }
       if (surface === "color-system") {
         await page.getByRole("textbox",{name:"交付说明",exact:true}).fill("修改后的交付说明");

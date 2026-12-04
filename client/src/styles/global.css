@@ -14,6 +14,7 @@
  * while letting the Settings preference scale text across every view. */
 body {
   font-size: 0.8125rem;
+  font-family: var(--echo-font-family);
 }
 
 /* Foundation Icon base (ported from EchoAgent agent-ui). */
@@ -79,7 +80,7 @@ body {
   --echo-status-success-soft: var(--echo-badge-success-bg);
   --echo-font-family: var(
     --vscode-font-family,
-    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
     "PingFang SC", "Microsoft YaHei", sans-serif
   );
 }

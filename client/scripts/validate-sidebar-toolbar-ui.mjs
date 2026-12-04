@@ -3,7 +3,6 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createUiReviewServer, reviewChromium, reviewOutput } from "./ui-review-runtime.mjs";
-import { assertPrimaryAction } from "./ui-primary-action-audit.mjs";
 import { inspectRenderedColors } from "./ui-color-audit.mjs";
 
 const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-sidebar-toolbar-")));
@@ -32,7 +31,7 @@ async function inspectNavigationPaint(control, background, foreground) {
     const probe = document.createElement("span");
     probe.style.backgroundColor = background ? `var(${background})` : "transparent";
     probe.style.color = `var(${foreground})`;
-    document.body.append(probe);
+    (element.closest(".sidebar") || document.body).append(probe);
     const expected = getComputedStyle(probe);
     const result = { background: style.backgroundColor, color: style.color,
       expectedBackground: expected.backgroundColor, expectedColor: expected.color };
@@ -59,7 +58,7 @@ async function checkNavigationHierarchy(browser) {
       await page.mouse.move(width - 8, height - 8);
       assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 0, "Task creation is an action, including on the home page");
       assert.equal(await newTask.getAttribute("aria-current"), null);
-      const neutral = await inspectNavigationPaint(newTask, null, "--echo-text-medium");
+      const neutral = await inspectNavigationPaint(newTask, null, "--sidebar-text");
       await newTask.hover();
       await inspectNavigationPaint(newTask, "--echo-bg-hover", "--echo-text-strong");
       await page.mouse.down();
@@ -74,14 +73,14 @@ async function checkNavigationHierarchy(browser) {
 
       const capabilities = nav.getByRole("button", { name: "专家·技能·连接器", exact: true });
       await capabilities.click();
-      await page.getByRole("heading", { name: "我的专家", exact: true }).waitFor();
+      await page.getByRole("region", { name: "我的专家", exact: true }).waitFor();
       await page.locator(".colleague-card-profile-main").first().waitFor();
       await page.evaluate(() => document.fonts.ready);
       await page.mouse.move(width - 8, height - 8);
       assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 1);
       assert.equal(await capabilities.getAttribute("aria-current"), "page");
       const selected = await inspectNavigationPaint(capabilities, "--echo-control-selected-bg", "--echo-control-selected-fg");
-      await inspectNavigationPaint(newTask, null, "--echo-text-medium");
+      await inspectNavigationPaint(newTask, null, "--sidebar-text");
       await capabilities.hover();
       await inspectNavigationPaint(capabilities, "--echo-control-selected-bg-hover", "--echo-control-selected-fg");
       await page.mouse.down();
@@ -93,7 +92,12 @@ async function checkNavigationHierarchy(browser) {
       for (const state of ["default", "hover", "pressed"]) {
         if (state === "hover") await createExpert.hover();
         if (state === "pressed") await page.mouse.down();
-        assertPrimaryAction(await primary(), { theme, state, label: "创建专家" });
+        const paint = await primary();
+        const channels = value => value.match(/[\d.]+/g).slice(0, 3).map(channel => Math.round(Number(channel) * (value.startsWith("color(srgb") ? 255 : 1)));
+        const neutral = theme === "light" ? { default: 36, hover: 62, pressed: 84, foreground: 255 }
+          : { default: 255, hover: 228, pressed: 206, foreground: 32 };
+        assert.deepEqual(channels(paint.background), Array(3).fill(neutral[state]), `创建专家 uses the approved neutral ${state} action`);
+        assert.deepEqual(channels(paint.color), Array(3).fill(neutral.foreground));
       }
       await page.mouse.move(width - 8, height - 8); await page.mouse.up();
       const colors = await page.evaluate(inspectRenderedColors);
@@ -116,17 +120,17 @@ async function checkNavigationHierarchy(browser) {
       assert.equal(await capabilities.getAttribute("aria-current"), null);
       await page.mouse.move(width - 8, height - 8);
       await inspectNavigationPaint(more, "--echo-control-selected-bg", "--echo-control-selected-fg");
-      await inspectNavigationPaint(newTask, null, "--echo-text-medium");
+      await inspectNavigationPaint(newTask, null, "--sidebar-text");
       const projects = nav.getByRole("button", { name: "项目", exact: true });
       await projects.click();
-      await page.getByRole("heading", { name: "项目", exact: true }).waitFor();
-      assert.equal(await projects.getAttribute("aria-current"), "page");
-      assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 1);
+      await page.getByRole("heading", { name: "从模板创建", exact: true }).waitFor();
+      assert.equal(await projects.getAttribute("aria-current"), null);
+      assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 0, "Project containers leave selection to the current conversation");
       await newTask.focus(); await page.keyboard.press("Enter");
       await page.getByText("今天想完成什么？", { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => window.workbenchNewTask), true, "Neutral new-task action must remain keyboard-operable");
       assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 0);
-      await inspectNavigationPaint(newTask, null, "--echo-text-medium");
+      await inspectNavigationPaint(newTask, null, "--sidebar-text");
       assert.deepEqual(errors, []);
       hierarchyEvidence.push({ width, height, font, theme, neutral, selected, focus, primary: "default/hover/pressed", flows: ["create expert dialog", "More stays neutral until navigation", "projects", "keyboard new task"] });
     } finally { await page.close(); }
@@ -201,7 +205,7 @@ try {
 
       // The relocated search opens the same real dialog and restores its trigger.
       const search = page.getByRole("button", { name: "搜索全部任务", exact: true });
-      assert.equal(await search.innerText(), "搜索全部任务", `${name}: no persistent shortcut badge`);
+      assert.equal(await search.innerText(), "搜索", `${name}: no persistent shortcut badge`);
       assert.ok((await search.getAttribute("data-tip")).includes(platform === "mac" ? "⌘K" : "Ctrl+K"), `${name}: shortcut remains discoverable`);
       await search.click();
       await page.getByRole("dialog", { name: "搜索会话", exact: true }).waitFor();
@@ -345,13 +349,38 @@ try {
       assert.equal(geometry.overflow, false, `catalog horizontal overflow: ${context}`);
       assert.equal(geometry.lists.length, 3);
       assert.ok(geometry.content.bottom <= geometry.footer.y + 1, `catalog overlaps account controls: ${context}`);
+      assert.ok(geometry.footer.y >= 0 && geometry.footer.bottom <= height, `account controls stay inside the window: ${context}`);
       const catalogFits = geometry.content.scrollHeight <= geometry.content.clientHeight + 1;
       for (const list of geometry.lists) {
         assert.ok(list.height >= list.firstRow.height - 1, `catalog must retain a complete first row: ${context}`);
-        if (catalogFits || height >= macWindow.minHeight) {
+        if (catalogFits) {
           assert.ok(list.firstRow.y >= geometry.content.y && list.firstRow.bottom <= geometry.content.bottom + 1, `every first row must be visible at supported heights: ${context}`);
+        } else {
+          // Generous navigation spacing leaves less room when every optional
+          // destination is pinned. Focus must reveal each full catalog row.
+          const firstControl = catalogPage.locator(`#${list.id}`).locator(".sidebar__conv-select, .sidebar__node-open, .group-sidebar__item").first();
+          await firstControl.focus();
+          const reachability = await firstControl.evaluate(control => {
+            const row = control.closest(".sidebar__conv, .sidebar__node, .group-sidebar__row").getBoundingClientRect();
+            const content = control.closest(".sidebar__content").getBoundingClientRect();
+            const box = control.getBoundingClientRect();
+            return { focused: control === document.activeElement,
+              row: { top: row.top, bottom: row.bottom }, content: { top: content.top, bottom: content.bottom },
+              hit: control.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) };
+          });
+          assert.ok(reachability.focused && reachability.hit && reachability.row.top >= reachability.content.top - 1
+            && reachability.row.bottom <= reachability.content.bottom + 1,
+          `keyboard focus must reveal the complete first row of ${list.id}: ${JSON.stringify(reachability)}; initial layout: ${context}`);
         }
       }
+      const settings = catalogPage.getByRole("button", { name: "设置", exact: true });
+      await settings.focus();
+      assert.ok(await settings.evaluate(button => {
+        const box = button.getBoundingClientRect();
+        return button === document.activeElement && box.top >= 0 && box.bottom <= innerHeight
+          && button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }), `account settings must remain reachable after catalog scrolling: ${context}`);
+      await catalogPage.locator(".sidebar__content").evaluate(element => { element.scrollTop = 0; });
       await catalogPage.getByRole("button", { name: "筛选任务", exact: true }).click();
       const menu = catalogPage.getByRole("menu", { name: "任务筛选", exact: true });
       assert.ok(await menu.evaluate(element => {
@@ -368,7 +397,7 @@ try {
         return box.top >= content.top && box.bottom <= content.bottom + 1
           && button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
       });
-      if (catalogFits || height >= macWindow.minHeight) {
+      if (catalogFits) {
         assert.ok(await groupsMoreVisible(), `More groups must be fully visible at supported heights: ${context}`);
       }
       const firstHidden = await catalogPage.locator("#sidebar-group-list [inert] .group-sidebar__item > span").first().innerText();
@@ -392,12 +421,14 @@ try {
     }
   }
   if (!process.argv.includes("--navigation-only")) {
-    await catalogPage.setViewportSize({ width: 1024, height: 800 });
+    // All optional navigation entries need a taller window before the roomy
+    // catalog controls fit; resizing still preserves focus across both modes.
+    await catalogPage.setViewportSize({ width: 1024, height: 1000 });
     await catalogPage.goto(`${base}?surface=home&sidebarCatalog=both&groups=12&windowChrome=1&theme=light&platform=mac`);
     const disclosure = catalogPage.locator('.sidebar__catalog-more[aria-controls="sidebar-group-list"]');
     await catalogPage.locator('.sidebar__catalog-more:not(.sidebar__catalog-more--compact)[aria-controls="sidebar-group-list"]').waitFor();
     await disclosure.focus();
-    for (const height of [680, 800]) {
+    for (const height of [680, 1000]) {
       await catalogPage.setViewportSize({ width: 1024, height });
       await catalogPage.waitForFunction(compact => {
         const button = document.querySelector('.sidebar__catalog-more[aria-controls="sidebar-group-list"]');

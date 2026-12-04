@@ -56,7 +56,7 @@ export function inspectRenderedColors() {
     const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
     return hit && (e.contains(hit) || hit.contains(e));
   };
-  const label = e => `${e.tagName.toLowerCase()}${e.id ? `#${e.id}` : ""}${[...e.classList].map(c => `.${c}`).join("")}`;
+  const label = e => `${e.tagName.toLowerCase()}${e.id ? `#${CSS.escape(e.id)}` : ""}${[...e.classList].map(c => `.${c}`).join("")}`;
   const text = [], manual = [], disabled = [];
   for (const e of document.querySelectorAll("body *")) {
     if (!(e instanceof HTMLElement) || !visible(e) || e.closest("script,style,svg,.katex-mathml")) continue;
