@@ -85,7 +85,7 @@ describe("OrganizationMemoryPanel", () => {
     api.orgLogin.mockRejectedValueOnce(new Error("合成测试登录失败"));
     render(<OrganizationMemoryPanel />);
     const address = await screen.findByLabelText("服务器地址");
-    expect(screen.getByRole("region", { name: "组织" }).querySelector(".management-toolbar")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "组织" })).toBeVisible();
     expect(address).toHaveValue("");
     fireEvent.change(address, { target: { value: "https://organization.example.test:8787/" } });
     fireEvent.change(screen.getByLabelText("账号"), { target: { value: "qa-synthetic" } });
@@ -678,7 +678,7 @@ describe("OrganizationMemoryPanel", () => {
     render(<OrganizationMemoryPanel />);
     const footer = screen.getByLabelText("侧栏底部");
     const account = await within(footer).findByRole("button", { name: "组织账号：Alice" });
-    expect(screen.getByRole("region", { name: "组织" }).querySelector(".management-toolbar")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "组织" })).toBeVisible();
     fireEvent.click(account);
     expect(screen.getByText("组织角色 · 成员")).toBeVisible();
     fireEvent.click(screen.getByRole("menuitem", { name: "退出登录" }));

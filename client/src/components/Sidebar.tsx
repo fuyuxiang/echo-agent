@@ -465,7 +465,10 @@ function MoreDropdown({
     setOpen(true);
   };
 
-  const isActive = activeNav === "更多" || items.some(id => isSidebarMenuItemActive(id, activeNav));
+  const activeItem = items.find(id => isSidebarMenuItemActive(id, activeNav));
+  const activeLabel = activeItem && SIDEBAR_MENU_ITEMS[activeItem].label;
+  const subtitle = activeLabel ?? (items.length > 0 && items.every(id => id === "knowledge" || id === "automation") ? "知识与工具" : undefined);
+  const isActive = activeNav === "更多" || activeItem !== undefined;
   const moreAutomationStatus = items.includes("automation") ? automationStatus : undefined;
   const moreProjectUnread = items.includes("projects") ? projectUnread : 0;
 
@@ -491,7 +494,7 @@ function MoreDropdown({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? "sidebar-more-menu" : undefined}
-        aria-description={moreProjectUnread ? `${moreProjectUnread} 条项目未读消息` : moreAutomationStatus ? automationResultLabels[moreAutomationStatus] : undefined}
+        aria-description={moreProjectUnread ? `${moreProjectUnread} 条项目未读消息` : moreAutomationStatus ? automationResultLabels[moreAutomationStatus] : activeLabel}
         onClick={openMenu}
         onKeyDown={(event) => {
           if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
@@ -505,7 +508,7 @@ function MoreDropdown({
       >
         <EchoMoreNavIcon size={18} />
         <span>更多</span>
-        {items.length > 0 && items.every(id => id === "knowledge" || id === "automation") && <span className="sidebar__nav-sub">知识与工具</span>}
+        {subtitle && <span className="sidebar__nav-sub">{subtitle}</span>}
         {moreAutomationStatus && <AutomationNavStatus status={moreAutomationStatus} />}
         {moreProjectUnread > 0 && <span className="project-unread-badge" aria-hidden="true">{moreProjectUnread > 99 ? "99+" : moreProjectUnread}</span>}
       </button>
@@ -532,6 +535,7 @@ function MoreDropdown({
                   (isSidebarMenuItemActive(id, activeNav) ? " sidebar__more-item--active" : "")
                 }
                 role="menuitem"
+                aria-current={id === activeItem ? "page" : undefined}
                 aria-description={id === "projects" && projectUnread ? `${projectUnread} 条项目未读消息` : id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
                 onClick={() => { closeMenu(); onNavigate(route); }}
               >

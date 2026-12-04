@@ -171,11 +171,11 @@
 .org-document-folder strong { overflow-wrap:anywhere; color:var(--echo-text-strong); font-size:.8125rem; font-weight:600; }
 .org-document-folder small { color:var(--echo-text-medium); font-size:.75rem; }
 .org-memory .org-document-location { display:block; min-height:24px; padding:2px 0; border:0; background:transparent; color:var(--echo-brand); text-align:left; overflow-wrap:anywhere; font-size:.75rem; }
-/* The resource tabs and their actions share the workspace header. */
+/* Organization resource tabs stay beneath the page title and actions. */
 .org-workspace.org-memory { background: var(--echo-surface-content); }
 .org-workspace__body { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .org-workspace .org-memory__content {
-  --org-gutter: clamp(16px, 3vw, 32px);
+  --org-gutter: var(--echo-page-gutter);
   container: organization-content / inline-size;
   display: flex;
   flex: 1;
@@ -185,26 +185,18 @@
   padding: 0 var(--org-gutter) 12px;
   overflow: hidden;
 }
-.org-workspace__page-header {
-  display: flex;
-  flex: none;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 18px;
-  min-height: 76px;
-  margin-inline: calc(-1 * var(--org-gutter));
-  padding-inline: var(--org-gutter);
-  border-bottom: 1px solid var(--echo-border-default);
-}
 .org-workspace .org-memory__nav {
   display: flex;
   flex: none;
   flex-direction: row;
   align-items: stretch;
   gap: clamp(10px, 2vw, 30px);
-  margin: 0;
-  padding: 0;
+  margin: 0 calc(-1 * var(--org-gutter));
+  padding: 0 var(--org-gutter);
+  min-height: 42px;
+  overflow-x: auto;
   border: 0;
+  border-bottom: 1px solid var(--echo-border-weak);
   background: transparent;
 }
 .org-workspace .org-memory__nav button {
@@ -217,7 +209,7 @@
   border-radius: 0;
   background: transparent;
   color: var(--echo-text-medium);
-  font-size: 1rem;
+  font-size: .875rem;
   font-weight: 550;
   white-space: nowrap;
 }
@@ -225,13 +217,12 @@
 .org-workspace .org-memory__nav button[aria-current="page"] { color: var(--echo-text-strong); }
 .org-workspace .org-memory__nav button[aria-current="page"]::after {
   position: absolute;
-  inset: auto 0 7px;
+  inset: auto 0 4px;
   height: 2px;
   border-radius: 2px;
   background: currentColor;
   content: "";
 }
-.org-workspace .org-memory__nav .org-overview-link { font-size: .8125rem; }
 .org-workspace__page-actions {
   display: flex;
   flex: 1;
@@ -240,8 +231,15 @@
   gap: 8px;
   min-width: 0;
 }
-.org-workspace__page-actions .org-memory__primary { flex: none; white-space: nowrap; }
-.org-workspace__page-actions .org-resource-search { flex: 1 1 320px; max-width: 320px; min-width: 0; }
+.org-workspace__page-actions .org-memory__primary { flex: none; min-height: var(--management-toolbar-control-height); white-space: nowrap; }
+.org-workspace__page-actions .org-resource-search {
+  box-sizing: border-box;
+  flex: 1 1 320px;
+  height: var(--management-toolbar-control-height);
+  max-width: 320px;
+  min-width: 0;
+}
+.org-workspace__page-actions .org-resource-search input { height: 100%; }
 .org-resource-toolbar { flex: none; padding: 14px 0 10px; }
 .org-resource-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
 .org-resource-select > select { background: var(--echo-surface-canvas); border-color: transparent; }
@@ -444,11 +442,6 @@
   .org-resource-grid--experts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @container organization-content (max-width: 42rem) {
-  .org-workspace__page-header { flex-direction: column; gap: 0; min-height: 0; padding-block-end: 8px; }
-  .org-workspace .org-memory__nav { min-height: 42px; overflow-x: auto; }
-  .org-workspace .org-memory__nav button { font-size: .875rem; }
-  .org-workspace .org-memory__nav button[aria-current="page"]::after { inset-block-end: 4px; }
-  .org-workspace__page-actions .org-resource-search { max-width: none; }
   .org-resource-toolbar { padding-block: 8px; }
   .org-resource-select { flex: 1 1 7em; min-width: 0; }
   .org-resource-list-actions { justify-content: flex-end; flex-wrap: wrap; max-width: 100%; }

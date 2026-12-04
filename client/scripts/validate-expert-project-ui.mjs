@@ -33,7 +33,7 @@ try {
   await page.getByRole('dialog').waitFor({state:'hidden'});
   assert(await page.evaluate(()=>window.reviewCalls.some(call=>call.command==='agents_configure_definition'&&call.args.settings.skills.includes('analysis')&&call.args.settings.model==='organization/model')));
   await page.goto(base+'&surface=projects');
-  await page.getByRole('heading',{name:'从模板创建',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'项目',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:/^空白模板/}).count(),1);assert.equal(await page.getByRole('button',{name:'新建团队项目'}).count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-projects.png`),fullPage:true});
   await openProject(page, 'review-local-project');
@@ -105,7 +105,7 @@ try {
  const offline=await browser.newPage({viewport:{width:1280,height:1000}});
  const offlineErrors=[];offline.on('pageerror',error=>offlineErrors.push(error.message));
  await offline.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=projects&service=unsupported`);
- await offline.getByRole('heading',{name:'从模板创建',exact:true}).waitFor();
+ await offline.getByRole('heading',{name:'项目',exact:true}).waitFor();
  await offline.locator('.project-connection-notice').waitFor();
  await offline.getByRole('button',{name:/^空白模板/}).click();
  await offline.getByRole('textbox',{name:'项目名称',exact:true}).fill('离线个人项目');

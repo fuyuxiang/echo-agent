@@ -57,11 +57,8 @@
 
 /* The approved project entry is one fixed set of template choices. */
 .project-template-page { background: var(--echo-surface-content); }
-.project-management .project-template-page .capability-page__inner { width: 100%; max-width: none; padding: 32px; }
-.project-template-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
-.project-template-heading__title { margin: 0; font-size: 1.25rem; line-height: 1.5; font-weight: 500; }
-.project-template-heading p { margin: 8px 0 0; font-size: .875rem; line-height: 1.6; color: var(--echo-text-medium); }
-.project-template-heading > span { flex: none; padding-top: 4px; font-size: .75rem; line-height: 1.6; color: var(--echo-text-weak); }
+.project-management .project-template-page .capability-page__inner { width: 100%; max-width: none; padding: 16px var(--echo-page-gutter) 32px; }
+.project-template-intro { margin: 0 0 20px; font-size: .875rem; line-height: 1.6; color: var(--echo-text-medium); }
 .project-templates > .template-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; }
 .project-templates .resource-template { display: grid; grid-template-columns: 32px minmax(0, 1fr); grid-template-rows: minmax(32px, auto) auto 1fr; column-gap: 12px; row-gap: 12px; min-height: 160px; padding: 20px; border-radius: 8px; }
 .project-templates .resource-template__body { display: contents; }
@@ -75,10 +72,8 @@
 .project-templates .resource-template:focus-visible { outline-color: var(--echo-text-medium); }
 
 @media (max-width: 600px) {
-  .project-management .project-template-page .capability-page__inner { padding: 24px 16px; }
   .project-templates > .template-grid { gap: 16px 12px; }
   .project-templates .resource-template { padding: 16px 12px; column-gap: 8px; }
-  .project-template-heading > span { display: none; }
   .project-surface-heading { padding-inline: 16px; }
   .project-view-tabs { padding-inline: 16px; }
 }

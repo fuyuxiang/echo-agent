@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ManagementToolbar } from "./PageToolbar";
 import { Button } from "./Button";
+import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
 import { FolderOpen, Info, Plus, Search } from "lucide-react";
 import {
   searchKbWithDiagnostics,
@@ -373,8 +374,8 @@ export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps)
   };
 
   return (
-    <div className="kb-panel management-workspace" role="region" aria-label="知识库">
-      <ManagementToolbar title="知识库" className="kb-panel__head">
+    <div className="kb-panel management-workspace" role="region" aria-label={SIDEBAR_MENU_ITEMS.knowledge.label}>
+      <ManagementToolbar title={SIDEBAR_MENU_ITEMS.knowledge.label} className="kb-panel__head">
         {isTauriAvailable() && <Button
           size="compact"
           variant="brand"

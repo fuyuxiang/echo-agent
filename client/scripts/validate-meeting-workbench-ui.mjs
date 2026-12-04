@@ -21,21 +21,24 @@ try {
     const library = workbench.getByRole("complementary", { name: "录音列表" });
     const toggle = library.getByRole("button", { name: "收起录音列表" });
     const detail = workbench.getByRole("region", { name: "当前录音" });
-    const create = detail.getByRole("button", { name: "新建录音", exact: true });
+    const toolbar = workbench.locator(".management-toolbar");
+    await toolbar.getByRole("heading", { name: "会议记录", exact: true }).waitFor();
+    const create = toolbar.getByRole("button", { name: "新建录音", exact: true });
     await detail.getByRole("heading", { name: scenario === "empty" ? "新建录音" : "产品评审周会", exact: true }).waitFor();
-    const [toggleBox, createBox, libraryBox, detailBox] = await Promise.all(
-      [toggle, create, library, detail].map(locator => locator.boundingBox()),
+    const [toggleBox, createBox, libraryBox, detailBox, toolbarBox] = await Promise.all(
+      [toggle, create, library, detail, toolbar].map(locator => locator.boundingBox()),
     );
-    assert(toggleBox && createBox && libraryBox && detailBox);
-    assert.equal(libraryBox.y, platform === "windows" ? 32 : 0, `${platform}: the library starts beneath the native window bar on Windows`);
+    assert(toggleBox && createBox && libraryBox && detailBox && toolbarBox);
+    assert.equal(toolbarBox.y, platform === "windows" ? 32 : 0, `${platform}: the page header follows window chrome`);
+    assert.equal(libraryBox.y, toolbarBox.y + toolbarBox.height, `${platform}: recording list starts beneath the page header`);
     assert.equal(libraryBox.width, 232, "the expanded library uses the 232px desktop width");
     assert.deepEqual([toggleBox.width, toggleBox.height], [32, 32]);
     assert.equal(toggleBox.x - libraryBox.x, 12, "the list toggle belongs to the library header");
     assert.equal(detailBox.x, libraryBox.x + libraryBox.width);
     assert.equal(detailBox.y, libraryBox.y);
-    assert.equal(detailBox.x + detailBox.width - createBox.x - createBox.width, 32,
-      "New Recording stays at the upper right of the detail pane");
-    assert.equal(await workbench.locator(".page-toolbar").count(), 0);
+    assert.equal(toolbarBox.x + toolbarBox.width - createBox.x - createBox.width, 32,
+      "New Recording stays at the right gutter of the shared header");
+    assert.equal(await workbench.locator(".page-toolbar").count(), 1);
     assert.equal(await page.getByText("我的工作空间", { exact: true }).count(), 0);
 
     const windowActions = page.getByRole("group", { name: "侧边栏工具" });

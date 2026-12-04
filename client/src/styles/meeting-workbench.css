@@ -63,8 +63,8 @@
 .meeting-library__item span, .meeting-library__item small { color: var(--echo-text-secondary); font-size: .8571rem; line-height: 1.6; }
 .meeting-workbench .meeting-library__item.is-selected { background: var(--echo-search-selected); border-color: transparent; }
 .meeting-workbench__detail { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; }
-.meeting-workbench__actions { display: flex; flex-shrink: 0; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 20px 32px 0; }
-.meeting-workbench__new { min-width: 106px; }
+.meeting-workbench__actions { display: flex; min-width: 0; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.meeting-workbench .meeting-workbench__actions button { min-height: var(--management-toolbar-control-height); white-space: nowrap; }
 .meeting-workbench__detail-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: auto; }
 .meeting-workbench__record-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; flex-shrink: 0; padding: 24px 32px 20px; min-height: 119px; box-sizing: border-box; border-bottom: 1px solid var(--echo-border); }
 .meeting-workbench__record-info { flex: 1; min-width: min(240px, 100%); max-width: 100%; }
@@ -179,7 +179,7 @@
 @container (max-width: 620px) {
   .meeting-library { --meeting-library-width: min(232px, 32cqi); }
   .meeting-library__contents { padding-inline: 12px; }
-  .meeting-start, .meeting-workbench__actions { padding-inline: 20px; }
+  .meeting-start { padding-inline: 20px; }
 }
 @container meeting-record-setup (max-width: 580px) {
   .meeting-start__form { gap: 16px; max-width: 516px; }
@@ -197,7 +197,7 @@
   .meeting-transcript-toolbar { padding-inline: 20px; }
 }
 @container (max-width: 480px) {
-  .meeting-start, .meeting-workbench__actions { padding-inline: 12px; }
+  .meeting-start { padding-inline: 12px; }
   .meeting-recording-controls, .meeting-player { padding-inline: 14px; }
   .meeting-recording-controls .meeting-muted { display: none; }
   .meeting-player__controls { gap: 5px; }

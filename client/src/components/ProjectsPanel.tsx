@@ -4,6 +4,8 @@ import { captureTeamProjectOperation, projectCollaborationCapabilities, projectC
 import { loadTeamProjectSnapshot, type CheckedProjectSnapshot } from "@/lib/use-project-workspace";
 import { recordSharedProjectDeletion, sharedProjectId, useSharedProjectCatalog } from "@/lib/project-sharing";
 import { modelChoiceLabel } from "@/lib/model-presentation";
+import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
+import { ManagementToolbar } from "./PageToolbar";
 /**
  * 项目面板 — 模板创建入口与项目详情。
  *
@@ -72,9 +74,6 @@ interface ProjectsPanelProps {
   onOpenMeetingMinutes?: (modelId?: string) => void;
   onOpenOrganization?: () => void;
 }
-
-const FROM_TEMPLATES = TEMPLATE_OPTIONS;
-
 
 export function ProjectsPanel({
   onStartTeamWork,
@@ -376,7 +375,8 @@ export function ProjectsPanel({
 
   return (
     <>
-      <section className="management-workspace project-management" aria-label="项目">
+      <section className="management-workspace project-management" aria-label={SIDEBAR_MENU_ITEMS.projects.label}>
+      <ManagementToolbar title={SIDEBAR_MENU_ITEMS.projects.label} />
       <div className="capability-page project-template-page">
         <div className="capability-page__inner capability-page__content">
           {persistError && <div className="project-persist-alert" role="alert">
@@ -388,17 +388,17 @@ export function ProjectsPanel({
             onRetry={() => void openSharedProject(sharedAttempt.id, sharedAttempt.focusDraft)} onOpenOrganization={onOpenOrganization} />
             : sharedCatalog.error && <ProjectConnectionNotice error={sharedCatalog.error} loading={sharedCatalog.loading}
               partialResults={sharedCatalog.projects.length > 0} onRetry={() => void sharedCatalog.reload()} onOpenOrganization={onOpenOrganization} />}
-          <section className="project-section project-templates" aria-labelledby="project-templates-title">
-            <div className="project-template-heading"><div><h1 id="project-templates-title" className="project-template-heading__title">从模板创建</h1><p>从空白开始，或选择适合目标的项目模板。</p></div><span>{FROM_TEMPLATES.length} 个模板</span></div>
+          <div className="project-section project-templates">
+            <p className="project-template-intro">从空白开始，或选择适合目标的项目模板。</p>
             <div className="template-grid" ref={createTemplatesRef}>
-              {FROM_TEMPLATES.map(template => <TemplateCard key={template.id}
+              {TEMPLATE_OPTIONS.map(template => <TemplateCard key={template.id}
                 icon={template.id === "custom" ? <Plus size={16} /> : template.id === "team-knowledge-base" ? <BookOpen size={16} /> : <FolderOpen size={16} />}
                 title={template.id === "custom" ? "空白模板" : template.title}
                 description={template.id === "custom" ? "不使用预设，从空白项目开始。" : template.desc}
                 metadata={<span className="project-template-use">使用模板<ArrowRight size={14} aria-hidden="true" /></span>}
                 onSelect={() => showCreateProject(template.id === "custom" ? {} : { templateId: template.id })} />)}
             </div>
-          </section>
+          </div>
         </div>
       </div>
 

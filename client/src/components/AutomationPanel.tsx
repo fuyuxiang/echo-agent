@@ -2,6 +2,7 @@ import { ResourceList } from "./ResourceList";
 import { findModelDisplayName } from "@/lib/model-presentation";
 import { ManagementToolbar } from "./PageToolbar";
 import { Button } from "./Button";
+import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
 /** Local scheduled-task workspace: plans, scoped run results and a draft-safe editor. */
 import {
   useCallback,
@@ -1505,7 +1506,7 @@ export function AutomationPanel({
                 className="atm-detail-breadcrumb-link"
                 onClick={() => setShowTemplatePage(false)}
               >
-                定时任务
+                {SIDEBAR_MENU_ITEMS.automation.label}
               </button>
               <span className="atm-detail-breadcrumb-sep">/</span>
               <span className="atm-detail-breadcrumb-current">从模板添加</span>
@@ -1513,7 +1514,7 @@ export function AutomationPanel({
           </div>
         </ManagementToolbar>
       ) : (
-        <ManagementToolbar title="定时任务">
+        <ManagementToolbar title={SIDEBAR_MENU_ITEMS.automation.label}>
           {activeTab === "tasks" && !isBatchMode && (
             <Button size="compact" variant="brand" onClick={() => handleCreate()}>
               <AddIcon size="sm" />新建定时任务

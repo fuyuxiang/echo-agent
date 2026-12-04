@@ -205,7 +205,7 @@ describe("Sidebar", () => {
     vi.mocked(notificationList).mockResolvedValueOnce([failed]);
     const view = render(<Sidebar {...base} automationRefreshSignal={1} />);
     await userEvent.hover(screen.getByRole("button", { name: /更多/ }));
-    const schedule = await screen.findByRole("menuitem", { name: "定时器" });
+    const schedule = await screen.findByRole("menuitem", { name: "定时任务" });
     await waitFor(() => expect(schedule).toHaveAttribute("aria-description", "有未读的定时任务失败结果"));
     vi.mocked(automationsSnapshot).mockResolvedValueOnce({ automations: [], records });
     vi.mocked(notificationList).mockResolvedValueOnce([{ ...failed, read: true }]);
@@ -484,20 +484,20 @@ describe("Sidebar", () => {
     const onNavigate = vi.fn();
     const { rerender } = render(<Sidebar {...base} onNavigate={onNavigate} />);
     let dialog = openMenuCustomizer();
-    for (const label of ["知识库", "定时器"]) moveMenuEntry(dialog, label, "ArrowLeft");
+    for (const label of ["知识库", "定时任务"]) moveMenuEntry(dialog, label, "ArrowLeft");
     expect(within(dialog).getByText("将入口拖到这里")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
-    fireEvent.click(screen.getByRole("button", { name: "定时器" }));
+    fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
     expect(onNavigate).toHaveBeenCalledWith("自动化");
     rerender(<Sidebar {...base} activeNav="自动化" onNavigate={onNavigate} />);
-    expect(screen.getByRole("button", { name: "定时器" })).toHaveClass("sidebar__nav-item--active");
+    expect(screen.getByRole("button", { name: "定时任务" })).toHaveClass("sidebar__nav-item--active");
     fireEvent.click(screen.getByRole("button", { name: "更多" }));
     expect(screen.getAllByRole("menuitem")).toHaveLength(1);
     fireEvent.click(screen.getByRole("menuitem", { name: "自定义菜单栏" }));
     dialog = screen.getByRole("dialog", { name: "自定义菜单栏" });
     fireEvent.click(within(dialog).getByRole("button", { name: "恢复默认" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
-    expect(screen.queryByRole("button", { name: "定时器" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "定时任务" })).not.toBeInTheDocument();
     expect(JSON.parse(localStorage.getItem(SIDEBAR_MENU_STORAGE_KEY)!).more).toEqual(["knowledge", "automation"]);
   });
 
@@ -1099,10 +1099,10 @@ describe("Sidebar", () => {
     expect(settings).toHaveFocus();
     expect(onNavigate).not.toHaveBeenCalled();
     expect(within(menu).getByText("知识库")).toBeInTheDocument();
-    expect(within(menu).getByRole("menuitem", { name: "定时器" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "定时任务" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "自定义菜单栏" })).toBeInTheDocument();
     expect(within(menu).getAllByRole("menuitem").map(item => item.textContent)).toEqual([
-      "知识库", "定时器", "自定义菜单栏",
+      "知识库", "定时任务", "自定义菜单栏",
     ]);
     for (const settingsEntry of ["我的文件", "个人记忆", "用量统计", "通知渠道", "云存储", "已归档"]) {
       expect(within(menu).queryByText(settingsEntry)).not.toBeInTheDocument();
@@ -1217,14 +1217,19 @@ describe("Sidebar", () => {
     const { rerender } = render(<Sidebar {...base} onNavigate={onNavigate} />);
     const trigger = screen.getByRole("button", { name: /更多/ });
     fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole("menuitem", { name: "定时器" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "定时任务" }));
     expect(onNavigate).toHaveBeenCalledWith("自动化");
     expect(screen.queryByRole("menu", { name: "更多功能" })).toBeNull();
 
     rerender(<Sidebar {...base} activeNav="自动化" onNavigate={onNavigate} />);
     expect(trigger).toHaveClass("sidebar__nav-item--active");
+    expect(within(trigger).getByText("定时任务")).toBeVisible();
     fireEvent.click(trigger);
-    expect(screen.getByRole("menuitem", { name: "定时器" })).toHaveClass("sidebar__more-item--active");
+    expect(screen.getByRole("menuitem", { name: "定时任务" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(screen.getByRole("menuitem", { name: "知识库" }));
+    expect(onNavigate).toHaveBeenLastCalledWith("知识库");
+    rerender(<Sidebar {...base} activeNav="知识库" onNavigate={onNavigate} />);
+    expect(within(trigger).getByText("知识库")).toBeVisible();
   });
 
   it("旧菜单配置移除退役入口并保留其它排序", () => {

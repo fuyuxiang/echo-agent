@@ -1,4 +1,6 @@
 import { Select } from "@/components/Select";
+import { ManagementToolbar } from "./PageToolbar";
+import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -999,9 +1001,11 @@ export function OrganizationMemoryPanel({
     if (contentRef.current) contentRef.current.scrollTop = scrollPositions.current[scrollKey] ?? 0;
   }, [scrollKey, activeQuery.page, activeQuery.size, activeQuery.scopeId, activeQuery.folderId, activeQuery.query, activeQuery.filter, workspaceLoaded]);
 
+  const organizationTitle = SIDEBAR_MENU_ITEMS.organization.label;
   if (loading) {
     return (
-      <section className="management-workspace organization-loading" aria-label="组织">
+      <section className="management-workspace organization-loading" aria-label={organizationTitle}>
+        <ManagementToolbar title={organizationTitle} />
         <div className="organization-loading__status" role="status">
           <Loader2 className="org-memory__spin" size={20} aria-hidden="true" />
           <span>正在连接组织服务…</span>
@@ -1012,11 +1016,12 @@ export function OrganizationMemoryPanel({
 
   if (!session?.loggedIn) {
     return (
-      <section className="management-workspace" aria-label="组织">
+      <section className="management-workspace" aria-label={organizationTitle}>
+        <ManagementToolbar title={organizationTitle} />
         <div className="org-memory org-memory--login">
         <div className="org-login-card">
           <div className="org-login-card__mark"><Building2 size={28} /></div>
-          <h1>连接组织</h1>
+          <h2>连接组织</h2>
           <p>连接组织服务后，可在授权范围内共享文档、技能和工作经验，为任务执行提供参考。</p>
           <form onSubmit={handleLogin}>
             {session?.requiresReauthentication && (
@@ -1054,34 +1059,33 @@ export function OrganizationMemoryPanel({
   };
 
   return (
-    <section className="org-memory org-workspace" aria-label="组织">
+    <section className="org-memory org-workspace" aria-label={organizationTitle}>
+      <ManagementToolbar title={organizationTitle} className="org-workspace__page-header">
+        <div className="org-workspace__page-actions">
+          {libraryTab && <OrganizationSearch label={`搜索${pageTitle}`} query={activeQuery.query}
+            onChange={query => updateQuery({ query })} mine={view === "mine"} />}
+          {tab === "experts" && expertsSupported && <OrganizationSearch label="搜索专家" query={expertQuery.query}
+            onChange={query => updateExpertQuery({ query })} mine={expertQuery.mine}
+            placeholder={expertQuery.mine ? "搜索我的发布" : "搜索专家名称或描述"} />}
+          {tab === "overview" && !workspaceUnavailable && <button type="button" className="org-icon-button" aria-label="刷新" title="更新组织资料" disabled={busy} onClick={() => void refreshWorkspace()}><RefreshCw size={16} className={busy ? "org-memory__spin" : undefined} /></button>}
+          {tab === "memories" && <button className="org-memory__primary" disabled={busy || !writeScope} onClick={() => { setMemoryWorkspace(value => value || cwd || ""); setShowMemoryForm(true); }}>新增经验</button>}
+          {tab === "documents" && <div className="org-upload-button"><button className="org-memory__primary" onClick={() => openDocumentUpload("files")} disabled={busy || availableDocumentScopes.length === 0}>上传文档</button>
+            <ActionMenu label="更多上传方式" menuLabel="上传方式" busy={busy || availableDocumentScopes.length === 0} triggerClassName="org-memory__primary" menuClassName="topbar-actions__menu org-upload-menu" resetKey={`${tab}:${writeScope}`} trigger={<ChevronDown size={15} />}>
+              {({ close }) => <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); openDocumentUpload("folder"); }}><FolderUp size={15} />上传文件夹</button>}
+            </ActionMenu></div>}
+          {tab === "skills" && <button className="org-memory__primary" onClick={() => { setActionInvoker(null); setSkillDialog({ kind: "upload" }); }} disabled={busy || !uploadScope || !allowSkillSubmission}>新增 Skill</button>}
+          {tab === "experts" && expertsSupported && <button className="org-memory__primary" disabled={!canPublishExpert}
+            title={canPublishExpert ? undefined : "当前账号没有可发布专家的共享范围"}
+            onClick={() => setExpertUploadOpen(true)}>发布专家</button>}
+        </div>
+      </ManagementToolbar>
       <div className="org-workspace__body">
         <main className="org-memory__content">
-          <header className="org-workspace__page-header">
-            <h2 className="sr-only">{pageTitle}</h2>
-            <nav className="org-memory__nav" aria-label="组织功能">
-              {organizationTabs.map(([key, label]) => <button type="button" key={key}
-                className={key === "overview" ? "org-overview-link" : undefined}
-                aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)}>{label}</button>)}
-            </nav>
-            <div className="org-workspace__page-actions">
-              {libraryTab && <OrganizationSearch label={`搜索${pageTitle}`} query={activeQuery.query}
-                onChange={query => updateQuery({ query })} mine={view === "mine"} />}
-              {tab === "experts" && expertsSupported && <OrganizationSearch label="搜索专家" query={expertQuery.query}
-                onChange={query => updateExpertQuery({ query })} mine={expertQuery.mine}
-                placeholder={expertQuery.mine ? "搜索我的发布" : "搜索专家名称或描述"} />}
-              {tab === "overview" && !workspaceUnavailable && <button type="button" className="org-icon-button" aria-label="刷新" title="更新组织资料" disabled={busy} onClick={() => void refreshWorkspace()}><RefreshCw size={16} className={busy ? "org-memory__spin" : undefined} /></button>}
-              {tab === "memories" && <button className="org-memory__primary" disabled={busy || !writeScope} onClick={() => { setMemoryWorkspace(value => value || cwd || ""); setShowMemoryForm(true); }}>新增经验</button>}
-              {tab === "documents" && <div className="org-upload-button"><button className="org-memory__primary" onClick={() => openDocumentUpload("files")} disabled={busy || availableDocumentScopes.length === 0}>上传文档</button>
-                <ActionMenu label="更多上传方式" menuLabel="上传方式" busy={busy || availableDocumentScopes.length === 0} triggerClassName="org-memory__primary" menuClassName="topbar-actions__menu org-upload-menu" resetKey={`${tab}:${writeScope}`} trigger={<ChevronDown size={15} />}>
-                  {({ close }) => <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); openDocumentUpload("folder"); }}><FolderUp size={15} />上传文件夹</button>}
-                </ActionMenu></div>}
-              {tab === "skills" && <button className="org-memory__primary" onClick={() => { setActionInvoker(null); setSkillDialog({ kind: "upload" }); }} disabled={busy || !uploadScope || !allowSkillSubmission}>新增 Skill</button>}
-              {tab === "experts" && expertsSupported && <button className="org-memory__primary" disabled={!canPublishExpert}
-                title={canPublishExpert ? undefined : "当前账号没有可发布专家的共享范围"}
-                onClick={() => setExpertUploadOpen(true)}>发布专家</button>}
-            </div>
-          </header>
+          <h2 className="sr-only">{pageTitle}</h2>
+          <nav className="org-memory__nav" aria-label="组织功能">
+            {organizationTabs.map(([key, label]) => <button type="button" key={key}
+              aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)}>{label}</button>)}
+          </nav>
           {tab === "experts" && (expertsSupported && session.accountGeneration !== undefined
             ? <OrganizationExperts key={sessionBoundary} query={expertQuery} updateQuery={updateExpertQuery}
               generation={session.accountGeneration} boundary={sessionBoundary} scopes={expertScopes} uploadOpen={expertUploadOpen}

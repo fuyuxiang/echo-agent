@@ -142,7 +142,7 @@ async function checkNavigationHierarchy(browser) {
       await inspectNavigationPaint(newTask, null, "--sidebar-text");
       const projects = nav.getByRole("button", { name: "项目", exact: true });
       await projects.click();
-      await page.getByRole("heading", { name: "从模板创建", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "项目", exact: true }).waitFor();
       assert.equal(await projects.getAttribute("aria-current"), "page");
       assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 1, "Projects is the selected main navigation entry on the project list");
       await page.mouse.move(width - 8, height - 8);

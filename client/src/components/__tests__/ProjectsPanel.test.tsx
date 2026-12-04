@@ -219,7 +219,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     useProjectsStore.setState({ projects: [] });
     login();
     render(<ProjectsPanel />);
-    expect(screen.getByRole("heading", { name: "从模板创建" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "项目" })).toBeVisible();
     expect(screen.getByRole("button", { name: /空白模板/ })).toBeEnabled();
     expect(screen.queryByText("正在读取共享项目")).not.toBeInTheDocument();
     await act(async () => rejectRequest(new Error(reason)));
@@ -227,7 +227,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(screen.getByText(reason).closest("details")).not.toHaveAttribute("open");
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(screen.queryByText("暂时无法连接组织服务")).not.toBeInTheDocument());
-    expect(screen.getByRole("heading", { name: "从模板创建" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "项目" })).toBeVisible();
   });
 
   it("中途断网保留已知共享目录，侧栏打开重试成功后才关联本机记录", async () => {
@@ -239,7 +239,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
 
     vi.mocked(teamProjectRequest).mockRejectedValue(new Error("network disconnected"));
     render(<ProjectsPanel />);
-    expect(screen.getByRole("heading", { name: "从模板创建" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "项目" })).toBeVisible();
     await waitFor(() => expect(vi.mocked(teamProjectRequest).mock.calls.filter(([action]) => action === "list")).toHaveLength(2));
     expect(useProjectsStore.getState().projects).toEqual([project]);
 
@@ -307,7 +307,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     const returnToProjects = within(projectHeading.closest("header")!).getByRole("button", { name: "返回项目列表" });
     expect(returnToProjects).toHaveTextContent("项目");
     fireEvent.click(returnToProjects);
-    expect(screen.getByRole("heading", { name: "从模板创建" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "项目" })).toBeVisible();
     expect(onViewChange).toHaveBeenLastCalledWith(null);
 
     await openFromSidebar(second.id);
@@ -324,7 +324,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     render(<><ProjectsPanel /><SharedCatalogProbe /></>);
     expect(await screen.findByText("暂时无法连接组织服务")).toBeVisible();
     expect(useProjectsStore.getState().projects).toEqual([linked]);
-    expect(screen.getByRole("heading", { name: "从模板创建" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "项目" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(screen.queryByText("暂时无法连接组织服务")).not.toBeInTheDocument());
     expect(vi.mocked(teamProjectRequest).mock.calls.filter(([action]) => action === "list")).toHaveLength(2);
@@ -508,7 +508,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(dialog).toHaveTextContent("组织端的共享项目仍可访问");
     fireEvent.click(within(dialog).getByRole("button", { name: "移除本机记录" }));
     await waitFor(() => expect(onToast).toHaveBeenCalledWith("已移除本机记录。组织端的共享项目仍可访问。"));
-    expect(screen.getByRole("heading", { name: "从模板创建" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "项目" })).toBeVisible();
     expect(useProjectsStore.getState().projects).toEqual([]);
     expect(JSON.parse(screen.getByTestId("shared-catalog").textContent!)).toContainEqual(expect.objectContaining({ id: shared.id }));
     await openFromSidebar(`shared:${shared.id}`);

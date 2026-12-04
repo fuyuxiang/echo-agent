@@ -15,7 +15,7 @@ export const SIDEBAR_MENU_ITEMS = {
   meetings: { label: "会议记录", route: "录音转写", icon: MeetingNavIcon },
   capabilities: { label: CAPABILITY_SECTION_LABEL, route: "专家·技能·连接器", icon: EchoExpertNavIcon },
   knowledge: { label: "知识库", route: "知识库", icon: MoreMenuImaKnowledgeIcon },
-  automation: { label: "定时器", route: "自动化", icon: TimerNavIcon },
+  automation: { label: "定时任务", route: "自动化", icon: TimerNavIcon },
 } as const;
 
 export type SidebarMenuId = keyof typeof SIDEBAR_MENU_ITEMS;

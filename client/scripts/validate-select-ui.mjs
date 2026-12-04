@@ -29,7 +29,7 @@ try {
     const url = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review?theme=${theme}&organization=offline`;
     try {
       await page.goto(url);
-      await page.getByRole("heading", { name: "从模板创建", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "项目", exact: true }).waitFor();
       await page.waitForFunction(() => window.reviewCalls?.some(call => call.command === "org_project_request"));
       await page.getByText("暂时无法连接组织服务", { exact: true }).waitFor();
       assert.equal(await page.getByText("技术详情", { exact: true }).evaluate(summary => summary.parentElement.open), false);
@@ -121,7 +121,7 @@ try {
       }), true, "deleted organization projects retain their local data");
 
       await page.goto(`${url}&empty=1`);
-      await page.getByRole("heading", { name: "从模板创建", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "项目", exact: true }).waitFor();
       await page.getByText("暂时无法连接组织服务", { exact: true }).waitFor();
       await page.evaluate(() => window.reviewSetOrganizationOffline(false));
       await page.getByRole("button", { name: "重试", exact: true }).click();

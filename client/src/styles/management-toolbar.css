@@ -9,15 +9,16 @@
 }
 
 .page-toolbar.management-toolbar {
+  --management-toolbar-title-size: 1.125rem;
+  --management-toolbar-control-height: var(--echo-size-control-md);
   display: flex;
   align-items: center;
-  flex: 0 0 var(--echo-header-height);
+  flex: 0 0 auto;
   flex-wrap: nowrap;
   gap: 12px;
   width: 100%;
-  height: var(--echo-header-height);
-  min-height: 0;
-  padding: 0 var(--echo-page-gutter);
+  min-height: max(var(--echo-header-height), calc(var(--management-toolbar-control-height) + 13px));
+  padding: 6px var(--echo-page-gutter);
   border-bottom: 1px solid var(--echo-border-weak);
   background: var(--echo-surface-canvas);
   box-sizing: border-box;
@@ -28,14 +29,13 @@
 }
 
 .management-toolbar__title {
-  min-width: 0;
-  overflow: hidden;
-  margin: 0 auto 0 0;
+  flex: none;
+  margin: 0;
+  margin-inline-end: auto;
   color: var(--echo-text-strong);
-  font-size: 1rem;
-  font-weight: 650;
-  line-height: 1.4;
-  text-overflow: ellipsis;
+  font-size: var(--management-toolbar-title-size);
+  font-weight: var(--echo-page-title-weight);
+  line-height: var(--echo-page-title-line-height);
   white-space: nowrap;
 }
 
@@ -45,7 +45,13 @@
 }
 
 .management-toolbar > button {
-  min-height: var(--echo-size-control-sm);
+  min-height: var(--management-toolbar-control-height);
+}
+
+.project-management > .management-toolbar,
+.org-workspace > .management-toolbar,
+.meeting-workbench > .management-toolbar {
+  background: var(--echo-surface-content);
 }
 
 .management-toolbar > nav {
@@ -87,10 +93,6 @@
   justify-content: flex-end;
 }
 
-.project-management .capability-page__inner {
-  padding-block-start: 20px;
-}
-
 .management-workspace > .automation-panel {
   flex: 1;
   min-height: 0;
@@ -107,10 +109,6 @@
 }
 
 @container app-main (max-width: 520px) {
-  .page-toolbar.management-toolbar {
-    padding-inline-end: 16px;
-  }
-
   .management-toolbar .panel-navigation__links {
     gap: 2px;
   }

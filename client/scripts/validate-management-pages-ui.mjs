@@ -43,7 +43,7 @@ function useReviewPlatform() {
 }
 
 async function assertProjectAlignment(page) {
-  const elements = page.locator(".project-template-heading, .template-grid");
+  const elements = page.locator(".project-management .management-toolbar__title, .template-grid");
   const positions = await elements.evaluateAll(nodes => nodes.map(node => ({
     className: node.className,
     left: node.getBoundingClientRect().left,
@@ -52,6 +52,22 @@ async function assertProjectAlignment(page) {
   assert(positions.every(({ left }) => Math.abs(left - positions[0].left) < 1),
     `Project content edges must align: ${JSON.stringify(positions)}`);
 }
+
+const pageTitles = {
+  projects: "项目",
+  "organization-shell": "组织",
+  "management-meetings": "会议记录",
+  "management-knowledge": "知识库",
+  "management-schedules": "定时任务",
+};
+
+const headerActions = {
+  "organization-shell": ".org-workspace__page-actions > button:last-child",
+  "management-meetings": ".meeting-workbench__actions > button:last-child",
+  "management-knowledge": ":scope > button",
+  "management-schedules": ":scope > button",
+  "management-experts": ".capability-page__actions > button:last-child",
+};
 
 async function openProject(page, projectId) {
   await page.evaluate(async (id) => {
@@ -74,27 +90,27 @@ try {
     [768, 720, "light", true, 22, "other"],
   ])) {
     const page = await browser.newPage({ viewport: { width, height } });
+    page.setDefaultNavigationTimeout(60_000);
     await page.addInitScript(useReviewPlatform);
     page.on("pageerror", (error) => errors.push(error.message));
     for (const surface of surfaces) {
       await page.goto(
         `${baseUrl}/__ui-review?surface=${surface}&platform=${platform}&windowChrome=1&theme=${theme}&collapsed=${collapsed ? 1 : 0}&extensionState=populated${surface === "projects" ? "&collectionAudit=1" : ""}`,
       );
-      const toolbarFreeContent = {
-        projects: ".project-template-heading",
-        "organization-shell": ".org-memory__nav, .org-login-card",
-        "management-meetings": ".meeting-workbench__body",
-      }[surface];
-      const headerSelector = toolbarFreeContent ?? ".page-toolbar";
-      await page.locator(headerSelector).first().waitFor();
+      const toolbar = page.locator(".app__main .management-toolbar");
+      await toolbar.waitFor();
+      if (pageTitles[surface]) {
+        await toolbar.getByRole("heading", { name: pageTitles[surface], exact: true, level: 1 }).waitFor();
+      }
+      if (!collapsed && ["management-knowledge", "management-schedules"].includes(surface)) {
+        await page.getByRole("button", { name: "更多", exact: true }).getByText(pageTitles[surface], { exact: true }).waitFor();
+      }
+      if (headerActions[surface]) await toolbar.locator(headerActions[surface]).waitFor();
       await page.addStyleTag({
         content: `html { font-size: ${font}px !important; }`,
       });
       await page.waitForTimeout(250);
-      if (toolbarFreeContent) {
-        assert.equal(await page.locator(".app__main .page-toolbar").count(), 0, `${surface}: decorative toolbar remains`);
-      }
-      const geometry = await page.evaluate((headerSelector) => {
+      const geometry = await toolbar.evaluate((heading, actionSelector) => {
         const bounds = (selector) => {
           const rect = document.querySelector(selector)?.getBoundingClientRect();
           return rect && { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
@@ -102,9 +118,10 @@ try {
         const main = document
           .querySelector(".app__main")
           .getBoundingClientRect();
-        const heading = document.querySelector(headerSelector);
         const header = heading.getBoundingClientRect();
-        const compact = document.querySelector(".management-toolbar");
+        const style = getComputedStyle(heading);
+        const title = heading.querySelector(".management-toolbar__title, .panel-navigation__links > button[aria-current='page']");
+        const action = actionSelector && heading.querySelector(actionSelector)?.getBoundingClientRect();
         const navigation = [
           ...document.querySelectorAll(".window-sidebar-navigation"),
         ].filter((element) => element.getBoundingClientRect().width > 0);
@@ -128,7 +145,7 @@ try {
           .map((element) => element.className)
           .slice(0, 6);
         return {
-          header: { className: heading.className, padding: getComputedStyle(heading).padding, display: getComputedStyle(heading).display, background: getComputedStyle(heading).background, radius: getComputedStyle(heading).borderRadius },
+          header: { className: heading.className, padding: style.padding, minHeight: parseFloat(style.minHeight) },
           sidebar: bounds(".sidebar"),
           mainLeft: main.left,
           offset: header.top - main.top,
@@ -137,11 +154,15 @@ try {
           headerHeight: header.height,
           headerLeftGap: header.left - main.left,
           headerRightGap: main.right - header.right,
-          compact: !!compact,
-          compactContent: compact?.firstElementChild?.getBoundingClientRect().left,
+          gutter: parseFloat(style.getPropertyValue("--echo-page-gutter")),
+          title: title ? {
+            inset: title.getBoundingClientRect().left - header.left,
+            font: parseFloat(getComputedStyle(title).fontSize),
+            center: title.getBoundingClientRect().top + title.getBoundingClientRect().height / 2 - header.top,
+          } : null,
+          action: action ? { inset: header.right - action.right, center: action.top + action.height / 2 - header.top } : null,
           caption: bounds(".titlebar--windows"),
-          headerDescription: !!compact?.querySelector("p, input"),
-          headerSearch: compact?.querySelectorAll("input").length ?? 0,
+          headerSearch: heading.querySelectorAll("input").length,
           mainPadding: parseFloat(getComputedStyle(document.querySelector(".app__main")).paddingBlockStart),
           navigation: navigation.length,
           overflow,
@@ -154,13 +175,11 @@ try {
             return { x, y, width, height };
           })(),
         };
-      }, headerSelector);
+      }, headerActions[surface]);
       assert(!geometry.blankHeader, `${surface}: empty window header remains`);
       assert.equal(geometry.mainPadding, 0, `${surface}: sidebar collapse changes the top inset`);
-      assert(
-        geometry.offset >= -1 && geometry.offset <= 36,
-        `${surface}: unnecessary leading space (${geometry.offset})`,
-      );
+      assert.equal(geometry.offset, 0, `${surface}: toolbar follows the platform window chrome`);
+      assert(Math.abs(geometry.headerLeftGap) <= 1 && Math.abs(geometry.headerRightGap) <= 1, `${surface}: toolbar must span the main column`);
       assert.equal(
         geometry.navigation,
         1,
@@ -179,25 +198,21 @@ try {
         assert(Math.abs(geometry.mainLeft - geometry.sidebar.right) <= 1, `${surface}: main pane must touch the rail edge`);
         assert(geometry.headerLeft >= geometry.navigationRight - 1, `${surface}: page content overlaps window controls`);
       }
-      if (!toolbarFreeContent) {
-        assert(geometry.compact, `${surface}: missing shared management toolbar`);
-        assert.equal(geometry.offset, 0, `${surface}: toolbar follows the platform window chrome`);
-        if (surface === "management-experts") {
-          assert(geometry.headerHeight >= 64, `${surface}: toolbar must fit the tabs and directory controls`);
-          if (width >= 1100) assert.equal(geometry.headerHeight, 64, `${surface}: desktop toolbar uses one compact row`);
-          if (!collapsed && width >= 1100) {
-            assert.equal(Math.round(geometry.compactContent - geometry.headerLeft), 32, `${surface}: tabs start alongside the content gutter`);
-          }
-          assert(Math.abs(geometry.headerLeftGap - geometry.headerRightGap) <= 1, `${surface}: toolbar must be centered in the main column`);
-          assert.equal(geometry.headerSearch, 1, `${surface}: directory search belongs in the toolbar`);
-        } else {
-          assert.equal(geometry.headerHeight, 52, `${surface}: toolbar height`);
-          assert(Math.abs(geometry.headerLeftGap) <= 1 && Math.abs(geometry.headerRightGap) <= 1, `${surface}: toolbar must span the main column`);
-          assert(!geometry.headerDescription, `${surface}: description or search crowds the toolbar`);
-        }
-        if (geometry.scheduleTabs)
-          assert(geometry.scheduleTabs.top >= geometry.headerTop + geometry.headerHeight, "Schedule tabs belong with the list controls");
+      if (geometry.title) {
+        assert.equal(geometry.title.inset, geometry.gutter, `${surface}: the title uses the shared left gutter`);
+        assert.equal(geometry.title.font, 1.125 * font, `${surface}: the title uses the shared font size`);
+        if (geometry.headerHeight === geometry.header.minHeight)
+          assert(Math.abs(geometry.title.center - geometry.headerHeight / 2) <= 1, `${surface}: title aligns to the shared centerline`);
       }
+      if (surface !== "management-experts" || width >= 1100)
+        assert.equal(geometry.headerHeight, geometry.header.minHeight, `${surface}: one shared title row`);
+      if (geometry.action) {
+        assert(Math.abs(geometry.action.inset - geometry.gutter) <= 1, `${surface}: action uses the shared right gutter`);
+        if (geometry.headerHeight === geometry.header.minHeight)
+          assert(Math.abs(geometry.action.center - geometry.headerHeight / 2) <= 1, `${surface}: action aligns to the shared centerline`);
+      }
+      if (geometry.scheduleTabs)
+        assert(geometry.scheduleTabs.top >= geometry.headerTop + geometry.headerHeight, "Schedule tabs belong with the list controls");
       assert.deepEqual(
         geometry.overflow,
         [],
@@ -234,8 +249,9 @@ try {
     assert.ok(await toggle.evaluate((element, original) => element === original, original), `${surface}: toggle replaced while expanding`);
     await original.dispose();
     if (surface === "projects") {
-      await navigationPage.getByRole("heading", { name: "从模板创建", exact: true }).waitFor();
+      await navigationPage.getByRole("heading", { name: "项目", exact: true }).waitFor();
       await assertProjectAlignment(navigationPage);
+      assert.equal(await navigationPage.getByText(/^\d+\s*个模板$/).count(), 0);
       assert.equal(await navigationPage.locator(".template-grid > button").count(), 6);
       assert.equal(await navigationPage.getByRole("textbox", { name: "搜索项目", exact: true }).count(), 0);
       assert.equal(await navigationPage.getByRole("button", { name: /^(列表视图|卡片视图)$/ }).count(), 0);
@@ -263,7 +279,7 @@ try {
       assert(tabs.y >= heading.y + heading.height, "Project workbench tabs must follow the heading");
       await verifyLegacyParticipants();
       await projectHeading.getByRole("button", { name: "返回项目列表", exact: true }).click();
-      await navigationPage.getByRole("heading", { name: "从模板创建", exact: true }).waitFor();
+      await navigationPage.getByRole("heading", { name: "项目", exact: true }).waitFor();
     }
   }
   for (const platform of ["mac", "other"]) for (const width of [1280, 768]) for (const surface of ["collapsed-project", "collapsed-capabilities"]) {

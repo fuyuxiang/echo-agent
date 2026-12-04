@@ -454,29 +454,13 @@
 }
 .panel-section--capabilities > .page-toolbar.management-toolbar.panel-navigation--capabilities {
   flex-wrap: wrap;
-  gap: 16px 24px;
-  width: min(100%, 1188px);
-  height: auto;
-  min-height: 72px;
-  flex-basis: auto;
-  margin-inline: auto;
-  padding: 14px 32px;
   background: var(--echo-surface-content);
-}
-.panel-section--capabilities > .page-toolbar.management-toolbar.panel-navigation--capabilities.page-toolbar--native-controls {
-  padding-inline-start: 84px;
 }
 .panel-section--capabilities > .page-toolbar.management-toolbar.panel-navigation--capabilities.page-toolbar--window-navigation:not(.panel-navigation--directory) {
   padding-inline-start: var(--window-navigation-space);
 }
 
-/* Directory tabs and controls share the first row inside the main column. */
-.panel-section--capabilities > .page-toolbar.management-toolbar.panel-navigation--directory {
-  min-height: 64px;
-  padding-block: 0;
-  background: transparent;
-}
-.panel-section--capabilities .panel-navigation > nav { flex: 0 0 auto; }
+.panel-section--capabilities .panel-navigation > nav { flex: 0 0 auto; max-width: 100%; }
 .panel-section--capabilities .panel-navigation__links { flex-basis: auto; flex-wrap: nowrap; gap: 24px; }
 .panel-section--capabilities .panel-navigation__links > button {
   min-height: 38px;
@@ -501,7 +485,7 @@
   content: "";
 }
 .panel-section--capabilities .panel-navigation__links > button:hover { color: var(--echo-text-strong); background: transparent; }
-.capability-toolbar-slot { flex: 1 1 420px; min-width: 0; margin-left: auto; }
+.capability-toolbar-slot { flex: 1 1 290px; min-width: 0; margin-inline-start: auto; }
 .capability-toolbar-slot:empty { flex-basis: 0; }
 .capability-toolbar-slot .capability-page__controls { flex-wrap: nowrap; justify-content: flex-end; }
 .capability-toolbar-slot .capability-search { flex: 0 1 240px; width: 240px; }
@@ -516,25 +500,24 @@
 .capability-toolbar-slot .capability-search input { font-size: 12px; }
 
 .panel-section--capabilities .panel-navigation--directory .panel-navigation__links > button {
-  min-height: 63px;
+  min-height: var(--management-toolbar-control-height);
   padding-block: 0;
-  font-size: 1rem;
+  font-size: var(--management-toolbar-title-size);
+  line-height: var(--echo-page-title-line-height);
 }
-.panel-section--capabilities > .panel-navigation--directory > nav { max-width: 100%; }
 .panel-navigation--directory .panel-navigation__links > button:focus-visible { outline-offset: -2px; }
 .panel-navigation--directory .capability-page__leading-actions { display: flex; flex: 0 0 auto; }
 .panel-navigation--directory .capability-toolbar-slot .capability-search {
-  --capability-control-height: 36px;
+  --capability-control-height: var(--management-toolbar-control-height);
   flex-basis: 280px;
   width: 280px;
 }
 .panel-navigation--directory .capability-toolbar-slot :is(.capability-button, .capability-search input) {
-  --control-height: 36px;
+  --control-height: var(--management-toolbar-control-height);
   min-height: var(--control-height);
   height: var(--control-height);
 }
 .panel-navigation--directory .capability-toolbar-slot .capability-page__actions > .capability-toolbar-refresh {
-  --control-height: 32px;
   width: 32px;
   padding: 0;
   border-color: transparent;
@@ -547,19 +530,12 @@
 .panel-navigation--directory .capability-toolbar-slot .capability-page__actions > .capability-button--primary { min-width: 76px; }
 
 @container app-main (max-width: 760px) {
-  .panel-section--capabilities > .page-toolbar.management-toolbar.panel-navigation--directory {
-    row-gap: 8px;
-    padding-block-end: 12px;
-  }
   .panel-section--capabilities .panel-navigation--directory .panel-navigation__links { gap: 16px; }
-  .panel-section--capabilities .panel-navigation--directory .panel-navigation__links > button {
-    min-height: 44px;
-    font-size: .875rem;
-  }
   .panel-navigation--directory .capability-toolbar-slot .capability-page__controls { flex-wrap: wrap; }
   .panel-navigation--directory .capability-toolbar-slot .capability-search {
-    flex: 1 1 140px;
+    flex: 1 1 120px;
     width: auto;
+    min-width: 0;
   }
 }
 .capability-page--directory { background: var(--echo-surface-content); }
@@ -693,10 +669,4 @@
   .capability-page--skills .sk-inst-list[data-view="cards"] .capability-skill-actions { flex-basis: 100%; }
   .capability-page--skills .sk-inst-list[data-view="cards"] .capability-skill-actions { flex-wrap: wrap; }
   .capability-page--skills .sk-inst-list[data-view="cards"] .sk-inst-row--organization .capability-skill-actions { padding-inline-end: 0; }
-}
-@media (max-width: 700px) {
-  .panel-section--capabilities > .page-toolbar.management-toolbar.panel-navigation--capabilities { padding: 12px 16px; }
-  .capability-toolbar-slot { flex-basis: 100%; }
-  .capability-toolbar-slot .capability-page__controls { flex-wrap: wrap; }
-  .capability-toolbar-slot .capability-search { flex: 1 1 100%; width: 100%; }
 }

@@ -87,12 +87,11 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     await screen.findByRole("checkbox", { name: "结束后生成纪要" });
     const library = screen.getByRole("complementary", { name: "录音列表" });
     const list = within(library);
-    const detail = within(screen.getByRole("region", { name: "当前录音" }));
     const toggle = list.getByRole("button", { name: "收起录音列表" });
     const search = list.getByRole("textbox", { name: "搜索录音" });
-    const create = detail.getByRole("button", { name: "新建录音" });
+    const heading = screen.getByRole("heading", { level: 1, name: "会议记录" });
+    const create = within(heading.closest("header")!).getByRole("button", { name: "新建录音" });
     expect(list.getByRole("heading", { name: "录音列表(0)" })).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "会议记录" })).not.toBeInTheDocument();
     fireEvent.change(search, { target: { value: "评审" } });
 
     fireEvent.click(create);

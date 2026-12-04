@@ -6736,11 +6736,12 @@ button.diff__path {
   font-weight: 600;
 }
 .sidebar__nav-sub {
-  flex-shrink: 0;
+  max-width: 55%;
+  min-width: 0;
   margin-left: auto;
-  /* EchoAgent conversation-list-tab-button-sub: 12px/400/disabled(black-30) */
-  display: inline-flex;
-  align-items: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 0.75rem;
   font-weight: 400;
   line-height: 20px;
@@ -12707,7 +12708,7 @@ body:has([aria-modal="true"]) .global-tooltip:not(.global-tooltip--dialog) {
 @keyframes org-spin{to{transform:rotate(360deg)}}
 .org-login-card{width:min(430px,calc(100vw - 64px));padding:34px;border:1px solid var(--echo-border-default);border-radius:18px;background:var(--echo-bg-primary);box-shadow:0 24px 70px rgba(0,0,0,.1)}
 .org-login-card__mark{width:50px;height:50px;border-radius:15px;display:grid;place-items:center;color:var(--echo-color-text-brand-default);background:var(--echo-brand-soft);box-shadow:0 8px 22px color-mix(in srgb,var(--echo-brand) 28%,transparent)}
-.org-login-card h1{font-size:1.5rem;margin:20px 0 8px}.org-login-card>p{margin:0 0 24px;color:var(--echo-text-medium);line-height:1.65;font-size:0.8125rem}
+.org-login-card h2{font-size:1.5rem;margin:20px 0 8px}.org-login-card>p{margin:0 0 24px;color:var(--echo-text-medium);line-height:1.65;font-size:0.8125rem}
 .org-login-card form{display:flex;flex-direction:column;gap:14px}.org-login-card label{display:flex;flex-direction:column;gap:6px;font-size:0.75rem;font-weight:600;color:var(--echo-text-medium)}
 .org-login-card input,.org-memory select{border:1px solid var(--echo-border-control);border-radius:9px;background:var(--echo-bg-primary);color:var(--echo-text-strong);font:inherit;outline:none}.org-login-card input{padding:10px 12px}.org-login-card input:focus,.org-memory select:focus{border-color:var(--echo-brand);box-shadow:0 0 0 3px color-mix(in srgb,var(--echo-brand) 12%,transparent)}
 .org-login-card__security{display:flex;gap:7px;align-items:center;margin-top:18px;padding-top:16px;border-top:1px solid var(--echo-border-default);font-size:0.6875rem;color:var(--echo-text-light)}

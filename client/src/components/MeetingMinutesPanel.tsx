@@ -23,6 +23,8 @@ import {
   ArrowDown,
 } from "lucide-react";
 import { copyShareText } from "@/lib/share";
+import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
+import { ManagementToolbar } from "./PageToolbar";
 import { meetingDrafts, type MeetingDraftConflict } from "@/lib/meeting-drafts";
 import {
   formatMeetingDuration,
@@ -605,7 +607,13 @@ export function MeetingMinutesPanel({
   const libraryToggleLabel = libraryOpen ? "收起录音列表" : "展开录音列表";
   const libraryId = `${tabPrefix}-library`;
 
-  return <section className="meeting-workbench" aria-label="会议记录">
+  return <section className="meeting-workbench" aria-label={SIDEBAR_MENU_ITEMS.meetings.label}>
+    <ManagementToolbar title={SIDEBAR_MENU_ITEMS.meetings.label}>
+      <div className="meeting-workbench__actions">
+        {recorder.active && !recordingThis && <button type="button" onClick={() => recorder.meeting && void chooseRecord(recorder.meeting)}>返回正在录音</button>}
+        <button type="button" className="meeting-primary" onClick={beginCreate} disabled={recorder.active || busy === "start"}>新建录音</button>
+      </div>
+    </ManagementToolbar>
     <div className="meeting-workbench__body">
       <aside className={`meeting-library${libraryOpen ? "" : " meeting-library--collapsed"}`} aria-label="录音列表">
         <div className="meeting-library__header">
@@ -638,10 +646,6 @@ export function MeetingMinutesPanel({
         </div>
       </aside>
       <section className="meeting-workbench__detail" aria-label="当前录音">
-        <div className="meeting-workbench__actions">
-          {recorder.active && !recordingThis && <button type="button" onClick={() => recorder.meeting && void chooseRecord(recorder.meeting)}>返回正在录音</button>}
-          <button type="button" className="meeting-primary meeting-workbench__new" onClick={beginCreate} disabled={recorder.active || busy === "start"}>新建录音</button>
-        </div>
         {loadError && <div className="meeting-workbench__notice" role="alert">录音列表读取失败：{loadError}<button type="button" onClick={() => void refreshList()}>重试</button></div>}
         {meetingDrafts.persistenceError() && <div className="meeting-error" role="alert">
           {meetingDrafts.persistenceError()}

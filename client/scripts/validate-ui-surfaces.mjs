@@ -194,7 +194,7 @@ page.setDefaultNavigationTimeout(60000);
             return { left: box.left, right: box.right, top: box.top, bottom: box.bottom };
           };
           return {
-            title: rect(".org-workspace__page-header > h2"),
+            title: rect(".org-workspace__page-header > h1"),
             actions: rect(".org-workspace__page-actions"),
             sectionTitle: rect(".org-resource-views"),
             filter: rect('[aria-label="查看范围"]'),
@@ -218,7 +218,7 @@ page.setDefaultNavigationTimeout(60000);
         await page.getByRole("navigation", { name: "组织功能" }).getByRole("button", { name: "Skill", exact: true }).click();
         await page.getByText("当前范围暂无已发布内容").waitFor();
         const skillsGeometry = await page.evaluate(() => {
-          const summary = document.querySelector(".org-workspace__page-header > h2").getBoundingClientRect();
+          const summary = document.querySelector(".org-workspace__page-header > h1").getBoundingClientRect();
           const actions = document.querySelector(".org-workspace__page-actions").getBoundingClientRect();
           return { summary: { right: summary.right, bottom: summary.bottom }, actions: { left: actions.left, top: actions.top } };
         });

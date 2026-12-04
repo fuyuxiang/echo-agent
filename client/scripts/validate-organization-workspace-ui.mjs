@@ -34,7 +34,7 @@ try {
     },{font,sidebar});
     await page.goto(`${base}&orgState=many&orgExperts=1&theme=${theme}&collapsed=${collapsed?1:0}`);
     await page.locator('.org-resource-results').waitFor();
-    assert.equal(await page.locator('.org-workspace .management-toolbar').count(),0);
+    await page.locator('.org-workspace .management-toolbar').getByRole('heading',{name:'组织',exact:true}).waitFor();
     await page.addStyleTag({content:`html {font-size:${16*font/13}px!important}`});
     const screenshotSuffix=`${width}-${height}-${theme}-${font}-${sidebar}-${collapsed?'collapsed':'expanded'}`;
     for(const [tab,label] of [['overview','概览'],['memories','经验'],['documents','文档'],['skills','Skill'],['experts','专家']]){
@@ -42,7 +42,7 @@ try {
       if(tab==='experts') await page.locator('.org-expert-row').first().waitFor();
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
       const geometry=await page.evaluate(()=>{
-        const root=document.querySelector('.org-workspace'),main=root.querySelector('.org-memory__content'),nav=root.querySelector('.org-memory__nav'),scroll=root.querySelector('.org-resource-scroll');
+        const root=document.querySelector('.org-workspace'),nav=root.querySelector('.org-memory__nav'),scroll=root.querySelector('.org-resource-scroll');
         const viewport=document.querySelector('.app__main').getBoundingClientRect();
         const overflow=[...root.querySelectorAll('*')].filter(el=>{
           if(!el.checkVisibility()||el.closest('[role="dialog"], [role="menu"]'))return false;
@@ -54,7 +54,7 @@ try {
           const rect=el.getBoundingClientRect();
           return rect.top<viewport.top-1||rect.bottom>viewport.bottom+1||!el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
         }).map(el=>el.getAttribute('aria-label')||el.textContent.trim());
-        return {overflow,unreachableControls,outerScroll:root.scrollHeight>root.clientHeight+2,contentHeight:scroll.clientHeight,scrollHeight:scroll.scrollHeight,navTop:nav.getBoundingClientRect().top,headerTop:main.querySelector('header').getBoundingClientRect().top,bottom:root.getBoundingClientRect().bottom};
+        return {overflow,unreachableControls,outerScroll:root.scrollHeight>root.clientHeight+2,contentHeight:scroll.clientHeight,scrollHeight:scroll.scrollHeight,navTop:nav.getBoundingClientRect().top,headerTop:root.querySelector('.management-toolbar').getBoundingClientRect().top,bottom:root.getBoundingClientRect().bottom};
       });
       assert.deepEqual(geometry.overflow,[],`${width} ${tab}: horizontal overflow`);
       assert.deepEqual(geometry.unreachableControls,[],`${screenshotSuffix} ${tab}: controls are covered or clipped`);
@@ -172,7 +172,7 @@ try {
   await page.getByRole('menuitem',{name:'退出登录',exact:true}).click();
   await page.getByRole('heading',{name:'连接组织',exact:true}).waitFor();
   assert(await accountFooter.getByRole('button',{name:'连接组织',exact:true}).isVisible());
-  assert.equal(await page.locator('.management-toolbar').count(),0);
+  await page.locator('.management-toolbar').getByRole('heading',{name:'组织',exact:true}).waitFor();
   await page.goto(`${base}&orgError=1`);
   await page.getByRole('alert').waitFor();
   assert.equal(await page.getByRole('button',{name:'刷新',exact:true}).count(),0);
