@@ -23,6 +23,7 @@ import {
   ArrowDown,
 } from "lucide-react";
 import { copyShareText } from "@/lib/share";
+import { filesystemPickFiles } from "@/lib/agent-client";
 import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
 import { ManagementToolbar } from "./PageToolbar";
 import { meetingDrafts, type MeetingDraftConflict } from "@/lib/meeting-drafts";
@@ -34,6 +35,7 @@ import {
   meetingDelete,
   meetingExport,
   meetingGet,
+  meetingImportAudio,
   meetingJobActive,
   meetingList,
   meetingMinutesTarget,
@@ -202,6 +204,9 @@ export function MeetingMinutesPanel({
   const [recordingSource, setRecordingSource] = useState<RecordingSource>(() => { try { const stored = localStorage.getItem("echo.meeting.recording-source"); if (stored === "system" || stored === "both") return stored; } catch { /* use microphone */ } return "microphone"; });
   const [captureSupport, setCaptureSupport] = useState<CaptureSupport | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const importInFlight = useRef(false);
   const [minutesTarget, setMinutesTarget] = useState<MeetingMinutesTarget | null>();
   const [targetCheck, setTargetCheck] = useState(0);
   const [autoMinutes, setAutoMinutes] = useState(false);
@@ -372,6 +377,35 @@ export function MeetingMinutesPanel({
     if (selectedIdRef.current === record.id) applyRecord(record);
   };
 
+  const importAudio = async () => {
+    if (importInFlight.current || busy || meetingRecorder.current().active) return;
+    importInFlight.current = true;
+    setImporting(true);
+    setImportError(null);
+    const previousSelection = selectedIdRef.current;
+    try {
+      const [path] = await filesystemPickFiles({
+        title: "选择要导入的音频",
+        extensions: ["wav", "mp3", "m4a", "aac", "flac", "ogg"],
+        multiple: false,
+        maxFiles: 1,
+      });
+      if (!path) return;
+      const name = path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "");
+      const record = await meetingImportAudio(path, name || defaultMeetingTitle());
+      if (selectedIdRef.current === previousSelection) {
+        await chooseRecord(record);
+      }
+      await refreshList();
+    } catch (error) {
+      setImportError(errorText(error));
+      await refreshList();
+    } finally {
+      importInFlight.current = false;
+      setImporting(false);
+    }
+  };
+
   const retryTranscription = async () => {
     setBusy("retry-transcription");
     try {
@@ -384,6 +418,7 @@ export function MeetingMinutesPanel({
   };
 
   const startRecording = async () => {
+    if (importInFlight.current) return;
     setBusy("start");
     setCaptureError(null);
     try {
@@ -566,6 +601,8 @@ export function MeetingMinutesPanel({
   const selectedJobActive = selected ? activeJobs[selected.id] : false;
   const readOnly = recordingThis || processingThis || busy !== null || selectedJobActive === undefined;
   const needsTranscription = Boolean(selected && needsLocalTranscription(selected));
+  const awaitingImportedTranscription = selected?.captureSource === "imported"
+    && !selected.transcript.length && !selected.error;
   const canGenerateMinutes = Boolean(selected?.transcript.length && !needsTranscription);
   const retryLocalTranscription = selected && (selected.error || ["failed", "partial"].includes(selected.status)
     || selected.chunks.some(chunk => chunk.status === "failed"));
@@ -611,7 +648,10 @@ export function MeetingMinutesPanel({
     <ManagementToolbar title={SIDEBAR_MENU_ITEMS.meetings.label}>
       <div className="meeting-workbench__actions">
         {recorder.active && !recordingThis && <button type="button" onClick={() => recorder.meeting && void chooseRecord(recorder.meeting)}>返回正在录音</button>}
-        <button type="button" className="meeting-primary" onClick={beginCreate} disabled={recorder.active || busy === "start"}>新建录音</button>
+        <button type="button" onClick={() => void importAudio()} disabled={recorder.active || busy !== null || importing}>
+          {importing ? "正在导入…" : "导入音频"}
+        </button>
+        <button type="button" className="meeting-primary" onClick={beginCreate} disabled={recorder.active || busy === "start" || importing}>新建录音</button>
       </div>
     </ManagementToolbar>
     <div className="meeting-workbench__body">
@@ -646,6 +686,13 @@ export function MeetingMinutesPanel({
         </div>
       </aside>
       <section className="meeting-workbench__detail" aria-label="当前录音">
+        {importing && <div className="meeting-workbench__notice" role="status">正在将音频导入本机。</div>}
+        {importError && <div className="meeting-workbench__notice meeting-error-text" role="alert">
+          <span>导入音频失败：{importError}</span>
+          <button type="button" onClick={() => void importAudio()} disabled={recorder.active || busy !== null || importing}>
+            重新选择音频
+          </button>
+        </div>}
         {loadError && <div className="meeting-workbench__notice" role="alert">录音列表读取失败：{loadError}<button type="button" onClick={() => void refreshList()}>重试</button></div>}
         {meetingDrafts.persistenceError() && <div className="meeting-error" role="alert">
           {meetingDrafts.persistenceError()}
@@ -710,7 +757,7 @@ export function MeetingMinutesPanel({
             </div>
             {captureError && <p className="meeting-error-text" role="alert">录音未开始：{captureError}</p>}
             <div className="meeting-start__actions">
-              <button type="button" className="meeting-primary" disabled={busy === "start" || recordingSource !== "microphone" && !captureSupport?.systemAudio} onClick={() => void startRecording()}>
+              <button type="button" className="meeting-primary" disabled={importing || busy === "start" || recordingSource !== "microphone" && !captureSupport?.systemAudio} onClick={() => void startRecording()}>
                 {busy === "start" ? <Loader2 size={16} className="meeting-spin" /> : <Mic size={16} />}开始录音
               </button>
               {selected && <button type="button" disabled={busy === "start"} onClick={() => setShowCreate(false)}>返回录音</button>}
@@ -783,8 +830,16 @@ export function MeetingMinutesPanel({
           {!recordingThis && selected.captureSource !== "imported" && selected.recordedSamples >= MAX_MEETING_RECORDING_SAMPLES &&
             <div className="meeting-workbench__notice" role="status">已达到 24 小时录音上限，音频已保存到上限处。</div>}
           {!recordingThis && !processingThis && (selected.error || needsTranscription) && <div className="meeting-workbench__notice meeting-workbench__notice--recovery" role="status">
-            <div className="meeting-workbench__notice-copy"><p>{needsTranscription ? "录音已保存，尚有内容需要转写。" : canGenerateMinutes ? "本次纪要生成失败，录音和转写原文可以继续使用。" : "录音处理未完成。"}</p>{needsTranscription && <p className="meeting-muted">可回听现有录音，或重试未完成部分。</p>}</div>
-            {(needsTranscription || canGenerateMinutes) && <button type="button" disabled={busy !== null || !needsTranscription && hasTranscriptDraft} onClick={() => void (needsTranscription ? processMeeting(selected) : regenerate())}>{needsTranscription ? retryLocalTranscription ? "重试未完成部分" : "继续本地转写" : "重试生成纪要"}</button>}
+            <div className="meeting-workbench__notice-copy">
+              {needsTranscription ? <>
+                <p>{awaitingImportedTranscription ? "音频已导入，可在本机转写。" : "录音已保存，尚有内容需要转写。"}</p>
+                {!awaitingImportedTranscription && <p className="meeting-muted">可回听现有录音，或重试未完成部分。</p>}
+              </> : <p>{canGenerateMinutes ? "本次纪要生成失败，录音和转写原文可以继续使用。" : "录音处理未完成。"}</p>}
+            </div>
+            {needsTranscription && <button type="button" disabled={busy !== null || importing} onClick={() => void processMeeting(selected)}>
+              {awaitingImportedTranscription ? "开始本地转写" : retryLocalTranscription ? "重试未完成部分" : "继续本地转写"}
+            </button>}
+            {!needsTranscription && canGenerateMinutes && <button type="button" disabled={busy !== null || importing || hasTranscriptDraft} onClick={() => void regenerate()}>重试生成纪要</button>}
             {canGenerateMinutes && selected.error && onOpenModelSettings && <button type="button" onClick={onOpenModelSettings}>检查默认纪要模型</button>}
             {selected.error && <details><summary>错误详情</summary><p>{selected.error}</p></details>}
           </div>}

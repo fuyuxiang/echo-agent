@@ -45,6 +45,17 @@ describe("SlashCommands", () => {
     expect(onPick).toHaveBeenCalledWith("/acme:review");
   });
 
+  it("按中文显示名查找技能并插入 Runtime 命令", async () => {
+    const onPick = vi.fn();
+    commandsListMock.mockResolvedValue([
+      { name: "echo-meeting-minutes", displayName: "会议纪要", description: "整理决议、负责人和待办", source: "skill:bundled" },
+    ]);
+    render(<SlashCommands text="/会议纪要" cursor={5} onPick={onPick} />);
+
+    fireEvent.click(await screen.findByText("会议纪要"));
+    expect(onPick).toHaveBeenCalledWith("/echo-meeting-minutes");
+  });
+
   it("键盘选择严格限制在已渲染的 12 条内", async () => {
     commandsListMock.mockResolvedValue(
       Array.from({ length: 15 }, (_, i) => ({ name: `cmd${i}`, description: `command ${i}` })),

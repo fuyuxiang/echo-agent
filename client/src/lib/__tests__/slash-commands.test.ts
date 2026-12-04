@@ -6,6 +6,7 @@ import {
   parseRememberArguments,
   parseSlashInvocation,
   replaceSlashToken,
+  resolveBuiltinSkillCommand,
   slashCommandSourceLabel,
   slashTokenAtCursor,
 } from "../slash-commands";
@@ -20,6 +21,8 @@ describe("slash command helpers", () => {
     });
     expect(slashTokenAtCursor("please /comp", 12)).toBeNull();
     expect(slashTokenAtCursor("/one/two", 8)).toBeNull();
+    expect(slashTokenAtCursor("/PPT 提纲", 7)?.query).toBe("ppt 提纲");
+    expect(slashTokenAtCursor("/echo-presentation-outline 复盘", 29)).toBeNull();
   });
 
   it("replaces qualified command tokens without leaving stale text", () => {
@@ -32,6 +35,13 @@ describe("slash command helpers", () => {
   it("parses submitted commands and arguments", () => {
     expect(parseSlashInvocation("  /PLAN off  ")).toEqual({ name: "plan", args: "off" });
     expect(parseSlashInvocation("normal prompt")).toBeNull();
+  });
+
+  it("resolves an exact bundled title and preserves its multiline arguments", () => {
+    expect(resolveBuiltinSkillCommand("/ppt 提纲\n季度汇报\n5 页")).toBe("/echo-presentation-outline\n季度汇报\n5 页");
+    expect(resolveBuiltinSkillCommand("/发票识别 台账")).toBe("/echo-invoice-recognition 台账");
+    expect(resolveBuiltinSkillCommand("/发票识别失败")).toBeNull();
+    expect(resolveBuiltinSkillCommand("/PDF 处理/报告.pdf")).toBeNull();
   });
 
   it("解析 remember 范围并保留多行内容", () => {

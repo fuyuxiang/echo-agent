@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { FileText } from "lucide-react";
 import userEvent from "@testing-library/user-event";
 import { Composer } from "../Composer";
 import * as agentClient from "@/lib/agent-client";
@@ -177,6 +178,14 @@ describe("Composer", () => {
     fireEvent.change(input, { target: { value: "你好 EchoAgent" } });
     fireEvent.keyDown(input, { key: "Enter", shiftKey: false });
     expect(onSend).toHaveBeenCalledWith("你好 EchoAgent", []);
+  });
+
+  it("发送粘贴的中文技能指令，并将场景标签放在命令参数中", () => {
+    const onSend = vi.fn();
+    render(<Composer {...base} onSend={onSend} sceneTag={{ label: "报告", icon: FileText }} />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/PPT 提纲 做季度汇报" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(onSend).toHaveBeenCalledExactlyOnceWith("/echo-presentation-outline 【报告】 做季度汇报", []);
   });
 
   it("apiReady=false 时输入禁用并显示配置提示,点击触发 onOpenSettings", () => {
@@ -390,6 +399,13 @@ describe("Composer", () => {
   });
 
   // ---------- 消息队列:流式时入队 ----------
+  it("将中文技能指令按运行时命令加入队列", () => {
+    const onEnqueue = vi.fn();
+    render(<Composer {...base} streaming onEnqueue={onEnqueue} draft="/发票识别 整理台账" draftKey="s1" />);
+    fireEvent.click(screen.getByRole("button", { name: "加入队列" }));
+    expect(onEnqueue).toHaveBeenCalledExactlyOnceWith("/echo-invoice-recognition 整理台账", []);
+  });
+
   it("streaming + onEnqueue 时显示入队按钮,点击触发 onEnqueue 并清空输入", () => {
     const onEnqueue = vi.fn();
     const onDraftChange = vi.fn();

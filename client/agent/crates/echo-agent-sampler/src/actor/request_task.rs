@@ -9,7 +9,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
@@ -34,6 +34,8 @@ use crate::stream::chat_completions::AMBIGUOUS_PARALLEL_TOOL_STREAM;
 use crate::stream::responses::stream_responses_tracked;
 use crate::stream::{stream_chat_completions, stream_messages};
 use crate::types::RequestId;
+
+use super::chat_recovery::PublishedChatOutput;
 
 /// Default per-chunk idle timeout when neither config nor caller
 /// supplies one. Matches the shell's session-level default
@@ -133,8 +135,6 @@ pub(crate) async fn run_request_task(
     let doom_policy = config.doom_loop_recovery;
     let doom_max_retries = doom_policy.map_or(0, |p| p.max_retries);
     let mut doom_retry_count: u32 = 0;
-    let mut parallel_tool_calls_override = None;
-    let mut parallel_tool_retry_count: u32 = 0;
     let output_observed = Arc::new(AtomicBool::new(false));
 
     loop {
@@ -146,7 +146,9 @@ pub(crate) async fn run_request_task(
         // Once the resample budget is spent, the attempt runs with the abort
         // disarmed so it can complete and be accepted as-is.
         let doom_check = doom_policy.filter(|_| doom_retry_count < doom_max_retries);
-        let outcome = run_one_attempt(
+        let mut published = PublishedChatOutput::default();
+        let attempt_started = Instant::now();
+        let mut outcome = run_one_attempt(
             &client,
             request.clone(),
             request_id.clone(),
@@ -155,10 +157,62 @@ pub(crate) async fn run_request_task(
             &cancel_token,
             doom_check,
             Arc::clone(&output_observed),
-            parallel_tool_calls_override,
+            &mut published,
         )
         .instrument(sampling_span.clone())
         .await;
+
+        if let AttemptOutcome::Failed { error, .. } = &outcome
+            && is_ambiguous_parallel_tool_stream(error)
+        {
+            if published.tool_published {
+                emit_failed(&event_tx, &request_id, error);
+                send_completion(&mut completion_tx, Err(clone_error(error)));
+                return request_id;
+            }
+            // The failed SSE attempt never published tool calls. Resample
+            // only this inference, with the same history and existing tool
+            // results, using a complete response that needs no ID assembly.
+            emit_retrying(&event_tx, &request_id, 1, 1, error);
+            let completion = tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => {
+                    handle_cancellation(&event_tx, &request_id, &mut completion_tx);
+                    return request_id;
+                }
+                result = tokio::time::timeout(
+                    idle_timeout,
+                    client.conversation_with_parallel_tool_calls(request.clone(), Some(false)),
+                ).instrument(sampling_span.clone()) => {
+                    result.unwrap_or_else(|_| Err(SamplingError::IdleTimeout {
+                        elapsed_secs: idle_timeout.as_secs(),
+                    }))
+                }
+            };
+            let recovered_at = Instant::now();
+            let first_token_at = published.first_token_at.unwrap_or(recovered_at);
+            match completion.and_then(|completion| {
+                published.accept(completion, &request, &request_id, &event_tx)
+            }) {
+                Ok(response) => {
+                    let mut metrics = InferenceLatencyStats::from_timestamps(
+                        attempt_started,
+                        &[first_token_at],
+                        recovered_at,
+                    );
+                    metrics.attempts = 1;
+                    outcome = AttemptOutcome::Completed {
+                        response: Box::new(response),
+                        metrics,
+                    };
+                }
+                Err(error) => {
+                    emit_failed(&event_tx, &request_id, &error);
+                    send_completion(&mut completion_tx, Err(error));
+                    return request_id;
+                }
+            }
+        }
 
         let effective_max_retries =
             if retry_policy.retry_only_before_output && output_observed.load(Ordering::Relaxed) {
@@ -172,7 +226,7 @@ pub(crate) async fn run_request_task(
                 response,
                 mut metrics,
             } => {
-                metrics.attempts = retry_count + doom_retry_count + parallel_tool_retry_count + 1;
+                metrics.attempts += retry_count + doom_retry_count + 1;
                 if let Some(policy) = doom_policy {
                     let confident = policy.confident_triggers(&response.doom_loop_signals);
                     if !confident.is_empty() {
@@ -247,27 +301,6 @@ pub(crate) async fn run_request_task(
                 error,
                 recovery_items,
             } => {
-                if is_ambiguous_parallel_tool_stream(&error) {
-                    // The parser rejects malformed parallel batches before it
-                    // forwards their deltas. That makes one request-local retry
-                    // with parallel tools disabled safe. If any output escaped,
-                    // or the provider ignored the fallback, fail visibly instead
-                    // of duplicating tool side effects or retry-storming.
-                    if parallel_tool_retry_count == 0 && !output_observed.load(Ordering::Relaxed) {
-                        parallel_tool_calls_override = Some(false);
-                        parallel_tool_retry_count = 1;
-                        tracing::warn!(
-                            target: crate::sampling_log::TARGET,
-                            attempt = parallel_tool_retry_count,
-                            "ambiguous parallel tool stream; retrying once with parallel_tool_calls=false"
-                        );
-                        emit_retrying(&event_tx, &request_id, parallel_tool_retry_count, 1, &error);
-                        continue;
-                    }
-                    emit_failed(&event_tx, &request_id, &error);
-                    send_completion(&mut completion_tx, Err(clone_error(&error)));
-                    return request_id;
-                }
                 // Doom-loop resamples run on their own budget and never
                 // consult the transport classifier, so no classifier change
                 // can silently debit the transport budget for a doom failure.
@@ -580,19 +613,17 @@ async fn run_one_attempt(
     cancel_token: &CancellationToken,
     doom_check: Option<echo_agent_sampling_types::DoomLoopRecoveryPolicy>,
     output_observed: Arc<AtomicBool>,
-    parallel_tool_calls_override: Option<bool>,
+    published: &mut PublishedChatOutput,
 ) -> AttemptOutcome {
     match client.api_backend() {
         ApiBackend::ChatCompletions => {
-            let (raw, metadata) = match client
-                .conversation_stream_with_parallel_tool_calls(request, parallel_tool_calls_override)
-                .await
-            {
+            let (raw, metadata) = match client.conversation_stream(request).await {
                 Ok(pair) => pair,
                 Err(e) => return AttemptOutcome::InitFailed { error: e },
             };
             let (teed, captured) = tee_errors(raw);
-            let l2 = stream_chat_completions(teed, metadata, request_id.clone(), idle_timeout);
+            let l2 = stream_chat_completions(teed, metadata, request_id.clone(), idle_timeout)
+                .inspect(|event| published.observe(event));
             drive_l2(
                 l2,
                 request_id,

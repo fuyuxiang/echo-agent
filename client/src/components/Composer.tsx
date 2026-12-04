@@ -37,6 +37,7 @@ import {
   isClientSlashCommand,
   parseSlashInvocation,
   replaceSlashToken,
+  resolveBuiltinSkillCommand,
   slashTokenAtCursor,
   type SlashCommandInvocation,
 } from "@/lib/slash-commands";
@@ -1044,6 +1045,12 @@ export function Composer({
     return true;
   };
 
+  const submissionBody = (text: string) => {
+    const context = sceneTag ? `【${sceneTag.label}】` : "";
+    const skillCommand = slashCommandsEnabled ? resolveBuiltinSkillCommand(text, context) : null;
+    return skillCommand ?? `${context}${text}`;
+  };
+
   const send = async () => {
     const t = textRef.current.trim();
     // A scene tag is contextual metadata, not a user prompt. Require actual
@@ -1055,8 +1062,8 @@ export function Composer({
     }
     if (streaming || !apiReady) return;
 
-    // Desktop-owned slash commands never enter the model transcript. Runtime
-    // commands and Skills deliberately fall through to onSend/ACP unchanged.
+    // Desktop-owned slash commands never enter the model transcript. The
+    // Runtime receives the canonical Skill command through onSend/ACP.
     const invocation = parseSlashInvocation(t);
     if (slashCommandsEnabled && invocation && isClientSlashCommand(invocation.name)) {
       if (!onClientSlashCommand) {
@@ -1082,11 +1089,7 @@ export function Composer({
       return;
     }
 
-    let body = t;
-    // 把"操作类型"标签作为上下文前缀一并发出(后端正文仍是可运行的 prompt)。
-    if (sceneTag) {
-      body = body ? `【${sceneTag.label}】${body}` : `【${sceneTag.label}】`;
-    }
+    const body = submissionBody(t);
     submissionLock.current = scopeEpochRef.current;
     setSending(true);
     const submittedAttachments = [...attachmentsRef.current];
@@ -1129,8 +1132,7 @@ export function Composer({
       || !apiReady
     ) return;
 
-    let body = t;
-    if (sceneTag) body = body ? `【${sceneTag.label}】${body}` : `【${sceneTag.label}】`;
+    const body = submissionBody(t);
     submissionLock.current = scopeEpochRef.current;
     setSending(true);
     const submittedAttachments = [...attachmentsRef.current];
@@ -1184,9 +1186,7 @@ export function Composer({
   const slashCommandsRef = useRef<SlashCommandsHandle>(null);
   const atMenuRef = useRef<AtMentionHandle>(null);
   const composingRef = useRef(false);
-  // Slash completion is limited to the first token, matching runtime command
-  // resolution. The shared parser supports qualified names such as
-  // `/plugin-name:skill-name`.
+  // The shared parser skips command arguments and recognizes desktop Skill titles.
   const slashVisible = slashCommandsEnabled && !!slashTokenAtCursor(text, cursorPos) && apiReady && !streaming;
   const visiblePrediction = prediction && prediction.sessionId === String(draftKey)
     && predictionKey !== dismissedPrediction && !text.length && !(draft ?? "").length

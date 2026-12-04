@@ -186,6 +186,7 @@ export function PlaceholderPage({
         <CapabilitySection active={label} onNavigate={onNavigate} onBack={onCapabilityBack}>
           <ExpertsPanel cwd={cwd} onGoHome={onGoHome} onToast={onToast} initialTab={initialTab} hideNavigation
             onOpenSession={onOpenSession}
+            onOpenMeetingMinutes={onOpenMeetingMinutes}
             createExpertRequested={createExpertRequested} onCreateExpertRequestHandled={onCreateExpertRequestHandled}
             configureConnector={configureConnector} initialConnectorName={initialConnectorName} />
         </CapabilitySection>

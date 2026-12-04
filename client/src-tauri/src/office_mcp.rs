@@ -20,9 +20,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
+mod invoice_amounts;
+
 pub const MCP_SERVER_NAME: &str = "echoagent-office";
 pub const SESSION_HEADER: &str = "X-EchoAgent-Session-Id";
 const BODY_LIMIT: usize = 5 * 1024 * 1024;
+const PDF_INPUT_LIMIT: u64 = 128 * 1024 * 1024;
 static SERVICE: OnceLock<Arc<Service>> = OnceLock::new();
 static PERSISTED: Mutex<bool> = Mutex::new(false);
 type CreationLock = tokio::sync::Mutex<()>;
@@ -47,6 +50,7 @@ fn creation_lock(session: &str) -> Result<Arc<CreationLock>, String> {
 struct CreateArguments {
     #[serde(flatten)]
     document: crate::document_export::DocumentExportRequest,
+    pdf_pages: Option<Vec<crate::document_export::PdfPageSource>>,
     output_path: Option<String>,
     request_id: Option<String>,
 }
@@ -245,6 +249,10 @@ async fn handle_post(
 
 async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<Value, String> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    if name == "office_check_invoice_amounts" {
+        let args = params.get("arguments").cloned().ok_or("缺少金额参数")?;
+        return invoice_amounts::check(args);
+    }
     if name == "office_verify" {
         let args = params.get("arguments").cloned().ok_or("缺少文档参数")?;
         return verify_for_session(app, session_id, args).await;
@@ -293,7 +301,8 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
     let arguments: CreateArguments =
         serde_json::from_value(params.get("arguments").cloned().ok_or("缺少文档参数")?)
             .map_err(|error| format!("文档参数无效：{error}"))?;
-    let request = arguments.document;
+    let mut request = arguments.document;
+    request.pdf_pages = arguments.pdf_pages;
     crate::document_export::validate_request(&request)?;
     // Use the live native session binding. Historical listings are capped and
     // can omit an older task even while it is open in the desktop.
@@ -302,6 +311,11 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
         .session_workspace(session_id)?;
     let access = app.state::<crate::shell_fs::FilesystemAccess>();
     let workspace = access.require_workspace(&session_cwd.to_string_lossy())?;
+    if request.pdf_pages.is_some()
+        && dunce::simplified(&workspace) != dunce::simplified(&session_cwd)
+    {
+        return Err("原工作目录已被链接到其他位置，请恢复原目录".into());
+    }
     let filename = format!(
         "{}-{}.{}",
         crate::document_export::safe_file_title(&request.title),
@@ -352,6 +366,32 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
                 .into(),
         );
     }
+    let _pdf_inputs = if let Some(sources) = &mut request.pdf_pages {
+        let authorized = sources
+            .iter()
+            .map(|source| {
+                let path = crate::document_verification::workspace_path(&workspace, &source.path)?;
+                let path = access.require_authorized_file(&path)?;
+                if !dunce::simplified(&path).starts_with(dunce::simplified(&workspace))
+                    || !path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                {
+                    return Err("请指定当前任务工作区中的 PDF 文件".into());
+                }
+                Ok(path)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let (inputs, paths) = tokio::task::spawn_blocking(move || stage_pdf_inputs(&authorized))
+            .await
+            .map_err(|error| format!("准备 PDF 来源失败：{error}"))??;
+        for (source, path) in sources.iter_mut().zip(paths) {
+            source.path = path.to_string_lossy().into_owned();
+        }
+        Some(inputs)
+    } else {
+        None
+    };
     let receipt = crate::document_export::create_for_session(
         app,
         request,
@@ -361,6 +401,32 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
     )
     .await?;
     serde_json::to_value(receipt).map_err(|error| error.to_string())
+}
+
+fn stage_pdf_inputs(paths: &[PathBuf]) -> Result<(tempfile::TempDir, Vec<PathBuf>), String> {
+    let staging = tempfile::tempdir().map_err(|error| error.to_string())?;
+    crate::paths::harden_private_dir(staging.path())?;
+    let mut remaining = PDF_INPUT_LIMIT;
+    let mut copies: HashMap<&PathBuf, PathBuf> = HashMap::new();
+    let mut staged = Vec::with_capacity(paths.len());
+    for path in paths {
+        let copy = if let Some(copy) = copies.get(path) {
+            copy.clone()
+        } else {
+            let bytes = crate::shell_fs::read_regular_file_bounded(path, remaining)
+                .map_err(|error| format!("读取 PDF 来源 {} 失败：{error}", path.display()))?;
+            remaining -= bytes.len() as u64;
+            let copy = staging
+                .path()
+                .join(format!("source-{}.pdf", copies.len() + 1));
+            std::fs::write(&copy, bytes).map_err(|error| format!("暂存 PDF 来源失败：{error}"))?;
+            let copy = crate::office_node::node_compatible_path(&copy)?;
+            copies.insert(path, copy.clone());
+            copy
+        };
+        staged.push(copy);
+    }
+    Ok((staging, staged))
 }
 
 async fn verify_for_session<R: tauri::Runtime>(
@@ -528,6 +594,42 @@ pub fn persist_registration(tx: &echo_agent_acp::AcpAgentTx, session_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_sources_are_only_accepted_by_the_task_scoped_create_tool() {
+        let body = json!({
+            "title": "选择页面", "format": "pdf",
+            "pdfPages": [{ "path": "报告.pdf", "pages": [[2, 4], [1, 1]] }]
+        });
+        let listed = office_tools();
+        let create = listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "office_create")
+            .unwrap();
+        let pdf_clauses = create["inputSchema"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|clause| clause["required"] == json!(["pdfPages"]))
+            .collect::<Vec<_>>();
+        assert_eq!(pdf_clauses.len(), 1);
+        assert_eq!(pdf_clauses[0]["properties"]["format"]["const"], "pdf");
+        let ordinary: crate::document_export::DocumentExportRequest =
+            serde_json::from_value(body.clone()).unwrap();
+        assert!(ordinary.pdf_pages.is_none());
+        assert!(crate::document_export::validate_request(&ordinary).is_err());
+
+        let args: CreateArguments = serde_json::from_value(body).unwrap();
+        let mut request = args.document;
+        request.pdf_pages = args.pdf_pages;
+        assert!(crate::document_export::validate_request(&request).is_ok());
+        let serialized = serde_json::to_value(&request).unwrap();
+        assert_eq!(serialized["pdfPages"][0]["pages"][1], json!([1, 1]));
+        request.pdf_pages.as_mut().unwrap()[0].pages = Some(vec![[0, 2]]);
+        assert!(crate::document_export::validate_request(&request).is_err());
+    }
 
     #[tokio::test]
     async fn office_verification_uses_live_workspace_without_any_desktop_task() {

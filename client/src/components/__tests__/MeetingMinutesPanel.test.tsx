@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   clearDeletedMeeting: vi.fn(),
   retryTranscription: vi.fn(),
   meetingGet: vi.fn(),
+  meetingImportAudio: vi.fn(),
   meetingUpdate: vi.fn(),
   meetingDelete: vi.fn(),
   meetingRestoreMinutes: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock("@/lib/meeting-minutes", () => ({
   meetingList: mocks.meetingList,
   meetingCaptureSupport: mocks.captureSupport,
   meetingGet: mocks.meetingGet,
+  meetingImportAudio: mocks.meetingImportAudio,
   meetingUpdate: mocks.meetingUpdate,
   meetingDelete: mocks.meetingDelete,
   meetingRestoreMinutes: mocks.meetingRestoreMinutes,
@@ -50,6 +52,7 @@ vi.mock("@/lib/meeting-minutes", () => ({
 vi.mock("../MeetingAudioPlayer", () => ({ MeetingAudioPlayer: (props: unknown) => { mocks.player(props); return null; } }));
 
 import { MeetingMinutesPanel } from "../MeetingMinutesPanel";
+import { filesystemPickFiles } from "@/lib/agent-client";
 import { meetingDrafts } from "@/lib/meeting-drafts";
 
 const idleRecorder = { meeting: null, active: false, paused: false, level: 0, error: null, source: null };
@@ -76,11 +79,34 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     mocks.meetingJobActive.mockResolvedValue(false);
     vi.spyOn(window, "confirm").mockReturnValue(true);
   });
-  it("does not expose import or service configuration and permits local recording offline", async () => {
+  it("permits local recording offline and offers a separate import action", async () => {
     render(<MeetingMinutesPanel />);
     expect(await screen.findByRole("button", { name: "开始录音" })).toBeEnabled();
     expect(screen.queryByRole("combobox")).toBeNull();
-    expect(screen.queryByRole("button", { name: /导入/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "导入音频" })).toBeEnabled();
+  });
+
+  it("imports only a file chosen in the native picker and offers local transcription", async () => {
+    const imported = {
+      id: "imported", title: "产品访谈", createdAt: 0, updatedAt: 0, status: "recorded",
+      captureSource: "imported", transcript: [], chunks: [], durationSeconds: 2, recordedSamples: 32_000,
+    };
+    vi.mocked(filesystemPickFiles).mockResolvedValueOnce([]).mockResolvedValueOnce(["/tmp/产品访谈.wav"]);
+    mocks.meetingImportAudio.mockImplementationOnce(async () => {
+      mocks.meetingList.mockResolvedValue([imported]);
+      return imported;
+    });
+    mocks.meetingProcess.mockResolvedValueOnce({ ...imported, status: "transcribed" });
+    render(<MeetingMinutesPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "导入音频" }));
+    fireEvent.click(await screen.findByRole("button", { name: "导入音频" }));
+
+    expect(await screen.findByText("音频已导入，可在本机转写。")).toBeVisible();
+    expect(filesystemPickFiles).toHaveBeenCalledWith(expect.objectContaining({ multiple: false, maxFiles: 1 }));
+    expect(mocks.meetingImportAudio).toHaveBeenCalledExactlyOnceWith("/tmp/产品访谈.wav", "产品访谈");
+    expect(mocks.meetingProcess).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "开始本地转写" }));
+    await waitFor(() => expect(mocks.meetingProcess).toHaveBeenCalledExactlyOnceWith("imported"));
   });
   it("keeps the recording list and search in the state chosen by the user", async () => {
     render(<MeetingMinutesPanel />);

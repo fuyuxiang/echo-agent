@@ -574,18 +574,23 @@ pub(crate) fn recover_host_recordings() -> Result<usize, String> {
 }
 
 fn needs_recording_recovery(record: &MeetingRecord, host_failed: bool) -> bool {
-    matches!(record.status.as_str(), "recording" | "paused")
-        && (host_failed || matches!(record.capture_source.as_deref(), Some("microphone") | None))
+    (host_failed && record.status == "importing")
+        || (matches!(record.status.as_str(), "recording" | "paused")
+            && (host_failed
+                || matches!(record.capture_source.as_deref(), Some("microphone") | None)))
 }
 
 fn finalize_interrupted_recording(
     record: &mut MeetingRecord,
     host_failed: bool,
 ) -> Result<(), String> {
-    record.recorded_samples = crate::recording_recovery::recover_pcm_wav(
-        Path::new(&record.audio_path),
-        MAX_RECORDING_SAMPLES,
-    )?;
+    let imported = record.capture_source.as_deref() == Some("imported");
+    let path = Path::new(&record.audio_path);
+    record.recorded_samples = if imported {
+        completed_import_samples(path)?
+    } else {
+        crate::recording_recovery::recover_pcm_wav(path, MAX_RECORDING_SAMPLES)?
+    };
     record.duration_seconds = record.recorded_samples as f64 / SAMPLE_RATE as f64;
     record.capture_issues.retain_mut(|issue| {
         issue.end_sample = issue.end_sample.min(record.recorded_samples);
@@ -596,13 +601,40 @@ fn finalize_interrupted_recording(
     } else {
         record.status = "interrupted".into();
     }
-    record.error = Some(if host_failed {
+    record.error = Some(if imported {
+        if record.recorded_samples > 0 {
+            "导入的音频已完整保存在本机，可以继续本地转写。"
+        } else {
+            "导入因应用退出中断，源文件未改动。请重新选择音频导入。"
+        }
+    } else if host_failed {
         "录音因应用异常退出中断，已写入本机的音频仍保留；尚未写入的尾段无法恢复，请核对录音内容。"
     } else {
         "麦克风录音因界面异常中断，已写入本机的音频仍保留；尚未写入的尾段无法恢复，请核对录音内容。"
     }.into());
     record.updated_at = now_millis();
     Ok(())
+}
+
+fn completed_import_samples(path: &Path) -> Result<u64, String> {
+    // Old imports decoded directly into the final WAV. Trust a committed
+    // header and matching file length, never an incomplete prefix of audio.
+    let mut file = crate::shell_fs::open_regular_file_no_follow(path)?;
+    let length = file.metadata().map_err(|error| error.to_string())?.len();
+    let bytes = length.saturating_sub(WAV_HEADER_BYTES);
+    if bytes == 0 || !bytes.is_multiple_of(2) || bytes / 2 > MAX_RECORDING_SAMPLES {
+        return Ok(0);
+    }
+    let mut header = [0; WAV_HEADER_BYTES as usize];
+    file.read_exact(&mut header)
+        .map_err(|error| error.to_string())?;
+    let mut expected = Vec::with_capacity(WAV_HEADER_BYTES as usize);
+    write_wav_header(&mut expected, bytes as u32).map_err(|error| error.to_string())?;
+    Ok(if header.as_slice() == expected.as_slice() {
+        bytes / 2
+    } else {
+        0
+    })
 }
 
 fn recover_interrupted_recordings(host_failed: bool) -> Result<usize, String> {
@@ -693,6 +725,9 @@ fn decode_audio_to_wav(source: &Path, destination: &Path) -> Result<u64, String>
         let spec = *decoded.spec();
         let channels = spec.channels.count().max(1);
         let source_rate = spec.rate as u64;
+        if source_rate == 0 {
+            return Err("音频采样率无效".into());
+        }
         let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
         buffer.copy_interleaved_ref(decoded);
         for frame in buffer.samples().chunks(channels) {
@@ -757,17 +792,43 @@ pub async fn meeting_import_audio(
             .and_then(|value| value.to_str())
             .unwrap_or("audio");
         let original = directory.join(format!("original.{extension}"));
-        fs::copy(&source, &original).map_err(|error| format!("保存原始录音失败：{error}"))?;
-        crate::paths::harden_private_file(&original)?;
         let destination = PathBuf::from(&record.audio_path);
-        let destination_for_job = destination.clone();
-        let samples = tauri::async_runtime::spawn_blocking(move || {
-            decode_audio_to_wav(&source, &destination_for_job)
+        tauri::async_runtime::spawn_blocking(move || {
+            let input = crate::shell_fs::open_regular_file_no_follow(&source)?;
+            let mut staged = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&original)
+                .map_err(|error| format!("保存原始录音失败：{error}"))?;
+            crate::paths::harden_private_file(&original)?;
+            let copied = std::io::copy(&mut input.take(MAX_IMPORT_BYTES + 1), &mut staged)
+                .map_err(|error| format!("保存原始录音失败：{error}"))?;
+            drop(staged);
+            if copied > MAX_IMPORT_BYTES {
+                fs::remove_file(&original).map_err(|error| error.to_string())?;
+                return Err("导入音频不能超过 2GB".into());
+            }
+            let staging = tempfile::Builder::new()
+                .prefix(".import-audio-")
+                .tempdir_in(&directory)
+                .map_err(|error| format!("无法准备转写音频：{error}"))?;
+            let converted = staging.path().join("converted.wav");
+            let samples = decode_audio_to_wav(&original, &converted)?;
+            if samples == 0 {
+                return Err("音频没有可转写的声音数据".into());
+            }
+            crate::paths::harden_private_file(&converted)?;
+            OpenOptions::new()
+                .write(true)
+                .open(&converted)
+                .and_then(|file| file.sync_all())
+                .map_err(|error| format!("无法保存导入音频：{error}"))?;
+            crate::paths::replace_file_atomically(&converted, &destination)
+                .map_err(|error| format!("无法提交导入音频：{error}"))?;
+            Ok(samples)
         })
         .await
-        .map_err(|error| format!("音频转换任务失败：{error}"))??;
-        crate::paths::harden_private_file(&destination)?;
-        Ok(samples)
+        .map_err(|error| format!("音频转换任务失败：{error}"))?
     }
     .await;
     let samples = match import_result {
@@ -1319,6 +1380,7 @@ pub async fn meeting_export(
                 workbook: None,
                 slides: None,
                 document: None,
+                pdf_pages: None,
             },
         )
         .await?;
@@ -1486,6 +1548,43 @@ mod tests {
         finalize_interrupted_recording(&mut empty, true).unwrap();
         assert_eq!(empty.status, "interrupted");
         assert!(empty.error.unwrap().contains("应用异常退出"));
+    }
+
+    #[test]
+    fn interrupted_import_recovers_only_a_complete_wav_checkpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("import.wav");
+        write_wav_header(&mut File::create(&path).unwrap(), 0).unwrap();
+        append_samples(&path, &[1, 2, 3]).unwrap();
+        let mut record = test_record(path.clone());
+        record.status = "importing".into();
+        record.capture_source = Some("imported".into());
+        assert!(!needs_recording_recovery(&record, false));
+        assert!(needs_recording_recovery(&record, true));
+        finalize_interrupted_recording(&mut record, true).unwrap();
+        assert_eq!(record.status, "interrupted");
+        assert_eq!(record.recorded_samples, 0);
+
+        patch_wav_header(&path, 3).unwrap();
+        record.status = "importing".into();
+        finalize_interrupted_recording(&mut record, true).unwrap();
+        assert_eq!(record.status, "recorded");
+        assert_eq!(record.recorded_samples, 3);
+    }
+
+    #[test]
+    fn imported_pcm_is_decoded_into_a_complete_wav_without_changing_the_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("原录音.wav");
+        let converted = directory.path().join("converted.wav");
+        write_wav_header(&mut File::create(&source).unwrap(), 0).unwrap();
+        append_samples(&source, &[1000, -2000, 3000]).unwrap();
+        patch_wav_header(&source, 3).unwrap();
+        let original = fs::read(&source).unwrap();
+
+        assert_eq!(decode_audio_to_wav(&source, &converted).unwrap(), 3);
+        assert_eq!(completed_import_samples(&converted).unwrap(), 3);
+        assert_eq!(fs::read(source).unwrap(), original);
     }
 
     #[test]

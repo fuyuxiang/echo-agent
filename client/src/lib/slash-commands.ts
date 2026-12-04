@@ -1,4 +1,5 @@
 import type { SlashCommand } from "@/lib/types";
+import builtinCapabilities from "./builtin-capabilities.json";
 
 /** Maximum rows rendered in the Composer command palette. */
 export const SLASH_COMMAND_PAGE_SIZE = 12;
@@ -54,24 +55,30 @@ export const CLIENT_SLASH_COMMANDS: readonly ClientSlashCommand[] = [
 ] as const;
 
 const CLIENT_COMMAND_NAMES = new Set(CLIENT_SLASH_COMMANDS.map((command) => command.name));
+const BUILTIN_SKILL_COMMANDS = Object.entries(builtinCapabilities.skills)
+  .map(([name, { title }]) => ({ command: `/${name}`, title: title.toLowerCase() }));
+const SPACED_SKILL_TITLES = BUILTIN_SKILL_COMMANDS
+  .map(({ title }) => title)
+  .filter(title => title.includes(" "));
 
 /**
- * Return the leading slash token at the caret. Completion is intentionally
- * limited to the first non-whitespace token because runtime built-ins are only
- * resolved there. This keeps the menu's promise aligned with execution.
+ * Return the leading slash query at the caret. Allow spaces in known desktop
+ * Skill titles while keeping arguments to canonical commands outside the menu.
  */
 export function slashTokenAtCursor(text: string, cursor: number): SlashToken | null {
   const safeCursor = Math.max(0, Math.min(cursor, text.length));
   const before = text.slice(0, safeCursor);
-  const match = before.match(/^(\s*)(\/[^\s/]*)$/);
-  if (!match) return null;
+  const match = before.match(/^(\s*)(\/[^/\r\n]*)$/);
+  if (!match || match[0].length !== before.length) return null;
   const value = match[2];
   const start = match[1].length;
+  const query = value.slice(1).toLowerCase();
+  if (/\s/.test(query) && !SPACED_SKILL_TITLES.some(title => title.startsWith(query))) return null;
   return {
     start,
     end: safeCursor,
     value,
-    query: value.slice(1).toLowerCase(),
+    query,
   };
 }
 
@@ -102,6 +109,21 @@ export function parseSlashInvocation(text: string): SlashCommandInvocation | nul
     name,
     args: split === -1 ? "" : body.slice(split).trim(),
   };
+}
+
+/** Resolve an exact bundled Skill title typed or pasted before its arguments. */
+export function resolveBuiltinSkillCommand(text: string, context = ""): string | null {
+  if (!text.startsWith("/")) return null;
+  const typed = text.toLowerCase();
+  for (const { command, title } of BUILTIN_SKILL_COMMANDS) {
+    const alias = `/${title}`;
+    const prefix = typed.startsWith(alias) ? alias : command;
+    if (!typed.startsWith(prefix)) continue;
+    const args = text.slice(prefix.length);
+    if (args && !/^\s/.test(args)) continue;
+    return context ? `${command} ${context}${args}` : `${command}${args}`;
+  }
+  return null;
 }
 
 export function isClientSlashCommand(name: string): boolean {

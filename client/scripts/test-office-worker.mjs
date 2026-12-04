@@ -21,11 +21,11 @@ const markdown = "# 季度报告\n\n中文段落与 English。\n\n| 项目 | 金
 
 // Read the Worker PDF's actual text operators through its embedded Unicode
 // maps. A valid header/page count alone cannot detect silently missing text.
-function pdfText(document) {
+function pdfText(document, pages = document.getPages()) {
   const maps = new Map();
   const decode = (stream) => new TextDecoder().decode(decodePDFRawStream(stream).decode());
   const lines = [];
-  for (const page of document.getPages()) {
+  for (const page of pages) {
     const fonts = page.node.Resources().lookup(PDFName.of("Font"));
     const contents = page.node.Contents();
     let font;
@@ -97,17 +97,22 @@ function officeXmlText(xml, prefix) {
     .join("").replace(/\r\n?/g, "\n");
 }
 
-async function run(format, documentMarkdown = markdown, name = `report.${format}`) {
+async function invokeWorker(request, name) {
   const path = join(directory, name);
   const child = spawn(executable, ["--max-old-space-size=512", worker, path, font], { stdio: ["pipe", "ignore", "pipe"] });
   let errorText = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => { errorText += chunk; });
-  child.stdin.end(JSON.stringify({ title: "季度报告", markdown: documentMarkdown, format }));
+  child.stdin.end(JSON.stringify({ title: "季度报告", ...request }));
   const code = await new Promise((fulfill, reject) => {
     child.on("error", reject);
     child.on("close", fulfill);
   });
+  return { path, code, errorText };
+}
+
+async function run(format, documentMarkdown = markdown, name = `report.${format}`) {
+  const { path, code, errorText } = await invokeWorker({ format, markdown: documentMarkdown }, name);
   assert.equal(code, 0, `${format}: ${errorText}`);
   assert.ok((await stat(path)).size > 1000, `${format} output is unexpectedly small`);
   return path;
@@ -129,14 +134,33 @@ try {
   assert.ok(nestedXml.includes("<w:br/>") && nestedXml.includes("代码第一行") && nestedXml.includes("代码第二行"), "DOCX code lines must have a real Word line break");
   assert.ok(nestedXml.includes('w:left="840"') && nestedXml.includes('w:left="1260"'), "DOCX must preserve nested list indentation");
 
-  const pdf = await PDFDocument.load(await readFile(await run("pdf")));
+  const pdfPath = await run("pdf");
+  const pdf = await PDFDocument.load(await readFile(pdfPath));
   assert.ok(pdf.getPageCount() >= 1);
   assert.ok(pdfText(pdf).includes("中文段落与 English。"), "PDF must contain actual Chinese paragraph text");
   const longTable = `# 多页表格\n\n| 项目 | 金额 |\n| --- | ---: |\n${
     Array.from({ length: 80 }, (_, index) => `| 项目 ${index + 1} | ${index * 10} |`).join("\n")
   }`;
-  const pagedPdf = await PDFDocument.load(await readFile(await run("pdf", longTable, "paged.pdf")));
+  const pagedPath = await run("pdf", longTable, "paged.pdf");
+  const pagedPdf = await PDFDocument.load(await readFile(pagedPath));
   assert.ok(pagedPdf.getPageCount() >= 2, "long PDF table should span pages");
+
+  const combined = await invokeWorker({ format: "pdf", pdfPages: [
+    { path: pagedPath, pages: [[2, 2]] },
+    { path: pdfPath },
+    { path: pagedPath, pages: [[1, 1], [2, 2]] },
+  ] }, "combined.pdf");
+  assert.equal(combined.code, 0, combined.errorText);
+  const copied = await PDFDocument.load(await readFile(combined.path));
+  assert.equal(copied.getPageCount(), 4);
+  const firstPage = pdfText(pagedPdf, [pagedPdf.getPage(0)]);
+  const secondPage = pdfText(pagedPdf, [pagedPdf.getPage(1)]);
+  assert.notEqual(firstPage, secondPage, "source must have distinguishable pages");
+  assert.deepEqual(copied.getPages().map(page => pdfText(copied, [page])), [secondPage, pdfText(pdf), firstPage, secondPage]);
+  const invalid = await invokeWorker({ format: "pdf", pdfPages: [{ path: pdfPath, pages: [[2, 3]] }] }, "invalid-selection.pdf");
+  assert.notEqual(invalid.code, 0);
+  assert.match(invalid.errorText, /有 1 页.*2–3 无效/);
+  assert.ok(!existsSync(invalid.path), "invalid page selection must not publish an output");
 
   const book = new ExcelJS.Workbook();
   await book.xlsx.readFile(await run("xlsx"));

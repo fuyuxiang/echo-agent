@@ -172,10 +172,35 @@ async fn resident_reload_child() {
             .await
             .iter()
             .any(|name| name.trim_start_matches('/') == "reload-marker"));
-        let packaged = skills_list_with_tx(&handle.tx, Some(cwd.to_string_lossy().into_owned()))
+        let catalog = skills_list_with_tx(&handle.tx, Some(cwd.to_string_lossy().into_owned()))
             .await
+            .unwrap();
+        let commands = command_names().await;
+        let mut expected = std::fs::read_dir(resources.join("skills"))
             .unwrap()
-            .into_iter()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.path().join("SKILL.md").is_file())
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        let mut packaged_names = catalog
+            .iter()
+            .filter(|skill| skill.desktop_builtin)
+            .map(|skill| skill.name.clone())
+            .collect::<Vec<_>>();
+        expected.sort();
+        packaged_names.sort();
+        assert!(!expected.is_empty());
+        assert_eq!(packaged_names, expected);
+        for name in &expected {
+            assert!(
+                commands
+                    .iter()
+                    .any(|command| command.trim_start_matches('/') == name),
+                "bundled skill {name} is missing from the Runtime command catalog"
+            );
+        }
+        let packaged = catalog
+            .iter()
             .find(|skill| skill.name == "echo-presentation-outline")
             .unwrap();
         assert!(packaged.desktop_builtin);

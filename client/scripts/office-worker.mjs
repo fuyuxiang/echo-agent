@@ -133,6 +133,37 @@ function blocks(items = tokens, depth = 0, listGutters = []) {
 const editableDocument = request.document ? normalizeDocument(request.document) : format === 'docx' ? markdownToDocument(markdown) : null;
 const content = request.document ? documentBlocks(editableDocument) : blocks();
 
+async function copyPdfPages(sources) {
+  const output = await PDFDocument.create();
+  const maxPages = 1000;
+  let expected = 0;
+  for (const [index, source] of sources.entries()) {
+    let document;
+    try {
+      document = await PDFDocument.load(await readFile(source.path), { updateMetadata: false });
+    } catch (error) {
+      throw new Error(`无法打开第 ${index + 1} 份来源 PDF。请检查文件格式和加密状态。`, { cause: error });
+    }
+    const count = document.getPageCount();
+    const ranges = source.pages ?? [[1, count]];
+    const indices = [];
+    for (const [first, last] of ranges) {
+      if (first < 1 || last < first || last > count) {
+        throw new Error(`第 ${index + 1} 份 PDF 有 ${count} 页，页码范围 ${first}–${last} 无效。`);
+      }
+      expected += last - first + 1;
+      if (expected > maxPages) throw new Error(`单个 PDF 成果最多包含 ${maxPages} 页。`);
+      for (let page = first; page <= last; page++) indices.push(page - 1);
+    }
+    for (const page of await output.copyPages(document, indices)) output.addPage(page);
+  }
+  output.setTitle(title);
+  const bytes = await output.save();
+  const check = await PDFDocument.load(bytes, { updateMetadata: false });
+  if (!expected || check.getPageCount() !== expected) throw new Error("生成的 PDF 页数与所选页码不一致。");
+  await writeFile(outputPath, bytes);
+}
+
 async function createPdf() {
   const document = await PDFDocument.create();
   document.registerFontkit(fontkit);
@@ -364,6 +395,7 @@ try {
     if (!request.document && !editableDocument.content.some(node => node.type === "heading" && node.attrs?.level === 1)) editableDocument.content.unshift({type:"heading", attrs:{level:1}, content:[{type:"text",text:title}]});
     await renderDocument(editableDocument, title, outputPath);
   }
+  else if (format === "pdf" && request.pdfPages) await copyPdfPages(request.pdfPages);
   else if (format === "pdf") await createPdf();
   else if (format === "xlsx") await createXlsx();
   else await createPptx();

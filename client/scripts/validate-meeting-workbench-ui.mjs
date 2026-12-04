@@ -198,7 +198,7 @@ try {
     await page.getByRole("heading",{name:"产品评审周会",exact:true}).waitFor();
     await page.waitForFunction(()=>document.querySelector("audio")?.readyState>=1);
     assert.equal(await page.getByRole("combobox",{name:"本次处理模型"}).count(),0);
-    assert.equal(await page.getByRole("button",{name:/导入音频|导入录音/}).count(),0);
+    await page.getByRole("button",{name:"导入音频",exact:true}).waitFor();
     assert.equal(await page.getByRole("button",{name:"系统播放器",exact:true}).count(),0);
     assert.equal(await page.getByRole("region",{name:"会议记录",exact:true}).count(),1);
     assert.equal(await page.getByRole("button",{name:"更多录音操作",exact:true}).count(),0);
@@ -373,6 +373,24 @@ try {
   await page.getByRole("button",{name:"系统播放器",exact:true}).click();
   assert.equal(await page.evaluate(()=>window.__meetingWorkbench.calls.filter(call=>call.command==="meeting_open_audio").length),1);
   await page.close();
+  const imported = await browser.newPage({ viewport: { width: 360, height: 680 } });
+  await imported.goto(`${base}?scenario=import&theme=dark`);
+  const openAudio = imported.getByRole("button", { name: "导入音频", exact: true });
+  await openAudio.press("Enter");
+  await openAudio.waitFor();
+  assert.equal(await imported.evaluate(() => window.__meetingWorkbench.calls.some(call => call.command === "meeting_import_audio")), false);
+  await openAudio.click();
+  await imported.getByRole("heading", { name: "客户访谈", exact: true }).waitFor();
+  await imported.getByRole("button", { name: "开始本地转写" }).click();
+  await imported.getByRole("region", { name: "当前录音" }).getByText("转写已完成", { exact: true }).waitFor();
+  const importCalls = await imported.evaluate(() => window.__meetingWorkbench.calls.filter(call =>
+    ["meeting_import_audio", "meeting_process", "meeting_regenerate_minutes"].includes(call.command)));
+  assert.deepEqual(importCalls.map(({ command }) => command), ["meeting_import_audio", "meeting_process"]);
+  assert.equal(importCalls[0].args.sourcePath, "/isolated-review/客户访谈.wav");
+  assert.equal(Boolean(importCalls[1].args.autoMinutes), false);
+  assert.equal(await imported.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await imported.screenshot({ path: join(output, "imported-audio-narrow.png") });
+  await imported.close();
   const save=await browser.newPage({viewport:{width:1024,height:800}});
   await save.goto(`${base}?scenario=save-error`);
   await save.getByRole("button",{name:"新建录音",exact:true}).click();

@@ -413,6 +413,11 @@ try {
     await catalogOutline.getByRole("checkbox", { name: "启用PPT 提纲" }).check();
     await catalogOutline.getByRole("checkbox", { name: "停用PPT 提纲" }).waitFor();
     await catalogOutline.getByRole("button", { name: "关闭技能详情" }).click();
+    await page.getByRole("button", { name: "查看技能 录音转写 详情" }).click();
+    const transcription = page.getByRole("dialog", { name: "技能详情：录音转写" });
+    await transcription.getByRole("button", { name: "打开会议记录" }).click();
+    await transcription.waitFor({ state: "hidden" });
+    await page.getByText("会议记录已打开").waitFor();
     await page.getByRole("textbox", { name: "搜索技能", exact: true }).fill("会议纪要");
     await page.getByRole("checkbox", { name: "停用会议纪要" }).uncheck();
     await page.getByRole("checkbox", { name: "启用会议纪要" }).check();

@@ -35,7 +35,7 @@ const base: MeetingRecord = {
   autoMinutesTarget: scenario.startsWith("recording") ? minutesTarget : undefined,
 };
 let record = { ...base };
-let records = scenario === "empty" || scenario === "local-only" ? [] : [record];
+let records = ["empty", "local-only", "import"].includes(scenario) ? [] : [record];
 if (scenario === "library-scroll") {
   records = [record, ...Array.from({ length: 39 }, (_, index) => ({
     ...base, id: `review-recording-${index}`, title: `产品评审记录 ${index + 1}`,
@@ -47,6 +47,7 @@ let paused = false;
 let pendingSave = false;
 let job = false;
 let liveCalls = 0;
+let filePickerOpened = false;
 let stopFailures = scenario === "save-error" ? 1 : 0;
 let speechRepaired = scenario !== "recording-retry";
 const calls: { command: string; args: Record<string, unknown> }[] = [];
@@ -68,6 +69,16 @@ Object.assign(window, {
         case "meeting_list": return records;
         case "meeting_get": return record;
         case "meeting_capture_support": return { systemAudio: true };
+        case "filesystem_pick_files": {
+          const files = filePickerOpened ? ["/isolated-review/客户访谈.wav"] : [];
+          filePickerOpened = true;
+          return files;
+        }
+        case "meeting_import_audio": return update({
+          ...base, id: "019a0000-0000-7000-8000-000000000002", title: String(args.title),
+          captureSource: "imported", status: "recorded", transcript: [], transcriptText: undefined,
+          minutes: undefined, live: { processedSamples: 0 },
+        });
         case "meeting_minutes_target": return minutesTarget;
         case "meeting_job_active": return job;
         case "meeting_audio_token": if (scenario === "audio-error") throw new Error("missing audio"); return "fixture-token";
@@ -96,6 +107,10 @@ Object.assign(window, {
           const automatic = args.autoMinutes && record.autoMinutesTarget;
           job = true; update({ status: automatic ? "summarizing" : "transcribing", error: undefined });
           await new Promise(resolve => setTimeout(resolve, 900));
+          if (record.captureSource === "imported") {
+            job = false;
+            return update({ status: "transcribed", transcript: base.transcript, live: { processedSamples: record.recordedSamples } });
+          }
           job = false; return update({ status: automatic ? "completed" : "transcribed", minutes: automatic ? base.minutes ?? "## 会议摘要\n\n短句转写已完成，结束后自动生成纪要。" : record.minutes, error: undefined, minutesStale: false });
         }
         case "meeting_regenerate_minutes": return update({ status: "completed", previousMinutes: record.minutes, minutes: "## 更新后的纪要\n\n已根据校对原文重新整理。", minutesStale: false });

@@ -27,6 +27,7 @@ interface Props {
   pills: React.ReactNode;
   onToast?: (m: string) => void;
   onOpenSource?: (sessionId: string, cwd?: string) => void;
+  onOpenMeetingMinutes?: () => void;
 }
 
 const isWorkflow = (skill: SkillInfo) => skill.name.startsWith("echo-workflow-")
@@ -105,7 +106,7 @@ function RuntimeSkillRow({
  * 内置和插件技能。组织 Skill 也安装在该全局目录下，因此这里不再维护
  * 另一套“来源目录”或市场目录选择状态。
  */
-export function SkillsTab({ pills, onToast, onOpenSource, cwd }: Props) {
+export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, cwd }: Props) {
   const [search, setSearch] = useState("");
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -331,6 +332,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, cwd }: Props) {
       )}
       {detail && <SkillDetailsDialog key={detailKey} title={detail.displayName || detail.name} skill={detail} cwd={cwd}
         workflow={Boolean(cwd && isWorkflow(detail))} onClose={() => setDetailKey(null)}
+        onOpenMeetingMinutes={onOpenMeetingMinutes}
         onToggle={cwd && isWorkflow(detail) ? undefined : toggleSkill} />}
       {dialog}
     </div>

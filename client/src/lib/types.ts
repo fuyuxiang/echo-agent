@@ -825,6 +825,7 @@ export interface RewindPreview {
 
 export interface SlashCommand {
   name: string;
+  displayName?: string;
   description?: string;
   argumentHint?: string;
   source?: string;

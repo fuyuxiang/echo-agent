@@ -1860,6 +1860,8 @@ pub async fn session_fork(
 #[serde(rename_all = "camelCase")]
 pub struct SlashCommand {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -1948,6 +1950,12 @@ fn parse_slash_commands(v: &serde_json::Value) -> Vec<SlashCommand> {
                 .unwrap_or_else(|| "builtin".to_string());
             Some(SlashCommand {
                 name: bounded_text(item.get("name")?.as_str()?.to_string(), 256),
+                display_name: meta
+                    .and_then(|meta| meta.get("displayName"))
+                    .and_then(|value| value.as_str())
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(|value| bounded_text(value.to_owned(), 256)),
                 description: item
                     .get("description")
                     .and_then(|s| s.as_str())
@@ -3786,7 +3794,7 @@ mod tests {
                     "name": "review",
                     "description": "Review changes",
                     "input": { "hint": "optional scope" },
-                    "_meta": { "scope": "project", "path": "/repo/SKILL.md" }
+                    "_meta": { "scope": "project", "path": "/repo/SKILL.md", "displayName": "审查代码" }
                 },
                 {
                     "name": "acme:deploy",
@@ -3809,6 +3817,7 @@ mod tests {
         );
         assert_eq!(commands[0].source.as_deref(), Some("builtin"));
         assert_eq!(commands[1].source.as_deref(), Some("skill:project"));
+        assert_eq!(commands[1].display_name.as_deref(), Some("审查代码"));
         assert_eq!(commands[2].source.as_deref(), Some("plugin:acme"));
         assert_eq!(commands[3].source.as_deref(), Some("workflow:project"));
     }

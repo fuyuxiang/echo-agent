@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::response::sse::{Event, Sse};
 use axum::routing::post;
 use futures_util::stream::{self, StreamExt};
@@ -26,7 +27,7 @@ use echo_agent_sampler::{
 };
 use echo_agent_sampling_types::{
     ConversationItem, ConversationRequest, DoomLoopRecoveryPolicy, INVALID_IMAGE_ERROR_CODE,
-    UserItem,
+    ToolCall, ToolResultItem, ToolSpec, UserItem,
 };
 use echo_agent_test_support::{SseEvent, sse};
 
@@ -231,21 +232,41 @@ async fn submit_emits_started_first_token_channel_completed() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ambiguous_parallel_tools_split_across_chunks_retry_once_with_parallel_disabled() {
+async fn ambiguous_tool_recovery(second_arguments: &str, second_id: &str) -> Vec<SamplingEvent> {
+    let second_arguments = second_arguments.to_owned();
+    let second_id = second_id.to_owned();
     let bodies = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
     let bodies_handler = Arc::clone(&bodies);
     let app = Router::new().route(
         "/v1/chat/completions",
         post(move |axum::Json(body): axum::Json<serde_json::Value>| {
             let bodies = Arc::clone(&bodies_handler);
+            let second_arguments = second_arguments.clone();
+            let second_id = second_id.clone();
             async move {
                 let fallback = body.get("parallel_tool_calls").and_then(|v| v.as_bool());
                 bodies.lock().unwrap().push(body);
-                let events = if fallback == Some(false) {
-                    sse::chat_completion_events("recovered sequentially", "test-model")
-                } else {
-                    let malformed_chunks = [
+                if fallback == Some(false) {
+                    return axum::Json(json!({
+                        "id": "chatcmpl-recovered",
+                        "object": "chat.completion",
+                        "created": 0,
+                        "model": "test-model",
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": "Alternate preamble.",
+                                "tool_calls": [
+                                    {"id": null, "type": "function", "function": {"name": "grep", "arguments": "{\"query\":\"next\"}"}},
+                                    {"id": second_id, "type": "function", "function": {"name": "read_file", "arguments": second_arguments}}
+                                ]
+                            },
+                            "finish_reason": "tool_calls"
+                        }]
+                    })).into_response();
+                }
+                let malformed_chunks = [
                         json!({
                             "id": "chatcmpl-ambiguous",
                             "object": "chat.completion.chunk",
@@ -255,6 +276,7 @@ async fn ambiguous_parallel_tools_split_across_chunks_retry_once_with_parallel_d
                                 "index": 0,
                                 "delta": {
                                     "role": "assistant",
+                                    "content": "Checking the next files. ",
                                     "tool_calls": [
                                         {"index": 0, "id": "call-a", "type": "function", "function": {"name": "grep", "arguments": "{"}}
                                     ]
@@ -292,15 +314,10 @@ async fn ambiguous_parallel_tools_split_across_chunks_retry_once_with_parallel_d
                                 "finish_reason": null
                             }]
                         }),
-                    ];
-                    malformed_chunks
-                        .into_iter()
-                        .map(|chunk| Event::default().data(chunk.to_string()))
-                        .collect()
-                };
-                Sse::new(stream::iter(
-                    events.into_iter().map(Ok::<_, std::convert::Infallible>),
-                ))
+                ];
+                Sse::new(stream::iter(malformed_chunks.into_iter().map(|chunk| {
+                    Ok::<_, std::convert::Infallible>(Event::default().data(chunk.to_string()))
+                }))).into_response()
             }
         }),
     );
@@ -310,28 +327,115 @@ async fn ambiguous_parallel_tools_split_across_chunks_retry_once_with_parallel_d
     cfg.max_retries = Some(0);
     let handle = SamplerActor::spawn(cfg, RetryPolicy::default(), event_tx);
 
-    handle.submit(RequestId::from("req-parallel-fallback"), user_request("hi"));
+    let mut request = user_request("Check the files");
+    let mut previous = ConversationItem::assistant("");
+    let ConversationItem::Assistant(assistant) = &mut previous else {
+        unreachable!()
+    };
+    assistant.tool_calls.push(ToolCall {
+        id: "call-prior".into(),
+        name: "read_file".into(),
+        arguments: r#"{"path":"prior.txt","limit":12}"#.into(),
+    });
+    request.items.extend([
+        previous,
+        ConversationItem::ToolResult(ToolResultItem {
+            tool_call_id: "call-prior".into(),
+            content: "already completed".into(),
+            images: Vec::new(),
+        }),
+    ]);
+    request
+        .tools
+        .extend(["grep", "read_file"].map(|name| ToolSpec {
+            name: name.into(),
+            description: None,
+            parameters: json!({"type":"object"}),
+        }));
+    handle.submit(RequestId::from("req-parallel-fallback"), request);
     let events = drain_until_terminal(&mut event_rx, Duration::from_secs(5)).await;
     server.shutdown();
 
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, SamplingEvent::Retrying { .. }))
-    );
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, SamplingEvent::ToolCallDelta { .. }))
-    );
-    assert!(matches!(
-        events.last(),
-        Some(SamplingEvent::Completed { .. })
-    ));
     let bodies = bodies.lock().unwrap();
     assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0].get("stream"), Some(&json!(true)));
+    assert_ne!(bodies[1].get("stream"), Some(&json!(true)));
     assert_eq!(bodies[0].get("parallel_tool_calls"), None);
     assert_eq!(bodies[1].get("parallel_tool_calls"), Some(&json!(false)));
+    assert_eq!(bodies[0]["messages"], bodies[1]["messages"]);
+    assert!(
+        bodies[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| {
+                message["role"] == "tool" && message["tool_call_id"] == "call-prior"
+            })
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|ev| matches!(ev, SamplingEvent::Retrying { .. }))
+            .count(),
+        1
+    );
+    let displayed: String = events
+        .iter()
+        .filter_map(|event| match event {
+            SamplingEvent::ChannelToken {
+                channel: SamplingChannel::Text,
+                text,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(displayed, "Checking the next files. ");
+    events
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ambiguous_tool_stream_recovers_after_text_with_fresh_complete_calls() {
+    let events = ambiguous_tool_recovery(r#"{"path":"next.txt"}"#, "call-recovered").await;
+    let Some(SamplingEvent::Completed {
+        response, metrics, ..
+    }) = events.last()
+    else {
+        panic!("expected recovered completion, got {:?}", events.last());
+    };
+    let assistant = response.assistant().unwrap();
+    assert_eq!(assistant.content.as_ref(), "Checking the next files. ");
+    assert_eq!(response.message_chunks_emitted, 1);
+    assert_eq!(metrics.attempts, 2);
+    let published: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            SamplingEvent::ToolCallDelta { id, .. } => id.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(assistant.tool_calls.len(), 2);
+    assert!(assistant.tool_calls[0].id.starts_with("call_"));
+    assert_eq!(
+        published,
+        [assistant.tool_calls[0].id.as_ref(), "call-recovered"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ambiguous_tool_recovery_rejects_an_entire_batch_that_repeats_a_prior_operation() {
+    for (args, id) in [
+        (r#"{"limit":12,"path":"prior.txt"}"#, "call-new-id"),
+        (r#"{"path":"next.txt"}"#, "call-prior"),
+    ] {
+        let events = ambiguous_tool_recovery(args, id).await;
+        assert!(
+            events
+                .iter()
+                .all(|event| !matches!(event, SamplingEvent::ToolCallDelta { .. }))
+        );
+        assert!(matches!(events.last(), Some(SamplingEvent::Failed { .. })));
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -99,8 +99,11 @@ export const SlashCommands = forwardRef<SlashCommandsHandle, SlashCommandsProps>
       (c) =>
         !q ||
         c.name.toLowerCase().includes(q) ||
+        c.displayName?.toLowerCase().includes(q) ||
         (c.description ?? "").toLowerCase().includes(q),
     );
+    const exact = q ? m.findIndex(c => c.displayName?.toLowerCase() === q || c.name.toLowerCase() === q) : -1;
+    if (exact > 0) m.unshift(...m.splice(exact, 1));
     return { visible: true, query: q, matches: m.slice(0, SLASH_COMMAND_PAGE_SIZE) };
   }, [commands, dismissedToken, token, tokenKey]);
 
@@ -143,7 +146,8 @@ export const SlashCommands = forwardRef<SlashCommandsHandle, SlashCommandsProps>
               onClick={() => onPick(`/${cmd.name}`)}
               onMouseEnter={() => setActiveIdx(idx)}
             >
-              <span className="slash-commands__name">/{cmd.name}</span>
+              <span className="slash-commands__name">{cmd.displayName || `/${cmd.name}`}</span>
+              {cmd.displayName && <span className="slash-commands__hint">/{cmd.name}</span>}
               {cmd.description && (
                 <span className="slash-commands__desc">{cmd.description}</span>
               )}

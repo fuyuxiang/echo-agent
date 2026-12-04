@@ -142,8 +142,10 @@ async function checkInstalledSpeech(app, manifest) {
   // A nonzero sample exercises inference instead of the silence fast path.
   pcm.writeInt16LE(1, 8);
   const worker = join(appDirectory, process.platform === "win32" ? "echo-meeting-speech.exe" : "echo-meeting-speech");
+  // The host budgets 90 seconds for startup and 60 seconds for inference.
+  // This synchronous installer check covers both phases.
   const result = spawnSync(worker, [], {
-    cwd: models, input: pcm, encoding: "utf8", timeout: 90_000, windowsHide: true,
+    cwd: models, input: pcm, encoding: "utf8", timeout: 150_000, windowsHide: true,
   });
   if (result.error || result.status !== 0) {
     throw new Error(`安装包语音进程无法运行：${result.error ?? (result.stderr || result.signal || result.status)}`);

@@ -8,6 +8,7 @@ import { builtinSkill, builtinSkillIcon, capabilityGroups } from "@/lib/builtin-
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import type { SkillInfo } from "@/lib/types";
 import { OrganizationDetailDialog } from "../../organization/OrganizationDetailDialog";
+import { Button } from "../../Button";
 import { ResourceIcon } from "../../ResourceList";
 import { CapabilityError } from "../shared/CapabilityPage";
 import { SkillCapabilityStatus } from "./SkillCapabilityStatus";
@@ -52,7 +53,7 @@ function previewBody(raw: string, title: string): string | null {
   return (duplicateTitle ? body.slice(title.length + 2).trimStart() : body) || null;
 }
 
-export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogError, onRetryCatalog, onClose, onToggle, workflow }: {
+export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogError, onRetryCatalog, onClose, onToggle, onOpenMeetingMinutes, workflow }: {
   title: string;
   skill?: SkillInfo;
   cwd?: string;
@@ -61,6 +62,7 @@ export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogE
   onRetryCatalog?: () => void;
   onClose: () => void;
   onToggle?: (skill: SkillInfo, enabled: boolean) => Promise<void>;
+  onOpenMeetingMinutes?: () => void;
   workflow?: boolean;
 }) {
   const [preview, setPreview] = useState<{ body?: string | null; error?: string }>({});
@@ -101,6 +103,8 @@ export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogE
     panelClassName="capability-skill-dialog" summary={skill?.description}
     titleAction={skill && <div className="capability-skill-toggle"><SkillToggle skill={skill} busy={busy}
       onChange={onToggle ? enabled => void toggle(enabled) : undefined} /></div>}
+    footer={packaged && skill?.name === "echo-audio-transcription" && onOpenMeetingMinutes &&
+      <Button variant="primary" onClick={() => { onClose(); onOpenMeetingMinutes(); }}>打开会议记录</Button>}
     onClose={onClose}>
     {catalogLoading && !skill && <p role="status">正在查找技能…</p>}
     {catalogError && onRetryCatalog && <CapabilityError onRetry={onRetryCatalog}>{catalogError}</CapabilityError>}

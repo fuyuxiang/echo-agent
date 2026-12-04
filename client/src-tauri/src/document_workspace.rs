@@ -427,6 +427,7 @@ pub(crate) async fn publish_for_session(
         workbook: None,
         slides: None,
         document: Some(value.document.clone()),
+        pdf_pages: None,
     };
     let temp = tempfile::Builder::new()
         .prefix(".echo-document-")
@@ -537,6 +538,7 @@ async fn import_for_session(
             workbook: None,
             slides: None,
             document: Some(document),
+            pdf_pages: None,
         },
         &destination,
         session,
@@ -656,6 +658,7 @@ pub async fn document_workspace_export(
         workbook: None,
         slides: None,
         document: Some(value.document),
+        pdf_pages: None,
     };
     let receipt = if opened.source_missing || recovered_copy == Some(true) {
         crate::document_export::export_recovered_for_session(

@@ -10,6 +10,8 @@ use tauri::{AppHandle, Manager};
 use tokio::io::AsyncWriteExt;
 
 const MAX_MARKDOWN_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PDF_SOURCES: usize = 32;
+const MAX_COPIED_PDF_PAGES: u32 = 1000;
 const EDITABLE_SOURCE_WARNING: &str =
     "Word 文件已保存，应用内编辑稿未能保存。可在 Word 中继续编辑。";
 const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -38,6 +40,19 @@ pub struct DocumentExportRequest {
     pub(crate) slides: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) document: Option<serde_json::Value>,
+    // Only the task-scoped Office service may supply file inputs. The ordinary
+    // document_export IPC can still export supplied content and never reads
+    // paths embedded in its request.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub(crate) pdf_pages: Option<Vec<PdfPageSource>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PdfPageSource {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<Vec<[u32; 2]>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -312,6 +327,20 @@ pub(crate) fn validate_request(request: &DocumentExportRequest) -> Result<(), St
     if !valid_format(&request.format) {
         return Err("不支持的导出格式".into());
     }
+    if request.title.chars().count() > 160 {
+        return Err("文档标题过长".into());
+    }
+    if let Some(sources) = &request.pdf_pages {
+        if request.format != "pdf"
+            || !request.markdown.trim().is_empty()
+            || request.document.is_some()
+            || request.workbook.is_some()
+            || request.slides.is_some()
+        {
+            return Err("pdfPages 仅用于复制 PDF 页面，不能与其他文档内容一起使用".into());
+        }
+        return validate_pdf_page_sources(sources);
+    }
     let structured =
         request.workbook.is_some() || request.slides.is_some() || request.document.is_some();
     if let Some(document) = &request.document {
@@ -343,8 +372,29 @@ pub(crate) fn validate_request(request: &DocumentExportRequest) -> Result<(), St
             "workbook 仅用于 xlsx，slides 仅用于 pptx；结构化内容与 markdown 只能选择一种".into(),
         );
     }
-    if request.title.chars().count() > 160 {
-        return Err("文档标题过长".into());
+    Ok(())
+}
+
+fn validate_pdf_page_sources(sources: &[PdfPageSource]) -> Result<(), String> {
+    if sources.is_empty() || sources.len() > MAX_PDF_SOURCES {
+        return Err(format!("请提供 1–{MAX_PDF_SOURCES} 个 PDF 来源"));
+    }
+    let mut selected_pages = 0u32;
+    for source in sources {
+        if let Some(ranges) = &source.pages {
+            if ranges.is_empty() || ranges.len() > MAX_COPIED_PDF_PAGES as usize {
+                return Err("页码范围不能为空，也不能超过 1000 段".into());
+            }
+            for &[first, last] in ranges {
+                if first == 0 || last < first {
+                    return Err("请使用从 1 开始的物理页码，末页不得早于起始页".into());
+                }
+                selected_pages = selected_pages.saturating_add(last - first + 1);
+                if selected_pages > MAX_COPIED_PDF_PAGES {
+                    return Err(format!("单个 PDF 成果最多包含 {MAX_COPIED_PDF_PAGES} 页"));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -785,6 +835,7 @@ mod tests {
             workbook: None,
             slides: None,
             document: Some(document),
+            pdf_pages: None,
         })
         .unwrap();
     }

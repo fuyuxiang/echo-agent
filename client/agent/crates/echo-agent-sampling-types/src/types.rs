@@ -537,7 +537,7 @@ pub struct ChatResponseMessage {
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct ToolCallResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
     #[serde(default, rename = "type")]
     pub kind: String,

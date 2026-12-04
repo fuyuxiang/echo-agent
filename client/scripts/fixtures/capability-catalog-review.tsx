@@ -98,7 +98,8 @@ function CatalogReview() {
   const [toast, setToast] = useState<string | null>(null);
   const tab = section === "技能" ? "skills" : section === "连接器" ? "connectors" : "experts";
   return <CapabilitySection active={section} onNavigate={setSection}>
-    <ExpertsPanel cwd="/review/project" initialTab={tab} hideNavigation onToast={setToast} onGoHome={() => {
+    <ExpertsPanel cwd="/review/project" initialTab={tab} hideNavigation onToast={setToast}
+      onOpenMeetingMinutes={() => setToast("会议记录已打开")} onGoHome={() => {
       const app = window as typeof window & { reviewExpertUses: number; reviewExpertPrompt: string };
       app.reviewExpertUses += 1;
       app.reviewExpertPrompt = usePendingExpertStore.getState().expert?.quickPrompt ?? "";

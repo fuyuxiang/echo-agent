@@ -2065,23 +2065,7 @@ impl SamplingClient {
     /// Returns the stream and any model metadata extracted from response headers.
     pub async fn conversation_stream(
         &self,
-        request: ConversationRequest,
-    ) -> Result<(
-        BoxStream<'static, Result<ChatCompletionChunk>>,
-        Option<ResponseModelMetadata>,
-    )> {
-        self.conversation_stream_with_parallel_tool_calls(request, None)
-            .await
-    }
-
-    /// Chat Completions stream with a request-local parallel tool-call policy.
-    /// Used only for safe recovery from providers whose streamed tool indices
-    /// are ambiguous; the caller's conversation and global defaults stay
-    /// unchanged.
-    pub(crate) async fn conversation_stream_with_parallel_tool_calls(
-        &self,
         mut request: ConversationRequest,
-        parallel_tool_calls: Option<bool>,
     ) -> Result<(
         BoxStream<'static, Result<ChatCompletionChunk>>,
         Option<ResponseModelMetadata>,
@@ -2090,7 +2074,6 @@ impl SamplingClient {
 
         let trace = request.trace.take();
         let mut chat_request: ChatCompletionRequest = request.into();
-        chat_request.parallel_tool_calls = parallel_tool_calls;
         if let Some(trace) = trace {
             chat_request.trace = Some(trace);
         }
@@ -2103,12 +2086,22 @@ impl SamplingClient {
     /// Converts the `ConversationRequest` to `ChatCompletionRequest` internally.
     pub async fn conversation(
         &self,
+        request: ConversationRequest,
+    ) -> Result<ChatCompletionResponse> {
+        self.conversation_with_parallel_tool_calls(request, None)
+            .await
+    }
+
+    pub(crate) async fn conversation_with_parallel_tool_calls(
+        &self,
         mut request: ConversationRequest,
+        parallel_tool_calls: Option<bool>,
     ) -> Result<ChatCompletionResponse> {
         self.apply_conversation_defaults(&mut request)?;
 
         let trace = request.trace.take();
         let mut chat_request: ChatCompletionRequest = request.into();
+        chat_request.parallel_tool_calls = parallel_tool_calls;
         if let Some(trace) = trace {
             chat_request.trace = Some(trace);
         }
