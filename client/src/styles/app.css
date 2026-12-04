@@ -78,7 +78,7 @@
 .main-page-controls .main-topbar__btn {
   -webkit-app-region: no-drag;
 }
-.app--macos .app__body--collapsed .main-page-controls {
+.app--macos .app__body--collapsed:not(:has(> .window-sidebar-navigation)) .main-page-controls {
   /* 三个红绿灯总宽约 70px,左侧留 84px */
   padding-left: 84px;
   padding-top: 12px;
@@ -4936,7 +4936,7 @@ button.diff__path {
 .app--macos .sidebar__toolbar {
   padding-left: 84px;
 }
-.app--macos .app__body--collapsed .main-topbar {
+.app--macos .app__body--collapsed:not(:has(> .window-sidebar-navigation)) .main-topbar {
   /* 三个红绿灯总宽约 70px,左侧留 84px */
   padding-left: 84px;
 }
@@ -6170,10 +6170,7 @@ button.diff__path {
 
 /* ===== 项目详情页（图3-6） ===== */
 .pd-page { height: 100%; display: flex; flex-direction: column; min-height: 0; background: transparent; }
-.pd-topbar { display: flex; align-items: center; gap: 12px; padding: 14px 24px; flex-shrink: 0; }
 .pd-crumb { display: flex; align-items: center; gap: 8px; font-size: 0.875rem; color: var(--echo-text-medium); }
-.pd-crumb__link { border: none; background: none; font: inherit; color: inherit; cursor: pointer; padding: 0; }
-.pd-crumb__link:hover { text-decoration: underline; }
 .pd-crumb__sep { color: var(--echo-text-tertiary); }
 .pd-crumb__name { color: var(--echo-text-strong); font-weight: 600; }
 .pd-body { flex: 1; min-height: 0; display: flex; }

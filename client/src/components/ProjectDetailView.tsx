@@ -20,7 +20,7 @@ import { useOrgSessionStore } from "@/stores/org-session-store";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
 import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, projectCollaborationCapabilities, PROJECT_DELETED_MESSAGE, teamProjectRequest, teamProjectUpload, type TeamProjectSnapshot, type TeamProjectOperation, type StartTeamWork, type OpenTeamExecution, type ProjectConversationSettings } from "@/lib/team-project-client";
 import { findModelDisplayName } from "@/lib/model-presentation";
-import { PageToolbar } from "./PageToolbar";
+import { Button } from "./Button";
 import { useSessionsStore } from "@/stores/sessions-store";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -38,7 +38,7 @@ import {
 } from "./project-picker";
 import { Composer } from "./Composer";
 import { type ModelOption } from "./ModelSelector";
-import { FolderIcon } from "@/foundation/components/Icon/icons";
+import { ChevronLeftIcon, FolderIcon } from "@/foundation/components/Icon/icons";
 import { useAppDialog } from "./AppDialog";
 import type { AgentEntry } from "@/lib/types";
 import type { SlashCommandInvocation } from "@/lib/slash-commands";
@@ -700,8 +700,10 @@ export function ProjectDetailView({
 
   return (
     <div className="pd-page project-workspace">
-      <PageToolbar className="pd-topbar"><button type="button" className="pd-crumb__link" onClick={onBack}>我的工作空间</button></PageToolbar>
-      <div className="project-surface-heading">
+      <header className="project-surface-heading">
+        <Button variant="ghost" size="compact" className="project-surface-heading__back" aria-label="返回项目列表" onClick={onBack}>
+          <ChevronLeftIcon size="md" aria-hidden="true" />项目
+        </Button>
         <div className="project-surface-heading__title"><h1>{workspace.snapshot?.name ?? live.name}</h1>
           <p>{sharedId ? "已共享" : "仅自己可见"}{useChatTab && ` · ${chatSharedId ? "组织讨论" : "本机讨论"}`}</p>
         </div>
@@ -717,7 +719,7 @@ export function ProjectDetailView({
           <button type="button" className="pd-btn project-details-trigger" onClick={toggleContext} aria-label={useChatTab ? undefined : contextOpen ? "收起项目上下文" : "展开项目上下文"} aria-pressed={contextOpen}><PanelRight size={16} />项目详情</button>
           <button type="button" className="pd-btn pd-btn--ghost" aria-label="项目设置" disabled={!!settingsProjectId && !workspace.snapshot} onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button>
         </div>
-      </div>
+      </header>
       <div className={`pd-body project-unified-body project-workspace-body${contextOpen ? "" : " project-workspace-body--wide"}${useChatTab ? " project-conversation-shell" : ""}`}>
         <nav className="project-view-tabs" aria-label="项目视图">
           <button type="button" className={useChatTab ? "project-view-tabs__item project-view-tabs__item--active" : "project-view-tabs__item"} aria-current={useChatTab ? "page" : undefined} onClick={() => {

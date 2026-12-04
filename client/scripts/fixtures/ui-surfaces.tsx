@@ -994,11 +994,11 @@ function HomeReviewFixture() {
   </SidebarLayoutContext.Provider></div>;
 }
 
-function ManagementReviewFixture({ surface }: { surface: string }) {
+function ManagementReviewFixture({ surface, children }: { surface: string; children?: React.ReactNode }) {
   const layout = useAppSidebarLayout();
   const [backgroundSettingsOpen, setBackgroundSettingsOpen] = useState(false);
-  useEffect(() => { layout.setCollapsed(query.get("collapsed") === "1"); }, []);
-  const label = surface === "resource-groups" ? "专家团" : surface === "projects" ? "项目" : surface === "organization-shell" ? "组织" : surface === "management-experts" ? "专家·技能·连接器" : surface === "management-knowledge" ? "知识库" : surface === "management-meetings" ? "录音转写" : "自动化";
+  useEffect(() => { layout.setCollapsed(surface === "collapsed-project" || query.get("collapsed") === "1"); }, [surface, layout.setCollapsed]);
+  const label = surface === "resource-groups" ? "专家团" : (surface === "projects" || surface === "collapsed-project") ? "项目" : surface === "organization-shell" ? "组织" : surface === "management-experts" ? "专家·技能·连接器" : surface === "management-knowledge" ? "知识库" : surface === "management-meetings" ? "录音转写" : "自动化";
   return <div className={`app${query.get("platform") === "mac" ? " app--macos" : ""}`}><SidebarLayoutContext.Provider value={layout.context}>
     <ReviewWindowChrome />
     <div ref={layout.bodyRef} style={layout.style} className={"app__body" + (layout.collapsed ? " app__body--collapsed" : "") + (layout.resizing ? " app__body--sidebar-resizing" : "")}>
@@ -1006,7 +1006,7 @@ function ManagementReviewFixture({ surface }: { surface: string }) {
       <SidebarResizeHandle layout={layout} />
       <main className="app__main">
         <PageChromeProvider macOS={query.get("platform") === "mac"} sidebarCollapsed={layout.collapsed} onToggleSidebar={() => layout.setCollapsed(false)} onNewTask={() => {}}>
-          {surface === "resource-groups" ? <GroupWorkspace cwd="/review/EchoAgent" models={[]} workspaces={[]} onToast={() => {}} onOpenSettings={() => {}} /> : <PlaceholderPage label={label} cwd="/review/EchoAgent" onOpenAutomationSettings={(section) => { if (section === "general") setBackgroundSettingsOpen(true); }} onStartOrganizationConversation={() => {}} onStartOrganizationExpert={agent => orgExpertCalls.push({ command: "summon", name: agent.name })} />}
+          {children ?? (surface === "resource-groups" ? <GroupWorkspace cwd="/review/EchoAgent" models={[]} workspaces={[]} onToast={() => {}} onOpenSettings={() => {}} /> : <PlaceholderPage label={label} cwd="/review/EchoAgent" onOpenAutomationSettings={(section) => { if (section === "general") setBackgroundSettingsOpen(true); }} onStartOrganizationConversation={() => {}} onStartOrganizationExpert={agent => orgExpertCalls.push({ command: "summon", name: agent.name })} />)}
         </PageChromeProvider>
       </main>
     </div>
@@ -1038,18 +1038,21 @@ function Fixture() {
     <AutomationPanel cwd="/review/EchoAgent" navigation={automationNotificationSequence
       ? { kind: "task", automationId: "review-notified-task", sequence: automationNotificationSequence } : undefined} />
   </div>;
-  if (surface === "collapsed-project" || surface === "collapsed-capabilities") {
+  if (surface === "collapsed-project") {
     const project = {
       id: "review-project", name: "SKILL安装", createdAt: new Date().toISOString(),
       connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [], conversations: [],
     };
+    return <ManagementReviewFixture surface={surface}>
+      <ProjectDetailView project={project} onBack={() => {}} picker={{ options: { connectors: [], experts: [], skills: [] }, loading: false, error: null }} />
+    </ManagementReviewFixture>;
+  }
+  if (surface === "collapsed-capabilities") {
     return <div className={`app${query.get("platform") === "mac" ? " app--macos" : ""}`}>
       <div className="app__body app__body--collapsed">
         <main className="app__main">
           <PageChromeProvider macOS={query.get("platform") === "mac"} sidebarCollapsed onToggleSidebar={() => {}} onNewTask={() => {}}>
-          {surface === "collapsed-project"
-            ? <ProjectDetailView project={project} onBack={() => {}} picker={{ options: { connectors: [], experts: [], skills: [] }, loading: false, error: null }} />
-            : <PlaceholderPage label="专家·技能·连接器" />}
+            <PlaceholderPage label="专家·技能·连接器" />
           </PageChromeProvider>
         </main>
       </div>

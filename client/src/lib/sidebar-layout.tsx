@@ -1,4 +1,5 @@
 import { createContext, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type SetStateAction } from "react";
+import { IS_MACOS } from "./platform";
 
 export const SIDEBAR_DEFAULT_WIDTH = 248;
 export const SIDEBAR_MIN_WIDTH = 240;
@@ -63,6 +64,8 @@ export function useAppSidebarLayout() {
   const bounds = sidebarBounds(containerWidth, panelMinimum);
   const collapsed = requestedCollapsed || bounds.mustCollapse;
   const width = Math.min(bounds.maxWidth, clampWidth(previewWidth ?? preferredWidth));
+  const railWidth = IS_MACOS ? 88 : 56;
+  const occupiedWidth = collapsed ? (windowNavigationMounted ? railWidth : 0) : width;
   const restoreMaxWidth = sidebarBounds(containerWidth, 0).maxWidth;
   const snapshot = useRef({ collapsed, mustCollapse: bounds.mustCollapse });
   snapshot.current = { collapsed, mustCollapse: bounds.mustCollapse };
@@ -96,15 +99,19 @@ export function useAppSidebarLayout() {
   }, []);
 
   useLayoutEffect(() => {
-    if (collapsed && bodyRef.current?.querySelector(".sidebar")?.contains(document.activeElement)) {
-      const restore = bodyRef.current.querySelector<HTMLElement>('button[aria-label="展开侧边栏"]')
-        ?? bodyRef.current.querySelector<HTMLElement>("[data-sidebar-resize]");
+    const body = bodyRef.current;
+    if (!body) return;
+    const hiddenSelector = windowNavigationMounted ? ".sidebar__content, .sidebar__batch-bar" : ".sidebar";
+    const hiddenFocused = document.activeElement?.closest(hiddenSelector);
+    if (collapsed && hiddenFocused && body.contains(hiddenFocused)) {
+      const restore = body.querySelector<HTMLElement>('button[aria-label="展开侧边栏"]')
+        ?? body.querySelector<HTMLElement>("[data-sidebar-resize]");
       restore?.focus({ preventScroll: true });
     } else if (!collapsed && expandFocusRef.current) {
-      bodyRef.current?.querySelector<HTMLElement>('button[aria-label="收起侧边栏"]')?.focus({ preventScroll: true });
+      body.querySelector<HTMLElement>('button[aria-label="收起侧边栏"]')?.focus({ preventScroll: true });
       expandFocusRef.current = false;
     }
-  }, [collapsed]);
+  }, [collapsed, windowNavigationMounted]);
 
   const commitWidth = useCallback((value: number) => {
     if (!Number.isFinite(value)) return;
@@ -122,15 +129,15 @@ export function useAppSidebarLayout() {
 
   const panelMaxWidth = Math.max(
     panelMinimum || 280,
-    containerWidth - (collapsed ? 0 : width) - Math.min(MAIN_CONTENT_MIN_WIDTH, Math.max(240, containerWidth - 280)),
+    containerWidth - occupiedWidth - Math.min(MAIN_CONTENT_MIN_WIDTH, Math.max(240, containerWidth - 280)),
   );
   const expandSidebar = useCallback(() => setCollapsed(false), [setCollapsed]);
   const toggleSidebar = useCallback(() => setCollapsed(value => !value), [setCollapsed]);
   const context = useMemo(() => ({ panelMaxWidth, registerPanel, collapsed, resizing, expandSidebar, toggleSidebar, windowNavigationMounted, setWindowNavigationMounted }),
     [panelMaxWidth, registerPanel, collapsed, resizing, expandSidebar, toggleSidebar, windowNavigationMounted]);
   return {
-    bodyRef, context, collapsed, setCollapsed, width, preferredWidth,
+    bodyRef, context, collapsed, setCollapsed, width, occupiedWidth, preferredWidth,
     maxWidth: bounds.maxWidth, restoreMaxWidth, commitWidth, setPreviewWidth, resizing, setResizing,
-    style: { "--app-sidebar-width": `${width}px` } as CSSProperties,
+    style: { "--app-sidebar-width": `${width}px`, "--window-sidebar-rail-width": `${railWidth}px` } as CSSProperties,
   };
 }

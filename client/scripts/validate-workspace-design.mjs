@@ -45,7 +45,7 @@ try {
         main:document.querySelector(".app__main")?.getBoundingClientRect().toJSON(),
         dialogs:[...document.querySelectorAll('[aria-modal="true"]')].map(e=>e.getBoundingClientRect().toJSON()),
         headings:[...document.querySelectorAll("h1,h2")].filter(e=>e.getBoundingClientRect().height>0).map(e=>({text:e.textContent,size:getComputedStyle(e).fontSize})),
-        headerControls:[...document.querySelectorAll(".capability-page__header button,.capability-page__header input,.settings-modal__toolbar button,.meeting-workbench__toolbar button,.session-header button")]
+        headerControls:[...document.querySelectorAll(".capability-page__header button,.capability-page__header input,.settings-modal__toolbar button,.meeting-workbench__toolbar button,.meeting-workbench__actions button,.meeting-library__toggle,.session-header button")]
           .filter(e=>e.checkVisibility()).map(e=>{
             const r=e.getBoundingClientRect();
             return {label:e.getAttribute("aria-label") || e.textContent,reachable:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),...r.toJSON()};

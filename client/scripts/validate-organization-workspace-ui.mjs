@@ -34,6 +34,7 @@ try {
     },{font,sidebar});
     await page.goto(`${base}&orgState=many&orgExperts=1&theme=${theme}&collapsed=${collapsed?1:0}`);
     await page.locator('.org-resource-results').waitFor();
+    assert.equal(await page.locator('.org-workspace .management-toolbar').count(),0);
     await page.addStyleTag({content:`html {font-size:${16*font/13}px!important}`});
     const screenshotSuffix=`${width}-${height}-${theme}-${font}-${sidebar}-${collapsed?'collapsed':'expanded'}`;
     for(const [tab,label] of [['overview','概览'],['memories','经验'],['documents','文档'],['skills','Skill'],['experts','专家']]){
@@ -48,7 +49,7 @@ try {
           const rect=el.getBoundingClientRect(),style=getComputedStyle(el);
           return rect.width>0&&rect.height>0&&style.position!=='fixed'&&(rect.right>viewport.right+2||rect.left<viewport.left-2);
         }).map(el=>el.className).slice(0,10);
-        const unreachableControls=[...root.querySelectorAll('.org-account-trigger,.org-workspace__page-actions button,.org-resource-filters input,.org-resource-filters select,.org-resource-filters button,.org-resource-pagination button,.org-resource-pagination select')].filter(el=>{
+        const unreachableControls=[...root.querySelectorAll('.org-workspace__page-actions button,.org-resource-filters input,.org-resource-filters select,.org-resource-filters button,.org-resource-pagination button,.org-resource-pagination select')].filter(el=>{
           if(!el.checkVisibility())return false;
           const rect=el.getBoundingClientRect();
           return rect.top<viewport.top-1||rect.bottom>viewport.bottom+1||!el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
@@ -87,6 +88,19 @@ try {
       }
       evidence.push({width,height,theme,font,sidebar,collapsed,tab,...geometry});
     }
+    const account=page.locator('.sidebar__footer').getByRole('button',{name:'组织账号：界面检查',exact:true});
+    const before=await page.locator('.org-workspace').boundingBox();
+    const triggerBounds=await account.boundingBox();
+    await account.click();
+    const accountMenu=page.getByRole('menu',{name:'组织账号',exact:true});
+    await accountMenu.getByText('组织知识已启用',{exact:true}).waitFor();
+    await page.waitForFunction(()=>document.querySelector('.sidebar-account-menu')?.dataset.placement==='top');
+    const menuBounds=await accountMenu.boundingBox();
+    assert(menuBounds&&triggerBounds&&menuBounds.y+menuBounds.height<triggerBounds.y,`${screenshotSuffix}: account menu should open above its trigger`);
+    assert.deepEqual(await page.locator('.org-workspace').boundingBox(),before,`${screenshotSuffix}: account menu shifted the workspace`);
+    await page.screenshot({path:join(output,`account-${screenshotSuffix}.png`)});
+    await page.keyboard.press('Escape');
+    assert(await account.evaluate(el=>el===document.activeElement));
     console.log(`Organization layouts passed: ${screenshotSuffix}`);
     await page.close();
   }
@@ -153,9 +167,12 @@ try {
   await page.keyboard.press('Escape');
   assert(await page.getByRole('button',{name:/更多文档操作/}).first().evaluate(el=>el===document.activeElement));
   console.log('interaction: logout');
-  await page.getByRole('button',{name:'组织账号：界面检查',exact:true}).click();
+  const accountFooter=page.locator('.sidebar__footer');
+  await accountFooter.getByRole('button',{name:'组织账号：界面检查',exact:true}).click();
   await page.getByRole('menuitem',{name:'退出登录',exact:true}).click();
   await page.getByRole('heading',{name:'连接组织',exact:true}).waitFor();
+  assert(await accountFooter.getByRole('button',{name:'连接组织',exact:true}).isVisible());
+  assert.equal(await page.locator('.management-toolbar').count(),0);
   await page.goto(`${base}&orgError=1`);
   await page.getByRole('alert').waitFor();
   assert.equal(await page.getByRole('button',{name:'刷新',exact:true}).count(),0);

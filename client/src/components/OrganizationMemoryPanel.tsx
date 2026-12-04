@@ -16,11 +16,9 @@ import {
   FolderUp,
   Loader2,
   LockKeyhole,
-  LogOut,
   RefreshCw,
   History,
   PackageOpen,
-  UserRound,
   Trash2,
   X,
   XCircle,
@@ -32,7 +30,6 @@ import {
   orgFetchDocument,
   orgListScopes,
   orgLogin,
-  orgLogout,
   orgPreviewDocument,
   orgRemoveOwnSubmission,
   orgScanDocumentFolder,
@@ -57,12 +54,11 @@ import {
   type MemoryPromotion,
   type Submission,
 } from "@/lib/org-client";
-import { organizationSessionBoundary, useOrgSessionStore } from "@/stores/org-session-store";
+import { organizationKnowledgeStatus, organizationSessionBoundary, useOrgSessionStore } from "@/stores/org-session-store";
 import { filesystemPickDirectory, filesystemPickFiles } from "@/lib/agent-client";
 import { FilePreview } from "./FilePreview";
 import { Button } from "./Button";
 import organizationHeroImg from "@/assets/organization-hero.png";
-import { ManagementToolbar } from "./PageToolbar";
 import { ActionMenu } from "./ActionMenu";
 import { useOrganizationLibrary } from "./organization/use-organization-library";
 import { useModalFocus } from "@/lib/use-modal-focus";
@@ -264,6 +260,7 @@ export function OrganizationMemoryPanel({
   const mirroredSession = useOrgSessionStore((state) => state.session);
   const sessionBoundary = useOrgSessionStore((state) => state.boundaryRevision);
   const mirrorOrgSession = useOrgSessionStore((state) => state.setSession);
+  const loggingOut = useOrgSessionStore((state) => state.loggingOut);
   const [loading, setLoading] = useState(true);
   const [busy, updateBusy] = useState(false);
   const busyRef = useRef(false);
@@ -358,7 +355,12 @@ export function OrganizationMemoryPanel({
   }, [library.clear, setBusy]);
 
   useEffect(() => {
-    if (mirroredSession) setSession(mirroredSession);
+    if (!mirroredSession) return;
+    setSession(mirroredSession);
+    if (!mirroredSession.loggedIn) {
+      if (mirroredSession.serverUrl) setServerUrl(mirroredSession.serverUrl);
+      if (mirroredSession.username) setUsername(mirroredSession.username);
+    }
   }, [mirroredSession]);
 
   const loadWorkspace = useCallback((force = false): Promise<void> => {
@@ -416,6 +418,10 @@ export function OrganizationMemoryPanel({
   }, []);
 
   useEffect(() => {
+    if (useOrgSessionStore.getState().loggingOut) {
+      setLoading(false);
+      return;
+    }
     let alive = true;
     const boundary = currentBoundary();
     orgSession()
@@ -488,7 +494,7 @@ export function OrganizationMemoryPanel({
   const handleLogin = async (event: React.FormEvent) => {
     event.preventDefault();
     const boundary = currentBoundary();
-    if (busyRef.current) return;
+    if (busyRef.current || useOrgSessionStore.getState().loggingOut) return;
     setBusy(true);
     setError(null);
     try {
@@ -538,29 +544,6 @@ export function OrganizationMemoryPanel({
     setSession(signedOutSession);
     mirrorOrgSession(signedOutSession);
     clearWorkspace();
-  };
-
-  const handleLogout = async () => {
-    if (busyRef.current) return;
-    setBusy(true);
-    setError(null);
-    // Hide the previous user's workspace immediately. Native logout clears its
-    // local session before making a short best-effort server revocation call.
-    resetWorkspace({
-      loggedIn: false,
-      serverUrl: serverUrl.trim() || undefined,
-      username: username.trim() || session?.user?.username,
-      requiresReauthentication: false,
-    });
-    const boundary = currentBoundary();
-    setBusy(true);
-    try {
-      await orgLogout();
-    } catch (reason) {
-      if (isCurrentBoundary(boundary)) setError(String(reason));
-    } finally {
-      if (isCurrentBoundary(boundary)) setBusy(false);
-    }
   };
 
   const documentUploadFolder = (scopeId: string) => pages.documents.supportsFolders && queries.documents.scopeId === scopeId
@@ -1019,7 +1002,6 @@ export function OrganizationMemoryPanel({
   if (loading) {
     return (
       <section className="management-workspace organization-loading" aria-label="组织">
-        <ManagementToolbar title="组织" />
         <div className="organization-loading__status" role="status">
           <Loader2 className="org-memory__spin" size={20} aria-hidden="true" />
           <span>正在连接组织服务…</span>
@@ -1031,7 +1013,6 @@ export function OrganizationMemoryPanel({
   if (!session?.loggedIn) {
     return (
       <section className="management-workspace" aria-label="组织">
-        <ManagementToolbar title="组织" />
         <div className="org-memory org-memory--login">
         <div className="org-login-card">
           <div className="org-login-card__mark"><Building2 size={28} /></div>
@@ -1048,7 +1029,7 @@ export function OrganizationMemoryPanel({
             <label>账号<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required /></label>
             <label>密码<input value={password} onChange={(event) => setPassword(event.target.value)} type="password" autoComplete="current-password" autoFocus={session?.requiresReauthentication === true} required /></label>
             {error && <OrganizationError reason={error} />}
-            <button className="org-memory__primary" disabled={busy}>{busy && <Loader2 className="org-memory__spin" size={15} />}安全登录</button>
+            <button className="org-memory__primary" disabled={busy || loggingOut}>{(busy || loggingOut) && <Loader2 className="org-memory__spin" size={15} />}安全登录</button>
           </form>
           <div className="org-login-card__security"><LockKeyhole size={14} />密码不会保存；自动续期凭据由系统安全存储保护，访问令牌只留在内存中。</div>
         </div>
@@ -1066,13 +1047,7 @@ export function OrganizationMemoryPanel({
     .filter(scope => scope.kind !== "personal");
   const expertsSupported = session.accountGeneration !== undefined && session.bootstrap?.organizationExperts?.version === 2;
   const canPublishExpert = expertScopes.some(scope => scope.canPublishDocuments === true);
-  const orgName = session.bootstrap?.scopes.find(scope => scope.kind === "org")?.name ?? "组织";
-  const identity = session.user?.displayName || session.user?.username || session.username || "组织账号";
-  const role = (session.user ?? session.bootstrap?.user)?.role;
-  const roleLabel = role && { member: "成员", curator: "审核员", admin: "管理员" }[role];
-  const hasSharedScope = session.bootstrap?.scopes.some(scope => scope.kind !== "personal");
-  const capability = session.organizationMemoryEnabled ? "组织知识已启用"
-    : hasSharedScope ? "组织知识暂不可用" : "暂无团队或组织共享权限";
+  const capability = organizationKnowledgeStatus(session);
   const navigatePending = (next: Tab) => {
     setTab(next);
     setResourceViews(previous => ({ ...previous, [next]: "mine" }));
@@ -1080,17 +1055,6 @@ export function OrganizationMemoryPanel({
 
   return (
     <section className="org-memory org-workspace" aria-label="组织">
-      <ManagementToolbar title={orgName} className="org-workspace__topbar">
-        <span className={`org-workspace__connection ${session.organizationMemoryEnabled ? "is-active" : ""}`} role="status" aria-label={capability} title={capability}>
-          <i aria-hidden="true" />
-          {!session.organizationMemoryEnabled && (hasSharedScope ? "暂不可用" : "无共享权限")}
-        </span>
-        <ActionMenu label={`组织账号：${identity}`} menuLabel="组织账号" triggerClassName="org-account-trigger" resetKey={session.user?.id}
-          trigger={<><UserRound size={16} aria-hidden="true" /><span>{identity}</span><ChevronDown size={14} aria-hidden="true" /></>}>
-          {({ close }) => <><div className="org-account-details"><strong>{identity}</strong><span>{session.serverUrl}</span><span>{roleLabel ? `组织角色 · ${roleLabel}` : "组织角色暂不可用"}</span><span>{capability}</span><small>退出登录不会退出组织成员关系</small></div>
-            <button type="button" role="menuitem" className="topbar-actions__item" disabled={busy} onClick={() => { close(); void handleLogout(); }}><LogOut size={15} />退出登录</button></>}
-        </ActionMenu>
-      </ManagementToolbar>
       <div className="org-workspace__body">
         <main className="org-memory__content">
           <header className="org-workspace__page-header">

@@ -141,7 +141,7 @@ try {
       assert.equal(await page.evaluate(() => window.reviewCalls.filter(call => call.args?.action === "delete").length), 0);
       await page.screenshot({ path: join(output, `${width}-${theme}-shared-project-menu.png`) });
       await page.keyboard.press("Escape");
-      await page.getByRole("button", { name: "我的工作空间", exact: true }).click();
+      await page.getByRole("button", { name: "返回项目列表", exact: true }).click();
       await page.evaluate(() => {
         window.reviewSetOrganizationOffline(true);
         window.dispatchEvent(new Event("focus"));

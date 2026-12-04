@@ -91,13 +91,18 @@ try {
   const toggle = page.locator(".window-sidebar-toggle");
   const anchor = await toggle.boundingBox();
   await toggle.click();
-  await page.locator("#app-sidebar").waitFor({ state: "hidden" });
+  const sidebar = page.locator("#app-sidebar");
+  await sidebar.waitFor({ state: "visible" });
+  await page.locator(".sidebar__content").waitFor({ state: "hidden" });
+  const expectedRail = await page.locator(".app--macos").count() ? 88 : 56;
+  assert.equal((await sidebar.boundingBox()).width, expectedRail, "Collapsed sidebar width");
+  assert.equal((await page.locator(".app__main").boundingBox()).x, expectedRail, "Main pane sits against the compact rail");
   assert.equal(await brand.isVisible(), false, "Collapsing the sidebar hides the wordmark");
   const collapsed = await toggle.boundingBox();
   assert.deepEqual(collapsed, anchor, "Production navigation must not move while collapsing");
-  assert.deepEqual(await page.locator(".window-sidebar-quick-actions button:visible").evaluateAll(
-    buttons => buttons.map(button => button.getAttribute("aria-label")),
-  ), ["搜索全部任务", "新建任务"], "Collapsed navigation keeps search and new task available");
+  for (const name of ["搜索全部任务", "新建任务"]) {
+    assert.ok(await sidebar.getByRole("button", { name, exact: true }).isVisible(), `Collapsed rail keeps ${name} available`);
+  }
   assert(await toggle.evaluate(element => {
     const bounds = element.getBoundingClientRect();
     return element.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));

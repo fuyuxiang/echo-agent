@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -82,21 +82,32 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("button", { name: /导入/ })).toBeNull();
   });
-  it("keeps the recording list in the state chosen by the user", async () => {
+  it("keeps the recording list and search in the state chosen by the user", async () => {
     render(<MeetingMinutesPanel />);
     await screen.findByRole("checkbox", { name: "结束后生成纪要" });
-    expect(screen.getByRole("heading", { name: "录音列表(0)" })).toBeVisible();
+    const library = screen.getByRole("complementary", { name: "录音列表" });
+    const list = within(library);
+    const detail = within(screen.getByRole("region", { name: "当前录音" }));
+    const toggle = list.getByRole("button", { name: "收起录音列表" });
+    const search = list.getByRole("textbox", { name: "搜索录音" });
+    const create = detail.getByRole("button", { name: "新建录音" });
+    expect(list.getByRole("heading", { name: "录音列表(0)" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "会议记录" })).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "评审" } });
 
-    const newRecording = screen.getByRole("button", { name: "新建录音" });
-    fireEvent.click(newRecording);
-    expect(screen.getByRole("button", { name: "收起录音列表" })).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(create);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    fireEvent.click(create);
+    expect(list.getByRole("button", { name: "展开录音列表" })).toBe(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveAttribute("aria-controls");
+    expect(list.queryByRole("textbox", { name: "搜索录音" })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "收起录音列表" }));
-    fireEvent.click(newRecording);
-    expect(screen.queryByRole("complementary", { name: "录音列表" })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "展开录音列表" }));
-    expect(screen.getByRole("heading", { name: "录音列表(0)" })).toBeVisible();
+    fireEvent.click(toggle);
+    expect(list.getByRole("heading", { name: "录音列表(0)" })).toBeVisible();
+    expect(list.getByRole("textbox", { name: "搜索录音" })).toBe(search);
+    expect(search).toHaveValue("评审");
   });
   it("can record without any configured model", async () => {
     mocks.meetingMinutesTarget.mockRejectedValue(new Error("默认模型不可用"));

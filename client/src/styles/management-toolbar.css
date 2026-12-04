@@ -27,10 +27,6 @@
   padding-inline-start: 84px;
 }
 
-.app__body--collapsed .management-toolbar.page-toolbar--window-navigation {
-  padding-inline-start: var(--window-navigation-space);
-}
-
 .management-toolbar__title {
   min-width: 0;
   overflow: hidden;

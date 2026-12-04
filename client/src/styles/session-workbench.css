@@ -39,7 +39,7 @@
 .session-header { position: relative; container: session-header / inline-size; }
 .session-header__navigation, .session-header__actions { display: flex; align-items: center; gap: 4px; flex: none; }
 .session-header__navigation:empty { display: none; }
-.app--macos .app__body--collapsed .session-header__navigation { align-self: flex-start; margin-top: 12px; }
+.app--macos .app__body--collapsed:not(:has(> .window-sidebar-navigation)) .session-header__navigation { align-self: flex-start; margin-top: 12px; }
 .session-header__identity {
   position: absolute; inset-block: 0; left: 50%; transform: translateX(-50%);
   display: flex; align-items: center; justify-content: center; min-width: 0;

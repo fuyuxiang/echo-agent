@@ -19,6 +19,13 @@ let browser;
 try {
   browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   const page = await browser.newPage();
+  await page.addInitScript(() => {
+    const platform = new URLSearchParams(location.search).get("platform");
+    if (platform) Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: platform === "mac" ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" : "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    });
+  });
 page.setDefaultNavigationTimeout(60000);
   const errors = [];
   let layouts = 0;
@@ -28,22 +35,33 @@ page.setDefaultNavigationTimeout(60000);
     for (const platform of ["mac", "other"]) {
       for (const width of [1440, 768]) {
         await page.setViewportSize({ width, height: 720 });
-        await page.goto(`http://127.0.0.1:1439/__ui-review?surface=${surface}&platform=${platform}`);
-        await page.locator(surface === "collapsed-project" ? ".pd-crumb__link" : ".panel-navigation__links").waitFor();
-        const layout = await page.evaluate((surface) => {
+        const isProject = surface === "collapsed-project";
+        const controlsSelector = isProject ? ".window-sidebar-navigation" : ".page-toolbar__navigation";
+        const headingSelector = isProject ? ".project-surface-heading__back" : ".panel-navigation__links";
+        await page.goto(`http://127.0.0.1:1439/__ui-review?surface=${surface}&platform=${platform}&windowChrome=1`);
+        await page.locator(headingSelector).waitFor();
+        if (isProject) await page.locator(".app__body--collapsed").waitFor();
+        const layout = await page.evaluate(({ controlsSelector, headingSelector, isProject }) => {
           const box = (selector) => document.querySelector(selector).getBoundingClientRect();
-          const controls = box(".page-toolbar__navigation");
-          const heading = box(surface === "collapsed-project" ? ".pd-crumb__link" : ".panel-navigation__links");
-          const content = box(surface === "collapsed-project" ? ".pd-page" : ".panel-section");
+          const controls = box(controlsSelector);
+          const heading = box(headingSelector);
+          const content = box(isProject ? ".pd-page" : ".panel-section");
           const main = box(".app__main");
-          const buttons = [...document.querySelectorAll(".page-toolbar__navigation button")].map((element) => element.getBoundingClientRect());
-          return { controls: { top: controls.top, bottom: controls.bottom, right: controls.right }, heading: { top: heading.top, left: heading.left }, content: { top: content.top, bottom: content.bottom }, main: { bottom: main.bottom }, buttons: buttons.map(({ left, right }) => ({ left, right })) };
-        }, surface);
+          const buttons = [...document.querySelectorAll(`${controlsSelector} button`)]
+            .filter(element => element.checkVisibility())
+            .map(element => element.getBoundingClientRect());
+          return { controls: { top: controls.top, bottom: controls.bottom, right: controls.right }, heading: { top: heading.top, left: heading.left }, content: { left: content.left, top: content.top, bottom: content.bottom }, main: { top: main.top, bottom: main.bottom }, buttons: buttons.map(({ left, right }) => ({ left, right })) };
+        }, { controlsSelector, headingSelector, isProject });
         assert.ok(layout.controls.top >= layout.content.top - 1, `${surface} ${platform} ${width}: controls precede the visible page`);
         assert.ok(layout.heading.top >= layout.controls.bottom - 1 || layout.heading.left >= layout.controls.right - 1, `${surface} ${platform} ${width}: heading overlaps controls`);
         assert.ok(layout.content.bottom <= layout.main.bottom + 1, `${surface} ${platform} ${width}: page extends below main`);
-        assert.ok(layout.buttons[0].left >= (platform === "mac" ? 84 : 12), `${surface} ${platform} ${width}: controls overlap window chrome`);
-        assert.ok(layout.buttons[1].left >= layout.buttons[0].right, `${surface} ${platform} ${width}: controls overlap each other`);
+        assert.ok(layout.buttons[0].left >= (platform === "mac" && !isProject ? 84 : 12), `${surface} ${platform} ${width}: controls overlap window chrome`);
+        assert.ok(layout.buttons.every((button, index) => index === 0 || button.left >= layout.buttons[index - 1].right), `${surface} ${platform} ${width}: controls overlap each other`);
+        if (isProject) {
+          assert.ok(Math.abs(layout.content.left - (platform === "mac" ? 88 : 56)) <= 1, "Project details must start at the edge of the compact sidebar");
+          assert.ok(Math.abs(layout.content.top - layout.main.top) <= 1, "Project details must start at the top of main");
+          assert.equal(await page.locator(".pd-page > .page-toolbar").count(), 0);
+        }
         layouts += 1;
       }
     }

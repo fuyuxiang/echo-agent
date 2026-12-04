@@ -20,7 +20,6 @@ import {
 import { MoreDotsIcon } from "@/foundation/components/Icon/icons";
 import { ActionMenu } from "./ActionMenu";
 import { TemplateCard } from "./TemplateCard";
-import { ManagementToolbar } from "./PageToolbar";
 import { flushProjectPersistence, useProjectsStore, type ProjectMeta, type ProjectTab, type RefItem } from "@/stores/projects-store";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { ArrowRight, BookOpen, FolderOpen, Plus } from "lucide-react";
@@ -378,7 +377,6 @@ export function ProjectsPanel({
   return (
     <>
       <section className="management-workspace project-management" aria-label="项目">
-      <ManagementToolbar title="我的工作空间" />
       <div className="capability-page project-template-page">
         <div className="capability-page__inner capability-page__content">
           {persistError && <div className="project-persist-alert" role="alert">
@@ -391,7 +389,7 @@ export function ProjectsPanel({
             : sharedCatalog.error && <ProjectConnectionNotice error={sharedCatalog.error} loading={sharedCatalog.loading}
               partialResults={sharedCatalog.projects.length > 0} onRetry={() => void sharedCatalog.reload()} onOpenOrganization={onOpenOrganization} />}
           <section className="project-section project-templates" aria-labelledby="project-templates-title">
-            <div className="project-template-heading"><div><h1 id="project-templates-title">从模板创建</h1><p>从空白开始，或选择适合目标的项目模板。</p></div><span>{FROM_TEMPLATES.length} 个模板</span></div>
+            <div className="project-template-heading"><div><h1 id="project-templates-title" className="project-template-heading__title">从模板创建</h1><p>从空白开始，或选择适合目标的项目模板。</p></div><span>{FROM_TEMPLATES.length} 个模板</span></div>
             <div className="template-grid" ref={createTemplatesRef}>
               {FROM_TEMPLATES.map(template => <TemplateCard key={template.id}
                 icon={template.id === "custom" ? <Plus size={16} /> : template.id === "team-knowledge-base" ? <BookOpen size={16} /> : <FolderOpen size={16} />}

@@ -15,7 +15,7 @@ const server = await createUiReviewServer(0);
 const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 const evidence = [], manual = [];
 const projectHeader = [
-  { className: "management-toolbar__title", text: "我的工作空间" },
+  { className: "project-template-heading__title", text: "从模板创建" },
   { className: "resource-template__title", text: "空白模板" },
 ];
 const headerClasses = ["capability-page__title", "capability-page__description",
@@ -48,8 +48,6 @@ try {
       await page.goto(`${base}?${params}`,{waitUntil:"networkidle"});
       await page.evaluate(font=>document.documentElement.style.fontSize=`${16*font/13}px`,font);
       if (surface === "projects") {
-        const toolbar = page.locator(".project-management .management-toolbar");
-        await toolbar.getByRole("heading", { name: "我的工作空间", exact: true }).waitFor();
         await page.getByRole("heading", { name: "从模板创建", exact: true }).waitFor();
         await page.locator(".resource-template").filter({ hasText: "空白模板" }).waitFor();
       }

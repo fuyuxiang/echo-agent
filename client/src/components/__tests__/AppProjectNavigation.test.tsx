@@ -268,13 +268,13 @@ it("创建对话期间通过项目面包屑返回模板入口，迟到结果只�
   await start();
   fireEvent.click(screen.getByRole("button", { name: "查看项目" }));
   act(() => useProjectsStore.getState().setActiveProjectId("project-no-cwd", false, "conversation"));
-  await screen.findByRole("button", { name: "我的工作空间" });
+  await screen.findByRole("button", { name: "返回项目列表" });
   fireEvent.click(screen.getByRole("button", { name: "工作台" }));
   let finish!: (id: string) => void;
   vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await sendProjectDraft();
   await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledOnce());
-  fireEvent.click(screen.getByRole("button", { name: "我的工作空间" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回项目列表" }));
   expect(screen.getByRole("heading", { name: "从模板创建" })).toBeVisible();
   await act(async () => { finish("breadcrumb-late-task"); });
   expect(useSessionsStore.getState().currentSessionId).toBeNull();

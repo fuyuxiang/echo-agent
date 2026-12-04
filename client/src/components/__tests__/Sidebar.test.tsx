@@ -681,9 +681,17 @@ describe("Sidebar", () => {
     expect(toggle).toHaveFocus();
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     const collapsedSearch = screen.getByRole("button", { name: "搜索全部任务" });
-    expect(collapsedSearch.closest(".window-sidebar-quick-actions")).not.toBeNull();
-    expect(search.closest("aside")).toHaveAttribute("aria-hidden", "true");
+    expect(collapsedSearch).toBe(search);
+    expect(search.closest("aside")).not.toHaveAttribute("aria-hidden");
+    expect(container.querySelector(".sidebar__content")).toHaveAttribute("hidden");
     expect(screen.queryByRole("button", { name: "筛选任务" })).toBeNull();
+    const more = screen.getByRole("button", { name: "更多" });
+    more.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(within(screen.getByRole("menu", { name: "更多功能" })).getByRole("menuitem", { name: "知识库" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(more).toHaveFocus();
+    toggle.focus();
     expect(brand).toHaveAttribute("hidden");
     expect(container.querySelector(".window-sidebar-brand")).toBe(brand);
     expect(container.querySelectorAll(".sidebar__logo")).toHaveLength(1);
@@ -703,12 +711,16 @@ describe("Sidebar", () => {
   it("从侧栏内部收起时将焦点交给窗口开关，并保留新建任务入口", () => {
     const onNewTask = vi.fn();
     render(<WindowShell page="项目" onNewTask={onNewTask} />);
-    for (const label of ["新建任务", "筛选任务"]) {
-      screen.getByRole("button", { name: label }).focus();
-      fireEvent.click(screen.getByRole("button", { name: "外部切换侧栏" }));
-      expect(screen.getByRole("button", { name: "展开侧边栏" })).toHaveFocus();
-      fireEvent.click(screen.getByRole("button", { name: "展开侧边栏" }));
-    }
+    const newTask = screen.getByRole("button", { name: "新建任务" });
+    newTask.focus();
+    fireEvent.click(screen.getByRole("button", { name: "外部切换侧栏" }));
+    expect(newTask).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "展开侧边栏" }));
+
+    screen.getByRole("button", { name: "筛选任务" }).focus();
+    fireEvent.click(screen.getByRole("button", { name: "外部切换侧栏" }));
+    expect(screen.getByRole("button", { name: "展开侧边栏" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "展开侧边栏" }));
     fireEvent.keyDown(screen.getByRole("button", { name: "筛选任务" }), { key: "ArrowDown" });
     expect(screen.getByRole("menuitemradio", { name: "全部状态" })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "外部切换侧栏" }));
@@ -734,28 +746,30 @@ describe("Sidebar", () => {
 
   it("通知与用户入口走各自的真实路由", () => {
     const onPlaceholder = vi.fn();
+    const onNavigate = vi.fn();
     const onOpenSettings = vi.fn();
-    render(<Sidebar {...base} onPlaceholder={onPlaceholder} onOpenSettings={onOpenSettings} />);
+    render(<Sidebar {...base} onNavigate={onNavigate} onPlaceholder={onPlaceholder} onOpenSettings={onOpenSettings} />);
     fireEvent.click(screen.getByRole("button", { name: "通知" }));
-    fireEvent.click(screen.getByRole("button", { name: "本地用户" }));
-    expect(onPlaceholder).toHaveBeenNthCalledWith(1, "通知");
-    expect(onPlaceholder).toHaveBeenNthCalledWith(2, "用户中心");
+    fireEvent.click(screen.getByRole("button", { name: "连接组织" }));
+    expect(onPlaceholder).toHaveBeenCalledExactlyOnceWith("通知");
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("组织");
     expect(onOpenSettings).not.toHaveBeenCalled();
   });
 
-  it("左下角本地用户与操作按钮保持同一行", () => {
+  it("左下角组织入口与操作按钮保持同一行", () => {
     render(<Sidebar {...base} />);
-    const user = screen.getByRole("button", { name: "本地用户" });
+    const user = screen.getByRole("button", { name: "连接组织" });
     const footer = user.closest(".sidebar__footer");
 
-    expect(user.querySelector(".sidebar__user-label")).toHaveTextContent("本地用户");
+    expect(user.querySelector(".sidebar__user-label")).toHaveTextContent("连接组织");
     expect(footer?.querySelector(".sidebar__logo-spacer")).toBeNull();
     expect(footer?.children).toHaveLength(3);
   });
 
-  it("登录组织后左下角显示组织用户名", () => {
+  it("登录组织后从左下角打开账户菜单并恢复键盘焦点", async () => {
     useOrgSessionStore.getState().setSession({
       loggedIn: true,
+      organizationMemoryEnabled: true,
       serverUrl: "https://memory.example.com",
       user: {
         id: "u1",
@@ -768,9 +782,19 @@ describe("Sidebar", () => {
 
     render(<Sidebar {...base} />);
 
-    const user = screen.getByRole("button", { name: "Alice Zhang" });
+    const user = screen.getByRole("button", { name: "组织账号：Alice Zhang" });
     expect(user).toHaveTextContent("Alice Zhang");
-    expect(user).toHaveAttribute("title", "Alice Zhang · https://memory.example.com");
+    expect(within(user).getByRole("img", { name: "组织知识已启用" })).toBeInTheDocument();
+    const keyboard = userEvent.setup();
+    user.focus();
+    await keyboard.keyboard("{ArrowDown}");
+    const menu = await screen.findByRole("menu", { name: "组织账号" });
+    expect(within(menu).getByText("https://memory.example.com")).toBeVisible();
+    expect(within(menu).getByText("组织角色 · 成员")).toBeVisible();
+    expect(within(menu).getByRole("menuitem", { name: "打开组织" })).toHaveFocus();
+    await keyboard.keyboard("{Escape}");
+    expect(menu).not.toBeInTheDocument();
+    expect(user).toHaveFocus();
   });
 
   it("收起侧边栏按钮触发 onToggleCollapse", () => {

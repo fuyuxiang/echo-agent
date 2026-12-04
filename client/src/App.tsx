@@ -1694,11 +1694,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       : visit);
   }, []);
   const handlePlaceholder = (label: string) => {
-    // Route a few sidebar shortcut buttons to real panels instead of toasts.
-    if (label === "用户中心") {
-      handleNavigate("组织");
-      return;
-    }
     if (label === "通知") {
       // Open the settings → 通知中心 tab where all EchoAgent
       // events are logged.

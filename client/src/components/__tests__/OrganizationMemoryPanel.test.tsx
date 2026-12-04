@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ComponentProps, ReactElement } from "react";
+import { act, fireEvent, render as renderElement, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
@@ -18,8 +19,16 @@ const agentClientMocks = vi.hoisted(() => ({ filesystemPickFiles: vi.fn<() => Pr
 vi.mock("@/lib/agent-client", () => agentClientMocks);
 
 import { OrganizationMemoryPanel } from "../OrganizationMemoryPanel";
+import { SidebarAccount } from "../SidebarAccount";
 import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 import { filesystemPickDirectory, filesystemPickFiles } from "@/lib/agent-client";
+
+function render(panel: ReactElement<ComponentProps<typeof OrganizationMemoryPanel>>) {
+  return renderElement(<>
+    <footer aria-label="侧栏底部"><SidebarAccount onOpenOrganization={() => {}} onToast={panel.props.onToast} /></footer>
+    {panel}
+  </>);
+}
 
 const personalScope = { id: "personal-scope", kind: "personal" as const, name: "我的空间" };
 const teamScope = { id: "team-scope", kind: "team" as const, name: "研发团队" };
@@ -76,6 +85,7 @@ describe("OrganizationMemoryPanel", () => {
     api.orgLogin.mockRejectedValueOnce(new Error("合成测试登录失败"));
     render(<OrganizationMemoryPanel />);
     const address = await screen.findByLabelText("服务器地址");
+    expect(screen.getByRole("region", { name: "组织" }).querySelector(".management-toolbar")).toBeNull();
     expect(address).toHaveValue("");
     fireEvent.change(address, { target: { value: "https://organization.example.test:8787/" } });
     fireEvent.change(screen.getByLabelText("账号"), { target: { value: "qa-synthetic" } });
@@ -666,12 +676,15 @@ describe("OrganizationMemoryPanel", () => {
     let finishLogout: (() => void) | undefined;
     api.orgLogout.mockImplementation(() => new Promise<void>((resolve) => { finishLogout = resolve; }));
     render(<OrganizationMemoryPanel />);
-    await screen.findByRole("button", { name: "组织账号：Alice" });
-    fireEvent.click(screen.getByRole("button", { name: "组织账号：Alice" }));
+    const footer = screen.getByLabelText("侧栏底部");
+    const account = await within(footer).findByRole("button", { name: "组织账号：Alice" });
+    expect(screen.getByRole("region", { name: "组织" }).querySelector(".management-toolbar")).toBeNull();
+    fireEvent.click(account);
     expect(screen.getByText("组织角色 · 成员")).toBeVisible();
     fireEvent.click(screen.getByRole("menuitem", { name: "退出登录" }));
     expect(screen.getByRole("heading", { name: "连接组织" })).toBeInTheDocument();
-    expect(screen.queryByText("Alice · https://memory.example.com")).not.toBeInTheDocument();
+    expect(within(footer).getByRole("button", { name: "连接组织" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "安全登录" })).toBeDisabled();
     expect(useOrgSessionStore.getState().session?.loggedIn).toBe(false);
     expect(useOrgSessionStore.getState().session).toMatchObject({
       serverUrl: "https://memory.example.com",
@@ -681,6 +694,7 @@ describe("OrganizationMemoryPanel", () => {
     expect(screen.getByLabelText("服务器地址")).toHaveValue("https://memory.example.com");
     expect(screen.getByLabelText("账号")).toHaveValue("alice");
     await act(async () => finishLogout?.());
+    expect(screen.getByRole("button", { name: "安全登录" })).toBeEnabled();
   });
 
   it("文档批量上传限制为三个并发任务", async () => {

@@ -25,6 +25,25 @@ async function emulatePlatform(page) {
   });
 }
 
+async function assertSidebarDivider(page, sidebar) {
+  const { x, y, width } = await sidebar.boundingBox();
+  const strip = await page.screenshot({ clip: { x: Math.round(x + width) - 2, y, width: 2, height: 104 }, scale: "css" });
+  const pixels = await page.evaluate(async base64 => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d");
+    context.drawImage(image, 0, 0);
+    const pixel = (column, row) => [...context.getImageData(column, row, 1, 1).data];
+    return { titleRow: pixel(1, 16), body: pixel(1, 100), sidebar: pixel(0, 16) };
+  }, strip.toString("base64"));
+  assert.deepEqual(pixels.titleRow, pixels.body, "the sidebar divider continues through the window drag region");
+  assert.notDeepEqual(pixels.titleRow, pixels.sidebar, "the divider is visible against the sidebar");
+}
+
 async function inspectNavigationPaint(control, background, foreground) {
   const result = await control.evaluate((element, { background, foreground }) => {
     const style = getComputedStyle(element);
@@ -205,6 +224,7 @@ try {
         assert.equal(geometry.caption.bottom, geometry.toolbar.y, `${name}: sidebar controls clear the Windows title bar`);
       }
       await page.mouse.move(width - 10, height - 10);
+      if (width === 1280) await assertSidebarDivider(page, page.locator("#app-sidebar"));
       await page.screenshot({ path: join(output, `expanded-${name}.png`) });
 
       // The relocated search opens the same real dialog and restores its trigger.
@@ -278,25 +298,37 @@ try {
       const expand = page.getByRole("button", { name: "展开侧边栏", exact: true });
       await expand.waitFor();
       assert.ok(await expand.evaluate(element => element === document.activeElement), `${name}: collapse focus transfer`);
-      assert.deepEqual(await page.locator(".window-sidebar-navigation button:visible").evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label"))), ["展开侧边栏", "搜索全部任务", "新建任务"]);
+      const compactSidebar = await page.locator("#app-sidebar").boundingBox();
+      const compactMain = await page.locator(".app__main").boundingBox();
+      const compactHandle = await page.getByRole("separator", { name: "调整侧边栏宽度", exact: true }).boundingBox();
+      const expectedRail = platform === "mac" ? 88 : 56;
+      assert.equal(compactSidebar?.width, expectedRail, `${name}: collapsed sidebar remains a compact rail`);
+      assert.equal(compactMain.x, expectedRail, `${name}: the main pane sits immediately beside the rail`);
+      assert.equal(compactMain.y, geometry.main.y, `${name}: collapse must not shift the main pane vertically`);
+      assert.equal(compactHandle.x + compactHandle.width / 2, expectedRail, `${name}: resize handle follows the rail edge`);
+      assert.equal(await page.locator(".sidebar__content").isVisible(), false, `${name}: compact rail hides project and task lists`);
+      assert.deepEqual(await page.locator(".window-sidebar-navigation button:visible").evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label"))), ["展开侧边栏"]);
       assert.equal(await page.locator(".main-page-controls button").count(), 0, `${name}: page must not duplicate window controls`);
       assert.ok(await expand.evaluate((element, original) => element === original, persistentToggle), `${name}: toggle must remain mounted`);
       assert.equal(await brand.isVisible(), false, `${name}: collapsed sidebar still shows the brand`);
       assert.deepEqual(await expand.boundingBox(), { x:geometry.toggle.x, y:geometry.toggle.y, width:geometry.toggle.width, height:geometry.toggle.height }, `${name}: collapse moved the toggle`);
-      const collapsedSearch = page.locator(".window-sidebar-quick-actions").getByRole("button", { name: "搜索全部任务", exact: true });
+      const collapsedSearch = page.locator("#app-sidebar").getByRole("button", { name: "搜索全部任务", exact: true });
       const searchBox = await collapsedSearch.boundingBox();
-      assert.equal(searchBox.x, geometry.toggle.right + 2, `${name}: search sits next to the toggle`);
+      assert.ok(searchBox.x + searchBox.width <= expectedRail, `${name}: search stays inside the rail`);
       await collapsedSearch.click();
       await page.getByRole("dialog", { name: "搜索会话", exact: true }).waitFor();
       await page.keyboard.press("Escape");
       await page.getByRole("dialog", { name: "搜索会话", exact: true }).waitFor({ state: "hidden" });
       assert.ok(await collapsedSearch.evaluate(element => element === document.activeElement), `${name}: collapsed search focus return`);
       const newTask = page.getByRole("button", { name: "新建任务", exact: true });
-      assert.equal((await newTask.boundingBox()).x, searchBox.x + searchBox.width + 2, `${name}: new task sits next to search`);
+      const newTaskBox = await newTask.boundingBox();
+      assert.ok(newTaskBox.x + newTaskBox.width <= expectedRail, `${name}: creation stays inside the rail`);
+      for (const name of ["通知", "设置"]) assert.ok(await page.locator("#app-sidebar").getByRole("button", { name, exact: true }).isVisible());
       await newTask.click();
       assert.ok(await page.evaluate(() => window.workbenchNewTask), `${name}: new task callback`);
       assert.ok(await page.locator(".echo-composer").isVisible(), `${name}: collapsed page content`);
       await page.mouse.move(width - 10, height - 10);
+      if (width === 1280) await assertSidebarDivider(page, page.locator("#app-sidebar"));
       await page.screenshot({ path: join(output, `collapsed-${name}.png`) });
       await expand.click();
       assert.ok(await collapse.evaluate(element => element === document.activeElement), `${name}: expand focus return`);
@@ -456,6 +488,7 @@ try {
   const initialToggle = await toggle.boundingBox();
   const sidebar = resizePage.locator(".sidebar");
   const initialSidebar = await sidebar.boundingBox();
+  await assertSidebarDivider(resizePage, sidebar);
   const divider = await resizePage.getByRole("separator", { name: "调整侧边栏宽度", exact: true }).boundingBox();
   await resizePage.mouse.move(divider.x + divider.width / 2, 250);
   await resizePage.mouse.down();
@@ -469,11 +502,34 @@ try {
   await resizePage.getByRole("button", { name: "展开侧边栏", exact: true }).waitFor();
   assert.equal(await resizePage.getByRole("button", { name: "展开侧边栏", exact: true }).count(), 1, "home page duplicated sidebar restoration");
   const collapsedAnchor = await toggle.boundingBox();
+  await assertSidebarDivider(resizePage, sidebar);
   await resizePage.getByRole("button", { name: "新建任务", exact: true }).first().click();
   await resizePage.waitForFunction(() => window.workbenchNewTask === true);
   assert.ok(await toggle.evaluate((element, original) => element === original, original), "new task replaced window navigation");
   assert.deepEqual(await toggle.boundingBox(), collapsedAnchor, "new task moved window navigation");
-  await resizePage.mouse.click(collapsedAnchor.x + 16, collapsedAnchor.y + 16);
+  const compactMore = sidebar.getByRole("button", { name: "更多", exact: true });
+  await compactMore.press("ArrowDown");
+  const compactMenu = resizePage.getByRole("menu", { name: "更多功能" });
+  await compactMenu.getByRole("menuitem", { name: "知识库", exact: true }).waitFor();
+  assert.ok((await compactMenu.boundingBox()).x >= 88, "More opens beside the collapsed rail");
+  await resizePage.keyboard.press("Escape");
+  assert.ok(await compactMore.evaluate(button => button === document.activeElement));
+  assert.deepEqual(await sidebar.locator(".sidebar__footer button").evaluateAll(
+    buttons => buttons.map(button => button.getAttribute("aria-label")),
+  ), ["通知", "设置", "连接组织"], "collapsed footer tab order matches the visible stack");
+  const railDivider = await resizePage.getByRole("separator", { name: "调整侧边栏宽度", exact: true }).boundingBox();
+  const dividerX = railDivider.x + railDivider.width / 2;
+  await resizePage.mouse.move(dividerX, 250);
+  await resizePage.mouse.down();
+  await resizePage.mouse.move(dividerX - 24, 250, { steps: 4 });
+  await resizePage.mouse.up();
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false", "dragging toward the rail keeps it collapsed");
+  await resizePage.mouse.move(dividerX, 250);
+  await resizePage.mouse.down();
+  await resizePage.mouse.move(dividerX + 64, 250, { steps: 4 });
+  await resizePage.mouse.up();
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true", "dragging away from the rail restores the sidebar");
+  assert.equal((await sidebar.boundingBox()).width, resizedSidebar.width, "a short restore drag keeps the saved expanded width");
   await resizePage.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: /更多/ }).click();
   assert.equal(await resizePage.getByRole("menuitem", { name: "代码开发", exact: true }).count(), 0);
   assert.deepEqual(await toggle.boundingBox(), anchor, "reopening the sidebar moved window navigation");

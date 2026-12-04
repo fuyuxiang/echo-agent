@@ -297,12 +297,16 @@ describe("ProjectsPanel 项目操作菜单", () => {
     useProjectsStore.setState({ projects: [project, second] });
     const onViewChange = vi.fn();
     const view = render(<ProjectsPanel onViewChange={onViewChange} />);
+    expect(screen.queryByRole("heading", { name: "我的工作空间" })).not.toBeInTheDocument();
     await openFromSidebar();
     expect(onViewChange).toHaveBeenLastCalledWith({ projectId: project.id, tab: "conversation" });
 
     act(() => useProjectsStore.getState().setActiveProjectId(second.id, false, "overview"));
     expect(onViewChange).toHaveBeenLastCalledWith({ projectId: second.id, tab: "overview" });
-    fireEvent.click(screen.getByRole("button", { name: "我的工作空间" }));
+    const projectHeading = screen.getByRole("heading", { name: second.name });
+    const returnToProjects = within(projectHeading.closest("header")!).getByRole("button", { name: "返回项目列表" });
+    expect(returnToProjects).toHaveTextContent("项目");
+    fireEvent.click(returnToProjects);
     expect(screen.getByRole("heading", { name: "从模板创建" })).toBeVisible();
     expect(onViewChange).toHaveBeenLastCalledWith(null);
 
@@ -481,7 +485,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "删除共享项目" }));
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "删除共享项目" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining("本机关联保存失败")));
-    fireEvent.click(screen.getByRole("button", { name: "我的工作空间" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回项目列表" }));
     const retry = await screen.findByRole("button", { name: "重试保存" });
     expect(useProjectsStore.getState().projects[0].id).toBe(linked.id);
     fireEvent.click(retry);

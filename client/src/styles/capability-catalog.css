@@ -466,8 +466,7 @@
 .panel-section--capabilities > .page-toolbar.management-toolbar.panel-navigation--capabilities.page-toolbar--native-controls {
   padding-inline-start: 84px;
 }
-.panel-section--capabilities > .page-toolbar.management-toolbar.panel-navigation--capabilities.page-toolbar--window-navigation:not(.panel-navigation--directory),
-.app__body--collapsed .panel-section--capabilities > .page-toolbar.management-toolbar.panel-navigation--directory.page-toolbar--window-navigation {
+.panel-section--capabilities > .page-toolbar.management-toolbar.panel-navigation--capabilities.page-toolbar--window-navigation:not(.panel-navigation--directory) {
   padding-inline-start: var(--window-navigation-space);
 }
 

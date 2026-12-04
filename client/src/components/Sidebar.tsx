@@ -8,7 +8,6 @@ import { useProjectsStore } from "@/stores/projects-store";
 import { projectSessionTitle } from "@/lib/project-context";
 import type { ProjectViewSelection } from "@/lib/project-view";
 import { sharedProjectId, useSharedProjectCatalog } from "@/lib/project-sharing";
-import { useOrgSessionStore } from "@/stores/org-session-store";
 import { IS_MACOS, IS_WINDOWS } from "@/lib/platform";
 import { shortcutHint, useShortcut } from "@/lib/keyboard-shortcuts";
 import { useModalPresence } from "@/lib/use-modal-focus";
@@ -34,7 +33,6 @@ import {
   SearchIcon,
   SidebarToggleIcon,
   BellIcon,
-  UserIcon,
   SettingsIcon,
   ChevronDownIcon,
   PinFilledIcon,
@@ -52,6 +50,7 @@ import { SidebarMenuCustomizer } from "./SidebarMenuCustomizer";
 import { WindowSidebarNavigation } from "./WindowSidebarNavigation";
 import { SidebarCatalogList, SidebarCatalogMore, useSidebarCatalog } from "./SidebarCatalog";
 import { Button, IconButton } from "./Button";
+import { SidebarAccount } from "./SidebarAccount";
 
 /** Compact, locale-friendly relative time for the sidebar row tail. */
 function relativeTime(iso: string, now: number): string {
@@ -383,7 +382,7 @@ function MoreDropdown({
 }) {
   const layout = useContext(SidebarLayoutContext);
   const modalOpen = useModalPresence();
-  const unavailable = !!(layout?.collapsed || layout?.resizing || modalOpen);
+  const unavailable = Boolean(modalOpen || layout?.resizing || (layout?.collapsed && !layout.windowNavigationMounted));
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -411,8 +410,11 @@ function MoreDropdown({
   }, [clearCloseTimer, unavailable]);
 
   useLayoutEffect(() => {
-    if (unavailable) closeMenu();
-  }, [unavailable, closeMenu]);
+    if (!unavailable && menuRef.current?.contains(document.activeElement)) {
+      triggerRef.current?.focus({ preventScroll: true });
+    }
+    closeMenu();
+  }, [unavailable, layout?.collapsed, closeMenu]);
 
   const scheduleClose = useCallback(() => {
     clearCloseTimer();
@@ -485,6 +487,7 @@ function MoreDropdown({
           "sidebar__nav-item" +
           (isActive ? " sidebar__nav-item--active" : open ? " sidebar__nav-item--open" : "")
         }
+        aria-label="更多"
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? "sidebar-more-menu" : undefined}
@@ -614,6 +617,7 @@ export function Sidebar({
   const sidebarLayout = useContext(SidebarLayoutContext);
   const collapseSidebar = onToggleCollapse ?? sidebarLayout?.toggleSidebar;
   const registerWindowNavigation = sidebarLayout?.setWindowNavigationMounted;
+  const compact = Boolean(registerWindowNavigation && sidebarLayout?.collapsed);
   useLayoutEffect(() => {
     registerWindowNavigation?.(true);
     return () => registerWindowNavigation?.(false);
@@ -668,15 +672,8 @@ export function Sidebar({
   const removeSession = useSessionsStore((s) => s.remove);
   const setTasksOpen = useSessionsStore((s) => s.setTasksOpen);
   const setProjectsOpen = useSessionsStore((s) => s.setProjectsOpen);
-  const organizationSession = useOrgSessionStore((s) => s.session);
   const sharedCatalog = useSharedProjectCatalog();
   const projectUnread = sharedCatalog.projects.reduce((total, project) => total + (project.unreadCount ?? 0), 0);
-  const organizationUserLabel = organizationSession?.loggedIn
-    ? organizationSession.user?.displayName?.trim()
-      || organizationSession.user?.username?.trim()
-      || "组织用户"
-    : "本地用户";
-
   // Task filter state
   const filterStatus = useSessionsStore((s) => s.filterStatus);
   const filterDate = useSessionsStore((s) => s.filterDate);
@@ -1272,15 +1269,23 @@ export function Sidebar({
     </>
   );
 
+  const account = <SidebarAccount key="account" onOpenOrganization={() => onNavigate("组织")} onToast={onToast} />;
+  const footerTools = [
+    <button key="notifications" className="sidebar__icon-btn" aria-label="通知" onClick={() => onPlaceholder("通知")}>
+      <BellIcon size="md" />
+    </button>,
+    <button key="settings" className="sidebar__icon-btn" aria-label="设置" onClick={onOpenSettings}>
+      <SettingsIcon size="md" />
+    </button>,
+  ];
+
   return (
     <>
     {registerWindowNavigation && <WindowSidebarNavigation
       collapsed={sidebarLayout?.collapsed ?? false}
       onToggle={() => sidebarLayout?.collapsed ? sidebarLayout.expandSidebar() : collapseSidebar?.()}
-      onNewTask={onNewSession}
-      onOpenSearch={onOpenSearch}
     />}
-    <aside id="app-sidebar" ref={sidebarRef} className="sidebar" aria-hidden={sidebarLayout?.collapsed || undefined}
+    <aside id="app-sidebar" ref={sidebarRef} className="sidebar" aria-hidden={Boolean(!registerWindowNavigation && sidebarLayout?.collapsed) || undefined}
       onKeyDown={event => {
         if (!batchMode || batchBusy || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing
           || !event.currentTarget.contains(event.target as Node)) return;
@@ -1331,6 +1336,8 @@ export function Sidebar({
         <button
           type="button"
           className="sidebar__nav-item sidebar__nav-item--new-task"
+          aria-label="新建任务"
+          data-tip={sidebarLayout?.collapsed ? "新建任务" : undefined}
           onClick={onNewSession}
         >
           <EchoNewTaskIcon size={18} />
@@ -1347,7 +1354,8 @@ export function Sidebar({
               aria-label={label}
               aria-description={id === "projects" && projectUnread ? `${projectUnread} 条项目未读消息` : id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
               aria-current={isActive ? current : undefined}
-              title={id === "capabilities" ? "管理专家、技能与连接器" : undefined}
+              data-tip={sidebarLayout?.collapsed ? label : undefined}
+              title={!sidebarLayout?.collapsed && id === "capabilities" ? "管理专家、技能与连接器" : undefined}
               className={
                 "sidebar__nav-item" +
                 (isActive ? " sidebar__nav-item--active" : "")
@@ -1369,6 +1377,7 @@ export function Sidebar({
         onClose={() => setCustomizingMenu(false)} />}
 
       <div ref={catalog.ref} className={`sidebar__content${batchMode ? " sidebar__content--batch" : ""}`}
+        hidden={compact}
         data-catalog-ready={!batchMode && Object.keys(catalog.previews).length ? "" : undefined}>
         {sessionsError && (
           <div className="sidebar__empty" role="alert">
@@ -1586,7 +1595,7 @@ export function Sidebar({
         </div>
       </div>
 
-      {batchMode && <div className="sidebar__batch-bar" role="group" aria-label="批量任务操作">
+      {batchMode && <div className="sidebar__batch-bar" role="group" aria-label="批量任务操作" hidden={compact}>
         <div className="sidebar__batch-header">
           <label className="sidebar__batch-selection">
             <BatchCheckbox checked={allSelected} mixed={!allSelected && batchSelection.length > 0}
@@ -1612,23 +1621,7 @@ export function Sidebar({
       </div>}
 
       <div className="sidebar__footer">
-        <button
-          className="sidebar__user"
-          aria-label={organizationUserLabel}
-          title={organizationSession?.loggedIn && organizationSession.serverUrl
-            ? `${organizationUserLabel} · ${organizationSession.serverUrl}`
-            : organizationUserLabel}
-          onClick={() => onPlaceholder("用户中心")}
-        >
-          <UserIcon size="md" />
-          <span className="sidebar__user-label">{organizationUserLabel}</span>
-        </button>
-        <button className="sidebar__icon-btn" aria-label="通知" onClick={() => onPlaceholder("通知")}>
-          <BellIcon size="md" />
-        </button>
-        <button className="sidebar__icon-btn" aria-label="设置" onClick={onOpenSettings}>
-          <SettingsIcon size="md" />
-        </button>
+        {compact ? [...footerTools, account] : [account, ...footerTools]}
       </div>
 
       {contextMenu && (

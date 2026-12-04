@@ -1,14 +1,16 @@
 import { create } from "zustand";
-import { orgSession, type OrgSession } from "@/lib/org-client";
+import { orgLogout, orgSession, type OrgSession } from "@/lib/org-client";
 
 interface OrgSessionState {
   session: OrgSession | null;
   hydrated: boolean;
+  loggingOut: boolean;
   /** Changes whenever the account or its authorized scopes change. */
   boundaryRevision: number;
   hydrate: () => Promise<OrgSession | null>;
   setSession: (session: OrgSession) => void;
   clearSession: () => void;
+  logout: () => Promise<void>;
 }
 
 let hydrationInFlight: Promise<OrgSession | null> | null = null;
@@ -43,6 +45,14 @@ export function organizationSessionBoundary(session: OrgSession | null): string 
       .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
     authorizationPolicy(session.bootstrap?.policy),
   ]);
+}
+
+/** Keep the shell indicator and organization overview in sync. */
+export function organizationKnowledgeStatus(session: OrgSession): string {
+  if (session.organizationMemoryEnabled) return "组织知识已启用";
+  return session.bootstrap?.scopes.some(scope => scope.kind !== "personal")
+    ? "组织知识暂不可用"
+    : "暂无团队或组织共享权限";
 }
 
 export interface OrganizationKnowledgeAvailability {
@@ -92,6 +102,7 @@ export function organizationKnowledgeAvailability(
 export const useOrgSessionStore = create<OrgSessionState>((set, get) => ({
   session: null,
   hydrated: false,
+  loggingOut: false,
   boundaryRevision: 0,
 
   hydrate: async () => {
@@ -126,6 +137,7 @@ export const useOrgSessionStore = create<OrgSessionState>((set, get) => ({
   },
 
   setSession: (session) => {
+    if (get().loggingOut && session.loggedIn) return;
     sessionMutation += 1;
     hydrationInFlight = null;
     set((state) => ({
@@ -143,12 +155,23 @@ export const useOrgSessionStore = create<OrgSessionState>((set, get) => ({
       session: {
         loggedIn: false,
         serverUrl: state.session?.serverUrl,
-        username: state.session?.username ?? state.session?.user?.username,
+        username: state.session?.username ?? state.session?.user?.username ?? state.session?.bootstrap?.user.username,
         requiresReauthentication: false,
       },
       hydrated: true,
       boundaryRevision: state.boundaryRevision + 1,
     }));
+  },
+  logout: async () => {
+    if (get().loggingOut || !get().session?.loggedIn) return;
+    set({ loggingOut: true });
+    // Retire the renderer's account immediately, while native revocation finishes.
+    get().clearSession();
+    try {
+      await orgLogout();
+    } finally {
+      set({ loggingOut: false });
+    }
   },
 }));
 
@@ -156,5 +179,5 @@ export const useOrgSessionStore = create<OrgSessionState>((set, get) => ({
 export function resetOrgSessionMirror(): void {
   hydrationInFlight = null;
   sessionMutation += 1;
-  useOrgSessionStore.setState({ session: null, hydrated: false, boundaryRevision: 0 });
+  useOrgSessionStore.setState({ session: null, hydrated: false, loggingOut: false, boundaryRevision: 0 });
 }

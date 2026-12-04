@@ -17,30 +17,25 @@ try {
     const viewport = { width: 1440, height: 900 };
     const page = await browser.newPage({ viewport, userAgent });
     await page.goto(`${base}?windowChrome=1&platform=${platform}&scenario=${scenario}`);
-    const header = page.locator(".meeting-workbench__toolbar.page-toolbar--window-navigation");
-    const title = header.getByRole("heading", { name: "会议记录", exact: true });
-    const toggle = header.getByRole("button", { name: "收起录音列表" });
-    const create = header.getByRole("button", { name: "新建录音", exact: true });
-    const library = page.getByRole("complementary", { name: "录音列表" });
-    const detail = page.getByRole("region", { name: "当前录音" });
+    const workbench = page.getByRole("region", { name: "会议记录" });
+    const library = workbench.getByRole("complementary", { name: "录音列表" });
+    const toggle = library.getByRole("button", { name: "收起录音列表" });
+    const detail = workbench.getByRole("region", { name: "当前录音" });
+    const create = detail.getByRole("button", { name: "新建录音", exact: true });
     await detail.getByRole("heading", { name: scenario === "empty" ? "新建录音" : "产品评审周会", exact: true }).waitFor();
-    const [headerBox, titleBox, toggleBox, createBox, libraryBox, detailBox] = await Promise.all(
-      [header, title, toggle, create, library, detail].map(locator => locator.boundingBox()),
+    const [toggleBox, createBox, libraryBox, detailBox] = await Promise.all(
+      [toggle, create, library, detail].map(locator => locator.boundingBox()),
     );
-    assert(headerBox && titleBox && toggleBox && createBox && libraryBox && detailBox);
-    assert.equal(headerBox.y, platform === "windows" ? 32 : 0, `${platform}: meeting toolbar starts beneath the window bar on Windows`);
-    assert.equal(headerBox.height, 64, `${platform}: the meeting toolbar must be one 64px row`);
-    assert.equal(await title.evaluate(element => getComputedStyle(element).fontSize), "15px");
+    assert(toggleBox && createBox && libraryBox && detailBox);
+    assert.equal(libraryBox.y, platform === "windows" ? 32 : 0, `${platform}: the library starts beneath the native window bar on Windows`);
+    assert.equal(libraryBox.width, 232, "the expanded library uses the 232px desktop width");
     assert.deepEqual([toggleBox.width, toggleBox.height], [32, 32]);
-    assert(Math.abs(toggleBox.x - headerBox.x - 24) <= 1, `${platform}: the meeting toolbar keeps its 24px left inset`);
-    assert(Math.abs(headerBox.x + headerBox.width - createBox.x - createBox.width - 24) <= 1,
-      `${platform}: New Recording uses the right inset of the meeting toolbar`);
-    const centerY = toggleBox.y + toggleBox.height / 2;
-    assert([titleBox, createBox].every(box => Math.abs(box.y + box.height / 2 - centerY) < 1),
-      `${platform}: the toggle, title, and New Recording must share a centerline`);
-    assert.equal(libraryBox.y, headerBox.y + headerBox.height);
+    assert.equal(toggleBox.x - libraryBox.x, 12, "the list toggle belongs to the library header");
+    assert.equal(detailBox.x, libraryBox.x + libraryBox.width);
     assert.equal(detailBox.y, libraryBox.y);
-    assert.equal(await page.locator(".meeting-workbench .page-toolbar").count(), 1);
+    assert.equal(detailBox.x + detailBox.width - createBox.x - createBox.width, 32,
+      "New Recording stays at the upper right of the detail pane");
+    assert.equal(await workbench.locator(".page-toolbar").count(), 0);
     assert.equal(await page.getByText("我的工作空间", { exact: true }).count(), 0);
 
     const windowActions = page.getByRole("group", { name: "侧边栏工具" });
@@ -59,14 +54,6 @@ try {
     if (platform === "macos") {
       assert.equal(await caption.count(), 0, "macOS retains its native window controls");
       assert.equal(sidebarToggleBox.y, 50, "the brand row is below the native window controls");
-      await sidebarToggle.click();
-      await brand.waitFor({ state: "hidden" });
-      const expand = windowActions.getByRole("button", { name: "展开侧边栏" });
-      assert.equal((await expand.boundingBox()).y, 50, "the collapsed sidebar keeps the toggle in the brand row");
-      await windowActions.getByRole("button", { name: "搜索全部任务" }).click();
-      await page.locator(".meeting-review-feedback").filter({ hasText: "搜索全部任务" }).waitFor();
-      await expand.click();
-      await brand.waitFor();
     } else {
       assert.deepEqual(await caption.boundingBox(), { x: 0, y: 0, width: viewport.width, height: 32 });
       assert(sidebarToggleBox.y >= 32, "the Windows sidebar starts below the window bar");
@@ -98,10 +85,34 @@ try {
         ["plugin:window|minimize", "main"], ["plugin:window|toggle_maximize", "main"], ["plugin:window|close", "main"],
       ]);
     }
+    await sidebarToggle.click();
+    await brand.waitFor({ state: "hidden" });
+    const expandSidebar = windowActions.getByRole("button", { name: "展开侧边栏" });
+    const collapsedGlobalSide = await page.locator(".sidebar").boundingBox();
+    assert(collapsedGlobalSide && collapsedGlobalSide.width === (platform === "macos" ? 88 : 56),
+      `${platform}: the global sidebar shrinks to its window rail`);
+    assert.equal((await expandSidebar.boundingBox()).y, sidebarToggleBox.y, "the global sidebar toggle keeps its top position");
+    assert.equal((await library.boundingBox()).x, collapsedGlobalSide.x + collapsedGlobalSide.width);
+    assert.equal((await detail.boundingBox()).y, detailBox.y, "collapsing the global sidebar keeps the meeting content vertically pinned");
     await toggle.click();
-    assert.equal(await library.count(), 0);
-    await header.getByRole("button", { name: "展开录音列表" }).click();
-    await library.waitFor();
+    const expandLibrary = library.getByRole("button", { name: "展开录音列表" });
+    const [compactLibrary, expandBox, expandedDetail] = await Promise.all(
+      [library, expandLibrary, detail].map(locator => locator.boundingBox()),
+    );
+    assert(compactLibrary && expandBox && expandedDetail);
+    assert.equal(compactLibrary.width, 48, "the collapsed library retains only its 48px rail");
+    assert.equal(expandBox.x - compactLibrary.x, 8);
+    assert.equal(expandBox.y, toggleBox.y);
+    assert.equal(expandedDetail.x, compactLibrary.x + compactLibrary.width);
+    assert.equal(expandedDetail.x, platform === "macos" ? 136 : 104, "the detail sits directly after both collapsed rails");
+    assert.equal(expandedDetail.y, detailBox.y);
+    assert.equal(await library.getByRole("button").count(), 1, "the toggle is the only visible control in the collapsed library");
+    assert.equal(await library.getByRole("textbox", { name: "搜索录音" }).count(), 0);
+    await page.screenshot({ path: join(output, `platform-collapsed-${platform}.png`) });
+    await expandLibrary.click();
+    await library.getByRole("heading").waitFor();
+    await expandSidebar.click();
+    await brand.waitFor();
     await page.close();
   }
 
@@ -116,7 +127,7 @@ try {
     const create = page.getByRole("button", { name: "新建录音", exact: true });
     const automatic = form.getByRole("checkbox", { name: "结束后生成纪要" });
     await automatic.waitFor();
-    assert(await library.isVisible(), `the recording list must start open at ${viewport.width}px`);
+    assert(await library.getByRole("heading").isVisible(), `the recording list must start open at ${viewport.width}px`);
     assert.equal(await library.getByText("录音列表(0)", { exact: true }).count(), 1, "the list title must include its total");
     assert(await library.getByText("录音会自动保存在这里", { exact: true }).isVisible());
     assert.equal(await automatic.isChecked(), false);
@@ -135,28 +146,47 @@ try {
       assert(sourceBoxes.every((box, index) => index === 0 || box.y > sourceBoxes[index - 1].y),
         "the sources must stack in the minimum desktop window");
     }
-    const startBackground = await start.evaluate(element => getComputedStyle(element).backgroundColor);
-    const createBackground = await create.evaluate(element => getComputedStyle(element).backgroundColor);
-    assert.notEqual(createBackground, startBackground, "starting a recording must carry more visual weight than opening the form");
+    const [startBox, createBox] = await Promise.all([start.boundingBox(), create.boundingBox()]);
+    assert(startBox && createBox && startBox.height > createBox.height,
+      "starting a recording remains the larger action on the setup form");
     await start.click({ trial: true });
     await page.screenshot({ path: join(output, `new-recording-${viewport.width}.png`) });
 
     await create.click();
-    assert(await library.isVisible(), "opening the new recording form must keep an expanded list open");
-    await page.getByRole("button", { name: "收起录音列表" }).click();
-    assert.equal(await library.isVisible(), false);
+    assert(await library.getByRole("heading").isVisible(), "opening the new recording form must keep an expanded list open");
+    await library.getByRole("button", { name: "收起录音列表" }).click();
+    assert.equal(await library.getByRole("heading").count(), 0);
     await create.click();
-    assert.equal(await library.isVisible(), false, "opening the form must respect a manually collapsed list");
+    assert.equal(await library.getByRole("heading").count(), 0, "opening the form must respect a manually collapsed list");
     if (viewport.width === 1440) await page.screenshot({ path: join(output, "new-recording-collapsed.png") });
-    await page.getByRole("button", { name: "展开录音列表" }).click();
-    await library.waitFor();
+    await library.getByRole("button", { name: "展开录音列表" }).click();
+    await library.getByRole("heading").waitFor();
     if (viewport.width === 1440) {
       await page.setViewportSize({ width: 1024, height: 680 });
       await start.click({ trial: true });
-      assert(await library.isVisible(), "resizing must respect an expanded recording list");
+      assert(await library.getByRole("heading").isVisible(), "resizing must respect an expanded recording list");
     }
     await page.close();
   }
+
+  const scrollingPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await scrollingPage.goto(`${base}?scenario=library-scroll`);
+  const scrollingLibrary = scrollingPage.getByRole("complementary", { name: "录音列表" });
+  const listItems = scrollingLibrary.locator(".meeting-library__items");
+  const search = scrollingLibrary.getByRole("textbox", { name: "搜索录音" });
+  const selectedTitle = scrollingPage.getByRole("heading", { name: "产品评审周会", exact: true });
+  await selectedTitle.waitFor();
+  await scrollingLibrary.getByRole("heading", { name: "录音列表(40)" }).waitFor();
+  await search.fill("产品评审");
+  const scrollOffset = await listItems.evaluate(element => { element.scrollTop = 400; return element.scrollTop; });
+  assert(scrollOffset > 0, "the fixture must have enough recordings to scroll");
+  await scrollingLibrary.getByRole("button", { name: "收起录音列表" }).click();
+  assert(await selectedTitle.isVisible(), "collapsing the library keeps the selected recording open");
+  await scrollingLibrary.getByRole("button", { name: "展开录音列表" }).click();
+  assert.equal(await search.inputValue(), "产品评审");
+  assert.equal(await listItems.evaluate(element => element.scrollTop), scrollOffset);
+  assert.equal(await scrollingLibrary.getByRole("button", { name: /产品评审周会/ }).getAttribute("aria-current"), "true");
+  await scrollingPage.close();
 
   for(const width of [1440,1024,720,360]) for(const theme of ["light","dark"]) for(const font of [13,18]) {
     const page=await browser.newPage({viewport:{width,height:800}}), errors=[];
@@ -167,7 +197,7 @@ try {
     assert.equal(await page.getByRole("combobox",{name:"本次处理模型"}).count(),0);
     assert.equal(await page.getByRole("button",{name:/导入音频|导入录音/}).count(),0);
     assert.equal(await page.getByRole("button",{name:"系统播放器",exact:true}).count(),0);
-    assert.equal(await page.getByRole("heading",{name:"会议记录",exact:true}).count(),1);
+    assert.equal(await page.getByRole("region",{name:"会议记录",exact:true}).count(),1);
     assert.equal(await page.getByRole("button",{name:"更多录音操作",exact:true}).count(),0);
     assert(await page.getByRole("button",{name:"删除录音",exact:true}).isEnabled());
     assert(await page.getByRole("button",{name:"重新生成纪要",exact:true}).isEnabled());
@@ -193,7 +223,7 @@ try {
       await page.getByRole("button", { name: "新建录音", exact: true }).click();
       await library.getByRole("button", { name: /产品评审周会/ }).click();
       await page.getByRole("heading", { name: "产品评审周会", exact: true }).waitFor();
-      assert(await library.isVisible(), "opening a recording must keep the expanded list open");
+      assert(await library.getByRole("heading").isVisible(), "opening a recording must keep the expanded list open");
     }
     await page.getByRole("link",{name:"00:00:08",exact:true}).click();
     assert.equal(await page.getByRole("tab",{name:"转写原文"}).getAttribute("aria-selected"),"true");

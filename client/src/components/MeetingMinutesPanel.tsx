@@ -46,7 +46,6 @@ import {
   type CaptureSupport,
   type TranscriptSegment,
 } from "@/lib/meeting-minutes";
-import { PageToolbar } from "./PageToolbar";
 import { MeetingAudioPlayer, type MeetingSeek, type MeetingPlayerHandle } from "./MeetingAudioPlayer";
 import { MeetingTranscriptPassage } from "./MeetingTranscriptPassage";
 import { Markdown } from "./markdown/Markdown";
@@ -603,52 +602,66 @@ export function MeetingMinutesPanel({
   const beginCreate = () => { setAutoMinutes(false); setShowCreate(true); setMenu(null); setCaptureError(null); };
   const switchTab = (next: DetailTab) => { setTab(next); setMenu(null); tabTouched.current = true; };
   const exportedDraft = tab === "minutes" ? hasMinutesDraft : hasTranscriptDraft;
+  const libraryToggleLabel = libraryOpen ? "收起录音列表" : "展开录音列表";
+  const libraryId = `${tabPrefix}-library`;
 
-  return <div className={`meeting-workbench${libraryOpen ? " meeting-workbench--library" : ""}`}>
-    <PageToolbar className="meeting-workbench__toolbar">
-      <button type="button" className="meeting-icon-button meeting-workbench__library-toggle" aria-label={libraryOpen ? "收起录音列表" : "展开录音列表"} aria-expanded={libraryOpen} aria-controls={libraryOpen ? "meeting-library" : undefined} onClick={() => setLibraryOpen(value => !value)}><PanelLeft size={18} /></button>
-      <h1>会议记录</h1>
-      {recorder.active && !recordingThis && <button type="button" onClick={() => recorder.meeting && void chooseRecord(recorder.meeting)}>返回正在录音</button>}
-      <button type="button" className="meeting-workbench__new" onClick={beginCreate} disabled={recorder.active || busy === "start"}>新建录音</button>
-    </PageToolbar>
-    {loadError && <div className="meeting-workbench__notice" role="alert">录音列表读取失败：{loadError}<button type="button" onClick={() => void refreshList()}>重试</button></div>}
-          {meetingDrafts.persistenceError() && <div className="meeting-error" role="alert">
-            {meetingDrafts.persistenceError()}
-            <button type="button" onClick={() => {
-              try { meetingDrafts.ensureDurable();  }
-              catch (error) { onToast?.(String(error).replace(/^Error:\s*/, "")); }
-              if (selected) applyRecord(selected);
-              setDraftRevision(value => value + 1);
-            }}>重试保存草稿</button>
-            {meetingDrafts.recoveryBytes() !== null && <details>
-              <summary>恢复原始草稿数据</summary>
-              <p>可复制原始数据自行恢复；重新开始前会保留本地恢复副本。</p>
-              <textarea readOnly aria-label="原始会议草稿数据" value={meetingDrafts.recoveryBytes() ?? ""} />
-              <button type="button" onClick={() => {
-                if (!window.confirm("已确认保留原始数据后，重新开始会议草稿？本地将保留恢复副本。")) return;
-                try { meetingDrafts.resetUnreadable(); if (selected) applyRecord(selected); setDraftRevision(value => value + 1); }
-                catch (error) { onToast?.(`无法重新开始：${String(error)}`); }
-              }}>保留恢复副本并重新开始</button>
-            </details>}
-          </div>}
-
+  return <section className="meeting-workbench" aria-label="会议记录">
     <div className="meeting-workbench__body">
-      {libraryOpen && <aside className="meeting-library" id="meeting-library" aria-label="录音列表">
-        <h2 className="meeting-library__heading">录音列表({records.length})</h2>
-        <label className="meeting-search"><Search size={15} /><input aria-label="搜索录音" placeholder="搜索录音名称" value={listQuery} onChange={event => setListQuery(event.target.value)} /></label>
-        <div className="meeting-library__items">
-          {records.filter(record => record.title.toLocaleLowerCase().includes(listQuery.toLocaleLowerCase())).map(record => <button type="button" key={record.id} className={`meeting-library__item${selected?.id === record.id && !showCreate ? " is-selected" : ""}`} aria-current={selected?.id === record.id && !showCreate ? "true" : undefined} onClick={() => void chooseRecord(record)}>
-            <strong>{record.title}</strong><span>{formatMeetingDuration(record.durationSeconds)} · {recorder.processingIds?.includes(record.id) ? "处理中" : meetingStatusLabel(record)}</span><small>{new Date(record.createdAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</small>
-          </button>)}
-          {!records.length && <div className="meeting-library__empty">
-            <div className="meeting-library__empty-icon" aria-hidden="true"><AudioLines size={18} /></div>
-            <strong>暂无录音</strong>
-            <p className="meeting-muted">录音会自动保存在这里</p>
-          </div>}
-          {!!records.length && !records.some(record => record.title.toLocaleLowerCase().includes(listQuery.toLocaleLowerCase())) && <p className="meeting-muted">没有找到匹配的录音</p>}
+      <aside className={`meeting-library${libraryOpen ? "" : " meeting-library--collapsed"}`} aria-label="录音列表">
+        <div className="meeting-library__header">
+          <button
+            type="button"
+            className="meeting-icon-button meeting-library__toggle"
+            aria-label={libraryToggleLabel}
+            title={libraryToggleLabel}
+            aria-expanded={libraryOpen}
+            aria-controls={libraryId}
+            onClick={() => setLibraryOpen(open => !open)}
+          >
+            <PanelLeft size={18} aria-hidden="true" />
+          </button>
+          {libraryOpen && <h2 className="meeting-library__heading">录音列表({records.length})</h2>}
         </div>
-      </aside>}
+        <div className="meeting-library__contents" id={libraryId} aria-hidden={!libraryOpen || undefined}>
+          <label className="meeting-search"><Search size={15} /><input aria-label="搜索录音" placeholder="搜索录音名称" value={listQuery} onChange={event => setListQuery(event.target.value)} /></label>
+          <div className="meeting-library__items">
+            {records.filter(record => record.title.toLocaleLowerCase().includes(listQuery.toLocaleLowerCase())).map(record => <button type="button" key={record.id} className={`meeting-library__item${selected?.id === record.id && !showCreate ? " is-selected" : ""}`} aria-current={selected?.id === record.id && !showCreate ? "true" : undefined} onClick={() => void chooseRecord(record)}>
+              <strong>{record.title}</strong><span>{formatMeetingDuration(record.durationSeconds)} · {recorder.processingIds?.includes(record.id) ? "处理中" : meetingStatusLabel(record)}</span><small>{new Date(record.createdAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</small>
+            </button>)}
+            {!records.length && <div className="meeting-library__empty">
+              <div className="meeting-library__empty-icon" aria-hidden="true"><AudioLines size={18} /></div>
+              <strong>暂无录音</strong>
+              <p className="meeting-muted">录音会自动保存在这里</p>
+            </div>}
+            {!!records.length && !records.some(record => record.title.toLocaleLowerCase().includes(listQuery.toLocaleLowerCase())) && <p className="meeting-muted">没有找到匹配的录音</p>}
+          </div>
+        </div>
+      </aside>
       <section className="meeting-workbench__detail" aria-label="当前录音">
+        <div className="meeting-workbench__actions">
+          {recorder.active && !recordingThis && <button type="button" onClick={() => recorder.meeting && void chooseRecord(recorder.meeting)}>返回正在录音</button>}
+          <button type="button" className="meeting-primary meeting-workbench__new" onClick={beginCreate} disabled={recorder.active || busy === "start"}>新建录音</button>
+        </div>
+        {loadError && <div className="meeting-workbench__notice" role="alert">录音列表读取失败：{loadError}<button type="button" onClick={() => void refreshList()}>重试</button></div>}
+        {meetingDrafts.persistenceError() && <div className="meeting-error" role="alert">
+          {meetingDrafts.persistenceError()}
+          <button type="button" onClick={() => {
+            try { meetingDrafts.ensureDurable();  }
+            catch (error) { onToast?.(String(error).replace(/^Error:\s*/, "")); }
+            if (selected) applyRecord(selected);
+            setDraftRevision(value => value + 1);
+          }}>重试保存草稿</button>
+          {meetingDrafts.recoveryBytes() !== null && <details>
+            <summary>恢复原始草稿数据</summary>
+            <p>可复制原始数据自行恢复；重新开始前会保留本地恢复副本。</p>
+            <textarea readOnly aria-label="原始会议草稿数据" value={meetingDrafts.recoveryBytes() ?? ""} />
+            <button type="button" onClick={() => {
+              if (!window.confirm("已确认保留原始数据后，重新开始会议草稿？本地将保留恢复副本。")) return;
+              try { meetingDrafts.resetUnreadable(); if (selected) applyRecord(selected); setDraftRevision(value => value + 1); }
+              catch (error) { onToast?.(`无法重新开始：${String(error)}`); }
+            }}>保留恢复副本并重新开始</button>
+          </details>}
+        </div>}
         {(showCreate || !selected) && !recorder.active ? <div className="meeting-start">
           <div className="meeting-start__form">
             <header className="meeting-start__header">
@@ -833,5 +846,5 @@ export function MeetingMinutesPanel({
         </>}
       </section>
     </div>
-  </div>;
+  </section>;
 }

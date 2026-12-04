@@ -4,7 +4,6 @@ import "../../src/styles/index.css";
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MeetingMinutesPanel } from "../../src/components/MeetingMinutesPanel";
-import { PageChromeProvider } from "../../src/components/PageToolbar";
 import { ThemeProvider } from "../../src/components/ThemeProvider";
 import { TitleBar } from "../../src/components/TitleBar";
 import { WindowSidebarNavigation } from "../../src/components/WindowSidebarNavigation";
@@ -37,6 +36,12 @@ const base: MeetingRecord = {
 };
 let record = { ...base };
 let records = scenario === "empty" || scenario === "local-only" ? [] : [record];
+if (scenario === "library-scroll") {
+  records = [record, ...Array.from({ length: 39 }, (_, index) => ({
+    ...base, id: `review-recording-${index}`, title: `产品评审记录 ${index + 1}`,
+    createdAt: base.createdAt - (index + 1) * 60_000,
+  }))];
+}
 let nativeCapture = scenario.startsWith("recording");
 let paused = false;
 let pendingSave = false;
@@ -116,10 +121,7 @@ function Fixture() {
   const macOS = query.get("platform") === "macos";
   const expandSidebar = () => setCollapsed(false);
   const toggleSidebar = () => setCollapsed(value => !value);
-  const newTask = () => setFeedback("新建任务");
-  const meeting = <PageChromeProvider sidebarCollapsed={collapsed} macOS={macOS} onToggleSidebar={toggleSidebar} onNewTask={newTask}>
-    <MeetingMinutesPanel onToast={setFeedback} onOpenModelSettings={() => setFeedback("默认纪要模型设置")} />
-  </PageChromeProvider>;
+  const meeting = <MeetingMinutesPanel onToast={setFeedback} onOpenModelSettings={() => setFeedback("默认纪要模型设置")} />;
   const status = feedback && <output className="meeting-review-feedback">{feedback}</output>;
 
   if (query.get("windowChrome") === "1") {
@@ -127,8 +129,8 @@ function Fixture() {
       {!macOS && <TitleBar windows onPlaceholder={setFeedback} onShowAbout={() => setFeedback("关于 EchoPilot")} />}
       <SidebarLayoutContext.Provider value={{ collapsed, resizing: false, panelMaxWidth: 0, registerPanel: () => {}, expandSidebar, toggleSidebar, windowNavigationMounted: true }}>
         <div className={`app__body${collapsed ? " app__body--collapsed" : ""}`}>
-          <WindowSidebarNavigation collapsed={collapsed} onToggle={toggleSidebar} onNewTask={newTask} onOpenSearch={() => setFeedback("搜索全部任务")} />
-          <aside id="app-sidebar" className="sidebar" aria-hidden={collapsed || undefined} />
+          <WindowSidebarNavigation collapsed={collapsed} onToggle={toggleSidebar} />
+          <aside id="app-sidebar" className="sidebar" />
           <main className="app__main"><div className="app__composer-source">{meeting}</div></main>
         </div>
       </SidebarLayoutContext.Provider>

@@ -3,10 +3,6 @@
   --window-chrome-height: 52px;
 }
 
-.app:has(> .app__body > .app__main .meeting-workbench__toolbar.page-toolbar--window-navigation:not(.app__composer-source[hidden] *)) {
-  --window-chrome-height: 64px;
-}
-
 .app__body {
   --window-navigation-button-size: 32px;
   --window-navigation-start: 12px;
@@ -30,7 +26,7 @@
 
 .app__body:has(> .window-sidebar-navigation) > .app__main {
   --echo-header-height: var(--window-chrome-height);
-  padding-block-start: var(--window-page-inset, 0px);
+  border-inline-start: 0;
 }
 
 .window-native-drag-region {
@@ -40,7 +36,6 @@
   height: var(--window-drag-height);
   z-index: 22;
   border-bottom: 1px solid var(--echo-border-weak);
-  background: linear-gradient(to right, var(--sidebar-surface, var(--ui-sidebar)) var(--window-sidebar-width), var(--echo-surface-canvas) var(--window-sidebar-width));
   -webkit-app-region: drag;
 }
 
@@ -48,22 +43,16 @@
   border-bottom: 0;
 }
 
-.app__body--collapsed {
-  --window-sidebar-width: 0px;
-  --window-drag-width: var(--window-navigation-start);
+.app__body--collapsed:has(> .window-sidebar-navigation) {
+  --window-sidebar-width: var(--window-sidebar-rail-width, 56px);
 }
 
 .app--macos .app__body--collapsed:has(> .window-sidebar-navigation) {
-  --window-drag-width: 100%;
-  --window-page-inset: var(--window-navigation-top);
+  --window-sidebar-width: var(--window-sidebar-rail-width, 88px);
 }
 
 .app__body:has(> .window-sidebar-navigation) .sidebar-resize {
   top: 0;
-}
-
-.app__body--collapsed:has(> .window-sidebar-navigation) > .app__main {
-  border-inline-start: 0;
 }
 
 .app__body--collapsed:has(> .window-sidebar-navigation) > .sidebar-resize {
@@ -88,11 +77,6 @@
 
 .window-sidebar-navigation [hidden] {
   display: none;
-}
-
-.window-sidebar-quick-actions {
-  display: flex;
-  gap: var(--window-navigation-gap);
 }
 
 .window-sidebar-navigation .window-sidebar-brand {
@@ -128,6 +112,7 @@
 
 .window-sidebar-navigation ~ .sidebar {
   padding-block-start: var(--window-sidebar-inset);
+  box-shadow: inset -1px 0 var(--echo-border-weak);
 }
 
 .sidebar__task-search {
@@ -181,23 +166,70 @@
   align-items: center;
 }
 
-/* When collapsed, multi-row headers start beneath the sidebar controls. */
-.app__body--collapsed:has(> .window-sidebar-navigation):has(
-  > .app__main :is(.page-toolbar--window-navigation:not(.management-toolbar, .meeting-workbench__toolbar), .group-chat__header, .atm-editor-host):not(.app__composer-source[hidden] *)
-) {
-  --window-drag-width: 100%;
-  --window-page-inset: calc(var(--window-navigation-top) + var(--window-navigation-height));
+/* The compact rail keeps the same navigation and footer controls reachable. */
+.app__body--collapsed:has(> .window-sidebar-navigation) > .sidebar {
+  display: flex;
+  width: var(--window-sidebar-width);
+  align-items: center;
 }
 
-.app--macos .app__body--collapsed .capability-page__inner:has(> .page-toolbar--window-navigation) {
-  padding-block-start: 8px;
+.app__body--collapsed > .sidebar :is(.sidebar__content, .sidebar__batch-bar),
+.app__body--collapsed > .sidebar :is(.sidebar__user-label, .sidebar__user-chevron),
+.app__body--collapsed > .sidebar :is(.sidebar__nav-item, .sidebar__task-search) > span:not(.echo-icon) {
+  display: none;
 }
 
-/* Leave room for the collapsed sidebar controls in single-row headers. */
-.app__body.app__body--collapsed:has(> .window-sidebar-navigation) :is(
-  .main-page-controls,
-  .main-topbar,
-  .meeting-workbench__toolbar.page-toolbar--window-navigation
-) {
-  padding-inline-start: var(--window-navigation-space);
+.app__body--collapsed > .sidebar .sidebar__nav {
+  align-items: center;
+  width: 100%;
+  padding-inline: 0;
+}
+
+.app__body--collapsed > .sidebar .sidebar__more-wrap > .sidebar__nav-item {
+  margin-inline: auto;
+}
+
+.app__body--collapsed > .sidebar :is(.sidebar__nav-item, .sidebar__task-search) {
+  justify-content: center;
+  width: 36px;
+  min-height: 34px;
+  padding: 0;
+}
+
+.app__body--collapsed > .sidebar .sidebar__nav-item {
+  position: relative;
+}
+
+.app__body--collapsed > .sidebar .sidebar__nav-item > .project-unread-badge,
+.app__body--collapsed > .sidebar .sidebar__nav-item > .sidebar__automation-status {
+  display: inline-flex;
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+}
+
+.app__body--collapsed > .sidebar .sidebar__task-search {
+  border-color: transparent;
+  background: transparent;
+}
+
+.app__body--collapsed > .sidebar .sidebar__task-search:hover {
+  background: var(--sidebar-hover);
+}
+
+.app__body--collapsed > .sidebar .sidebar__footer {
+  flex-direction: column;
+  width: 100%;
+  height: auto;
+  margin-block-start: auto;
+  gap: 4px;
+  padding: 8px 0 4px;
+}
+
+.app__body--collapsed > .sidebar .sidebar__user {
+  flex: none;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
 }

@@ -3,6 +3,8 @@ import { SIDEBAR_COLLAPSE_THRESHOLD, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, t
 import { PointerSideHint } from "./PointerSideHint";
 
 type Layout = ReturnType<typeof useAppSidebarLayout>;
+const RESTORE_DRAG_DISTANCE = 40;
+
 type Drag = { pointerId: number; startX: number; y: number; origin: number; raw: number; collapsed: boolean; moved: boolean };
 
 export function SidebarResizeHandle({ layout }: { layout: Layout }) {
@@ -31,7 +33,7 @@ export function SidebarResizeHandle({ layout }: { layout: Layout }) {
     if (handleRef.current?.hasPointerCapture?.(drag.pointerId)) handleRef.current.releasePointerCapture(drag.pointerId);
     if (!commit || !drag.moved) return;
     if (drag.collapsed) {
-      if (drag.raw < 40) return;
+      if (drag.raw - drag.origin < RESTORE_DRAG_DISTANCE) return;
       if (drag.raw >= SIDEBAR_MIN_WIDTH) current.commitWidth(Math.min(drag.raw, current.restoreMaxWidth));
       current.setCollapsed(false);
     } else if (drag.raw < SIDEBAR_COLLAPSE_THRESHOLD) {
@@ -55,8 +57,8 @@ export function SidebarResizeHandle({ layout }: { layout: Layout }) {
         const current = layoutRef.current;
         setPointerY(drag.y);
         if (drag.collapsed) {
-          setGhostWidth(Math.max(0, Math.min(drag.raw, current.restoreMaxWidth)));
-          setHint(drag.raw >= 40 ? "松开展开侧边栏" : "向右拖动展开侧边栏");
+          setGhostWidth(Math.max(drag.origin, Math.min(drag.raw, current.restoreMaxWidth)));
+          setHint(drag.raw - drag.origin >= RESTORE_DRAG_DISTANCE ? "松开展开侧边栏" : "向右拖动展开侧边栏");
         } else {
           current.setPreviewWidth(drag.raw);
           setHint(drag.raw < SIDEBAR_COLLAPSE_THRESHOLD ? "松开收起侧边栏"
@@ -100,8 +102,8 @@ export function SidebarResizeHandle({ layout }: { layout: Layout }) {
     event.currentTarget.focus({ preventScroll: true });
     setPointerY(event.clientY);
     setHint(layout.collapsed ? "向右拖动展开侧边栏" : `宽度 ${Math.round(layout.width)} 像素`);
-    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, y: event.clientY, origin: layout.collapsed ? 0 : layout.width,
-      raw: layout.collapsed ? 0 : layout.width, collapsed: layout.collapsed, moved: false };
+    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, y: event.clientY, origin: layout.occupiedWidth,
+      raw: layout.occupiedWidth, collapsed: layout.collapsed, moved: false };
     layout.setResizing(true);
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* Window listeners also support older webviews. */ }
   };
@@ -137,15 +139,15 @@ export function SidebarResizeHandle({ layout }: { layout: Layout }) {
     event.preventDefault(); event.stopPropagation();
   };
 
-  const left = Math.max(0, (ghostWidth ?? (layout.collapsed ? 0 : layout.width)) - 4);
+  const left = Math.max(0, (ghostWidth ?? layout.occupiedWidth) - 4);
 
   return <>
     <div ref={handleRef} className={"sidebar-resize" + (layout.resizing ? " sidebar-resize--active" : "")}
       style={{ left }}
       role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" aria-controls="app-sidebar"
-      aria-describedby={helpId} aria-valuemin={layout.collapsed ? 0 : SIDEBAR_MIN_WIDTH}
+      aria-describedby={helpId} aria-valuemin={layout.collapsed ? layout.occupiedWidth : SIDEBAR_MIN_WIDTH}
       aria-valuemax={layout.collapsed ? layout.restoreMaxWidth : layout.maxWidth}
-      aria-valuenow={layout.collapsed ? 0 : Math.round(layout.width)}
+      aria-valuenow={Math.round(layout.occupiedWidth)}
       aria-valuetext={layout.collapsed ? "侧边栏已收起" : `${Math.round(layout.width)} 像素`}
       tabIndex={0} data-sidebar-resize data-tip-placement="pointer-side"
       data-tip={layout.collapsed ? "向右拖动展开，双击恢复默认宽度"

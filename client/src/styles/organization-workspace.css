@@ -1,15 +1,79 @@
 /* The organization workspace has one content scroll owner and persistent navigation. */
 .org-workspace.org-memory { display:flex; flex-direction:column; width:100%; height:100%; min-width:0; min-height:0; padding:0; overflow:hidden; background:var(--echo-surface-canvas); container:organization / inline-size; }
-.org-workspace__connection { display:flex; align-items:center; flex:none; gap:6px; color:var(--echo-text-medium); font-size:.75rem; white-space:nowrap; }
-.org-workspace__connection i { width:6px; height:6px; flex:none; border-radius:50%; background:var(--echo-text-weak); }
-.org-workspace__connection.is-active i { background:var(--echo-status-success,#008c68); }
-.org-workspace__topbar>.topbar-actions { flex:0 1 auto; min-width:0; max-width:100%; margin-left:auto; }
-.org-workspace__connection+.topbar-actions { margin-left:0; }
-.org-memory .org-account-trigger { display:flex; align-items:center; gap:7px; min-width:0; max-width:min(200px,100%); padding:7px 9px; border-color:transparent; background:transparent; }
-.org-account-trigger svg { flex:none; }
-.org-account-trigger span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.org-account-details { display:flex; flex-direction:column; gap:6px; max-width:300px; padding:12px 10px; border-bottom:1px solid var(--echo-border-default); margin-bottom:4px; color:var(--echo-text-strong); font-size:.8125rem; }
-.org-account-details span,.org-account-details small { overflow-wrap:anywhere; color:var(--echo-text-weak); font-size:.75rem; line-height:1.6; }
+/* The account trigger and its body-portalled menu belong to the sidebar. */
+.sidebar__account {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sidebar__account .topbar-actions,
+.sidebar__account .sidebar__user {
+  width: 100%;
+}
+.sidebar__account .sidebar__user {
+  padding-inline: 4px;
+}
+.sidebar__account .sidebar__user[aria-expanded="true"] { background: var(--sidebar-hover); }
+.sidebar__account .sidebar__user-chevron { flex: none; color: var(--echo-text-medium); }
+.sidebar__account-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--echo-search-hover);
+  font-size: .875rem;
+  font-weight: 600;
+}
+.sidebar__account-status {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--echo-text-weak);
+}
+.sidebar__account-status--active { background: var(--echo-status-success); }
+.sidebar__account-avatar .sidebar__account-status {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  box-shadow: 0 0 0 2px var(--echo-search-hover);
+}
+.topbar-actions__menu.sidebar-account-menu {
+  width: 224px;
+  padding: 6px;
+}
+.sidebar-account-menu__identity,
+.sidebar-account-menu__connection {
+  padding: 9px 8px;
+  border-bottom: 1px solid var(--echo-border-default);
+  color: var(--echo-text-strong);
+  overflow-wrap: anywhere;
+}
+.sidebar-account-menu__identity {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: .875rem;
+}
+.sidebar-account-menu__identity small {
+  display: block;
+  margin-top: 2px;
+  color: var(--echo-text-medium);
+  font-size: .75rem;
+}
+.sidebar-account-menu__connection {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 4px;
+  font-size: .75rem;
+}
+.sidebar-account-menu__connection > span:first-child { color: var(--echo-text-medium); }
+.sidebar-account-menu__connection strong { font-weight: 550; }
+.sidebar-account-menu__status { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+.sidebar-account-menu .sidebar-account-menu__logout { color: var(--echo-status-error); }
 .org-memory .org-icon-button { display:inline-flex; align-items:center; justify-content:center; flex:none; width:34px; height:34px; padding:0; border:1px solid transparent; background:transparent; color:var(--echo-text-medium); }
 .org-memory .org-icon-button:hover { background:var(--echo-bg-hover); }
 .org-upload-button { display:flex; }
@@ -107,7 +171,7 @@
 .org-document-folder strong { overflow-wrap:anywhere; color:var(--echo-text-strong); font-size:.8125rem; font-weight:600; }
 .org-document-folder small { color:var(--echo-text-medium); font-size:.75rem; }
 .org-memory .org-document-location { display:block; min-height:24px; padding:2px 0; border:0; background:transparent; color:var(--echo-brand); text-align:left; overflow-wrap:anywhere; font-size:.75rem; }
-/* The four resource tabs share one toolbar beneath the existing app chrome. */
+/* The resource tabs and their actions share the workspace header. */
 .org-workspace.org-memory { background: var(--echo-surface-content); }
 .org-workspace__body { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .org-workspace .org-memory__content {
