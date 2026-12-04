@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   meetingList: vi.fn(),
   captureSupport: vi.fn(),
   recorderStart: vi.fn(),
+  recorderCurrent: vi.fn(),
+  clearDeletedMeeting: vi.fn(),
   retryTranscription: vi.fn(),
   meetingGet: vi.fn(),
   meetingUpdate: vi.fn(),
@@ -35,7 +37,8 @@ vi.mock("@/lib/meeting-minutes", () => ({
   meetingMinutesTarget: mocks.meetingMinutesTarget,
   meetingRegenerateMinutes: mocks.meetingRegenerateMinutes,
   meetingRecorder: {
-    current: () => ({ meeting: null, active: false, paused: false, level: 0, error: null, source: null }),
+    current: mocks.recorderCurrent,
+    clearDeletedMeeting: mocks.clearDeletedMeeting,
     subscribe: (listener: (snapshot: unknown) => void) => { mocks.listener = listener; return () => { mocks.listener = null; }; },
     syncNative: vi.fn().mockResolvedValue(undefined),
     start: mocks.recorderStart,
@@ -49,6 +52,7 @@ vi.mock("../MeetingAudioPlayer", () => ({ MeetingAudioPlayer: (props: unknown) =
 import { MeetingMinutesPanel } from "../MeetingMinutesPanel";
 import { meetingDrafts } from "@/lib/meeting-drafts";
 
+const idleRecorder = { meeting: null, active: false, paused: false, level: 0, error: null, source: null };
 const target = { modelId: "review/chat", recipient: "https://review.example", revision: "revision-1" };
 
 function renameMeeting(title: string) {
@@ -59,6 +63,7 @@ function renameMeeting(title: string) {
 
 beforeEach(() => {
   meetingDrafts.clear();
+  mocks.recorderCurrent.mockReturnValue(idleRecorder);
   mocks.meetingMinutesTarget.mockResolvedValue(target);
 });
 
@@ -76,6 +81,22 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     expect(await screen.findByRole("button", { name: "开始录音" })).toBeEnabled();
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("button", { name: /导入/ })).toBeNull();
+  });
+  it("keeps the recording list in the state chosen by the user", async () => {
+    render(<MeetingMinutesPanel />);
+    await screen.findByRole("checkbox", { name: "结束后生成纪要" });
+    expect(screen.getByRole("heading", { name: "录音列表(0)" })).toBeVisible();
+
+    const newRecording = screen.getByRole("button", { name: "新建录音" });
+    fireEvent.click(newRecording);
+    expect(screen.getByRole("button", { name: "收起录音列表" })).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "收起录音列表" }));
+    fireEvent.click(newRecording);
+    expect(screen.queryByRole("complementary", { name: "录音列表" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "展开录音列表" }));
+    expect(screen.getByRole("heading", { name: "录音列表(0)" })).toBeVisible();
   });
   it("can record without any configured model", async () => {
     mocks.meetingMinutesTarget.mockRejectedValue(new Error("默认模型不可用"));
@@ -251,6 +272,78 @@ describe("meeting content preservation", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("删除失败：回收站不可用"));
     expect(screen.getByRole("heading", { name: historic.title })).toBeVisible();
     expect(screen.getByRole("button", { name: "删除录音" })).toBeEnabled();
+    expect(mocks.clearDeletedMeeting).not.toHaveBeenCalled();
+  });
+  it("clears the deleted recorder snapshot after a successful deletion", async () => {
+    mocks.recorderCurrent.mockReturnValue({ ...idleRecorder, meeting: historic });
+    let finishRefresh!: () => void;
+    mocks.meetingList.mockResolvedValueOnce([historic]).mockImplementationOnce(() => new Promise(resolve => {
+      finishRefresh = () => resolve([]);
+    }));
+    let finishDelete!: () => void;
+    mocks.meetingDelete.mockImplementationOnce(() => new Promise<void>(resolve => { finishDelete = resolve; }));
+    render(<MeetingMinutesPanel />);
+    await screen.findByRole("heading", { name: historic.title });
+
+    fireEvent.click(screen.getByRole("button", { name: "删除录音" }));
+    expect(mocks.clearDeletedMeeting).not.toHaveBeenCalled();
+    await act(async () => finishDelete());
+
+    expect(mocks.clearDeletedMeeting).toHaveBeenCalledWith(historic.id);
+    await act(async () => finishRefresh());
+    expect(screen.getByRole("heading", { name: "录音列表(0)" })).toBeVisible();
+    expect(screen.getByText("暂无录音")).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+  it.each([false, true])("ignores a missing cached recording when refreshing the list (another record remains=%s)", async (hasRemaining) => {
+    const remaining = { ...historic, id: "remaining", title: "保留的录音" };
+    const stale = { ...idleRecorder, meeting: historic };
+    mocks.recorderCurrent.mockReturnValue(stale);
+    mocks.meetingGet.mockClear();
+    let finishList!: () => void;
+    mocks.meetingList.mockImplementationOnce(() => new Promise(resolve => {
+      finishList = () => resolve(hasRemaining ? [remaining] : []);
+    }));
+    render(<MeetingMinutesPanel />);
+    act(() => mocks.listener?.(stale));
+    expect(screen.getByRole("heading", { name: historic.title })).toBeVisible();
+    await act(async () => finishList());
+
+    expect(mocks.meetingGet).not.toHaveBeenCalled();
+    expect(mocks.clearDeletedMeeting).toHaveBeenCalledWith(historic.id);
+    expect(screen.queryByRole("heading", { name: historic.title })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    if (hasRemaining) {
+      expect(screen.getByRole("heading", { name: remaining.title })).toBeVisible();
+    } else {
+      expect(screen.getByText("暂无录音")).toBeVisible();
+      expect(screen.getByRole("button", { name: "开始录音" })).toBeEnabled();
+    }
+  });
+  it("keeps a live recording when the refreshed list is temporarily empty", async () => {
+    const recording = { ...historic, id: "live", title: "正在录制", status: "recording", minutes: undefined };
+    const snapshot = { ...idleRecorder, meeting: recording, active: true, source: "microphone" };
+    mocks.recorderCurrent.mockReturnValue(snapshot);
+    mocks.meetingGet.mockClear();
+    let finishList!: () => void;
+    mocks.meetingList.mockImplementationOnce(() => new Promise(resolve => { finishList = () => resolve([]); }));
+    render(<MeetingMinutesPanel />);
+    act(() => mocks.listener?.(snapshot));
+    await act(async () => finishList());
+
+    expect(screen.getByRole("heading", { name: recording.title })).toBeVisible();
+    expect(screen.getByRole("button", { name: "结束录音" })).toBeEnabled();
+    expect(mocks.clearDeletedMeeting).not.toHaveBeenCalled();
+    expect(mocks.meetingGet).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+  it("shows a real list error and lets the user retry", async () => {
+    mocks.meetingList.mockRejectedValueOnce(new Error("数据目录无法读取")).mockResolvedValue([]);
+    render(<MeetingMinutesPanel />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("录音列表读取失败：数据目录无法读取");
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(screen.getByText("暂无录音")).toBeVisible();
   });
   it("keeps title and destructive operations read-only while processing and exposes conditional minutes recovery", async () => {
     const record = { ...historic, previousMinutes: "# 上一版", status: "summarizing" };
@@ -412,7 +505,7 @@ describe("meeting content preservation", () => {
     fireEvent.click(screen.getByRole("button", { name: "开始录音" }));
     await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(3));
     await screen.findByRole("heading", { name: recording.title });
-    fireEvent.click(screen.getByRole("button", { name: "展开录音列表" }));
+    expect(screen.getByRole("button", { name: "收起录音列表" })).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(screen.getByRole("button", { name: new RegExp(other.title) }));
     fireEvent.click(screen.getByRole("tab", { name: "转写原文" }));
     const edit = screen.getByRole("button", { name: "校对原文" });

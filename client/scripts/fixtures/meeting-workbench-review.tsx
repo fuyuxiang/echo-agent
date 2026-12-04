@@ -6,6 +6,10 @@ import { createRoot } from "react-dom/client";
 import { MeetingMinutesPanel } from "../../src/components/MeetingMinutesPanel";
 import { PageChromeProvider } from "../../src/components/PageToolbar";
 import { ThemeProvider } from "../../src/components/ThemeProvider";
+import { TitleBar } from "../../src/components/TitleBar";
+import { WindowSidebarNavigation } from "../../src/components/WindowSidebarNavigation";
+import { applyFontSize, DEFAULT_FONT_SIZE } from "../../src/lib/font-size";
+import { SidebarLayoutContext } from "../../src/lib/sidebar-layout";
 import type { MeetingRecord } from "../../src/lib/meeting-minutes";
 
 const query = new URLSearchParams(location.search);
@@ -45,11 +49,17 @@ const update = (next: Partial<MeetingRecord>) => { record = { ...record, ...next
 Object.assign(window, {
   __meetingWorkbench: { calls, repairSpeech: () => { speechRepaired = true; }, getRecord: () => record, replaceTranscript: () => update({ transcript: record.transcript.map((segment,index) => index === 0 ? { ...segment, text: "服务端更正后的原文" } : segment) }) },
   __TAURI_INTERNALS__: {
+    metadata: { currentWindow: { label: "main" } },
     transformCallback: () => 1,
     convertFileSrc: () => audioUrl,
     invoke: async (command: string, args: Record<string, unknown> = {}) => {
       calls.push({ command, args });
       switch (command) {
+        case "plugin:window|is_maximized": return false;
+        case "plugin:event|listen": return 1;
+        case "plugin:window|minimize":
+        case "plugin:window|toggle_maximize":
+        case "plugin:window|close": return;
         case "meeting_list": return records;
         case "meeting_get": return record;
         case "meeting_capture_support": return { systemAudio: true };
@@ -103,15 +113,40 @@ Object.assign(window, {
 function Fixture() {
   const [collapsed, setCollapsed] = useState(query.get("collapsed") === "1");
   const [feedback, setFeedback] = useState("");
+  const macOS = query.get("platform") === "macos";
+  const expandSidebar = () => setCollapsed(false);
+  const toggleSidebar = () => setCollapsed(value => !value);
+  const newTask = () => setFeedback("新建任务");
+  const meeting = <PageChromeProvider sidebarCollapsed={collapsed} macOS={macOS} onToggleSidebar={toggleSidebar} onNewTask={newTask}>
+    <MeetingMinutesPanel onToast={setFeedback} onOpenModelSettings={() => setFeedback("默认纪要模型设置")} />
+  </PageChromeProvider>;
+  const status = feedback && <output className="meeting-review-feedback">{feedback}</output>;
+
+  if (query.get("windowChrome") === "1") {
+    return <div className={`app${macOS ? " app--macos" : ""}`}>
+      {!macOS && <TitleBar windows onPlaceholder={setFeedback} onShowAbout={() => setFeedback("关于 EchoPilot")} />}
+      <SidebarLayoutContext.Provider value={{ collapsed, resizing: false, panelMaxWidth: 0, registerPanel: () => {}, expandSidebar, toggleSidebar, windowNavigationMounted: true }}>
+        <div className={`app__body${collapsed ? " app__body--collapsed" : ""}`}>
+          <WindowSidebarNavigation collapsed={collapsed} onToggle={toggleSidebar} onNewTask={newTask} onOpenSearch={() => setFeedback("搜索全部任务")} />
+          <aside id="app-sidebar" className="sidebar" aria-hidden={collapsed || undefined} />
+          <main className="app__main"><div className="app__composer-source">{meeting}</div></main>
+        </div>
+      </SidebarLayoutContext.Provider>
+      {status}
+    </div>;
+  }
+
   return <div className="meeting-review-shell">
     {!collapsed && <aside className="meeting-review-sidebar"><strong>EchoPilot</strong><span>新建任务</span><span>项目</span><span>录音转写</span></aside>}
-    <PageChromeProvider sidebarCollapsed={collapsed} macOS={query.get("platform") === "macos"} onToggleSidebar={() => setCollapsed(value => !value)} onNewTask={() => setFeedback("新建任务")}>
-      <MeetingMinutesPanel onToast={setFeedback} onOpenModelSettings={() => setFeedback("默认纪要模型设置")} />
-    </PageChromeProvider>
-    {feedback && <output className="meeting-review-feedback">{feedback}</output>}
+    {meeting}
+    {status}
   </div>;
 }
 const style = document.createElement("style"); style.textContent = `html,body,#root{height:100%;margin:0} .meeting-review-shell{height:100%;display:flex;min-width:0} .meeting-review-sidebar{width:200px;flex-shrink:0;background:var(--echo-bg-secondary);padding:24px 18px;box-sizing:border-box;display:flex;flex-direction:column;gap:28px;border-right:1px solid var(--echo-border)} .meeting-review-feedback{pointer-events:none;position:fixed;right:12px;bottom:12px;padding:8px 12px;max-width:calc(100% - 24px);background:var(--echo-bg-secondary);color:var(--echo-text-primary);z-index:30;border:1px solid var(--echo-border);border-radius:8px} @media(max-width:700px){.meeting-review-sidebar{display:none}}`;
 document.head.append(style);
-document.documentElement.style.fontSize = `${query.get("font") ?? "14"}px`;
+if (query.get("windowChrome") === "1" && !query.has("font")) {
+  applyFontSize(DEFAULT_FONT_SIZE);
+} else {
+  document.documentElement.style.fontSize = `${query.get("font") ?? "14"}px`;
+}
 createRoot(document.getElementById("root")!).render(<ThemeProvider><Fixture /></ThemeProvider>);

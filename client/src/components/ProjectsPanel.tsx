@@ -544,10 +544,14 @@ function CreateProjectDialog({
         role="dialog"
         aria-modal="true"
         aria-label="新建项目"
+        aria-describedby="create-project-hint"
         tabIndex={-1}
       >
         <div className="create-colleague-header">
-          <h3>新建项目</h3>
+          <div>
+            <h3>新建项目</h3>
+            <p id="create-project-hint" className="create-project-hint">创建后可添加资料、邀请成员</p>
+          </div>
           <button className="create-colleague-close" onClick={cancel} aria-label="关闭">×</button>
         </div>
 
@@ -609,8 +613,7 @@ function CreateProjectDialog({
           {error && <p role="alert" className="project-inline-error">{error}</p>}
         </div>
 
-        <div className="create-colleague-footer create-project-footer">
-          <span className="proj-version-note">创建后可添加资料、邀请成员</span>
+        <div className="create-colleague-footer">
           <button className="btn btn--ghost" onClick={cancel} disabled={busy}>取消</button>
           <button className="btn btn--primary" onClick={() => void submit()} disabled={!name.trim() || busy}>{busy ? "保存中…" : pendingProject.current ? "重试保存" : "创建项目"}</button>
         </div>

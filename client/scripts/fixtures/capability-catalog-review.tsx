@@ -4,6 +4,7 @@ import "../../src/styles/index.css";
 import { CapabilitySection } from "../../src/components/CapabilitySection";
 import { ExpertsPanel } from "../../src/components/experts-panel";
 import { ThemeProvider } from "../../src/components/ThemeProvider";
+import { Toast } from "../../src/components/Toast";
 import type { AgentEntry, McpServerEntry, SkillInfo } from "../../src/lib/types";
 import { usePendingExpertStore } from "../../src/stores/pending-expert-store";
 
@@ -18,10 +19,18 @@ const catalog = await fetch("/__capability-catalog-data").then(response => respo
 const personal: AgentEntry = { name: "业务分析师", path: "/review/analyst.md", scope: "user",
   raw: "梳理业务数据。", skills: ["review-plugin:personal-writing"] };
 const personalSkill: SkillInfo = { name: "personal-writing", qualifiedName: "user:personal-writing",
-  displayName: "本机文档撰写", scope: "user", path: "/review/personal-writing", enabled: true, managed: true };
+  displayName: "本机文档撰写", description: "整理文档结构和读者关心的内容。", scope: "user", path: "/review/personal-writing", enabled: true, managed: true };
 const pluginSkill: SkillInfo = { name: "personal-writing", qualifiedName: "review-plugin:personal-writing",
-  displayName: "插件文档撰写", scope: "plugin", path: "/review/plugin/skills/writing/SKILL.md", enabled: true };
+  displayName: "插件文档撰写", description: "根据插件提供的模板撰写文档。", scope: "plugin", path: "/review/plugin/skills/writing/SKILL.md", enabled: true };
+const projectSkill: SkillInfo = { name: "project-terms", qualifiedName: "local:project-terms",
+  displayName: "项目术语检查", description: "按项目词表检查术语一致性，逐条标出不同文档中的别名、缩写和历史写法。按照用词规则解释需要修改的内容，并列出涉及的章节供项目成员核对。",
+  scope: "local", path: "/review/project/.echo-agent/skills/terms/SKILL.md", enabled: true,
+  capability: { declared: false, state: "instruction_only", ready: true, capabilities: [], checks: [] } };
+const managedSkill: SkillInfo = { name: "shared-template", qualifiedName: "server:shared-template",
+  displayName: "团队文档模板", description: "根据团队规范生成文档结构。", scope: "server", enabled: true, orgManaged: true, orgSkillId: "review-template",
+  orgScopeKind: "team", path: "/review/organization/skills/shared-template/SKILL.md" };
 const enabled = new Map<string, boolean>();
+const reviewSkillUpload = { signedIn: true, submissions: [] as Record<string, unknown>[] };
 const connector = (name: string, options: Partial<McpServerEntry>): McpServerEntry => ({
   name, enabled: true, live: true, authRequired: false, setupRequired: false,
   status: "ready", source: "user", setupValues: {}, args: [], env: {}, editable: true, tools: [], ...options,
@@ -37,6 +46,7 @@ let nextCallback = 0;
 Object.assign(window, {
   reviewExpertUses: 0,
   reviewExpertPrompt: "",
+  reviewSkillUpload,
   __TAURI_INTERNALS__: {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
     transformCallback: () => ++nextCallback,
@@ -44,8 +54,20 @@ Object.assign(window, {
     invoke: async (command: string, args: { name: string; enabled: boolean } = { name: "", enabled: false }) => {
       if (command === "agents_list") return [personal, ...catalog.experts];
       if (command === "mcp_list") return connectors;
+      if (command === "org_session") return reviewSkillUpload.signedIn
+        ? { loggedIn: true, accountGeneration: 7, bootstrap: { policy: { allowSkillSubmission: true } } }
+        : { loggedIn: false };
+      if (command === "org_list_scopes") return [
+        { id: "personal", kind: "personal", name: "个人空间" },
+        { id: "organization", kind: "org", name: "EchoPilot" },
+        { id: "team", kind: "team", name: "产品研发组" },
+      ];
+      if (command === "org_submit_skill") {
+        reviewSkillUpload.submissions.push(args);
+        return { submissionId: "review-submission", state: "pending" };
+      }
       if (command === "skills_list") return [
-        ...[...catalog.skills, personalSkill, pluginSkill].map(skill => ({
+        ...[...catalog.skills, personalSkill, pluginSkill, projectSkill, managedSkill].map(skill => ({
           ...skill, enabled: enabled.get(skill.qualifiedName ?? skill.name) ?? true,
         })),
       ];
@@ -64,13 +86,15 @@ Object.assign(window, {
 
 function CatalogReview() {
   const [section, setSection] = useState("专家·技能·连接器");
+  const [toast, setToast] = useState<string | null>(null);
   const tab = section === "技能" ? "skills" : section === "连接器" ? "connectors" : "experts";
   return <CapabilitySection active={section} onNavigate={setSection}>
-    <ExpertsPanel initialTab={tab} hideNavigation onGoHome={() => {
+    <ExpertsPanel cwd="/review/project" initialTab={tab} hideNavigation onToast={setToast} onGoHome={() => {
       const app = window as typeof window & { reviewExpertUses: number; reviewExpertPrompt: string };
       app.reviewExpertUses += 1;
       app.reviewExpertPrompt = usePendingExpertStore.getState().expert?.quickPrompt ?? "";
     }} />
+    <Toast message={toast} onDismiss={() => setToast(null)} />
   </CapabilitySection>;
 }
 

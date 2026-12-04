@@ -159,6 +159,7 @@ body[data-vscode-theme-name="IDE Light"] {
   --echo-home-bg-secondary: var(--echo-surface-content);
   --echo-quick-action-sub-item-bg: var(--echo-surface-sidebar);
   --echo-focus-ring: var(--echo-control-selected-fg);
+  --echo-input-focus-border: var(--echo-search-text);
   --echo-control-accent: var(--echo-control-selected-fg);
   --echo-sidebar-bg: var(--echo-surface-sidebar);
   --echo-sidebar-border: var(--echo-border-default);
@@ -418,6 +419,7 @@ body.vscode-dark {
   --echo-home-bg-secondary: var(--echo-surface-content);
   --echo-quick-action-sub-item-bg: var(--echo-surface-sidebar);
   --echo-focus-ring: var(--echo-control-selected-fg);
+  --echo-input-focus-border: var(--echo-search-text);
   --echo-control-accent: var(--echo-control-selected-fg);
   --echo-sidebar-bg: var(--echo-surface-sidebar);
   --echo-sidebar-border: var(--echo-border-default);

@@ -32,6 +32,32 @@ const surfaces = process.argv.includes("--controls-only") ? ["page:技能", "pag
 function checkBrandAction(control, label, theme, state = "default") {
   assertPrimaryAction(control, { label, theme, state });
 }
+async function checkTextInputFocus(input, token = "--echo-search-text") {
+  const focus = await input.evaluate((element, tokenName) => {
+    const style = getComputedStyle(element);
+    const probe = document.createElement("span");
+    probe.style.color = `var(${tokenName})`;
+    element.after(probe);
+    const expectedColor = getComputedStyle(probe).color;
+    probe.remove();
+    return {
+      active: element === document.activeElement,
+      border: style.borderTopColor,
+      outline: style.outlineColor,
+      offset: style.outlineOffset,
+      width: style.outlineWidth,
+      shadow: style.boxShadow,
+      expectedColor,
+    };
+  }, token);
+  assert.ok(focus.active, "Text input lost focus");
+  assert.equal(focus.border, focus.expectedColor, "Input focus border uses a non-neutral color");
+  assert.equal(focus.outline, focus.expectedColor, "Input focus outline uses a non-neutral color");
+  assert.ok(parseFloat(focus.offset) <= -parseFloat(focus.width), "Input has an external outline");
+  assert.equal(focus.width, "1px", "Input focus indicator is missing or too thick");
+  assert.equal(focus.shadow, "none", "Input has a focus halo");
+  return focus;
+}
 async function checkSearch(page) {
   const input = page.locator(".capability-search input");
   const header = page.locator(".page-toolbar").filter({ has: input });
@@ -45,7 +71,9 @@ async function checkSearch(page) {
   assert.ok(Math.abs((await header.boundingBox()).height-before.height)<1,"Typing changes toolbar height");
   assert.ok(boxes.clear.x>boxes.icon.right && boxes.clear.right<=boxes.input.right,"Search icons overlap or leave the field");
   assert.ok(Math.abs(boxes.clear.y+boxes.clear.height/2-boxes.input.y-boxes.input.height/2)<1,"Clear button is not centered");
-  await input.focus(); await page.keyboard.press("Tab");
+  await input.focus();
+  await checkTextInputFocus(input);
+  await page.keyboard.press("Tab");
   assert.equal(await page.locator(".capability-search__clear").evaluate(e=>e===document.activeElement),true);
   await page.keyboard.press("Enter");
   assert.equal(await input.inputValue(),"");
@@ -199,8 +227,15 @@ try {
     assert.equal(await save.getAttribute("aria-busy"),"true");
     assert.deepEqual(await save.boundingBox(),initial,"Loading changes button geometry");
     await page.getByLabel("名称",{exact:true}).focus();
-    const focus=await page.getByLabel("名称",{exact:true}).evaluate(e=>({style:getComputedStyle(e).outlineStyle,width:getComputedStyle(e).outlineWidth}));
-    assert.equal(focus.style,"solid");assert.equal(focus.width,"2px");
+    const focus=await checkTextInputFocus(page.getByLabel("名称",{exact:true}));
+    await page.keyboard.press("Tab");
+    await checkTextInputFocus(page.getByLabel("说明",{exact:true}));
+    const compactAction=page.getByRole("button",{name:"行内操作",exact:true});
+    await compactAction.focus();
+    assert.equal(await compactAction.evaluate(e=>getComputedStyle(e).outlineOffset),"2px","Button keyboard focus no longer uses its normal offset");
+    const invalidField=page.getByLabel("错误名称",{exact:true});
+    await invalidField.focus();
+    await checkTextInputFocus(invalidField,"--echo-status-error");
     const fields=await page.locator("main > input,main > select").evaluateAll(elements=>elements.map(e=>e.getBoundingClientRect().height));
     assert.ok(fields.every(height=>Math.abs(height-metrics[0].height)<1),"Form and standard buttons have different heights");
     assert.equal(await page.getByLabel("工作区",{exact:true}).evaluate(e=>getComputedStyle(e).paddingRight),"34px","Select text intrudes into its arrow");
@@ -219,7 +254,7 @@ try {
     await page.getByRole("heading",{name:"专家团",exact:true}).waitFor();
     await inspect(page,"groups",scenario,true);
     const search=page.getByRole("textbox",{name:"搜索专家团",exact:true});await search.focus();
-    assert.equal(await search.evaluate(e=>getComputedStyle(e).outlineStyle),"solid");
+    await checkTextInputFocus(search);
     await checkSearch(page);
     // Navigation order must not introduce CSS or alter management header metrics.
     const before=await page.locator(".capability-page__title").evaluate(e=>getComputedStyle(e).fontSize);

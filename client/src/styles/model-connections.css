@@ -315,7 +315,6 @@
   border-radius: var(--echo-radius-control);
   color: var(--echo-text-medium);
 }
-.model-selector__search:focus-within { border-color: var(--echo-focus-ring); }
 .model-selector__search input {
   width: 100%;
   min-width: 0;

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 const pages = [
   { route: '专家·技能·连接器', name: 'experts', title: '我的专家', search: '搜索专家', row: '.colleague-card-profile-main', primary: '创建专家' },
   { route: '技能', name: 'skills', title: '已安装技能', search: '搜索已安装技能', row: '.sk-inst-row', primary: '添加技能' },
-  { route: '连接器', name: 'connectors', title: '已配置连接器', search: '搜索连接器', row: '.mcp-item-wrap', primary: '配置连接器' },
+  { route: '连接器', name: 'connectors', title: '已配置连接器', search: '搜索连接器', row: '.mcp-item-wrap', primary: '编辑配置' },
   { route: '插件', name: 'plugins', title: '已安装插件', search: '搜索插件', row: '.plugins-panel__item' },
 ];
 
@@ -132,7 +132,7 @@ export async function validateExtensionLayouts(page, output) {
   await open(pages[2], 'populated');
   await page.locator('.mcp-item-main').first().click();
   await page.locator('.mcp-item-details').waitFor();
-  await page.getByRole('button', { name: '配置连接器', exact: true }).click();
+  await page.getByRole('button', { name: '编辑配置', exact: true }).click();
   await page.getByRole('heading', { name: '配置连接器', exact: true }).waitFor();
   const config = page.getByRole('textbox', { name: 'MCP 配置内容', exact: true });
   await config.fill('{');

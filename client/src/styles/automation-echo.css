@@ -790,7 +790,6 @@
   outline: none;
   transition: border-color 0.15s ease;
 }
-.atm-modal-input:focus { border-color: var(--atm-border-focus); }
 .atm-modal-input:disabled { opacity: 0.6; cursor: not-allowed; }
 
 /* 工作空间输入（全宽输入框 + 下拉建议） */
@@ -870,7 +869,6 @@
   padding: 12px;
   transition: border-color 0.15s ease;
 }
-.atm-modal-chat-input:focus-within { border-color: var(--atm-border-focus); }
 .atm-prompt-textarea {
   width: 100%;
   min-height: 120px;

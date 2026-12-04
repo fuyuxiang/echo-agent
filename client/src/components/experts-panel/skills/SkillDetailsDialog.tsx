@@ -23,10 +23,12 @@ export function SkillArtwork({ skill, workflow = false }: { skill: SkillInfo; wo
   </ResourceIcon>;
 }
 
-export function SkillToggle({ skill, onChange, busy = false }: {
+export function SkillToggle({ skill, onChange, busy = false, showStatus = true }: {
   skill: SkillInfo;
   onChange?: (enabled: boolean) => void;
   busy?: boolean;
+  /** Cards omit visible status text and retain the update announcement. */
+  showStatus?: boolean;
 }) {
   const organization = isOrganizationSkill(skill);
   const mandatory = organization && skill.orgMandatory === true;
@@ -39,7 +41,8 @@ export function SkillToggle({ skill, onChange, busy = false }: {
         disabled={mandatory || busy} onChange={event => onChange(event.currentTarget.checked)} />
       <span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span>
     </label>}
-    <span className="resource-switch-status" role={busy ? "status" : undefined}>{busy ? "更新中…" : status}</span>
+    {(showStatus || busy) && <span className={showStatus ? "resource-switch-status" : "sr-only"}
+      role={busy ? "status" : undefined}>{busy ? "更新中…" : status}</span>}
   </>;
 }
 

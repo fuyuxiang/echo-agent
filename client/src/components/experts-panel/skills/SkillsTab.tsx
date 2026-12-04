@@ -1,8 +1,7 @@
-import { ResourceDescription, ResourceList, ResourceMenu, ResourceRow } from "../../ResourceList";
+import { ResourceList, ResourceMenu, ResourceRow } from "../../ResourceList";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AddCircleIcon, ChevronRightIcon, RefreshCwIcon, PuzzlePieceIcon,
-} from "@/foundation/components/Icon/icons";
+import { ExternalLink } from "lucide-react";
+import { RefreshCwIcon, PuzzlePieceIcon } from "@/foundation/components/Icon/icons";
 import {
   skillsList, skillsRemove, skillsUninstallPackage, internalReload,
 } from "@/lib/agent-client";
@@ -59,37 +58,41 @@ function RuntimeSkillRow({
       <div className="sk-card-head resource-row__main">
         <SkillArtwork skill={skill} workflow={Boolean(onManageWorkflow)} />
         <div className="sk-inst-info">
-          <button type="button" className="sk-card-name resource-row__title capability-skill-open"
+          <button type="button" className="sk-card-name resource-row__title capability-skill-open" title={name}
             aria-haspopup="dialog" aria-label={`查看技能 ${name} 详情`}
-            onClick={event => { event.currentTarget.focus(); onOpen(); }}>
-            {name}<ChevronRightIcon size="sm" aria-hidden="true" />
+            onClick={event => { event.currentTarget.focus({ preventScroll: true }); onOpen(); }}>
+            {name}
           </button>
-          <ResourceDescription text={skill.description || "（无描述）"} label={`技能「${name}」的说明`} className="sk-card-desc" />
+          <p className="resource-description__text resource-row__description sk-card-desc">
+            {skill.description || "（无描述）"}
+          </p>
           <div className="sk-inst-meta resource-row__meta">
             <span>{onManageWorkflow ? "工作区可复用流程" : icon ? capabilityGroups[skillGroup(skill)] : skillSourceLabel(skill)}</span>
             {organizationManaged && <span>组织托管</span>}
             {mandatory && <span className="sk-inst-meta--mandatory">组织强制</span>}
             {skill.version && <span>v{skill.version}</span>}
             {skill.compatibility && <span title={skill.compatibility}>{skill.compatibility}</span>}
-            {skill.capability && <SkillCapabilityStatus report={skill.capability} compact />}
+            {skill.capability && skill.capability.state !== "instruction_only" &&
+              <SkillCapabilityStatus report={skill.capability} compact />}
           </div>
         </div>
       </div>
-      <div className="resource-row__actions">
-      {onManageWorkflow ? <>
-        <span className="resource-switch-status">{skill.enabled ? "已启用" : "已停用"}</span>
-        <button className="capability-button" type="button" onClick={onManageWorkflow}>管理流程</button>
-      </> : <>
-      <SkillToggle skill={skill} busy={updating} onChange={async enabled => {
-        setUpdating(true);
-        try { await onToggle(skill, enabled); }
-        finally { setUpdating(false); }
-      }} />
-      <ResourceMenu label={`技能 ${name}`} actions={[
-        ...(onUpload && skill.path && !organizationManaged && !skill.desktopBuiltin ? [{ label: `上传${name}到组织`, text: "上传到组织", onSelect: () => onUpload(skill) }] : []),
-        ...(onRemove && removablePath && !organizationManaged ? [{ label: `移除技能 ${name}`, text: "移除技能", danger: true, onSelect: () => onRemove(skill) }] : []),
-      ]} />
-      </>}
+      <div className="resource-row__actions capability-skill-actions">
+        {onManageWorkflow ?
+          <button className="capability-button" type="button" onClick={onManageWorkflow}>管理流程</button>
+        : <>
+          <div className="capability-skill-toggle">
+            <SkillToggle skill={skill} busy={updating} showStatus={false} onChange={async enabled => {
+              setUpdating(true);
+              try { await onToggle(skill, enabled); }
+              finally { setUpdating(false); }
+            }} />
+          </div>
+          <ResourceMenu label={`技能 ${name}`} actions={[
+            ...(onUpload && skill.path && !organizationManaged && !skill.desktopBuiltin ? [{ label: `上传${name}到组织`, text: "上传到组织", onSelect: () => onUpload(skill) }] : []),
+            ...(onRemove && removablePath && !organizationManaged ? [{ label: `移除技能 ${name}`, text: "移除技能", danger: true, onSelect: () => onRemove(skill) }] : []),
+          ]} />
+        </>}
       </div>
     </ResourceRow>
   );
@@ -266,26 +269,26 @@ export function SkillsTab({ pills, onToast, onOpenSource, cwd }: Props) {
     <div className="capability-tab">
       {pills && <header className="um-topbar"><div className="um-topbar-left">{pills}</div></header>}
       <CapabilityPage title={showWorkflows ? "可复用技能" : builtinCount ? "技能" : "已安装技能"} hideHeading={!showWorkflows} className="capability-page--skills"
-        search={showWorkflows ? undefined : { value: search, onChange: setSearch, label: builtinCount ? "搜索技能" : "搜索已安装技能", placeholder: builtinCount ? "搜索全部技能…" : "搜索技能…" }}
-        actions={<>
-          {cwd && <button type="button" className="capability-button" onClick={() => setShowWorkflows(!showWorkflows)}>
-            {showWorkflows ? builtinCount ? "返回技能目录" : "返回已安装技能" : "可复用技能"}
-          </button>}
-          {!showWorkflows && <>
-          <button type="button" className="capability-button" onClick={() => void refreshAndReload()}
-            disabled={loading} title="重新扫描全局和当前工作区技能">
+        search={showWorkflows ? undefined : { value: search, onChange: setSearch, label: builtinCount ? "搜索技能" : "搜索已安装技能", placeholder: builtinCount ? "搜索技能名称、描述" : "搜索技能…" }}
+        leadingActions={cwd && !showWorkflows && <button type="button" className="capability-button" onClick={() => setShowWorkflows(true)}>
+          <ExternalLink size={16} aria-hidden="true" /><span>可复用技能</span>
+        </button>}
+        actions={showWorkflows ? (cwd && <button type="button" className="capability-button" onClick={() => setShowWorkflows(false)}>
+          {builtinCount ? "返回技能目录" : "返回已安装技能"}
+        </button>) : <>
+          <button type="button" className="capability-button capability-toolbar-refresh" onClick={() => void refreshAndReload()}
+            disabled={loading} aria-label="刷新技能" title="重新扫描全局和当前工作区技能">
             <RefreshCwIcon size="sm" /><span>刷新</span>
           </button>
           <button type="button" className="capability-button capability-button--primary" onClick={() => setImportOpen(true)}>
-            <AddCircleIcon size="sm" /><span>添加技能</span>
+            <span>添加技能</span>
           </button>
-          </>}
         </>}
         summary={showWorkflows ? undefined : loading && skills.length === 0 ? "正在读取技能…" : error && skills.length === 0 ? "技能列表未加载" : undefined}>
 
         {showWorkflows && cwd ? <WorkflowCollection key={cwd} cwd={cwd} onToast={onToast} onOpenSource={onOpenSource} /> : <>
         {builtinCount > 0 && !query && <CatalogNavigation
-          builtinLabel="内置技能" personalLabel="已添加技能" builtinCount={builtinCount} personalCount={skills.length - builtinCount}
+          personalLabel="我的技能" personalCount={skills.length - builtinCount}
           showingBuiltin={showingBuiltin} onCollection={setShowBuiltin} groups={groups} group={group} onGroup={setGroup} />}
         {error && (
           <CapabilityError onRetry={() => void refreshAndReload()} retrying={loading}>
@@ -303,8 +306,9 @@ export function SkillsTab({ pills, onToast, onOpenSource, cwd }: Props) {
           <CapabilityEmptyState icon={<PuzzlePieceIcon size="lg" />}
             title={search.trim() ? `没有找到与「${search}」匹配的技能` : showingBuiltin ? "该领域暂无内置技能" : "还没有添加其他技能"}
             onClear={search.trim() ? () => setSearch("") : undefined} />
-        ) : (
-          <ResourceList collectionKey="skills" hideViewSwitch layout="compact" defaultView="cards" summary={query ? `${visible.length} 个搜索结果` : `${visible.length} 个技能 · ${visible.filter(skill => skill.enabled).length} 个已启用`}
+        ) : <>
+          <ResourceList hideViewSwitch layout="compact" defaultView="cards"
+            toolbarStart={query ? <span className="resource-collection__count">{visible.length} 个搜索结果</span> : undefined}
             className={`sk-inst-list${showingBuiltin ? " capability-catalog-results capability-catalog-results--skills" : ""}`}
             aria-label={query ? "技能搜索结果" : showingBuiltin ? "内置技能目录" : "已安装技能"}>
             {visible.map((skill) => (
@@ -313,7 +317,8 @@ export function SkillsTab({ pills, onToast, onOpenSource, cwd }: Props) {
                 onManageWorkflow={cwd && isWorkflow(skill) ? () => setShowWorkflows(true) : undefined} />
             ))}
           </ResourceList>
-        )}
+          {!query && <p className="capability-notice">缺少依赖或授权时，可在技能详情中查看处理方式。</p>}
+        </>}
         </>}
       </CapabilityPage>
 

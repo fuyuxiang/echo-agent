@@ -8,7 +8,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRight, MessageCircle } from "lucide-react";
 import {
   AssistantIcon,
-  AddCircleIcon,
   RefreshCwIcon,
   SparklesIcon,
   FileTextIcon,
@@ -291,19 +290,19 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   return (
     <>
     <CapabilityPage title={builtinExperts.length ? "专家" : "我的专家"} hideHeading className={embedded ? "capability-page--experts capability-page--embedded" : "capability-page--experts"}
-      search={{ value: searchQuery, onChange: setSearchQuery, label: "搜索专家", placeholder: "搜索全部专家…" }}
+      search={{ value: searchQuery, onChange: setSearchQuery, label: "搜索专家", placeholder: "搜索专家名称、描述" }}
       actions={<>
-        <button type="button" className="capability-button" disabled={loading} onClick={() => void reload()} aria-label="刷新专家" title="刷新专家">
+        <button type="button" className="capability-button capability-toolbar-refresh" disabled={loading} onClick={() => void reload()} aria-label="刷新专家" title="刷新专家">
           <RefreshCwIcon size="sm" /><span>刷新</span>
         </button>
         <button type="button" className="capability-button capability-button--primary" onClick={() => setEditing(blankExpertDraft())}>
-          <AddCircleIcon size="sm" /><span>创建专家</span>
+          <span>创建专家</span>
         </button>
       </>}
       summary={loading && userAssistants.length === 0 ? "正在读取专家…" : loadError && userAssistants.length === 0 ? "专家列表未加载" : undefined}>
       <div className="colleagues-panel colleagues-panel--dashboard">
         {builtinExperts.length > 0 && !query && <CatalogNavigation
-          builtinLabel="内置专家" personalLabel="我的专家" builtinCount={builtinExperts.length} personalCount={personalExperts.length}
+          personalLabel="我的专家" personalCount={personalExperts.length}
           showingBuiltin={showingBuiltin} onCollection={setShowBuiltin} groups={groups} group={group} onGroup={setGroup} />}
         <div className="colleagues-panel-section">
           {/* My Assistants Cards */}
@@ -324,8 +323,8 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
           )}
 
           {filteredAssistants.length > 0 && (
-            <ResourceList collectionKey="experts" hideViewSwitch layout="compact" defaultView="cards" className={`capability-expert-results${showingBuiltin ? " capability-catalog-results capability-catalog-results--experts" : ""}`}
-              summary={query ? `${filteredAssistants.length} 个搜索结果` : `${filteredAssistants.length} 个专家`}
+            <ResourceList hideViewSwitch layout="compact" defaultView="cards" className={`capability-expert-results${showingBuiltin ? " capability-catalog-results capability-catalog-results--experts" : ""}`}
+              toolbarStart={query ? <span className="resource-collection__count">{filteredAssistants.length} 个搜索结果</span> : undefined}
               aria-label={query ? "专家搜索结果" : showingBuiltin ? "内置专家目录" : "已创建专家"}>
               {filteredAssistants.map((agent) => {
                 const bundled = agent.scope === "bundled";

@@ -90,6 +90,32 @@ describe("process lifetime meeting transcription",()=>{
     expect(meetingRecorder.current()).toMatchObject({active:true,meeting:{id:"live-2",status:"recording"}});
     await meetingRecorder.prepareForExit();await meetingRecorder.stop();
   });
+  it("does not replay a deleted recording after its processing reply arrives", async () => {
+    const { meetingRecorder } = await import("../meeting-minutes");
+    await meetingRecorder.start("准备删除的录音", "both");
+    const activeSnapshot = meetingRecorder.current();
+    meetingRecorder.clearDeletedMeeting(record.id);
+    expect(meetingRecorder.current()).toBe(activeSnapshot);
+
+    record = { ...record, recordedSamples: 64_000, durationSeconds: 4 };
+    await vi.advanceTimersByTimeAsync(1_200);
+    await meetingRecorder.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    const savedSnapshot = meetingRecorder.current();
+    meetingRecorder.clearDeletedMeeting("different-recording");
+    expect(meetingRecorder.current()).toBe(savedSnapshot);
+
+    const onSnapshot = vi.fn();
+    meetingRecorder.clearDeletedMeeting(record.id);
+    const unsubscribe = meetingRecorder.subscribe(onSnapshot);
+    expect(onSnapshot).toHaveBeenLastCalledWith(expect.objectContaining({ meeting: null, active: false, transcription: undefined }));
+
+    record = { ...record, status: "completed", minutes: "迟到的纪要" };
+    processResolve(record);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onSnapshot).toHaveBeenLastCalledWith(expect.objectContaining({ meeting: null, processingIds: [] }));
+    unsubscribe();
+  });
   it("manually retries a local inference failure without stopping capture", async () => {
     const { meetingRecorder } = await import("../meeting-minutes");
     await meetingRecorder.start("本地录音", "both");

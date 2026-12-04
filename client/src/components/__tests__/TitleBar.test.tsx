@@ -75,6 +75,33 @@ describe("TitleBar", () => {
     expect(screen.getByRole("button", { name: "帮助" })).toBeInTheDocument();
   });
 
+  it("Windows 功能菜单复用现有命令并保留窗口按钮", async () => {
+    const user = userEvent.setup();
+    const onCheckForUpdates = vi.fn();
+    render(<TitleBar windows onPlaceholder={() => {}} onCheckForUpdates={onCheckForUpdates} />);
+    const trigger = screen.getByRole("button", { name: "功能" });
+
+    expect(screen.queryByRole("button", { name: "编辑" })).not.toBeInTheDocument();
+    trigger.focus();
+    await user.keyboard("{ArrowDown}");
+    const menu = screen.getByRole("menu", { name: "功能菜单" });
+    expect(within(menu).getByRole("menuitem", { name: "撤销" })).toHaveFocus();
+    expect(within(menu).getByRole("menuitem", { name: "最小化" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(trigger).toHaveFocus();
+
+    await user.click(trigger);
+    await user.click(screen.getByRole("menuitem", { name: "检查更新…" }));
+    expect(onCheckForUpdates).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("menu", { name: "功能菜单" })).not.toBeInTheDocument();
+    await user.click(screen.getByTitle("最小化"));
+    await user.click(screen.getByTitle("最大化"));
+    await user.click(screen.getByTitle("关闭窗口"));
+    expect(minimize).toHaveBeenCalledOnce();
+    expect(toggleMaximize).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("菜单触发器暴露状态，支持方向键导航与 Escape 焦点恢复", async () => {
     const user = userEvent.setup();
     render(<TitleBar onPlaceholder={() => {}} />);

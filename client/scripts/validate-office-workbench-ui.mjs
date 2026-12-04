@@ -125,7 +125,22 @@ try {
   await page.getByRole('button',{name:'下一页',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-index="1"][data-page-rendered=true]').waitFor();const landscape=await geometry();assert(landscape.width>landscape.height,'each PDF page must use its own original geometry');
   for(const [file,theme,width] of [['春天.pptx','dark',1120],['经营数据.xlsx','dark',900],['春日计划.docx','light',440],['春天.pdf','dark',440]]){
     await page.setViewportSize({width,height:800});await page.goto(`${base}?file=${encodeURIComponent(file)}&theme=${theme}`);await page.locator(file.endsWith('xlsx')?'.office-sheet__viewport':'.office-workbench__stage .office-page[data-page-rendered=true]').waitFor({timeout:60000});
-    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,'document workspace must not overflow the app window');await page.screenshot({path:join(output,`${file.split('.').pop()}-${theme}-${width}.png`)});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,'document workspace must not overflow the app window');
+    if (file.endsWith('xlsx')) {
+      for (const name of ['跳转到单元格', '单元格内容']) {
+        const input = page.getByRole('textbox', { name, exact: true });
+        await input.focus();
+        const focus = await input.evaluate(element => {
+          const style = getComputedStyle(element);
+          return { color: style.color, outlineColor: style.outlineColor, outlineOffset: style.outlineOffset, outlineWidth: style.outlineWidth };
+        });
+        assert.equal(focus.outlineColor, focus.color, `${name} needs a dark focus edge on the fixed white formula strip`);
+        assert.equal(focus.outlineOffset, '-1px');
+        assert.equal(focus.outlineWidth, '1px');
+        await input.blur();
+      }
+    }
+    await page.screenshot({path:join(output,`${file.split('.').pop()}-${theme}-${width}.png`)});
   }
   await page.setViewportSize({width:1120,height:850});await page.goto(`${base}?attachment=1&file=${encodeURIComponent('春日计划.docx')}`);
   await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor();

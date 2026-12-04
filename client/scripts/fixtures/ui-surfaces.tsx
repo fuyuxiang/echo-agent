@@ -847,7 +847,7 @@ Object.assign(window, {
 
 function ReviewWindowChrome() {
   return query.get("windowChrome") === "1" && query.get("platform") === "other"
-    ? <TitleBar hideMenus onPlaceholder={() => {}} />
+    ? <TitleBar windows onPlaceholder={() => {}} />
     : null;
 }
 

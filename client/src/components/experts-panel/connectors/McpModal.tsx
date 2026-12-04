@@ -414,12 +414,13 @@ export function McpModal({
     return <CapabilityPage title="已配置连接器" hideHeading className="capability-page--connectors"
       search={{ value: search, onChange: setSearch, label: "搜索连接器", placeholder: "搜索名称、命令或 URL…" }}
       actions={<>
-        <button type="button" className="capability-button" aria-label="刷新诊断" title="重新检查连接状态"
+        <button type="button" className="capability-button capability-toolbar-refresh" aria-label={refreshing ? "诊断中…" : "刷新诊断"}
+          aria-busy={refreshing} title="重新检查连接状态"
           disabled={loading || refreshing || mutating !== null} onClick={() => void reload(true)}>
           <RefreshCwIcon size="sm" /><span>{refreshing ? "诊断中…" : "刷新"}</span>
         </button>
         <button type="button" className="capability-button capability-button--primary" disabled={mutating !== null} onClick={() => setEditing(true)}>
-          <ConfigureIcon size="sm" /><span>配置连接器</span>
+          <span>编辑配置</span>
         </button>
       </>}>
       {listContent}

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { ChevronLeftIcon } from "@/foundation/components/Icon/icons";
 import { ManagementToolbar, NestedPageChrome } from "./PageToolbar";
-import { CAPABILITY_NAV_ITEMS, CAPABILITY_SECTION_LABEL } from "@/lib/capability-navigation";
+import { CAPABILITY_NAV_ITEMS, CAPABILITY_SECTION_LABEL, isCapabilityView } from "@/lib/capability-navigation";
 import { CapabilityToolbarContext } from "@/lib/capability-toolbar";
 
 export function CapabilitySection({ active, onNavigate, onBack, children, hideNavigation = false }: {
@@ -12,8 +12,9 @@ export function CapabilitySection({ active, onNavigate, onBack, children, hideNa
   hideNavigation?: boolean;
 }) {
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
+  const directoryClass = isCapabilityView(active) ? " panel-navigation--directory" : "";
   return <CapabilityToolbarContext.Provider value={hideNavigation ? null : toolbarHost}><div className="panel-section panel-section--capabilities">
-    {!hideNavigation && <ManagementToolbar className="panel-navigation panel-navigation--capabilities"><nav aria-label={`${CAPABILITY_SECTION_LABEL}管理`}>
+    {!hideNavigation && <ManagementToolbar className={`panel-navigation panel-navigation--capabilities${directoryClass}`}><nav aria-label={`${CAPABILITY_SECTION_LABEL}管理`}>
       <div className="panel-navigation__links">
         {onBack && <button type="button" autoFocus onClick={onBack}><ChevronLeftIcon size="sm" />返回输入</button>}
         {CAPABILITY_NAV_ITEMS.map(({ route, title }) => {

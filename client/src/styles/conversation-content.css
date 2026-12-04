@@ -252,10 +252,6 @@
   outline: none;
 }
 
-.msg__inline-edit:has(.msg__inline-edit-input:focus-visible) {
-  box-shadow: inset 0 0 0 1px var(--echo-border-default);
-}
-
 .msg__inline-edit-footer {
   display: flex;
   align-items: center;

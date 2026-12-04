@@ -188,10 +188,46 @@ select.form-control {
   outline: 2px solid var(--echo-focus-ring);
   outline-offset: 2px;
 }
-/* The composer and inline editor indicate text focus on their cards. */
+/* Text fields and dropdowns share a neutral inset focus indicator. */
+:is(.app, .settings-modal, .app-dialog, .modal-overlay, .panel-section, .groups-page,
+    .group-chat, .automation-panel, .atm-floating-layer, .atm-modal-scope,
+    .org-memory, .org-document-modal, .meeting-workbench, .context-menu,
+    .create-colleague-dialog, .feedback-dialog, .capability-page, .capability-skill-dialog,
+    .placeholder-page, .project-page, .pd-page, .team-status-view, .team-projects,
+    .expanded-draft-editor, .document-workbench, .office-workbench,
+    .conversation-search-modal, .model-selector__menu)
+  :is(select, textarea, input:not([type="button"], [type="checkbox"], [type="color"], [type="file"],
+    [type="hidden"], [type="image"], [type="radio"], [type="range"], [type="reset"], [type="submit"])):not(:where(.markdown-body *, .md-content *, [contenteditable] *)):focus,
+select.echo-select:focus {
+  border-color: var(--text-input-focus-color, var(--echo-input-focus-border));
+  outline: var(--text-input-focus-outline, 1px solid var(--text-input-focus-color, var(--echo-input-focus-border)));
+  outline-offset: -1px;
+  box-shadow: none;
+}
+:is(input, select, textarea)[aria-invalid="true"] { --text-input-focus-color: var(--echo-status-error); }
+
+/* The enclosing field owns the indicator when the text area is borderless. */
+:is(.echo-composer, .msg__inline-edit, .project-conversation__composer,
+    .question-history__search, .question-inline__custom, .atm-search-input, .atm-modal-chat-input,
+    .kb-panel__search, .archived-settings__search, .model-selector__search,
+    .org-resource-search, .office-workbench__search, .meeting-search)
+  :where(input, textarea),
+.conversation-search-modal__input {
+  --text-input-focus-outline: none;
+}
+:is(.echo-composer, .msg__inline-edit, .project-conversation__composer,
+    .question-history__search, .question-inline__custom, .atm-search-input, .atm-modal-chat-input,
+    .kb-panel__search, .archived-settings__search, .model-selector__search,
+    .org-resource-search, .office-workbench__search, .meeting-search):has(:is(input, textarea):focus) {
+  border-color: var(--echo-input-focus-border);
+  outline: 1px solid var(--echo-input-focus-border);
+  outline-offset: -1px;
+}
 @media (forced-colors: active) {
-  .echo-composer:has(.echo-composer__input:focus),
-  .msg__inline-edit:has(.msg__inline-edit-input:focus) { outline: 2px solid Highlight; outline-offset: 2px; }
+  :root, :root[data-theme="dark"], body[data-vscode-theme-name], body.vscode-dark {
+    --echo-input-focus-border: Highlight;
+  }
+  :is(input, select, textarea)[aria-invalid="true"] { --text-input-focus-color: Highlight; }
 }
 @media (prefers-reduced-motion: reduce) {
   .echo-composer__tool--active { animation: none; }

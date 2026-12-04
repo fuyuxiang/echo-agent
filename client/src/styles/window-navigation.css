@@ -1,8 +1,10 @@
 .app {
   position: relative;
   --window-chrome-height: 52px;
-  --window-caption-button-width: 46px;
-  --window-caption-width: calc(3 * var(--window-caption-button-width));
+}
+
+.app:has(> .app__body > .app__main .meeting-workbench__toolbar.page-toolbar--window-navigation:not(.app__composer-source[hidden] *)) {
+  --window-chrome-height: 64px;
 }
 
 .app__body {
@@ -10,12 +12,20 @@
   --window-navigation-start: 12px;
   --window-navigation-gap: 2px;
   --window-navigation-space: calc(var(--window-navigation-start) + 3 * var(--window-navigation-button-size) + 2 * var(--window-navigation-gap) + 16px);
+  --window-navigation-top: 0px;
+  --window-navigation-height: var(--window-chrome-height);
+  --window-sidebar-inset: var(--window-chrome-height);
   --window-sidebar-width: var(--app-sidebar-width, 248px);
+  --window-drag-height: var(--window-chrome-height);
   --window-drag-width: var(--window-sidebar-width);
 }
 
+/* Let AppKit own the first row and keep sidebar controls below it. */
 .app--macos .app__body {
-  --window-navigation-start: 88px;
+  --window-navigation-top: 48px;
+  --window-navigation-height: 36px;
+  --window-sidebar-inset: 80px;
+  --window-drag-height: var(--window-navigation-top);
 }
 
 .app__body:has(> .window-sidebar-navigation) > .app__main {
@@ -27,16 +37,25 @@
   position: absolute;
   inset: 0 auto auto 0;
   width: var(--window-drag-width);
-  height: var(--window-chrome-height);
+  height: var(--window-drag-height);
   z-index: 22;
   border-bottom: 1px solid var(--echo-border-weak);
   background: linear-gradient(to right, var(--sidebar-surface, var(--ui-sidebar)) var(--window-sidebar-width), var(--echo-surface-canvas) var(--window-sidebar-width));
   -webkit-app-region: drag;
 }
 
+.app--macos .window-native-drag-region {
+  border-bottom: 0;
+}
+
 .app__body--collapsed {
   --window-sidebar-width: 0px;
   --window-drag-width: var(--window-navigation-start);
+}
+
+.app--macos .app__body--collapsed:has(> .window-sidebar-navigation) {
+  --window-drag-width: 100%;
+  --window-page-inset: var(--window-navigation-top);
 }
 
 .app__body:has(> .window-sidebar-navigation) .sidebar-resize {
@@ -48,7 +67,7 @@
 }
 
 .app__body--collapsed:has(> .window-sidebar-navigation) > .sidebar-resize {
-  top: var(--window-chrome-height);
+  top: calc(var(--window-navigation-top) + var(--window-navigation-height));
 }
 
 .app__body--collapsed:has(> .window-sidebar-navigation) > .sidebar-resize:not(:hover, :focus-visible, .sidebar-resize--active)::after {
@@ -57,10 +76,10 @@
 
 .window-sidebar-navigation {
   position: absolute;
-  top: 0;
+  top: var(--window-navigation-top);
   left: var(--window-navigation-start);
   z-index: 23;
-  height: var(--window-chrome-height);
+  height: var(--window-navigation-height);
   display: flex;
   align-items: center;
   gap: var(--window-navigation-gap);
@@ -108,7 +127,7 @@
 }
 
 .window-sidebar-navigation ~ .sidebar {
-  padding-block-start: var(--window-chrome-height);
+  padding-block-start: var(--window-sidebar-inset);
 }
 
 .sidebar__task-search {
@@ -155,21 +174,6 @@
   outline-offset: -2px;
 }
 
-/* The Windows caption buttons share the first row with the active page. */
-.app:has(> .app__body > .window-sidebar-navigation) > .titlebar--caption-only {
-  position: absolute;
-  inset: 0 0 auto auto;
-  z-index: 24;
-  height: var(--window-chrome-height);
-  border-inline-start: 1px solid var(--echo-border-weak);
-  background: var(--echo-surface-canvas);
-}
-
-.app:has(> .app__body > .window-sidebar-navigation) > .titlebar--caption-only .titlebar__control {
-  width: var(--window-caption-button-width);
-  height: 100%;
-}
-
 .app__body:has(> .window-sidebar-navigation) .main-page-controls {
   flex-basis: var(--window-chrome-height);
   min-height: var(--window-chrome-height);
@@ -177,33 +181,23 @@
   align-items: center;
 }
 
-.titlebar--caption-only ~ .app__body:has(> .window-sidebar-navigation) :is(
-  .page-toolbar.management-toolbar.page-toolbar--window-navigation,
-  .main-page-controls,
-  :is(.app__main, .app__composer-source) > .session-header
-) {
-  padding-inline-end: calc(var(--window-caption-width) + var(--echo-page-gutter, 24px));
-}
-
-/* Multi-row headers keep their own layout beneath the window controls. */
+/* When collapsed, multi-row headers start beneath the sidebar controls. */
 .app__body--collapsed:has(> .window-sidebar-navigation):has(
-  > .app__main :is(.page-toolbar--window-navigation:not(.management-toolbar), .group-chat__header, .atm-editor-host):not(.app__composer-source[hidden] *)
-),
-.titlebar--caption-only ~ .app__body:has(> .window-sidebar-navigation):has(
-  > .app__main :is(.page-toolbar--window-navigation:not(.management-toolbar), .group-chat__header, .atm-editor-host):not(.app__composer-source[hidden] *)
+  > .app__main :is(.page-toolbar--window-navigation:not(.management-toolbar, .meeting-workbench__toolbar), .group-chat__header, .atm-editor-host):not(.app__composer-source[hidden] *)
 ) {
-  --window-page-inset: var(--window-chrome-height);
   --window-drag-width: 100%;
+  --window-page-inset: calc(var(--window-navigation-top) + var(--window-navigation-height));
 }
 
 .app--macos .app__body--collapsed .capability-page__inner:has(> .page-toolbar--window-navigation) {
   padding-block-start: 8px;
 }
 
-/* Single-row workbench headers share the window controls' row. */
+/* Leave room for the collapsed sidebar controls in single-row headers. */
 .app__body.app__body--collapsed:has(> .window-sidebar-navigation) :is(
   .main-page-controls,
-  .main-topbar
+  .main-topbar,
+  .meeting-workbench__toolbar.page-toolbar--window-navigation
 ) {
   padding-inline-start: var(--window-navigation-space);
 }

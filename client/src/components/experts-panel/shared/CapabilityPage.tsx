@@ -21,6 +21,7 @@ interface Props {
   metadata?: ReactNode;
   className?: string;
   search?: SearchProps;
+  leadingActions?: ReactNode;
   actions?: ReactNode;
   illustration?: ReactNode;
   summary?: ReactNode;
@@ -28,10 +29,11 @@ interface Props {
 }
 
 /** The extension pages share one toolbar, content gutter and scroll owner. */
-export function CapabilityPage({ title, hideHeading = false, headingLevel = 2, description, metadata, className = "", search, actions, illustration, summary, children }: Props) {
+export function CapabilityPage({ title, hideHeading = false, headingLevel = 2, description, metadata, className = "", search, leadingActions, actions, illustration, summary, children }: Props) {
   const toolbarHost = useContext(CapabilityToolbarContext);
   const sharedToolbar = hideHeading && toolbarHost;
   const controls = <div className="capability-page__controls">
+    {leadingActions && <div className="capability-page__leading-actions">{leadingActions}</div>}
     {search && <CapabilitySearch {...search} />}
     {actions && <div className="capability-page__actions">{actions}</div>}
   </div>;

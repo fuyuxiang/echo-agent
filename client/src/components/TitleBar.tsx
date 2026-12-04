@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { XCloseIcon } from "@/foundation/components/Icon/icons";
+import { ChevronDownIcon, XCloseIcon } from "@/foundation/components/Icon/icons";
 const logoMarkUrl = "/app-icon.png";
 
 interface MenuItem {
@@ -32,6 +32,9 @@ const MENUS: Record<string, MenuItem[]> = {
     { label: "关于 EchoPilot", about: true },
   ],
 };
+
+// Windows 的单入口沿用原有菜单项和顺序。
+const WINDOWS_MENUS = { 功能: Object.values(MENUS).flat() };
 
 // 最小化图标
 const MinimizeIcon = () => (
@@ -132,12 +135,12 @@ export function TitleBar({
   onPlaceholder,
   onShowAbout,
   onCheckForUpdates,
-  hideMenus = false,
+  windows = false,
 }: {
   onPlaceholder: (label: string) => void;
   onShowAbout?: () => void;
   onCheckForUpdates?: () => void;
-  hideMenus?: boolean;
+  windows?: boolean;
 }) {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -246,9 +249,9 @@ export function TitleBar({
   };
 
   return (
-    <div className={hideMenus ? "titlebar titlebar--caption-only" : "titlebar"} data-tauri-drag-region>
-      {!hideMenus && (
-        <div className="titlebar__menus" data-tauri-drag-region>
+    <div className={windows ? "titlebar titlebar--windows" : "titlebar"} data-tauri-drag-region>
+      <div className="titlebar__menus" data-tauri-drag-region>
+        {!windows && (
           <button
             className="titlebar__brand"
             onClick={() => onShowAbout?.()}
@@ -264,68 +267,69 @@ export function TitleBar({
             />
             <span>EchoPilot</span>
           </button>
-          {Object.keys(MENUS).map((name) => (
-            <div key={name} className="titlebar__menu-wrap">
-              <button
-                ref={(element) => {
-                  menuButtonRefs.current[name] = element;
-                }}
-                type="button"
-                className={"titlebar__menu" + (openMenu === name ? " titlebar__menu--open" : "")}
-                onClick={() => setOpenMenu(openMenu === name ? null : name)}
-                aria-label={name}
-                aria-haspopup="menu"
-                aria-expanded={openMenu === name}
-                aria-controls={openMenu === name ? `titlebar-menu-${name}` : undefined}
-                onKeyDown={(event) => {
-                  if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
-                    event.preventDefault();
-                    openMenuFromKeyboard(name, event.key === "ArrowUp" ? "last" : "first");
-                  } else if (event.key === "Escape" && openMenu === name) {
-                    event.preventDefault();
-                    setOpenMenu(null);
-                  }
-                }}
-              >
-                {name}
-              </button>
-              {openMenu === name && (
-                <>
-                  <div
-                    className="titlebar__backdrop"
-                    onClick={() => closeMenuAndRestoreFocus(name)}
-                  />
-                  <div
-                    ref={(element) => {
-                      dropdownRefs.current[name] = element;
-                    }}
-                    id={`titlebar-menu-${name}`}
-                    className="titlebar__dropdown"
-                    role="menu"
-                    aria-label={`${name}菜单`}
-                    onKeyDown={(event) => handleDropdownKeyDown(
-                      event,
-                      () => closeMenuAndRestoreFocus(name),
-                    )}
-                  >
-                    {MENUS[name].map((item) => (
-                      <button
-                        key={item.label}
-                        type="button"
-                        role="menuitem"
-                        className="titlebar__dropdown-item"
-                        onClick={() => runItem(item)}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+        )}
+        {Object.entries(windows ? WINDOWS_MENUS : MENUS).map(([name, items]) => (
+          <div key={name} className="titlebar__menu-wrap">
+            <button
+              ref={(element) => {
+                menuButtonRefs.current[name] = element;
+              }}
+              type="button"
+              className={"titlebar__menu" + (openMenu === name ? " titlebar__menu--open" : "")}
+              onClick={() => setOpenMenu(openMenu === name ? null : name)}
+              aria-label={name}
+              aria-haspopup="menu"
+              aria-expanded={openMenu === name}
+              aria-controls={openMenu === name ? `titlebar-menu-${name}` : undefined}
+              onKeyDown={(event) => {
+                if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
+                  event.preventDefault();
+                  openMenuFromKeyboard(name, event.key === "ArrowUp" ? "last" : "first");
+                } else if (event.key === "Escape" && openMenu === name) {
+                  event.preventDefault();
+                  setOpenMenu(null);
+                }
+              }}
+            >
+              {name}
+              {windows && <ChevronDownIcon size="sm" />}
+            </button>
+            {openMenu === name && (
+              <>
+                <div
+                  className="titlebar__backdrop"
+                  onClick={() => closeMenuAndRestoreFocus(name)}
+                />
+                <div
+                  ref={(element) => {
+                    dropdownRefs.current[name] = element;
+                  }}
+                  id={`titlebar-menu-${name}`}
+                  className="titlebar__dropdown"
+                  role="menu"
+                  aria-label={`${name}菜单`}
+                  onKeyDown={(event) => handleDropdownKeyDown(
+                    event,
+                    () => closeMenuAndRestoreFocus(name),
+                  )}
+                >
+                  {items.map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      role="menuitem"
+                      className="titlebar__dropdown-item"
+                      onClick={() => runItem(item)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        ))}
+      </div>
 
       {/* 弹性空间 - 用于拖拽 */}
       <div className="titlebar__spacer" data-tauri-drag-region />

@@ -70,6 +70,13 @@ body.vscode-dark #sidebar-task-filter-menu {
   padding: 0 0 8px;
 }
 
+/* Short preview windows need the footer gap for a complete catalog row. */
+@media (max-height: 620px) {
+  .window-sidebar-navigation ~ .sidebar {
+    padding-block-end: 0;
+  }
+}
+
 .sidebar__logo-row {
   height: 52px;
   margin-bottom: 0;
@@ -459,6 +466,10 @@ body.vscode-dark #sidebar-task-filter-menu {
 }
 
 .sidebar__conv-select { min-height: 24px; }
+.sidebar__list-section--tasks :is(.sidebar__conv-select, .sidebar__conv-action) {
+  /* Keep the surrounding task row visible when the inner control receives focus. */
+  scroll-margin-block: 4px;
+}
 .sidebar__conv-line { align-items: center; gap: 8px; }
 .sidebar__conv-leading { width: 16px; justify-content: center; }
 

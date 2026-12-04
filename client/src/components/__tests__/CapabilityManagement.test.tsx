@@ -110,7 +110,7 @@ describe("统一扩展管理的真实页面交互", () => {
     api.skillsList.mockResolvedValueOnce([skill]).mockRejectedValueOnce(new Error("目录暂不可用")).mockResolvedValueOnce([skill]);
     render(<SkillsTab pills={null} />);
     await screen.findByText("测试技能");
-    const refresh = screen.getByRole("button", { name: "刷新" });
+    const refresh = screen.getByRole("button", { name: "刷新技能" });
     await waitFor(() => expect(refresh).toBeEnabled());
     fireEvent.click(refresh);
     expect(await screen.findByRole("alert")).toHaveTextContent("目录暂不可用");
@@ -209,7 +209,7 @@ describe("统一扩展管理的真实页面交互", () => {
 
   it("配置入口保留已有内容，拒绝无效 JSON，保存后可回到连接器列表", async () => {
     render(<ConnectorsTab pills={null} />);
-    fireEvent.click(await screen.findByRole("button", { name: "配置连接器" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑配置" }));
     const input = await screen.findByRole("textbox", { name: "MCP 配置内容" });
     expect(input).toHaveValue('{"mcpServers":{"existing":{}}}');
     fireEvent.change(input, { target: { value: "{" } });
@@ -228,7 +228,7 @@ describe("统一扩展管理的真实页面交互", () => {
   it("读取配置失败时无法用空配置覆盖原文件，重试后才允许编辑", async () => {
     api.mcpConfigRead.mockRejectedValueOnce(new Error("原配置暂不可读"));
     render(<ConnectorsTab pills={null} />);
-    fireEvent.click(await screen.findByRole("button", { name: "配置连接器" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑配置" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("原配置暂不可读");
     expect(screen.queryByRole("textbox", { name: "MCP 配置内容" })).toBeNull();
     expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
@@ -240,7 +240,7 @@ describe("统一扩展管理的真实页面交互", () => {
   it("保存失败保留配置草稿，取消时确认后可继续编辑", async () => {
     api.mcpConfigSave.mockRejectedValueOnce(new Error("文件不可写"));
     render(<ConnectorsTab pills={null} />);
-    fireEvent.click(await screen.findByRole("button", { name: "配置连接器" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑配置" }));
     const input = await screen.findByRole("textbox", { name: "MCP 配置内容" });
     const draft = '{"mcpServers":{"draft":{}}}';
     fireEvent.change(input, { target: { value: draft } });

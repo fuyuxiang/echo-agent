@@ -121,21 +121,15 @@ try {
           header: { className: document.querySelector(".page-toolbar").className, padding: getComputedStyle(document.querySelector(".page-toolbar")).padding, display: getComputedStyle(document.querySelector(".page-toolbar")).display, background: getComputedStyle(document.querySelector(".page-toolbar")).background, radius: getComputedStyle(document.querySelector(".page-toolbar")).borderRadius },
           offset: header.top - main.top,
           headerTop: header.top,
+          headerLeft: header.left,
           headerHeight: header.height,
           headerLeftGap: header.left - main.left,
           headerRightGap: main.right - header.right,
           compact: !!compact,
           compactContent: compact?.firstElementChild?.getBoundingClientRect().left,
-          compactEnd: compact?.lastElementChild?.getBoundingClientRect().right,
-          caption: bounds(".titlebar--caption-only"),
+          caption: bounds(".titlebar--windows"),
           headerDescription: !!compact?.querySelector("p, input"),
           headerSearch: compact?.querySelectorAll("input").length ?? 0,
-          toolbarControls: compact ? [...compact.querySelectorAll("button, input")]
-            .filter(element => !element.closest(".page-toolbar__navigation") && element.checkVisibility())
-            .map(element => {
-              const rect = element.getBoundingClientRect();
-              return { label: element.getAttribute("aria-label") ?? element.textContent, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
-            }) : [],
           mainPadding: parseFloat(getComputedStyle(document.querySelector(".app__main")).paddingBlockStart),
           navigation: navigation.length,
           overflow,
@@ -150,7 +144,7 @@ try {
         };
       });
       assert(!geometry.blankHeader, `${surface}: empty window header remains`);
-      const clearance = (collapsed || platform === "other") && !geometry.compact ? 52 : 0;
+      const clearance = collapsed && platform === "mac" ? 48 : 0;
       assert.equal(geometry.mainPadding, clearance, `${surface}: reserve only the window controls' vertical space`);
       assert(
         geometry.offset >= clearance - 1 && geometry.offset <= clearance + 36,
@@ -161,12 +155,21 @@ try {
         1,
         `${surface}: window controls must appear once`,
       );
-      assert.deepEqual(geometry.windowToggle, { x: platform === "mac" ? 88 : 12, y: 10, width: 32, height: 32 }, `${surface}: window toggle must use the same coordinates on every page`);
+      const toggleY = platform === "mac" ? 50 : surface === "management-meetings" ? 48 : 42;
+      assert.deepEqual(geometry.windowToggle, { x: 12, y: toggleY, width: 32, height: 32 }, `${surface}: window toggle position`);
+      if (platform === "other") {
+        assert.deepEqual(geometry.caption, { left: 0, top: 0, right: width, bottom: 32 }, `${surface}: separate full-width Windows title bar`);
+        assert(geometry.headerTop >= geometry.caption.bottom, `${surface}: page toolbar clears the Windows title bar`);
+      }
       if (surface !== "management-meetings") {
         assert(geometry.compact, `${surface}: missing shared management toolbar`);
-        assert.equal(geometry.offset, 0, `${surface}: toolbar starts at the top`);
+        assert.equal(geometry.offset, clearance, `${surface}: toolbar follows the platform window chrome`);
         if (surface === "management-experts") {
-          assert(geometry.headerHeight >= 72, `${surface}: toolbar must fit the tabs and directory controls`);
+          assert(geometry.headerHeight >= 64, `${surface}: toolbar must fit the tabs and directory controls`);
+          if (width >= 1100) assert.equal(geometry.headerHeight, 64, `${surface}: desktop toolbar uses one compact row`);
+          if (!collapsed && width >= 1100) {
+            assert.equal(Math.round(geometry.compactContent - geometry.headerLeft), 32, `${surface}: tabs start alongside the content gutter`);
+          }
           assert(Math.abs(geometry.headerLeftGap - geometry.headerRightGap) <= 1, `${surface}: toolbar must be centered in the main column`);
           assert.equal(geometry.headerSearch, 1, `${surface}: directory search belongs in the toolbar`);
         } else {
@@ -176,24 +179,8 @@ try {
         }
         if (collapsed)
           assert(geometry.compactContent >= geometry.navigationRight + 12, `${surface}: overlaps window controls`);
-        if (platform === "other") {
-          assert.equal(geometry.caption.top, geometry.headerTop, `${surface}: Windows controls sit in the same row`);
-          if (surface === "management-experts") {
-            for (const control of geometry.toolbarControls) {
-              assert(control.right <= geometry.caption.left - 12 || control.top >= geometry.caption.bottom,
-                `${surface}: ${control.label} overlaps Windows controls`);
-            }
-          } else {
-            assert(geometry.compactEnd <= geometry.caption.left - 12, `${surface}: page actions overlap Windows controls`);
-          }
-        }
         if (geometry.scheduleTabs)
           assert(geometry.scheduleTabs.top >= geometry.headerTop + geometry.headerHeight, "Schedule tabs belong with the list controls");
-      } else if (collapsed) {
-        assert(
-          geometry.headerTop >= geometry.windowToggle.y + geometry.windowToggle.height,
-          `${surface}: window controls overlap the page header`,
-        );
       }
       assert.deepEqual(
         geometry.overflow,

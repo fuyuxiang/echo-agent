@@ -32,9 +32,7 @@ select.echo-select:not([multiple]):not([size]) {
   background-repeat: no-repeat;
   background-position: right 10px center;
 }
-select.echo-select:hover:not(:disabled) { border-color: var(--echo-text-weak); }
-select.echo-select[aria-expanded="true"] { border-color: var(--echo-focus-ring); }
-select.echo-select:focus-visible { outline: 2px solid var(--echo-focus-ring); outline-offset: 2px; }
+select.echo-select:hover:not(:disabled, :focus, [aria-invalid="true"]) { border-color: var(--echo-text-weak); }
 select.echo-select:disabled { background-color: var(--echo-control-disabled-bg); color: var(--echo-control-disabled-fg); border-color: var(--echo-border-default); cursor: not-allowed; opacity: 1; }
 select.echo-select[aria-invalid="true"] { border-color: var(--echo-status-error); }
 .echo-select-menu {

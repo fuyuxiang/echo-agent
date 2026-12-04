@@ -152,7 +152,6 @@
 .composer-expand-draft:hover { color: var(--echo-text-strong); background: var(--echo-bg-hover); }
 .expanded-draft-editor { height: min(760px, 100%); }
 .expanded-draft-editor__input { flex: 1; min-height: 0; resize: none; margin: 16px; padding: 12px; border: 1px solid var(--echo-border-default); border-radius: 8px; background: var(--echo-bg-primary); color: var(--echo-text-strong); font: inherit; line-height: 1.7; }
-.expanded-draft-editor__input:focus-visible { outline: 2px solid var(--echo-brand); outline-offset: 2px; }
 @media (max-width: 520px) {
   .attachment-preview-overlay, .attachment-preview-overlay--file { padding: 8px; }
   .attachment-preview__header { padding: 10px; gap: 6px; flex-wrap: wrap; }

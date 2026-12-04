@@ -33,7 +33,6 @@
 .capability-search { position: relative; flex: 0 1 240px; width: 240px; min-width: 140px; }
 .capability-search input { display: block; width: 100%; min-width: 0; height: var(--capability-control-height); border: 1px solid var(--echo-border-control); border-radius: 8px; padding: 6px 36px; background: var(--echo-bg-primary); color: var(--echo-text-strong); font: inherit; font-size: .8125rem; box-sizing: border-box; appearance: none; }
 .capability-search input::-webkit-search-cancel-button { display: none; }
-.capability-search input:focus { outline: 2px solid color-mix(in srgb, var(--echo-brand) 24%, transparent); outline-offset: 1px; border-color: var(--echo-brand); }
 .capability-search input::placeholder { color: var(--echo-text-weak); }
 .capability-search__icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--echo-text-weak); pointer-events: none; }
 .capability-search > .capability-search__clear { position: absolute; top: 50%; right: 3px; transform: translateY(-50%); display: flex; align-items: center; justify-content: center; width: var(--echo-size-control-sm); height: var(--echo-size-control-sm); padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--echo-text-medium); cursor: pointer; }

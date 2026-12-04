@@ -65,9 +65,6 @@
   background: var(--echo-bg-input);
   box-shadow: none;
 }
-.settings-modal .archived-settings__search:focus-within { border-color: var(--echo-focus-ring); }
-.settings-modal .archived-settings__search input:focus-visible { outline: none; }
-.settings-modal .archived-settings__search:has(input:focus-visible) { outline: 2px solid var(--echo-focus-ring); outline-offset: 2px; }
 .settings-modal .weixin-channel__card { border-radius: var(--echo-radius-card); background: var(--echo-bg-primary); }
 .settings-modal .weixin-channel__code { flex-wrap: wrap; }
 .settings-modal .weixin-channel__code .form-control { flex: 1 1 160px; }

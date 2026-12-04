@@ -51,7 +51,7 @@ function Fixture() {
     if (query.get("collapsed") === "1") layout.setCollapsed(true);
   }, [layout.setCollapsed]);
   return <div className={`app${mac ? " app--macos" : ""}`}>
-    {!mac && <TitleBar hideMenus onPlaceholder={() => {}} />}
+    {!mac && <TitleBar windows onPlaceholder={() => {}} />}
     <SidebarLayoutContext.Provider value={layout.context}>
       <div ref={layout.bodyRef} style={layout.style} className={`app__body${layout.collapsed ? " app__body--collapsed" : ""}${layout.resizing ? " app__body--sidebar-resizing" : ""}`}>
         <Sidebar activeNav="新建任务" onNewSession={() => {}} onSelect={() => {}} onNavigate={() => {}}

@@ -31,7 +31,7 @@ try {
       const geometry = await page.evaluate(() => {
         const rect = element => { const r = element.getBoundingClientRect(); return {x:r.x,y:r.y,right:r.right,bottom:r.bottom,width:r.width,height:r.height}; };
         const header = document.querySelector(".session-header");
-        const caption = document.querySelector(".titlebar--caption-only");
+        const caption = document.querySelector(".titlebar--windows");
         return { header: rect(header), caption: caption && rect(caption), scroll: rect(document.querySelector(".chatview__scroll")), buttons: [...header.querySelectorAll("button")].filter(e => getComputedStyle(e).display !== "none").map(e => {
           const bounds = rect(e);
           return {label:e.getAttribute("aria-label"),...bounds,reachable:e.contains(document.elementFromPoint(bounds.x+bounds.width/2,bounds.y+bounds.height/2))};
@@ -44,9 +44,10 @@ try {
       assert.ok(geometry.scroll.y >= geometry.header.bottom, "message history starts behind header");
       for (const button of geometry.buttons) assert.ok(button.x >= geometry.header.x && button.right <= geometry.header.right + 1, `header button clipped: ${JSON.stringify(button)}`);
       if (platform === "other") {
-        assert.equal(geometry.header.y, geometry.caption.y, "Windows uses one window and session header row");
+        assert.deepEqual(geometry.caption, { x: 0, y: 0, right: width, bottom: 32, width, height: 32 });
+        assert.equal(geometry.header.y, geometry.caption.bottom, "Windows session header starts below the window title bar");
         for (const button of geometry.buttons.filter(b => ["任务操作", "展开工作区"].includes(b.label))) {
-          assert.ok(button.right < geometry.caption.x && button.reachable, `Windows caption covers ${button.label}`);
+          assert.ok(button.y >= geometry.caption.bottom && button.reachable, `Windows caption covers ${button.label}`);
         }
         const workspace = page.getByRole("button", { name: "展开工作区", exact: true });
         await workspace.click();
@@ -76,7 +77,10 @@ try {
         }
         await page.getByRole("button", { name: "收起工作区", exact: true }).click();
       }
-      if (platform === "mac" && collapsed) assert.ok(geometry.buttons[0].x >= 84, "native traffic-light safe area");
+      if (platform === "mac" && collapsed) {
+        assert.equal(geometry.header.y, 48, "Collapsed macOS session header starts below the native row");
+        assert.ok(geometry.buttons[0].x >= 128, "Session controls clear the app sidebar buttons");
+      }
       const before = geometry.header;
       await page.locator(".chatview__scroll").evaluate(e => { e.scrollTop = 100; e.dispatchEvent(new WheelEvent("wheel", {deltaY:-1})); });
       assert.deepEqual(await page.locator(".session-header").evaluate(e => { const r=e.getBoundingClientRect(); return {x:r.x,y:r.y,right:r.right,bottom:r.bottom,width:r.width,height:r.height}; }), before, "scroll moved session header");

@@ -291,11 +291,18 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("menu", { name: "更多功能" })).not.toBeInTheDocument();
   });
 
-  it("点击占位导航触发 onNavigate", () => {
+  it("主导航进入项目总览时显示选中状态", () => {
     const onNavigate = vi.fn();
-    render(<Sidebar {...base} onNavigate={onNavigate} />);
-    fireEvent.click(screen.getByText("项目"));
-    expect(onNavigate).toHaveBeenCalledWith("项目");
+    const { rerender } = render(<Sidebar {...base} onNavigate={onNavigate} />);
+    const entry = screen.getByRole("button", { name: "项目" });
+    expect(entry).not.toHaveAttribute("aria-current");
+
+    fireEvent.click(entry);
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("项目");
+    rerender(<Sidebar {...base} activeNav="项目" onNavigate={onNavigate} />);
+
+    expect(entry).toHaveClass("sidebar__nav-item--active");
+    expect(entry).toHaveAttribute("aria-current", "page");
   });
 
   it("组织可从主导航进入并显示选中状态", () => {
@@ -854,7 +861,7 @@ describe("Sidebar", () => {
     expect(screen.getByText("项目 (1)")).toBeVisible();
   });
 
-  it("进入新项目讨论时自动展开对应项目，只选中讨论会话", () => {
+  it("进入新项目讨论时自动展开对应项目，标记项目栏目和当前讨论", () => {
     useSessionsStore.setState({ projectsOpen: false });
     useProjectsStore.setState({ projects: [{
       id: "new-project", name: "新建项目", createdAt: "2026-12-04T00:00:00.000Z",
@@ -864,7 +871,7 @@ describe("Sidebar", () => {
     expect(screen.getByRole("button", { name: "新建项目" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "讨论会话" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("button", { name: "新建项目" }).closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
-    expect(screen.getByRole("button", { name: "项目" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("button", { name: "项目" })).toHaveAttribute("aria-current", "location");
   });
 
   it("项目名称展开列表，讨论会话沿用项目入口并按实际页面显示选中", () => {
@@ -884,6 +891,7 @@ describe("Sidebar", () => {
     ] });
     const props = { ...base, activeNav: "项目", onOpenProject, onOpenProjectDraft, onSelect };
     const { rerender } = render(<Sidebar {...props} />);
+    const projectsEntry = screen.getByRole("button", { name: "项目" });
     const project = screen.getByRole("button", { name: "客户项目" });
     expect(project).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(project);
@@ -899,8 +907,8 @@ describe("Sidebar", () => {
 
     rerender(<Sidebar {...props} projectView={{ projectId: "project-1", tab: "conversation" }} />);
     expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
-    expect(screen.getByRole("button", { name: "项目" })).not.toHaveAttribute("aria-current");
-    expect(screen.getByRole("button", { name: "项目" })).not.toHaveClass("sidebar__nav-item--active");
+    expect(projectsEntry).toHaveAttribute("aria-current", "location");
+    expect(projectsEntry).toHaveClass("sidebar__nav-item--active");
     expect(discussion).toHaveAttribute("aria-current", "page");
     expect(discussion).toHaveClass("sidebar__project-discussion--active");
     expect(screen.getByRole("button", { name: "其他项目" }).closest(".sidebar__node"))
@@ -913,6 +921,8 @@ describe("Sidebar", () => {
     expect(discussion).not.toHaveAttribute("aria-current");
     rerender(<Sidebar {...props} activeNav="" projectView={{ projectId: "project-1", tab: "conversation" }} />);
     expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
+    expect(projectsEntry).not.toHaveAttribute("aria-current");
+    expect(projectsEntry).not.toHaveClass("sidebar__nav-item--active");
     expect(discussion).not.toHaveAttribute("aria-current");
     expect(conversation).toHaveAttribute("aria-current", "page");
     fireEvent.click(conversation);

@@ -271,6 +271,19 @@ class MeetingRecorder {
     return this.snapshot;
   }
 
+  clearDeletedMeeting(meetingId: string): void {
+    if (this.snapshot.active || this.snapshot.meeting?.id !== meetingId) return;
+    this.publish({
+      meeting: null,
+      paused: false,
+      level: 0,
+      error: null,
+      source: null,
+      pendingSave: false,
+      transcription: undefined,
+    });
+  }
+
   private publish(update: Partial<RecorderSnapshot>) {
     const current = this.snapshot.meeting;
     if (update.meeting && current?.id === update.meeting.id) {

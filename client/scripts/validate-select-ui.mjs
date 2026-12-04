@@ -39,8 +39,23 @@ try {
       // dismiss only the popup, preserving the dialog and its form focus.
       await page.getByRole("button", { name: /^空白模板/ }).click();
       const dialog = page.getByRole("dialog", { name: "新建项目", exact: true });
-      await dialog.locator("summary").filter({ hasText: "项目指令与模板" }).click();
+      const projectName = dialog.getByRole("textbox", { name: "项目名称", exact: true });
+      await projectName.focus();
+      const neutralBorder = await projectName.evaluate(field => getComputedStyle(field).borderTopColor);
+      const neutralFocus = {
+        borderTopColor: neutralBorder, borderTopWidth: "1px", outlineColor: neutralBorder,
+        outlineStyle: "solid", outlineWidth: "1px", outlineOffset: "-1px", boxShadow: "none",
+      };
+      const instructions = dialog.locator("summary").filter({ hasText: "项目指令与模板" });
+      await instructions.click();
       const template = dialog.getByRole("combobox", { name: "选择项目指令模板" });
+      const templateChrome = () => template.evaluate(field => {
+        const style = getComputedStyle(field);
+        return Object.fromEntries([
+          "borderTopColor", "borderTopWidth", "outlineColor", "outlineStyle",
+          "outlineWidth", "outlineOffset", "boxShadow",
+        ].map(property => [property, style[property]]));
+      });
       assert.equal(await template.evaluate(field => getComputedStyle(field).appearance), "none");
       await template.click();
       const options = page.getByRole("listbox", { name: "选择项目指令模板" });
@@ -53,19 +68,30 @@ try {
         return menu.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
       }), true, "dialog must not cover its selection popup");
       await page.screenshot({ path: join(output, `${width}-${theme}-dialog-select.png`) });
+      assert.deepEqual(await templateChrome(), neutralFocus, "pointer opening uses the same single neutral border as text input");
       await page.keyboard.press("Escape");
       assert.equal(await page.getByRole("listbox").count(), 0);
       assert.equal(await dialog.count(), 1);
       assert.equal(await template.evaluate(field => field === document.activeElement), true, "dismissed template options return focus to the field");
-      await template.press("Home");
+      await instructions.focus();
+      await page.keyboard.press("Tab");
+      assert(await template.evaluate(field => field === document.activeElement && field.matches(":focus-visible")),
+        "keyboard Tab focuses the template field");
+      assert.deepEqual(await templateChrome(), neutralFocus, "keyboard focus retains a visible neutral border");
+      await page.keyboard.press("Home");
+      await options.waitFor();
+      assert.deepEqual(await templateChrome(), neutralFocus, "keyboard opening retains one neutral border");
+      await page.keyboard.press("ArrowDown");
       await page.keyboard.press("Enter");
-      assert.equal(await template.inputValue(), "custom", "the creation template supports keyboard selection");
+      assert.equal(await template.inputValue(), "product-requirements", "the creation template supports keyboard selection");
       assert.equal(await dialog.count(), 1);
       await template.click();
       await page.getByRole("listbox").getByRole("option", { name: "自定义", exact: true }).click();
       assert.equal(await template.inputValue(), "custom", "the creation template supports pointer selection");
       await page.keyboard.press("Escape");
-      assert.equal(await dialog.count(), 0);
+      await page.getByRole("alertdialog", { name: "舍弃未保存的修改？" })
+        .getByRole("button", { name: "舍弃修改", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
       await openProject(page, "review-local-project");
       assert.equal(await page.locator(".project-connection-notice").count(), 0, "local discussions remain available offline");
 

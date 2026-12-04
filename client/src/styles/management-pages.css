@@ -635,11 +635,6 @@
   color: var(--echo-text-tertiary);
 }
 
-.knowledge-page .kb-panel__search:focus-within {
-  border-color: var(--echo-brand);
-  box-shadow: 0 0 0 3px var(--ui-brand-soft);
-}
-
 .knowledge-page .kb-panel__input {
   flex: 1;
   min-width: 0;
@@ -650,24 +645,6 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-}
-
-/* The enclosing search field owns keyboard focus, including its icon. */
-.knowledge-page .kb-panel__search .kb-panel__input:focus-visible {
-  outline: none;
-}
-
-.knowledge-page .kb-panel__search:has(.kb-panel__input:focus-visible) {
-  outline: 2px solid var(--echo-focus-ring);
-  outline-offset: 2px;
-}
-
-@media (forced-colors: active) {
-  .knowledge-page .kb-panel__search:focus-within {
-    outline: 2px solid Highlight;
-    outline-offset: 2px;
-    box-shadow: none;
-  }
 }
 
 .knowledge-page .kb-panel__list {

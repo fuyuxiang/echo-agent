@@ -660,11 +660,6 @@
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.archived-settings__search:focus-within {
-  border-color: var(--echo-brand);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--echo-brand) 14%, transparent);
-}
-
 .archived-settings__search input {
   flex: 1;
   min-width: 0;
@@ -902,7 +897,6 @@
 }
 
 .settings-reset:focus-visible,
-.settings-input:focus-visible,
 .theme-toggle__btn:focus-visible,
 .notification-filter:focus-visible,
 .settings-navigation__item:focus-visible,

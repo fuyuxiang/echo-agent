@@ -332,8 +332,17 @@ export async function validateSidebarResizeDoubleClick(page, output, { baseURL }
     assert.equal(await page.locator(separator).evaluate(element => element === document.activeElement), true, `${label}: divider lost keyboard focus`);
     evidence.push({ label, width, anchor });
   };
-  const hover = async (text, label) => {
+  const parkPointer = async () => {
+    // A resize can leave the pointer over "More" at the divider's old position.
     await page.mouse.move(page.viewportSize().width - 20, 500);
+    await page.getByRole('menu', { name: '更多功能', exact: true }).waitFor({ state: 'hidden' });
+  };
+  const doubleClick = async () => {
+    await parkPointer();
+    await page.locator(separator).dblclick();
+  };
+  const hover = async (text, label) => {
+    await parkPointer();
     await page.locator(separator).evaluate(element => element.blur());
     await moveToHandle(page);
     await page.getByRole('tooltip').waitFor();
@@ -347,15 +356,15 @@ export async function validateSidebarResizeDoubleClick(page, output, { baseURL }
       const suffix = `${platform}-${theme}-${font}`;
       await open({ platform, theme, font, width: defaultWidth });
       await hover('拖动调整宽度，双击展开到最大宽度', `${suffix}: default help`);
-      await page.locator(separator).dblclick();
+      await doubleClick();
       await check(400, `${suffix}: default to maximum`);
       await hover('拖动调整宽度，双击恢复默认宽度', `${suffix}: maximum help`);
       await page.screenshot({ path: join(output, `sidebar-double-click-${suffix}-maximum.png`) });
-      await page.locator(separator).dblclick();
+      await doubleClick();
       await check(defaultWidth, `${suffix}: maximum to default`);
       // Moving the divider must not interfere with subsequent double-clicks.
       for (const width of [400, defaultWidth, 400, defaultWidth]) {
-        await page.locator(separator).dblclick();
+        await doubleClick();
         await check(width, `${suffix}: repeated toggle to ${width}`);
       }
       // Home remains an unconditional reset even at the default width.
@@ -367,7 +376,7 @@ export async function validateSidebarResizeDoubleClick(page, output, { baseURL }
       await page.keyboard.press('Enter');
       assert.equal(await page.locator(separator).getAttribute('aria-valuenow'), '0');
       await hover('向右拖动展开，双击恢复默认宽度', `${suffix}: collapsed help`);
-      await page.locator(separator).dblclick();
+      await doubleClick();
       await check(defaultWidth, `${suffix}: collapsed custom width to default`);
       await hover('拖动调整宽度，双击展开到最大宽度', `${suffix}: restored help`);
       await page.screenshot({ path: join(output, `sidebar-double-click-${suffix}-default.png`) });
@@ -375,20 +384,20 @@ export async function validateSidebarResizeDoubleClick(page, output, { baseURL }
     for (const width of [240, 280, 320, 399]) {
       await open({ platform: 'mac', width });
       await hover('拖动调整宽度，双击恢复默认宽度', `${width}: custom width help`);
-      await page.locator(separator).dblclick();
+      await doubleClick();
       await check(defaultWidth, `${width}: custom/minimum to default`);
     }
     await open({ platform: 'mac', width: defaultWidth }, 780);
-    await page.locator(separator).dblclick();
+    await doubleClick();
     await check(300, 'narrow window: maximum preserves main content space');
     assert.ok(await page.locator('.app__main').evaluate(element => element.getBoundingClientRect().width >= 480), 'maximum must reserve the main content minimum');
-    await page.locator(separator).dblclick();
+    await doubleClick();
     await check(defaultWidth, 'narrow window: restore default');
     for (const viewport of [728, 720]) {
       await open({ platform: 'mac', width: defaultWidth }, viewport);
       const actual = await page.locator(separator).getAttribute('aria-valuenow');
       await hover('拖动调整宽度，双击恢复默认宽度', `${viewport}: no room to expand`);
-      await page.locator(separator).dblclick();
+      await doubleClick();
       assert.equal(await page.locator(separator).getAttribute('aria-valuenow'), actual);
       assert.equal(await page.evaluate(() => localStorage.getItem('app-sidebar-width')), String(defaultWidth), 'temporary constraints must not overwrite the default preference');
       await page.setViewportSize({ width: 1024, height: 720 });
@@ -397,13 +406,14 @@ export async function validateSidebarResizeDoubleClick(page, output, { baseURL }
     }
     // A normal drag must still work immediately after a real double-click.
     await open({ platform: 'mac', width: defaultWidth });
-    await page.locator(separator).dblclick();
+    await doubleClick();
+    await parkPointer();
     const start = await moveToHandle(page);
     await page.mouse.down();
     await page.mouse.move(336, start.y, { steps: 5 });
     await page.mouse.up();
     await check(336, 'drag after double-click');
-    await page.locator(separator).dblclick();
+    await doubleClick();
     await check(defaultWidth, 'double-click after drag');
     writeFileSync(join(output, 'sidebar-double-click.json'), JSON.stringify(evidence, null, 2));
     return evidence.length;

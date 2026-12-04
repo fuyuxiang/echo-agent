@@ -266,7 +266,6 @@
 }
 
 .project-conversation__composer:focus-within { border-color: var(--echo-border-strong); }
-.project-conversation__composer:has(textarea:focus-visible) { border-color: var(--echo-focus-ring); }
 .project-conversation__composer textarea { box-sizing: border-box; min-width: 0; max-height: 10rem; min-height: 3rem; width: 100%; padding: .1rem .1rem 0; border: 0; resize: vertical; background: transparent; color: inherit; font: inherit; font-size: var(--echo-body-size); line-height: 1.55; outline: 0; }
 .project-conversation__composer textarea::placeholder { color: var(--echo-text-weak); }
 .project-conversation__tools { display: flex; align-items: center; gap: .2rem; }

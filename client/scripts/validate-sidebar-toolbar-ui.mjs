@@ -124,8 +124,10 @@ async function checkNavigationHierarchy(browser) {
       const projects = nav.getByRole("button", { name: "项目", exact: true });
       await projects.click();
       await page.getByRole("heading", { name: "从模板创建", exact: true }).waitFor();
-      assert.equal(await projects.getAttribute("aria-current"), null);
-      assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 0, "Project containers leave selection to the current conversation");
+      assert.equal(await projects.getAttribute("aria-current"), "page");
+      assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 1, "Projects is the selected main navigation entry on the project list");
+      await page.mouse.move(width - 8, height - 8);
+      await inspectNavigationPaint(projects, "--echo-control-selected-bg", "--echo-control-selected-fg");
       await newTask.focus(); await page.keyboard.press("Enter");
       await page.getByText("今天想完成什么？", { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => window.workbenchNewTask), true, "Neutral new-task action must remain keyboard-operable");
@@ -158,7 +160,7 @@ try {
           const { x, y, right, bottom, width, height } = element.getBoundingClientRect();
           return { x, y, right, bottom, width, height };
         };
-        const caption = document.querySelector(".titlebar--caption-only");
+        const caption = document.querySelector(".titlebar--windows");
         return {
           sidebar: rect(document.querySelector(".sidebar")),
           main: rect(document.querySelector(".app__main")),
@@ -178,9 +180,9 @@ try {
         };
       });
       assert.equal(geometry.overflow, false, `${name}: page overflow`);
-      assert.equal(geometry.main.y, 0, `${name}: main header shares the window row`);
+      assert.equal(geometry.main.y, platform === "mac" ? 0 : 32, `${name}: main column starts below standalone window chrome`);
       assert.equal(geometry.main.bottom, height, `${name}: main column fills the window`);
-      assert.equal(geometry.toolbar.height, 52, `${name}: shared window row height`);
+      assert.equal(geometry.toolbar.height, platform === "mac" ? 36 : 52, `${name}: sidebar controls row height`);
       assert.equal(geometry.duplicateCollapse, 1, `${name}: one collapse control`);
       assert.equal(geometry.brandCount, 1, `${name}: one brand wordmark`);
       assert.equal(geometry.brandOverflow, false, `${name}: keep the full brand wordmark readable`);
@@ -189,16 +191,18 @@ try {
       assert.equal(geometry.brandRow, null, `${name}: no duplicate wordmark row`);
       assert.ok(geometry.brand.y >= geometry.toolbar.y && geometry.brand.bottom <= geometry.toolbar.bottom, `${name}: branding stays inside the toolbar`);
       assert.equal(geometry.brand.x, geometry.toggle.right + 8, `${name}: wordmark follows the toggle`);
-      assert.ok(Math.abs(geometry.brand.y + geometry.brand.height / 2 - 26) <= 1, `${name}: wordmark aligns with the toggle`);
+      assert.ok(Math.abs(geometry.brand.y + geometry.brand.height / 2 - geometry.toggle.y - geometry.toggle.height / 2) <= 1, `${name}: wordmark aligns with the toggle`);
       assert.ok(geometry.search.y >= geometry.toolbar.bottom && geometry.search.bottom <= geometry.nav.y, `${name}: task search belongs above the navigation`);
       assert.ok(geometry.filter.y >= geometry.taskHeading.y && geometry.filter.bottom <= geometry.taskHeading.bottom, `${name}: filter belongs in the task heading`);
       if (platform === "mac") {
-        assert.equal(geometry.toggle.y + geometry.toggle.height / 2, macWindow.trafficLightPosition.y, `${name}: align with the native controls`);
-        assert.ok(geometry.toggle.x >= macWindow.trafficLightPosition.x + 64, `${name}: toolbar overlaps native window controls`);
+        assert.equal(geometry.toolbar.y, 48, `${name}: sidebar controls start on the second window row`);
+        assert.equal(geometry.toggle.x, 12, `${name}: sidebar controls start at the leading inset`);
+        assert.equal(geometry.toggle.y, 50, `${name}: toggle sits below the native controls`);
+        assert.ok(geometry.toolbar.y > macWindow.trafficLightPosition.y + 6, `${name}: toolbar overlaps native window controls`);
       } else {
-        assert.equal(geometry.toggle.y, 10, `${name}: toggle centered in the title bar`);
-        assert.equal(geometry.caption.bottom, geometry.toolbar.bottom, `${name}: Windows controls share the title bar`);
-        assert.equal(geometry.caption.right, width, `${name}: Windows controls stay at the right edge`);
+        assert.equal(geometry.toggle.y, 42, `${name}: toggle centered in the row below the title bar`);
+        assert.deepEqual(geometry.caption, { x: 0, y: 0, right: width, bottom: 32, width, height: 32 }, `${name}: independent Windows title bar spans the window`);
+        assert.equal(geometry.caption.bottom, geometry.toolbar.y, `${name}: sidebar controls clear the Windows title bar`);
       }
       await page.mouse.move(width - 10, height - 10);
       await page.screenshot({ path: join(output, `expanded-${name}.png`) });
@@ -238,7 +242,8 @@ try {
         await page.waitForFunction(() => {
           const trigger = document.querySelector(".task-filter-trigger").getBoundingClientRect();
           const menu = document.getElementById("sidebar-task-filter-menu")?.getBoundingClientRect();
-          return menu && menu.top > trigger.bottom
+          // The macOS brand row reduces the room below this trigger at narrow widths.
+          return menu && (menu.top > trigger.bottom || menu.bottom < trigger.top)
             && Math.abs(menu.left - Math.max(8, trigger.right - menu.width)) <= 1;
         });
         await page.setViewportSize({ width, height });

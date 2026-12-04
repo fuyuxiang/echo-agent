@@ -2,11 +2,9 @@ import { capabilityGroups, type CapabilityGroup } from "@/lib/builtin-capabiliti
 
 export type CatalogGroupFilter = "all" | CapabilityGroup;
 
-export function CatalogNavigation({ builtinLabel, personalLabel, builtinCount, personalCount,
+export function CatalogNavigation({ personalLabel, personalCount,
   showingBuiltin, onCollection, group, onGroup, groups }: {
-  builtinLabel: string;
   personalLabel: string;
-  builtinCount: number;
   personalCount: number;
   showingBuiltin: boolean;
   onCollection: (showingBuiltin: boolean) => void;
@@ -14,20 +12,23 @@ export function CatalogNavigation({ builtinLabel, personalLabel, builtinCount, p
   onGroup: (group: CatalogGroupFilter) => void;
   groups: readonly CapabilityGroup[];
 }) {
-  return <div className="capability-catalog-navigation">
-    <div className="capability-catalog-collections" role="group" aria-label="资源来源">
-      <button type="button" aria-pressed={showingBuiltin} onClick={() => onCollection(true)}>
-        {builtinLabel}<span>{builtinCount}</span>
-      </button>
-      <button type="button" aria-pressed={!showingBuiltin} onClick={() => onCollection(false)}>
-        {personalLabel}<span>{personalCount}</span>
-      </button>
-    </div>
-    {showingBuiltin && <div className="capability-catalog-groups" role="group" aria-label="工作领域">
-      <button type="button" aria-pressed={group === "all"} onClick={() => onGroup("all")}>全部领域</button>
-      {groups.map(key => <button key={key} type="button" aria-pressed={group === key} onClick={() => onGroup(key)}>
+  // A domain button also returns to the built-in collection from the personal view.
+  const selectGroup = (nextGroup: CatalogGroupFilter) => {
+    if (!showingBuiltin) onCollection(true);
+    onGroup(nextGroup);
+  };
+
+  return <div className="capability-catalog-navigation" role="group" aria-label="目录筛选">
+    <div className="capability-catalog-groups" role="group" aria-label="工作领域">
+      <button type="button" aria-pressed={showingBuiltin && group === "all"} onClick={() => selectGroup("all")}>全部领域</button>
+      {groups.map(key => <button key={key} type="button" aria-pressed={showingBuiltin && group === key} onClick={() => selectGroup(key)}>
         {capabilityGroups[key]}
       </button>)}
-    </div>}
+    </div>
+    <div className="capability-catalog-personal">
+      <button type="button" aria-pressed={!showingBuiltin} onClick={() => onCollection(false)}>
+        {personalLabel}<span>（{personalCount}）</span>
+      </button>
+    </div>
   </div>;
 }

@@ -191,7 +191,7 @@ it("explicit refresh waits for the runtime ACK before publishing the refreshed s
   mocks.skillsList.mockResolvedValue([{ name: "refresh-marker", enabled: true }]);
   render(<SkillsTab cwd="/synthetic" pills={null} />);
   await screen.findByText("refresh-marker");
-  const refresh = screen.getByRole("button", { name: "刷新" });
+  const refresh = screen.getByRole("button", { name: "刷新技能" });
   // Rendering the list precedes the async scan's finally block. Wait for the
   // real enabled state before clicking, especially under the full suite load.
   await waitFor(() => expect(refresh).toBeEnabled());
@@ -199,7 +199,7 @@ it("explicit refresh waits for the runtime ACK before publishing the refreshed s
   fireEvent.click(refresh);
   expect(mocks.internalReload).toHaveBeenCalledWith("skills");
   expect(mocks.skillsList).toHaveBeenCalledTimes(before);
-  expect(screen.getByRole("button", { name: "刷新" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "刷新技能" })).toBeDisabled();
   await act(async () => { finish(); });
   await waitFor(() => expect(mocks.skillsList).toHaveBeenCalledTimes(before + 1));
 });

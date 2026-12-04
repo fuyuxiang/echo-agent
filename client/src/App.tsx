@@ -3518,14 +3518,13 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       {exitStage && !automationExitDialog && <div className="app__exit-overlay" role="status" aria-live="polite">
         {exitStage === "recording" ? "正在保存录音…" : exitStage === "tasks" ? "正在保存任务数据…" : "正在退出…"}
       </div>}
-      {/* macOS 使用系统原生 Overlay 标题栏(红绿灯 + 原生菜单栏),
-          不再渲染自绘 TitleBar;Windows 保留窗口控制但隐藏左侧菜单区。 */}
+      {/* macOS 由系统绘制窗口控件，Windows 在页面上方使用独立窗口栏。 */}
       {!IS_MACOS && (
         <TitleBar
           onPlaceholder={handlePlaceholder}
           onShowAbout={openAbout}
           onCheckForUpdates={handleCheckForUpdates}
-          hideMenus={IS_WINDOWS}
+          windows={IS_WINDOWS}
         />
       )}
       <SidebarLayoutContext.Provider value={sidebarLayout.context}>

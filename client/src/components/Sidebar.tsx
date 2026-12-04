@@ -660,8 +660,6 @@ export function Sidebar({
   };
   const menuReturnFocus = useRef<HTMLButtonElement | null>(null);
   const now = useSidebarTime();
-  // Projects are containers; only the current discussion or task is selected.
-  const activeMenuNav = activeNav === "项目" ? "" : activeNav;
   const independent = useSessionsStore((s) => s.independent);
   const tasksOpen = useSessionsStore((s) => s.tasksOpen);
   const projectsOpen = useSessionsStore((s) => s.projectsOpen);
@@ -1344,16 +1342,19 @@ export function Sidebar({
         </button>
         {menuLayout.primary.map(id => {
           const { label, route, icon: Icon } = SIDEBAR_MENU_ITEMS[id];
+          const isActive = isSidebarMenuItemActive(id, activeNav);
+          // The project entry marks the section location when a detail is open.
+          const current = id === "projects" && projectView ? "location" : "page";
           return (
             <button
               key={id}
               aria-label={label}
               aria-description={id === "projects" && projectUnread ? `${projectUnread} 条项目未读消息` : id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
-              aria-current={isSidebarMenuItemActive(id, activeMenuNav) ? "page" : undefined}
+              aria-current={isActive ? current : undefined}
               title={id === "capabilities" ? "管理专家、技能与连接器" : undefined}
               className={
                 "sidebar__nav-item" +
-                (isSidebarMenuItemActive(id, activeMenuNav) ? " sidebar__nav-item--active" : "")
+                (isActive ? " sidebar__nav-item--active" : "")
               }
               onClick={() => navigateMenu(route)}
             >
@@ -1364,7 +1365,7 @@ export function Sidebar({
             </button>
           );
         })}
-        <MoreDropdown onNavigate={navigateMenu} activeNav={activeMenuNav} items={menuLayout.more} automationStatus={automationStatus} projectUnread={projectUnread}
+        <MoreDropdown onNavigate={navigateMenu} activeNav={activeNav} items={menuLayout.more} automationStatus={automationStatus} projectUnread={projectUnread}
           onCustomize={returnFocus => { menuReturnFocus.current = returnFocus; setCustomizingMenu(true); }} />
       </nav>
       {customizingMenu && <SidebarMenuCustomizer layout={menuLayout} returnFocus={menuReturnFocus.current}
