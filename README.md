@@ -15,7 +15,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/echo-agent)](https://pypi.org/project/echo-agent/)
 [![CI](https://github.com/fuyuxiang/echo-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/fuyuxiang/echo-agent/actions/workflows/ci.yml)
-[![PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
+[![AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](LICENSE)
 [![GitHub Stars](https://img.shields.io/github/stars/fuyuxiang/echo-agent?style=flat)](https://github.com/fuyuxiang/echo-agent/stargazers)
 
 <!-- Download badges are refreshed by .github/workflows/download-stats.yml. -->
@@ -99,4 +99,4 @@ Desktop 和 Runtime 均支持 MCP。Runtime 内置 35 个技能，支持插件�
 
 ## 许可证
 
-项目原创代码采用 PolyForm Noncommercial License 1.0.0。超出许可范围的商业使用须另行取得授权。
+项目原创代码采用 AGPL-3.0-only。

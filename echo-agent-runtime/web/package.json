@@ -42,5 +42,5 @@
     "vite": "^6.4.5",
     "vitest": "^4.1.12"
   },
-  "license": "PolyForm-Noncommercial-1.0.0"
+  "license": "AGPL-3.0-only"
 }

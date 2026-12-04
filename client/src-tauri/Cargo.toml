@@ -4,7 +4,7 @@ version = "1.11.11"
 description = "EchoAgent — a source-available desktop agent workspace built on Tauri"
 authors = ["EchoAgent"]
 edition = "2021"
-license = "PolyForm-Noncommercial-1.0.0"
+license = "AGPL-3.0-only"
 rust-version = "1.96.0"
 
 # The Tauri library expects a lib target (for mobile, and so the binary can

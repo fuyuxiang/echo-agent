@@ -15,7 +15,7 @@ It can carry project context and lessons from past tasks into future work.
 
 [![PyPI](https://img.shields.io/pypi/v/echo-agent)](https://pypi.org/project/echo-agent/)
 [![CI](https://github.com/fuyuxiang/echo-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/fuyuxiang/echo-agent/actions/workflows/ci.yml)
-[![PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
+[![AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](LICENSE)
 [![GitHub Stars](https://img.shields.io/github/stars/fuyuxiang/echo-agent?style=flat)](https://github.com/fuyuxiang/echo-agent/stargazers)
 
 <!-- Download badges are refreshed by .github/workflows/download-stats.yml. -->
@@ -99,4 +99,4 @@ Desktop and Runtime both support MCP. Runtime includes 35 built-in skills and su
 
 ## License
 
-The project's original code uses the PolyForm Noncommercial License 1.0.0. Commercial use outside the license requires separate permission.
+The project's original code uses the AGPL-3.0-only.

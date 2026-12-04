@@ -55,7 +55,6 @@
     ],
     "resources": {
       "../LICENSE": "LICENSE",
-      "../LICENSES/MIT.txt": "licenses/legacy-MIT.txt",
       "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
       "../LICENSES/retrieval": "licenses/retrieval",
       "../agent/LICENSE": "licenses/echo-agent-build-LICENSE",

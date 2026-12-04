@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-EchoAgent application code is offered under the PolyForm Noncommercial License 1.0.0. Earlier MIT grants remain in effect; see LICENSES/MIT.txt. The application
+EchoAgent application code is offered under the AGPL-3.0-only. The application
 also embeds and distributes third-party components under their respective
 licenses.
 
