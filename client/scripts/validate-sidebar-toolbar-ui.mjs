@@ -311,10 +311,14 @@ try {
       assert.equal(await page.locator(".main-page-controls button").count(), 0, `${name}: page must not duplicate window controls`);
       assert.ok(await expand.evaluate((element, original) => element === original, persistentToggle), `${name}: toggle must remain mounted`);
       assert.equal(await brand.isVisible(), false, `${name}: collapsed sidebar still shows the brand`);
-      assert.deepEqual(await expand.boundingBox(), { x:geometry.toggle.x, y:geometry.toggle.y, width:geometry.toggle.width, height:geometry.toggle.height }, `${name}: collapse moved the toggle`);
+      const expandBox = await expand.boundingBox();
+      assert.deepEqual(expandBox, { x: compactSidebar.x + (compactSidebar.width - geometry.toggle.width) / 2,
+        y: geometry.toggle.y, width: geometry.toggle.width, height: geometry.toggle.height }, `${name}: the restore button is centered in the rail`);
       const collapsedSearch = page.locator("#app-sidebar").getByRole("button", { name: "搜索全部任务", exact: true });
       const searchBox = await collapsedSearch.boundingBox();
       assert.ok(searchBox.x + searchBox.width <= expectedRail, `${name}: search stays inside the rail`);
+      assert.equal(expandBox.x + expandBox.width / 2, searchBox.x + searchBox.width / 2,
+        `${name}: the restore button aligns with the icons below`);
       await collapsedSearch.click();
       await page.getByRole("dialog", { name: "搜索会话", exact: true }).waitFor();
       await page.keyboard.press("Escape");
@@ -502,6 +506,9 @@ try {
   await resizePage.getByRole("button", { name: "展开侧边栏", exact: true }).waitFor();
   assert.equal(await resizePage.getByRole("button", { name: "展开侧边栏", exact: true }).count(), 1, "home page duplicated sidebar restoration");
   const collapsedAnchor = await toggle.boundingBox();
+  const collapsedSidebar = await sidebar.boundingBox();
+  assert.equal(collapsedAnchor.x + collapsedAnchor.width / 2, collapsedSidebar.x + collapsedSidebar.width / 2,
+    "the restore button is centered in the collapsed macOS rail");
   await assertSidebarDivider(resizePage, sidebar);
   await resizePage.getByRole("button", { name: "新建任务", exact: true }).first().click();
   await resizePage.waitForFunction(() => window.workbenchNewTask === true);

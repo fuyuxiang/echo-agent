@@ -167,13 +167,14 @@ try {
         `${surface}: window controls must appear once`,
       );
       const toggleY = platform === "mac" ? 50 : 42;
-      assert.deepEqual(geometry.windowToggle, { x: 12, y: toggleY, width: 32, height: 32 }, `${surface}: window toggle position`);
+      const compactWidth = platform === "mac" ? 88 : 56;
+      const toggleX = collapsed ? (compactWidth - 32) / 2 : 12;
+      assert.deepEqual(geometry.windowToggle, { x: toggleX, y: toggleY, width: 32, height: 32 }, `${surface}: window toggle position`);
       if (platform === "other") {
         assert.deepEqual(geometry.caption, { left: 0, top: 0, right: width, bottom: 32 }, `${surface}: separate full-width Windows title bar`);
         assert(geometry.headerTop >= geometry.caption.bottom, `${surface}: page content clears the Windows title bar`);
       }
       if (collapsed) {
-        const compactWidth = platform === "mac" ? 88 : 56;
         assert(Math.abs(geometry.sidebar.right - compactWidth) <= 1, `${surface}: sidebar uses the platform rail width`);
         assert(Math.abs(geometry.mainLeft - geometry.sidebar.right) <= 1, `${surface}: main pane must touch the rail edge`);
         assert(geometry.headerLeft >= geometry.navigationRight - 1, `${surface}: page content overlaps window controls`);
@@ -223,11 +224,13 @@ try {
     await navigationPage.getByRole("button", { name: "展开侧边栏", exact: true }).waitFor();
     const toggle = navigationPage.locator(".window-sidebar-toggle");
     const before = await toggle.boundingBox();
+    const rail = await navigationPage.locator(".sidebar").boundingBox();
+    assert.equal(before.x + before.width / 2, rail.x + rail.width / 2, `${surface}: collapsed toggle must be centered`);
     const original = await toggle.elementHandle();
     await navigationPage.getByRole("button", { name: "展开侧边栏", exact: true }).click();
     await navigationPage.locator(".app__body:not(.app__body--collapsed)").waitFor();
     assert.equal(await navigationPage.locator(".page-toolbar__navigation").count(), 0, `${surface}: duplicate controls after expanding sidebar`);
-    assert.deepEqual(await toggle.boundingBox(), before, `${surface}: toggle moves while expanding`);
+    assert.deepEqual(await toggle.boundingBox(), { ...before, x: 12 }, `${surface}: expanding restores the original toggle inset`);
     assert.ok(await toggle.evaluate((element, original) => element === original, original), `${surface}: toggle replaced while expanding`);
     await original.dispose();
     if (surface === "projects") {

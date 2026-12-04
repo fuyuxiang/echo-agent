@@ -95,11 +95,13 @@ try {
   await sidebar.waitFor({ state: "visible" });
   await page.locator(".sidebar__content").waitFor({ state: "hidden" });
   const expectedRail = await page.locator(".app--macos").count() ? 88 : 56;
-  assert.equal((await sidebar.boundingBox()).width, expectedRail, "Collapsed sidebar width");
+  const rail = await sidebar.boundingBox();
+  assert.equal(rail.width, expectedRail, "Collapsed sidebar width");
   assert.equal((await page.locator(".app__main").boundingBox()).x, expectedRail, "Main pane sits against the compact rail");
   assert.equal(await brand.isVisible(), false, "Collapsing the sidebar hides the wordmark");
   const collapsed = await toggle.boundingBox();
-  assert.deepEqual(collapsed, anchor, "Production navigation must not move while collapsing");
+  assert.deepEqual(collapsed, { ...anchor, x: rail.x + (rail.width - anchor.width) / 2 },
+    "Collapsed navigation stays at the same height and centers on the rail");
   for (const name of ["搜索全部任务", "新建任务"]) {
     assert.ok(await sidebar.getByRole("button", { name, exact: true }).isVisible(), `Collapsed rail keeps ${name} available`);
   }
@@ -110,7 +112,7 @@ try {
   await toggle.click();
   await page.locator("#app-sidebar").waitFor({ state: "visible" });
   assert.ok(await brand.isVisible(), "Expanding restores the wordmark");
-  assert.deepEqual(await toggle.boundingBox(), anchor, "Production navigation must not move while expanding");
+  assert.deepEqual(await toggle.boundingBox(), anchor, "Expanding restores the original toolbar position");
   await page.waitForLoadState("networkidle", { timeout: 10000 });
   assertNoErrors();
   // Hold the real built JavaScript while the actual HTML/CSS paints. This

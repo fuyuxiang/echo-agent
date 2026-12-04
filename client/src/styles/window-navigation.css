@@ -75,6 +75,10 @@
   -webkit-app-region: no-drag;
 }
 
+.app__body--collapsed > .window-sidebar-navigation {
+  left: calc((var(--window-sidebar-width) - var(--window-navigation-button-size)) / 2);
+}
+
 .window-sidebar-navigation [hidden] {
   display: none;
 }
