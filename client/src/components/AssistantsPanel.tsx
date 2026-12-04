@@ -4,8 +4,9 @@ import { avatarTextColor } from "../lib/avatar-color";
 /** Expert management uses shared resource rows; creation uses shared template choices.
  * Profile, configuration and creation workflows remain feature-owned.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, MessageCircle } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ArrowRight, ChevronDown, Copy, MessageCircle } from "lucide-react";
 import {
   AssistantIcon,
   RefreshCwIcon,
@@ -17,7 +18,6 @@ import {
   DeleteIcon,
   EditToolIcon,
   XCloseIcon,
-  ChevronLeftIcon,
   PuzzlePieceIcon,
 } from "@/foundation/components/Icon/icons";
 import {
@@ -38,7 +38,7 @@ import { CapabilityEmptyState, CapabilityError, CapabilityPage } from "./experts
 import { builtinExpert, builtinExpertAvatar, builtinSkill, builtinSkillIcon, capabilityGroups, type CapabilityGroup } from "@/lib/builtin-capabilities";
 import { CatalogNavigation, type CatalogGroupFilter } from "./experts-panel/shared/CatalogNavigation";
 import { LinkedSkillDetailsDialog } from "./experts-panel/skills/SkillDetailsDialog";
-import { IconButton } from "./Button";
+import { Button, IconButton } from "./Button";
 
 const expertGroup = (agent: AgentEntry): CapabilityGroup => builtinExpert(agent.name)?.group ?? "other";
 
@@ -128,13 +128,13 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editing, setEditing] = useState<EditorDraft | null>(null);
-  const [profileAgent, setProfileAgent] = useState<AgentEntry | null>(null);
+  const [profile, setProfile] = useState<{ agent: AgentEntry; invoker: HTMLButtonElement } | null>(null);
   const [showBuiltin, setShowBuiltin] = useState<boolean | null>(null);
   const [group, setGroup] = useState<CatalogGroupFilter>("all");
   const { requestConfirmation, dialog } = useAppDialog();
   const reloadGeneration = useRef(0);
-  const expertButtons = useRef(new Map<string, HTMLButtonElement>());
-  const returnToExpert = useRef<string | null>(null);
+  const createExpertButton = useRef<HTMLButtonElement>(null);
+  const editorReturnFocus = useRef<HTMLButtonElement | null>(null);
 
   const reload = useCallback(async () => {
     const generation = ++reloadGeneration.current;
@@ -161,14 +161,9 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   }, [reload]);
 
   useEffect(() => {
-    if (profileAgent || !returnToExpert.current) return;
-    expertButtons.current.get(returnToExpert.current)?.focus();
-    returnToExpert.current = null;
-  }, [profileAgent]);
-
-  useEffect(() => {
     if (!createExpertRequested) return;
-    setProfileAgent(null);
+    setProfile(null);
+    editorReturnFocus.current = null;
     setSearchQuery("");
     setShowBuiltin(false);
     setEditing(blankExpertDraft());
@@ -208,6 +203,11 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
     });
   }, []);
 
+  const closeEditor = useCallback(() => {
+    editorReturnFocus.current = null;
+    setEditing(null);
+  }, []);
+
   const handleSave = useCallback(async (draft: EditorDraft) => {
     if (!draft.name.trim()) { onToast?.("名称不能为空"); return; }
     try {
@@ -220,30 +220,30 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
       if (draft.capabilities) raw = await configureExpertDefinition(raw, draft.capabilities);
       if (draft.isNew) await agentsSave(draft.name, raw);
       else await agentsUpdate(draft.path, draft.originalRaw ?? "", raw);
-      setEditing(null);
+      closeEditor();
       setSearchQuery("");
       setShowBuiltin(false);
       await reload();
     } catch (e) {
       onToast?.(`保存失败：${String(e).replace(/^Error:\s*/, "")}`);
     }
-  }, [onToast, reload, userAssistants]);
+  }, [closeEditor, onToast, reload, userAssistants]);
 
-  const handleDelete = useCallback((agent: AgentEntry) => {
+  const handleDelete = useCallback((agent: AgentEntry, returnFocus?: HTMLButtonElement) => {
     requestConfirmation({
       title: `删除专家“${agent.name}”？`,
       description: "该专家的本地配置将被删除，此操作无法撤销。",
       confirmLabel: "删除专家",
       danger: true,
+      returnFocus,
       action: async () => {
         await agentsDelete(agent.path);
         setUserAssistants((current) => current.filter((entry) => entry.path !== agent.path));
-        setProfileAgent((current) => current?.path === agent.path ? null : current);
-
         await reload();
+        setProfile((current) => current?.agent.path === agent.path ? null : current);
       },
     });
-  }, [onToast, reload, requestConfirmation]);
+  }, [reload, requestConfirmation]);
 
   const query = searchQuery.trim().toLowerCase();
   const builtinExperts = userAssistants.filter(agent => agent.scope === "bundled").sort((left, right) =>
@@ -263,30 +263,6 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
     ] : [])].some(value => value?.toLowerCase().includes(query));
   });
 
-  if (profileAgent) {
-    return (
-      <>
-        <ColleagueProfile
-          agent={profileAgent}
-          cwd={cwd}
-          onBack={() => { returnToExpert.current = profileAgent.path; setProfileAgent(null); }}
-          onChat={onUseAssistant && (quickPrompt => {
-            if (quickPrompt) onUseAssistant(profileAgent, quickPrompt);
-            else onUseAssistant(profileAgent);
-            setProfileAgent(null);
-          })}
-          onEdit={() => {
-            if (profileAgent.scope === "bundled") openFromHireExpert(profileAgent);
-            else openEdit(profileAgent);
-            setProfileAgent(null);
-          }}
-          onDelete={profileAgent.scope === "bundled" ? undefined : () => handleDelete(profileAgent)}
-        />
-        {dialog}
-      </>
-    );
-  }
-
   return (
     <>
     <CapabilityPage title={builtinExperts.length ? "专家" : "我的专家"} hideHeading className={embedded ? "capability-page--experts capability-page--embedded" : "capability-page--experts"}
@@ -295,7 +271,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
         <button type="button" className="capability-button capability-toolbar-refresh" disabled={loading} onClick={() => void reload()} aria-label="刷新专家" title="刷新专家">
           <RefreshCwIcon size="sm" /><span>刷新</span>
         </button>
-        <button type="button" className="capability-button capability-button--primary" onClick={() => setEditing(blankExpertDraft())}>
+        <button ref={createExpertButton} type="button" className="capability-button capability-button--primary" onClick={() => setEditing(blankExpertDraft())}>
           <span>创建专家</span>
         </button>
       </>}
@@ -330,11 +306,8 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
                 const bundled = agent.scope === "bundled";
                 return <ResourceRow key={agent.path}>
                   <button type="button" className="colleague-card-profile-main resource-row__main"
-                    ref={node => {
-                      if (node) expertButtons.current.set(agent.path, node);
-                      else expertButtons.current.delete(agent.path);
-                    }}
-                    onClick={() => setProfileAgent(agent)} aria-label={`查看专家 ${agent.name} 详情`}>
+                    onClick={event => setProfile({ agent, invoker: event.currentTarget })}
+                    aria-haspopup="dialog" aria-label={`查看专家 ${agent.name} 详情`}>
                     <ColleagueAvatar index={agent.avatar} name={agent.name} size={48}
                       image={bundled ? builtinExpertAvatar(agent.name) : undefined} />
                     <span className="resource-row__body">
@@ -415,12 +388,34 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
       </div>
     </CapabilityPage>
 
+      {profile && (
+        <ExpertDetailsDialog
+          agent={profile.agent}
+          cwd={cwd}
+          invoker={profile.invoker}
+          fallbackFocus={() => createExpertButton.current}
+          onClose={() => setProfile(null)}
+          onChat={onUseAssistant && (quickPrompt => {
+            if (quickPrompt) onUseAssistant(profile.agent, quickPrompt);
+            else onUseAssistant(profile.agent);
+            setProfile(null);
+          })}
+          onEdit={() => {
+            editorReturnFocus.current = profile.invoker;
+            if (profile.agent.scope === "bundled") openFromHireExpert(profile.agent);
+            else openEdit(profile.agent);
+            setProfile(null);
+          }}
+          onDelete={profile.agent.scope === "bundled" ? undefined : invoker => handleDelete(profile.agent, invoker)}
+        />
+      )}
       {editing && (
         <CreateColleagueDialog
           draft={editing}
           cwd={cwd}
           existingAgents={userAssistants}
-          onCancel={() => setEditing(null)}
+          returnFocus={editorReturnFocus.current}
+          onCancel={closeEditor}
           onSave={handleSave}
           onHireExpert={openFromHireExpert}
         />
@@ -430,94 +425,122 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   );
 }
 
-// ============================================================
-// Colleague Profile Page (点击卡片后的详情页)
-// ============================================================
-
-function ColleagueProfile({
-  agent, cwd, onBack, onChat, onEdit, onDelete,
+function ExpertDetailsDialog({
+  agent, cwd, invoker, fallbackFocus, onClose, onChat, onEdit, onDelete,
 }: {
   agent: AgentEntry;
   cwd?: string;
-  onBack: () => void;
+  invoker: HTMLButtonElement;
+  fallbackFocus: () => HTMLElement | null;
+  onClose: () => void;
   onChat?: (quickPrompt?: string) => void;
   onEdit: () => void;
-  onDelete?: () => void;
+  onDelete?: (invoker: HTMLButtonElement) => void;
 }) {
   const bundled = agent.scope === "bundled";
   const guide = bundled ? builtinExpert(agent.name) : undefined;
   const [skillReference, setSkillReference] = useState<string | null>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
+  const headingId = useId();
+  const dialogRef = useModalFocus<HTMLElement>(true, onClose, invoker, fallbackFocus);
+  const description = guide?.overview ?? agent.description;
   const linkedSkills = Array.from(new Set(agent.skills));
-  useEffect(() => { heading.current?.focus(); }, []);
 
-  return (
-    <div className="colleague-profile">
-      <div className="capability-expert-detail">
-        <button className="colleague-profile-back" onClick={onBack}>
-          <ChevronLeftIcon size="md" />
-          <span>返回</span>
-        </button>
-        <header className="capability-expert-hero">
-          <div className="colleague-profile-hero">
-            <ColleagueAvatar index={agent.avatar} name={agent.name} size={72} image={bundled ? builtinExpertAvatar(agent.name) : undefined} />
-            <div className="colleague-profile-info">
+  useLayoutEffect(() => {
+    // The portal sits outside the app root, so the directory and its toolbar stay mounted behind it.
+    const background = invoker.closest<HTMLElement>("#root");
+    if (!background) return;
+    const wasInert = background.hasAttribute("inert");
+    background.setAttribute("inert", "");
+    return () => { background.toggleAttribute("inert", wasInert); };
+  }, [invoker]);
+
+  const skills = linkedSkills.length > 0 && (
+    <section className="capability-expert-section capability-expert-linked">
+      <h3>关联技能</h3>
+      <ul className="capability-expert-skills">
+        {linkedSkills.map(name => {
+          const icon = builtinSkillIcon(name);
+          return <li key={name}><button type="button" aria-haspopup="dialog"
+            onClick={event => { event.currentTarget.focus(); setSkillReference(name); }}>
+            {icon ? <img src={icon} alt="" width={32} height={32} /> : <PuzzlePieceIcon size="sm" aria-hidden="true" />}
+            <span>{builtinSkill(name)?.title ?? name}</span><ChevronRightIcon size={12} aria-hidden="true" />
+          </button></li>;
+        })}
+      </ul>
+    </section>
+  );
+
+  return createPortal(
+    <>
+      <div className="modal-overlay capability-expert-overlay" onClick={event => {
+        event.stopPropagation();
+        if (event.target === event.currentTarget) onClose();
+      }}>
+        <section ref={dialogRef} className="capability-expert-dialog"
+          role="dialog" aria-modal="true" aria-labelledby={headingId} tabIndex={-1}>
+          <header className="capability-expert-hero">
+            <ColleagueAvatar index={agent.avatar} name={agent.name} size={64} image={bundled ? builtinExpertAvatar(agent.name) : undefined} />
+            <div className="capability-expert-identity">
+              <h2 id={headingId}>{agent.name}</h2>
               <div className="capability-detail-tags">
                 <span className="resource-tag">{bundled ? "内置专家" : agent.scope === "user" ? "用户级" : "项目级"}</span>
                 {guide && <span className="resource-tag">{capabilityGroups[guide.group]}</span>}
                 {agent.modelTags?.map(tag => <span className="resource-tag" key={tag}>{MODEL_TAGS.find(item => item.key === tag)?.label ?? tag}</span>)}
               </div>
-              <h2 ref={heading} tabIndex={-1} className="colleague-profile-name">{agent.name}</h2>
-              {(guide?.overview || agent.description) && <p className="colleague-profile-desc">{guide?.overview ?? agent.description}</p>}
+              {description && <p>{description}</p>}
             </div>
+            <IconButton className="capability-expert-close" label="关闭专家详情" title="关闭专家详情"
+              data-modal-initial-focus onClick={onClose}>
+              <XCloseIcon size="md" aria-hidden="true" />
+            </IconButton>
+          </header>
+
+          <div className="capability-expert-body">
+            {guide ? <div className="capability-expert-columns">
+              <section className="capability-expert-section capability-expert-suggestions">
+                <h3>试试这样问我</h3>
+                <ul className="capability-expert-examples">
+                  {guide.examples.map(example => <li key={example}>
+                    {onChat ? <button type="button" onClick={() => onChat(example)}>
+                      <span>{example}</span><ArrowRight size={16} aria-hidden="true" />
+                    </button> : <span>{example}</span>}
+                  </li>)}
+                </ul>
+              </section>
+              <div className="capability-expert-aside">
+                <section className="capability-expert-section">
+                  <h3>擅长领域</h3>
+                  <ul className="capability-detail-tags">
+                    {guide.specialties.map(specialty => <li className="resource-tag" key={specialty}>{specialty}</li>)}
+                  </ul>
+                </section>
+                {skills}
+              </div>
+            </div> : skills}
+            <details className="capability-expert-instructions">
+              <summary>专家指令<ChevronDown size={14} aria-hidden="true" /></summary>
+              <pre>{extractBody(agent.raw) || "未设置专家指令"}</pre>
+            </details>
           </div>
-          <div className="colleague-profile-actions">
-            {onChat && <IconButton className="capability-expert-chat" label="开始对话" title="开始对话" onClick={() => onChat()}>
-              <MessageCircle size={20} aria-hidden="true" />
-            </IconButton>}
-            <button type="button" className="btn btn--ghost colleague-profile-btn" onClick={onEdit}>
-              <EditToolIcon size="sm" /><span>{bundled ? "创建副本" : "编辑"}</span>
-            </button>
-            {onDelete && <button type="button" className="btn btn--ghost colleague-profile-btn colleague-profile-btn--danger" onClick={onDelete}>
-              <DeleteIcon size="sm" /><span>删除</span>
-            </button>}
-          </div>
-        </header>
-        {guide && <section className="capability-expert-section">
-          <h3>擅长领域</h3>
-          <ul className="capability-detail-tags capability-detail-tags--specialties">
-            {guide.specialties.map(specialty => <li className="resource-tag" key={specialty}>{specialty}</li>)}
-          </ul>
-        </section>}
-        {guide && <section className="capability-expert-section">
-          <h3>试试这样问我</h3>
-          <ul className="capability-expert-examples">
-            {guide.examples.map(example => <li key={example}>
-              {onChat ? <button type="button" onClick={() => onChat(example)}><span>{example}</span><ArrowRight size={18} aria-hidden="true" /></button>
-                : <span>{example}</span>}
-            </li>)}
-          </ul>
-        </section>}
-        {linkedSkills.length > 0 && <section className="capability-expert-section">
-          <h3>关联技能</h3>
-          <ul className="capability-expert-skills">
-            {linkedSkills.map(name => {
-              const icon = builtinSkillIcon(name);
-              return <li key={name}><button type="button" aria-haspopup="dialog"
-                onClick={event => { event.currentTarget.focus(); setSkillReference(name); }}>
-                {icon ? <img src={icon} alt="" width={30} height={30} /> : <PuzzlePieceIcon size="sm" aria-hidden="true" />}
-                <span>{builtinSkill(name)?.title ?? name}</span><ChevronRightIcon size="sm" aria-hidden="true" />
-              </button></li>;
-            })}
-          </ul>
-        </section>}
-        <details className="capability-expert-instructions">
-          <summary>专家指令</summary>
-          <pre className="colleague-profile-prompt">{extractBody(agent.raw) || "未设置专家指令"}</pre>
-        </details>
+
+          <footer className="capability-expert-footer">
+            {onDelete && <Button variant="danger" className="echo-button--ghost colleague-profile-btn--danger"
+              onClick={event => onDelete(event.currentTarget)}>
+              <DeleteIcon size="md" aria-hidden="true" />删除
+            </Button>}
+            <div className="capability-expert-footer-actions">
+              <Button onClick={onEdit}>
+                {bundled ? <Copy size={18} aria-hidden="true" /> : <EditToolIcon size="md" aria-hidden="true" />}
+                {bundled ? "创建副本" : "编辑"}
+              </Button>
+              {onChat && <Button variant="primary" onClick={() => onChat()}>开始对话</Button>}
+            </div>
+          </footer>
+        </section>
       </div>
       {skillReference && <LinkedSkillDetailsDialog key={skillReference} reference={skillReference} cwd={cwd} onClose={() => setSkillReference(null)} />}
-    </div>
+    </>,
+    document.body,
   );
 }
 
@@ -540,11 +563,12 @@ interface EditorDraft {
 }
 
 function CreateColleagueDialog({
-  draft, cwd, existingAgents, onCancel, onSave, onHireExpert,
+  draft, cwd, existingAgents, returnFocus, onCancel, onSave, onHireExpert,
 }: {
   draft: EditorDraft;
   cwd?: string;
   existingAgents: AgentEntry[];
+  returnFocus?: HTMLElement | null;
   onCancel: () => void;
   onSave: (draft: EditorDraft) => void | Promise<void>;
   onHireExpert: (agent: AgentEntry) => void;
@@ -566,7 +590,7 @@ function CreateColleagueDialog({
   const cancel = () => {
     if (!savingRef.current) requestClose();
   };
-  const dialogRef = useModalFocus<HTMLDivElement>(true, cancel);
+  const dialogRef = useModalFocus<HTMLDivElement>(true, cancel, returnFocus);
   useEffect(() => {
     if (tab === "create") dialogRef.current?.querySelector<HTMLElement>("[data-modal-initial-focus]")?.focus();
   }, [draft, tab]);

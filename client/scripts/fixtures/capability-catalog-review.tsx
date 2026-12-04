@@ -42,6 +42,7 @@ const connectors = [
   connector("knowledge-search", { displayName: "知识检索", transport: "stdio", status: "unavailable" }),
 ];
 let nextCallback = 0;
+let personalDeleted = false;
 
 Object.assign(window, {
   reviewExpertUses: 0,
@@ -51,8 +52,16 @@ Object.assign(window, {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
     transformCallback: () => ++nextCallback,
     unregisterCallback: () => {},
-    invoke: async (command: string, args: { name: string; enabled: boolean } = { name: "", enabled: false }) => {
-      if (command === "agents_list") return [personal, ...catalog.experts];
+    invoke: async (command: string, args: { name: string; enabled: boolean; path?: string } = { name: "", enabled: false }) => {
+      if (command === "agents_list") return personalDeleted ? catalog.experts : [personal, ...catalog.experts];
+      if (command === "agents_delete" && args.path === personal.path) {
+        personalDeleted = true;
+        return;
+      }
+      if (command === "agents_definition_settings") return {
+        model: "inherit", skills: [], tools: [], disallowedTools: [], discoverSkills: true,
+        inheritSkills: true, mcpServers: [], mcpInheritance: "all",
+      };
       if (command === "mcp_list") return connectors;
       if (command === "org_session") return reviewSkillUpload.signedIn
         ? { loggedIn: true, accountGeneration: 7, bootstrap: { policy: { allowSkillSubmission: true } } }
