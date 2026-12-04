@@ -30,17 +30,17 @@ export async function validateSidebarScroll(page, output) {
         typography: [style.fontFamily, style.fontSize, style.fontWeight, style.color, style.padding, box.height],
       };
     }));
-    assert.deepEqual(headings.map(heading => heading.name), ["任务", "项目", "专家团"], "sidebar lists should appear in task, project, chat order");
+    assert.deepEqual(headings.map(heading => heading.name), ["任务", "项目"], "sidebar should only expose task and project lists");
     for (const heading of headings) {
       assert.deepEqual(heading.typography, headings[0].typography, `${heading.name}: list heading style should match tasks`);
       assert.equal(heading.left, headings[0].left, `${heading.name}: list headings should align`);
       assert.equal(heading.borderTopWidth, "0px", `${heading.name}: list sections should have no separator`);
       assert.ok(heading.chevronBeforeText, `${heading.name}: collapse arrow should precede the label`);
     }
-    assert.ok(headings[0].top < headings[1].top && headings[1].top < headings[2].top, "list headings should follow their document order visually");
+    assert.ok(headings[0].top < headings[1].top, "list headings should follow their document order visually");
     const contentBottom = await page.locator(".sidebar__content").evaluate(element => element.getBoundingClientRect().bottom);
     const catalogFits = await page.locator(".sidebar__content").evaluate(element => element.scrollHeight <= element.clientHeight + 1);
-    if (catalogFits) assert.ok(headings[2].top + headings[2].typography.at(-1) <= contentBottom + 1, "chat heading should remain visible inside the sidebar");
+    if (catalogFits) assert.ok(headings[1].top + headings[1].typography.at(-1) <= contentBottom + 1, "project heading should remain visible inside the sidebar");
   };
   const snapshot = () => page.evaluate(() => {
     const rect = (selector) => {
@@ -147,10 +147,9 @@ export async function validateSidebarScroll(page, output) {
   for (const height of [600, 832]) {
     await page.setViewportSize({width:1024,height});
     await page.goto("http://127.0.0.1:1439/__ui-review?surface=sidebar-scroll&variant=both&groups=18&projectSessions=1");
-    const groupList = page.getByRole("region",{name:"最近专家团"});
     await ready();
     await validateHeadings();
-    for (const id of ["sidebar-task-list", "sidebar-project-list", "sidebar-group-list"]) {
+    for (const id of ["sidebar-task-list", "sidebar-project-list"]) {
       const disclosure = more(id);
       const layout = await disclosure.evaluate(button => {
         const list = document.getElementById(button.getAttribute("aria-controls"));
@@ -164,10 +163,10 @@ export async function validateSidebarScroll(page, output) {
       assert.ok((layout.inHeading || layout.belowList) && layout.remaining > 0, `${id}: disclosure belongs to its preview`);
       assert.equal(await disclosure.textContent(), layout.inHeading ? `更多 ${layout.remaining}` : `查看更多（${layout.remaining}）`);
     }
-    assert.equal(await page.locator(".sidebar__section-head .group-sidebar__all").textContent(), "全部");
+    assert.equal(await page.getByRole("region", { name: "最近专家团" }).count(), 0);
     const before = await snapshot();
-    assert.ok(before.tasks.clientHeight >= 36 && before.projects.clientHeight >= 36, `all groups must retain a full row at height ${height}: ${JSON.stringify(before)}`);
-    assert.ok(before.projectHeader.bottom <= before.content.bottom + 1, "groups must not push projects outside the sidebar");
+    assert.ok(before.tasks.clientHeight >= 36 && before.projects.clientHeight >= 36, `both lists must retain a full row at height ${height}: ${JSON.stringify(before)}`);
+    assert.ok(before.projectHeader.bottom <= before.content.bottom + 1, "project heading must remain inside the sidebar");
     const catalog = page.locator(".sidebar__content");
     if (await catalog.evaluate(element => element.scrollHeight > element.clientHeight + 1)) {
       await page.locator("#sidebar-task-list").hover();
@@ -175,21 +174,12 @@ export async function validateSidebarScroll(page, output) {
       await page.waitForFunction(() => document.querySelector(".sidebar__content").scrollTop > 0);
       await catalog.evaluate(element => { element.scrollTop = 0; });
     }
-    const groupSizes = await groupList.evaluate(element => ({height:element.clientHeight,scrollHeight:element.scrollHeight}));
-    assert.ok(groupSizes.height >= 30 && groupSizes.scrollHeight > groupSizes.height, `groups must show a full compact row and scroll at height ${height}: ${JSON.stringify(groupSizes)}`);
     await openMore("sidebar-task-list");
     assert.equal((await snapshot()).projects.clientHeight, before.projects.clientHeight);
-    await openMore("sidebar-group-list");
-    assert.equal(await page.locator("#sidebar-task-list").getAttribute("data-catalog-preview"), "");
-    assert.equal(await groupList.locator(".group-sidebar__row:not([inert])").count(), 18, "expert groups beyond twelve must be accessible");
-    await groupList.evaluate(element => {element.scrollTop=element.scrollHeight;});
-    const after = await snapshot();
-    assert.equal(after.tasks.top,before.tasks.top,"scrolling groups must not move tasks");
-    assert.equal(after.projects.top,before.projects.top,"scrolling groups must not move projects");
     const openProject = page.getByRole("button", { name: /展开项目 01.*对话/ });
     await openProject.focus();
     await page.keyboard.press("Enter");
-    assert.equal(await groupList.getAttribute("data-catalog-preview"), "");
+    assert.equal(await page.locator("#sidebar-task-list").getAttribute("data-catalog-preview"), "");
     assert.equal(await page.locator("#sidebar-project-list .sidebar__children .sidebar__conv").count(), 14);
     assert.equal(await page.locator("#sidebar-project-list .sidebar__children").evaluate(element => getComputedStyle(element).overflowY), "visible");
     const collapseProject = page.getByRole("button", { name: /收起项目 01.*对话/ });
@@ -212,7 +202,7 @@ export async function validateSidebarScroll(page, output) {
     const children = await snapshot();
     assert.ok(children.tasks.clientHeight >= 36, "project children must leave a complete task row");
     assert.match(await page.getByRole("button", { name: /^项目 \(/ }).textContent(), /项目 \(18\)/);
-    await page.screenshot({path:join(output,`sidebar-three-lists-${height}.png`)});
+    await page.screenshot({path:join(output,`sidebar-project-children-${height}.png`)});
     await collapseProject.click();
     assert.ok(await openProject.evaluate(button => {
       const box = button.getBoundingClientRect();
@@ -221,16 +211,6 @@ export async function validateSidebarScroll(page, output) {
     await page.waitForFunction(({ tasks, projects }) =>
       document.querySelector("#sidebar-task-list").clientHeight === tasks.clientHeight
       && document.querySelector("#sidebar-project-list").clientHeight === projects.clientHeight, before);
-    await page.getByRole("button",{name:/^专家团 \(/}).click();
-    assert.equal(await groupList.count(),0);
-    // At 832px both remaining disclosures already use footers, so the
-    // space freed by the group section can fit another full row.
-    if (height === 832) {
-      await page.waitForFunction(({ tasks, projects }) =>
-        document.querySelector("#sidebar-task-list").clientHeight > tasks.clientHeight
-        || document.querySelector("#sidebar-project-list").clientHeight > projects.clientHeight, before);
-    }
-    await page.getByRole("button",{name:"查看全部专家团"}).waitFor();
     layouts++;
   }
 

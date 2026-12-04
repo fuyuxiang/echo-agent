@@ -56,6 +56,7 @@ pub(super) fn group() -> Group {
         .to_vec();
     Group {
         project_binding: None,
+        local_project_id: None,
         id: id(),
         name: "交付组".into(),
         goal: "实现审批".into(),
@@ -1820,18 +1821,16 @@ fn template_library_only_contains_explicit_saves_and_is_independent_of_session_t
 }
 
 #[test]
-fn source_creation_is_atomic_idempotent_and_includes_archived_groups() {
+fn project_creation_is_atomic_and_idempotent_within_its_scope() {
     let dir = tempfile::tempdir().unwrap();
     let store = store::Store::open(&dir.path().join("groups.sqlite")).unwrap();
     let mut original = group();
-    original.source_session_id = Some("source".into());
-    original.source_team_id = Some("team".into());
+    original.local_project_id = Some("project".into());
     original.archived = true;
     let attempts: Vec<_> = (0..6)
         .map(|_| {
             let store = store.clone();
-            let mut candidate = original.clone();
-            candidate.id = id();
+            let candidate = original.clone();
             std::thread::spawn(move || store.create(&candidate).unwrap().id)
         })
         .collect();
@@ -1842,9 +1841,9 @@ fn source_creation_is_atomic_idempotent_and_includes_archived_groups() {
     assert!(existing.archived);
     assert_eq!(store.create(&existing).unwrap().id, existing.id);
     let mut other = original;
-    other.source_session_id = Some("other-source".into());
-    store.create(&other).unwrap();
-    assert_eq!(store.list().unwrap().len(), 2);
+    other.local_project_id = Some("other-project".into());
+    assert!(store.create(&other).unwrap_err().contains("已绑定其他项目"));
+    assert_eq!(store.list().unwrap().len(), 1);
 }
 
 #[test]

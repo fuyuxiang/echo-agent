@@ -49,7 +49,9 @@ try {
       await page.getByRole("button", {name:"返回专家团列表",exact:true}).click();
       await capabilityNav.getByRole("button", { name: "专家", exact: true }).click();
       await page.getByRole("region", { name: "我的专家", exact: true }).waitFor();
-      await page.locator(".group-sidebar").getByRole("button").filter({ hasText: "需求交付协作组" }).click();
+      assert.equal(await page.getByRole("region", { name: "最近专家团" }).count(), 0);
+      await page.goto(groupUrl);
+      await page.getByRole("button", { name: "打开专家团 需求交付协作组", exact: true }).click();
       await page.locator(".group-chat__heading").getByRole("heading", { name: "需求交付协作组", exact: true }).waitFor();
     }
     const composer = page.locator(".echo-composer__input");
@@ -202,7 +204,6 @@ try {
     await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("group-review"))[0].messages.at(-1)?.requestId === "routing-1");
     await page.getByRole("button",{name:"返回专家团列表",exact:true}).click();
     await page.evaluate(() => window.groupReview.appendReply());
-    if (width === 1280) await page.locator(".group-sidebar__row").filter({hasText:"需求交付协作组"}).getByLabel("有新动态").waitFor();
     await page.getByRole("button", {name:"打开专家团 需求交付协作组",exact:true}).click();
     await page.getByText(/这是离开页面之后生成的最终结论/).waitFor();
     await attribution.selectOption("routing-1");

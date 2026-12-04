@@ -198,7 +198,7 @@ pub(super) async fn launch(
         .iter()
         .map(|(expert, _)| expert.profile.name.clone())
         .collect();
-    let (group, is_new) = groups::prepare_project_group(app, CreateInput {
+    let (group, is_new) = groups::prepare_project_group(app, project_id, CreateInput {
         expected_organization_generation: None,
         project_id: None,
         project_task_id: None,
@@ -208,9 +208,6 @@ pub(super) async fn launch(
         cwd: cwd.into(),
         model_id,
         members: names,
-        source_session_id: None,
-        source_team_id: None,
-        reference_text: None,
         roles: Some(roles),
         models: None,
         coordinator_name: None,

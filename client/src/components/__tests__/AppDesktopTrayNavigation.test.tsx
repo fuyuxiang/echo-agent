@@ -23,11 +23,13 @@ vi.mock("../Sidebar", () => ({ Sidebar: ({ onSelect, onNavigate, onOpenSearch }:
 }) => <>
   <button onClick={() => onSelect("source")}>打开源会话</button>
   <button onClick={onOpenSearch}>打开搜索</button>
-  {['专家团', '项目'].map(label =>
-    <button key={label} onClick={() => onNavigate(label)}>导航{label}</button>)}
+  <button onClick={() => onNavigate("项目")}>导航项目</button>
 </> }));
 vi.mock("../ChatView", () => ({ ChatView: ({ notice }: { notice?: ReactNode }) => <div>真实会话已加载{notice}</div> }));
-vi.mock("@/features/groups/GroupWorkspace", () => ({ GroupWorkspace: () => <div>专家团工作区</div> }));
+vi.mock("@/features/groups/GroupChat", () => ({
+  GroupChat: ({ onBack, backLabel }: { onBack: () => void; backLabel: string }) =>
+    <div>专家团工作区<button onClick={onBack}>{backLabel}</button></div>,
+}));
 vi.mock("../PlaceholderPage", () => ({ PlaceholderPage: ({ label }: { label: string }) => <span>{label}页面</span> }));
 vi.mock("@/lib/agent-client", async original => ({
   ...await original<object>(), agentInit: vi.fn(), agentAuthStatus: vi.fn(), providersList: vi.fn(),
@@ -47,6 +49,7 @@ vi.mock("@/lib/agent-client", async original => ({
 
 const trayReview = vi.hoisted(() => ({ onAction: null as null | ((action: { id: string; kind: string; targetId?: string }) => Promise<void>) }));
 vi.mock("@/lib/use-desktop-tray", () => ({ useDesktopTray: (_ready: boolean, action: typeof trayReview.onAction) => { trayReview.onAction = action; } }));
+import { useOrgSessionStore } from "@/stores/org-session-store";
 import { useGroupStore } from "@/features/groups/group-store";
 import type { Group } from "@/features/groups/group-client";
 import { TrayActionCancelled } from "@/lib/desktop-tray-connection";
@@ -74,18 +77,23 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 async function start() {
   render(<App />); await screen.findByText('首页'); await waitFor(() => expect(client.agentListAllSessions).toHaveBeenCalled());
-  await act(async () => {}); fireEvent.click(screen.getByRole('button', { name: '打开源会话' }));
+  await act(async () => { useOrgSessionStore.setState({ session: { accountId: "active-org" } as never }); }); fireEvent.click(screen.getByRole('button', { name: '打开源会话' }));
   await screen.findByText('真实会话已加载');
   act(() => useSessionStore.getState().setMessages([{ id: 'user', role: 'user', complete: true, parts: [{ kind: 'text', text: '保留当前上下文' }] }]));
 }
 const groupFixture = (id = 'test-team'): Group => ({
-  id, name: id, goal: '产品评审', cwd: '/workspace', sourceSessionId: null,
+  id, projectBinding: { projectId: "project", accountId: "active-org" }, name: id, goal: '产品评审', cwd: '/workspace', sourceSessionId: null,
   sourceTeamId: null, coordinatorId: 'coordinator', members: [], messages: [],
   works: [], decisions: [], archived: false, pinned: false, paused: false,
   updatedAt: 1, revision: 1,
 });
 function prepareGroup(group: Group, snapshot: () => Promise<Group>) {
-  vi.mocked(invoke).mockImplementation(async command => command === 'group_snapshot' ? snapshot() : ['notification_take_pending_opens'].includes(command) ? [] : null);
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command === "group_snapshot") return snapshot();
+    if (command === "group_list") return [group];
+    if (command === "notification_take_pending_opens") return [];
+    return null;
+  });
   act(() => useGroupStore.setState({ groups: [group], current: null, currentId: null, error: null }));
 }
 const openGroup = (group: Group) => trayReview.onAction!({ id: '1', kind: 'group', targetId: group.id });
@@ -158,13 +166,17 @@ describe('catalog search navigation', () => {
 });
 
 describe('desktop tray group navigation', () => {
-  it('opens the requested group after its native snapshot is loaded', async () => {
+  it('recovers a project tray action before the renderer catalog has loaded', async () => {
     await start();
     const group = groupFixture();
     prepareGroup(group, async () => group);
+    act(() => useGroupStore.setState({ groups: [] }));
     await act(async () => { await openGroup(group); });
     await screen.findByText('专家团工作区');
     expect(useGroupStore.getState().current?.id).toBe(group.id);
+    expect(useProjectsStore.getState().activeProjectId).toBe("shared:project");
+    fireEvent.click(screen.getByRole("button", { name: "返回项目" }));
+    expect(await screen.findByText("项目页面")).toBeVisible();
   });
 
   it('preserves a newer page selection when the group snapshot finishes late', async () => {
@@ -211,12 +223,22 @@ describe('desktop tray group navigation', () => {
     await screen.findByText('专家团工作区');
   });
 
+  it('consumes a stale standalone group action without opening any collaboration', async () => {
+    await start();
+    const group = { ...groupFixture(), projectBinding: null };
+    const snapshot = vi.fn().mockResolvedValue(group);
+    prepareGroup(group, snapshot);
+    await act(async () => { await expect(openGroup(group)).rejects.toBeInstanceOf(TrayActionCancelled); });
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(screen.getByText('真实会话已加载')).toBeVisible();
+  });
+
   it('rejects archived groups before starting a native load', async () => {
     await start();
     const group = { ...groupFixture(), archived: true };
     const snapshot = vi.fn().mockResolvedValue(group);
     prepareGroup(group, snapshot);
-    await act(async () => { await expect(openGroup(group)).rejects.toThrow('专家团已归档'); });
+    await act(async () => { await expect(openGroup(group)).rejects.toThrow('项目协作已归档'); });
     expect(snapshot).not.toHaveBeenCalled();
     expect(screen.getByText('真实会话已加载')).toBeInTheDocument();
   });

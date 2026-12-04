@@ -5,7 +5,6 @@ import { SearchOverlay } from "../../src/components/SearchOverlay";
 import { KnowledgeBasePanel } from "../../src/components/KnowledgeBasePanel";
 import { ThemeProvider } from "../../src/components/ThemeProvider";
 import { useSessionsStore } from "../../src/stores/sessions-store";
-import { useGroupStore } from "../../src/features/groups/group-store";
 import { registerKbProvider } from "../../src/lib/knowledge-base";
 import "../../src/styles/index.css";
 
@@ -42,7 +41,7 @@ Object.assign(window, { __TAURI_INTERNALS__: {
       if (args.query === "失败") throw new Error("隔离测试：索引暂不可用");
       return response(args.query === "正文" ? [{sessionId:"review-1", title:"交付复盘", cwd:"/review/客户乙/资料", snippet:"正文命中：已确认交付范围与后续行动。"}] : []);
     }
-    if (command === "org_local_kb_sources_get") return { exists: true, sources: [{ id:"review-source", kind:"local-folder", root:"/review/产品资料", label:"产品资料", enabled:true }] };
+    if (command === "org_local_kb_sources_get") return [{ id:"review-source", kind:"local-folder", root:"/review/产品资料", label:"产品资料", enabled:true }];
     if (command === "org_local_kb_sources_set") {
       if (rejectSave) { rejectSave = false; throw new Error("隔离测试：保存失败"); }
       return;
@@ -71,13 +70,6 @@ useSessionsStore.setState({ independent: design ? [
   cwd:`/review/客户${index % 2 ? "乙" : "甲"}/资料`,
   updatedAt:new Date(Date.UTC(2026,10,6,0,index)).toISOString(),
 })).reverse() });
-useGroupStore.setState({ groups: design ? [
-  { name: "产品体验评审组", cwd: "/产品协作" },
-  { name: "研发效率工作组", cwd: "/EchoPilot" },
-].map((group, index) => ({ ...group, id: `design-group-${index}`, goal: "合成设计验收样本", sourceSessionId: null,
-  sourceTeamId: null, coordinatorId: "review-coordinator", members: [], messages: [], works: [], decisions: [],
-  archived: false, pinned: false, paused: false, revision: 1, updatedAt: 200 - index,
-})) : [] });
 registerKbProvider({ id:"review-source", label:"产品资料", isEnabled:()=>true,
   list:query=>!query ? [] : query === "后续" ? [{id:"/review/产品资料/后续.md",title:"后续资料",url:"/review/产品资料/后续.md"}]
     : [{id:"/review/产品资料/交付.md", title:"交付说明", url:"/review/产品资料/交付.md", snippet:"来源清楚、错误可重试，文件保留在原目录。"}],
@@ -104,7 +96,7 @@ function Review() {
         throw new Error("隔离测试：会话加载失败" + (params.get("longError") === "1" ? `：${"/review/长目录".repeat(24)}` : ""));
       }
       setSelected(`${id} | ${cwd}`);
-    }} onSelectGroup={design ? async id => { setSelected(`group:${id}`); } : undefined} />
+    }} />
   </>;
 }
 createRoot(document.getElementById("root")!).render(<ThemeProvider><Review /></ThemeProvider>);

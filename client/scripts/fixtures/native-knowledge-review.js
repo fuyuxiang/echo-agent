@@ -72,9 +72,9 @@ window.__echoNativeKnowledgeReview = async ({ invoke, home, cwd, phase, expected
   const memoryArgs = { scope: "global", path: "MEMORY.md", cwd };
   const expectationFile = "原生知识验收/expected.json";
   const readSources = async () => {
-    const result = await call("org_local_kb_sources_get", { includeStorageState: true });
-    assert(result && typeof result.exists === "boolean" && Array.isArray(result.sources), "Invalid persisted knowledge source descriptor");
-    for (const source of result.sources) assert(within(source.root, cwd), "Knowledge source escaped isolated authorized workspace");
+    const result = await call("org_local_kb_sources_get");
+    assert(Array.isArray(result), "Invalid persisted knowledge source descriptor");
+    for (const source of result) assert(within(source.root, cwd), "Knowledge source escaped isolated authorized workspace");
     return result;
   };
   const search = async (query) => {
@@ -123,9 +123,9 @@ window.__echoNativeKnowledgeReview = async ({ invoke, home, cwd, phase, expected
       assert(expected?.version === 1 && path(expected.home) === path(home) && path(expected.cwd) === path(cwd), "Restart expectation belongs to another profile/workspace");
       report.expected = expected;
       const stored = await readSources();
-      assert(stored.exists && stored.sources.length === 1 && stored.sources[0].id === expected.activeSource.id
-        && path(stored.sources[0].root) === path(expected.activeSource.root), "Knowledge source registration did not survive restart or revoked source returned");
-      record("native-knowledge-source-restart", { sources: stored.sources });
+      assert(stored.length === 1 && stored[0].id === expected.activeSource.id
+        && path(stored[0].root) === path(expected.activeSource.root), "Knowledge source registration did not survive restart or revoked source returned");
+      record("native-knowledge-source-restart", { sources: stored });
       const restoredMemory = await call("memory_get", memoryArgs);
       assert(restoredMemory === expected.memory.content, "Canonical memory changed across native process restart");
       const memories = await call("memory_list", { cwd });
@@ -152,7 +152,7 @@ window.__echoNativeKnowledgeReview = async ({ invoke, home, cwd, phase, expected
       expected = { version: 1, home, cwd, fingerprint, oldMarker, updatedMarker, revokedMarker, memory: null, activeSource: null, revokedSource: null };
       report.expected = expected;
       const initialSources = await readSources();
-      assert(initialSources.sources.length === 0, "Refusing to overwrite pre-existing knowledge registrations, even in the test profile");
+      assert(initialSources.length === 0, "Refusing to overwrite pre-existing knowledge registrations, even in the test profile");
       const memories = await call("memory_list", { cwd });
       const initialMemory = memories.find((item) => item.scope === "global" && item.path === "MEMORY.md");
       const base = initialMemory?.content || "";
@@ -189,10 +189,10 @@ window.__echoNativeKnowledgeReview = async ({ invoke, home, cwd, phase, expected
       expected.revokedSource = { id: `native-revoked-${suffix}`, kind: "local-folder", label: "原生验收撤销资料", root: revokedFile.slice(0, revokedFile.lastIndexOf("/")), enabled: true };
       await call("org_local_kb_sources_set", { sources: [expected.activeSource, expected.revokedSource] });
       const registered = await readSources();
-      assert(registered.exists && registered.sources.length === 2, "Authorized source registrations were not persisted");
+      assert(registered.length === 2, "Authorized source registrations were not persisted");
       const firstHit = await waitForHit(oldMarker, expected.activeSource);
       const revokeHit = await waitForHit(revokedMarker, expected.revokedSource);
-      record("native-knowledge-register-search", { sources: registered.sources, fingerprint, activePath: firstHit.hit.path,
+      record("native-knowledge-register-search", { sources: registered, fingerprint, activePath: firstHit.hit.path,
         activeSnippet: firstHit.hit.snippet, revokedPath: revokeHit.hit.path, retrievalMode: firstHit.response.retrievalMode,
         degradedReason: firstHit.response.degradedReason, index: firstHit.response.index });
       await call("write_text_file", { path: activeFile, workspaceRoot: cwd,
@@ -205,11 +205,11 @@ window.__echoNativeKnowledgeReview = async ({ invoke, home, cwd, phase, expected
         updatedSnippet: updatedHit.hit.snippet, retrievalMode: updatedHit.response.retrievalMode, oldFingerprintReturned: false });
       await call("org_local_kb_sources_set", { sources: [expected.activeSource] });
       const retained = await readSources();
-      assert(retained.sources.length === 1 && retained.sources[0].id === expected.activeSource.id, "Source revocation did not persist");
+      assert(retained.length === 1 && retained[0].id === expected.activeSource.id, "Source revocation did not persist");
       const revoked = await search(revokedMarker);
       assert(!revoked.items.some((item) => item.source === expected.revokedSource.id || within(item.path, expected.revokedSource.root)
         || item.snippet.includes(revokedMarker)), "KNW-B07: revoked knowledge source remained queryable before asynchronous index cleanup");
-      record("native-knowledge-immediate-revoke", { remainingSources: retained.sources, revokedSourceReturned: false,
+      record("native-knowledge-immediate-revoke", { remainingSources: retained, revokedSourceReturned: false,
         indexState: revoked.index.state, retrievalMode: revoked.retrievalMode, waitedForRebuild: false });
       await call("write_text_file", { path: expectationFile, workspaceRoot: cwd, content: JSON.stringify(expected) });
     }

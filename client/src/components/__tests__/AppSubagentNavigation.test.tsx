@@ -26,7 +26,7 @@ vi.mock("../Sidebar", () => ({ Sidebar: ({ onSelect }: { onSelect: (id: string) 
     <button onClick={() => onSelect("old-group-session")}>打开历史群会话</button>
   </>
 ) }));
-vi.mock("@/features/groups/GroupWorkspace", () => ({ GroupWorkspace: () => <div data-testid="active-group">群聊视图</div> }));
+vi.mock("@/features/groups/GroupChat", () => ({ GroupChat: () => <div data-testid="active-group">群聊视图</div> }));
 vi.mock("../ChatView", () => ({ ChatView: (props: ComponentProps<typeof import("../ChatView").ChatView>) => {
   const child = props.title === "母任务" ? "child" : "grandchild";
   return <div>
@@ -62,6 +62,7 @@ import * as client from "@/lib/agent-client";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useProjectsStore } from "@/stores/projects-store";
+import { useOrgSessionStore } from "@/stores/org-session-store";
 import { useGroupStore } from "@/features/groups/group-store";
 
 const catalog = [
@@ -77,7 +78,7 @@ async function start() {
   render(<App />);
   await screen.findByText("首页");
   await waitFor(() => expect(client.agentListAllSessions).toHaveBeenCalled());
-  await act(async () => {});
+  await act(async () => { useOrgSessionStore.setState({ session: { accountId: "active-org" } as never }); });
 }
 
 beforeEach(() => {
@@ -96,8 +97,8 @@ beforeEach(() => {
 });
 
 describe("子代理任务层级导航", () => {
-  it("隐藏历史群会话即使已在普通目录中，也会打开所属群聊", async () => {
-    const group = { id:"historical-group",members:[],messages:[],works:[] };
+  it("隐藏的项目协作成员会话，仍会打开所属协作", async () => {
+    const group = { projectBinding: { projectId: "project", accountId: "active-org" }, id:"historical-group",members:[],messages:[],works:[] };
     vi.mocked(invoke).mockImplementation(async(command) => {
       if(command === "notification_take_pending_opens") return [];
       if(command === "group_list") return [group];
@@ -112,7 +113,7 @@ describe("子代理任务层级导航", () => {
     expect(client.agentRecoverSession).not.toHaveBeenCalledWith("old-group-session",expect.anything());
   });
   it("打开专家团期间收到同一个专家团的更新时，先完成打开，再刷新数据", async () => {
-    const group = { id: "active-group-review", members: [], messages: [], works: [], revision: 1 };
+    const group = { projectBinding: { projectId: "project", accountId: "active-org" }, id: "active-group-review", members: [], messages: [], works: [], revision: 1 };
     let onGroupChanged!: () => void;
     let finishOpening!: () => void;
     let finishRefreshing!: () => void;
@@ -156,7 +157,7 @@ describe("子代理任务层级导航", () => {
     expect(screen.getByText("首页")).toBeInTheDocument();
   });
   it("专家团尚未载入时保留当前任务并让关联通知保持未读", async () => {
-    const group = { id: "historical-group", members: [], messages: [], works: [] };
+    const group = { projectBinding: { projectId: "project", accountId: "active-org" }, id: "historical-group", members: [], messages: [], works: [] };
     const snapshot = vi.fn().mockRejectedValueOnce(new Error("专家团暂时不可读")).mockResolvedValue(group);
     let onNotificationOpen!: () => void;
     let pending: Array<{ id: string; sessionId: string; requestId: string }> = [];

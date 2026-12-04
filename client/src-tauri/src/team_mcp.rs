@@ -1,20 +1,4 @@
-//! EchoAgent 内嵌 MCP server —— 团队工具的非侵入式实现。
-//!
-//! `create_team` / `team_status` / `team_delete` 通过本模块提供的**标准 MCP
-//! streamable-http server** 实现（仅监听
-//! 127.0.0.1），EchoAgent 作为 MCP client 连接，工具以 `echoagent__create_team`
-//! 等名字出现，不需要修改内嵌 Runtime 的团队工具启用集。
-//!
-//! 注册路径（双保险）：
-//!  1. `agent_runtime::new_session` 时通过 ACP `mcp_servers` 参数传入 —— 会话立即可用
-//!     （merge 层中 client 层优先级最高，见 EchoAgent `managed_mcp.rs`）。
-//!  2. 首个会话建立后调用 `echo.agent/mcp/upsert` 持久化到 config.toml（EchoAgent 自己
-//!     写盘）—— `load_session` 恢复的会话也能用（EchoAgent 会话启动时从
-//!     config.toml 加载 MCP server 列表）。
-//!
-//! 状态：团队数据持久化到 `~/.echo-agent/echoagent-teams.json`，应用/agent 重启
-//! 不丢（旧实现里 TEAMS 在 EchoAgent 进程内存中，agent 崩溃重启即丢）。
-//! Entries are scoped by the Runtime's authoritative ACP session header.
+//! Loopback MCP transport for project collaboration members.
 //!
 //! MCP 协议子集（streamable HTTP, MCP 2025-03-26 / 2025-06-18 兼容）：
 //!   POST /mcp  — JSON-RPC: initialize / ping / tools/list / tools/call；
@@ -42,7 +26,9 @@ use std::sync::{Mutex, OnceLock};
 use tauri::{Emitter, Manager};
 
 mod create_input;
-pub use create_input::{CreateTeamInput, CreateTeamMember};
+pub use create_input::CreateTeamInput;
+#[cfg(test)]
+use create_input::CreateTeamMember;
 
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -77,9 +63,10 @@ pub struct TeamMember {
 /// safe across threads as well as across EchoAgent processes.
 static TEAM_STORE_TRANSACTION: Mutex<()> = Mutex::new(());
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TeamSnapshotEntry {
+struct TeamSnapshotEntry {
     pub team_id: String,
     pub members: Vec<String>,
     pub created_at: u64,
@@ -89,11 +76,8 @@ pub struct TeamSnapshotEntry {
     pub prompt_ids: Vec<String>,
 }
 
-/// Desktop UI snapshot of the authoritative, persisted team registry.
-/// Keeping this command beside the MCP implementation prevents the renderer
-/// from trying to reconstruct durable state from one conversation transcript.
-#[tauri::command]
-pub fn team_snapshot(session_id: String) -> Result<Vec<TeamSnapshotEntry>, String> {
+#[cfg(test)]
+fn team_snapshot(session_id: String) -> Result<Vec<TeamSnapshotEntry>, String> {
     validate_session_id(&session_id)?;
     let teams = read_teams_from_disk()?;
     let mut result = teams
@@ -163,34 +147,9 @@ fn team_key(session_id: Option<&str>, team_id: &str) -> String {
         .unwrap_or_else(|| team_id.to_string())
 }
 
-#[tauri::command]
-pub fn team_create(
-    state: tauri::State<'_, crate::harness::state::HarnessState>,
-    session_id: String,
-    input: CreateTeamInput,
-) -> Result<CreateTeamOutput, String> {
-    state.session_workspace(&session_id)?;
-    create_team_for_session(input, Some(&session_id))
-}
-
-#[tauri::command]
-pub fn team_disband(
-    state: tauri::State<'_, crate::harness::state::HarnessState>,
-    session_id: String,
-    team_id: String,
-) -> Result<TeamDeleteOutput, String> {
-    state.session_workspace(&session_id)?;
-    team_delete_for_session(
-        TeamDeleteInput {
-            team_id,
-            delete_files: Some(false),
-        },
-        Some(&session_id),
-    )
-}
-
 /// Register unambiguous requests before model execution, then bind the selected
 /// team's tasks to the authoritative prompt id supplied by the desktop.
+#[cfg(test)]
 pub(crate) fn prepare_prompt(
     session_id: &str,
     prompt_id: &str,
@@ -931,20 +890,21 @@ async fn handle_post(
             {
                 crate::groups::mcp_tools()
             } else {
-                tools_list_result()
+                serde_json::json!({ "tools": [] })
             }
         }
-        "tools/call" => match tools_call_for_session(
-            &req.params,
-            headers
+        "tools/call" => {
+            let session = headers
                 .get(SESSION_HEADER)
-                .and_then(|value| value.to_str().ok()),
-        )
-        .await
-        {
-            Ok(v) => v,
-            Err(user_msg) => return rpc_result(id, tool_error_result(&user_msg)),
-        },
+                .and_then(|value| value.to_str().ok());
+            if !session.is_some_and(crate::groups::is_member_session) {
+                return rpc_result(id, tool_error_result("协作工具仅可在项目成员会话中使用"));
+            }
+            match tools_call_for_session(&req.params, session).await {
+                Ok(value) => value,
+                Err(error) => return rpc_result(id, tool_error_result(&error)),
+            }
+        }
         other => {
             return rpc_error(id, -32601, format!("method not found: {other}"));
         }
@@ -1006,26 +966,7 @@ fn rpc_error(id: serde_json::Value, code: i64, message: String) -> Response {
 
 // ---------- 工具定义 ----------
 
-fn tools_list_result() -> serde_json::Value {
-    serde_json::json!({
-        "tools": [
-            tool_def("create_team", CREATE_TEAM_DESC, create_input::input_schema()),
-            tool_def("team_status", TEAM_STATUS_DESC, schema_for::<TeamStatusInput>()),
-            tool_def("team_delete", TEAM_DELETE_DESC, schema_for::<TeamDeleteInput>()),
-        ]
-    })
-}
-
-fn tool_def(name: &str, description: &str, schema: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({ "name": name, "description": description, "inputSchema": schema })
-}
-
-const CREATE_TEAM_DESC: &str = "Create a team (团队) persisted within the current session using existing local experts. This does not create an independent group chat (专家团). Use their exact, case-sensitive names. Pass members as a JSON array of objects, e.g. {\"team_id\":\"review-team\",\"members\":[{\"name\":\"existing-expert-name\",\"role\":\"review\"}]}. A directory or a task prompt does not create a team. After success, delegate actual work with the task tool using each member name as subagent_type. If arguments fail validation, correct the reported field instead of retrying the same arguments.";
-const TEAM_STATUS_DESC: &str =
-    "Check the status of agent teams. Returns registered team members and their agent file paths.";
-const TEAM_DELETE_DESC: &str =
-    "Disband an agent team. Unregisters team members. Optionally deletes their agent .md files.";
-
+#[cfg(test)]
 fn schema_for<T: JsonSchema>() -> serde_json::Value {
     let schema = schemars::schema_for!(T);
     serde_json::to_value(&schema).unwrap_or_else(|_| serde_json::json!({ "type": "object" }))
@@ -1516,58 +1457,6 @@ fn remove_validated_agent_file(file: &ValidatedAgentFile) -> Result<bool, String
         .map_err(|error| format!("删除 agent 文件失败：{error}"))
 }
 
-// ---------- 持久化注册（config.toml，经 EchoAgent 的 echo.agent/mcp/upsert）----------
-
-/// 进程级守卫：upsert 幂等且便宜，但每次会话都发一遍 ACP 往返没
-/// 必要 —— config.toml 里的条目跨重启存在，但每次进程的端口和令牌都会轮换。失败时复位，
-/// 下个会话可重试（比如 upsert 时会话恰好刚关闭）。
-static PERSISTED: Mutex<bool> = Mutex::new(false);
-
-/// 把 echoagent MCP server 写进 EchoAgent 的 config.toml（经 `echo.agent/mcp/upsert`，
-/// EchoAgent 自己持久化 —— 避免我们直接改写用户 config.toml 丢注释/格式）。
-/// 需要一个**已存在**的会话（EchoAgent 的 upsert handler 要求 session live）。
-/// 失败只 warn：new_session 传参路径仍然生效，只是 load_session 的旧会话
-/// 拿不到工具。
-pub fn persist_registration(tx: &echo_agent_acp::AcpAgentTx, session_id: &str) {
-    {
-        let mut done = PERSISTED.lock().unwrap();
-        if *done {
-            return;
-        }
-        *done = true; // 先占位防并发重入；失败时下面复位
-    }
-    let (Some(url), Some(authorization)) = (server_url(), authorization_header()) else {
-        *PERSISTED.lock().unwrap() = false;
-        return;
-    };
-    let tx = tx.clone();
-    let session_id = session_id.to_string();
-    tauri::async_runtime::spawn(async move {
-        // payload 形状同 mcp.rs build_upsert_payload（wire key 为 snake_case）。
-        let payload = serde_json::json!({
-            "session_id": session_id,
-            "server_name": MCP_SERVER_NAME,
-            "url": url,
-            "headers": { AUTH_HEADER: authorization, SESSION_HEADER: "${session_id}" },
-            "enabled": true,
-        });
-        match crate::ext::call_ext_value(
-            &tx,
-            "echo.agent/mcp/upsert",
-            crate::ext::raw_params(&payload),
-        )
-        .await
-        {
-            Ok(_) => tracing::info!("team MCP server persisted to config.toml"),
-            Err(e) => {
-                tracing::warn!(error = ?e, "team MCP persist_registration failed (new_session param path still active)");
-                // 允许下个会话重试（比如 upsert 时会话恰好刚关闭）。
-                *PERSISTED.lock().unwrap() = false;
-            }
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1782,9 +1671,8 @@ mod tests {
         let text = "请使用已经有的业务分析师、代码专家、文档助手创建团队123，分别分析需求并生成代码和需求文档";
         let context = prepare_prompt("session-a", "prompt-a", text).unwrap();
         assert!(context.contains("<echoagent_team_context>"));
-        let blocks = crate::harness::agent_runtime::build_team_prompt_blocks(
+        let blocks = crate::harness::agent_runtime::build_session_prompt_blocks(
             "runtime-session",
-            "runtime-prompt",
             text,
             &[],
             Some(text),
@@ -1792,15 +1680,14 @@ mod tests {
         .unwrap();
         let acp_block = &blocks[0];
         if let agent_client_protocol::ContentBlock::Text(block) = acp_block {
-            assert!(block.text.contains("<echoagent_team_context>"));
+            assert!(!block.text.contains("<echoagent_team_context>"));
             assert_eq!(block.meta.as_ref().unwrap()["displayText"], text);
         } else {
             panic!("expected user text block");
         }
-        assert_eq!(team_snapshot("runtime-session".into()).unwrap().len(), 1);
-        assert!(crate::harness::agent_runtime::build_team_prompt_blocks(
+        assert!(team_snapshot("runtime-session".into()).unwrap().is_empty());
+        assert!(crate::harness::agent_runtime::build_session_prompt_blocks(
             "rejected-session",
-            "rejected-prompt",
             text,
             &["/nonexistent/team-image.png".into()],
             Some(text)
@@ -2262,7 +2149,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, vec!["create_team", "team_status", "team_delete"]);
+        assert!(names.is_empty());
 
         // tools/call: 参数校验失败会通过工具级 isError 返回，
         // 不会泄漏成 JSON-RPC 协议错误。使用无效 ID 避免测试读取用户真实状态。

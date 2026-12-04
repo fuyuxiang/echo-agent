@@ -22,6 +22,7 @@ export function buildTraySnapshot(
   groups: Group[],
   waitingSessionIds: ReadonlySet<string>,
   visits: Readonly<Record<string, number>>,
+  organizationAccountId?: string,
 ): TraySnapshot {
   const internal = new Set(groups.flatMap(group => [
     ...group.members.flatMap(member => [member.sessionId, member.discussionSessionId]),
@@ -40,11 +41,12 @@ export function buildTraySnapshot(
     add({ kind: "session", id: session.sessionId, title: session.title || "未命名任务", state }, timestamp(session.updatedAt));
   }
   for (const group of groups) {
-    if (group.archived) continue;
+    const sharedProject = group.projectBinding && group.projectBinding.accountId === organizationAccountId;
+    if (group.archived || (!group.localProjectId && !sharedProject)) continue;
     const members = [...group.members.flatMap(member => [member.sessionId, member.discussionSessionId]), ...group.works.map(work => work.sessionId)];
     const state = members.some(id => !!id && waitingIds.has(id)) ? "waiting"
       : group.works.some(work => runningGroupWork.has(work.status)) ? "running" : "recent";
-    add({ kind: "group", id: group.id, title: group.name || "未命名专家团", state }, group.updatedAt);
+    add({ kind: "group", id: group.id, title: group.name || "未命名项目协作", state }, group.updatedAt);
   }
   const tasks = [...candidates.values()];
   const priority = { waiting: 0, running: 1, recent: 2 };

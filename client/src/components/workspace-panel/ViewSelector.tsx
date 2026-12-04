@@ -1,6 +1,6 @@
 import { useRef, type KeyboardEvent } from "react";
 import type { WorkspaceView } from "@/lib/use-unified-tabs";
-import { FileText, Folder, Globe, ListChecks, Users, GitCompareArrows, Network } from "lucide-react";
+import { FileText, Folder, Globe, ListChecks, GitCompareArrows, Network } from "lucide-react";
 
 export interface ViewDef {
   value: WorkspaceView;
@@ -9,7 +9,7 @@ export interface ViewDef {
   hidden?: boolean;
   count?: number;
 }
-const taskViews: WorkspaceView[] = ["plan", "subagents", "teams"];
+const taskViews: WorkspaceView[] = ["plan", "subagents"];
 
 /** Category navigation and task navigation have separate, visible text labels. */
 export function ViewSelector({ view, views, onChange, secondary = false }: {
@@ -20,7 +20,7 @@ export function ViewSelector({ view, views, onChange, secondary = false }: {
   if (secondary && !taskViews.includes(view)) return null;
   const visible = views.filter(item => !item.hidden);
   const items = secondary
-    ? visible.filter(item => taskViews.includes(item.value)).map(item => ({ ...item, label: item.value === "plan" ? "计划" : item.value === "subagents" ? "运行" : "团队" }))
+    ? visible.filter(item => taskViews.includes(item.value)).map(item => ({ ...item, label: item.value === "plan" ? "计划" : "运行" }))
     : visible.filter(item => !taskViews.includes(item.value));
   if (!secondary && visible.some(item => taskViews.includes(item.value))) {
     items.splice(Math.min(3, items.length), 0, { value: lastTask.current, label: "任务", icon: () => <ListChecks size={16} /> });
@@ -54,7 +54,6 @@ export function defaultViews({ artifactCount }: { hasChanges: boolean; artifactC
     {value:"changes",label:"变更",icon:() => <GitCompareArrows size={16} />},
     {value:"plan",label:"执行计划",icon:() => <ListChecks size={16} />},
     {value:"subagents",label:"运行与协作",icon:() => <Network size={16} />},
-    {value:"teams",label:"任务团队",icon:() => <Users size={16} />},
     {value:"browser",label:"网页",icon:() => <Globe size={16} />},
   ];
 }

@@ -38,11 +38,9 @@ import { ConversationNavigator } from "./ConversationNavigator";
 import { buildConversationTurns } from "@/lib/conversation-navigation";
 import { FileChangesPanel } from "./FileChangesPanel";
 import { SubagentPanel, mergePanelItems } from "./SubagentPanel";
-import { TeamStatusView } from "./TeamStatusView";
 import { SessionHeader, type ProjectSessionBreadcrumb, type SessionNavigationProps, type WorkspaceTarget } from "./SessionHeader";
 import { aggregateFileChanges } from "@/lib/file-changes";
 import { deriveSubagents } from "@/lib/subagents";
-import { deriveTeams } from "@/lib/team-derive";
 import { selectPermissionForSession, usePermissionStore } from "@/stores/permission-store";
 import { QueuePanel } from "./QueuePanel";
 import { useMessageQueueStore } from "@/stores/message-queue-store";
@@ -76,9 +74,9 @@ import type { SubagentOpenContext, SubagentScrollRestore } from "@/lib/subagent-
 
 type WorkspaceView = WorkspaceTarget | "tool";
 
-type RuntimePanelKey = "changes" | "subagents" | "teams" | "plan";
+type RuntimePanelKey = "changes" | "subagents" | "plan";
 function runtimePanelKey(view: WorkspaceView | null): RuntimePanelKey | null {
-  return view === "changes" || view === "subagents" || view === "teams" || view === "plan" ? view : null;
+  return view === "changes" || view === "subagents" || view === "plan" ? view : null;
 }
 
 function historyIsBusy(state: { streaming: boolean; sendNowPending?: boolean; control?: SessionControl }): boolean {
@@ -141,7 +139,6 @@ export function ChatView({
   commandRefreshKey,
   onClientSlashCommand,
   title,
-  onOpenTeamGroup,
   onRename,
   navigation,
   headerLeading,
@@ -216,7 +213,6 @@ export function ChatView({
   projectBreadcrumb?: ProjectSessionBreadcrumb;
   notice?: ReactNode;
   taskRefreshSignal?: number;
-  onOpenTeamGroup?: (team: import("@/lib/agent-client").RuntimeTeamInfo) => void;
 }) {
   const messages = useSessionStore((s) => s.messages);
   const streaming = useSessionStore((s) => s.streaming);
@@ -344,7 +340,6 @@ export function ChatView({
   const workspaceViewRef = useRef(workspaceView);
   workspaceViewRef.current = workspaceView;
   const subagentsOpen = workspaceView === "subagents";
-  const teamsOpen = workspaceView === "teams";
   const planOpen = workspaceView === "plan";
   const visitedRuntime = useRef<{session: string | null; views: Set<RuntimePanelKey>}>({session: sessionId, views: new Set()});
   if (visitedRuntime.current.session !== sessionId) visitedRuntime.current = {session: sessionId, views: new Set()};
@@ -463,11 +458,8 @@ export function ChatView({
   const [editingMessage, setEditingMessage] = useState<{
     sessionId: string; messageId: string; recoveryQueueItemId?: string;
   }>();
-  const [composerInsertText, setComposerInsertText] = useState<string | undefined>(undefined);
-  const [composerInsertNonce, setComposerInsertNonce] = useState(0);
   useLayoutEffect(() => {
     setEditingMessage(undefined);
-    setComposerInsertText(undefined);
   }, [sessionId]);
 
   // ---- 消息级重试：文本回复重新生成；工具轮次明确二次确认后重新执行 ----
@@ -774,7 +766,6 @@ export function ChatView({
   const liveSubagents = useMemo(() => Object.values(liveMap ?? {}), [liveMap]);
   const conversationTurns = useMemo(() => buildConversationTurns(messages, questions, liveSubagents), [messages, questions, liveSubagents]);
   const derivedSubagents = useMemo(() => deriveSubagents(messages), [messages]);
-  const teams = useMemo(() => deriveTeams(messages), [messages]);
   const changes = useMemo(() => aggregateFileChanges(messages), [messages]);
   const collaboration = useMemo(() => mergePanelItems(liveSubagents, derivedSubagents), [liveSubagents, derivedSubagents]);
   const subagentCount = collaboration.length;
@@ -1405,7 +1396,6 @@ export function ChatView({
         hasPlan: hasVisiblePlan, planCompleted: plan?.entries.filter(e => e.status === "completed").length ?? 0,
         planTotal: plan?.entries.length ?? 0, subagentCount,
         runningSubagents: collaboration.filter(a => a.status === "running" || a.status === "in_progress").length,
-        teamCount: teams.length,
       }} activeView={workspaceView} onView={openWorkspace} onCloseView={closeWorkspace}
       onToggleWorkspace={() => {
         const last = sessionId ? lastWorkspaceViews.get(sessionId) : undefined;
@@ -1594,8 +1584,6 @@ export function ChatView({
             onDraftChange={
               sessionId ? (t) => setDraft(sessionId, t) : undefined
             }
-            externalText={composerInsertText}
-            externalTextNonce={composerInsertNonce}
             onSelectExpert={onSelectExpert}
             automationMode={automationMode}
             knowledgeSessionId={sessionId ?? undefined}
@@ -1642,24 +1630,6 @@ export function ChatView({
                   onOpenSession={onOpenSubagentSession ? openSubagentSession : undefined}
                   restorePoint={subagentScrollRestore}
                   onRestoreReady={restoreSubagentRow}
-                /></>
-              )}
-              </section>
-              <section hidden={!teamsOpen}>
-              {visitedRuntime.current.views.has("teams") && (
-                <><TeamStatusView key={sessionId} sessionId={sessionId} messages={messages}
-                  onOpenGroup={onOpenTeamGroup}
-                  onUseTeam={(teamId) => {
-                    if (!sessionId) return;
-                    const next = draft.trim()
-                      ? `${draft}\n\n请使用团队“${teamId}”，按成员职责分工完成以上任务。`
-                      : `请使用团队“${teamId}”，按成员职责分工完成以下任务：\n`;
-                    setComposerInsertText(next);
-                    setComposerInsertNonce((nonce) => nonce + 1);
-                  }}
-                  onViewTasks={() => {
-                    transitionWorkspace("subagents");
-                  }}
                 /></>
               )}
               </section>

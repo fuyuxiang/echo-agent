@@ -42,7 +42,6 @@ mod meeting_capture;
 mod meeting_minutes;
 mod meta;
 mod native_browser_validation;
-mod native_collaboration_validation;
 mod native_core_validation;
 mod native_exit_validation;
 mod native_extensions_validation;
@@ -1301,9 +1300,6 @@ pub fn run() {
             automation::automation_pending_approvals,
             automation::automation_resolve_approval,
             // authoritative team runtime registry (shared with the MCP tools)
-            team_mcp::team_snapshot,
-            team_mcp::team_create,
-            team_mcp::team_disband,
             groups::group_create,
             groups::group_list,
             groups::group_snapshot,

@@ -72,6 +72,7 @@ where
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn input_schema() -> Value {
     // Match the Runtime's built-in tools: inline member fields so discovery
     // and providers do not have to resolve an items.$ref in a separate $defs.

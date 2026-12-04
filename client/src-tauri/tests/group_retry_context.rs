@@ -26,6 +26,7 @@ fn fixture(discussion: bool) -> (Group, String) {
     };
     let mut group = Group {
         project_binding: None,
+        local_project_id: None,
         id: "group".into(),
         name: "QA".into(),
         goal: "bounded delivery".into(),

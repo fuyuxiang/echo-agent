@@ -5,7 +5,7 @@ import { SidebarToggleIcon, EchoNewTaskIcon, FolderIcon } from "@/foundation/com
 import { TopbarTitle } from "./TopbarTitle";
 import { TopbarActions, type TopbarActionsProps } from "./TopbarActions";
 
-export type WorkspaceTarget = "fileTree" | "changes" | "artifacts" | "browser" | "plan" | "subagents" | "teams";
+export type WorkspaceTarget = "fileTree" | "changes" | "artifacts" | "browser" | "plan" | "subagents";
 export interface SessionWorkspaceSummary {
   searchable: boolean;
   hasContent: boolean;
@@ -15,7 +15,6 @@ export interface SessionWorkspaceSummary {
   planTotal: number;
   subagentCount: number;
   runningSubagents: number;
-  teamCount: number;
 }
 export interface SessionNavigationProps {
   sidebarCollapsed?: boolean;

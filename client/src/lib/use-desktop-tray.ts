@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { usePermissionStore } from "@/stores/permission-store";
 import { useQuestionStore } from "@/stores/question-store";
+import { useOrgSessionStore } from "@/stores/org-session-store";
 import { useGroupStore } from "@/features/groups/group-store";
 import { readDurable, writeDurable } from "./durable-ui-state";
 import { buildTraySnapshot, recordTrayVisit, type TrayAction } from "./desktop-tray-model";
@@ -35,7 +36,7 @@ export function useDesktopTray(ready: boolean, onAction: (action: TrayAction) =>
       }
       const groups = useGroupStore.getState();
       const catalog = groups.current ? groups.groups.map(group => group.id === groups.current!.id && groups.current!.revision >= group.revision ? groups.current! : group) : groups.groups;
-      return buildTraySnapshot(useSessionsStore.getState().independent, catalog, pending, visits);
+      return buildTraySnapshot(useSessionsStore.getState().independent, catalog, pending, visits, useOrgSessionStore.getState().session?.accountId);
     };
     const connection = connectDesktopTray({ invoke, listen, snapshot,
       onAction: action => callbacks.current.onAction(action),
@@ -53,6 +54,9 @@ export function useDesktopTray(ready: boolean, onAction: (action: TrayAction) =>
       }),
       usePermissionStore.subscribe((state, previous) => { if (state.queues !== previous.queues) connection.refresh(); }),
       useQuestionStore.subscribe((state, previous) => { if (state.queues !== previous.queues) connection.refresh(); }),
+      useOrgSessionStore.subscribe((state, previous) => {
+        if (state.session?.accountId !== previous.session?.accountId) connection.refresh();
+      }),
       useGroupStore.subscribe((state, previous) => {
         if (state.currentId !== previous.currentId) visit("group", state.currentId);
         if (state.groups !== previous.groups || state.current !== previous.current || state.currentId !== previous.currentId) connection.refresh();

@@ -121,9 +121,6 @@ pub struct CreateInput {
     pub cwd: String,
     pub model_id: String,
     pub members: Vec<String>,
-    pub source_session_id: Option<String>,
-    pub source_team_id: Option<String>,
-    pub reference_text: Option<String>,
     pub roles: Option<std::collections::HashMap<String, String>>,
     pub models: Option<std::collections::HashMap<String, String>>,
     pub coordinator_name: Option<String>,
@@ -136,6 +133,9 @@ pub async fn group_create(
     state: State<'_, crate::harness::state::HarnessState>,
     input: CreateInput,
 ) -> Result<Group, String> {
+    if input.project_id.is_none() {
+        return Err("请从项目中发起协作".into());
+    }
     let (group, is_new) = prepare_group(&app, &state, input, None).await?;
     if !is_new {
         return Ok(group);
@@ -149,8 +149,10 @@ async fn prepare_group(
     app: &tauri::AppHandle,
     state: &crate::harness::state::HarnessState,
     input: CreateInput,
-    project_experts: Option<&std::collections::HashMap<String, String>>,
+    local_project: Option<(&str, &std::collections::HashMap<String, String>)>,
 ) -> Result<(Group, bool), String> {
+    let local_project_id = local_project.map(|(id, _)| id.to_owned());
+    let project_experts = local_project.map(|(_, experts)| experts);
     let project_binding = if let Some(project_id) = &input.project_id {
         let generation = input
             .expected_organization_generation
@@ -175,31 +177,23 @@ async fn prepare_group(
                 .map_err(|_| "创建请求标识无效".to_string())
         })
         .transpose()?;
-    if input.source_session_id.is_some() != input.source_team_id.is_some() {
-        return Err("来源会话与任务编组必须同时指定".into());
-    }
     crate::harness::policy::require_feature("sessions")?;
     let cwd = app
         .state::<crate::shell_fs::FilesystemAccess>()
         .require_workspace(&input.cwd)?
         .to_string_lossy()
         .to_string();
-    let source = input
-        .source_session_id
+    if let Some(existing) = request_id
         .as_deref()
-        .map(|sid| state.session_workspace(sid))
-        .transpose()?;
-    if source
-        .as_ref()
-        .is_some_and(|root| root.to_string_lossy() != cwd)
+        .map(|id| db()?.find_creation(id))
+        .transpose()?
+        .flatten()
     {
-        return Err("专家团工作区与来源会话不一致".into());
-    }
-    if let Some(existing) = db()?.find_creation(
-        request_id.as_deref(),
-        input.source_session_id.as_deref(),
-        input.source_team_id.as_deref(),
-    )? {
+        if existing.project_binding != project_binding
+            || existing.local_project_id != local_project_id
+        {
+            return Err("协作创建请求已绑定其他项目或任务".into());
+        }
         return Ok((existing, false));
     }
     crate::harness::commands::ensure_runtime_ready(app, state, Some(&input.model_id)).await?;
@@ -236,17 +230,6 @@ async fn prepare_group(
         history_start_seq: 0,
         removed: false,
     }];
-    let source_team =
-        if let (Some(sid), Some(tid)) = (&input.source_session_id, &input.source_team_id) {
-            crate::team_mcp::team_snapshot(sid.clone())?
-                .into_iter()
-                .find(|t| &t.team_id == tid)
-        } else {
-            None
-        };
-    if input.source_team_id.is_some() && source_team.is_none() {
-        return Err("来源任务编组已不存在，请从当前会话重新选择".into());
-    }
     for expert in input.members {
         if !names.insert(expert.clone()) {
             return Err("不能重复添加同一专家".into());
@@ -272,12 +255,6 @@ async fn prepare_group(
             .as_ref()
             .and_then(|roles| roles.get(&expert))
             .cloned()
-            .or_else(|| {
-                source_team
-                    .as_ref()
-                    .and_then(|t| t.roles.get(&expert))
-                    .cloned()
-            })
             .or_else(|| def.and_then(|agent| agent.description.clone()))
             .unwrap_or_default();
         if role.chars().count() > 1000 {
@@ -322,14 +299,15 @@ async fn prepare_group(
             .unwrap()
             .role = role;
     }
-    let mut g = Group {
+    let g = Group {
         project_binding,
+        local_project_id,
         id: request_id.unwrap_or_else(id),
         name,
         goal,
         cwd,
-        source_session_id: input.source_session_id,
-        source_team_id: input.source_team_id,
+        source_session_id: None,
+        source_team_id: None,
         coordinator_id: coordinator,
         permission_mode: "ask".into(),
         members,
@@ -344,24 +322,17 @@ async fn prepare_group(
         created_at: now(),
         updated_at: now(),
     };
-    if let Some(reference) = input.reference_text {
-        if reference.chars().count() > 30_000 {
-            return Err("引用内容超过 30000 字".into());
-        }
-        if !reference.trim().is_empty() {
-            g.post(None, "reference", reference, None);
-        }
-    }
     Ok((g, true))
 }
 
 pub(crate) async fn prepare_project_group(
     app: &tauri::AppHandle,
+    project_id: &str,
     input: CreateInput,
     experts: &std::collections::HashMap<String, String>,
 ) -> Result<(Group, bool), String> {
     let state = app.state::<crate::harness::state::HarnessState>();
-    prepare_group(app, &state, input, Some(experts)).await
+    prepare_group(app, &state, input, Some((project_id, experts))).await
 }
 
 /// Persist the group and initial work together, before any member can run.
@@ -983,13 +954,6 @@ pub async fn group_control(
                 g.ready_callbacks();
             }
             "pause" => g.paused = true,
-            "archive" => {
-                if g.works.iter().any(|w| !w.terminal()) {
-                    return Err("请先停止或完成当前工作，再归档专家团".into());
-                }
-                g.archived = true;
-            }
-            "pin" => g.pinned = !g.pinned,
             "stop" => sessions = g.stop_work(work_id.as_deref())?,
             "stop_request" => {
                 let root = work_id.as_deref().ok_or("请指定要停止的任务")?;

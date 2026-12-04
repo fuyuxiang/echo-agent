@@ -1476,9 +1476,7 @@ fn admit_created_session(
     );
     state.remember_bound_session_workspace(session_id, Path::new(&key.cwd));
     drop(current_tx);
-    // Team MCP remains a durable local tool. Knowledge tools are attached only
-    // after the user explicitly selects sources for this task.
-    crate::team_mcp::persist_registration(tx, session_id);
+    // Knowledge tools are attached only after the user selects sources.
     crate::automation::persist_registration(tx, session_id);
     crate::office_mcp::persist_registration(tx, session_id);
     crate::live_info_mcp::persist_registration(tx, session_id);
@@ -1560,7 +1558,6 @@ pub async fn agent_recover_session(
     state.record_session_workspace(&session_id, Path::new(&cwd))?;
     // Restore durable local MCP tools, then reapply this task's explicit
     // knowledge-source choice against the capabilities currently available.
-    crate::team_mcp::persist_registration(&tx, &session_id);
     crate::automation::persist_registration(&tx, &session_id);
     crate::office_mcp::persist_registration(&tx, &session_id);
     crate::live_info_mcp::persist_registration(&tx, &session_id);

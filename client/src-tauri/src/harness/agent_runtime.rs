@@ -145,10 +145,6 @@ fn legacy_model_base_urls(cfg: &AgentConfig) -> Vec<&str> {
 /// supplied and never opens the network path.
 pub fn spawn_agent_runtime() -> Result<AgentHandle> {
     crate::mcp::install_desktop_dispatch_guard();
-    // Team tools 已迁移到内嵌 MCP server（team_mcp.rs，lib.rs 启动时 serve）。
-    // 这里不再需要注册 —— new_session 会把 MCP server 传给 EchoAgent，EchoAgent 以
-    // client 身份连接（工具名 echoagent__create_team 等）。对 EchoAgent 零补丁。
-
     crate::sessions::clear_removed_models_before_runtime()
         .map_err(|error| anyhow!("migrate saved task models: {error}"))?;
     crate::providers::remove_retired_models_before_runtime()
@@ -441,12 +437,8 @@ fn desktop_client_capabilities() -> acp::ClientCapabilities {
 /// sampling config pinned to EchoAgent's default model (`echo-agent-build`, which has
 /// no key in a BYOK-only setup) before the switch lands.
 ///
-/// The in-process team MCP server (team_mcp.rs) rides along as a client-side
-/// `mcp_servers` entry — EchoAgent's merge gives the client layer top priority,
-/// so the team tools (`echoagent__create_team` etc.) are live from this
-/// session's first turn. Team tools are persisted separately after the
-/// session exists. Knowledge is intentionally not attached here: the desktop
-/// synchronizes the user's explicit per-task source selection before sending.
+/// The client supplies the current desktop MCP endpoints. Knowledge sources
+/// are attached separately from the user's task selection before sending.
 /// Reasoning effort and permission mode are also session-owned. Automations
 /// persist the legacy `modelIsThinking` switch; mapping it to `high` makes that
 /// switch affect the actual runtime instead of being dead metadata.
@@ -517,7 +509,6 @@ async fn send_new_session(tx: &AcpAgentTx, req: acp::NewSessionRequest) -> Resul
 /// before the Runtime merges the previously persisted TOML registrations.
 fn current_desktop_mcp_servers() -> Vec<acp::McpServer> {
     desktop_mcp_servers_from_registration([
-        crate::team_mcp::server_url().zip(crate::team_mcp::authorization_header()),
         crate::automation::server_url().zip(crate::automation::authorization_header()),
         crate::office_mcp::server_url().zip(crate::office_mcp::authorization_header()),
         crate::live_info_mcp::server_url().zip(crate::live_info_mcp::authorization_header()),
@@ -525,13 +516,10 @@ fn current_desktop_mcp_servers() -> Vec<acp::McpServer> {
 }
 
 fn desktop_mcp_servers_from_registration(
-    registrations: [Option<(String, String)>; 4],
+    registrations: [Option<(String, String)>; 3],
 ) -> Vec<acp::McpServer> {
-    let [team, automation, office, live] = registrations;
+    let [automation, office, live] = registrations;
     let mut servers = Vec::new();
-    if let Some((url, authorization)) = team {
-        servers.push(authenticated_team_mcp_server(url, authorization));
-    }
     if let Some((url, authorization)) = automation {
         servers.push(authenticated_automation_mcp_server(url, authorization));
     }
@@ -572,15 +560,6 @@ fn new_session_request(
     acp::NewSessionRequest::new(cwd.to_path_buf())
         .mcp_servers(servers)
         .meta(Some(meta))
-}
-
-fn authenticated_team_mcp_server(url: String, authorization: String) -> acp::McpServer {
-    acp::McpServer::Http(
-        acp::McpServerHttp::new(crate::team_mcp::MCP_SERVER_NAME, url).headers(vec![
-            acp::HttpHeader::new(crate::team_mcp::AUTH_HEADER, authorization),
-            acp::HttpHeader::new(crate::team_mcp::SESSION_HEADER, "${session_id}"),
-        ]),
-    )
 }
 
 fn authenticated_automation_mcp_server(url: String, authorization: String) -> acp::McpServer {
@@ -732,7 +711,6 @@ pub(crate) async fn group_session(
     );
     meta.insert("noReplay".into(), serde_json::json!(true));
     let mut servers = current_desktop_mcp_servers();
-    servers.retain(|server| !matches!(server,acp::McpServer::Http(http) if http.name == crate::team_mcp::MCP_SERVER_NAME));
     if let (Some(url), Some(authorization)) = (
         crate::team_mcp::server_url(),
         crate::team_mcp::authorization_header(),
@@ -1015,7 +993,7 @@ pub(crate) async fn prompt_for_automation(
     let mut blocks = if options.project_report {
         build_prompt_blocks(text, &[], Some("生成项目周报"))?
     } else {
-        build_team_prompt_blocks(session_id, prompt_id, text, &[], None)?
+        build_session_prompt_blocks(session_id, text, &[], None)?
     };
     if let Some(acp::ContentBlock::Text(block)) = blocks.first_mut() {
         let meta = block.meta.get_or_insert_with(Default::default);
@@ -1129,7 +1107,7 @@ pub(crate) fn prepare_mode_prompt(
     let prompt_id = prompt_id
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-    let blocks = build_team_prompt_blocks(session_id, &prompt_id, text, attachments, display_text)?;
+    let blocks = build_session_prompt_blocks(session_id, text, attachments, display_text)?;
     let mut meta = acp::Meta::new();
     meta.insert(
         "promptId".into(),
@@ -1157,16 +1135,13 @@ pub(crate) fn enqueue_prepared_prompt(
     Ok(async move { response.await.map_err(|error| anyhow!("prompt: {error:?}")) })
 }
 
-pub(crate) fn build_team_prompt_blocks(
+pub(crate) fn build_session_prompt_blocks(
     session_id: &str,
-    prompt_id: &str,
     text: &str,
     attachments: &[String],
     display_text: Option<&str>,
 ) -> Result<Vec<acp::ContentBlock>> {
-    // Validate/read attachments before registering a team for a rejected send.
     let mut blocks = build_prompt_blocks(text, attachments, display_text)?;
-    let visible_text = display_text.unwrap_or(text);
     if text.starts_with("<echoagent_personal_knowledge>") {
         if let Some(acp::ContentBlock::Text(block)) = blocks.first_mut() {
             block.meta.get_or_insert_with(Default::default).insert(
@@ -1181,17 +1156,6 @@ pub(crate) fn build_team_prompt_blocks(
                 "echoAgentKnowledgeContext".into(),
                 serde_json::json!(boundary),
             );
-        }
-    }
-    let context = crate::team_mcp::prepare_prompt(session_id, prompt_id, visible_text)
-        .map_err(|error| anyhow!(error))?;
-    if !context.is_empty() {
-        if let Some(acp::ContentBlock::Text(block)) = blocks.first_mut() {
-            block.text.push_str(&context);
-            block
-                .meta
-                .get_or_insert_with(Default::default)
-                .insert("displayText".into(), serde_json::json!(visible_text));
         }
     }
     Ok(blocks)
@@ -1678,20 +1642,6 @@ mod tests {
     }
 
     #[test]
-    fn injected_team_mcp_server_carries_bearer_authorization() {
-        let value = serde_json::to_value(authenticated_team_mcp_server(
-            "http://127.0.0.1:1234/mcp".into(),
-            "Bearer test-token".into(),
-        ))
-        .expect("serialize MCP server");
-        let encoded = value.to_string();
-        assert!(encoded.contains(crate::team_mcp::AUTH_HEADER));
-        assert!(encoded.contains("Bearer test-token"));
-        assert!(encoded.contains(crate::team_mcp::SESSION_HEADER));
-        assert!(encoded.contains("${session_id}"));
-    }
-
-    #[test]
     fn injected_automation_mcp_server_is_authenticated_and_session_bound() {
         let value = serde_json::to_value(authenticated_automation_mcp_server(
             "http://127.0.0.1:4321/mcp".into(),
@@ -1743,7 +1693,7 @@ mod tests {
             serde_json::to_value(&arguments.request.mcp_servers).unwrap(),
             serde_json::to_value(&new_request.mcp_servers).unwrap()
         );
-        assert_eq!(arguments.request.mcp_servers.len(), 4);
+        assert_eq!(arguments.request.mcp_servers.len(), 3);
         let meta = arguments
             .request
             .meta
@@ -1825,9 +1775,8 @@ mod tests {
 
     #[test]
     fn unregistered_local_mcp_services_are_not_faked_by_the_shared_seed() {
-        assert!(desktop_mcp_servers_from_registration([None, None, None, None]).is_empty());
+        assert!(desktop_mcp_servers_from_registration([None, None, None]).is_empty());
         let servers = desktop_mcp_servers_from_registration([
-            None,
             None,
             Some((
                 "http://127.0.0.1:63000/mcp".into(),
@@ -2383,7 +2332,6 @@ mod tests {
             .tempdir_in(target)
             .unwrap();
         let cwd = workspace.path();
-        crate::team_mcp::serve();
         let launch = || tokio::task::spawn_blocking(spawn_agent_runtime);
         let mut first = launch().await.unwrap().unwrap();
         let init = initialize(&first.tx).await.unwrap();
@@ -2564,7 +2512,6 @@ mod tests {
         assert!(crate::meta::set_archived("retained-archived", true).unwrap());
         assert!(crate::meta::set_pinned("retained-old", true).unwrap());
 
-        crate::team_mcp::serve();
         let handle = tokio::task::spawn_blocking(spawn_agent_runtime)
             .await
             .unwrap()
@@ -2646,8 +2593,8 @@ mod tests {
         let workspace = tempfile::tempdir().expect("isolated smoke workspace");
         let cwd = workspace.path().to_path_buf();
 
-        // 0. 先起 team MCP server —— new_session 会把它注入 EchoAgent（这是去
-        //    补丁化后的工具注入路径，替代原 patch 02）。
+        // Start the collaboration endpoint so this checks the normal session
+        // seed omits it even while the service is available.
         crate::team_mcp::serve();
 
         // 1. Spawn: config load → resolve_runtime_fields → bootstrap →
@@ -2686,8 +2633,7 @@ mod tests {
             .iter()
             .all(|id| !crate::providers::is_removed_model_id(id)));
         assert!(runtime_ids.iter().any(|id| id == "review/mock"));
-        // 3. New session: runs AgentBuilder::build + merges the client-side
-        //    MCP server entry (team tools live as echoagent__* now).
+        // 3. Create and reconnect a normal session.
         let session_id = tokio::time::timeout(
             std::time::Duration::from_secs(60),
             new_session_with_options(
@@ -2722,19 +2668,9 @@ mod tests {
                 .expect("restore isolated test default");
         }
 
-        // 4. EchoAgent 的 MCP client 必须真的连上 team MCP server（initialize
-        //    握手完成）。轮询最多 10s —— EchoAgent 异步启动 server 连接。
-        let mut connected = false;
-        for _ in 0..100 {
-            if crate::team_mcp::client_connected() {
-                connected = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
         assert!(
-            connected,
-            "EchoAgent never connected to the team MCP server — tools would be missing"
+            !crate::team_mcp::client_connected(),
+            "ordinary sessions must not connect to the collaboration MCP endpoint"
         );
 
         // 5. Exercise the actual ACP actor without an inference request or

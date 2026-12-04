@@ -51,7 +51,7 @@ export async function validateConversationLayout(page, output) {
     await summaryAligned();
 
     const viewport = page.locator(".chatview__scroll");
-    for (const label of ["变更", "团队"]) {
+    for (const label of ["变更", "运行"]) {
       await page.locator('.sidebar__conv[data-session-id="review-conversation"] .sidebar__conv-select').click();
       // Returning to A restores its details view as well as its reading position.
       const closeDetails = page.getByRole("button", { name: "关闭面板", exact: true });
@@ -65,14 +65,14 @@ export async function validateConversationLayout(page, output) {
         element.dispatchEvent(new Event("scroll"));
       });
       await page.getByRole("button", { name: "回到最新消息" }).waitFor();
-      await openView(label === "团队" ? "管理任务团队" : "文件变更");
+      await openView(label === "运行" ? "运行与协作" : "文件变更");
       await page.getByRole("button",{name:"关闭面板",exact:true}).click();
       await page.waitForFunction(() => Math.abs(document.querySelector(".chatview__scroll").scrollTop - 650) < 2);
-      await openView(label === "团队" ? "管理任务团队" : "文件变更");
+      await openView(label === "运行" ? "运行与协作" : "文件变更");
       await page.locator('.sidebar__conv[data-session-id="review-other"] .sidebar__conv-select').click();
       await atBottom();
       assert.equal(await page.locator(".chatview__runtime-view:visible").count(), 0, "new session must not inherit a runtime panel");
-      await openView(label === "团队" ? "管理任务团队" : "文件变更");
+      await openView(label === "运行" ? "运行与协作" : "文件变更");
       await page.getByRole("button", { name: "关闭面板", exact: true }).click();
       await atBottom();
     }

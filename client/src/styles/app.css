@@ -8021,39 +8021,6 @@ button.diff__path {
   color: var(--echo-text-strong);
   background: color-mix(in srgb, var(--echo-palette-black-100) 8%, transparent);
 }
-/* Legacy task row styles (kept for backward compat, no longer used in sidebar). */
-.sidebar__project-task {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 12px 3px 32px;
-  font-size: 0.75rem;
-  color: var(--echo-text-secondary);
-  border-radius: 6px;
-  min-height: 26px;
-}
-.sidebar__project-task:hover {
-  background: color-mix(in srgb, var(--echo-palette-black-100) 4%, transparent);
-}
-.sidebar__project-task-title {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* Small spinning indicator for in-progress tasks. */
-.sidebar__project-task-spinner {
-  flex: none;
-  width: 12px;
-  height: 12px;
-  border: 1.5px solid var(--echo-text-tertiary);
-  border-top-color: var(--echo-status-success, #22c55e);
-  border-radius: 50%;
-  animation: sidebar-spin 0.8s linear infinite;
-}
-@keyframes sidebar-spin {
-  to { transform: rotate(360deg); }
-}
 
 /* ========================================================================
  * Colleagues Panel (助理) — EchoAgent 1:1 复刻

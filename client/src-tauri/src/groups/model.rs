@@ -185,6 +185,8 @@ pub struct ProjectBinding {
 pub struct Group {
     #[serde(default)]
     pub project_binding: Option<ProjectBinding>,
+    #[serde(default)]
+    pub local_project_id: Option<String>,
     pub id: String,
     pub name: String,
     pub goal: String,

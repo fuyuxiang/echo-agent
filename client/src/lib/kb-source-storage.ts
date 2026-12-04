@@ -78,7 +78,7 @@ function parseDescriptors(value: unknown): KnowledgeSourceDescriptor[] {
 
 export function loadKnowledgeSourceDescriptors(): KnowledgeSourceDescriptor[] {
   if (hydratedDescriptors) return hydratedDescriptors.map((item) => ({ ...item }));
-  if (typeof localStorage === "undefined") return [];
+  if (isTauriAvailable() || typeof localStorage === "undefined") return [];
   try {
     return parseDescriptors(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]"));
   } catch {
@@ -86,23 +86,13 @@ export function loadKnowledgeSourceDescriptors(): KnowledgeSourceDescriptor[] {
   }
 }
 
-function cacheKnowledgeSourceDescriptors(items: KnowledgeSourceDescriptor[]): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-  } catch (error) {
-    // Native storage is authoritative in the desktop app; a full renderer
-    // cache must not turn an already-persisted update into a failed operation.
-    if (!isTauriAvailable()) throw error;
-  }
-}
-
 async function saveKnowledgeSourceDescriptors(items: KnowledgeSourceDescriptor[]): Promise<void> {
   if (isTauriAvailable()) {
     await invoke<void>("org_local_kb_sources_set", { sources: items });
+  } else if (typeof localStorage !== "undefined") {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
   }
   hydratedDescriptors = items.map((item) => ({ ...item }));
-  cacheKnowledgeSourceDescriptors(items);
 }
 
 function registerDescriptor(descriptor: KnowledgeSourceDescriptor): void {
@@ -117,22 +107,9 @@ function registerDescriptor(descriptor: KnowledgeSourceDescriptor): void {
 export function hydrateKnowledgeSources(): Promise<KnowledgeSourceDescriptor[]> {
   if (hydrationPromise) return hydrationPromise;
   hydrationPromise = (async () => {
-    const cached = loadKnowledgeSourceDescriptors();
-    let descriptors = cached;
-    if (isTauriAvailable()) {
-      const raw = await invoke<unknown>("org_local_kb_sources_get", { includeStorageState: true });
-      const snapshot = raw && typeof raw === "object" && !Array.isArray(raw)
-        ? raw as { exists?: unknown; sources?: unknown }
-        : null;
-      const stored = parseDescriptors(snapshot ? snapshot.sources : raw);
-      if (snapshot?.exists === true || stored.length > 0 || cached.length === 0) {
-        descriptors = stored;
-      } else {
-        // One-time migration from releases that used renderer storage only.
-        await invoke<void>("org_local_kb_sources_set", { sources: cached });
-      }
-      cacheKnowledgeSourceDescriptors(descriptors);
-    }
+    const descriptors = isTauriAvailable()
+      ? parseDescriptors(await invoke<unknown>("org_local_kb_sources_get"))
+      : loadKnowledgeSourceDescriptors();
     hydratedDescriptors = descriptors.map((item) => ({ ...item }));
     const registered = new Set(listKbProviders().map((source) => source.id));
     for (const descriptor of descriptors) {

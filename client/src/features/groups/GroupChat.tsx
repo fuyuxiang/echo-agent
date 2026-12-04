@@ -36,9 +36,9 @@ import { groupControl, groupSend, groupSettings, groupDecision, groupStatus, gro
 const errorText = (error: unknown) => String(error).replace(/^Error:\s*/, "");
 type DetailTab = "work" | "results" | "settings";
 
-export function GroupChat({ group, models, onToast, onBack, onOpenSettings, onOpenKnowledgeBase, onOpenOrganization, loadError }: {
+export function GroupChat({ group, models, onToast, onBack, backLabel = "返回专家团列表", onOpenSettings, onOpenKnowledgeBase, onOpenOrganization, loadError }: {
   group: Group; models: ModelOption[]; onToast: (text: string) => void; loadError?: string | null;
-  onBack: () => void; onOpenSettings: () => void; onOpenKnowledgeBase?: () => void; onOpenOrganization?: () => void;
+  onBack: () => void; backLabel?: string; onOpenSettings: () => void; onOpenKnowledgeBase?: () => void; onOpenOrganization?: () => void;
 }) {
   const dialog = useAppDialog(group.id);
   const [initial] = useState(() => useGroupStore.getState().draftOptions(group.id));
@@ -240,7 +240,7 @@ export function GroupChat({ group, models, onToast, onBack, onOpenSettings, onOp
 
   return <div className="group-chat" ref={chatElement}>
     <header className="group-chat__header">
-      <button type="button" className="groups-icon" aria-label="返回专家团列表" onClick={onBack}><ArrowLeft size={18} /></button>
+      <button type="button" className="groups-icon" aria-label={backLabel} onClick={onBack}><ArrowLeft size={18} /></button>
       <span className="group-card__icon"><Users size={22} /></span>
       <div className="group-chat__heading"><h1>{group.name}</h1><p title={group.goal || group.cwd}>{group.goal || members.map(member => member.name).join(" · ")}</p></div>
       <span className="group-status" data-status={groupStatus(group)}>{pending.length ? "需要你处理" : groupStatus(group)}</span>

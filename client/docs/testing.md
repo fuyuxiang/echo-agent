@@ -11,7 +11,7 @@
 | 记忆与恢复 | `pnpm test:memory:rust`、`pnpm test:memory-shutdown`、`pnpm test:stability`、`pnpm test:stability:native` |
 | 办公文档、录音与语音推理 | `pnpm office:test`、`pnpm test:document-workspace`、`pnpm test:ui:office-workbench`、`pnpm test:ui:meetings`、`pnpm test:meeting-speech` |
 | 浏览器与电脑操作 | `pnpm test:desktop-browser`、`pnpm test:desktop-native`、`pnpm test:desktop-helper`、`pnpm test:ui:computer-task` |
-| 项目、专家团与定时任务 | `pnpm test:ui:project-workspace`、`pnpm test:ui:expert-project`、`pnpm test:ui:scheduled-tasks` |
+| 项目、专家协作与定时任务 | `pnpm test:ui:project-workspace`、`pnpm test:ui:expert-project`、`pnpm test:ui:scheduled-tasks` |
 | 依赖与安装包 | `pnpm test:security`、`pnpm test:windows-packaging`、[三平台发行验收](desktop-release.md#构建与验收) |
 
 浏览器验收使用 Playwright。需要准备浏览器时运行 `pnpm exec playwright install chromium`。可用 `PLAYWRIGHT_MODULE` 指定独立安装的 `playwright/index.mjs`，用 `CHROME_BIN` 指定浏览器。日常 CI 的作业、平台和产物定义见 [ci.yml](../.github/workflows/ci.yml)。
@@ -35,8 +35,7 @@ cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custo
 | 原生总入口 | [`validate-native-review.mjs`](../scripts/validate-native-review.mjs) | 应用启动与重启 |
 | 会话与权限 | [`validate-native-core-review.mjs`](../scripts/validate-native-core-review.mjs) | 取消回执、审批身份、接续与成果 |
 | Browser Use | [`validate-native-browser-review.mjs`](../scripts/validate-native-browser-review.mjs) | 合成站点、下载字节、暂停和清理 |
-| 专家团与调度 | [`validate-native-collaboration-review.mjs`](../scripts/validate-native-collaboration-review.mjs) | 多成员实际输出和定时到点 |
-| 项目与组织服务 | [`validate-native-project-review.mjs`](../scripts/validate-native-project-review.mjs) | 真实账号、实际成果、服务端状态与重启恢复 |
+| 项目与组织服务 | [`validate-native-project-review.mjs`](../scripts/validate-native-project-review.mjs) | 真实账号、实际成果、调度到点、服务端状态与重启恢复 |
 | 共享项目双账号 | [`validate-two-account-project.mjs`](../scripts/validate-two-account-project.mjs) | 讨论、专家回复、桌面执行、成果下载比对、独立验收及 Echo 引用 |
 | 共享项目双账号桌面界面 | [`validate-two-account-project-ui.mjs`](../scripts/validate-two-account-project-ui.mjs) | 界面讨论与建任务、真实专家及执行、发布、系统保存、验收和点击来源引用 |
 | 扩展与知识 | [`validate-native-extensions-review.mjs`](../scripts/validate-native-extensions-review.mjs)、[`validate-native-knowledge-review.mjs`](../scripts/validate-native-knowledge-review.mjs) | 工具的取消与允许、来源撤销、引用与重启 |

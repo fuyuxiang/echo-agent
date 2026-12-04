@@ -33,7 +33,7 @@ interface GroupState {
   forget: (id: string, sessionIds?: string[]) => boolean;
   remove: (id: string, stopWork: boolean) => Promise<void>;
   refresh: () => Promise<void>;
-  select: (id: string | null, options?: { refreshIfPending?: boolean }) => Promise<GroupSelectionResult>;
+  select: (id: string | null, options?: { refreshIfPending?: boolean; validate?: (group: Group) => void }) => Promise<GroupSelectionResult>;
   fromTeam: (sessionId: string, team: RuntimeTeamInfo, referenceText?: string) => void;
   setDraft: (id: string, text: string) => void;
   clearCreationDraft: () => void;
@@ -211,6 +211,7 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       pendingSelection.refreshRequested = true;
       return;
     }
+    const previousSelection = options?.validate ? get().current : null;
     const generation = ++selectionGeneration;
     const selection = id ? { id, refreshRequested: false } : undefined;
     pendingSelection = selection;
@@ -221,6 +222,7 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       if (deletedGroups.has(id)) return { error: "专家团已删除" };
       if (generation !== selectionGeneration) return;
       if (!current || current.id !== id || !Array.isArray(current.messages) || !Array.isArray(current.members)) throw new Error("专家团记录未返回有效数据，请稍后重试");
+      options?.validate?.(current);
       const previous = get().current;
       current.publicSeq ??= groupPublicSeq(current);
       if (previous?.id === current.id) {
@@ -236,14 +238,20 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       if (deletedGroups.has(id)) return { error: "专家团已删除" };
       if (generation !== selectionGeneration) return;
       const error = String(cause).replace(/^Error:\s*/, "");
-      set({ loading: false, error });
+      set({
+        loading: false,
+        error,
+        ...(options?.validate ? { current: previousSelection, currentId: previousSelection?.id ?? null } : {}),
+      });
       return { error };
     } finally {
       if (pendingSelection === selection) {
         pendingSelection = undefined;
         // A change during a read may not be in that snapshot. Refresh after
         // the open has a result so live updates cannot supersede the open.
-        if (selection?.refreshRequested && selectionGeneration === generation) void get().select(id);
+        if (selection?.refreshRequested && selectionGeneration === generation && get().currentId === id) {
+          void get().select(id, { validate: options?.validate });
+        }
       }
     }
   },

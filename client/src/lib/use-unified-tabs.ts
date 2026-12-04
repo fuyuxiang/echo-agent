@@ -22,8 +22,7 @@ export type WorkspaceView =
   | "browser"
   | "changes"
   | "plan"
-  | "subagents"
-  | "teams";
+  | "subagents";
 
 /** 标签种类（决定图标 + 激活时切到哪个视图）。 */
 export type TabKind = "artifact" | "file" | "browser" | "changes";

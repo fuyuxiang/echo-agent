@@ -137,8 +137,6 @@ Object.assign(window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: 
       }
       if (args.action === "resume") { group.paused = false; group.archived = false; }
       if (args.action === "pause") group.paused = true;
-      if (args.action === "pin") group.pinned = !group.pinned;
-      if (args.action === "archive") group.archived = true;
       changed(group); return;
     }
     if (command === "group_settings") { const group = groups.find(group => group.id === args.groupId)!; Object.assign(group, args.input, { members: group.members.map(member => ({ ...member, ...args.input.members.find((item: any) => item.id === member.id) })) }); changed(group); return; }

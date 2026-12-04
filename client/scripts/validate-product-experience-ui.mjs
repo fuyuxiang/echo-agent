@@ -363,18 +363,18 @@ try {
       const input = page.getByRole("textbox", { name: "搜索会话标题或内容" });
       await input.waitFor();
       const rows = page.locator(".conversation-search-modal__item");
-      assert.equal(await rows.count(), 5, "The design sample must contain three tasks and two groups without changing the 65-task regression fixture");
+      assert.equal(await rows.count(), 3, "Only task results belong in the search overlay");
       assert.deepEqual(await page.locator(".conversation-search-modal__item-title").allTextContents(), [
-        "产品需求评审与迭代规划", "梳理组织知识库建设方案", "准备下周项目讨论要点", "产品体验评审组", "研发效率工作组",
+        "产品需求评审与迭代规划", "梳理组织知识库建设方案", "准备下周项目讨论要点",
       ]);
-      assert.deepEqual(await page.locator(".conversation-search-modal__item-cwd").allTextContents(), ["EchoPilot", "默认工作区", "产品协作", "产品协作", "EchoPilot"]);
-      await verifySearchLayout(page, condition, height <= 480);
+      assert.deepEqual(await page.locator(".conversation-search-modal__item-cwd").allTextContents(), ["EchoPilot", "默认工作区", "产品协作"]);
+      await verifySearchLayout(page, condition);
       await verifySearchSelection(page, condition);
       await inspect(page, "PX13-design-recent", condition);
-      await rows.nth(3).focus();
+      await rows.nth(2).focus();
       await page.keyboard.press("Enter");
       await page.getByRole("dialog").waitFor({ state: "hidden" });
-      assert.equal(await page.locator("output").innerText(), "group:design-group-0", "Group result rows must preserve their original navigation callback");
+      assert.equal(await page.locator("output").innerText(), "design-task-2 | /产品协作", "Task result rows must preserve their session navigation callback");
       await page.getByRole("button", { name: "打开搜索", exact: true }).click();
       await input.waitFor();
       await input.fill("不存在的词");

@@ -175,7 +175,7 @@ import { ARTIFACT_CATALOG_EVENT } from "@/lib/artifact-catalog";
 function workspaceItem(name: string) {
   const expand = screen.queryByRole("button", { name: "展开工作区" });
   if (expand) fireEvent.click(expand);
-  const labels: Record<string, string> = {"文件变更":"变更", "任务产物":"成果", "网页预览":"网页", "文件.*工作目录":"文件", "执行计划":"计划", "管理任务团队":"团队", "运行与协作":"运行"};
+  const labels: Record<string, string> = {"文件变更":"变更", "任务产物":"成果", "网页预览":"网页", "文件.*工作目录":"文件", "执行计划":"计划", "运行与协作":"运行"};
   const target = labels[name] ?? name;
   if (["计划", "运行", "团队"].includes(target) && !screen.queryByRole("tab", { name: target })) fireEvent.click(screen.getByRole("tab", {name:"任务"}));
   fireEvent.click(screen.getByRole("tab", { name: target }));
@@ -831,7 +831,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     expect(changes.querySelector(".file-changes__stats")).toHaveTextContent(/约 \+2-2/);
   });
 
-  it.each(["变更", "团队"])("跨会话关闭%s面板不会恢复旧会话的位置或停止跟随", (label) => {
+  it.each(["变更", "运行"])("跨会话关闭%s面板不会恢复旧会话的位置或停止跟随", (label) => {
     const { container, rerender } = renderChat();
     const viewport = container.querySelector<HTMLElement>(".chatview__scroll")!;
     Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 2000 });
@@ -840,12 +840,12 @@ describe("ChatView pause/yield/resume 闭环", () => {
     viewport.scrollTop = 600;
     fireEvent.wheel(viewport, { deltaY: -1 });
     fireEvent.scroll(viewport);
-    workspaceItem(label === "团队" ? "管理任务团队" : "文件变更");
+    workspaceItem(label === "运行" ? "运行与协作" : "文件变更");
     setStore({ sessionId: "s2", messages: [...storeState.messages] });
     rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
     expect(viewport.scrollTop).toBe(1600);
     expect(screen.queryByRole("region", { name: "任务工作视图" })).toBeNull();
-    workspaceItem(label === "团队" ? "管理任务团队" : "文件变更");
+    workspaceItem(label === "运行" ? "运行与协作" : "文件变更");
     fireEvent.click(screen.getByRole("button", { name: "关闭面板" }));
     fireEvent.scroll(viewport);
     expect(viewport.scrollTop).toBe(1600);

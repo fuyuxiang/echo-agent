@@ -48,7 +48,6 @@ import { SessionContextMenu } from "./SessionContextMenu";
 import { weixinHandoff } from "@/lib/weixin-client";
 import { MoveToProjectDialog } from "./MoveToProjectDialog";
 import { useAppDialog } from "./AppDialog";
-import { GroupSidebar } from "@/features/groups/GroupSidebar";
 import { SidebarMenuCustomizer } from "./SidebarMenuCustomizer";
 import { WindowSidebarNavigation } from "./WindowSidebarNavigation";
 import { SidebarCatalogList, SidebarCatalogMore, useSidebarCatalog } from "./SidebarCatalog";
@@ -1588,12 +1587,6 @@ export function Sidebar({
           </SidebarCatalogList>
         )}
         </div>}
-        <GroupSidebar
-          catalog={catalog}
-          hidden={batchMode}
-          active={activeNav === "专家团"}
-          onOpen={() => onNavigate("专家团")}
-        />
       </div>
 
       {batchMode && <div className="sidebar__batch-bar" role="group" aria-label="批量任务操作">

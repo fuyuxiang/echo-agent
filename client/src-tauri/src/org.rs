@@ -582,35 +582,24 @@ pub(crate) fn local_kb_sources_path() -> PathBuf {
     crate::paths::echo_agent_home_dir().join(LOCAL_KB_SOURCES_FILE)
 }
 
-fn read_local_kb_sources_at(path: &Path, include_storage_state: bool) -> Result<Value, String> {
+fn read_local_kb_sources_at(path: &Path) -> Result<Value, String> {
     if !path.exists() {
-        return Ok(if include_storage_state {
-            json!({ "exists": false, "sources": [] })
-        } else {
-            Value::Array(Vec::new())
-        });
+        return Ok(Value::Array(Vec::new()));
     }
     let value: Value = read_json(path)?;
     if !value.is_array() {
         return Err("local knowledge sources store must be an array".into());
     }
-    Ok(if include_storage_state {
-        json!({ "exists": true, "sources": value })
-    } else {
-        value
-    })
+    Ok(value)
 }
 
 pub fn read_local_kb_sources() -> Result<Value, String> {
-    read_local_kb_sources_at(&local_kb_sources_path(), false)
+    read_local_kb_sources_at(&local_kb_sources_path())
 }
 
 #[tauri::command]
-pub fn org_local_kb_sources_get(include_storage_state: Option<bool>) -> Result<Value, String> {
-    read_local_kb_sources_at(
-        &local_kb_sources_path(),
-        include_storage_state.unwrap_or(false),
-    )
+pub fn org_local_kb_sources_get() -> Result<Value, String> {
+    read_local_kb_sources()
 }
 
 #[tauri::command]
@@ -7089,19 +7078,12 @@ mod tests {
     }
 
     #[test]
-    fn local_knowledge_snapshot_distinguishes_revoked_sources_from_no_store() {
+    fn local_knowledge_sources_are_empty_with_or_without_a_saved_empty_store() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("local-knowledge-sources.json");
-        assert_eq!(
-            read_local_kb_sources_at(&path, true).unwrap(),
-            json!({ "exists": false, "sources": [] })
-        );
+        assert_eq!(read_local_kb_sources_at(&path).unwrap(), json!([]));
         std::fs::write(&path, "[]").unwrap();
-        assert_eq!(
-            read_local_kb_sources_at(&path, true).unwrap(),
-            json!({ "exists": true, "sources": [] })
-        );
-        assert_eq!(read_local_kb_sources_at(&path, false).unwrap(), json!([]));
+        assert_eq!(read_local_kb_sources_at(&path).unwrap(), json!([]));
     }
 
     #[test]

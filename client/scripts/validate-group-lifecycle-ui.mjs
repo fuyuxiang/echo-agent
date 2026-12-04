@@ -45,6 +45,11 @@ try {
   const menu=page.getByRole("menu");const menuBox=await menu.boundingBox();
   assert.ok(menuBox.x>=0&&menuBox.y>=0&&menuBox.x+menuBox.width<=width+1,"menu must fit viewport");
   await page.screenshot({path:join(output,`menu-${width}-${theme}.png`)});
+  await menu.getByRole("menuitem",{name:"置顶",exact:true}).click();
+  await cardMenu().click();
+  await menu.getByRole("menuitem",{name:"取消置顶",exact:true}).click();
+  await cardMenu().click();
+  await menu.getByRole("menuitem",{name:"置顶",exact:true}).waitFor();
   await page.getByRole("menuitem",{name:"归档专家团",exact:true}).click();
   await page.getByRole("button",{name:"撤销",exact:true}).waitFor();
   assert.equal(await page.getByRole("button",{name:"打开专家团 统一管理专家团",exact:true}).count(),0);
@@ -113,5 +118,5 @@ try {
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),"no document overflow");
   assert.deepEqual(errors,[]);await page.close();
  }
- console.log(`Group lifecycle UI passed: shared menus, rename, templates, archive/undo/restore, decision corrections/void/restore, stop-and-delete failure/retry, draft cleanup, global search beyond 500, light/dark and narrow/wide layouts. Screenshots: ${output}`);
+ console.log(`Group lifecycle UI passed: shared menus, rename, templates, pin/unpin, archive/undo/restore, decision corrections/void/restore, stop-and-delete failure/retry, draft cleanup, global search beyond 500, light/dark and narrow/wide layouts. Screenshots: ${output}`);
 } finally {await browser?.close();await server.close();}

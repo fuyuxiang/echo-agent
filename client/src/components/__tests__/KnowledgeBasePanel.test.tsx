@@ -373,7 +373,7 @@ describe("KnowledgeBasePanel", () => {
       { id: "second", kind: "local-folder", root: "/review/second", label: "第二份资料", enabled: true },
     ];
     invokeMock.mockImplementation(async (command: string, args?: { sources: typeof stored }) => {
-      if (command === "org_local_kb_sources_get") return { exists: true, sources: stored };
+      if (command === "org_local_kb_sources_get") return stored;
       if (command === "org_local_kb_sources_set") { stored = args!.sources; return; }
       if (command === "personal_knowledge_rebuild") return new Promise((resolve, reject) => {
         finishRebuild = () => fails ? reject(new Error("旧目录已移除")) : resolve(null);

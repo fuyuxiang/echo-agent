@@ -341,13 +341,14 @@ try {
           overflow: document.documentElement.scrollWidth > innerWidth + 1,
           lists: [...content.querySelectorAll(".sidebar__group")].map(list => ({
             id: list.id, ...rect(list), clientHeight: list.clientHeight, scrollHeight: list.scrollHeight,
-            firstRow: rect(list.querySelector(".sidebar__conv, .sidebar__node, .group-sidebar__row")),
+            firstRow: rect(list.querySelector(".sidebar__conv, .sidebar__node")),
           })),
         };
       });
       const context = `${name}: ${JSON.stringify(geometry)}`;
       assert.equal(geometry.overflow, false, `catalog horizontal overflow: ${context}`);
-      assert.equal(geometry.lists.length, 3);
+      assert.equal(geometry.lists.length, 2);
+      assert.equal(await catalogPage.locator("#sidebar-group-list").count(), 0);
       assert.ok(geometry.content.bottom <= geometry.footer.y + 1, `catalog overlaps account controls: ${context}`);
       assert.ok(geometry.footer.y >= 0 && geometry.footer.bottom <= height, `account controls stay inside the window: ${context}`);
       const catalogFits = geometry.content.scrollHeight <= geometry.content.clientHeight + 1;
@@ -358,10 +359,10 @@ try {
         } else {
           // Generous navigation spacing leaves less room when every optional
           // destination is pinned. Focus must reveal each full catalog row.
-          const firstControl = catalogPage.locator(`#${list.id}`).locator(".sidebar__conv-select, .sidebar__node-open, .group-sidebar__item").first();
+          const firstControl = catalogPage.locator(`#${list.id}`).locator(".sidebar__conv-select, .sidebar__node-open").first();
           await firstControl.focus();
           const reachability = await firstControl.evaluate(control => {
-            const row = control.closest(".sidebar__conv, .sidebar__node, .group-sidebar__row").getBoundingClientRect();
+            const row = control.closest(".sidebar__conv, .sidebar__node").getBoundingClientRect();
             const content = control.closest(".sidebar__content").getBoundingClientRect();
             const box = control.getBoundingClientRect();
             return { focused: control === document.activeElement,
@@ -390,32 +391,32 @@ try {
       await catalogPage.keyboard.press("Escape");
       // When all sections and their footer controls exceed the available space,
       // focusing the last disclosure must scroll it fully into view.
-      const groupsMore = catalogPage.locator('.sidebar__catalog-more[aria-controls="sidebar-group-list"]');
-      const groupsMoreVisible = () => groupsMore.evaluate(button => {
+      const projectsMore = catalogPage.locator('.sidebar__catalog-more[aria-controls="sidebar-project-list"]');
+      const projectsMoreVisible = () => projectsMore.evaluate(button => {
         const box = button.getBoundingClientRect();
         const content = button.closest(".sidebar__content").getBoundingClientRect();
         return box.top >= content.top && box.bottom <= content.bottom + 1
           && button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
       });
       if (catalogFits) {
-        assert.ok(await groupsMoreVisible(), `More groups must be fully visible at supported heights: ${context}`);
+        assert.ok(await projectsMoreVisible(), `More projects must be fully visible at supported heights: ${context}`);
       }
-      const firstHidden = await catalogPage.locator("#sidebar-group-list [inert] .group-sidebar__item > span").first().innerText();
-      await groupsMore.focus();
-      assert.ok(await groupsMoreVisible(), `Focusing More groups must reveal the full control: ${context}`);
+      const firstHidden = await catalogPage.locator("#sidebar-project-list [inert] .sidebar__node-open .sidebar__node-name").first().innerText();
+      await projectsMore.focus();
+      assert.ok(await projectsMoreVisible(), `Focusing More projects must reveal the full control: ${context}`);
       await catalogPage.keyboard.press("Enter");
-      await catalogPage.locator("#sidebar-group-list:not([data-catalog-preview])").waitFor();
-      assert.equal(await catalogPage.locator("#sidebar-group-list .group-sidebar__item:focus > span").innerText(), firstHidden);
-      await catalogPage.locator("#sidebar-group-list .group-sidebar__item").last().focus();
-      assert.ok(await catalogPage.locator("#sidebar-group-list .group-sidebar__item").last().evaluate(element => {
+      await catalogPage.locator("#sidebar-project-list:not([data-catalog-preview])").waitFor();
+      assert.equal(await catalogPage.locator("#sidebar-project-list .sidebar__node-open:focus .sidebar__node-name").innerText(), firstHidden);
+      await catalogPage.locator("#sidebar-project-list .sidebar__node-open").last().focus();
+      assert.ok(await catalogPage.locator("#sidebar-project-list .sidebar__node-open").last().evaluate(element => {
         const box = element.getBoundingClientRect();
         const content = element.closest(".sidebar__content").getBoundingClientRect();
         return box.y >= content.y - 1 && box.bottom <= content.bottom + 1;
       }), `final catalog item must be reachable by keyboard: ${context}`);
       await catalogPage.keyboard.press("Escape");
-      assert.ok(await groupsMore.evaluate(button => button === document.activeElement));
+      assert.ok(await projectsMore.evaluate(button => button === document.activeElement));
       await catalogPage.locator(".sidebar__content").evaluate(element => { element.scrollTop = 0; });
-      await catalogPage.locator("#sidebar-group-list").evaluate(element => { element.scrollTop = 0; });
+      await catalogPage.locator("#sidebar-project-list").evaluate(element => { element.scrollTop = 0; });
       await catalogPage.screenshot({ path: join(output, `${name}.png`) });
       catalogEvidence.push({ name, ...geometry });
     }
@@ -425,16 +426,15 @@ try {
     // catalog controls fit; resizing still preserves focus across both modes.
     await catalogPage.setViewportSize({ width: 1024, height: 1000 });
     await catalogPage.goto(`${base}?surface=home&sidebarCatalog=both&groups=12&windowChrome=1&theme=light&platform=mac`);
-    const disclosure = catalogPage.locator('.sidebar__catalog-more[aria-controls="sidebar-group-list"]');
-    await catalogPage.locator('.sidebar__catalog-more:not(.sidebar__catalog-more--compact)[aria-controls="sidebar-group-list"]').waitFor();
+    const disclosure = catalogPage.locator('.sidebar__catalog-more[aria-controls="sidebar-project-list"]');
+    await catalogPage.locator('.sidebar__catalog-more:not(.sidebar__catalog-more--compact)[aria-controls="sidebar-project-list"]').waitFor();
     await disclosure.focus();
     for (const height of [680, 1000]) {
       await catalogPage.setViewportSize({ width: 1024, height });
-      await catalogPage.waitForFunction(compact => {
-        const button = document.querySelector('.sidebar__catalog-more[aria-controls="sidebar-group-list"]');
-        return button && document.activeElement === button
-          && button.classList.contains("sidebar__catalog-more--compact") === compact;
-      }, height === 680, { timeout: 5000 });
+      await catalogPage.waitForFunction(() => {
+        const button = document.querySelector('.sidebar__catalog-more[aria-controls="sidebar-project-list"]');
+        return button && document.activeElement === button;
+      }, undefined, { timeout: 5000 });
     }
   }
   await checkNavigationHierarchy(browser);

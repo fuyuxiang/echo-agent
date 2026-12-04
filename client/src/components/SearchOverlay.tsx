@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Search, X } from "lucide-react";
 import { useSessionsStore } from "@/stores/sessions-store";
-import { useGroupStore } from "@/features/groups/group-store";
 import { agentFindSessionSummary, sessionSearchPage } from "@/lib/agent-client";
 import type { SearchHit, SessionSummary } from "@/lib/types";
 import { useModalFocus } from "@/lib/use-modal-focus";
@@ -38,26 +37,20 @@ export function SearchOverlay({
   open,
   onClose,
   onSelect,
-  onSelectGroup,
 }: {
   open: boolean;
   onClose: () => void;
   onSelect: (sessionId: string, cwd?: string) => void | Promise<void>;
-  onSelectGroup?: (groupId: string) => void | Promise<void>;
 }) {
   // The local catalog already spans every historical working directory.
   const independent = useSessionsStore((s) => s.independent);
   const deletedSessionIds = useSessionsStore((s) => s.deletedSessionIds);
   const homeCwd = useSessionsStore((s) => s.homeCwd);
-  const groups = useGroupStore(state => state.groups);
   // Archive means leaving active work surfaces. Archived content is searched
   // and managed exclusively in Settings > Archived until it is restored.
   const sessions = independent.filter((session) => !session.archived && !session.hidden);
   const [query, setQuery] = useState("");
   const hasQuery = query.trim().length > 0;
-  const matchingGroups = onSelectGroup ? groups.filter(group => !group.archived
-    && (!query.trim() || group.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
-    .sort((a, b) => b.updatedAt - a.updatedAt) : [];
   const [remoteHits, setRemoteHits] = useState<SearchHit[]>([]);
   const [nextRemoteOffset, setNextRemoteOffset] = useState<number | null>(null);
   const [indexBootstrapping, setIndexBootstrapping] = useState(false);
@@ -65,10 +58,10 @@ export function SearchOverlay({
   const [searchError, setSearchError] = useState<{ message: string; offset: number } | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [localLimit, setLocalLimit] = useState(30);
-  const [groupLimit, setGroupLimit] = useState(30);
   const [failedOpen, setFailedOpen] = useState<{
     message: string;
-    target: { kind: "session"; sessionId: string; cwd?: string } | { kind: "group"; groupId: string };
+    sessionId: string;
+    cwd?: string;
   } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -172,7 +165,6 @@ export function SearchOverlay({
     setSearchError(null);
     setFailedOpen(null);
     setLocalLimit(30);
-    setGroupLimit(30);
     if (query.trim().length < 2) {
       setSearching(false);
       return;
@@ -230,31 +222,13 @@ export function SearchOverlay({
       if (lifecycleGenerationRef.current === lifecycleGeneration) onClose();
     } catch (error) {
       if (lifecycleGenerationRef.current === lifecycleGeneration && !(error instanceof TrayActionCancelled)) {
-        setFailedOpen({ message: String(error).replace(/^Error:\s*/, ""), target: { kind: "session", sessionId, cwd } });
+        setFailedOpen({ message: String(error).replace(/^Error:\s*/, ""), sessionId, cwd });
       }
     } finally {
       if (lifecycleGenerationRef.current === lifecycleGeneration) {
         openingRef.current = false;
         setOpeningId(null);
       }
-    }
-  };
-
-  const openGroup = async (groupId: string) => {
-    if (openingRef.current || !onSelectGroup) return;
-    openingRef.current = true;
-    const generation = lifecycleGenerationRef.current;
-    setOpeningId(`group:${groupId}`);
-    setFailedOpen(null);
-    try {
-      await onSelectGroup(groupId);
-      if (generation === lifecycleGenerationRef.current) onClose();
-    } catch (error) {
-      if (generation === lifecycleGenerationRef.current && !(error instanceof TrayActionCancelled)) {
-        setFailedOpen({ message: String(error).replace(/^Error:\s*/, ""), target: { kind: "group", groupId } });
-      }
-    } finally {
-      if (generation === lifecycleGenerationRef.current) { openingRef.current = false; setOpeningId(null); }
     }
   };
 
@@ -304,7 +278,7 @@ export function SearchOverlay({
             ref={inputRef}
             data-modal-initial-focus
             className="conversation-search-modal__input"
-            placeholder={onSelectGroup ? "搜索任务标题、对话内容或专家团…" : "搜索任务标题、对话内容…"}
+            placeholder="搜索任务标题、对话内容…"
             aria-label="搜索会话标题或内容"
             value={query}
             readOnly={openingId !== null}
@@ -337,8 +311,7 @@ export function SearchOverlay({
           {failedOpen && (
             <div className="conversation-search-modal__error" role="alert">
               <div className="conversation-search-modal__error-title">打开失败：{failedOpen.message}</div>
-              <button type="button" className="conversation-search-modal__retry" disabled={openingId !== null} onClick={() => void (failedOpen.target.kind === "group"
-                ? openGroup(failedOpen.target.groupId) : openSession(failedOpen.target.sessionId, failedOpen.target.cwd))}>重试打开</button>
+              <button type="button" className="conversation-search-modal__retry" disabled={openingId !== null} onClick={() => void openSession(failedOpen.sessionId, failedOpen.cwd)}>重试打开</button>
             </div>
           )}
           {searchError && (
@@ -436,31 +409,12 @@ export function SearchOverlay({
             </div>
           )}
 
-          {matchingGroups.length > 0 && <section className="conversation-search-modal__section">
-            <h2 className="conversation-search-modal__count">{hasQuery ? "专家团" : "最近专家团"}</h2>
-            <ul className="conversation-search-modal__list">
-              {matchingGroups.slice(0, groupLimit).map(group => <li key={group.id}>
-                <button type="button" className="conversation-search-modal__item" title={group.name} disabled={openingId !== null}
-                  data-result-key={`group:${group.id}`}
-                  onClick={() => void openGroup(group.id)}>
-                  <span className="conversation-search-modal__item-heading">
-                    <span className="conversation-search-modal__item-title">{group.name}</span>{" "}
-                    <SearchWorkspace cwd={group.cwd} homeCwd={homeCwd} />
-                  </span>
-                </button>
-              </li>)}
-            </ul>
-            {matchingGroups.length > groupLimit && <button type="button" className="conversation-search-modal__more" disabled={openingId !== null}
-              onClick={() => setGroupLimit(value => value + 30)}>显示更多专家团（还有 {matchingGroups.length - groupLimit} 项）</button>}
-          </section>}
-
           {!searching &&
             !searchError &&
             !failedOpen &&
             !indexBootstrapping &&
             nextRemoteOffset === null &&
             localOnly.length === 0 &&
-            matchingGroups.length === 0 &&
             visibleRemoteHits.length === 0 &&
             hasQuery && (
               <div className="conversation-search-modal__empty">
@@ -472,7 +426,6 @@ export function SearchOverlay({
             !searchError &&
             !failedOpen &&
             localOnly.length === 0 &&
-            matchingGroups.length === 0 &&
             remoteHits.length === 0 &&
             !hasQuery && (
               <div className="conversation-search-modal__empty">

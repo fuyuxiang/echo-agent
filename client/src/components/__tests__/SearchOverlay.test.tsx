@@ -2,9 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SearchOverlay } from "../SearchOverlay";
 import { useSessionsStore } from "@/stores/sessions-store";
-import { useGroupStore } from "@/features/groups/group-store";
 import type { SearchHit, SessionSearchPage } from "@/lib/types";
-import type { Group } from "@/features/groups/group-client";
 import { TrayActionCancelled } from "@/lib/desktop-tray-connection";
 import userEvent from "@testing-library/user-event";
 
@@ -21,7 +19,6 @@ const page = (results: SearchHit[] = [], nextOffset: number | null = null, boots
 
 describe("SearchOverlay", () => {
   beforeEach(() => {
-    useGroupStore.setState({ groups: [] });
     vi.mocked(sessionSearchPage).mockReset().mockResolvedValue(page([]));
     vi.mocked(agentFindSessionSummary).mockReset().mockResolvedValue(null);
     useSessionsStore.setState({ deletedSessionIds: [],
@@ -33,23 +30,6 @@ describe("SearchOverlay", () => {
       filterDate: null,
       pendingSessionPatches: {},
     });
-  });
-
-  it("全部任务同时显示专家团入口，打开失败保留列表并允许重试", async () => {
-    useGroupStore.setState({ groups: [
-      { id: "group-one", name: "产品评审", archived: false, updatedAt: 1 } as Group,
-      { id: "archived", name: "归档评审", archived: true, updatedAt: 2 } as Group,
-    ] });
-    const onSelectGroup = vi.fn().mockRejectedValueOnce(new Error("暂时不可用")).mockResolvedValue(undefined);
-    const onClose = vi.fn();
-    render(<SearchOverlay open onClose={onClose} onSelect={vi.fn()} onSelectGroup={onSelectGroup} />);
-    expect(screen.queryByText("归档评审")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "产品评审 默认工作区" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("暂时不可用");
-    expect(onClose).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "重试打开" }));
-    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(onSelectGroup).toHaveBeenCalledWith("group-one");
   });
 
   it("FTS 命中先 hydrate 完整摘要再打开", async () => {
@@ -83,11 +63,11 @@ describe("SearchOverlay", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("取消专家团跳转后保留搜索并允许重新选择，不显示失败提示", async () => {
-    useGroupStore.setState({ groups: [{ id: "group", name: "产品评审", archived: false, updatedAt: 1 } as Group] });
+  it("取消任务跳转后保留搜索并允许重新选择，不显示失败提示", async () => {
+    useSessionsStore.getState().setIndependent([{ sessionId: "task", title: "产品评审", cwd: "" }]);
     const onClose = vi.fn();
-    const onSelectGroup = vi.fn().mockRejectedValueOnce(new TrayActionCancelled()).mockResolvedValue(undefined);
-    render(<SearchOverlay open onClose={onClose} onSelect={vi.fn()} onSelectGroup={onSelectGroup} />);
+    const onSelect = vi.fn().mockRejectedValueOnce(new TrayActionCancelled()).mockResolvedValue(undefined);
+    render(<SearchOverlay open onClose={onClose} onSelect={onSelect} />);
     fireEvent.click(screen.getByRole("button", { name: "产品评审 默认工作区" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "产品评审 默认工作区" })).toBeEnabled());
     expect(screen.queryByRole("alert")).toBeNull();
@@ -161,17 +141,13 @@ describe("SearchOverlay", () => {
     expect(screen.queryByText("没有匹配的会话")).toBeNull();
   });
 
-  it.each(["session", "group"])("快速 Enter 打开 %s 失败后，防抖搜索不能清除重试入口", async (kind) => {
+  it("快速 Enter 打开任务失败后，防抖搜索不能清除重试入口", async () => {
     vi.useFakeTimers();
     try {
       const select = vi.fn().mockRejectedValueOnce(new Error("读取失败")).mockResolvedValue(undefined);
       const onClose = vi.fn();
-      if (kind === "session") {
-        useSessionsStore.getState().setIndependent([{ sessionId: "local", title: "交付复盘", cwd: "/review" }]);
-      } else {
-        useGroupStore.setState({ groups: [{ id: "group", name: "交付复盘", archived: false, updatedAt: 1 } as Group] });
-      }
-      render(<SearchOverlay open onClose={onClose} onSelect={select} onSelectGroup={select} />);
+      useSessionsStore.getState().setIndependent([{ sessionId: "local", title: "交付复盘", cwd: "/review" }]);
+      render(<SearchOverlay open onClose={onClose} onSelect={select} />);
       const input = screen.getByRole("textbox", { name: "搜索会话标题或内容" });
       fireEvent.change(input, { target: { value: "交付" } });
       await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });

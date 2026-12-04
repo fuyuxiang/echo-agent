@@ -9,4 +9,5 @@ pub(crate) mod policy;
 pub(crate) mod session_creation;
 pub(crate) mod skills;
 pub(crate) mod state;
+#[cfg(test)]
 pub(crate) mod team_orchestration;

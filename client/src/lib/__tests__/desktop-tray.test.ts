@@ -32,12 +32,15 @@ describe("desktop tray task model", () => {
     expect(buildTraySnapshot([session("pending", "working")], [], new Set(["pending"]), {}))
       .toMatchObject({ waitingCount: 1, runningCount: 0, tasks: [{ state: "waiting" }] });
   });
-  it("counts a group once and routes it as a group instead of exposing member sessions", () => {
+  it("only lists project collaboration for the active account and hides member sessions", () => {
     const group = { id: "team", name: "产品评审", archived: false, updatedAt: 1,
+      projectBinding: { projectId: "project", accountId: "account" },
       members: [{ sessionId: "member", discussionSessionId: "discussion" }], works: [{ sessionId: "member", status: "running" }] } as Group;
-    const snapshot = buildTraySnapshot([session("member", "working"), session("discussion", "working")], [group], new Set(["member"]), {});
+    const snapshot = buildTraySnapshot([session("member", "working"), session("discussion", "working")], [group], new Set(["member"]), {}, "account");
     expect(snapshot).toEqual({ waitingCount: 1, runningCount: 0, tasks: [{ kind: "group", id: "team", title: "产品评审", state: "waiting" }] });
-    expect(buildTraySnapshot([], [{ ...group, archived: true }], new Set(), {})).toEqual(empty);
+    expect(buildTraySnapshot([], [{ ...group, archived: true }], new Set(), {}, "account")).toEqual(empty);
+    expect(buildTraySnapshot([], [{ ...group, projectBinding: null }], new Set(), {}, "account")).toEqual(empty);
+    expect(buildTraySnapshot([], [group], new Set(), {}, "other-account")).toEqual(empty);
   });
   it("new installs have no invented tasks or running state", () => {
     expect(buildTraySnapshot([], [], new Set(), {})).toEqual(empty);

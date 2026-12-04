@@ -484,17 +484,12 @@ impl Store {
         }
         Ok(())
     }
-    pub fn find_creation(
-        &self,
-        request_id: Option<&str>,
-        source_session: Option<&str>,
-        source_team: Option<&str>,
-    ) -> Result<Option<Group>, String> {
+    pub fn find_creation(&self, id: &str) -> Result<Option<Group>, String> {
         let c = self.connect()?;
-        let existing: Option<String> = c.query_row(
-            "SELECT id FROM groups WHERE id=?1 OR (json_extract(data,'$.sourceSessionId')=?2 AND json_extract(data,'$.sourceTeamId')=?3) ORDER BY CASE WHEN id=?1 THEN 0 ELSE 1 END,json_extract(data,'$.createdAt'),id LIMIT 1",
-            params![request_id, source_session, source_team], |row| row.get(0),
-        ).optional().map_err(|e| e.to_string())?;
+        let existing: Option<String> = c
+            .query_row("SELECT id FROM groups WHERE id=?1", [id], |row| row.get(0))
+            .optional()
+            .map_err(|error| error.to_string())?;
         existing.map(|id| Self::read(&c, &id)).transpose()
     }
 
@@ -509,18 +504,13 @@ impl Store {
             .map_err(|e| e.to_string())?
             .is_some()
         {
-            return Self::read(&tx, &g.id);
-        }
-        if let (Some(session), Some(team)) = (&g.source_session_id, &g.source_team_id) {
-            let existing: Option<String> = tx.query_row(
-                "SELECT id FROM groups WHERE json_extract(data,'$.sourceSessionId')=?1 AND json_extract(data,'$.sourceTeamId')=?2 ORDER BY json_extract(data,'$.createdAt'),id LIMIT 1",
-                params![session, team], |row| row.get(0),
-            ).optional().map_err(|e| e.to_string())?;
-            if let Some(id) = existing {
-                // Include archived groups: restoring or viewing that group is
-                // preferable to silently making a second source association.
-                return Self::read(&tx, &id);
+            let existing = Self::read(&tx, &g.id)?;
+            if existing.project_binding != g.project_binding
+                || existing.local_project_id != g.local_project_id
+            {
+                return Err("协作创建请求已绑定其他项目或任务".into());
             }
+            return Ok(existing);
         }
         Self::write(&tx, g, None)?;
         tx.commit().map_err(|e| e.to_string())?;

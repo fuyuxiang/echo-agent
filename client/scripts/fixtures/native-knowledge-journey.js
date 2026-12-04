@@ -36,7 +36,7 @@ window.__echoNativeKnowledgeJourney = async scope => {
     if (label === '知识库') { (await control('.sidebar__nav button[aria-haspopup="menu"]', 'More navigation')).click(); await click(() => document.querySelector('#sidebar-more-menu'), label); }
     else await click(() => document.querySelector('nav[aria-label="主导航"]'), label);
   };
-  const sources = () => call('org_local_kb_sources_get', { includeStorageState: true });
+  const sources = () => call('org_local_kb_sources_get');
   const memory = () => call('memory_records_get', { cwd: scope.cwd });
   const search = query => call('personal_knowledge_search', { query, limit: 8, requestId: `review-${Date.now()}-${Math.random()}` });
   const reply = () => { const last = [...document.querySelectorAll('.msg--user')].filter(visible).at(-1);
@@ -76,11 +76,11 @@ window.__echoNativeKnowledgeJourney = async scope => {
   };
   const kb = () => document.querySelector('.kb-panel');
   const picker = async action => {
-    const count = (await sources()).sources.length;
+    const count = (await sources()).length;
     await writeProof('knowledge-native-action.json', { nonce: scope.nonce, action }); await click(kb, '+ 添加本地文件夹');
-    await wait(async () => { const s = (await sources()).sources;
+    await wait(async () => { const s = await sources();
       return action === 'duplicate-source' ? kb()?.textContent.includes('这个文件夹已经添加过了') : s.length === count + 1; }, `Native folder selection ${action}`, 45000);
-    return (await sources()).sources;
+    return sources();
   };
   const find = async (query, marker, path) => wait(async () => {
     const r = await search(query); return r.retrievalMode === 'hybrid-reranked' && r.index.state === 'ready'
@@ -174,9 +174,9 @@ window.__echoNativeKnowledgeJourney = async scope => {
         const updated = await find('极光计划 住宿 报销', e.updatedMarker, e.activeFile), old = await search(e.oldMarker);
         assert(!old.items.some(i => i.snippet.includes(e.oldMarker)), 'Old file bytes remained in index');
         (await control(`[aria-label="移除知识源 ${CSS.escape(e.revokedSource.label)}"]`, 'Actual source removal')).click();
-        await wait(async () => (await sources()).sources.length === 1, 'Revocation persisted');
+        await wait(async () => (await sources()).length === 1, 'Revocation persisted');
         const revoked = await search(e.revokedMarker); assert(!revoked.items.some(i => i.path === e.revokedFile || i.snippet.includes(e.revokedMarker)), 'Revoked source still searchable');
-        return { updated, oldFingerprintReturned: false, revokedFingerprintReturned: false, remainingSources: (await sources()).sources };
+        return { updated, oldFingerprintReturned: false, revokedFingerprintReturned: false, remainingSources: await sources() };
       });
       await stage('memory-create-ui', async () => {
         await memoryUI(); e.memory = await addMemory(`用户的报告专属口令为 ${e.memoryOld}。`);
@@ -221,12 +221,12 @@ window.__echoNativeKnowledgeJourney = async scope => {
     } else {
       const e = report.expected; assert(e.home === scope.home && e.nonce === scope.nonce, 'Foreign expectation');
       await stage('knowledge-and-memory-restart-storage', async () => {
-        const s = await sources(); assert(s.exists && s.sources.length === 1 && s.sources[0].id === e.activeSource.id, 'Source catalog did not recover');
+        const s = await sources(); assert(s.length === 1 && s[0].id === e.activeSource.id, 'Source catalog did not recover');
         const records = (await memory()).records;
         assert(records.find(r => r.id === e.memory.id)?.status === 'forgotten' && records.find(r => r.id === e.retainedMemory.id)?.content.includes(e.retainedMarker), 'Memory ledger failed to recover');
         await nav('知识库'); const found = await find('极光计划 住宿 报销', e.updatedMarker, e.activeFile); const revoked = await search(e.revokedMarker);
         assert(!revoked.items.some(i => i.path === e.revokedFile), 'Revoked source returned after restart');
-        return { sources: s.sources, records, found };
+        return { sources: s, records, found };
       });
       await stage('knowledge-history-citations-restored', async () => {
         sessionId = e.knowledgeSessionId;

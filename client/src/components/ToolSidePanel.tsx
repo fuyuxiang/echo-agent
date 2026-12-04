@@ -383,7 +383,7 @@ export function ToolSidePanel({
 
   const views = defaultViews({ hasChanges, artifactCount: artifacts.length });
   const showToolDetail = mode === "tool";
-  const runtimeView = Boolean(details) && (view === "plan" || view === "subagents" || view === "teams" || view === "changes");
+  const runtimeView = Boolean(details) && (view === "plan" || view === "subagents" || view === "changes");
   const listView = !showToolDetail && (view === "artifacts" || view === "fileTree");
   const split = listView && availablePanelWidth >= MIN_MAIN_WIDTH + renderedNavWidth + NAV_SASH_WIDTH && !effectiveNavCollapsed && !documentEditing;
   useLayoutEffect(() => {

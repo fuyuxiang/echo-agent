@@ -15,7 +15,6 @@ import { SidebarResizeHandle } from "./components/SidebarResizeHandle";
 import { SidebarLayoutContext, useAppSidebarLayout } from "./lib/sidebar-layout";
 import { HomePage } from "./components/HomePage";
 import { PlaceholderPage } from "./components/PlaceholderPage";
-import { CapabilitySection } from "./components/CapabilitySection";
 import {
   CAPABILITY_SECTION_LABEL, ComposerCapabilityNavigation, isCapabilityView,
   type ComposerCapabilityDestination, type OpenComposerCapability,
@@ -187,7 +186,7 @@ import {
 
 const ChatView = lazy(() => import("./components/ChatView").then((module) => ({ default: module.ChatView })));
 import { GroupActionsHost } from "./features/groups/GroupActions";
-const GroupWorkspace = lazy(() => import("./features/groups/GroupWorkspace").then(module => ({ default: module.GroupWorkspace })));
+const GroupChat = lazy(() => import("./features/groups/GroupChat").then(module => ({ default: module.GroupChat })));
 const SettingsPanel = lazy(() => import("./components/SettingsPanel").then((module) => ({ default: module.SettingsPanel })));
 const SearchOverlay = lazy(() => import("./components/SearchOverlay").then((module) => ({ default: module.SearchOverlay })));
 const AboutDialog = lazy(() => import("./components/AboutDialog").then((module) => ({ default: module.AboutDialog })));
@@ -327,7 +326,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
 
   const [initError, setInitError] = useState<string | null>(null);
   useGroupEvents(!!init?.ok);
-  const groupChatOpen = useGroupStore(state => !!state.current);
+  const [projectCollaborationId, setProjectCollaborationId] = useState<string | null>(null);
+  const projectCollaboration = useGroupStore(state => state.current?.id === projectCollaborationId ? state.current : null);
+  const projectCollaborationError = useGroupStore(state => state.error);
   const [initAttempt, setInitAttempt] = useState(0);
   const [exitStage, setExitStage] = useState<ExitPreparationStage | null>(null);
   const exitPreparing = exitStage !== null;
@@ -1653,7 +1654,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     // Extension management uses the active Runtime session's trusted workspace
     // and broadcasts changes from it. Clearing that session on entry made all
     // install/source/toggle actions unreachable, even after opening a chat.
-    if (label === "专家团" || isCapabilityView(label)) {
+    if (label === "项目协作" || isCapabilityView(label)) {
       return;
     }
     sessionsStore.getState().setCurrent(null);
@@ -2483,6 +2484,33 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     return () => window.removeEventListener("keydown", onShortcut);
   }, [models, openSearch, openSettings]);
 
+  const showProjectCollaboration = (groupId: string) => {
+    setProjectCollaborationId(groupId);
+    handleNavigate("项目协作");
+  };
+
+  const openProjectCollaboration = async (groupId: string, generation: number, activeOnly = false) => {
+    const selected = await useGroupStore.getState().select(groupId, {
+      validate: group => {
+        if (activeOnly && group.archived) throw new Error("项目协作已归档");
+        if (group.localProjectId) {
+          if (!useProjectsStore.getState().projects.some(project => project.id === group.localProjectId)) throw new Error("所属项目暂时不可用");
+          return;
+        }
+        if (!group.projectBinding) throw new Error("独立专家团入口已停用");
+        if (group.projectBinding.accountId !== useOrgSessionStore.getState().session?.accountId) {
+          throw new Error("该协作属于其他组织账号，请切回原账号");
+        }
+      },
+    });
+    if (selectionGenerationRef.current !== generation) throw new SessionNavigationSupersededError();
+    const group = requireSelectedGroup(selected);
+    const projectId = group.localProjectId ?? (group.projectBinding ? `shared:${group.projectBinding.projectId}` : null);
+    if (!projectId) throw new Error("独立专家团入口已停用");
+    useProjectsStore.getState().setActiveProjectId(projectId, false, "conversation");
+    showProjectCollaboration(group.id);
+  };
+
   const handleSelectSession = async (
     sessionId: string,
     _sessionCwd?: string,
@@ -2514,19 +2542,12 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         return;
       }
       if (ownerId) {
-        const group = await useGroupStore.getState().select(ownerId);
-        if (selectionGenerationRef.current !== generation) {
-          if (strict) throw new SessionNavigationSupersededError();
-          return;
-        }
         try {
-          requireSelectedGroup(group);
+          await openProjectCollaboration(ownerId, generation);
         } catch (error) {
           if (strict) throw error;
-          if (!(error instanceof SessionNavigationSupersededError)) showToast(friendlyError(error), 6000);
-          return;
+          if (!(error instanceof SessionNavigationSupersededError)) showToast(friendlyError(error));
         }
-        handleNavigate("专家团");
         return;
       }
     }
@@ -2671,18 +2692,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   // Catalog surfaces close only after history has actually loaded. Deliberate
   // cancellation keeps their selection available without an error banner.
   const openCatalogSession = (sessionId: string, cwd?: string) => handleSelectSession(sessionId, cwd, false, true);
-  const openTrayGroup = async (groupId: string) => {
-    const generation = ++selectionGenerationRef.current;
-    const ensureCurrentNavigation = () => {
-      if (selectionGenerationRef.current !== generation) throw new TrayActionCancelled();
-    };
-    ensureCurrentNavigation();
-    if (useGroupStore.getState().groups.find(group => group.id === groupId)?.archived) throw new Error("专家团已归档");
-    const group = await useGroupStore.getState().select(groupId);
-    ensureCurrentNavigation();
-    if (requireSelectedGroup(group).archived) throw new Error("专家团已归档");
-    navigateNow("专家团");
-  };
   useDesktopTray(Boolean(init?.ok), async (action) => {
     if (action.kind === "session") {
       if (!action.targetId) throw new Error("任务入口无效");
@@ -2691,8 +2700,13 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       await openCatalogSession(action.targetId);
       setTrayAttention(previous => ({ sessionId: action.targetId!, sequence: (previous?.sequence ?? 0) + 1 }));
     } else if (action.kind === "group") {
-      if (!action.targetId) throw new Error("专家团入口无效");
-      await openTrayGroup(action.targetId);
+      const generation = ++selectionGenerationRef.current;
+      const group = useGroupStore.getState().groups.find(group => group.id === action.targetId)
+        ?? (await groupList()).find(group => group.id === action.targetId);
+      if (selectionGenerationRef.current !== generation) throw new TrayActionCancelled();
+      if (!group?.projectBinding && !group?.localProjectId) throw new TrayActionCancelled();
+      if (group.archived) throw new Error("项目协作已归档");
+      await openProjectCollaboration(group.id, generation, true);
     } else if (action.kind === "new") {
       handleNewSession();
       setTrayNewRequest(value => value + 1);
@@ -3366,11 +3380,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           identity.assertCurrent();
           if (selectionGenerationRef.current === selection) {
             try {
-              requireSelectedGroup(selectedGroup);
-              handleNavigate("专家团");
+              showProjectCollaboration(requireSelectedGroup(selectedGroup).id);
             } catch (error) {
               if (!(error instanceof SessionNavigationSupersededError)) {
-                showToast(`执行已提交，暂时无法打开专家团：${friendlyError(error)}`);
+                showToast(`执行已提交，暂时无法打开项目协作：${friendlyError(error)}`);
               }
             }
           }
@@ -3413,8 +3426,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             const selectedGroup = await useGroupStore.getState().select(groupId);
             identity.assertCurrent();
             if (selectionGenerationRef.current !== generation) return;
-            requireSelectedGroup(selectedGroup);
-            handleNavigate("专家团");
+            showProjectCollaboration(requireSelectedGroup(selectedGroup).id);
           }
           else if (sessionId) await handleSelectSession(sessionId, cwd, false, true);
         })().catch(error => { if (!(error instanceof SessionNavigationSupersededError)) showToast(friendlyError(error)); });
@@ -3440,8 +3452,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     if (groups.some(group => group.id === current.sessionId)) {
       const group = await useGroupStore.getState().select(current.sessionId);
       assertCurrent();
-      requireSelectedGroup(group);
-      handleNavigate("专家团");
+      showProjectCollaboration(requireSelectedGroup(group).id);
       return;
     }
     const local = await agentFindSessionSummary(current.sessionId);
@@ -3547,7 +3558,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           <ComposerCapabilityNavigation.Provider value={openComposerCapability}>
           {/* Keep the source composer and its draft controls mounted during management. */}
           <div className="app__composer-source" hidden={Boolean(capabilityVisit)}>
-          {(!currentSessionId || placeholderView) && !(init?.ok && !initError && ["项目", "组织", "专家·技能·连接器", "专家团", "技能", "连接器", "插件", "自动化", "知识库", "录音转写"].includes(placeholderView ?? "")) && (
+          {(!currentSessionId || placeholderView) && !(init?.ok && !initError && ["项目", "组织", "专家·技能·连接器", "项目协作", "技能", "连接器", "插件", "自动化", "知识库", "录音转写"].includes(placeholderView ?? "")) && (
             <header className="main-page-controls" data-tauri-drag-region>
               <SessionNavigation sidebarCollapsed={sidebarCollapsed} onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)} onNewTask={handleNewSession} />
             </header>
@@ -3586,10 +3597,18 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             </div>
           ) : (
             <Suspense fallback={<div className="app__notice" role="status">正在加载界面…</div>}>
-              {placeholderView === "专家团" ? (
-                <CapabilitySection active="专家团" onNavigate={handleNavigate} hideNavigation={groupChatOpen}>
-                  <GroupWorkspace onOpenExperts={() => handleNavigate("专家·技能·连接器")} cwd={newSessionTargetCwd} modelId={newSessionModelId} models={models} workspaces={workspaces} onToast={showToast} onOpenSettings={() => openSettings("model")} onOpenKnowledgeBase={() => handleNavigate("知识库")} onOpenOrganization={() => handleNavigate("组织")} />
-                </CapabilitySection>
+              {placeholderView === "项目协作" ? (
+                projectCollaboration
+                  ? <GroupChat key={projectCollaboration.id} group={projectCollaboration} models={models}
+                      onToast={showToast} backLabel="返回项目" onBack={() => {
+                        void useGroupStore.getState().select(null);
+                        handleNavigate("项目");
+                      }}
+                      onOpenSettings={() => openSettings("model")} onOpenKnowledgeBase={() => handleNavigate("知识库")}
+                      onOpenOrganization={() => handleNavigate("组织")} loadError={projectCollaborationError} />
+                  : <div className="app__notice" role="status">
+                      {projectCollaborationError || "协作记录已关闭。"} <button type="button" onClick={() => handleNavigate("项目")}>返回项目</button>
+                    </div>
               ) : placeholderView ? (
                 <PlaceholderPage
                   {...placeholderProps}
@@ -3600,12 +3619,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
               ) : currentSessionId ? (
                 <ChatView
                   taskRefreshSignal={taskRefreshSignal}
-                  onOpenTeamGroup={team => {
-                    if (!currentSessionId) return;
-                    const referenceText = sessionStore.getState().messages.slice(-12).map(message => `${message.role === "user" ? "用户" : "助手"}：${message.parts.filter(part => part.kind === "text").map(part => part.kind === "text" ? part.text : "").join("")}`).join("\n\n").slice(-30000);
-                    useGroupStore.getState().fromTeam(currentSessionId, team, referenceText);
-                    handleNavigate("专家团");
-                  }}
                   title={currentTitle}
                   projectBreadcrumb={currentProject ? {
                     name: currentProject.name,
@@ -3752,7 +3765,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             open
             onClose={() => setSearchOpen(false)}
             onSelect={openCatalogSession}
-            onSelectGroup={openTrayGroup}
           />
         </Suspense>
       )}
