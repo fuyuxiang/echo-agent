@@ -152,12 +152,12 @@ try {
   assert.equal(await directory.getAttribute("aria-expanded"),"true","returning to a session must restore expanded folders");
   await page.screenshot({path:join(output,"nested-files-session-restored.png")});
   await page.setViewportSize({width:1280,height:800}); await page.goto(`${base}&state=plan`);
-  const planShortcut = page.getByRole("button",{name:"查看执行计划，已完成 1/2 步",exact:true});
-  await planShortcut.click();
+  assert.equal(await page.getByRole("button", { name: /查看(执行)?计划/ }).count(), 0);
+  await category("任务");
+  await page.getByRole("tab", { name: "计划", exact: true }).click();
   assert.equal(await page.getByRole("tab",{name:"计划",exact:true}).getAttribute("aria-selected"),"true");
-  assert.equal(await planShortcut.getAttribute("aria-expanded"),"true");
   const step=page.getByRole("textbox",{name:"新增步骤",exact:true}); await step.fill("尚未保存的计划草稿");
-  await page.getByRole("tab",{name:"团队",exact:true}).click(); await page.getByRole("tab",{name:"计划",exact:true}).click(); assert.equal(await step.inputValue(),"尚未保存的计划草稿");
+  await page.getByRole("tab",{name:"运行",exact:true}).click(); await page.getByRole("tab",{name:"计划",exact:true}).click(); assert.equal(await step.inputValue(),"尚未保存的计划草稿");
   await category("文件"); await category("任务"); assert.equal(await step.inputValue(),"尚未保存的计划草稿");
   await page.getByRole("button",{name:"收起工作区",exact:true}).click(); await page.getByRole("button",{name:"展开工作区",exact:true}).click(); assert.equal(await step.inputValue(),"尚未保存的计划草稿");
   if (await page.getByRole("navigation",{name:"当前会话轮次导航"}).isVisible()) {

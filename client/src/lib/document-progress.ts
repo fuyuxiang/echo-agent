@@ -67,18 +67,23 @@ export function documentProgressCount(p: DocumentProgress, spaced = false): stri
   return `${read.toLocaleString()}${spaced ? " / " : "/"}${total.toLocaleString()} ${unit}`;
 }
 
+export function isLatestDocumentProgress(next: DocumentProgress, previous: DocumentProgress): boolean {
+  if (next.updateSequence !== undefined && previous.updateSequence !== undefined) {
+    return next.updateSequence >= previous.updateSequence;
+  }
+  if (next.updateSequence === undefined && previous.updateSequence === undefined && next.revision === previous.revision) {
+    return next.readRecords >= previous.readRecords;
+  }
+  return true;
+}
+
 /** Prefer the newest native snapshot even when parallel calls finish out of order. */
 export function documentProgressSummary(progress: DocumentProgress[]): string | undefined {
   const sources = new Map<string, DocumentProgress>();
   for (const p of progress) {
     const key = p.sourcePath ?? p.source;
     const previous = sources.get(key);
-    if (previous) {
-      if (p.updateSequence !== undefined && previous.updateSequence !== undefined
-        && p.updateSequence < previous.updateSequence) continue;
-      if (p.updateSequence === undefined && previous.updateSequence === undefined
-        && p.revision === previous.revision && p.readRecords < previous.readRecords) continue;
-    }
+    if (previous && !isLatestDocumentProgress(p, previous)) continue;
     sources.set(key, p);
   }
   if (sources.size === 0) return;

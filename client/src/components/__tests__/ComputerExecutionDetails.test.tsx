@@ -28,16 +28,21 @@ describe("应用操作复用消息过程", () => {
     expect(computerTaskRunning({...status,paused:true,task:{...status.task!,phase:"stopped"}})).toBe(false);
     expect(computerTaskRunning({...status,task:{...status.task!,phase:"completed"}})).toBe(false);
   });
-  it("缺失消息正文和输入争用有明确说明，仍通过普通对话续接", () => {
+  it("应用操作记录只保留应用和已核验结果", () => {
     const waiting={...status,activeWindow:{application:"自绘应用"},task:{...status.task!,phase:"waiting_user" as const,authorized:false,reason:"message_text_required",outcome:"请告诉我需要发送的消息内容。"}};
     expect(computerTaskLabel(waiting)).toBe("等待消息内容");
     expect(computerTaskRunning(waiting)).toBe(false);
-    render(<ThemeProvider><ExecutionProcess sessionId="a" messageId="waiting" parts={[]} active={false} automationStatus={waiting}/></ThemeProvider>);
+    const view = (automationStatus: AutomationStatus) => <ThemeProvider>
+      <ExecutionProcess sessionId="a" messageId="waiting" parts={[]} active={false} automationStatus={automationStatus} />
+    </ThemeProvider>;
+    const { rerender } = render(view(waiting));
     fireEvent.click(screen.getByRole("button",{name:/查看过程/}));
-    expect(screen.getByText("请告诉我需要发送的消息内容。")).toBeVisible();
+    expect(screen.queryByText("请告诉我需要发送的消息内容。")).toBeNull();
     expect(screen.getByText("当前应用：自绘应用")).toBeVisible();
     expect(screen.queryByRole("button",{name:"继续任务"})).toBeNull();
     expect(computerTaskLabel({...waiting,task:{...waiting.task,reason:"input_conflict"}})).toBe("等待你继续");
+    rerender(view({ ...waiting, task: { ...waiting.task, phase: "completed", outcome: "已核对文稿的标题和正文。" } }));
+    expect(screen.getByLabelText("应用操作情况")).toHaveTextContent("已核对文稿的标题和正文。");
   });
 
 });

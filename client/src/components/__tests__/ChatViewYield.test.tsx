@@ -489,11 +489,11 @@ describe("ChatView pause/yield/resume 闭环", () => {
       const question = within(selector).getByRole("button", { name: "待回复" });
       const plan = within(selector).getByRole("button", { name: "待确认计划" });
       expect(question).toHaveAttribute("aria-pressed", "true");
-      expect(screen.queryByRole("button", { name: "查看计划" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "审阅计划" })).toBeNull();
       fireEvent.change(screen.getByRole("textbox", { name: "自定义回答" }), { target: { value: "保留这段草稿" } });
       fireEvent.click(plan);
       expect(plan).toHaveAttribute("aria-pressed", "true");
-      expect(screen.getByRole("button", { name: "查看计划" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "审阅计划" })).toBeVisible();
       expect(screen.queryByRole("textbox", { name: "自定义回答" })).toBeNull();
       fireEvent.click(question);
       expect(screen.getByRole("textbox", { name: "自定义回答" })).toHaveValue("保留这段草稿");
@@ -657,7 +657,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     await act(async () => { rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>); });
     expect(header().queryByRole("status")).toBeNull();
     expect(screen.getByText("待确认计划")).toBeVisible();
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "查看计划" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "审阅计划" })); });
     expect(screen.getByRole("tab", { name: "计划" })).toHaveAttribute("aria-selected", "true");
 
     setStore({ planApproval: undefined });
@@ -765,17 +765,14 @@ describe("ChatView pause/yield/resume 闭环", () => {
     expect(screen.getByRole("textbox", { name: "新增步骤" })).toHaveValue("保留待确认的新增草稿");
   });
 
-  it("页头显示计划进度并可直接打开和收起计划", () => {
+  it("普通计划不会在会话页头或输入框旁重复展示，工作区仍可编辑计划", () => {
     setStore({plan:{entries:[{content:"已完成步骤",priority:"medium",status:"completed"},{content:"下一步",priority:"medium",status:"pending"}]}});
     renderChat();
-    const shortcut = screen.getByRole("button",{name:"查看执行计划，已完成 1/2 步"});
-    expect(shortcut).toHaveTextContent("计划 1/2");
-    expect(shortcut).toHaveAttribute("aria-expanded","false");
-    fireEvent.click(shortcut);
+    expect(screen.queryByRole("button", { name: /查看(执行)?计划/ })).toBeNull();
+    expect(screen.queryByText("计划 1/2")).toBeNull();
+    workspaceItem("执行计划");
     expect(screen.getByRole("tab",{name:"计划"})).toHaveAttribute("aria-selected","true");
-    expect(shortcut).toHaveAttribute("aria-expanded","true");
-    fireEvent.click(shortcut);
-    expect(shortcut).toHaveAttribute("aria-expanded","false");
+    fireEvent.click(screen.getByRole("button", { name: "收起工作区" }));
     expect(screen.queryByRole("tab",{name:"计划"})).toBeNull();
   });
 
@@ -1300,7 +1297,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
       expect(screen.getByRole("textbox")).toBeDisabled();
       fireEvent.click(screen.getByRole("button", { name: /^待发送 \d+ 条/ }));
       expect(within(screen.getByRole("list",{name:"待发送队列"})).getByRole("button",{name:"立即发送"})).toBeDisabled();
-      expect(screen.getByRole("button",{name:"查看计划"})).toBeInTheDocument();
+      expect(screen.getByRole("button",{name:"审阅计划"})).toBeInTheDocument();
       expect(baseProps.onSend).not.toHaveBeenCalled();
     } finally { useMessageQueueStore.getState().clear("s1"); setStore({planApproval:undefined}); }
   });
@@ -1672,7 +1669,7 @@ describe("session workbench entry paths", () => {
   it("只有文本计划的审批也直接提示，并可进入原计划审批组件", () => {
     setStore({plan:null,planApproval:{requestId:"plan-text",sessionId:"workbench",toolCallId:"plan-tool",planContent:"先核对当前任务，再生成交付文档"}});
     renderChat();
-    fireEvent.click(screen.getByRole("button",{name:"查看计划"}));
+    fireEvent.click(screen.getByRole("button",{name:"审阅计划"}));
     expect(screen.getByText("先核对当前任务，再生成交付文档")).toBeVisible();
     expect(screen.getByRole("group",{name:"计划审批"})).toBeVisible();
   });
@@ -1889,7 +1886,8 @@ describe("session workbench entry paths", () => {
     expect(viewport.scrollTop).toBe(following ? 1600 : 600);
     const process = view.container.querySelector<HTMLButtonElement>(".execution-process__header")!;
     if (process.getAttribute("aria-expanded") !== "true") fireEvent.click(process);
-    fireEvent.click(screen.getByRole("button", { name: /edit 更新交付文档 完成/ }));
+    fireEvent.click(screen.getByRole("button", { name: /edit 更新交付文档$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "在工作区查看详情" }));
     expect(viewport.scrollTop).toBe(following ? 1600 : 600);
     expect(screen.queryByRole("region", { name: "任务工作视图" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "关闭面板" }));

@@ -239,7 +239,7 @@ export const MessageItem = memo(function MessageItem({
   authorName,
   autoExpandProcess = false,
   onReviewProcess,
-  readingLiveProgress,
+  currentStageTitle,
   runtimeError,
   suppressStoppedNotice = false,
   onContinueExecution,
@@ -262,7 +262,7 @@ export const MessageItem = memo(function MessageItem({
   waitingReason?: string;
   autoExpandProcess?: boolean;
   onReviewProcess?: () => void;
-  readingLiveProgress?: boolean;
+  currentStageTitle?: string | null;
   runtimeError?: string;
   suppressStoppedNotice?: boolean;
   onContinueExecution?: (prompt: string) => boolean | void | Promise<boolean | void>;
@@ -323,6 +323,7 @@ export const MessageItem = memo(function MessageItem({
   const desktopWaiting = automationStatus?.task?.phase === "waiting_user" && !automationStatus.task.authorized && automationStatus.task.outcome;
   const notice = desktopWaiting || (outcome?.kind === "stopped" && suppressStoppedNotice)
     || outcome?.kind === "empty" && automationStatus?.task?.scope ? null : outcome;
+  const executionResult = [...new Set([message.agentResult, runtimeError].filter(Boolean))].join("\n") || undefined;
   const NoticeIcon = notice?.tone === "neutral" ? Info : CircleAlert;
   const hasToolWork = message.parts.some((part) => part.kind === "tool_call");
   const continueAction = Boolean(notice && notice.kind !== "environment" && !notice.modelSettings && onContinueExecution && hasToolWork);
@@ -424,6 +425,7 @@ export const MessageItem = memo(function MessageItem({
   );
   const hasExecutionProcess = Boolean(assistantGroups && (
     assistantGroups.processParts.length > 0 || hasTerminalProcessStatus || hasKnowledgeTrace || Boolean(message.memorySources?.length) || notice || automationStatus
+      || streaming && (waitingReason || currentStageTitle)
   ));
   const generatingAnswer = streaming && waitingForModel && !message.complete && hasFinalAnswer
     && !Array.from(messageExecution.values()).some(execution => execution.state === "in_progress")
@@ -563,7 +565,7 @@ export const MessageItem = memo(function MessageItem({
           <span className="msg__name">{authorName}</span>
         </div> : <span className="sr-only">EchoPilot</span>)}
         <div className="msg__body">
-          {streaming && waitingForModel && !runtimeError && !message.complete && message.parts.length === 0 && !hasKnowledgeTrace && !automationStatus && (
+          {streaming && waitingForModel && !runtimeError && !message.complete && message.parts.length === 0 && !hasExecutionProcess && (
             <LoadingRow key={`${sessionId}:${message.id}`} startedAt={message.startedAt} />
           )}
           {assistantGroups && hasExecutionProcess
@@ -578,14 +580,14 @@ export const MessageItem = memo(function MessageItem({
                 settled={isExecutionSettled(message)}
                 autoExpand={autoExpandProcess}
                 onReview={onReviewProcess}
-                readingLiveProgress={readingLiveProgress}
+                currentStageTitle={currentStageTitle}
                 startedAt={message.startedAt}
                 completedAt={message.completedAt}
                 lastActivityAt={message.lastActivityAt}
                 stopReason={message.stopReason}
                 cancelTrigger={message.cancelTrigger}
                 cancellationCategory={message.cancellationCategory}
-                agentResult={[...new Set([message.agentResult, runtimeError].filter(Boolean))].join("\n") || undefined}
+                agentResult={executionResult}
                 resultNotice={notice ?? undefined}
                 hasFinalAnswer={hasFinalAnswer}
                 generatingAnswer={generatingInProcess}
@@ -593,6 +595,9 @@ export const MessageItem = memo(function MessageItem({
                 markdownConfig={markdownConfig}
                 findQuery={findQuery}
                 onOpenTool={onOpenTool}
+                onOpenToolPath={onOpenArtifact ? (tool, path) => onOpenArtifact({
+                  id: path, path, kind: tool.kind, title: tool.title, toolCallId: tool.toolCallId, status: tool.status,
+                }) : undefined}
                 revealRequest={processReveal}
                 knowledgeTrace={knowledgeTrace}
                 memorySources={message.memorySources}
@@ -616,7 +621,7 @@ export const MessageItem = memo(function MessageItem({
             </Markdown>
           ))}
           {generatingAnswer && !generatingInProcess && (
-            <div className="msg-progress-row msg__writing" role="status"><span aria-hidden="true" />正在生成回复</div>
+            <LoadingRow startedAt={message.startedAt} writing />
           )}
           {notice && <div className={`execution-notice execution-notice--${notice.tone}`} role={notice.tone === "neutral" ? "status" : "alert"}>
             <NoticeIcon className="execution-notice__icon" size={14} strokeWidth={1.75} aria-hidden="true" />
@@ -626,10 +631,10 @@ export const MessageItem = memo(function MessageItem({
                 {notice.description && <p>{notice.description}</p>}
               </div>
               <div className="execution-notice__actions">
-                <Button size="compact" variant="ghost" aria-label="查看详情" data-chat-reading="true" onClick={() => {
+                {(notice.tools.length > 0 || executionResult) && <Button size="compact" variant="ghost" aria-label="查看详情" data-chat-reading="true" onClick={() => {
                   if (notice.tools[0] && onOpenTool) onOpenTool(notice.tools[0]);
                   else setProcessReveal((value) => value + 1);
-                }}>详情</Button>
+                }}>详情</Button>}
                 {notice.modelSettings && onOpenModelSettings && <Button size="compact" variant="ghost" className="execution-notice__recovery" onClick={onOpenModelSettings}>模型设置</Button>}
                 {notice.securitySettings && onOpenSecuritySettings && <Button size="compact" variant="ghost" className="execution-notice__recovery" onClick={onOpenSecuritySettings}>打开权限设置</Button>}
                 {continueAction && <Button size="compact" variant="ghost" className="execution-notice__recovery" onClick={() => void continueExecution()}

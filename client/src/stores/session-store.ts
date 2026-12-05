@@ -26,6 +26,7 @@ import { terminalSessionStatus } from "@/lib/turn-status";
 import { readTurnIdentity, validPromptIndex, type ExecutionTurn } from "@/lib/execution-turn";
 import { officeReceiptFromRawOutput, type DocumentExportReceipt } from "@/lib/document-export";
 import { knowledgeToolContent } from "@/lib/knowledge-tool-output";
+import { liveInfoToolContent } from "@/lib/live-info-tool-output";
 import { readMessageTimestamp } from "@/lib/message-time";
 import { formatModelStreamInterruption } from "@/lib/error-format";
 import { settleQueuedPrompt, useMessageQueueStore } from "./message-queue-store";
@@ -1911,7 +1912,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
                 ? typeof updateMeta?.agentTimestampMs === "number" ? updateMeta.agentTimestampMs : isReplay ? undefined : Date.now()
                 : undefined,
               content: [
-                ...(knowledgeToolContent(rawOutput) ?? normalizeToolCallContent(raw.content)),
+                ...(knowledgeToolContent(rawOutput) ?? liveInfoToolContent(rawOutput) ?? normalizeToolCallContent(raw.content)),
                 ...(officeReceipt ? [{ type: "text" as const, text: JSON.stringify(officeReceipt) }] : []),
               ],
               rawInput: boundedRawInput(raw.rawInput ?? raw.raw_input),
@@ -1961,13 +1962,13 @@ export const useSessionStore = create<SessionState>((set, get) => {
             const rawOutput = raw.rawOutput ?? raw.raw_output;
             const officeReceipt = officeReceiptFromRawOutput(rawOutput);
             const documentProgress = documentProgressFromRawOutput(rawOutput);
-            const knowledgeContent = knowledgeToolContent(rawOutput);
+            const resultContent = knowledgeToolContent(rawOutput) ?? liveInfoToolContent(rawOutput);
             if (raw.rawOutput !== undefined || raw.raw_output !== undefined) {
               deltaFields.mcpError = mcpErrorFromRawOutput(rawOutput);
               const failureCode = toolFailureCode(rawOutput);
               if (failureCode) deltaFields.failureCode = failureCode;
             }
-            if (knowledgeContent) deltaFields.content = knowledgeContent;
+            if (resultContent) deltaFields.content = resultContent;
             if (documentProgress) deltaFields.documentProgress = documentProgress;
             if (officeReceipt) {
               deltaFields.officeReceipt = officeReceipt;

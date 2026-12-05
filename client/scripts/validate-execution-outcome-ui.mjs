@@ -56,7 +56,7 @@ try {
       await page.waitForFunction(() => !document.querySelector(".execution-process--running"));
       assert.equal(await page.locator('.msg--assistant :is(.msg__header, .waiting-indicator, img[src="/app-icon.png"])').count(), 0);
       assert.equal(await header.getAttribute("aria-expanded"), "false");
-      assert.equal(await process.locator(".toolcall, .execution-process__outcome-detail, .execution-process__metrics").count(), 0);
+      assert.equal(await process.locator(".toolcall, .execution-process__body").count(), 0);
       assert.doesNotMatch(await header.textContent(), /部分|失败|项操作|待确认/);
       assert.equal(await page.locator(".session-header [role=status]").count(), 0);
       const hasIssue = ["partial", "failed"].includes(scenario);
@@ -99,20 +99,28 @@ try {
         assert.ok(geometry.color && geometry.color !== geometry.neutral, "a terminal failure retains its status marker");
       } else {
         assert.equal(geometry.color, null, "a normal answer has a quiet process disclosure");
-        assert(Math.abs(geometry.buttonWidth - geometry.width) < 1, "the entire elapsed-time row can be clicked");
+        assert(geometry.buttonWidth <= geometry.width, "the compact disclosure fits the transcript");
         assert.doesNotMatch(await header.textContent(), /查看过程|收起过程/);
-        assert.equal(await header.getAttribute("title"), "查看过程");
+        assert.equal(await header.getAttribute("title"), "查看执行记录");
       }
       await page.screenshot({ path: join(output, `${scenario}-${width}-${theme}.png`) });
       if (scenario === "failed") await header.click();
       else await header.click({ position: { x: geometry.buttonWidth - 6, y: 15 } });
-      assert.equal(await process.locator(".execution-process__metrics").count(), 1);
-      if (scenario === "alternate") assert.match(await process.locator(".execution-process__metrics").textContent(), /1 项失败/);
-      assert.equal(await process.locator(".toolcall").count(), 2);
-      if (scenario === "recovered") await process.getByText("该次失败已通过后续重试恢复", { exact: true }).waitFor();
-      await process.locator(".toolcall--err").first().click();
-      await page.getByText(scenario === "partial" ? "报告目录无写入权限" : "首次连接超时", { exact: true }).waitFor();
-      await page.getByRole("button", { name: "关闭面板", exact: true }).click();
+      const records = process.locator(".execution-process__body");
+      const recovered = ["recovered", "failed"].includes(scenario);
+      assert.equal(await records.locator(".toolcall").count(), recovered ? 1 : 2);
+      assert.equal(await records.locator(".toolcall__status-mark, .toolcall__status-label").count(), 0);
+      assert.doesNotMatch(await records.textContent(), /项失败操作|项操作结果待确认/);
+      if (recovered) {
+        assert.equal(await records.locator('[data-tool-call-id="query-1"]').count(), 0);
+        assert.doesNotMatch(await records.textContent(), /首次连接超时/);
+      } else {
+        const tool = records.locator(`[data-tool-call-id="${scenario === "partial" ? "query-2" : "query-1"}"]`);
+        await tool.click();
+        await records.getByText(scenario === "partial" ? "报告目录无写入权限" : "首次连接超时", { exact: true }).waitFor();
+        assert.equal(await tool.getAttribute("aria-expanded"), "true");
+        await tool.click();
+      }
       if (width === 1440) {
         await page.locator('.sidebar__conv[data-session-id="review-other"] .sidebar__conv-select').click();
         await page.locator('.sidebar__conv[data-session-id="review-conversation"] .sidebar__conv-select').click();

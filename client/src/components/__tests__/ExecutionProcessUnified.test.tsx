@@ -33,18 +33,18 @@ describe("unified compact process presentation", () => {
     expect(screen.getByText(thought.text)).toBe(text);
     expect(selection.toString()).toBe(thought.text);
     expect(screen.getByText("分析详情").closest("details")).toHaveAttribute("open");
-    expect(screen.getByRole("button", { name: "read_file /project/资料.md 运行中" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "读取文件 /project/资料.md" })).toBeVisible();
     selection.removeAllRanges();
   });
 
-  it("omits a single repeated plan heading while retaining multiple real plan stages", () => {
+  it("uses one heading per real stage, including a single stage", () => {
     const view = (parts: MessagePart[]) => <ThemeProvider><ExecutionProcess active parts={parts} /></ThemeProvider>;
     const { container, rerender } = render(view([{ ...thought, stageTitle: "核对资料" }, { ...tool, stageTitle: "核对资料" }]));
     fireEvent.click(screen.getByRole("button", { name: /展开过程$/ }));
     expect(screen.getAllByText("核对资料")).toHaveLength(1);
-    expect(container.querySelector(".execution-process__stage-heading")).toBeNull();
+    expect(screen.getByRole("heading", { name: "核对资料" })).toBeVisible();
     rerender(view([{ ...thought, stageTitle: "核对资料" }, { ...tool, stageTitle: "核验结果" }]));
-    expect(container.querySelectorAll(".execution-process__stage-heading")).toHaveLength(2);
+    expect(container.querySelectorAll(".execution-process__stage h4")).toHaveLength(2);
   });
 
   it("keeps the unique plan name when completion or native context replaces the overview title", () => {
@@ -71,7 +71,7 @@ describe("unified compact process presentation", () => {
     render(<ThemeProvider><ExecutionProcess active={false} parts={parts} cwd="/project" /></ThemeProvider>);
     fireEvent.click(screen.getByRole("button", { name: /查看过程$/ }));
     for (const directory of ["frontend", "backend"]) {
-      const row = screen.getByRole("button", { name: `read_file ${directory}/config.ts 完成` });
+      const row = screen.getByRole("button", { name: `读取文件 ${directory}/config.ts` });
       expect(row).toBeVisible();
       expect(row).toHaveAttribute("title", expect.stringContaining(`${directory}/config.ts`));
     }
@@ -85,9 +85,11 @@ describe("unified compact process presentation", () => {
     const { container, rerender } = render(view());
     expect(container.querySelector(".execution-process--running")).not.toBeNull();
     expect(screen.queryByText("本轮没有生成回复")).toBeNull();
-    expect(screen.getByRole("button", { name: `${mode === "browser_use" ? "网页操作 读取网页" : "other 读取应用界面"} 运行中` })).toBeVisible();
+    expect(container.querySelector(".waiting-indicator")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /展开过程$/ }));
+    expect(screen.getByRole("button", { name: `${mode === "browser_use" ? "网页操作 读取网页" : "other 读取应用界面"}` })).toBeVisible();
     rerender(view("等待你批准操作"));
-    expect(screen.getByRole("status")).toHaveTextContent("等待你批准操作");
+    expect(screen.queryByText("等待你批准操作")).toBeNull();
     expect(container.querySelector(".execution-process--waiting")).not.toBeNull();
     expect(screen.queryByText("正在处理应用中的任务")).toBeNull();
   });
@@ -99,18 +101,18 @@ describe("unified compact process presentation", () => {
     expect(container.querySelector(".execution-process--attention")).not.toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("操作结果尚未确认");
     fireEvent.click(screen.getByRole("button", { name: /查看过程$/ }));
-    expect(screen.getByRole("button", { name: `${mode === "browser_use" ? "网页操作 读取网页" : "other 读取应用界面"} 结果待确认` })).toBeVisible();
+    expect(screen.getByRole("button", { name: `${mode === "browser_use" ? "网页操作 读取网页" : "other 读取应用界面"}` })).toBeVisible();
     expect(container.querySelector(".toolcall--ok, .toolcall--run")).toBeNull();
   });
 
-  it("uses the same line icon and purpose in compact and expanded task records", () => {
+  it("uses a single running indicator and shows the task detail inside the record", () => {
     const task: MessagePart = { kind: "tool_call", toolCall: { toolCallId: "child", kind: "spawn_subagent",
       title: "派发子代理 (general-purpose)", status: "in_progress", content: [], rawInput: { description: "核对来源" } } };
     const { container } = render(<ThemeProvider><ExecutionProcess active parts={[task]} /></ThemeProvider>);
-    const compactIcon = container.querySelector(".toolcall__activity-icon svg")?.getAttribute("class");
-    expect(screen.getByText("核对来源")).toBeVisible();
+    expect(container.querySelector(".waiting-indicator")).toBeVisible();
+    expect(screen.queryByText("核对来源")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /展开过程$/ }));
-    expect(container.querySelector(".toolcall__activity-icon svg")?.getAttribute("class")).toBe(compactIcon);
+    expect(container.querySelector(".toolcall__activity-icon svg")).not.toBeNull();
     expect(screen.getByText("核对来源")).toBeVisible();
     expect(screen.queryByText(/general-purpose/)).toBeNull();
     expect(container.querySelector(".toolcall__kind")).toBeNull();
@@ -121,12 +123,13 @@ describe("unified compact process presentation", () => {
     automation.task = { ...automation.task!, phase, authorized: false };
     const { container, rerender } = render(<ThemeProvider><ExecutionProcess parts={[nativeTool("computer_use"), tool]} active automationStatus={automation} /></ThemeProvider>);
     expect(container.querySelector(".execution-process--running")).not.toBeNull();
-    expect(screen.getByText(/本轮其他处理仍在继续/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "read_file 资料.md 运行中" })).toBeVisible();
+    expect(screen.queryByText(/本轮其他处理仍在继续/)).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("正在读取 资料.md");
     fireEvent.click(screen.getByRole("button", { name: /展开过程$/ }));
-    expect(screen.getByRole("button", { name: "other 读取应用界面 结果待确认" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "read_file /project/资料.md 运行中" })).toBeVisible();
-    expect(container.querySelector(".execution-process__metrics")).toHaveTextContent("1 项进行中 · 1 项结果待确认");
+    expect(screen.queryByText(/本轮其他处理仍在继续/)).toBeNull();
+    expect(screen.getByRole("button", { name: "other 读取应用界面" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "读取文件 /project/资料.md" })).toBeVisible();
+    expect(screen.queryByText(/项操作结果待确认/)).toBeNull();
     rerender(<ThemeProvider><ExecutionProcess parts={[nativeTool("computer_use"), tool]} active={false} automationStatus={automation} /></ThemeProvider>);
     expect(container.querySelector(`.execution-process--${phase === "failed" ? "failed" : "stopped"}`)).not.toBeNull();
     expect(container.querySelector(".toolcall--run")).toBeNull();
@@ -144,7 +147,7 @@ describe("unified compact process presentation", () => {
     expect(screen.getByText("正在生成回复")).toBeVisible();
     expect(container.querySelector(".execution-process--running")).not.toBeNull();
     expect(container.querySelector(".execution-process__title")).toHaveTextContent("正在生成回复");
-    expect(container.querySelector(".execution-process__live")).toBeVisible();
+    expect(container.querySelector(".waiting-indicator")).toBeVisible();
   });
 
   it("keeps native user waiting distinct from an idle operation timeout", () => {

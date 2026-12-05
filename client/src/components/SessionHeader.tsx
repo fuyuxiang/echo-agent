@@ -6,16 +6,6 @@ import { TopbarTitle } from "./TopbarTitle";
 import { TopbarActions, type TopbarActionsProps } from "./TopbarActions";
 
 export type WorkspaceTarget = "fileTree" | "changes" | "artifacts" | "browser" | "plan" | "subagents";
-export interface SessionWorkspaceSummary {
-  searchable: boolean;
-  hasContent: boolean;
-  changeCount: number;
-  hasPlan: boolean;
-  planCompleted: number;
-  planTotal: number;
-  subagentCount: number;
-  runningSubagents: number;
-}
 export interface SessionNavigationProps {
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
@@ -41,14 +31,14 @@ export function SessionNavigation({ sidebarCollapsed, onToggleSidebar, onNewTask
 }
 
 /** One non-scrolling session header. Domain state and workspace navigation stay in ChatView. */
-export function SessionHeader({ sessionId, title, onRename, actions, summary, activeView,
+export function SessionHeader({ sessionId, title, onRename, actions, searchable, activeView,
   onView, onCloseView, onToggleWorkspace, onFind, findOpen, navigation, leading, backgroundActions, historyDisabled, projectBreadcrumb,
 }: {
   sessionId: string;
   title: string;
   onRename?: (title: string) => Promise<void>;
   actions?: Omit<TopbarActionsProps, "sessionId" | "title">;
-  summary: SessionWorkspaceSummary;
+  searchable: boolean;
   activeView: string | null;
   onView: (view: WorkspaceTarget) => void;
   onCloseView: () => void;
@@ -107,13 +97,8 @@ export function SessionHeader({ sessionId, title, onRename, actions, summary, ac
     ) : <div className="session-header__identity" data-tauri-drag-region>{sessionTitle}</div>}
     <div ref={actionsRef} className="session-header__actions">
       {backgroundActions}
-      {summary.hasPlan && <button type="button" className="session-header__context"
-        aria-label={summary.planTotal ? `查看执行计划，已完成 ${summary.planCompleted}/${summary.planTotal} 步` : "查看执行计划"}
-        aria-expanded={activeView === "plan"} aria-controls="session-workspace" onClick={() => onView("plan")}>
-        {summary.planTotal ? `计划 ${summary.planCompleted}/${summary.planTotal}` : "执行计划"}
-      </button>}
       <TopbarActions key={sessionId} sessionId={sessionId} title={title} {...actions} historyDisabled={historyDisabled}
-        onFind={summary.searchable ? onFind : undefined} findOpen={findOpen} />
+        onFind={searchable ? onFind : undefined} findOpen={findOpen} />
       <button type="button" className="main-topbar__btn session-header__workspace-toggle"
         aria-label={activeView ? "收起工作区" : "展开工作区"} data-tip={activeView ? "收起工作区" : "展开工作区"}
         aria-expanded={Boolean(activeView)} aria-controls="session-workspace"

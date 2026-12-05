@@ -22,7 +22,7 @@ try {
     page.on("response", response => { if (response.status() >= 400) errors.push(`${response.status()}: ${response.url()}`); });
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?theme=${theme}`);
     const conversation = page.getByTestId("conversation");
-    const indicator = conversation.locator(".msg__loading-status .waiting-indicator");
+    const indicator = conversation.locator(".msg__loading .waiting-indicator");
     await indicator.waitFor();
     await page.evaluate(async () => Promise.all([...document.images].map(image => image.decode())));
     const response = await page.request.get(new URL("/app-icon.png", page.url()).href);

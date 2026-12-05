@@ -37,10 +37,8 @@ import { buildQuestionHistory, QuestionHistoryPopover } from "./QuestionHistoryP
 import { ConversationNavigator } from "./ConversationNavigator";
 import { buildConversationTurns } from "@/lib/conversation-navigation";
 import { FileChangesPanel } from "./FileChangesPanel";
-import { SubagentPanel, mergePanelItems } from "./SubagentPanel";
+import { SubagentPanel } from "./SubagentPanel";
 import { SessionHeader, type ProjectSessionBreadcrumb, type SessionNavigationProps, type WorkspaceTarget } from "./SessionHeader";
-import { aggregateFileChanges } from "@/lib/file-changes";
-import { deriveSubagents } from "@/lib/subagents";
 import { selectPermissionForSession, usePermissionStore } from "@/stores/permission-store";
 import { QueuePanel } from "./QueuePanel";
 import { useMessageQueueStore } from "@/stores/message-queue-store";
@@ -250,7 +248,7 @@ export function ChatView({
     }
   };
   const hasVisiblePlan = Boolean(plan && (plan.entries.length > 0 || planRevisionDirty) || planApproval?.sessionId === sessionId && planApproval);
-  const activePlanEntry = plan?.entries.find(entry => entry.status === "in_progress");
+  const currentStageTitle = useSessionStore(s => sessionId ? s.transcripts[sessionId]?.executionStageTitle : undefined);
   const traceLoadError = useKnowledgeStore(state => sessionId ? state.traceLoadErrors[sessionId] : undefined);
   const agentMode = useSessionStore((s) => s.agentMode);
   const control = useSessionStore((s) => s.control);
@@ -765,10 +763,6 @@ export function ChatView({
   const liveMap = useSubagentStore(s => sessionId ? s.bySession[sessionId] : undefined);
   const liveSubagents = useMemo(() => Object.values(liveMap ?? {}), [liveMap]);
   const conversationTurns = useMemo(() => buildConversationTurns(messages, questions, liveSubagents), [messages, questions, liveSubagents]);
-  const derivedSubagents = useMemo(() => deriveSubagents(messages), [messages]);
-  const changes = useMemo(() => aggregateFileChanges(messages), [messages]);
-  const collaboration = useMemo(() => mergePanelItems(liveSubagents, derivedSubagents), [liveSubagents, derivedSubagents]);
-  const subagentCount = collaboration.length;
   const searchable = messages.some(m => m.parts.some(p => p.kind === "text" && p.text.trim()));
   const hasContent = messages.some(m => m.parts.length > 0 || m.attachments?.length);
   const [undoableEmptySession, setUndoableEmptySession] = useState<string | null>(null);
@@ -809,7 +803,6 @@ export function ChatView({
     scrollRef,
     contentRef,
     following,
-    readingHistory,
     pauseFollowing,
     scrollToBottom,
   } = useStickToBottom({
@@ -1328,7 +1321,7 @@ export function ChatView({
                       continuationDisabled={continuationDisabled || replacingTurn}
                       continuationDisabledReason={continuationPending ? "正在创建新对话，请稍候" : continuationDisabled || replacingTurn ? "请等待当前执行和待处理操作结束后再继续" : undefined}
                       onReviewProcess={pauseFollowing}
-                      readingLiveProgress={readingHistory && isLastAssistant}
+                      currentStageTitle={m.id === streamingMessageId ? currentStageTitle ?? null : undefined}
                       runtimeError={isLastAssistant ? inlineRuntimeError : undefined}
                       suppressStoppedNotice={isLastAssistant && Boolean(taskFeedback)}
                       turnFeedback={m.id === feedbackTarget ? taskFeedback : undefined}
@@ -1392,11 +1385,7 @@ export function ChatView({
         onRewind: hasContent || undoableEmptySession === sessionId ? () => setHistoryAction("rewind") : undefined,
         onFork: hasContent && onForked ? () => { void startContinuation(); } : undefined,
       }} historyDisabled={historyDisabled || replacingTurn || continuationPending || retryBlocked}
-      summary={{ searchable, hasContent, changeCount: changes.totalFiles,
-        hasPlan: hasVisiblePlan, planCompleted: plan?.entries.filter(e => e.status === "completed").length ?? 0,
-        planTotal: plan?.entries.length ?? 0, subagentCount,
-        runningSubagents: collaboration.filter(a => a.status === "running" || a.status === "in_progress").length,
-      }} activeView={workspaceView} onView={openWorkspace} onCloseView={closeWorkspace}
+      searchable={searchable} activeView={workspaceView} onView={openWorkspace} onCloseView={closeWorkspace}
       onToggleWorkspace={() => {
         const last = sessionId ? lastWorkspaceViews.get(sessionId) : undefined;
         transitionWorkspace(workspaceViewRef.current ? null : last === "tool" && !activeTool ? "artifacts" : last ?? "artifacts");
@@ -1489,10 +1478,6 @@ export function ChatView({
         </div>
         <div className="chatview__footer" ref={trayAttentionRef}>
           {sessionId && <SessionInteractionNotice sessionId={sessionId} />}
-          {streaming && !control && !planOpen && !awaitingPlan && activePlanEntry && <div className="chatview__plan-summary">
-            <span title={activePlanEntry.content}>正在执行 · {activePlanEntry.content}</span>
-            <button type="button" className="btn btn--ghost" onClick={() => openWorkspace("plan")}>查看计划</button>
-          </div>}
           {/* Inline permission / question cards: session-scoped, never block sidebar. */}
           {attentionItems.length > 1 && <div className="chatview__attention-tabs" role="group" aria-label="待处理事项">
             {attentionItems.map(item => <button type="button" key={item.kind}
@@ -1510,7 +1495,7 @@ export function ChatView({
           </div>
           {awaitingPlan && <div className="chatview__attention-item" hidden={selectedAttention !== "plan"}>
             <div className="yield-banner" role="status"><span>待确认计划</span><button type="button" className="btn btn--ghost"
-              onClick={() => { if (!planOpen) openWorkspace("plan"); }}>查看计划</button></div>
+              onClick={() => { if (!planOpen) openWorkspace("plan"); }}>审阅计划</button></div>
           </div>}
           {/* 消息队列(对齐 EchoAgent message-queue):流式时可继续排队 prompt。
               非流式时面板为空(QueuePanel 内部 queue.length===0 直接 return null)。 */}

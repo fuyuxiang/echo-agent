@@ -8,8 +8,6 @@ export function ComputerExecutionDetails({ status }: { status: AutomationStatus 
   if (!task?.scope) return null;
   return <div className="execution-process__computer-context" aria-label="应用操作情况" data-phase={task.phase}>
     <p>{target ? `当前应用：${target}` : `操作范围：${task.scope}`}</p>
-    {task.outcome && <p>{task.outcome}</p>}
-    {status.execution?.inputConflictDetection === false &&
-      <p className="execution-process__hint">系统输入监测尚不可用，请检查系统授权后重试。</p>}
+    {task.phase === "completed" && task.outcome && <p>{task.outcome}</p>}
   </div>;
 }

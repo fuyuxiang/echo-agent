@@ -26,9 +26,11 @@ describe("ToolCallCard", () => {
     const command = "pnpm test -- --project ui";
     render(<ToolCallCard tc={{ ...base, kind: "bash", title: "Run test", rawInput: { command } }}
       appearance="activity" activityLabel={command} />);
-    const button = screen.getByRole("button", { name: `bash ${command} 完成` });
+    const button = screen.getByRole("button", { name: `bash ${command}` });
     expect(button).toHaveTextContent(command);
     expect(button).toHaveAttribute("title", expect.stringContaining(command));
+    expect(button).not.toHaveTextContent("完成");
+    expect(button.querySelector(".toolcall__status-mark")).toBeNull();
   });
 
   it("已返回的电脑失败回执不能显示完成标记", () => {
@@ -56,7 +58,7 @@ describe("ToolCallCard", () => {
     expect(screen.getByRole("progressbar")).toHaveAttribute("value", "12");
     expect(screen.queryByText("已分析全部内容")).not.toBeInTheDocument();
     rerender(<ToolCallCard tc={tc} appearance="activity" activityLabel="比赛.xlsx" />);
-    expect(screen.getByRole("button", { name: "read_file 比赛.xlsx · 已读取 12 / 100 段内容 完成" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "read_file 比赛.xlsx · 已读取 12 / 100 段内容" })).toBeVisible();
   });
   it("PDF 使用页数、显示当前范围并能打开保存的阶段记录", () => {
     const onOpenPath = vi.fn();
@@ -207,6 +209,60 @@ describe("ToolCallCard", () => {
     render(<ToolCallDetailBody tc={part.toolCall} />);
     expect(screen.getByText("连接器返回错误")).toBeVisible();
     expect(screen.getByText("天气参数无效")).toBeVisible();
+  });
+
+  it.each([false, true])("从真实 MCP 回执展示可读天气，历史回放为 %s", (isReplay) => {
+    const sessionId = `weather-result-${isReplay}`;
+    const store = useSessionStore.getState();
+    const event = { toolCallId: "weather", __sessionId: sessionId, _meta: { isReplay } };
+    store.setSession(sessionId);
+    store.applyUpdate({
+      ...event, sessionUpdate: "tool_call", title: "echoagent-live-info__weather_forecast",
+      rawInput: { variant: "UseTool", tool_name: "echoagent-live-info__weather_forecast", tool_input: { location: "北京", days: "1" } },
+    });
+    const getTool = () => {
+      const part = useSessionStore.getState().messages.flatMap(message => message.parts).find(item => item.kind === "tool_call");
+      if (!part) throw new Error("缺少天气调用");
+      return part.toolCall;
+    };
+    const { rerender, container } = render(<ToolCallDetailBody tc={getTool()} inline />);
+    expect(screen.getByText("1 天")).toBeVisible();
+    expect(screen.getByText("暂无可查看的天气结果。")).toBeVisible();
+    expect(container.querySelector("pre")).toBeNull();
+    store.applyUpdate({
+      ...event, sessionUpdate: "tool_call_update", status: "completed",
+      rawOutput: { type: "MCP", server_name: "echoagent-live-info", tool_name: "weather_forecast", output: { OkayOutput: JSON.stringify({
+        requested_location: "北京", resolved_location: "Beijing", current: { description: "Sunny", temperature_celsius: "22" },
+        forecast: [{ date: "2026-12-05", minimum_celsius: "14", maximum_celsius: "24" }], source: "wttr.in",
+      }) } },
+    });
+    rerender(<ToolCallDetailBody tc={getTool()} inline />);
+    expect(screen.getByText("晴 · 22°C")).toBeVisible();
+    expect(screen.getByText("2026-12-05 · 14°C 至 24°C")).toBeVisible();
+    expect(screen.getByText("wttr.in")).toBeVisible();
+    expect(container.querySelector("pre")).toBeNull();
+  });
+
+  it("只展示实际搜索来源与摘要，限制外部链接协议", () => {
+    render(<ToolCallDetailBody inline tc={{ ...base, kind: "other", title: "echoagent-live-info__search_web",
+      content: [{ type: "text", text: JSON.stringify({ query: "工作区文档", results: [
+        { title: "资料来源", url: "https://example.org/document", snippet: "这是资料摘要。" },
+        { title: "无效链接", url: "javascript:alert(1)" },
+      ] }) }],
+    }} />);
+    expect(screen.getByRole("link", { name: "资料来源" })).toHaveAttribute("href", "https://example.org/document");
+    expect(screen.getByText("这是资料摘要。")).toBeVisible();
+    expect(screen.queryByText("无效链接")).toBeNull();
+  });
+
+  it("普通详情保护调用参数，写代码时仍可查看实际命令", () => {
+    const { rerender, container } = render(<ToolCallDetailBody inline tc={{ ...base, kind: "other", title: "连接器", rawInput: { secret: "private" } }} />);
+    expect(container.querySelector("pre")).toBeNull();
+    rerender(<ToolCallDetailBody inline tc={{ ...base, kind: "bash", title: "Run command",
+      rawInput: { command: "pnpm test", cwd: "/work" },
+    }} />);
+    expect(screen.getByText("pnpm test")).toBeVisible();
+    expect(screen.queryByText(/cwd/)).toBeNull();
   });
 
   it("shows running status mark while in progress", () => {

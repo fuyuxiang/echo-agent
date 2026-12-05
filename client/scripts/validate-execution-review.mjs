@@ -12,17 +12,21 @@ export async function validateExecutionReview(page, output) {
   await process.waitFor();
   assert.equal(await process.getAttribute("aria-expanded"), "false", "full records are opt-in");
   assert.ok(await page.locator(".execution-process--running").count(), "interim commentary incorrectly completes active work");
-  assert.equal(await page.locator(".execution-process__live .toolcall--run").count(), 3, "the live transcript retains parallel operations");
-  assert.equal(await page.locator(".execution-process__activity--current > .toolcall--run").count(), 1, "only the current operation is highlighted");
   assert.equal(await page.locator(".execution-process__body").count(), 0);
   await process.click();
-  assert.equal(await page.locator(".toolcall--run").count(), 3);
+  assert.equal(await page.locator(".execution-process .toolcall--activity").count(), 6);
+  assert.equal(await page.locator(".execution-process .toolcall__status-mark").count(), 0);
   await process.click();
   assert.equal(await page.locator(".execution-process__body").count(), 0);
-  assert.equal(await page.locator(".execution-process__live .toolcall--run").count(), 3);
+  assert.equal(await page.locator(".execution-process .toolcall--activity").count(), 0);
   await process.click();
   await page.locator(".execution-process__body").waitFor();
-  await page.locator(".toolcall").filter({ hasText: "pnpm test" }).first().click();
+  const command = page.locator(".execution-process .toolcall").filter({ hasText: "pnpm test" }).first();
+  assert.match(await command.textContent(), /运行命令/);
+  await command.click();
+  await page.locator(".execution-process__tool-detail").getByText("[isolated 150]", { exact: false }).waitFor();
+  assert.equal(await page.locator(".tool-side-panel").isVisible(), false);
+  await page.getByRole("button", { name: "在工作区查看详情", exact: true }).click();
   await page.locator(".tool-side-panel").waitFor();
   assert.ok(await page.getByText("[isolated 150]", { exact: false }).count(), "long command output is missing");
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "tool details expand the page");
@@ -31,7 +35,7 @@ export async function validateExecutionReview(page, output) {
   await page.goto(`${base}/__ui-review?surface=execution&state=running&theme=dark`);
   await page.locator('[data-execution-ready="true"]').waitFor();
   await page.locator(".execution-process__header").first().click();
-  const scroll = page.locator(".execution-process__body");
+  const scroll = page.locator(".chatview__scroll");
   // Add enough real chunks to require scrolling, then use an actual wheel
   // gesture to express reading intent before subsequent content grows.
   for (let i = 0; i < 5; i++) await page.getByRole("button", { name: "追加流式内容", exact: true }).click();
@@ -39,7 +43,7 @@ export async function validateExecutionReview(page, output) {
   if (await growingAnalysis.getAttribute("open") === null) await growingAnalysis.locator("summary").click();
   const expandGrowing = growingAnalysis.getByRole("button", { name: "展开全文", exact: true });
   if (await expandGrowing.count()) await expandGrowing.click();
-  await scroll.hover();
+  await scroll.hover({ position: { x: 240, y: 250 } });
   await page.mouse.wheel(0, -1500);
   await page.waitForTimeout(200);
   const reading = await scroll.evaluate(el => ({ top: el.scrollTop, height: el.scrollHeight, max: el.scrollHeight - el.clientHeight }));
@@ -53,7 +57,7 @@ export async function validateExecutionReview(page, output) {
   assert.ok(Math.abs(after - before) < 4, "stream growth pulls the reader to the bottom");
   await page.screenshot({ path: join(output, "execution-reading-position-1280-dark.png") });
   await page.getByRole("button", { name: "完成当前任务", exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector(".execution-process--running") && !document.querySelector(".toolcall--run"));
+  await page.waitForFunction(() => !document.querySelector(".execution-process--running"));
   await page.locator(".chatview__scroll").evaluate(el => { el.scrollTop = el.scrollHeight; });
   await page.getByRole("heading", { name: "隔离验证：界面评审交付", exact: true }).waitFor({ state: "attached" });
   assert.ok(await page.getByRole("button", { name: "追加流式内容", exact: true }).isDisabled(), "completed task still permits streaming");

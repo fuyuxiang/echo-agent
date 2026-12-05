@@ -1,8 +1,10 @@
 import { toolExecutionState, type ToolExecutionState } from "@/lib/tool-execution-state";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CircleAlert } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import type { ToolCallView } from "@/stores/session-store";
 import { documentProgressCount, documentProgressLabel } from "@/lib/document-progress";
+import { executionActivityLabel, executionToolInput } from "@/lib/execution-activity";
+import { formatWeatherResult, formatWebSearchResult } from "@/lib/live-info-tool-output";
 import { isOfficeCreateTool, officeInputFromToolCall, officeReceiptFromToolCall } from "@/lib/document-export";
 import type { DiffContent, CommandOutputContent, ImageToolContent, TextContent } from "@/lib/types";
 import { checkCommandRisk, riskLabel } from "@/lib/command-risk";
@@ -22,13 +24,13 @@ type ToolCallCardProps = {
   tc: ToolCallView;
   /** Open the right-side detail drawer (Phase 2). */
   onOpen?: (tc: ToolCallView) => void;
-  showStatusLabel?: boolean;
   /** The owning turn has ended; an absent tool receipt is not a live operation. */
   executionEnded?: boolean;
   appearance?: "record" | "activity";
   activityLabel?: string;
   activityKind?: string;
   activityIcon?: ReactNode;
+  activityDisclosure?: { expanded: boolean; controls: string };
   executionState?: ToolExecutionState;
 };
 
@@ -55,21 +57,30 @@ function toolImageSource(image: ImageToolContent): string | null {
 /**
  * Compact inline tool-call row (Phase 1 — EchoAgent `unknown-tool-compact`).
  *
- * Always one line in the transcript: kind + short title + status.
- * Details (command/diff/output) open in the side drawer via `onOpen`.
+ * Activity rows show the action and any result summary. Tool details open
+ * through `onOpen`, independently of the row's presentation.
  */
-export function ToolCallCard({ tc, onOpen, showStatusLabel = false, executionEnded = false,
-  appearance = "record", activityLabel, activityKind, activityIcon, executionState }: ToolCallCardProps) {
+export function ToolCallCard({ tc, onOpen, executionEnded = false,
+  appearance = "record", activityLabel, activityKind, activityIcon, activityDisclosure, executionState }: ToolCallCardProps) {
+  const isActivity = appearance === "activity";
+  const disclosure = activityDisclosure && {
+    "aria-expanded": activityDisclosure.expanded,
+    "aria-controls": activityDisclosure.expanded ? activityDisclosure.controls : undefined,
+  };
+  const chevron = activityDisclosure && <ChevronDown className="toolcall__activity-chevron" size={13} aria-hidden="true" />;
   if (isSilentOrganizationSkip(tc)) return (
-    <button type="button" className="toolcall toolcall--compact" data-tool-call-id={tc.toolCallId} onClick={() => onOpen?.(tc)}
-      title="本轮组织知识检索不可用，回答未包含该来源。点击查看原因；可在组织页面重新连接。">
-      <span className="toolcall__kind">知识来源</span>
-      <span className="toolcall__title">本轮未使用组织知识 · 查看原因</span>
+    <button type="button" className={`toolcall toolcall--compact${isActivity ? " toolcall--activity" : ""}`}
+      data-tool-call-id={tc.toolCallId} onClick={() => onOpen?.(tc)}
+      {...disclosure}
+      title={isActivity ? "本轮未使用组织知识，点击查看原因" : "本轮组织知识检索不可用，回答未包含该来源。点击查看原因；可在组织页面重新连接。"}>
+      {isActivity ? <span className="toolcall__activity-icon" aria-hidden="true">{activityIcon}</span>
+        : <span className="toolcall__kind">知识来源</span>}
+      <span className="toolcall__title">{isActivity ? "本轮未使用组织知识" : "本轮未使用组织知识 · 查看原因"}</span>
+      {chevron}
     </button>
   );
 
   const { state, label: statusLabel } = executionState ?? toolExecutionState(tc, executionEnded);
-  const compactActivity = appearance === "activity" && !showStatusLabel;
   const pendingResult = state === "pending";
   const statusCls = pendingResult ? "toolcall--pending" :
     state === "completed"
@@ -105,19 +116,21 @@ export function ToolCallCard({ tc, onOpen, showStatusLabel = false, executionEnd
   const summary = tc.documentProgress ? documentProgressLabel(tc.documentProgress)
     : officeTool ? shortTitle : specialized ? summarizeTool(tc, renderer) : shortTitle;
   const visibleTitle = tc.documentProgress?.source ?? (officeTool ? summary : activityLabel ?? summary);
-  const accessibleTitle = appearance === "activity" && !tc.documentProgress ? visibleTitle : summary;
-  const accessibleKind = officeTool ? "办公文档" : renderer === "browser" ? "网页操作" : tc.kind;
+  const accessibleTitle = isActivity && !tc.documentProgress ? visibleTitle : summary;
+  const accessibleKind = activityKind ?? (officeTool ? "办公文档" : renderer === "browser" ? "网页操作" : tc.kind);
+  const detailTitle = isActivity || renderer === "browser" ? accessibleTitle : officeTool ? officeTitle : tc.title;
 
   return (
     <button
       type="button"
-      className={`toolcall toolcall--compact ${statusCls}${appearance === "activity" ? " toolcall--activity" : ""}`}
+      className={`toolcall toolcall--compact ${isActivity ? "toolcall--activity" : statusCls}`}
       data-tool-call-id={tc.toolCallId}
       onClick={() => onOpen?.(tc)}
-      title={`${accessibleKind}: ${appearance === "activity" || renderer === "browser" ? accessibleTitle : officeTool ? officeTitle : tc.title}（${statusLabel}，点击查看详情）`}
-      aria-label={`${accessibleKind} ${accessibleTitle} ${statusLabel}`}
+      {...disclosure}
+      title={`${accessibleKind}: ${detailTitle}（${isActivity ? "" : `${statusLabel}，`}点击查看详情）`}
+      aria-label={isActivity ? `${accessibleKind} ${accessibleTitle}` : `${accessibleKind} ${accessibleTitle} ${statusLabel}`}
     >
-      {appearance === "activity"
+      {isActivity
         ? <span className="toolcall__activity-icon" aria-hidden="true">{activityIcon}</span>
         : <span className="toolcall__kind">{kindLabel}</span>}
       {activityKind && <span className="toolcall__activity-kind" aria-hidden="true">{activityKind}</span>}
@@ -125,10 +138,10 @@ export function ToolCallCard({ tc, onOpen, showStatusLabel = false, executionEnd
       {tc.documentProgress && <span className="toolcall__document-count" aria-hidden="true">
         {documentProgressCount(tc.documentProgress)}
       </span>}
-      {(showStatusLabel || compactActivity && pendingResult) && <span className="toolcall__status-label" aria-hidden="true">{statusLabel}</span>}
-      {(!compactActivity || state === "completed" || state === "failed") &&
+      {chevron}
+      {!isActivity &&
         <span className={"toolcall__status-mark toolcall__status-mark--" + state} aria-hidden="true">
-          {compactActivity && state === "failed" ? <CircleAlert size={13} strokeWidth={1.7} /> : statusMark}
+          {statusMark}
         </span>}
     </button>
   );
@@ -176,11 +189,13 @@ function shortenTitle(title: string, kind: string): string {
 export function ToolCallDetailBody({
   tc,
   onOpenPath,
+  inline = false,
   executionEnded = false,
   executionState,
 }: {
   tc: ToolCallView;
   onOpenPath?: (path: string) => void;
+  inline?: boolean;
   executionEnded?: boolean;
   executionState?: ToolExecutionState;
 }) {
@@ -190,7 +205,7 @@ export function ToolCallDetailBody({
     | CommandOutputContent
     | undefined;
   const images = tc.content.filter((c) => c.type === "image") as ImageToolContent[];
-  const texts = tc.content.filter((c): c is TextContent => c.type === "text");
+  const texts = tc.content.filter((c): c is TextContent => c.type === "text" && Boolean(c.text.trim()));
   const mcpError = tc.status === "failed" ? tc.mcpError : undefined;
   const officeTool = isOfficeCreateTool(tc);
   const officeReceipt = officeReceiptFromToolCall(tc);
@@ -205,16 +220,26 @@ export function ToolCallDetailBody({
   const personalResult = renderer === "personal-knowledge"
     ? parseOrganizationResult(texts[0]?.text)
     : null;
+  const commandInput = inline && renderer === "command" && !cmd ? executionActivityLabel(tc) : undefined;
+  if (inline && renderer === "weather") return <WeatherExecutionDetail tc={tc} resultText={texts[0]?.text} />;
+  const searchResult = inline && renderer === "search" && tc.status !== "failed" && texts[0]
+    ? formatWebSearchResult(texts[0].text) : undefined;
+  const technicalText = ["read", "edit", "command"].includes(renderer);
+  const visibleTexts = inline && !technicalText ? texts.filter(t => !isStructuredText(t.text)) : texts;
+  const hasResult = Boolean(officeReceipt || tc.documentProgress || diff || cmd || commandInput || images.length
+    || organizationResult || personalResult || searchResult || visibleTexts.length || mcpError);
 
   return (
     <div className="tool-detail">
-      <div className="tool-detail__meta">
-        <span className="toolcall__kind">{officeTool ? "文档" : renderer === "knowledge" ? "知识检索" : renderer === "personal-knowledge" ? "个人知识" : prettyKind(tc.kind)}</span>
-        <span className={"tool-detail__status tool-detail__status--" + state}>
-          {statusLabel === "完成" ? "已完成" : statusLabel}
-        </span>
-      </div>
-      <h3 className="tool-detail__title">{officeTool ? "生成办公文档" : renderer === "knowledge" ? "组织知识" : renderer === "personal-knowledge" ? "个人知识库" : tc.title}</h3>
+      {!inline && <>
+        <div className="tool-detail__meta">
+          <span className="toolcall__kind">{officeTool ? "文档" : renderer === "knowledge" ? "知识检索" : renderer === "personal-knowledge" ? "个人知识" : prettyKind(tc.kind)}</span>
+          <span className={"tool-detail__status tool-detail__status--" + state}>
+            {statusLabel === "完成" ? "已完成" : statusLabel}
+          </span>
+        </div>
+        <h3 className="tool-detail__title">{officeTool ? "生成办公文档" : renderer === "knowledge" ? "组织知识" : renderer === "personal-knowledge" ? "个人知识库" : tc.title}</h3>
+      </>}
       {mcpError && !texts.some((entry) => entry.text.trim() === mcpError) && (
         <pre className="toolcall__text">{mcpError}</pre>
       )}
@@ -254,7 +279,7 @@ export function ToolCallDetailBody({
       )}
       {cmd && (
         <div className="toolcall__cmd">
-          {cmd.command && <CommandRiskBadge command={cmd.command} />}
+          {!inline && cmd.command && <CommandRiskBadge command={cmd.command} />}
           {cmd.command && (
             <pre className="toolcall__cmd-line">
               <span className="toolcall__prompt">$</span>
@@ -264,6 +289,7 @@ export function ToolCallDetailBody({
           {cmd.output && <pre className="toolcall__output">{cmd.output}</pre>}
         </div>
       )}
+      {commandInput && <pre className="toolcall__cmd-line">{commandInput}</pre>}
       {images.length > 0 && (
         <div className="toolcall__images">
           {images.map((img, i) => {
@@ -286,23 +312,64 @@ export function ToolCallDetailBody({
       )}
       {organizationResult && <OrganizationKnowledgeResult value={organizationResult} accountId={texts[0]?.organizationAccountId} />}
       {personalResult && <PersonalKnowledgeResult value={personalResult} onOpenPath={onOpenPath} />}
-      {!officeReceipt && !organizationResult && !personalResult && texts.map((t, i) => (
+      {searchResult && <div className="tool-detail__search-results">
+        {searchResult.query && <p>搜索「{searchResult.query}」</p>}
+        {searchResult.sources.length > 0 ? <ul>{searchResult.sources.map(({ title, href, host, snippet }, index) => <li key={`${href}:${index}`}>
+          <a href={href} target="_blank" rel="noopener noreferrer">{title}</a>
+          <small>{host}</small>
+          {snippet && <p>{snippet}</p>}
+        </li>)}</ul> : <p>未找到可查看的来源。</p>}
+      </div>}
+      {!officeReceipt && !organizationResult && !personalResult && !searchResult && visibleTexts.map((t, i) => (
         <pre key={i} className="toolcall__text">
           {t.text}
         </pre>
       ))}
-      {!officeTool && !diff && !cmd && images.length === 0 && texts.length === 0 && tc.rawInput != null && (
+      {!inline && !officeTool && !diff && !cmd && images.length === 0 && texts.length === 0 && tc.rawInput != null && (
         <pre className="toolcall__text toolcall__raw-input">
           {typeof tc.rawInput === "string"
             ? tc.rawInput
             : JSON.stringify(tc.rawInput, null, 2)}
         </pre>
       )}
-      {!mcpError && !diff && !cmd && images.length === 0 && texts.length === 0 && tc.rawInput == null && (
-        <p className="tool-detail__empty">暂无详细输出</p>
+      {!hasResult && (inline || tc.rawInput == null) && (
+        <p className="tool-detail__empty">{inline && texts.length ? "此操作没有可直接展示的内容。"
+          : inline ? "暂无可查看的结果。" : "暂无详细输出"}</p>
       )}
     </div>
   );
+}
+
+function isStructuredText(text: string): boolean {
+  return /^\s*(?:\{\s*["}]|\[\s*[{"\]])/.test(text);
+}
+
+function WeatherExecutionDetail({ tc, resultText }: { tc: ToolCallView; resultText?: string }) {
+  const input = executionToolInput(tc);
+  const location = typeof input?.location === "string" ? input.location.trim().slice(0, 100) : "";
+  const days = input?.days;
+  const range = days === 1 || days === "1" ? "1 天"
+    : days === 2 || days === "2" ? "2 天" : days === 3 || days === "3" ? "3 天" : undefined;
+  const result = tc.status !== "failed" && resultText ? formatWeatherResult(resultText) : undefined;
+  const plainResult = tc.status !== "failed" && resultText && !isStructuredText(resultText)
+    ? resultText : undefined;
+  const place = location || result?.location;
+  return <div className="tool-detail tool-detail--weather">
+    <dl className="tool-detail__weather-data">
+      {place && <><dt>地点</dt><dd>{place}</dd></>}
+      {result?.location && location && result.location !== location && <><dt>预报地点</dt><dd>{result.location}</dd></>}
+      {range && <><dt>预报范围</dt><dd>{range}</dd></>}
+      {result?.current && <><dt>当前天气</dt><dd>{result.current}</dd></>}
+      {!!result?.forecasts.length && <><dt>每日预报</dt><dd><ul>
+        {result.forecasts.map(day => <li key={day}>{day}</li>)}
+      </ul></dd></>}
+      {result?.source && <><dt>来源</dt><dd>{result.source}</dd></>}
+    </dl>
+    {plainResult && <p>{plainResult}</p>}
+    {!plainResult && !result && <p className="tool-detail__empty">
+      {tc.status === "failed" ? "没有查到天气数据。" : "暂无可查看的天气结果。"}
+    </p>}
+  </div>;
 }
 
 function isKnowledgeContextResult(value: Record<string, unknown>): boolean {

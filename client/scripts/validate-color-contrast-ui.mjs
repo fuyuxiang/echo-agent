@@ -145,7 +145,7 @@ try {
       }
       if (surface === "conversation" && process.argv.includes("--plan-review")) {
         assert.equal(await page.locator(".queue-row--paused").count(),1,"The review must seed its paused message before approval");
-        await page.getByRole("button",{name:"查看计划",exact:true}).click();
+        await page.getByRole("button",{name:"审阅计划",exact:true}).click();
         await page.getByRole("group",{name:"计划审批",exact:true}).getByRole("button",{name:"批准执行",exact:true}).click();
         await page.getByRole("group",{name:"计划审批",exact:true}).waitFor({state:"hidden"});
         const workspace = page.getByRole("complementary", { name: "工作区面板", exact: true });

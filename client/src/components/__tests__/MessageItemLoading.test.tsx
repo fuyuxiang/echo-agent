@@ -18,7 +18,7 @@ const row = (message = waiting, streaming = true, sessionId = "waiting-session")
   <ThemeProvider><MessageItem message={message} streaming={streaming} sessionId={sessionId} /></ThemeProvider>
 );
 
-describe("waiting companion lifecycle", () => {
+describe("会话等待状态", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -30,16 +30,18 @@ describe("waiting companion lifecycle", () => {
     useKnowledgeStore.setState({turnTraces:{},retrievals:{}});
   });
 
-  it.each(outputCases)("%s开始后立即收起提示，后续不会重新出现", (_label, part) => {
+  it.each(outputCases)("%s开始后切换为一个当前动作，计时接续本轮用时", (_label, part) => {
     const view = render(row());
     act(() => vi.advanceTimersByTime(3_000));
-    expect(view.container.querySelector(".msg__loading-tip")).not.toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("正在等待模型响应");
     view.rerender(row({...waiting,parts:[part]}));
     expect(view.container.querySelector(".msg__loading")).toBeNull();
     if (part.kind === "text") expect(screen.getByText(part.text)).toBeVisible();
     else expect(view.container.querySelector(".execution-process--running")).not.toBeNull();
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(view.container.querySelectorAll(".waiting-indicator")).toHaveLength(1);
     act(() => vi.advanceTimersByTime(30_000));
-    expect(view.container.querySelector(".msg__loading-tip")).toBeNull();
+    expect(screen.getByText("已用时 33 秒")).toBeVisible();
   });
 
   it.each(["暂停", "完成", "错误"])("%s后停止等待提示", state => {
@@ -49,35 +51,37 @@ describe("waiting companion lifecycle", () => {
     view.rerender(row(message, false));
     act(() => vi.advanceTimersByTime(30_000));
     expect(view.container.querySelector(".msg__loading")).toBeNull();
-    if (state === "错误") expect(screen.getByRole("button",{name:/ · (展开|查看|收起)过程$/})).toBeVisible();
+    if (state === "错误") {
+      expect(screen.getByRole("alert")).toHaveTextContent("本轮未能继续");
+      expect(screen.queryByRole("button", { name: /查看过程$/ })).toBeNull();
+    }
   });
 
-  it("知识检索开始后显示真实进度，停止显示模型等待和趣味提示", () => {
+  it("知识检索开始后显示实际进度", () => {
     const view = render(row());
     act(() => vi.advanceTimersByTime(3_000));
     act(() => useKnowledgeStore.getState().setRetrieval("waiting-session",{state:"searching"},"waiting-prompt"));
     expect(view.container.querySelector(".msg__loading")).toBeNull();
-    expect(screen.getByRole("button",{name:/正在检索个人知识库/})).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("正在检索个人知识库");
+    expect(screen.queryByRole("button", { name: /展开过程$/ })).toBeNull();
   });
 
-  it.each(["message", "session"])("切换 %s 时不继承上一轮提示和等待时间", scope => {
+  it.each(["message", "session"])("切换 %s 时使用新一轮的起始时间", scope => {
     const view = render(row());
     act(() => vi.advanceTimersByTime(15_000));
-    expect(view.container.querySelector(".msg__loading-tip")).not.toBeNull();
+    expect(screen.getByText("已用时 15 秒")).toBeVisible();
     const next = {...waiting,id:scope === "message" ? "next-message" : waiting.id,startedAt:Date.now()};
     view.rerender(row(next,true,scope === "session" ? "next-session" : "waiting-session"));
-    expect(view.container.querySelector(".msg__loading-tip")).toBeNull();
     expect(screen.getByText("正在请求模型")).toBeVisible();
-    act(() => vi.advanceTimersByTime(2_999));
-    expect(view.container.querySelector(".msg__loading-tip")).toBeNull();
-    act(() => vi.advanceTimersByTime(1));
-    expect(view.container.querySelector(".msg__loading-tip")).not.toBeNull();
+    expect(screen.getByText("已用时 0 秒")).toBeVisible();
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(screen.getByText("已用时 3 秒")).toBeVisible();
   });
 
-  it("长时间没有首个事件时明确说明尚未收到模型输出", () => {
+  it("长时间没有首个事件时继续显示真实等待和用时", () => {
     render(row());
     act(() => vi.advanceTimersByTime(30_000));
-    expect(screen.getByText("尚未收到模型输出，可继续等待，或停止本次执行。")).toBeVisible();
+    expect(screen.getByText("已用时 30 秒")).toBeVisible();
     expect(screen.getByRole("status")).toHaveTextContent("正在等待模型响应");
   });
 
@@ -87,7 +91,7 @@ describe("waiting companion lifecycle", () => {
     expect(view.container.querySelector(".msg__loading")).toBeNull();
   });
 
-  it("等待用户决定或取消执行时停止陪伴提示，保留实际工具进度", () => {
+  it("等待用户决定或取消执行时保留实际工具进度", () => {
     const view = render(<ThemeProvider><MessageItem message={waiting} streaming waitingForModel={false} /></ThemeProvider>);
     act(() => vi.advanceTimersByTime(30_000));
     expect(view.container.querySelector(".msg__loading")).toBeNull();
@@ -95,10 +99,11 @@ describe("waiting companion lifecycle", () => {
     expect(view.container.querySelector(".execution-process--running")).not.toBeNull();
   });
 
-  it("初次等待只显示状态圆点，等待用户、出错和完成时退出", () => {
+  it("初次等待显示动效、状态与用时，等待用户、出错和完成时退出", () => {
     const renderMessage = (props = {}) => <ThemeProvider><MessageItem message={waiting} streaming {...props} /></ThemeProvider>;
     const view = render(renderMessage());
-    expect(view.container.querySelector(".msg__loading-status .waiting-indicator")).toHaveAttribute("aria-hidden", "true");
+    expect(view.container.querySelector(".msg__loading .waiting-indicator")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByText("已用时 0 秒")).toBeVisible();
     expect(view.container.querySelector('img[src="/app-icon.png"]')).toBeNull();
     expect(view.container.querySelector(".msg__header")).toBeNull();
     for (const props of [

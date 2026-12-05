@@ -10,16 +10,17 @@ const failed: ChatMessage = { id: "delivery", role: "assistant", complete: true,
 ] };
 
 describe("compact process and actionable result notices", () => {
-  it("默认入口中性且只显示耗时，失败计数和原始原因仅展开可见", () => {
-    const { container } = render(<ThemeProvider><MessageItem message={failed} streaming={false} /></ThemeProvider>);
+  it("入口只显示用时，展开记录时操作卡仍是唯一的失败提示", () => {
+    render(<ThemeProvider><MessageItem message={failed} streaming={false} /></ThemeProvider>);
     const header = screen.getByRole("button", { name: / · (展开|查看|收起)过程$/ });
     expect(header).toHaveAccessibleName(/6 分 15 秒/);
     expect(header).not.toHaveTextContent(/项操作|部分|失败/);
     expect(header).toHaveAttribute("aria-expanded", "false");
-    expect(container.querySelector(".execution-process__outcome-detail")).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent("文件上传失败");
     fireEvent.click(header);
-    expect(screen.getByText(/1 项失败操作尚未确认恢复/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "upload_file 上传报告" })).toBeVisible();
+    expect(screen.queryByText(/1 项失败操作尚未确认恢复/)).toBeNull();
+    expect(screen.getAllByText("文件上传失败")).toHaveLength(1);
   });
   it("纯查询的中间异常不干扰答案，失败记录仍保留", () => {
     render(<ThemeProvider><MessageItem message={{ ...failed, parts: [
