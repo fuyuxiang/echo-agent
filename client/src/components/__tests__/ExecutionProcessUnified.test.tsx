@@ -50,13 +50,14 @@ describe("unified compact process presentation", () => {
   it("keeps the unique plan name when completion or native context replaces the overview title", () => {
     const parts: MessagePart[] = [{ ...thought, stageTitle: "核对资料" }];
     const view = (active: boolean, automationStatus?: AutomationStatus) => <ThemeProvider><ExecutionProcess
-      active={active} parts={parts} automationStatus={automationStatus} stopReason={active ? undefined : "end_turn"} /></ThemeProvider>;
+      active={active} parts={parts} automationStatus={automationStatus} /></ThemeProvider>;
     const { container, rerender } = render(view(true));
     fireEvent.click(screen.getByRole("button", { name: /展开过程$/ }));
     expect(screen.getAllByText("核对资料")).toHaveLength(1);
     rerender(view(false));
     expect(screen.getByRole("heading", { name: "核对资料" })).toBeVisible();
-    expect(container.querySelector(".execution-process__title")).toHaveTextContent("本次处理已结束");
+    expect(container.querySelector(".execution-process__title")).toBeNull();
+    expect(screen.getByRole("button", { name: "收起过程" })).toHaveTextContent("执行记录");
     rerender(view(true, status("computer_use")));
     fireEvent.click(screen.getByRole("button", { name: /展开过程$/ }));
     expect(screen.getByRole("heading", { name: "核对资料" })).toBeVisible();
@@ -96,10 +97,11 @@ describe("unified compact process presentation", () => {
 
   it.each(["browser_use", "computer_use"] as const)("shows pending verification consistently for %s without claiming completion", mode => {
     const automation = status(mode);
-    automation.task = { ...automation.task!, phase: "result_unknown", authorized: false };
+    automation.task = { ...automation.task!, phase: "result_unknown" };
     const { container } = render(<ThemeProvider><ExecutionProcess parts={[nativeTool(mode)]} active={false} automationStatus={automation} /></ThemeProvider>);
     expect(container.querySelector(".execution-process--attention")).not.toBeNull();
-    expect(screen.getByRole("status")).toHaveTextContent("操作结果尚未确认");
+    expect(screen.getByRole("status")).toHaveTextContent("请先核对操作结果");
+    expect(container.querySelector(".waiting-indicator")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /查看过程$/ }));
     expect(screen.getByRole("button", { name: `${mode === "browser_use" ? "网页操作 读取网页" : "other 读取应用界面"}` })).toBeVisible();
     expect(container.querySelector(".toolcall--ok, .toolcall--run")).toBeNull();

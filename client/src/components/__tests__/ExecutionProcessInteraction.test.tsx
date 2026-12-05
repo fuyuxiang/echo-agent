@@ -2,7 +2,6 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ExecutionProcess } from "../ExecutionProcess";
-import { ToolCallDetailBody } from "../ToolCallCard";
 import { MessageItem } from "../MessageItem";
 import { ThemeProvider } from "../ThemeProvider";
 import type { MessagePart } from "@/stores/session-store";
@@ -160,8 +159,8 @@ describe("execution record control and result consistency", () => {
       { kind: "tool_call", stageTitle: "核验成果", toolCall: { toolCallId: "verified", kind: "other", toolName: "automation_complete", title: "完成核验", status: "completed",
         content: [{ type: "text", text: '{"task":{"phase":"completed","receipts":[{"id":"action-1"}]}}' }] } },
     ];
-    render(<ThemeProvider><ExecutionProcess parts={parts} active={false} stopReason="end_turn" /></ThemeProvider>);
-    expect(screen.getByText("本次处理已结束")).toBeVisible();
+    render(<ThemeProvider><ExecutionProcess parts={parts} active={false} /></ThemeProvider>);
+    expect(screen.getByRole("button", { name: "查看过程" })).toHaveTextContent("执行记录");
     expect(screen.queryByText("已完成 2 项操作")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /查看过程$/ }));
     expect(screen.getByRole("heading", { name: "核验成果" })).toBeVisible();
@@ -250,20 +249,18 @@ describe("execution record control and result consistency", () => {
   });
 
   it.each([
-    [true, undefined, "展开过程"],
-    [false, "end_turn", "查看过程"],
-    [false, "cancelled", "查看过程"],
-    [false, "error", "查看过程"],
-  ] as const)("运行中与终态共用一个记录入口，键盘收起后保留焦点：%s / %s", async (active, stopReason, label) => {
+    [true, "展开过程"],
+    [false, "查看过程"],
+  ] as const)("运行中与终态共用一个记录入口，键盘收起后保留焦点：%s", async (active, label) => {
     const user = userEvent.setup();
-    render(<ThemeProvider><ExecutionProcess active={active} stopReason={stopReason}
+    render(<ThemeProvider><ExecutionProcess active={active}
       parts={[{ kind: "thought", text: "保留完整分析过程。" }]} /></ThemeProvider>);
-    const entry = screen.getByRole("button", { name: new RegExp(` · ${label}$`) });
+    const entry = screen.getByRole("button", { name: new RegExp(`${label}$`) });
     expect(entry).not.toHaveTextContent(label);
     expect(screen.queryByRole("button", { name: "收起过程" })).toBeNull();
     await user.click(entry);
     const body = screen.getByRole("region", { name: "执行过程详情" });
-    expect(entry).toHaveAccessibleName(/ · 收起过程$/);
+    expect(entry).toHaveAccessibleName(/收起过程$/);
     expect(entry).not.toHaveTextContent("收起过程");
     expect(screen.getAllByRole("button", { name: /收起过程$/ })).toHaveLength(1);
     expect(entry).toHaveAttribute("aria-controls", body.id);
@@ -272,7 +269,7 @@ describe("execution record control and result consistency", () => {
     await user.keyboard("{Enter}");
     expect(screen.queryByRole("region", { name: "执行过程详情" })).toBeNull();
     expect(entry).toHaveFocus();
-    expect(entry).toHaveAccessibleName(new RegExp(` · ${label}$`));
+    expect(entry).toHaveAccessibleName(new RegExp(`${label}$`));
   });
 
   it("手动展开后完成不打断阅读，收起选择在重新挂载后保留", () => {
@@ -280,20 +277,20 @@ describe("execution record control and result consistency", () => {
     const view = (active: boolean) => <ThemeProvider><ExecutionProcess active={active} parts={parts}
       sessionId="footer-collapse-session" messageId="footer-collapse-message" /></ThemeProvider>;
     const { rerender, unmount } = render(view(true));
-    fireEvent.click(screen.getByRole("button", { name: / · 展开过程$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /展开过程$/ }));
     rerender(view(false));
     expect(screen.getByRole("region", { name: "执行过程详情" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: / · 收起过程$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /收起过程$/ }));
     unmount();
     render(view(false));
-    expect(screen.getByRole("button", { name: / · 查看过程$/ })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: /查看过程$/ })).toHaveAttribute("aria-expanded", "false");
   });
 
   it("search reveals a record temporarily, while explicit collapse and reopen remain usable", () => {
     const parts = [{ kind: "text" as const, text: "已经确认票价和开放时间。" }];
     const view = (findQuery?: string) => <ThemeProvider><ExecutionProcess parts={parts} active={false} findQuery={findQuery} /></ThemeProvider>;
     const { rerender } = render(view());
-    const entry = screen.getByRole("button", { name: / · (展开|查看|收起)过程$/ });
+    const entry = screen.getByRole("button", { name: /(展开|查看|收起)过程$/ });
     rerender(view("票价"));
     expect(entry).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(entry);
@@ -310,11 +307,10 @@ describe("execution record control and result consistency", () => {
   it("停止后没有回执的操作显示待确认，详情也不会继续声称运行中", () => {
     const tool = { toolCallId: "pending-result", kind: "read", title: "读取资料", status: "in_progress" as const, content: [] };
     const { container } = render(<ThemeProvider>
-      <ExecutionProcess active={false} autoExpand parts={[{ kind: "tool_call", toolCall: tool }]} stopReason="cancelled" />
-      <ToolCallDetailBody tc={tool} executionEnded />
+      <ExecutionProcess active={false} autoExpand parts={[{ kind: "tool_call", toolCall: tool }]} />
     </ThemeProvider>);
-    fireEvent.click(screen.getByRole("button", { name: / · (展开|查看|收起)过程$/ }));
-    expect(screen.getByRole("button", { name: "read 读取资料" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /(展开|查看|收起)过程$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "read 读取资料" }));
     expect(container.querySelector(".toolcall--run, .toolcall__status-mark--in_progress")).toBeNull();
     expect(screen.queryByText("1 项操作结果待确认")).toBeNull();
     expect(container.querySelector(".tool-detail__status")).toHaveTextContent("结果待确认");
@@ -322,15 +318,15 @@ describe("execution record control and result consistency", () => {
   });
 
   it.each([
-    ["empty", "本轮没有生成回复", "attention"],
-    ["quota", "模型额度已用尽", "failed"],
-  ])("%s result retains its state and has one recovery explanation", (kind, title, state) => {
+    ["empty", "本轮没有生成回复"],
+    ["quota", "模型额度已用尽"],
+  ])("%s result has a single recovery notice and a neutral process entry", (kind, title) => {
     const { container } = render(<ThemeProvider><MessageItem streaming={false} message={{
       id: kind, role: "assistant", complete: true, stopReason: kind === "empty" ? "end_turn" : "error",
       parts: [{ kind: "thought", text: "分析片段" }], agentResult: kind === "quota" ? "quota exhausted" : undefined,
     }} /></ThemeProvider>);
-    expect(container.querySelector(".execution-process__title")).toHaveTextContent("处理过程");
-    expect(container.querySelector(`.execution-process--${state}`)).not.toBeNull();
+    expect(container.querySelector(".execution-process__status")).toBeNull();
+    expect(screen.getByRole("button", { name: "查看过程" })).toHaveTextContent("执行记录");
     expect(screen.getByRole("alert")).toHaveTextContent(title);
     expect(screen.getAllByText(title)).toHaveLength(1);
     expect(screen.queryByText("本次处理已结束")).toBeNull();

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { documentProgressFromRawOutput, type DocumentProgress } from "@/lib/document-progress";
+import { REPLAY_RESULT_MISSING } from "@/lib/tool-execution-state";
 import type {
   Plan,
   PlanUpdate,
@@ -335,6 +336,7 @@ const MAX_TOOL_DIFF_CHARS = 1_000_000;
 const MAX_TOOL_IMAGE_BASE64_CHARS = 16 * 1024 * 1024;
 const MAX_PENDING_BACKGROUND_TASK_SOURCES = 256;
 const TRUNCATED_OUTPUT_MARKER = "\n\n… 输出过大，已停止在界面中继续累积 …";
+const REPLAY_RESULT_MISSING_NOTE = "历史记录缺少这项操作的完成回执。";
 
 function boundedString(value: unknown, maxChars: number): string {
   if (typeof value !== "string") return "";
@@ -1558,11 +1560,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
               toolCall: {
                 ...part.toolCall,
                 status: "failed" as const,
+                failureCode: REPLAY_RESULT_MISSING,
                 content: [
                   ...part.toolCall.content,
                   {
                     type: "text" as const,
-                    text: "历史会话未记录该操作的完成结果；恢复时已结束此未完成轮次。",
+                    text: REPLAY_RESULT_MISSING_NOTE,
                   },
                 ],
               },
@@ -1939,16 +1942,15 @@ export const useSessionStore = create<SessionState>((set, get) => {
             const tcId =
               (raw.toolCallId as string) ?? (raw.tool_call_id as string);
             const deltaFields: Record<string, unknown> = {};
+            const terminalStatus = raw.status === "completed" || raw.status === "failed";
             if (toolName) deltaFields.toolName = toolName;
             if (raw.kind !== undefined) deltaFields.kind = boundedString(raw.kind, 128) || "other";
             if (raw.title !== undefined) deltaFields.title = boundedString(raw.title, 4_096);
             if (raw.status !== undefined) {
-              deltaFields.status = raw.status === "completed" || raw.status === "failed"
-                ? raw.status
-                : "in_progress";
+              deltaFields.status = terminalStatus ? raw.status : "in_progress";
               if (raw.status === "completed") deltaFields.completedAt = typeof updateMeta?.agentTimestampMs === "number"
                 ? updateMeta.agentTimestampMs : isReplay ? undefined : Date.now();
-              if (raw.status === "completed" || raw.status === "failed") deltaFields.finishedAt = toolTimestamp;
+              if (terminalStatus) deltaFields.finishedAt = toolTimestamp;
             }
             if (raw.content !== undefined) deltaFields.content = raw.content;
             if (raw.rawInput !== undefined) deltaFields.rawInput = boundedRawInput(raw.rawInput);
@@ -1991,9 +1993,17 @@ export const useSessionStore = create<SessionState>((set, get) => {
               const parts = m.parts.map((p) => {
                 if (p.kind !== "tool_call") return p;
                 if (p.toolCall.toolCallId !== tcId) return p;
+                const prior = p.toolCall;
+                const lastBlock = prior.content[prior.content.length - 1];
+                const toolCall = terminalStatus && prior.failureCode === REPLAY_RESULT_MISSING ? {
+                  ...prior,
+                  failureCode: undefined,
+                  content: lastBlock?.type === "text" && lastBlock.text === REPLAY_RESULT_MISSING_NOTE
+                    ? prior.content.slice(0, -1) : prior.content,
+                } : prior;
                 return {
                   ...p,
-                  toolCall: { ...p.toolCall, ...deltaFields,
+                  toolCall: { ...toolCall, ...deltaFields,
                     startedAt: p.toolCall.startedAt ?? (deltaFields.status === "in_progress" ? toolTimestamp : undefined),
                   } as ToolCallView,
                 };

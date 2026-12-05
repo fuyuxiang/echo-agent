@@ -5,6 +5,7 @@ import { collectSessionArtifacts } from "@/lib/session-artifacts";
 import { partitionAssistantParts } from "@/lib/execution-process";
 import { buildSessionMarkdown } from "@/lib/export-markdown";
 import { extractPlainText } from "@/lib/extract-text";
+import { toolExecutionState } from "@/lib/tool-execution-state";
 import type { AcpContentBlock, AcpSessionUpdate, PromptComplete } from "@/lib/types";
 
 /**
@@ -1483,7 +1484,7 @@ describe("session-store transcripts", () => {
     expect(state.messages.find(message => message.id === state.streamingMessageId)?.promptId).toBe("second");
   });
 
-  it("历史回放停在未完成工具调用时关闭假运行状态", () => {
+  it.each(["completed", "failed"] as const)("历史回放先关闭假运行状态，迟到的 %s 回执替换临时标记", status => {
     const s = useSessionStore.getState();
     s.setSession("A");
     s.applyUpdate({
@@ -1498,7 +1499,7 @@ describe("session-store transcripts", () => {
       title: "Write plan.md",
       kind: "edit",
       status: "in_progress",
-      content: [],
+      content: [{ type: "text", text: "已开始准备内容" }],
       _meta: { promptIndex: 3, isReplay: true },
       __sessionId: "A",
     } as never);
@@ -1523,8 +1524,24 @@ describe("session-store transcripts", () => {
     });
     expect(assistant?.parts[0]).toMatchObject({
       kind: "tool_call",
-      toolCall: { status: "failed" },
+      toolCall: { status: "failed", failureCode: "replay_result_missing" },
     });
+
+    s.applyUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "write-plan",
+      status,
+      ...(status === "failed" ? { rawOutput: { desktopToolFailure: "permission_denied" } } : {}),
+      __sessionId: "A",
+    });
+
+    const updatedMessages = useSessionStore.getState().messages;
+    const updated = updatedMessages[updatedMessages.length - 1]?.parts[0];
+    if (updated?.kind !== "tool_call") throw new Error("缺少更新后的工具记录");
+    expect(updated.toolCall.status).toBe(status);
+    expect(updated.toolCall.failureCode).toBe(status === "failed" ? "permission_denied" : undefined);
+    expect(updated.toolCall.content).toEqual([{ type: "text", text: "已开始准备内容" }]);
+    expect(toolExecutionState(updated.toolCall, true).state).toBe(status);
   });
 
   it("清理并重试不完整的历史时保留当前审批，已关闭的审批不会复活", () => {

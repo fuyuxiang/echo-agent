@@ -2,11 +2,10 @@ import type { ChatMessage, ToolCallView } from "@/stores/session-store";
 import { partitionAssistantParts } from "./execution-process";
 import { findToolRecoveries } from "./tool-recovery";
 import { isModelQuotaExhausted, isModelStreamInterrupted } from "./error-format";
-import { executionToolStates, toolFailureLabel } from "./tool-execution-state";
-import { detectToolRenderer, isToolDiscovery } from "./tool-renderers";
+import { executionToolStates } from "./tool-execution-state";
 
 export interface ExecutionNotice {
-  kind: "runtime" | "delivery" | "evidence" | "stopped" | "empty" | "environment";
+  kind: "runtime" | "delivery" | "stopped" | "empty" | "environment";
   tone: "error" | "warning" | "neutral";
   title: string;
   description?: string;
@@ -28,17 +27,6 @@ function qualifiedToolIdentity(tool: ToolCallView): string {
 
 function toolIdentity(tool: ToolCallView): string {
   return qualifiedToolIdentity(tool).split(/__|\./).pop() ?? "";
-}
-
-function readsEvidence(tool: ToolCallView): boolean {
-  if (isToolDiscovery(tool)) return false;
-  const qualified = qualifiedToolIdentity(tool);
-  const identity = toolIdentity(tool);
-  if (/^knowledge_(feedback|submit)$/.test(identity)) return false;
-  const qualifiedRenderer = detectToolRenderer(qualified);
-  const renderer = qualifiedRenderer === "default" ? detectToolRenderer(identity) : qualifiedRenderer;
-  return renderer === "search" || renderer === "read" || renderer === "knowledge"
-    || renderer === "personal-knowledge" || renderer === "weather" || identity === "search_knowledge";
 }
 
 function deliveryKind(tool: ToolCallView): Delivery | undefined {
@@ -66,21 +54,33 @@ function hasWritePermissionError(tool: ToolCallView): boolean {
 
 export function getExecutionNotice(message: ChatMessage, active = false, runtimeError?: string): ExecutionNotice | null {
   if (message.role !== "assistant" || active || !message.complete || message.cancelTrigger === "send_now") return null;
+  const hasAnswer = partitionAssistantParts(message.parts, { organizeProgress: true, active: false })
+    .responseParts.some((part) => part.text.trim());
   const recovered = new Set(findToolRecoveries(message.parts).map((item) => item.failedToolCallId));
   const tools = message.parts.flatMap((part) => part.kind === "tool_call" ? [part.toolCall] : []);
   const states = executionToolStates(tools, true);
-  const affected = tools.filter((tool) => (deliveryKind(tool) || states.get(tool.toolCallId)?.outcome?.pendingVerification)
-    && states.get(tool.toolCallId)?.state !== "completed" && !recovered.has(tool.toolCallId));
   const historyIncomplete = message.cancellationCategory === "session_replay_incomplete";
-  const uncertain = historyIncomplete || affected.some((tool) => states.get(tool.toolCallId)?.state === "pending");
+  const affected = tools.filter((tool) => {
+    const execution = states.get(tool.toolCallId);
+    const delivery = deliveryKind(tool);
+    if (execution?.state === "completed" || recovered.has(tool.toolCallId)) return false;
+    if (execution?.outcome?.pendingVerification) return true;
+    if (!delivery) return false;
+    // Legacy incomplete replays may say failed without a terminal receipt.
+    const confirmedFailure = execution?.state === "failed" && (!historyIncomplete || tool.finishedAt !== undefined);
+    return confirmedFailure || !hasAnswer || (delivery !== "file" && execution?.state === "pending");
+  });
+  const uncertain = affected.some((tool) => states.get(tool.toolCallId)?.state === "pending");
   const affectedKinds = [...new Set(affected.map(tool => deliveryKind(tool) ?? "computer"))];
   const effects = affectedKinds.map(kind => kind === "computer" ? "电脑操作" : labels[kind]).join("、");
-  const impact = affected.length ? `${effects}${uncertain ? "的结果尚未确认，请先检查已有结果，避免重复操作。" : "未成功，请检查目标结果后再继续。"}` : "已有内容已保留。";
+  const impact = affected.length ? `${effects}${uncertain ? "的结果尚未确认，请先核对，避免重复操作。" : "未成功。"}` : undefined;
   const reason = message.stopReason;
   const category = message.cancellationCategory;
   const failed = ["error", "rate_limit", "rate_limited", "refusal", "content_filter", "max_tokens", "max_turns"].includes(reason ?? "")
     || ["HookDenied", "max_turns_reached", "action_stationarity"].includes(category ?? "");
-  const blockedComputerTools = tools.filter(tool => states.get(tool.toolCallId)?.state === "failed" && toolIdentity(tool).startsWith("computer_") && !recovered.has(tool.toolCallId));
+  const blockedComputerTools = failed || !hasAnswer
+    ? tools.filter(tool => states.get(tool.toolCallId)?.state === "failed" && toolIdentity(tool).startsWith("computer_") && !recovered.has(tool.toolCallId))
+    : [];
   // Only actual failed desktop operations or a confirmed runtime error can
   // request setup. Passive capability probes and model prose add no UI.
   const environmentDetail = [failed ? `${runtimeError ?? ""} ${message.agentResult ?? ""}` : "",
@@ -89,7 +89,7 @@ export function getExecutionNotice(message: ChatMessage, active = false, runtime
   const desktopUnavailable = /桌面暂不可用|无法打开 Windows 交互桌面|desktop (?:is )?unavailable/i.test(environmentDetail);
   if (permissionMissing || desktopUnavailable) return {
     kind: "environment", tone: "warning", title: permissionMissing ? "电脑操作需要系统权限" : "桌面暂不可用",
-    description: (affected.length ? impact : "已有内容已保留。") + (permissionMissing ? "请在设置中授予所需权限，完成后发送新消息继续。"
+    description: (impact ?? "") + (permissionMissing ? "请在设置中授予所需权限，完成后发送新消息继续。"
       : "请解锁电脑并回到可操作的桌面，再发送新消息继续。"),
     tools: blockedComputerTools, ...(permissionMissing ? { securitySettings: true } : {}),
   };
@@ -109,8 +109,7 @@ export function getExecutionNotice(message: ChatMessage, active = false, runtime
       : reason === "refusal" || reason === "content_filter" ? "模型未能处理本次请求"
       : interrupted ? "模型回复中断"
       : connection ? "连接中断，本轮未能继续" : "本轮未能继续";
-    const description = interrupted && !affected.length ? `${impact}可在当前任务继续。` : impact;
-    return { kind: "runtime", tone: "error", title, description, tools: affected,
+    return { kind: "runtime", tone: "error", title, description: impact, tools: affected,
       ...(quota ? { modelSettings: true } : {}) };
   }
   if (affectedKinds.length) {
@@ -128,22 +127,10 @@ export function getExecutionNotice(message: ChatMessage, active = false, runtime
   if (reason === "cancelled") return {
     kind: "stopped", tone: "neutral",
     title: category === "PermissionRejected" ? "未获授权，执行已停止" : category === "PermissionCancelled" ? "授权已取消，执行已停止" : "执行已停止",
-    description: "已有内容已保留，可发送新消息继续。", tools: [],
+    tools: [],
   };
-  const hasAnswer = partitionAssistantParts(message.parts).responseParts.some((part) => part.text.trim());
-  const unverified = tools.filter(tool => readsEvidence(tool)
-      && Boolean(tool.failureCode || tool.mcpError)
-      && states.get(tool.toolCallId)?.state === "failed" && !recovered.has(tool.toolCallId));
-  if (hasAnswer && unverified.length) {
-    const reasons = [...new Set(unverified.map(toolFailureLabel).filter(Boolean))];
-    return {
-      kind: "evidence", tone: "warning", title: "部分资料未能核验",
-      description: `${unverified.length} 次资料读取或查询失败${reasons.length ? `（${reasons.join("、")}）` : ""}。依赖这些资料的结论需要复核。`,
-      tools: unverified,
-    };
-  }
   if (!hasAnswer && reason === "end_turn" && !tools.some((tool) => states.get(tool.toolCallId)?.state === "completed")) return {
-    kind: "empty", tone: "warning", title: "本轮没有生成回复", description: "可以重新尝试，或展开过程查看原因。", tools: [],
+    kind: "empty", tone: "warning", title: "本轮没有生成回复", tools: [],
   };
   return null;
 }
@@ -151,9 +138,6 @@ export function getExecutionNotice(message: ChatMessage, active = false, runtime
 /** Continue within the existing conversation. The visible follow-up uses plain
  * action names; IDs, sensitive arguments, and outputs stay in the original log. */
 export function executionContinuationPrompt(notice: ExecutionNotice): string {
-  if (notice.kind === "evidence") {
-    return "请核对上一轮未能读取或查询的资料，只补充这部分证据。已完成的操作不要重复执行。若资料仍不可用，请标明哪些结论需要复核。";
-  }
   const actions = [...new Set(notice.tools.map(deliveryKind).filter((kind): kind is Delivery => Boolean(kind)))].map((kind) => labels[kind]);
   return `请检查上一轮已有结果${actions.length ? `，重点核对${actions.join("、")}` : ""}，只继续尚未完成的工作。先核对文件、上传结果、消息回执或发布状态，确认是否已经成功；不要重复执行已完成的操作。对于结果不明的发送、上传或发布，无法确认时先说明情况并询问我，不要直接重新提交。`;
 }

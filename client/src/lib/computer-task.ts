@@ -33,7 +33,7 @@ export function computerTaskLabel(status: AutomationStatus): string {
     case "completed": return "操作结果已核验";
     case "stopped": return "任务已停止";
     case "paused": return "操作已中断，可在对话中说明下一步";
-    case "failed": return "任务尚未完成";
-    default: return "操作结果尚未确认";
+    case "failed": return "电脑操作已停止，可发送消息继续";
+    default: return "请先核对操作结果";
   }
 }

@@ -41,7 +41,7 @@ import { copyShareText } from "@/lib/share";
 import { exportOfficeDocument, type OfficeFormat } from "@/lib/document-export";
 import type { SessionArtifact } from "@/lib/session-artifacts";
 import { registerDocumentArtifact } from "@/lib/artifact-catalog";
-import { isExecutionSettled, partitionAssistantParts } from "@/lib/execution-process";
+import { partitionAssistantParts } from "@/lib/execution-process";
 import { executionContinuationPrompt, getExecutionNotice } from "@/lib/execution-notice";
 import { executionToolStates } from "@/lib/tool-execution-state";
 import { computerTaskRunning } from "@/lib/computer-task";
@@ -424,7 +424,7 @@ export const MessageItem = memo(function MessageItem({
       || knowledgeTrace?.organization?.state === "unavailable",
   );
   const hasExecutionProcess = Boolean(assistantGroups && (
-    assistantGroups.processParts.length > 0 || hasTerminalProcessStatus || hasKnowledgeTrace || Boolean(message.memorySources?.length) || notice || automationStatus
+    assistantGroups.processParts.length > 0 || hasTerminalProcessStatus || hasKnowledgeTrace || notice || automationStatus
       || streaming && (waitingReason || currentStageTitle)
   ));
   const generatingAnswer = streaming && waitingForModel && !message.complete && hasFinalAnswer
@@ -577,18 +577,14 @@ export const MessageItem = memo(function MessageItem({
                 automationStatus={automationStatus}
                 parts={assistantGroups.processParts}
                 active={streaming && !message.complete}
-                settled={isExecutionSettled(message)}
                 autoExpand={autoExpandProcess}
                 onReview={onReviewProcess}
                 currentStageTitle={currentStageTitle}
                 startedAt={message.startedAt}
                 completedAt={message.completedAt}
                 lastActivityAt={message.lastActivityAt}
-                stopReason={message.stopReason}
-                cancelTrigger={message.cancelTrigger}
-                cancellationCategory={message.cancellationCategory}
                 agentResult={executionResult}
-                resultNotice={notice ?? undefined}
+                hasResultFeedback={Boolean(notice || turnFeedback || (hasAnswerText && automationStatus?.task?.phase === "failed"))}
                 hasFinalAnswer={hasFinalAnswer}
                 generatingAnswer={generatingInProcess}
                 waitingReason={waitingReason}
@@ -600,7 +596,6 @@ export const MessageItem = memo(function MessageItem({
                 }) : undefined}
                 revealRequest={processReveal}
                 knowledgeTrace={knowledgeTrace}
-                memorySources={message.memorySources}
                 onOpenKnowledgePath={(path) => {
                   void openLocalPath(path, cwd).catch((error) => {
                     onToast?.(`打开知识文件失败：${String(error).replace(/^Error:\s*/, "")}`);

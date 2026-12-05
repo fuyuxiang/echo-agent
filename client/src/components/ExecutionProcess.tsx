@@ -14,9 +14,9 @@ import { executionStages } from "@/lib/execution-stages";
 import { useTheme } from "./ThemeProvider";
 import { WaitingIndicator } from "./WaitingIndicator";
 import type { MessagePart, ToolCallView } from "@/stores/session-store";
-import { activeToolLabel, formatProcessDuration, summarizeExecutionProcess } from "@/lib/execution-process";
+import { activeToolLabel, formatProcessDuration } from "@/lib/execution-process";
+import { findToolRecoveries } from "@/lib/tool-recovery";
 import type { KnowledgeTurnTrace } from "@/stores/knowledge-store";
-import type { ExecutionNotice } from "@/lib/execution-notice";
 import {
   forgetExecutionDisclosureChoice,
   getExecutionDisclosureChoice,
@@ -33,18 +33,14 @@ interface ExecutionProcessProps {
   messageId?: string;
   parts: MessagePart[];
   active: boolean;
-  settled?: boolean;
   autoExpand?: boolean;
   onReview?: () => void;
   currentStageTitle?: string | null;
   startedAt?: number;
   completedAt?: number;
   lastActivityAt?: number;
-  stopReason?: string;
-  cancelTrigger?: string;
-  cancellationCategory?: string;
   agentResult?: string;
-  resultNotice?: Pick<ExecutionNotice, "title" | "tone">;
+  hasResultFeedback?: boolean;
   hasFinalAnswer?: boolean;
   generatingAnswer?: boolean;
   waitingReason?: string;
@@ -53,7 +49,6 @@ interface ExecutionProcessProps {
   onOpenTool?: (tool: ToolCallView) => void;
   onOpenToolPath?: (tool: ToolCallView, path: string) => void;
   knowledgeTrace?: KnowledgeTurnTrace;
-  memorySources?: string[];
   onOpenKnowledgePath?: (path: string) => void;
   revealRequest?: number;
 }
@@ -111,8 +106,9 @@ function ReasoningDisclosure({ parts, active, direct = false, markdownConfig, th
   </details>;
 }
 
-function ExecutionTool({ tool, onOpenTool, onOpenToolPath, cwd }: {
+function ExecutionTool({ tool, executionState, onOpenTool, onOpenToolPath, cwd }: {
   tool: ToolCallView;
+  executionState?: ToolExecutionState;
   onOpenTool?: (tool: ToolCallView) => void;
   onOpenToolPath?: (tool: ToolCallView, path: string) => void;
   cwd?: string;
@@ -127,7 +123,7 @@ function ExecutionTool({ tool, onOpenTool, onOpenToolPath, cwd }: {
       activityIcon={<ToolActivityIcon renderer={renderer} />}
       activityDisclosure={{ expanded, controls: detailId }} />
     {expanded && <div className="execution-process__tool-detail" id={detailId}>
-      <ToolCallDetailBody tc={tool} inline
+      <ToolCallDetailBody tc={tool} inline executionState={executionState}
         onOpenPath={onOpenToolPath ? path => onOpenToolPath(tool, path) : undefined} />
       {onOpenTool && <button type="button" className="btn btn--ghost execution-process__workspace-detail"
         onClick={() => onOpenTool(tool)}>在工作区查看详情</button>}
@@ -180,19 +176,22 @@ function hasRecordSelection(body: HTMLDivElement): boolean {
 
 /** A live action and its elapsed time; execution records expand in the conversation. */
 export function ExecutionProcess({
-  sessionId, messageId, cwd, automationStatus, parts, active: messageActive, settled, autoExpand = false, onReview, currentStageTitle,
-  startedAt, completedAt, lastActivityAt, stopReason, cancelTrigger, cancellationCategory, agentResult,
-  resultNotice, hasFinalAnswer = false, generatingAnswer = false, waitingReason: requestedWaitingReason, markdownConfig, findQuery, onOpenTool, onOpenToolPath,
-  knowledgeTrace, memorySources, onOpenKnowledgePath, revealRequest = 0,
+  sessionId, messageId, cwd, automationStatus, parts, active: messageActive, autoExpand = false, onReview, currentStageTitle,
+  startedAt, completedAt, lastActivityAt, agentResult,
+  hasResultFeedback = false, hasFinalAnswer = false, generatingAnswer = false,
+  waitingReason: requestedWaitingReason, markdownConfig, findQuery, onOpenTool, onOpenToolPath,
+  knowledgeTrace, onOpenKnowledgePath, revealRequest = 0,
 }: ExecutionProcessProps) {
   // Native work can continue after the model turn. Keep its actual lifecycle
   // authoritative when choosing status and interpreting tool receipts.
   const nativeTask = automationStatus?.task;
-  const nativeRunning = computerTaskRunning(automationStatus);
+  const nativeRunning = nativeTask?.phase !== "result_unknown"
+    && !(nativeTask?.phase === "waiting_user" && hasResultFeedback)
+    && computerTaskRunning(automationStatus);
   const active = messageActive || nativeRunning;
   const tools = useMemo(() => parts.flatMap(part => part.kind === "tool_call" ? [part.toolCall] : []), [parts]);
   const toolStates = useMemo(() => executionToolStates(tools, !messageActive, automationStatus), [tools, messageActive, automationStatus]);
-  const waitingReason = requestedWaitingReason ?? (nativeTask?.phase === "waiting_user" && automationStatus
+  const waitingReason = requestedWaitingReason ?? (nativeTask?.phase === "waiting_user" && automationStatus && !hasResultFeedback
     ? computerTaskLabel(automationStatus) : undefined);
   const { theme } = useTheme();
   const bodyId = useId();
@@ -255,10 +254,7 @@ export function ExecutionProcess({
     previousAutomaticOpen.current = shouldAutoOpen;
   }, [active, messageId, sessionId, shouldAutoOpen]);
 
-  const summary = useMemo(() => summarizeExecutionProcess(parts, active, stopReason,
-    cancellationCategory, cancelTrigger, { settled, execution: toolStates }),
-  [active, cancellationCategory, cancelTrigger, parts, settled, stopReason, toolStates]);
-  const recoveredIds = useMemo(() => new Set(summary.recoveredTools.map(item => item.failedToolCallId)), [summary]);
+  const recoveredIds = useMemo(() => new Set(findToolRecoveries(parts).map(item => item.failedToolCallId)), [parts]);
   const stages = useMemo(() => executionStages(parts), [parts]);
   const records = useMemo(() => stages.map((stage, index) => ({
     stage,
@@ -282,8 +278,11 @@ export function ExecutionProcess({
   const lastPart = lastStage?.parts[lastStage.parts.length - 1];
   const currentTool = [...tools].reverse().find(tool => toolStates.get(tool.toolCallId)?.state === "in_progress");
   const finalAnswerStarted = hasFinalAnswer && !waitingReason && !currentTool && knowledgeTrace?.personal?.state !== "searching";
-  const compactOverview = !active && !nativeTask && finalAnswerStarted && !summary.pendingToolCount
-    && stopReason === "end_turn" && settled !== false && !cancellationCategory;
+  // The transcript owns result feedback. A closed turn's process entry points
+  // to its records, regardless of answer format or missing tool receipts.
+  const showNativeStatus = nativeTask && (nativeRunning
+    || !messageActive && !hasResultFeedback && nativeTask.phase !== "completed");
+  const compactOverview = !active && !waitingReason && !showNativeStatus;
   const activityAt = lastActivityAt;
   const idleMs = activityAt == null ? 0 : Math.max(0, now - Math.max(activityAt, resumedAt));
   const longWait = active && !finalAnswerStarted && !waitingReason && idleMs >= 30_000;
@@ -291,38 +290,36 @@ export function ExecutionProcess({
   const plannedAction = currentStageTitle === undefined && lastStage?.planned ? lastStage.title : currentStageTitle;
   let title: string | undefined;
   if (waitingReason) title = requestedWaitingReason ? undefined : waitingReason;
-  else if (automationStatus && (nativeRunning || !messageActive)) title = computerTaskLabel(automationStatus);
-  else if (!active) {
-    if (!compactOverview) title = resultNotice ? "处理过程" : summary.state === "complete" ? "本次处理已结束" : summary.title;
-  } else if (finalAnswerStarted) title = generatingAnswer ? "正在生成回复" : "正在整理结果";
-  else if (longWait) title = `正在等待${waitingFor}返回`;
-  else if (knowledgeTrace?.personal?.state === "searching") title = "正在检索个人知识库";
-  else if (currentTool) {
-    title = activeToolLabel(currentTool);
-    if (detectToolCallRenderer(currentTool) === "read" && currentTool.kind === "read_file") {
-      const label = executionActivityLabel(currentTool);
-      title = label === currentTool.title && /^(正在)?读取/.test(label)
-        ? `正在${label.replace(/^正在/, "")}` : `正在读取 ${label}`;
-    }
-  } else if (plannedAction) title = `正在${plannedAction.replace(/^正在/, "")}`;
-  else title = tools.length && lastPart?.kind !== "thought" ? "正在整理内容" : "正在思考";
+  else if (automationStatus && showNativeStatus) title = computerTaskLabel(automationStatus);
+  else if (active) {
+    if (finalAnswerStarted) title = generatingAnswer ? "正在生成回复" : "正在整理结果";
+    else if (longWait) title = `正在等待${waitingFor}返回`;
+    else if (knowledgeTrace?.personal?.state === "searching") title = "正在检索个人知识库";
+    else if (currentTool) {
+      title = activeToolLabel(currentTool);
+      if (detectToolCallRenderer(currentTool) === "read" && currentTool.kind === "read_file") {
+        const label = executionActivityLabel(currentTool);
+        title = label === currentTool.title && /^(正在)?读取/.test(label)
+          ? `正在${label.replace(/^正在/, "")}` : `正在读取 ${label}`;
+      }
+    } else if (plannedAction) title = `正在${plannedAction.replace(/^正在/, "")}`;
+    else title = tools.length && lastPart?.kind !== "thought" ? "正在整理内容" : "正在思考";
+  }
   const duration = startedAt != null && (active || completedAt != null)
     ? formatProcessDuration((active ? now : completedAt!) - startedAt, { spaced: true }) : null;
   const timeLabel = duration && `${active ? "已用时" : "用时"} ${duration}`;
   const showMotion = active && !waitingReason;
-  const memoryReferences = memorySources?.filter(source => / · \d+–\d+$/.test(source)) ?? [];
   const state = waitingReason ? "waiting"
-    : messageActive ? summary.state
-      : nativeTask?.phase === "result_unknown" ? "attention"
-      : nativeTask?.phase === "failed" ? "failed"
-        : nativeTask && ["paused", "stopped"].includes(nativeTask.phase) ? "stopped"
-          : !active && summary.state === "complete" && resultNotice?.tone === "warning" ? "attention" : summary.state;
+    : active ? "running"
+      : compactOverview ? "record"
+        : nativeTask?.phase === "failed" ? "failed"
+          : nativeTask?.phase === "result_unknown" ? "attention" : "stopped";
   const disclosureLabel = expanded ? "收起过程" : active ? "展开过程" : "查看过程";
   const waitDetail = longWait ? `已 ${formatProcessDuration(idleMs)} 未收到新进展` : undefined;
   const hasKnowledgeRecords = Boolean(knowledgeTrace && (knowledgeTrace.personal?.state === "used"
     || knowledgeTrace.personal?.state === "no-match" || knowledgeTrace.personal?.state === "blocked"
     || knowledgeTrace.personal?.state === "error" || knowledgeTrace.organization?.state === "unavailable"));
-  const hasRecords = Boolean(records.length || memorySources?.length || hasKnowledgeRecords || nativeTask?.scope || !active && agentResult);
+  const hasRecords = Boolean(records.length || hasKnowledgeRecords || nativeTask?.scope || !active && agentResult);
 
   const changeOpen = () => {
     onReview?.();
@@ -356,12 +353,6 @@ export function ExecutionProcess({
     {hasRecords && expanded && <div className="execution-process__details" ref={detailsRef} id={bodyId} role="region" aria-label="执行过程详情"
       data-chat-reading="true" onFocusCapture={onReview}>
       {automationStatus && <ComputerExecutionDetails status={automationStatus} />}
-      {!!memorySources?.length && <div className="execution-process__memory">
-        <p>本轮参考了 {memorySources.length} 项记忆来源</p>
-        {memoryReferences.length > 0 && <ul aria-label="记忆引用位置">
-          {memoryReferences.map(reference => <li key={reference}>{reference}</li>)}
-        </ul>}
-      </div>}
       <div className="execution-process__body">
         {!active && agentResult && <p className="execution-process__terminal-detail">{agentResult}</p>}
         {hasKnowledgeRecords && knowledgeTrace && <KnowledgeTrace trace={knowledgeTrace} onOpenPath={onOpenKnowledgePath} />}
@@ -379,7 +370,8 @@ export function ExecutionProcess({
                     markdownConfig={markdownConfig} theme={theme} savedChoice={reasoningChoices?.get(rowId)}
                     onChange={choice => rememberExecutionReasoningChoice(sessionId, messageId, rowId, choice)} />;
                 }
-                if (row.kind === "tool") return <ExecutionTool key={row.anchor} tool={row.toolCall} onOpenTool={onOpenTool}
+                if (row.kind === "tool") return <ExecutionTool key={row.anchor} tool={row.toolCall}
+                  executionState={toolStates.get(row.toolCall.toolCallId)} onOpenTool={onOpenTool}
                   onOpenToolPath={onOpenToolPath} cwd={cwd} />;
                 return <div className="execution-process__progress" key={row.index}>
                   <Markdown complete={!rowActive} theme={theme} config={markdownConfig}

@@ -221,7 +221,14 @@ export function ToolCallDetailBody({
     ? parseOrganizationResult(texts[0]?.text)
     : null;
   const commandInput = inline && renderer === "command" && !cmd ? executionActivityLabel(tc) : undefined;
-  if (inline && renderer === "weather") return <WeatherExecutionDetail tc={tc} resultText={texts[0]?.text} />;
+  const showInlineStatus = inline && (state === "pending" || state === "failed");
+  const status = <span className={`tool-detail__status tool-detail__status--${state}`}>
+    {statusLabel === "完成" ? "已完成" : statusLabel}
+  </span>;
+  if (inline && renderer === "weather") return <>
+    {showInlineStatus && status}
+    <WeatherExecutionDetail tc={tc} state={state} resultText={texts[0]?.text} />
+  </>;
   const searchResult = inline && renderer === "search" && tc.status !== "failed" && texts[0]
     ? formatWebSearchResult(texts[0].text) : undefined;
   const technicalText = ["read", "edit", "command"].includes(renderer);
@@ -231,12 +238,11 @@ export function ToolCallDetailBody({
 
   return (
     <div className="tool-detail">
+      {showInlineStatus && status}
       {!inline && <>
         <div className="tool-detail__meta">
           <span className="toolcall__kind">{officeTool ? "文档" : renderer === "knowledge" ? "知识检索" : renderer === "personal-knowledge" ? "个人知识" : prettyKind(tc.kind)}</span>
-          <span className={"tool-detail__status tool-detail__status--" + state}>
-            {statusLabel === "完成" ? "已完成" : statusLabel}
-          </span>
+          {status}
         </div>
         <h3 className="tool-detail__title">{officeTool ? "生成办公文档" : renderer === "knowledge" ? "组织知识" : renderer === "personal-knowledge" ? "个人知识库" : tc.title}</h3>
       </>}
@@ -332,7 +338,7 @@ export function ToolCallDetailBody({
             : JSON.stringify(tc.rawInput, null, 2)}
         </pre>
       )}
-      {!hasResult && (inline || tc.rawInput == null) && (
+      {!hasResult && !showInlineStatus && (inline || tc.rawInput == null) && (
         <p className="tool-detail__empty">{inline && texts.length ? "此操作没有可直接展示的内容。"
           : inline ? "暂无可查看的结果。" : "暂无详细输出"}</p>
       )}
@@ -344,14 +350,15 @@ function isStructuredText(text: string): boolean {
   return /^\s*(?:\{\s*["}]|\[\s*[{"\]])/.test(text);
 }
 
-function WeatherExecutionDetail({ tc, resultText }: { tc: ToolCallView; resultText?: string }) {
+function WeatherExecutionDetail({ tc, state, resultText }: { tc: ToolCallView; state: ToolExecutionState["state"]; resultText?: string }) {
   const input = executionToolInput(tc);
   const location = typeof input?.location === "string" ? input.location.trim().slice(0, 100) : "";
   const days = input?.days;
   const range = days === 1 || days === "1" ? "1 天"
     : days === 2 || days === "2" ? "2 天" : days === 3 || days === "3" ? "3 天" : undefined;
-  const result = tc.status !== "failed" && resultText ? formatWeatherResult(resultText) : undefined;
-  const plainResult = tc.status !== "failed" && resultText && !isStructuredText(resultText)
+  const showResult = state !== "failed" && state !== "pending";
+  const result = showResult && resultText ? formatWeatherResult(resultText) : undefined;
+  const plainResult = showResult && resultText && !isStructuredText(resultText)
     ? resultText : undefined;
   const place = location || result?.location;
   return <div className="tool-detail tool-detail--weather">
@@ -366,8 +373,8 @@ function WeatherExecutionDetail({ tc, resultText }: { tc: ToolCallView; resultTe
       {result?.source && <><dt>来源</dt><dd>{result.source}</dd></>}
     </dl>
     {plainResult && <p>{plainResult}</p>}
-    {!plainResult && !result && <p className="tool-detail__empty">
-      {tc.status === "failed" ? "没有查到天气数据。" : "暂无可查看的天气结果。"}
+    {state !== "pending" && !plainResult && !result && <p className="tool-detail__empty">
+      {state === "failed" ? "没有查到天气数据。" : "暂无可查看的天气结果。"}
     </p>}
   </div>;
 }

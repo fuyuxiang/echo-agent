@@ -25,13 +25,17 @@ try {
     const emit = (kind, payload, offset, generation) => store.applyUpdate({ sessionUpdate: kind, __sessionId: sid, ...payload, _meta: { agentTimestampMs: timestamp + offset, ...(scenario === "history" ? { isReplay: true } : { promptId: "outcome-review" }), ...(generation ? { streamStartMs: generation } : {}), ...(scenario.includes("browser-upload") && payload.toolCallId === "query-2" ? {"echo.agent/tool":{version:1,name:"echoagent-browser__browser_upload"}} : {}) } });
     const firstFails = ["recovered", "alternate", "failed", "all-failed"].includes(scenario);
     emit("tool_call", { toolCallId: "query-1", kind: "web_fetch", title: "查询资料", rawInput: { city: "北京", source: "weather" }, status: "in_progress", content: [] }, 0, "weather-query");
-    emit("tool_call_update", { toolCallId: "query-1", status: firstFails ? "failed" : "completed", content: [{ type: "text", text: firstFails ? "首次连接超时" : "资料查询成功" }] }, 1000, "weather-query");
+    emit("tool_call_update", { toolCallId: "query-1", status: firstFails ? "failed" : "completed",
+      content: [{ type: "text", text: firstFails ? "首次连接超时" : "资料查询成功" }],
+      ...(scenario === "alternate" ? { rawOutput: { desktopToolFailure: "timeout" } } : {}) }, 1000, "weather-query");
     const retry = ["recovered", "failed", "history", "alternate"].includes(scenario);
     const kind = scenario.includes("browser-upload") ? "other" : scenario === "uncertain-send" ? "send_message" : retry ? "web_fetch" : "write_file";
     const rawInput = retry ? { city: "北京", source: scenario === "alternate" ? "another-source" : "weather" } : { path: "/review/report.md", content: "报告" };
     emit("tool_call", { toolCallId: "query-2", kind, title: retry ? "查询资料" : "生成报告", rawInput, status: "in_progress", content: [] }, 2000, retry ? "weather-query-retry" : "write-report");
-    if (!["unfinished", "uncertain-send", "uncertain-browser-upload"].includes(scenario)) emit("tool_call_update", { toolCallId: "query-2", status: retry ? "completed" : "failed", content: [{ type: "text", text: retry ? "已取得查询结果" : "报告目录无写入权限" }] }, 3000, retry ? "weather-query-retry" : "write-report");
-    emit("agent_message_chunk", { content: { type: "text", text: "这里保留已经整理好的查询结果。" } }, 4000);
+    if (!["unfinished", "history", "uncertain-send", "uncertain-browser-upload"].includes(scenario)) emit("tool_call_update", { toolCallId: "query-2", status: retry ? "completed" : "failed", content: [{ type: "text", text: retry ? "已取得查询结果" : "报告目录无写入权限" }] }, 3000, retry ? "weather-query-retry" : "write-report");
+    if (!["all-failed", "blocked-file"].includes(scenario)) emit("agent_message_chunk", {
+      content: { type: "text", text: "这里保留已经整理好的查询结果。" },
+    }, 4000, scenario === "unfinished" ? "write-report" : undefined);
   }, scenario);
   const settle = scenario => page.evaluate(async scenario => {
     const { useSessionStore } = await import("/src/stores/session-store.ts");
@@ -59,26 +63,20 @@ try {
       assert.equal(await process.locator(".toolcall, .execution-process__body").count(), 0);
       assert.doesNotMatch(await header.textContent(), /部分|失败|项操作|待确认/);
       assert.equal(await page.locator(".session-header [role=status]").count(), 0);
-      const hasIssue = ["partial", "failed"].includes(scenario);
+      const hasIssue = scenario === "failed" || scenario === "partial";
       assert.equal(await page.locator(".execution-notice").count(), hasIssue ? 1 : 0);
       assert.equal(await page.locator(".chatview__error-banner").count(), 0, "a terminal failure must have only one presentation");
       if (hasIssue) {
         const notice = page.locator(".execution-notice");
         assert((await notice.textContent()).includes(scenario === "partial" ? "文件保存失败" : "连接中断"));
+        if (scenario === "partial") {
+          assert.equal(await notice.locator(".execution-notice__copy p").textContent(), "没有写入权限。");
+        }
         const surface = await notice.evaluate(element => {
           const style = getComputedStyle(element);
           return [style.backgroundColor, style.borderTopWidth, style.boxShadow];
         });
         assert.deepEqual(surface, ["rgba(0, 0, 0, 0)", "0px", "none"], "The notice sits on the transcript surface");
-        if (scenario === "partial") {
-          assert.match(await notice.locator(".execution-notice__copy p").textContent(), /^没有写入权限。$/);
-          const details = notice.getByRole("button", { name: "查看详情", exact: true });
-          const continuation = notice.getByRole("button", { name: "检查并继续", exact: true });
-          assert.match(await details.getAttribute("class"), /echo-button--ghost/);
-          assert.match(await continuation.getAttribute("class"), /execution-notice__recovery/);
-          assert.equal(await continuation.locator('svg[aria-hidden="true"]').count(), 1);
-          assert(await notice.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
-        }
         const order = await page.locator(".msg--assistant").last().evaluate(element => {
           const answer = element.querySelector(".markdown-body"), notice = element.querySelector(".execution-notice");
           return Boolean(answer && notice && (answer.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING));
@@ -88,24 +86,17 @@ try {
       const geometry = await process.evaluate(element => {
         const box = element.getBoundingClientRect(), marker = element.querySelector(".execution-process__status");
         const button = element.querySelector(".execution-process__header").getBoundingClientRect();
-        const probe = document.createElement("span"); probe.style.color = "var(--echo-text-tertiary)"; document.body.append(probe);
-        const neutral = getComputedStyle(probe).color; probe.remove();
         return { x: box.x, right: box.right, width: box.width, buttonWidth: button.width,
           overflow: document.documentElement.scrollWidth > innerWidth + 1, clipped: element.scrollWidth > element.clientWidth + 1,
-          color: marker && getComputedStyle(marker).backgroundColor, neutral };
+          hasMarker: Boolean(marker) };
       });
       assert(!geometry.overflow && !geometry.clipped && geometry.x >= 0 && geometry.right <= width + 1);
-      if (scenario === "failed") {
-        assert.ok(geometry.color && geometry.color !== geometry.neutral, "a terminal failure retains its status marker");
-      } else {
-        assert.equal(geometry.color, null, "a normal answer has a quiet process disclosure");
-        assert(geometry.buttonWidth <= geometry.width, "the compact disclosure fits the transcript");
-        assert.doesNotMatch(await header.textContent(), /查看过程|收起过程/);
-        assert.equal(await header.getAttribute("title"), "查看执行记录");
-      }
+      assert.equal(geometry.hasMarker, false, "the process disclosure never repeats a terminal warning");
+      assert(geometry.buttonWidth <= geometry.width, "the compact disclosure fits the transcript");
+      assert.doesNotMatch(await header.textContent(), /查看过程|收起过程/);
+      assert.equal(await header.getAttribute("title"), "查看执行记录");
       await page.screenshot({ path: join(output, `${scenario}-${width}-${theme}.png`) });
-      if (scenario === "failed") await header.click();
-      else await header.click({ position: { x: geometry.buttonWidth - 6, y: 15 } });
+      await header.click({ position: { x: geometry.buttonWidth - 6, y: 15 } });
       const records = process.locator(".execution-process__body");
       const recovered = ["recovered", "failed"].includes(scenario);
       assert.equal(await records.locator(".toolcall").count(), recovered ? 1 : 2);
@@ -126,27 +117,48 @@ try {
         await page.locator('.sidebar__conv[data-session-id="review-conversation"] .sidebar__conv-select').click();
         await page.locator(".execution-process__body").waitFor();
       }
-      if (scenario === "partial") {
-        const before = await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").length);
-        await page.getByRole("button", { name: "检查并继续", exact: true }).click();
-        const call = await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").at(-1));
-        assert.equal(call.args.text, "核对并继续");
-        assert(call.args.promptTextOverride.includes("不要重复执行已完成的操作"));
-        assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").length), before + 1);
-        assert.equal(await page.locator(".msg--user").count(), 2, "continuation must not rewind or delete either original question");
-        assert.equal(call.args.continuationOf, "outcome-review");
-        await page.locator(".msg__continuation-event").getByText("核对并继续", { exact: true }).waitFor();
-      }
       evidence.push({ scenario, width, height, theme, geometry });
     }
   }
-  for (const scenario of ["all-failed", "unfinished", "history", "uncertain-send", "browser-upload", "uncertain-browser-upload"]) {
+  for (const scenario of ["all-failed", "blocked-file", "unfinished", "history", "uncertain-send", "browser-upload", "uncertain-browser-upload"]) {
+    console.log(`Checking ${scenario}`);
     await page.setViewportSize({ width: 1280, height: 800 }); await page.goto(`${base}&theme=light`);
     await page.locator(".session-header").waitFor(); await setup(scenario); await settle(scenario);
-    await page.getByRole("button", { name: /查看过程$/ }).waitFor();
+    const header = page.getByRole("button", { name: /查看过程$/ });
+    await header.waitFor();
+    assert.equal(await header.locator(".execution-process__status, .waiting-indicator").count(), 0);
     assert.equal(await page.locator(".session-header [role=status]").count(), 0);
-    assert.equal(await page.locator(".execution-notice").count(), scenario === "history" ? 0 : 1);
-    if (["unfinished", "uncertain-send", "uncertain-browser-upload"].includes(scenario)) assert((await page.locator(".execution-notice").textContent()).includes("结果待确认"));
+    const notice = page.locator(".execution-notice");
+    assert.equal(await notice.count(), ["all-failed", "blocked-file", "uncertain-send", "browser-upload", "uncertain-browser-upload"].includes(scenario) ? 1 : 0);
+    if (["unfinished", "history"].includes(scenario)) {
+      await page.getByText("这里保留已经整理好的查询结果。", { exact: true }).waitFor();
+      await header.focus();
+      await header.press("Enter");
+      await page.locator('[data-tool-call-id="query-2"]').click();
+      assert.equal(await page.locator(".tool-detail__status--pending").textContent(), "结果待确认");
+      if (scenario === "history") await page.getByText("历史记录缺少这项操作的完成回执。", { exact: true }).waitFor();
+    }
+    if (scenario === "blocked-file") {
+      assert.match(await notice.locator(".execution-notice__copy p").textContent(), /^没有写入权限。$/);
+    }
+    if (scenario === "browser-upload") {
+      assert.equal(await notice.locator(".execution-notice__copy strong").textContent(), "文件上传失败");
+    }
+    if (["uncertain-send", "uncertain-browser-upload"].includes(scenario)) {
+      assert.match(await notice.textContent(), /结果待确认/);
+      assert.match(await notice.textContent(), /避免重复操作/);
+    }
+    if (scenario === "uncertain-send") {
+      const before = await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").length);
+      await page.getByRole("button", { name: "检查并继续", exact: true }).click();
+      const call = await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").at(-1));
+      assert.equal(call.args.text, "核对并继续");
+      assert(call.args.promptTextOverride.includes("不要重复执行已完成的操作"));
+      assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").length), before + 1);
+      assert.equal(await page.locator(".msg--user").count(), 2, "continuation must not rewind or delete either original question");
+      assert.equal(call.args.continuationOf, "outcome-review");
+      await page.locator(".msg__continuation-event").getByText("核对并继续", { exact: true }).waitFor();
+    }
   }
   assert.deepEqual(errors, []);
   writeFileSync(join(output, "evidence.json"), JSON.stringify({ layouts: evidence, errors }, null, 2));

@@ -102,17 +102,30 @@ describe("assistant message actions", () => {
   it.each([
     { scenario: "实时回复", streaming: true },
     { scenario: "历史回复", streaming: false },
-  ])("$scenario只在执行详情中显示可读的记忆引用", ({ streaming }) => {
+  ])("$scenario的执行详情只显示可见的操作记录", ({ streaming }) => {
     const memorySources = ["memory-entry-id", "workspace/REMEMBERED.md · 1–9"];
-    renderMessage({ ...completedMessage, complete: !streaming, memorySources }, { streaming });
+    renderMessage({
+      ...completedMessage,
+      complete: !streaming,
+      replayed: !streaming,
+      stopReason: streaming ? undefined : "end_turn",
+      memorySources,
+      parts: [
+        { kind: "text", phase: "commentary", text: "先检查工作目录。" },
+        ...completedMessage.parts,
+      ],
+    }, { streaming });
     expect(screen.getByText("第二段")).toBeVisible();
-    expect(screen.queryByText("本轮参考了记忆")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /展开过程|查看过程/ }));
+    expect(screen.getByText("先检查工作目录。")).toBeVisible();
     expect(screen.queryByText(/本轮参考了.*记忆来源/)).toBeNull();
     for (const source of memorySources) expect(screen.queryByText(source)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /展开过程|查看过程/ }));
-    expect(screen.getByText("本轮参考了 2 项记忆来源")).toBeVisible();
-    expect(screen.getByText(memorySources[1])).toBeVisible();
-    expect(screen.queryByText(memorySources[0])).toBeNull();
+  });
+
+  it("只有记忆来源时不单独生成过程入口", () => {
+    renderMessage({ ...completedMessage, memorySources: ["workspace/REMEMBERED.md · 1–9"] });
+    expect(screen.getByText("第二段")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /查看过程/ })).toBeNull();
   });
 
   it("回复操作栏可以从当前轮次在新对话中继续，并说明禁用原因", () => {

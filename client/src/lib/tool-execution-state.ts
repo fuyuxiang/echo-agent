@@ -3,6 +3,8 @@ import { computerOutcome, type ComputerOutcome } from "./computer-outcome";
 import type { AutomationStatus } from "./automation-client";
 import { computerTaskRunning } from "./computer-task";
 
+export const REPLAY_RESULT_MISSING = "replay_result_missing";
+
 const failureLabels: Readonly<Partial<Record<string, string>>> = {
   invalid_arguments: "参数不完整或无效",
   not_found: "工具不可用",
@@ -43,7 +45,8 @@ function isAutomationTool(tool: ToolCallView): boolean {
 
 /** A completed transport does not prove that a desktop action succeeded. */
 function stateFromOutcome(tool: ToolCallView, outcome: ComputerOutcome | null, executionEnded: boolean, verifiedLater = false) {
-  const pending = outcome?.unknown || tool.status === "completed" && outcome?.pendingVerification
+  const pending = tool.failureCode === REPLAY_RESULT_MISSING
+    || outcome?.unknown || tool.status === "completed" && outcome?.pendingVerification
     || executionEnded && tool.status === "in_progress";
   const state = verifiedLater && outcome?.pendingVerification ? "completed"
     : pending ? "pending" : outcome?.status === "failed" ? "failed" : tool.status;

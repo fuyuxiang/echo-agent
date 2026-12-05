@@ -3,6 +3,7 @@ import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { ToolCallCard, ToolCallDetailBody } from "../ToolCallCard";
 import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 import { useSessionStore, type ToolCallView } from "@/stores/session-store";
+import { REPLAY_RESULT_MISSING } from "@/lib/tool-execution-state";
 
 const orgApi = vi.hoisted(() => ({
   orgFetchDocument: vi.fn(),
@@ -241,6 +242,16 @@ describe("ToolCallCard", () => {
     expect(screen.getByText("2026-12-05 · 14°C 至 24°C")).toBeVisible();
     expect(screen.getByText("wttr.in")).toBeVisible();
     expect(container.querySelector("pre")).toBeNull();
+  });
+
+  it("天气回执缺失时只显示结果待确认", () => {
+    render(<ToolCallDetailBody inline tc={{ ...base,
+      toolName: "echoagent-live-info__weather_forecast", status: "failed", failureCode: REPLAY_RESULT_MISSING,
+      content: [{ type: "text", text: "历史记录缺少这项操作的完成回执。" }],
+    }} />);
+    expect(screen.getByText("结果待确认")).toBeVisible();
+    expect(screen.queryByText("没有查到天气数据。")).toBeNull();
+    expect(screen.queryByText("暂无可查看的天气结果。")).toBeNull();
   });
 
   it("只展示实际搜索来源与摘要，限制外部链接协议", () => {

@@ -2074,7 +2074,6 @@
 .execution-turn__label { font-weight: 500; }
 .execution-turn p { margin: 0; min-width: 0; }
 .execution-process--failed .execution-process__status { background: var(--echo-color-text-error-default); }
-.execution-process--partial .execution-process__status,
 .execution-process--attention .execution-process__status,
 .execution-process--waiting .execution-process__status { background: var(--echo-color-text-warning-default); }
 @keyframes processStatusPulse { 50% { opacity: .5; } }
@@ -2125,9 +2124,6 @@
   transition: transform .15s ease;
 }
 .execution-process__header[aria-expanded="true"] .execution-process__chevron { transform: rotate(180deg); }
-.execution-process__memory { margin: 8px 0 0 17px; color: var(--echo-text-secondary); font-size: .8125rem; line-height: 1.7; }
-.execution-process__memory p { margin: 0; }
-.execution-process__memory ul { margin: 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .execution-process__details {
   margin-top: 6px;
   min-width: 0;

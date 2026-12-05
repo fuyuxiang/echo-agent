@@ -19,30 +19,27 @@ describe("execution notices are about observable impact", () => {
     expect(notice?.tools).toHaveLength(1);
   });
 
-  it.each(["failed", "in_progress"] as const)("真实浏览器上传 %s 的结果提醒不会被正常轮次结束或模型正文覆盖", status => {
-    const notice = getExecutionNotice(message([tool("other", status, { toolName: "echoagent-browser__browser_upload" })]));
-    expect(notice).toMatchObject({kind:"delivery", tone:"warning"});
-    expect(notice?.title).toBe(status === "failed" ? "文件上传失败" : "文件上传结果待确认");
+  it("浏览器上传结果未知时提示核对，明确失败时保留简短提示", () => {
+    const upload = { toolName: "echoagent-browser__browser_upload" };
+    const notice = getExecutionNotice(message([tool("other", "in_progress", upload)]));
+    expect(notice).toMatchObject({ kind: "delivery", tone: "warning", title: "文件上传结果待确认" });
+    const failed = getExecutionNotice(message([tool("other", "failed", upload)]));
+    expect(failed?.title).toBe("文件上传失败");
+    expect(failed?.description).toBeUndefined();
   });
   it.each(["web_fetch", "web_search", "read_file", "bash", "other"])("%s 的失败和缺失记录保留在详情，不按计数影响最终答复", (kind) => {
     expect(getExecutionNotice(message([tool(kind, "failed"), tool(kind, "in_progress")]))).toBeNull();
   });
-  it("根据已确认的来源查询失败说明受影响结论，查询成功恢复后移除提示", () => {
+  it("结构化查询错误也只保留在工具记录中", () => {
     const failed = tool("web_search", "failed", { failureCode: "timeout", rawInput: { query: "project facts" }, finishedAt: 100 });
     const retry = tool("web_search", "completed", { toolCallId: "retry", rawInput: { query: "project facts" }, startedAt: 200 });
-    expect(getExecutionNotice(message([failed]))).toMatchObject({
-      kind: "evidence",
-      title: "部分资料未能核验",
-      description: "1 次资料读取或查询失败（操作超时）。依赖这些资料的结论需要复核。",
-    });
+    expect(getExecutionNotice(message([failed]))).toBeNull();
     expect(getExecutionNotice(message([failed, retry]))).toBeNull();
   });
 
-  it.each(["echoagent-live-info__search_web", "echoagent_organization_memory__local_knowledge_search", "echoagent_organization_memory__knowledge_fetch_document"])("内置资料工具 %s 失败时提示核验", toolName => {
+  it.each(["echoagent-live-info__search_web", "echoagent_organization_memory__local_knowledge_search", "echoagent_organization_memory__knowledge_fetch_document"])("内置资料工具 %s 失败时不要求用户复核", toolName => {
     const failed = tool("other", "failed", { toolName, mcpError: "timeout", rawInput: { query: "资料" }, finishedAt: 100 });
-    const retried = tool("other", "completed", { toolName, toolCallId: "retried", rawInput: { query: "资料" }, startedAt: 200 });
-    expect(getExecutionNotice(message([failed]))?.kind).toBe("evidence");
-    expect(getExecutionNotice(message([failed, retried]))).toBeNull();
+    expect(getExecutionNotice(message([failed]))).toBeNull();
   });
   it.each([["write_file", "文件保存失败"], ["edit", "文件保存失败"], ["send_message", "消息发送失败"],
     ["send_email", "消息发送失败"], ["upload_file", "文件上传失败"], ["publish_site", "发布失败"]])("明确的 %s 失败直接命名动作并指向原记录", (kind, title) => {
@@ -53,7 +50,8 @@ describe("execution notices are about observable impact", () => {
   });
   it.each(["报告目录无写入权限", "EACCES: permission denied, open '/private/report.md'"])("从已失败的文件工具结果提取简短原因并保留原文", text => {
     const content = [{ type: "text" as const, text }];
-    const notice = getExecutionNotice(message([tool("write_file", "failed", { content })]));
+    const parts = [tool("write_file", "failed", { content })];
+    const notice = getExecutionNotice(message(parts, { parts }));
     expect(notice).toMatchObject({ title: "文件保存失败", description: "没有写入权限。" });
     expect(notice?.tools[0].content).toEqual(content);
   });
@@ -68,23 +66,27 @@ describe("execution notices are about observable impact", () => {
     expect(getExecutionNotice(message(parts))).toBeNull();
   });
   it("识别明确的工具包装信息，不从命令内容或模型成功声明推断交付", () => {
-    expect(getExecutionNotice(message([tool("other", "failed", { rawInput: { tool_name: "echoagent-office__office_create" } })]))?.kind).toBe("delivery");
+    const parts = [tool("other", "failed", { rawInput: { tool_name: "echoagent-office__office_create" } })];
+    expect(getExecutionNotice(message(parts, { parts }))?.kind).toBe("delivery");
     expect(getExecutionNotice(message([tool("bash", "failed", { title: "send_email failed", rawInput: { command: "upload_file report.pdf" } })]))).toBeNull();
-    expect(getExecutionNotice(message([tool("write_file", "failed")], { parts: [tool("write_file", "failed"), { kind: "text", text: "所有工作都已完成" }] }))?.kind).toBe("delivery");
+    const failed = tool("write_file", "failed");
+    expect(getExecutionNotice(message([failed], { parts: [failed, { kind: "text", text: "所有工作都已完成" }] }))?.title)
+      .toBe("文件保存失败");
   });
   it("历史记录缺失不会制造失败；涉及交付时明确保留不确定性", () => {
     const legacy = { stopReason: "cancelled", cancellationCategory: "session_replay_incomplete", replayed: true };
     expect(getExecutionNotice(message([tool("read", "failed")], legacy))).toBeNull();
-    expect(getExecutionNotice(message([tool("upload_file", "failed")], legacy))?.title).toBe("文件上传结果待确认");
+    expect(getExecutionNotice(message([tool("upload_file", "failed")], legacy))).toBeNull();
+    expect(getExecutionNotice(message([tool("upload_file", "failed", { failureCode: "replay_result_missing" })], legacy))?.title).toBe("文件上传结果待确认");
+    expect(getExecutionNotice(message([tool("upload_file", "failed", { finishedAt: 100 })], legacy))?.title).toBe("文件上传失败");
   });
   it.each(["error", "rate_limit", "max_tokens", "max_turns", "content_filter"])("整轮 %s 即使有正文也清楚提示", (reason) => {
     expect(getExecutionNotice(message([tool("read", "completed")], { stopReason: reason }))?.kind).toBe("runtime");
   });
-  it("恢复历史后仍识别模型回复中断并保留当前任务入口", () => {
+  it("恢复历史后仍识别模型回复中断", () => {
     const agentResult = JSON.stringify({ error_kind: "chat_stream_interrupted", message: "error decoding response body" });
     expect(getExecutionNotice(message([], { stopReason: "error", agentResult }))).toMatchObject({
       title: "模型回复中断",
-      description: "已有内容已保留。可在当前任务继续。",
     });
     expect(getExecutionNotice(message([], { agentResult }))).toBeNull();
   });
@@ -97,7 +99,7 @@ describe("execution notices are about observable impact", () => {
     expect(getExecutionNotice(message([tool("write_file", "failed")], { stopReason: "cancelled", cancelTrigger: "send_now" }))).toBeNull();
   });
   it("检查并继续保留原轮次，使用易懂的动作名称，不转发内部标识、敏感参数或输出", () => {
-    const notice = getExecutionNotice(message([tool("send_email", "failed", { rawInput: { token: "private-token" }, content: [{ type: "text", text: "private-error" }] })]))!;
+    const notice = getExecutionNotice(message([tool("send_email", "in_progress", { rawInput: { token: "private-token" }, content: [{ type: "text", text: "private-error" }] })]))!;
     const prompt = executionContinuationPrompt(notice);
     expect(prompt).toContain("重点核对消息发送");
     expect(prompt).toContain("不要重复执行已完成的操作");
@@ -106,7 +108,8 @@ describe("execution notices are about observable impact", () => {
   });
   it("实际电脑操作缺权限时给出设置入口，不用模型正文或普通查询错误推断", () => {
     const failed = tool("other", "failed", { rawInput: { tool_name: "echoagent-browser__computer_screenshot" }, content: [{ type: "text", text: "尚未授予屏幕录制权限，请在自动化面板中完成授权" }] });
-    expect(getExecutionNotice(message([failed]))).toMatchObject({ kind: "environment", title: "电脑操作需要系统权限", securitySettings: true });
+    expect(getExecutionNotice(message([failed], { parts: [failed] }))).toMatchObject({ kind: "environment", title: "电脑操作需要系统权限", securitySettings: true });
+    expect(getExecutionNotice(message([failed]))).toBeNull();
     expect(getExecutionNotice(message([tool("web_fetch", "failed", { content: [{ type: "text", text: "需要授予辅助功能权限" }] })]))).toBeNull();
     expect(getExecutionNotice(message([], { parts: [{ kind: "text", text: "需要授予辅助功能权限" }] }))).toBeNull();
   });
