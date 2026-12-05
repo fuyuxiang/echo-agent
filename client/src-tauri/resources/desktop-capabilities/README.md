@@ -37,6 +37,13 @@
 | 短视频脚本 | `echo-short-video-script` |
 | 无障碍检查 | `echo-accessibility-check` |
 | 安全审计 | `echo-security-audit` |
+| 周报与工作总结 | `echo-work-summary` |
+| 表单与台账模板 | `echo-workbook-template` |
+| 教学计划与备课 | `echo-teaching-design` |
+| 教学评价与成绩复核 | `echo-teaching-assessment` |
+| 个人日程安排 | `echo-personal-schedule` |
+| 行程安排与预算复核 | `echo-trip-itinerary` |
+| 课堂观察与反馈 | `echo-classroom-observation` |
 
 下列设计项仍待补充具备对应工作流程和运行条件的技能。
 

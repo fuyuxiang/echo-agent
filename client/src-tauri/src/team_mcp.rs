@@ -1622,14 +1622,14 @@ mod tests {
         std::fs::remove_file(user).unwrap();
 
         let context =
-            prepare_prompt("session", "team", "请用演示表达专家创建团队「复盘」").unwrap();
-        assert!(context.contains("演示表达专家"));
+            prepare_prompt("session", "team", "请用汇报 PPT 制作创建团队「复盘」").unwrap();
+        assert!(context.contains("汇报 PPT 制作"));
         let stored = read_teams_from_disk().unwrap();
         let member = &stored[&team_key(Some("session"), "复盘")].members[0];
         assert_eq!(
             Path::new(&member.file),
             app_resources
-                .join("agents/演示表达专家.md")
+                .join("agents/汇报 PPT 制作.md")
                 .canonicalize()
                 .unwrap()
         );

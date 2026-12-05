@@ -769,12 +769,21 @@ mod expert_capability_tests {
         assert!(skill_names.contains("echo-meeting-minutes"));
 
         let agents = scan_dir_all(&root.join("agents"), "bundled").unwrap();
-        assert_eq!(agents.len(), 50);
-        let mut referenced = 0;
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/lib/builtin-capabilities.json")).unwrap();
+        let catalog = catalog["experts"].as_object().unwrap();
+        let shipped: HashSet<_> = agents.iter().map(|agent| agent.name.as_str()).collect();
+        let indexed: HashSet<_> = catalog.keys().map(String::as_str).collect();
+        assert_eq!(shipped, indexed);
         for agent in agents {
             let definition = echo_agent_core::AgentDefinition::parse(&agent.raw).unwrap();
             assert!(!markdown_body(&agent.raw).is_empty());
+            assert_eq!(agent.name, definition.name);
             assert_eq!(agent.skills, definition.skills);
+            assert!(!definition.skills.is_empty(), "{}", agent.name);
+            assert!(catalog[agent.name.as_str()]["examples"]
+                .as_array()
+                .is_some_and(|examples| !examples.is_empty()));
             for skill in &definition.skills {
                 assert!(definition.discover_skills);
                 assert!(
@@ -782,10 +791,8 @@ mod expert_capability_tests {
                     "{}: {skill}",
                     agent.name
                 );
-                referenced += 1;
             }
         }
-        assert!(referenced >= 30);
     }
 
     #[test]

@@ -208,7 +208,7 @@ async fn resident_reload_child() {
             packaged.qualified_name.as_deref(),
             Some("bundled:echo-presentation-outline")
         );
-        let raw = std::fs::read_to_string(resources.join("agents/演示表达专家.md")).unwrap();
+        let raw = std::fs::read_to_string(resources.join("agents/汇报 PPT 制作.md")).unwrap();
         let (profile, model) =
             crate::agents_store::resolve_profile(&raw, "review/mock", None).unwrap();
         let expert_id = uuid::Uuid::now_v7().to_string();
@@ -241,7 +241,7 @@ async fn resident_reload_child() {
                 prompt.contains("<skill name=\"echo-presentation-outline\""),
                 enabled
             );
-            assert!(prompt.contains("你是 EchoAgent 的演示表达专家"));
+            assert!(prompt.contains("你是 EchoAgent 的汇报 PPT 制作"));
         }
         let skill = cwd.join(".agents/skills/reload-marker");
         std::fs::create_dir_all(&skill).unwrap();
