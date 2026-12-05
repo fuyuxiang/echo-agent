@@ -169,7 +169,6 @@
 .meeting-start__minutes { display: flex; gap: 12px; align-items: flex-start; padding: 16px; border: 1px solid var(--echo-border); border-radius: 12px; background: var(--echo-search-hover); overflow-wrap: anywhere; }
 .meeting-start__minutes label { font-weight: 500; line-height: 1.55; }
 .meeting-start__minutes input { flex: none; width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--echo-brand); }
-.meeting-start__minutes label + p { margin-top: 4px; }
 .meeting-start__minutes-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .meeting-start__actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .meeting-start__actions .meeting-primary { min-width: 124px; min-height: 40px; font-size: 1rem; }
@@ -187,7 +186,6 @@
   .meeting-start__choices { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .meeting-workbench .meeting-start__source { flex-direction: row; align-items: center; min-height: 56px; padding: 4px 40px 4px 12px; }
   .meeting-start__source::after { inset-block-start: calc(50% - 8px); inset-inline-end: 12px; }
-  .meeting-start__recipient { display: block; }
 }
 @container (max-width: 780px) {
   .meeting-workbench__record-header { padding: 17px 20px 12px; }

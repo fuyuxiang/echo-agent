@@ -142,12 +142,12 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     fireEvent.click(await screen.findByRole("button", { name: "开始录音" }));
     await waitFor(() => expect(mocks.recorderStart).toHaveBeenCalledWith(expect.any(String), "microphone"));
   });
-  it("only binds the displayed recipient when the user opts into automatic minutes", async () => {
+  it("only binds the configured model when the user opts into automatic minutes", async () => {
     mocks.recorderStart.mockResolvedValue({ id: "automatic", title: "自动纪要", transcript: [], chunks: [], status: "recording", recordedSamples: 0 });
     render(<MeetingMinutesPanel />);
     const option = await screen.findByRole("checkbox", { name: "结束后生成纪要" });
     expect(option).not.toBeChecked();
-    expect(screen.getByText(/review\.example/)).toBeInTheDocument();
+    expect(screen.queryByText(/review\.example/)).not.toBeInTheDocument();
     fireEvent.click(option);
     fireEvent.click(screen.getByRole("button", { name: "开始录音" }));
     await waitFor(() => expect(mocks.recorderStart).toHaveBeenCalledWith(expect.any(String), "microphone", target));

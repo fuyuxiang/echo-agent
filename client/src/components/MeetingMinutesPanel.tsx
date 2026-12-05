@@ -717,7 +717,7 @@ export function MeetingMinutesPanel({
           <div className="meeting-start__form">
             <header className="meeting-start__header">
               <h2>新建录音</h2>
-              <p className="meeting-muted">录音和转写在本机处理，支持中文和英文。</p>
+              <p className="meeting-muted">录下会议讨论或个人口述，结束后可查看文字记录。</p>
             </header>
             <div className="meeting-start__sources" role="group" aria-label="录音来源">
               <h3>录音来源</h3>
@@ -742,11 +742,8 @@ export function MeetingMinutesPanel({
             </div>
             <div className="meeting-start__minutes">
               {minutesTarget ? <>
-                <input id={`${tabPrefix}-auto-minutes`} type="checkbox" checked={autoMinutes} disabled={busy === "start"} onChange={event => setAutoMinutes(event.target.checked)} aria-describedby={`${tabPrefix}-minutes-recipient`} />
-                <div>
-                  <label htmlFor={`${tabPrefix}-auto-minutes`}>结束后生成纪要</label>
-                  <p id={`${tabPrefix}-minutes-recipient`} className="meeting-muted">开启后会将标题和转写原文发送给 {minutesTarget.modelId}<span className="meeting-start__recipient">（{minutesTarget.recipient}）。</span></p>
-                </div>
+                <input id={`${tabPrefix}-auto-minutes`} type="checkbox" checked={autoMinutes} disabled={busy === "start"} onChange={event => setAutoMinutes(event.target.checked)} />
+                <label htmlFor={`${tabPrefix}-auto-minutes`}>结束后生成纪要</label>
               </> : minutesTarget === undefined ? <p className="meeting-muted" role="status">正在检查可用的纪要模型。可以先开始本地录音。</p> : <div>
                 <p className="meeting-muted">当前可录音并在本机转写。需要纪要时可在详情页生成。</p>
                 <div className="meeting-start__minutes-actions">

@@ -4,7 +4,6 @@ import {
   appendExecutionReviewChunk,
   executionReviewFinalMarkdown,
   executionReviewSessionId,
-  executionReviewTeamSnapshot,
   finishExecutionReview,
   seedExecutionReview,
 } from "./fixtures/execution-review.tsx";
@@ -35,7 +34,6 @@ describe("isolated execution-review fixture lifecycle", () => {
     expect(tools()).toHaveLength(6);
     expect(tools().filter((tool) => tool.status === "in_progress")).toHaveLength(3);
     expect(useSubagentStore.getState().getForSession(executionReviewSessionId).map((child) => child.status)).toEqual(["running", "running"]);
-    expect(executionReviewTeamSnapshot()[0].members).toHaveLength(2);
     const before = text().length;
     expect(appendExecutionReviewChunk()).toBe(true);
     expect(text().length).toBeGreaterThan(before);
@@ -71,19 +69,12 @@ describe("isolated execution-review fixture lifecycle", () => {
     expect(collectSessionArtifacts(state.messages)).toHaveLength(1);
   });
 
-  it("clears only the isolated session and supplies a genuine empty snapshot", () => {
+  it("clears the isolated session and its child records", () => {
     seedExecutionReview("complete");
     seedExecutionReview("empty");
     expect(useSessionStore.getState().messages).toEqual([]);
     expect(useSessionStore.getState().streaming).toBe(false);
     expect(useSessionStore.getState().error).toBeNull();
     expect(useSubagentStore.getState().getForSession(executionReviewSessionId)).toEqual([]);
-    expect(executionReviewTeamSnapshot()).toEqual([]);
-  });
-
-  it("allows deterministic snapshot failure without reaching a real service", () => {
-    seedExecutionReview("complete");
-    window.history.replaceState(null, "", "/?surface=execution&teamState=error");
-    expect(() => executionReviewTeamSnapshot()).toThrow("隔离快照读取失败");
   });
 });

@@ -193,7 +193,7 @@ select.form-control {
     .group-chat, .automation-panel, .atm-floating-layer, .atm-modal-scope,
     .org-memory, .org-document-modal, .meeting-workbench, .context-menu,
     .create-colleague-dialog, .feedback-dialog, .capability-page, .capability-skill-dialog,
-    .placeholder-page, .project-page, .pd-page, .team-status-view, .team-projects,
+    .placeholder-page, .project-page, .pd-page, .team-projects,
     .expanded-draft-editor, .document-workbench, .office-workbench,
     .conversation-search-modal, .model-selector__menu)
   :is(select, textarea, input:not([type="button"], [type="checkbox"], [type="color"], [type="file"],

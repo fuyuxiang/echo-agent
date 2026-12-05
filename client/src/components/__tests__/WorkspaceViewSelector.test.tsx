@@ -16,10 +16,11 @@ it("exposes five text categories, keyboard selection and remembers the task subv
   fireEvent.keyDown(within(categories).getByRole("tab",{name:"成果"}),{key:"ArrowRight"});
   expect(within(categories).getByRole("tab",{name:"文件"})).toHaveAttribute("aria-selected","true");
   fireEvent.click(screen.getByRole("tab",{name:"任务"}));
-  fireEvent.click(screen.getByRole("tab",{name:"团队"}));
-  expect(screen.getByRole("tab",{name:"团队"})).toHaveAttribute("aria-selected","true");
+  expect(within(screen.getByRole("tablist",{name:"任务视图"})).getAllByRole("tab").map(item=>item.textContent)).toEqual(["计划","运行"]);
+  fireEvent.click(screen.getByRole("tab",{name:"运行"}));
+  expect(screen.getByRole("tab",{name:"运行"})).toHaveAttribute("aria-selected","true");
   fireEvent.click(screen.getByRole("tab",{name:"网页"}));
   expect(screen.queryByRole("tablist",{name:"任务视图"})).toBeNull();
   fireEvent.click(screen.getByRole("tab",{name:"任务"}));
-  expect(screen.getByRole("tab",{name:"团队"})).toHaveAttribute("aria-selected","true");
+  expect(screen.getByRole("tab",{name:"运行"})).toHaveAttribute("aria-selected","true");
 });

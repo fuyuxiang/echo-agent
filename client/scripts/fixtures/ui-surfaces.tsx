@@ -47,7 +47,7 @@ import ModalReview from "./modal-review";
 import ResultReviewFixture from "./result-review";
 import DetailReview from "./detail-review";
 import TrustReview, { trustReviewPending, trustReviewError } from "./trust-review";
-import ExecutionReviewFixture, { executionReviewTeamSnapshot, executionReviewFinalMarkdown } from "./execution-review";
+import ExecutionReviewFixture, { executionReviewFinalMarkdown } from "./execution-review";
 import { useSessionStore } from "../../src/stores/session-store";
 import { useSessionsStore } from "../../src/stores/sessions-store";
 import { useProjectsStore } from "../../src/stores/projects-store";
@@ -510,10 +510,6 @@ Object.assign(window, {
         case "rewind_undo": return null;
 
         case "agent_resolve_plan_approval": planReviewOutcomes.push(args); return true;
-        case "team_snapshot": {
-          if (query.get("teamState") === "error") throw new Error("隔离验收：团队快照读取失败");
-          return executionReviewTeamSnapshot();
-        }
         case "read_text_file": return executionReviewFinalMarkdown;
         case "path_stat": return { path: args.path, absolute: args.path, exists: true, kind: "file" };
         case "list_dir": return [];

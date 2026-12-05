@@ -133,6 +133,14 @@ try {
     assert(await library.getByRole("heading").isVisible(), `the recording list must start open at ${viewport.width}px`);
     assert.equal(await library.getByText("录音列表(0)", { exact: true }).count(), 1, "the list title must include its total");
     assert(await library.getByText("录音会自动保存在这里", { exact: true }).isVisible());
+    assert(await form.getByText("录下会议讨论或个人口述，结束后可查看文字记录。", { exact: true }).isVisible());
+    const minutesOption = form.locator(".meeting-start__minutes");
+    assert.equal(await minutesOption.innerText(), "结束后生成纪要");
+    assert.equal(await automatic.isChecked(), false);
+    await automatic.press("Space");
+    assert.equal(await automatic.isChecked(), true);
+    assert.equal(await minutesOption.innerText(), "结束后生成纪要");
+    await automatic.press("Space");
     assert.equal(await automatic.isChecked(), false);
 
     const libraryBox = await library.boundingBox();

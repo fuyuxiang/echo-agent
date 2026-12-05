@@ -7,11 +7,9 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ChatView } from "../../src/components/ChatView";
 import { SubagentPanel } from "../../src/components/SubagentPanel";
-import { TeamStatusView } from "../../src/components/TeamStatusView";
 import { useSessionStore, type ToolCallView } from "../../src/stores/session-store";
 import { useSessionsStore } from "../../src/stores/sessions-store";
 import { useSubagentStore } from "../../src/stores/subagent-store";
-import type { RuntimeTeamInfo } from "../../src/lib/agent-client";
 import type { SessionControlAction } from "../../src/lib/session-control";
 
 export type ExecutionReviewState = "running" | "complete" | "error" | "empty";
@@ -30,7 +28,6 @@ export function readExecutionReviewState(): ExecutionReviewState {
   return state === "complete" || state === "error" || state === "empty" ? state : "running";
 }
 
-let currentReviewState: ExecutionReviewState = readExecutionReviewState();
 let streamSequence = 0;
 
 const finalTable = [
@@ -100,7 +97,6 @@ function finishSubagents(state: "complete" | "error") {
 }
 
 export function seedExecutionReview(state: ExecutionReviewState = readExecutionReviewState(), userText?: string) {
-  currentReviewState = state;
   streamSequence = 0;
   const chat = useSessionStore.getState();
   chat.dropSessionCache(executionReviewSessionId);
@@ -168,7 +164,6 @@ export function appendExecutionReviewChunk() {
 
 export function finishExecutionReview(state: "complete" | "error" = "complete") {
   if (!useSessionStore.getState().streaming) return false;
-  currentReviewState = state;
   updateTool(toolIds.visual, "completed", [{ type: "text", text: "隔离视觉检查完成。\nsubagent_id: review-visual-child\ntype: explore" }]);
   updateTool(toolIds.result, state === "error" ? "failed" : "completed", [{ type: "text", text: state === "error" ? "隔离失败：预览服务未配置；已保留部分结果。\nsubagent_id: review-result-child" : "隔离结果展示检查完成。\nsubagent_id: review-result-child" }]);
   updateTool(toolIds.terminal, state === "error" ? "failed" : "completed", [{
@@ -191,15 +186,6 @@ export function finishExecutionReview(state: "complete" | "error" = "complete") 
   if (state === "error") useSessionStore.getState().setError("隔离失败：外部预览服务未配置；部分结果已保留，未发出真实请求。",
     { sessionId: executionReviewSessionId, promptId });
   return true;
-}
-
-/** Host invoke case: team_snapshot -> executionReviewTeamSnapshot(). */
-export function executionReviewTeamSnapshot(): RuntimeTeamInfo[] {
-  if (currentReviewState === "empty") return [];
-  if (new URLSearchParams(location.search).get("teamState") === "error") {
-    throw new Error("隔离快照读取失败；未请求真实团队服务。");
-  }
-  return [{ teamId: "review-isolated-team", members: ["visual-reviewer", "result-reviewer"], createdAt: 1_791_581_400_000 }];
 }
 
 export default function ExecutionReviewFixture() {
@@ -237,7 +223,6 @@ export default function ExecutionReviewFixture() {
     <div role="status" style={{ padding: "6px 12px", minHeight: 28, boxSizing: "border-box", color: "var(--echo-text-medium)", fontSize: 12 }}>{feedback || "状态由隔离事件驱动；可检查流式更新、完成和部分失败。"}</div>
     {ready && (runtimeOnly ? <div className="chatview" style={{ minHeight: 0, flex: 1 }}><div className="chatview__scroll-shell"><div className="chatview__scroll"><div className="chatview__inner">
       <SubagentPanel messages={messages} cwd={executionReviewCwd} onOpenSession={() => { setFeedback("隔离子代理导航入口已触发；未加载真实工作记录。"); }} />
-      <TeamStatusView sessionId={executionReviewSessionId} messages={messages} />
     </div></div></div></div> : <ChatView
       projectBreadcrumb={viewQuery.get("project") === "1" ? {
         name: "资料核对项目", onOpenProjects: () => setFeedback("隔离项目列表入口"), onOpenProject: () => setFeedback("隔离项目入口"),

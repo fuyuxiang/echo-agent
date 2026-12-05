@@ -101,7 +101,7 @@ vi.mock("@/lib/agent-client", async () => {
     "agentCancel", "agentLoadSession", "agentListAllSessions", "agentListSessions", "agentListWorkspaces",
     "agentRenameSession", "agentSetModel", "agentSetSessionExpert", "agentAuthStatus",
     "providersList", "flattenModels", "notificationAppend", "subscribeAgentEvents",
-    "commandsList", "promptHistory", "tasksList", "taskKill", "teamSnapshot", "permissionList",
+    "commandsList", "promptHistory", "tasksList", "taskKill", "permissionList",
     "permissionSave", "permissionModeGet", "permissionModeSet", "memoryList",
     "memoryGet", "memorySave", "memoryAppend", "memoryDelete", "memoryClearSessionSummaries", "memoryRewrite", "memoryFlush", "memoryDream",
     "memoryConfigGet", "memoryConfigSave",
@@ -133,7 +133,6 @@ vi.mock("@/lib/agent-client", async () => {
   mod.flattenModels = () => [];
   mod.agentAuthStatus = async () => ({ ready: true, providers: [] });
   mod.subscribeAgentEvents = async () => () => {};
-  mod.onTeamsChanged = async () => () => {};
   mod.permissionModeGet = async () => "ask";
   mod.notificationList = asyncArr;
   mod.agentsList = asyncArr;

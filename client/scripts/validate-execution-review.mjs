@@ -62,8 +62,7 @@ export async function validateExecutionReview(page, output) {
   await page.goto(`${base}/__ui-review?surface=runtime&state=running&theme=dark`);
   await page.locator('[data-execution-ready="true"]').waitFor();
   await page.getByRole("region", { name: "子代理运行时" }).waitFor();
-  await page.getByRole("region", { name: "团队状态" }).waitFor();
-  await page.getByText("review-isolated-team", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("region", { name: "团队状态" }).count(), 0);
   const rows = page.locator(".subagent-panel__row");
   assert.equal(await rows.count(), 2, "parallel child agents are missing");
   await rows.first().click();
@@ -74,9 +73,6 @@ export async function validateExecutionReview(page, output) {
   assert.equal(await rows.nth(1).getAttribute("aria-expanded"), "true");
   await page.getByText("隔离失败：外部预览服务未配置，未发出真实请求。", { exact: true }).first().waitFor({ state: "attached" });
   await page.screenshot({ path: join(output, "execution-runtime-partial-failure-1280-dark.png") });
-  await page.goto(`${base}/__ui-review?surface=runtime&state=running&teamState=error&theme=dark`);
-  await page.getByRole("region", { name: "团队状态" }).getByRole("alert").waitFor();
-  await page.screenshot({ path: join(output, "execution-team-error-1280-dark.png") });
   await page.goto(`${base}/__ui-review?surface=execution&state=running&theme=light`);
   await page.locator('[data-execution-ready="true"]').waitFor();
   await page.getByRole("button", { name: "停止任务", exact: true }).click();
@@ -84,7 +80,7 @@ export async function validateExecutionReview(page, output) {
   assert.ok(await page.getByRole("button", { name: "追加流式内容", exact: true }).isDisabled(), "stop ACK leaves the task streaming");
   assert.equal(await page.locator(".execution-process--running").count(), 0, "stop ACK leaves a running process header");
   await page.screenshot({ path: join(output, "execution-stopped-1280-light.png") });
-  const evidence = { passed: true, screenshots: 7, checks: ["one entry exposes live records", "process collapse/expand", "long tool output", "stream growth preserves reading position", "completion clears active state", "parallel runtime display", "partial failure details", "team read error", "stop ACK clears streaming state"], scroll: { before, after, heightBefore: reading.height, heightAfter: grownHeight, maxBefore: reading.max } };
+  const evidence = { passed: true, screenshots: 6, checks: ["one entry exposes live records", "process collapse/expand", "long tool output", "stream growth preserves reading position", "completion clears active state", "parallel runtime display", "retired team panel absent", "partial failure details", "stop ACK clears streaming state"], scroll: { before, after, heightBefore: reading.height, heightAfter: grownHeight, maxBefore: reading.max } };
   writeFileSync(join(output, "execution-review.json"), JSON.stringify(evidence, null, 2));
   return evidence;
 }

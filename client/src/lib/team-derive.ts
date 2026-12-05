@@ -6,7 +6,7 @@
  * echoagent__create_team / team_status / team_delete 工具（旧会话历史里是
  * 无前缀的原生名，两者都识别），由 LLM 调用。这里从 tool_call 的
  * rawInput + content（工具结果）派生出「当前已创建的团队列表」供
- * TeamStatusView 展示。纯函数、无副作用。
+ * 历史团队记录。纯函数、无副作用。
  */
 import type { ChatMessage, ToolCallView } from "@/stores/session-store";
 
