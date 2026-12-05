@@ -34,6 +34,8 @@ export type MarkdownConfig = {
     paths?: string[],
   ) => Promise<PathType>;
   openCodeLink?: (requestId: string, code: string, type: PathType) => void;
+  /** Resolve the primary action for a file this host can preview. */
+  openFilePreview?: (path: string) => (() => void) | undefined;
   renderInlineCodePathIcon?: (info: {
     code: string;
     purePath: string;

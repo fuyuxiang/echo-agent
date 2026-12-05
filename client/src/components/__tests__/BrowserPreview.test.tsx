@@ -51,11 +51,20 @@ describe("BrowserPreview", () => {
     expect(call("open")).toHaveLength(1);
   });
 
-  it("loads an HTML artifact by workspace path", async () => {
+  it("requests a native HTML tab and opens its original file externally", async () => {
+    const path = "C:\\workspace\\site\\index.html";
+    vi.mocked(invoke).mockResolvedValue({
+      ...empty, tabs: [{ id: 1, url: "http://echo-preview.page/index.html", title: "HTML", artifactPath: path }], activeId: 1,
+    });
     render(<BrowserPreview sessionId="session" active request={{ kind: "artifact", path: "site/index.html", sequence: 1 }} />);
     await waitFor(() => expect(call("artifact")).toEqual([["browser_panel", expect.objectContaining({
       sessionId: "session", action: { kind: "artifact", path: "site/index.html" },
     })]]));
+    await screen.findByRole("button", { name: "HTML" });
+    expect(screen.getByRole("button", { name: "打开网址" })).toBeDisabled();
+    click("在系统浏览器中打开");
+    expect(invoke).toHaveBeenCalledWith("open_path", { path, cwd: null });
+    expect(invoke).not.toHaveBeenCalledWith("open_url", expect.anything());
   });
 
   it("uses system browsing and the source viewer when the native panel is unsupported", async () => {

@@ -113,6 +113,7 @@
   vertical-align: middle;
 }
 .markdown-body code.md-inline-code,
+.markdown-body a code,
 .markdown-body .md-inline-code {
   background: var(--echo-bg-tertiary);
   padding: 1px 6px;

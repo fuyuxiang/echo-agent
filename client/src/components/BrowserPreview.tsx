@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { ArrowRight, ExternalLink, MoreHorizontal, Search } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { developmentEndpoint, normalizePreviewUrl } from "@/lib/browser-preview";
-import { openUrl } from "@/lib/agent-client";
+import { openLocalPath, openUrl } from "@/lib/agent-client";
 import { friendlyError } from "@/lib/error-format";
 import type { BrowserPanelCapabilities } from "@/lib/automation-client";
 import type { AutomationSessionState } from "@/lib/use-session-automation";
@@ -132,11 +132,12 @@ export function BrowserPreview({
   const lastRequest = useRef<number | undefined>(undefined);
   const selected = view?.tabs.find(tab => tab.id === view.activeId);
   const shownUrl = selected?.url === "about:blank" ? "" : selected?.url ?? "";
-  const normalized = draft === null ? (/^https?:\/\//i.test(shownUrl) ? shownUrl : null) : resolveAddress(draft);
+  const artifactPath = selected?.artifactPath;
+  const externalArtifactPath = draft === null ? artifactPath : undefined;
+  const normalized = draft === null ? (!artifactPath && /^https?:\/\//i.test(shownUrl) ? shownUrl : null) : resolveAddress(draft);
   const history = view?.history ?? [];
   const hasPage = Boolean(selected && shownUrl);
   const sharedBusy = Boolean(view?.inputLocked || agentWorking && taskPage?.shared);
-  const artifactPath = selected?.artifactPath;
   const editing = editTab !== null && editTab === selected?.id;
   const webAvailable = panelCapabilities?.web !== false;
   const ready = Boolean(sessionId && active && "__TAURI_INTERNALS__" in window
@@ -451,7 +452,8 @@ export function BrowserPreview({
   }
 
   function openExternally() {
-    if (normalized) void openUrl(normalized).catch(cause => setError(friendlyError(cause)));
+    const opening = externalArtifactPath ? openLocalPath(externalArtifactPath) : normalized ? openUrl(normalized) : undefined;
+    void opening?.catch(cause => setError(friendlyError(cause)));
   }
 
   return (
@@ -505,7 +507,7 @@ export function BrowserPreview({
         <button type="submit" className="browser-preview__nav-btn browser-preview__go" aria-label="打开网址" title="打开网址"
           disabled={!normalized || (!ready && webAvailable) || busy || sharedBusy}><ArrowRight size={16} aria-hidden="true" /></button>
         <button type="button" className="browser-preview__nav-btn" aria-label="在系统浏览器中打开" title="在系统浏览器中打开"
-          disabled={!normalized} onClick={openExternally}><ExternalLink size={16} aria-hidden="true" /></button>
+          disabled={!normalized && !externalArtifactPath} onClick={openExternally}><ExternalLink size={16} aria-hidden="true" /></button>
       </form>
       {tools && <div className="browser-preview__status browser-preview__status-actions browser-preview__tools" role="group" aria-label="网页工具">
         <button type="button" disabled={!hasPage || sharedBusy} onClick={showFind}><Search size={14} /> 页内查找</button>

@@ -8,6 +8,7 @@ type Props = {
   pathClickHandler?: MarkdownConfig["pathClickHandler"];
   resolveCode?: MarkdownConfig["resolveCode"];
   openCodeLink?: MarkdownConfig["openCodeLink"];
+  openFilePreview?: MarkdownConfig["openFilePreview"];
   requestId?: string;
   renderPathIcon?: MarkdownConfig["renderInlineCodePathIcon"];
 };
@@ -32,6 +33,7 @@ export const MarkdownInlineCode = memo(function MarkdownInlineCode({
   pathClickHandler,
   resolveCode,
   openCodeLink,
+  openFilePreview,
   requestId,
   renderPathIcon,
 }: Props) {
@@ -41,6 +43,8 @@ export const MarkdownInlineCode = memo(function MarkdownInlineCode({
     if (!pathClickHandler?.onPathClick && !resolveCode) return { isPath: false as const };
     return detectPath(code);
   }, [code, pathClickHandler, resolveCode]);
+  const previewFile = openFilePreview?.(pathDetection.purePath || code);
+  const canPreviewFile = Boolean(previewFile);
 
   const cacheKey = requestId ? getCacheKey(requestId, code) : "";
   const [resolvedType, setResolvedType] = useState<PathType | undefined>(() => {
@@ -49,7 +53,7 @@ export const MarkdownInlineCode = memo(function MarkdownInlineCode({
   });
 
   useEffect(() => {
-    if (!resolveCode || !requestId || !pathDetection.isPath) return;
+    if (canPreviewFile || !resolveCode || !requestId || !pathDetection.isPath) return;
     const key = getCacheKey(requestId, code);
     const cached = resolvedTypeCache.get(key);
     if (cached !== undefined) {
@@ -76,12 +80,13 @@ export const MarkdownInlineCode = memo(function MarkdownInlineCode({
         return fallback;
       });
     resolvingPromiseCache.set(key, promise);
-  }, [resolveCode, requestId, code, pathDetection.isPath]);
+  }, [canPreviewFile, resolveCode, requestId, code, pathDetection.isPath]);
 
   // Heuristic highlight when no async resolver is provided but path handler exists
   const heuristicType = pathDetection.isPath ? pathDetection.type : undefined;
 
   const shouldHighlight = useMemo(() => {
+    if (canPreviewFile) return true;
     if (resolveCode && requestId) {
       return (
         resolvedType === "file" ||
@@ -93,18 +98,23 @@ export const MarkdownInlineCode = memo(function MarkdownInlineCode({
       return true;
     }
     return false;
-  }, [resolveCode, requestId, resolvedType, pathClickHandler, heuristicType]);
+  }, [canPreviewFile, resolveCode, requestId, resolvedType, pathClickHandler, heuristicType]);
 
   const finalType: PathType | undefined = useMemo(() => {
+    if (canPreviewFile) return "file";
     if (resolveCode && requestId && resolvedType && resolvedType !== "unknown") {
       return resolvedType;
     }
     if (heuristicType && heuristicType !== "unknown") return heuristicType;
     return undefined;
-  }, [resolveCode, requestId, resolvedType, heuristicType]);
+  }, [canPreviewFile, resolveCode, requestId, resolvedType, heuristicType]);
 
   const handleClick = useCallback(() => {
     if (!shouldHighlight || !finalType) return;
+    if (previewFile) {
+      previewFile();
+      return;
+    }
     if (openCodeLink && requestId) {
       try {
         openCodeLink(requestId, code, finalType);
@@ -120,6 +130,7 @@ export const MarkdownInlineCode = memo(function MarkdownInlineCode({
   }, [
     shouldHighlight,
     finalType,
+    previewFile,
     openCodeLink,
     requestId,
     code,
@@ -128,8 +139,8 @@ export const MarkdownInlineCode = memo(function MarkdownInlineCode({
   ]);
 
   if (shouldHighlight && finalType) {
-    const titleText =
-      finalType === "symbol"
+    const titleText = previewFile ? "在右侧预览"
+      : finalType === "symbol"
         ? "跳转到符号"
         : finalType === "file"
           ? "打开文件"

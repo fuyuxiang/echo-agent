@@ -85,6 +85,35 @@ try {
   await page.getByRole("button", { name: "更多文件操作", exact: true }).click();
   await page.getByRole("menuitem", { name: "用系统应用打开", exact: true }).click();
   await page.waitForFunction(() => window.workbenchCalls.some(c => c.command === "open_path" && c.args.path.endsWith("report.md")));
+  const deliveredHtmlPath = "/Users/review/项目/EchoAgent/一个很长的任务工作目录/desktop-client/site/index.html";
+  for (const [width, theme] of [[1280, "light"], [390, "dark"]]) {
+    await page.setViewportSize({width, height:900});
+    await page.goto(`${base}?surface=workbench&state=artifact-links&theme=${theme}`);
+    if (width < 900) await page.getByRole("button", {name:"收起侧边栏",exact:true}).click();
+    const html = page.getByRole("link", {name:"site/index.html", exact:true});
+    assert.equal(await html.getAttribute("title"), "在右侧预览");
+    await html.press("Enter");
+    const panel = page.getByRole("complementary", {name:"工作区面板"});
+    const webPreview = panel.getByRole("region", {name:"网页", exact:true});
+    await webPreview.getByRole("button", {name:"交付网页", exact:true}).waitFor();
+    const requestedPath = await page.evaluate(() => window.workbenchCalls.find(call => call.command === "browser_panel" && call.args.action.kind === "artifact")?.args.action.path);
+    assert.equal(requestedPath, deliveredHtmlPath);
+    assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => ["open_path", "reveal_in_folder"].includes(call.command)).length), 0);
+    await webPreview.getByRole("button", {name:"在系统浏览器中打开"}).click();
+    await page.waitForFunction(path => window.workbenchCalls.some(call => call.command === "open_path" && call.args.path === path), deliveredHtmlPath);
+    await panel.getByRole("button", {name:"关闭面板", exact:true}).click();
+
+    const report = page.getByRole("link", {name:"使用说明", exact:true});
+    assert.equal(await report.getAttribute("title"), "在右侧预览");
+    await report.click();
+    await panel.getByText("使用 说明.md", {exact:true}).last().waitFor();
+    await panel.getByRole("button", {name:"关闭面板", exact:true}).click();
+    const reference = page.getByRole("link", {name:"notes.md", exact:true});
+    await reference.click();
+    await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "reveal_in_folder" && call.args.path === "notes.md"));
+    assert.ok(await panel.isHidden());
+  }
+  await page.setViewportSize({width:1280, height:900});
   await page.goto(`${base}?surface=home&automaticWorkspace=1`);
   const picker = page.getByRole("button", {name:/工作目录：默认任务目录/});
   await picker.click();

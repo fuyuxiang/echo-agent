@@ -8,6 +8,7 @@ export type MarkdownHostOptions = {
   sessionId?: string | null;
   onToast?: (msg: string) => void;
   onOpenWeb?: (url: string) => void;
+  openFilePreview?: MarkdownConfig["openFilePreview"];
 };
 
 type PathStat = {
@@ -280,6 +281,7 @@ export function createMarkdownHostConfig(
     pathClickHandler,
     resolveCode,
     openCodeLink,
+    openFilePreview: opts.openFilePreview,
     onLinkClick,
     openLinkPreview: opts.onOpenWeb ? href => {
       if (/^https?:\/\//i.test(href) && !developmentEndpoint(href)) return () => opts.onOpenWeb?.(href);

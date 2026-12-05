@@ -32,6 +32,15 @@ import { MarkdownPreviewImage } from "./MarkdownPreviewImage";
 import { MarkdownInlineCode } from "./MarkdownInlineCode";
 import type { MarkdownConfig, MarkdownProps } from "./types";
 
+function localLinkPath(href?: string): string | undefined {
+  if (!href || /^(?:[a-z][a-z\d+.-]*:|[/\\]{2}|[?#])/i.test(href)) return;
+  try {
+    return decodeURIComponent(href.split(/[?#]/, 1)[0]);
+  } catch {
+    return undefined;
+  }
+}
+
 /* ---------- sanitize schema (hljs + katex/mathml) ---------- */
 
 const MAX_INLINE_IMAGE_URL_LENGTH = 12 * 1024 * 1024;
@@ -512,6 +521,7 @@ function MarkdownInner({
             pathClickHandler={config?.pathClickHandler}
             resolveCode={config?.resolveCode}
             openCodeLink={config?.openCodeLink}
+            openFilePreview={config?.staticRendering ? undefined : config?.openFilePreview}
             requestId={config?.requestId}
             renderPathIcon={config?.renderInlineCodePathIcon}
             className={className}
@@ -532,7 +542,15 @@ function MarkdownInner({
         if (config?.staticRendering && !/^(?:https?:|mailto:|#)/i.test(href ?? "")) {
           return <span>{aChildren}</span>;
         }
+        const filePath = !config?.staticRendering && config?.openFilePreview ? localLinkPath(href) : undefined;
+        const previewFile = filePath ? config?.openFilePreview?.(filePath) : undefined;
         const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+          if (previewFile) {
+            e.preventDefault();
+            e.stopPropagation();
+            previewFile();
+            return;
+          }
           if (config?.onLinkClick) {
             if (
               config.onLinkClick({
@@ -550,7 +568,7 @@ function MarkdownInner({
         const link = (
           <a
             href={href}
-            title={title}
+            title={previewFile ? "在右侧预览" : title}
             onClick={handleClick}
             target="_blank"
             rel="noopener noreferrer"

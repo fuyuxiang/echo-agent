@@ -3,6 +3,7 @@ import { useSessionWorkspace } from "@/lib/use-session-workspace";
 import { isManagedTaskWorkspace } from "@/lib/display-path";
 import { SessionWorkspaceDirectory, SessionWorkspaceWarning } from "./SessionWorkspace";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
+import { shallow } from "zustand/shallow";
 import { Play } from "lucide-react";
 import { TasksPanel } from "./TasksPanel";
 import { executionSource, resolveExecutionTurn, turnPresentation, validPromptIndex } from "@/lib/execution-turn";
@@ -743,6 +744,13 @@ export function ChatView({
 
   const artifactCatalogRef = useRef(artifacts);
   artifactCatalogRef.current = artifacts;
+  // Keep existing Markdown renders stable while a reply streams without changing its outputs.
+  const completedArtifactPaths = artifacts.filter(item => item.status === "completed").map(item => item.id);
+  const markdownArtifactPathsRef = useRef(completedArtifactPaths);
+  if (!shallow(markdownArtifactPathsRef.current, completedArtifactPaths)) {
+    markdownArtifactPathsRef.current = completedArtifactPaths;
+  }
+  const markdownArtifactPaths = markdownArtifactPathsRef.current;
 
   // Restore only the selected session's view; tool and preview payloads never cross sessions.
   useLayoutEffect(() => {
@@ -924,16 +932,6 @@ export function ChatView({
     setWorkspaceView(next);
   }, [closeQuestionHistory, sessionId]);
 
-  const markdownConfig = useMemo(() => createMarkdownHostConfig({
-    cwd,
-    sessionId,
-    onToast,
-    onOpenWeb: sessionId && browserPanel?.web !== false && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window ? url => {
-      setBrowserRequest({ sessionId, kind: "open", url, sequence: ++previewSequence.current });
-      transitionWorkspace("browser");
-    } : undefined,
-  }), [browserPanel?.web, cwd, sessionId, onToast, transitionWorkspace]);
-
   const lastBrowserRun = useRef<string | null>(null);
   useEffect(() => {
     const status = automation.status;
@@ -975,6 +973,26 @@ export function ChatView({
     const catalogued = artifact.verifiedOutput || artifactCatalogRef.current.some(item => artifactFileKey(item.path, cwd) === artifactFileKey(artifact.path, cwd));
     transitionWorkspace(current === "fileTree" ? "fileTree" : catalogued ? "artifacts" : "fileTree");
   }, [browserPanel?.artifacts, cwd, pushWorkspaceFrame, sessionId, transitionWorkspace]);
+  const markdownConfig = useMemo(() => {
+    const previewablePaths = new Set(markdownArtifactPaths);
+    return createMarkdownHostConfig({
+      cwd,
+      sessionId,
+      onToast,
+      openFilePreview: sessionId && previewablePaths.size ? path => {
+        const key = artifactFileKey(path, cwd);
+        if (!previewablePaths.has(key)) return;
+        return () => {
+          const artifact = artifactCatalogRef.current.find(item => item.id === key && item.status === "completed");
+          if (artifact) handleSelectArtifact(artifact);
+        };
+      } : undefined,
+      onOpenWeb: sessionId && browserPanel?.web !== false && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window ? url => {
+        setBrowserRequest({ sessionId, kind: "open", url, sequence: ++previewSequence.current });
+        transitionWorkspace("browser");
+      } : undefined,
+    });
+  }, [browserPanel?.web, cwd, handleSelectArtifact, markdownArtifactPaths, onToast, sessionId, transitionWorkspace]);
   const handleWorkspaceBack = () => {
     const previous = workspaceTrail.current.pop();
     setWorkspaceTrailDepth(workspaceTrail.current.length);

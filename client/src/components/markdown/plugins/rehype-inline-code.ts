@@ -1,10 +1,11 @@
-import { visit } from "unist-util-visit";
+import { SKIP, visit } from "unist-util-visit";
 import type { Root, Element } from "hast";
 
-/** Set node.data.inline on every <code> (true unless parent is <pre>). */
+/** Mark inline code outside links so an anchor remains the only click target. */
 export function rehypeInlineCode() {
   return (root: Root) => {
     visit(root, "element", (node: Element, _index, parent) => {
+      if (node.tagName === "a") return SKIP;
       if (node.tagName !== "code") return;
       const isCodeBlock =
         parent &&

@@ -377,6 +377,15 @@ if (query.get("surface") === "workbench") {
       content: [{ type: "diff", diff: { path: "/review/EchoAgent/report.md", old: "旧内容", new: "# 交付记录\n已完成界面整改" } }],
     } }, { kind: "text", text: "已更新交付记录，并保留权限确认与执行控制。" }],
   }]);
+  if (state === "artifact-links") chat.setMessages([...chat.messages, {
+    id: "workbench-artifact-links", role: "assistant", complete: true, parts: [
+      { kind: "tool_call", toolCall: {
+        toolCallId: "review-write-artifacts", title: "生成交付文件", kind: "edit", status: "completed",
+        content: ["site/index.html", "使用 说明.md"].map(path => ({ type: "diff" as const, diff: { path, old: "", new: "验收内容" } })),
+      } },
+      { kind: "text", text: "交付网页 `site/index.html`，见 [`使用说明`](./使用%20说明.md)。参考文件 `notes.md`。" },
+    ],
+  }]);
   if (state === "plan") chat.setPlan({ entries: [
     { content: "审查真实业务入口", status: "completed", priority: "high" },
     { content: "验证工作台交互与交付", status: "in_progress", priority: "high" },
@@ -631,6 +640,13 @@ Object.assign(window, {
             browserPanels.set(args.sessionId, {
               ...emptyBrowserPanel,
               tabs: [{ id: 1, url: args.action.url, title: "网页验收样例" }],
+              activeId: 1,
+            });
+          }
+          if (args.action.kind === "artifact") {
+            browserPanels.set(args.sessionId, {
+              ...emptyBrowserPanel,
+              tabs: [{ id: 1, url: "echo-preview://page/index.html", title: "交付网页", artifactPath: args.action.path }],
               activeId: 1,
             });
           }
