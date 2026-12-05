@@ -2,7 +2,7 @@
 // local test-signing boundary as the existing host/runtime smoke checks.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanNativeReviewEnvironment } from "./lib/native-review-isolation.mjs";
@@ -13,8 +13,7 @@ import { defaultDirectory, prepareModels } from "./prepare-retrieval-models.mjs"
 assert.equal(process.argv.length, 2, "This entry only runs the fixed bundled-model acceptance");
 await prepareModels({ check: true });
 const home = realpathSync(mkdtempSync(join(tmpdir(), "echo-retrieval-bundle-")));
-const legacy = join(home, "empty-legacy"); mkdirSync(legacy, { mode: 0o700 });
-const isolated = { ...cleanNativeReviewEnvironment(process.env), ECHO_AGENT_HOME: home, GROK_HOME: legacy,
+const isolated = { ...cleanNativeReviewEnvironment(process.env), ECHO_AGENT_HOME: home,
   ECHO_RETRIEVAL_MODELS: defaultDirectory };
 // Block repair downloads in the separately launched macOS test binary. On
 // other hosts Cargo may still need build dependencies; the test independently
@@ -49,8 +48,7 @@ console.log(`Offline first-use test data: ${home}`);
 process.exitCode = await runFixedCase("retrieval_models::tests::bundled_models_work_offline_without_creating_or_copying_user_models", env);
 if (process.exitCode === 0) {
  const installed = realpathSync(mkdtempSync(join(tmpdir(), "echo-retrieval-install-")));
- mkdirSync(join(installed, "empty-legacy"), {mode: 0o700});
  console.log(`Offline import test data: ${installed}`);
  process.exitCode = await runFixedCase("retrieval_models::tests::offline_package_installs_verified_models_and_runs_inference",
-   {...env, ECHO_AGENT_HOME: installed, GROK_HOME: join(installed, "empty-legacy")});
+   {...env, ECHO_AGENT_HOME: installed});
 }

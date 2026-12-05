@@ -1597,7 +1597,6 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .env("ECHO_AGENT_HOME", home.path())
-                .env("GROK_HOME", home.path().join("legacy"))
                 .env("ECHO_AGENT_REVIEW_ISOLATED", "1")
                 .env(MARKER, "1")
                 .args(["--exact", "team_mcp::tests::explicit_team_preflight_resolves_packaged_experts_without_a_user_copy"])

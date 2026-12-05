@@ -2,7 +2,7 @@
 
 <h1 align="center">EchoAgent</h1>
 
-<p align="center"><strong>Let AI finish work in a real workspace, with every step visible and under your control.</strong><br />A source-available, local-first desktop agent workspace for conversations, tool use, coding, and reviewable delivery.</p>
+<p align="center"><strong>Let AI finish work in a real workspace, with every step visible and under your control.</strong><br />A source-available, local-first desktop agent workspace for conversations, documents, knowledge, task execution, and reviewable delivery.</p>
 
 <p align="center"><a href="README.md">简体中文</a> · <a href="#quick-start">Quick start</a> · <a href="#capabilities">Capabilities</a> · <a href="#architecture-and-data-flow">Architecture</a> · <a href="#contributing">Contribute</a> · <a href="https://github.com/fuyuxiang/echo-agent-desktop/issues">Issues</a></p>
 
@@ -16,8 +16,8 @@ EchoAgent binds each conversation to a real working directory. Choose a model an
 
 | Area | Current implementation |
 | --- | --- |
-| **Expert groups** | Reuse local experts and saved group templates; address members with @mentions, discuss with read-only tools, delegate work, collect results, review approvals, and retain decisions and deliverables. |
-| **Agent tasks** | Streaming conversations, plans and tasks, tool calls, approvals, session history, rewind and fork, and subagent status. |
+| **Projects and expert collaboration** | Ask experts to help in project discussions, delegate work, confirm decisions, and inspect deliverables. Share projects with organization members for discussion, delivery, and review. |
+| **Agent tasks** | Streaming conversations, plans and tasks, tool calls, approvals, session history, editing and resending a message, rewinding or continuing from a past turn, and subagent status. |
 | **Browser and desktop control** | Browser Use supports the built-in browser, isolated task profiles, and the browser extension. Built-in browser sign-ins on public sites are shared within the same EchoAgent account. Pause the agent to take over the same tab. Computer Use supports macOS AX and Windows UIA native controls, with screenshots and coordinates as a fallback. Availability depends on the device. |
 | **Models and extensions** | Personal model connections and organization models; MCP, Skills, Plugins, connectors, and reusable experts. |
 | **Knowledge and documents** | Local knowledge index, project context, memory, common-file reading, and local generation of Word, PDF, Excel, and PowerPoint files. |
@@ -29,7 +29,7 @@ Instructions for documents, recordings, scheduling, and WeChat are in the [user 
 
 ### Install the desktop app
 
-Check [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases) for an installer matching your operating system and processor. Desktop release targets are **Windows x86_64**, **macOS Apple Silicon**, and **macOS Intel**. If no suitable installer is available, run from source as described below. There is currently no official Linux desktop package.
+Desktop release targets are **Windows x86_64**, **macOS Apple Silicon**, and **macOS Intel**. Public installers are listed on [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases). This guide describes the current source. To use the capabilities described here, use an installer built from the corresponding version or run from source as described below.
 
 ### Run from source
 
@@ -65,13 +65,13 @@ The first launch prepares the Office worker, bundled Node.js, retrieval and spee
 2. Describe your goal and send it. For file tasks, select the directory you intend to authorize.
 3. Follow the plan and tool activity, handle approval requests when they appear, and inspect diffs and verification results for file changes.
 
-Chat uses a configured personal model or a model provided by your organization. Add and test personal connections under **Settings → Models**. Custom connections support OpenAI, Anthropic, and compatible APIs. Tool use and other model features depend on the service. Personal model configuration is stored in `~/.echo-agent/config.toml`. If a scheduled task asks for a model, select an available model or follow the default before enabling it.
+Chat uses a configured personal model or a model provided by your organization. Add and test personal connections under **Settings → Models**. Custom connections support OpenAI, Anthropic, and compatible APIs. Tool use and other model features depend on the service. Personal model configuration is stored in `~/.echo-agent/config.toml`. If a scheduled task asks for a model, select an available model or choose **Automatically select a model** before enabling it.
 
 ### Control your desktop through chat
 
-Describe the target app, action, and expected result directly. On macOS, for example: “Use the desktop to open TextEdit, create a plain-text document containing ‘Meeting notes’, and save it to the Desktop as ‘Meeting notes.txt’.” On Windows, specify Notepad. An explicit desktop request automatically selects Computer Use. Discussion, code review, and file-generation requests do not start desktop control merely because they mention an app.
+Enable **Allow computer and browser operations** under **Settings → Security and permissions**. In chat, describe the target app, action, and expected result. On macOS, for example: “Use the desktop to open TextEdit, create a plain-text document containing ‘Meeting notes’, and save it to the Desktop as ‘Meeting notes.txt’.” On Windows, specify Notepad. An explicit desktop request automatically selects Computer Use.
 
-- Execution continues within the task without per-step approval. Send “停一下” or `/pause` to pause; send “continue saving” or `/resume` in the same chat to continue. The paused task also offers a “继续任务” (Continue task) button.
+- The agent can work through multiple steps in one task. Send “停一下” or `/pause` to pause. Send a follow-up such as “continue saving” in the same chat or select “继续任务” (Continue task) to resume.
 - Add a save location, filename, or other requirement in the same chat. After an application restart, the task stays paused until you explicitly continue.
 - Check the actual saved path and file content. Clicking Save or receiving a successful tool response does not prove the file was saved correctly.
 
@@ -101,6 +101,24 @@ flowchart LR
 | [`third-party/`](third-party/) · [`LICENSES/`](LICENSES/) | Local third-party source and licenses for separately distributed resources. |
 | [`scripts/`](scripts/) · [`docs/`](docs/README.md) | Build, verification, release scripts, and maintenance guides. |
 
+Plugins can be enabled or disabled. The plugins page shows all affected plugins before uninstalling a managed package and can open the folder for an externally managed source.
+
+### Menu bar and system tray
+
+The macOS menu bar and Windows system tray show up to three tasks, prioritizing pending approvals, running tasks, and recently opened tasks. Project collaboration appears as one entry. Select a task to return to its conversation or project collaboration. Pending tasks open at the relevant permission request, question, or plan approval. Use **View all tasks** to search across workspaces.
+
+Manage whether the app keeps running after you close the window under **Settings → General → Background operation**. If work is running or awaiting confirmation, the app asks for confirmation before quitting.
+
+### Local retrieval models
+
+Personal knowledge and local memory use bundled, pinned ONNX INT8 versions of `BAAI/bge-base-zh-v1.5` (768 dimensions) and `BAAI/bge-reranker-base` (about 400MB installed). The app reads its bundled files directly. Local retrieval works offline from first use. If models are missing, fail to load, or the device lacks support, Knowledge keeps keyword search available. Reinstalling the app can restore missing or damaged bundled files. Wide spreadsheets retain non-empty values with cell coordinates, and presentation citations follow the actual slide order. Automatic memory recall skips reranking and caps semantic waiting at 650ms. Organization knowledge retains its server-side scopes, authorization, citations and model pipeline. Retrieved evidence provenance survives conversation persistence and compaction, preventing automatic conversion into unrestricted personal memory.
+
+Embeddings and reranking run locally. Evidence used to answer and content used for memory extraction still reach the selected chat model. Fixed model versions, offline paths and checksums are in `agent/crates/echo-agent-memory/src/model-assets.json`.
+
+Tauri development and packaging run `pnpm retrieval:prepare`, which reuses verified files in `src-tauri/resources/retrieval-models/`. To fill in missing or corrupt files, it downloads the bundle from the pinned [GitHub Release](https://github.com/fuyuxiang/echo-agent-desktop/releases/tag/retrieval-models-v1), checks its SHA256, extracts it with the system `tar`, and verifies each model file. For offline builds, use `pnpm retrieval:prepare --source /path/to/models` or set `ECHO_RETRIEVAL_MODELS_SOURCE`. `pnpm retrieval:check` validates each file's SHA256. Release compilation also rejects incomplete or corrupt resources. Model and inference runtime license notices are included in the installer.
+
+With verified model files available, `pnpm test:retrieval-offline` uses separate fresh profiles to test bundled first use without copying weights and offline package import into user data, including real embeddings, reranking and file verification.
+
 ### Memory
 
 Manage the memory switch and records under **Settings → Memory**. Completed tasks can extract reusable preferences, work context, project facts, and recent follow-ups; pending extraction is retained for retry. Global preferences work across projects, while project facts stay scoped to their workspace. You can add, correct, forget, inspect sources, import text or JSON with a preview, and copy an export. Manually saved records are protected from automatic rewriting.
@@ -109,31 +127,31 @@ Corrections and forgetting exclude superseded facts and associated sources from 
 
 ### Reusable workflows
 
-Choose **Save as reusable workflow** on a chat or scheduled result. Default tasks share a workflow library while keeping their task files separate. Tasks with a selected workspace use that workspace’s library. Open **Skills → Reusable workflows** to inspect versions, sources, and test results.
+Choose **Save as reusable workflow** on a chat or scheduled result. Default tasks share a workflow library while keeping their task files separate. Tasks with a selected workspace use that workspace’s library. Open **Experts · Skills · Connectors → Skills → Reusable skills** to inspect versions, sources, and test results.
 
 Verification compares model outputs against independent test cases. It runs without tools or connectors. You can enable a verified version as a workspace skill or pin it to a scheduled task. Scheduled runs check the actual model against the verified model and use the pinned instructions when the workspace publishes a newer revision.
 
 Automatic drafting is optional per workspace. It sends relevant task text, results, and feedback to the source task’s model for analysis. Drafts with existing checks can be verified automatically. Publishing and binding require user action.
 
-### Expert groups
+### Projects and expert collaboration
 
-Create an expert group from the sidebar's experts area or from a session team. Choose 1–8 local experts, a model, and a workspace; a coordinator joins automatically. Groups have their own chat, work records, decisions, and deliverables. Address a member with `@member name`, use `@全体` for everyone, or reply to a member. Read-only discussion restricts tools in the Runtime; execution uses each member's own Runtime session.
+Set up personal experts and any required capabilities under **Experts · Skills · Connectors**, then add experts to the discussion in project details. Choose a workspace for the project and assign specific work to multiple experts in **Local discussion**. From the original message, inspect assignments, handle approvals, stop execution, and open deliverables. You can also propose decisions, create tasks from the discussion, and open the source of a decision or deliverable.
 
-Save reusable member, role, and model settings as templates without copying chat history. Model-proposed decisions require confirmation and retain revision history. Follow-ups can supplement the ongoing request; pausing stops further dispatch, while stopping cancels active work and pending summaries. Work interrupted by a restart requires review before retrying. Member memory is scoped to the group, member, and workspace; clearing it preserves chats and confirmed group decisions.
+With an organization account, share projects with other members and switch between **Local discussion** and **Organization discussion**. Shared experts can analyze material in read-only mode. Create a collaboration task to write files or use connectors through the desktop app’s approval flow. Shared deliverables are available for review from the original discussion. [Project and Skill guide (Chinese)](docs/README.md#团队项目与-skill)
 
 ### Data and permission boundaries
 
-- The default data root is `~/.echo-agent/`. Set `ECHO_AGENT_HOME` before launch to change it. Model configuration lives in `config.toml`, MCP configuration in `mcp.json`, and sessions and other local data in subdirectories under that root. [Backup and recovery (Chinese)](docs/desktop-recovery.md#备份与恢复)
+- The default data root is `~/.echo-agent/`. Set `ECHO_AGENT_HOME` before launch to change it. Personal model connections are stored in `config.toml`. Manage MCP services in the connectors page. Sessions and other local data live under the data root. [Backup and recovery (Chinese)](docs/desktop-recovery.md#备份与恢复)
 - Provider API keys are stored in a local configuration file. Protect it and do not commit it or attach it to a public issue. Personal model connections require HTTPS by default; HTTP requires explicit consent.
-- “Local-first” does not mean offline. Task content sent to a model, as well as webpage content or screenshots provided through Browser Use or Computer Use, reaches the selected model service. MCP, notifications, cloud storage, and optional organization features may also access external services.
-- Workspace authorization, permission modes, and action confirmations govern Agent activity. Browser Use restricts private-network access by default. Computer Use starts from an explicit user task and executes continuously without per-step approval. Pausing, stopping, switching modes, or restarting revokes the old execution lease; operating-system permissions remain required. Desktop task scope is execution context, not an OS filesystem sandbox.
+- The selected model service receives task content and any webpage content or screenshots needed for the operation. MCP, notifications, cloud storage, and optional organization features may also access external services.
+- Workspace authorization, permission modes, and action confirmations govern Agent activity. Browser Use restricts private-network access by default. Computer Use starts from an explicit user task and executes continuously without per-step approval. Pausing, stopping, switching modes, or restarting revokes the old execution lease; operating-system permissions remain required.
 
 ## Development
 
 | Command | Purpose |
 | --- | --- |
 | `pnpm tauri dev` | Start the full desktop app, preparing retrieval, speech, and Office resources automatically. |
-| `pnpm test` | Run frontend Vitest tests. |
+| `pnpm test` | Run the frontend and `scripts/**/*.test.mjs` Vitest projects. |
 | `pnpm test:scripts` | Verify browser labels, test signing, process cleanup, log redaction, native review guards, desktop task evidence, pagination, timing, and tool inputs; also run in CI. |
 | `pnpm test:security` | Check frontend dependency compatibility, Rust lockfile coverage, Tauri versions, and the Office Node.js runtime version. |
 | `pnpm security:audit` | Use Python 3.11+ and network access to audit frontend and all Rust lockfiles, retaining raw reports; also run in CI. |
@@ -222,18 +240,6 @@ Linux is available for source builds. There is currently no official Linux deskt
 
 ## License and acknowledgements
 
-Original project code is available under the [AGPL-3.0-only](LICENSE).
+Original project code is available under the [AGPL-3.0-only](LICENSE). The embedded Runtime, Node.js, and other third-party components retain their respective licenses. [Third-party notices](THIRD_PARTY_NOTICES.md)
 
-Third-party components retain their respective licenses.
-
-The embedded Runtime, Node.js, and other third-party components retain their own licenses; see [Third-Party Notices](THIRD_PARTY_NOTICES.md). Built with [Tauri](https://tauri.app/) and [React](https://react.dev/).
-
-### Local retrieval models
-
-Personal knowledge and local memory use bundled, pinned ONNX INT8 versions of `BAAI/bge-base-zh-v1.5` (768 dimensions) and `BAAI/bge-reranker-base` (about 400MB installed). The app reads its bundled files directly. Local retrieval works offline from first use. If models are missing, fail to load, or the device lacks support, Knowledge keeps keyword search available. Reinstalling the app can restore missing or damaged bundled files. Wide spreadsheets retain non-empty values with cell coordinates, and presentation citations follow the actual slide order. Automatic memory recall skips reranking and caps semantic waiting at 650ms. Organization knowledge retains its server-side scopes, authorization, citations and model pipeline. Retrieved evidence provenance survives conversation persistence and compaction, preventing automatic conversion into unrestricted personal memory.
-
-Embeddings and reranking run locally. Evidence used to answer and content used for memory extraction still reach the selected chat model. Fixed model versions, offline paths and checksums are in `agent/crates/echo-agent-memory/src/model-assets.json`.
-
-Tauri development and packaging run `pnpm retrieval:prepare`, which reuses verified files in `src-tauri/resources/retrieval-models/`. To fill in missing or corrupt files, it downloads the bundle from the pinned [GitHub Release](https://github.com/fuyuxiang/echo-agent-desktop/releases/tag/retrieval-models-v1), checks its SHA256, extracts it with the system `tar`, and verifies each model file. For offline builds, use `pnpm retrieval:prepare --source /path/to/models` or set `ECHO_RETRIEVAL_MODELS_SOURCE`. `pnpm retrieval:check` validates each file's SHA256. Release compilation also rejects incomplete or corrupt resources. Model and inference runtime license notices are included in the installer.
-
-With verified model files available, `pnpm test:retrieval-offline` uses separate fresh profiles to test bundled first use without copying weights and offline package import into user data, including real embeddings, reranking and file verification.
+Built with [Tauri](https://tauri.app/) and [React](https://react.dev/).

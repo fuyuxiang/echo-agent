@@ -15,10 +15,10 @@ test('extensions use the same Node 22 / 24 contract as the package and CI', () =
 
 test('extension launcher rejects ambient credentials and competing review modes', () => {
   const env = extensionsEnvironment({ HOME: '/real/home', OPENAI_API_KEY: 'foreign', ANTHROPIC_API_KEY: 'foreign',
-    ECHO_AGENT_HOME: '/user/profile', ECHO_DESKTOP_REVIEW_CORE: '1', NODE_OPTIONS: '--require=foreign' }, '/owned/empty', 'restart');
+    ECHO_AGENT_HOME: '/user/profile', ECHO_DESKTOP_REVIEW_CORE: '1', NODE_OPTIONS: '--require=foreign' }, 'restart');
   assert.equal(env.HOME, '/real/home'); assert.equal(env.ECHO_DESKTOP_REVIEW_EXTENSIONS, '1');
   for (const k of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'ECHO_AGENT_HOME', 'ECHO_DESKTOP_REVIEW_CORE', 'NODE_OPTIONS']) assert(!Object.hasOwn(env, k));
-  assert.throws(() => extensionsEnvironment({}, '/owned/empty', 'arbitrary-script'));
+  assert.throws(() => extensionsEnvironment({}, 'arbitrary-script'));
 });
 function reportProof() {
   const now = Date.now(), home = '/private/tmp/echo-native-review-extensions-proof', nonce = 'c'.repeat(32), cwd = `${home}/workspaces/default`;

@@ -310,7 +310,7 @@ export async function runNativeCoreReview({ executable, resourceOnly = false } =
   const outputRoot = nativeReviewOutput('native-core', 'NATIVE_CORE_REVIEW_OUTPUT');
   mkdirSync(outputRoot, { recursive: true }); const output = mkdtempSync(join(outputRoot, 'run-'));
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'echo-native-review-core-'))); chmodSync(home, 0o700);
-  const nonce = randomBytes(16).toString('hex'), cwd = join(home, 'workspaces', 'default'), legacy = join(home, 'empty-legacy'); mkdirSync(legacy, { mode: 0o700 });
+  const nonce = randomBytes(16).toString('hex'), cwd = join(home, 'workspaces', 'default');
   const fixtures = await createCoreFixtures(home, nonce), fixtureBefore = fixtures.map((f) => ({ path: f.path, sha256: sha(ordinary(f.path, home)) }));
   const revocations = readonlyCompatibilitySourceRevocations();
   // Reads normally auto-allow in Ask mode. Add a stricter rule only in this
@@ -326,7 +326,7 @@ export async function runNativeCoreReview({ executable, resourceOnly = false } =
   if (!resourceOnly) { process.once('SIGINT', stop); process.once('SIGTERM', stop); }
   try {
     if (resourceOnly) { result.resourcesPrepared = true; return result; }
-    const env = { ...cleanNativeReviewEnvironment(process.env), GROK_HOME: legacy, ECHO_DESKTOP_REVIEW: '1', ECHO_DESKTOP_REVIEW_CORE: '1' };
+    const env = { ...cleanNativeReviewEnvironment(process.env), ECHO_DESKTOP_REVIEW: '1', ECHO_DESKTOP_REVIEW_CORE: '1' };
     delete env.ECHO_AGENT_HOME;
     for (const key of Object.keys(env)) if (key.startsWith('ECHO_DESKTOP_REVIEW_') && key !== 'ECHO_DESKTOP_REVIEW_CORE') delete env[key];
     for (const phase of ['first-launch', 'restart']) {

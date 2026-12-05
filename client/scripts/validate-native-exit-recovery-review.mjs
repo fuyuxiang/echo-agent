@@ -148,7 +148,6 @@ export async function runNativeExitReview(executableArgument) {
       const home = phase === 'restart' ? homes['flush-failure'].home : realpathSync(mkdtempSync('/private/tmp/echo-native-review-exit-'));
       chmodSync(home, 0o700);
       const cwd = join(home, 'workspaces/default'); mkdirSync(cwd, { recursive: true, mode: 0o700 }); chmodSync(dirname(cwd), 0o700); chmodSync(cwd, 0o700);
-      const legacy = join(home, 'empty-legacy'); mkdirSync(legacy, { recursive: true, mode: 0o700 });
       const scope = { schema: 1, home, cwd, nonce: phase === 'restart' ? homes['flush-failure'].nonce : randomBytes(16).toString('hex'), phase, expectedSessionId: phase === 'restart' ? homes['flush-failure'].sessionId : null };
       const manifest = join(home, 'native-exit-manifest.private.json'); writeJson(manifest, scope); chmodSync(manifest, 0o600);
       // A syntax-corrupt file is quarantined by the real desktop reader.
@@ -159,7 +158,7 @@ export async function runNativeExitReview(executableArgument) {
       const beforeHash = existsSync(reportPath) ? hash(readFileSync(reportPath)) : null;
       const env = { ...cleanNativeReviewEnvironment(process.env) };
       for (const key of Object.keys(env)) if (key.startsWith('ECHO_DESKTOP_REVIEW') || key.startsWith('ECHO_EXIT_REVIEW') || ['ECHO_AGENT_HOME', 'ECHO_DESKTOP_VALIDATION', 'GROK_AUTH', 'GROK_AUTH_PATH'].includes(key)) delete env[key];
-      Object.assign(env, { GROK_HOME: legacy, ECHO_DESKTOP_REVIEW: '1', ECHO_DESKTOP_REVIEW_EXIT: '1', ECHO_EXIT_REVIEW_PHASE: phase, ECHO_EXIT_REVIEW_MANIFEST: manifest });
+      Object.assign(env, { ECHO_DESKTOP_REVIEW: '1', ECHO_DESKTOP_REVIEW_EXIT: '1', ECHO_EXIT_REVIEW_PHASE: phase, ECHO_EXIT_REVIEW_MANIFEST: manifest });
       const startedAt = Date.now();
       const child = spawn(executable, ['--data-home', home], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
       const logs = []; child.stdout.on('data', (data) => logs.push(data.toString())); child.stderr.on('data', (data) => logs.push(data.toString()));

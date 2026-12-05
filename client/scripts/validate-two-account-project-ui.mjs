@@ -89,7 +89,7 @@ async function nativePhase(binary, scope, phase, fixture, output, attempt) {
   const prefix = `${String(attempt).padStart(2, '0')}-${phase.name}`;
   const started = Date.now();
   const child = spawn(binary, ['--data-home', scope.home], { cwd: scope.cwd,
-    env: nativeEnvironment(scope.home, scope.serverUrl, phase.name), stdio: ['ignore', 'pipe', 'pipe'] });
+    env: nativeEnvironment(scope.serverUrl, phase.name), stdio: ['ignore', 'pipe', 'pipe'] });
   const logs = captureReviewModelLogs(child, join(output, `${prefix}.log`), { apiKey: null });
   let termination;
   child.on('error', () => { termination = { error: true }; });

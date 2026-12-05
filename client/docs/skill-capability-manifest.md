@@ -24,7 +24,7 @@
 }
 ```
 
-此示例假设 Skill 包含 `scripts/create.py`，且脚本运行时需要 `libreoffice`。可选的 `runtime.command` 只填写本机命令名。脚本入口使用包内相对路径，成果模式使用工作区相对路径。`permissions.network` 使用 HTTPS origin 或本机 loopback HTTP origin，`externalActions` 可声明对外发送、发布等操作。
+此示例使用本机 `python3` 运行包内的 `scripts/create.py`，脚本需要 `libreoffice`。可选的 `runtime.command` 填写本机命令名。脚本入口使用包内相对路径，成果模式使用工作区相对路径。`permissions.network` 使用 HTTPS origin 或本机 loopback HTTP origin，`permissions.externalActions` 可声明对外发送、发布等操作。
 
 安装和注册时会校验清单。缺少命令、连接器或账号授权时，先按预检状态完成配置。定时任务只允许提示词 Skill 或预检就绪的可执行 Skill。报告任务完成前，按运行契约核验必需产物。
 

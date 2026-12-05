@@ -137,7 +137,6 @@ async fn metadata_free_overflow_compacts_and_resumes_saved_document_task() {
     let home = tempfile::tempdir().unwrap();
     // This binary has one test; isolate all runtime singletons before first use.
     std::env::set_var("ECHO_AGENT_HOME", home.path().join("agent"));
-    std::env::set_var("GROK_HOME", home.path().join("empty-legacy"));
     std::env::set_var("ECHO_AGENT_MANAGED_CONFIG", "false");
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).unwrap();

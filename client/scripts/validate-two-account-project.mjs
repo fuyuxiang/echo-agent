@@ -108,13 +108,10 @@ export function saveJson(path, value) {
   renameSync(temporary, path);
 }
 
-export function nativeEnvironment(home, serverUrl, phase) {
-  const legacy = join(home, 'empty-legacy');
-  mkdirSync(legacy, { mode: 0o700, recursive: true });
-  assert(lstatSync(legacy).isDirectory() && realpathSync(legacy) === legacy, 'Use a dedicated empty compatibility home');
+export function nativeEnvironment(serverUrl, phase) {
   const clean = cleanNativeReviewEnvironment(process.env);
   const bypass = [clean.NO_PROXY, clean.no_proxy, '127.0.0.1', 'localhost', '::1', new URL(serverUrl).hostname].filter(Boolean).join(',');
-  return { ...clean, GROK_HOME: legacy, NO_PROXY: bypass, no_proxy: bypass,
+  return { ...clean, NO_PROXY: bypass, no_proxy: bypass,
     SSL_CERT_FILE: clean.SSL_CERT_FILE || clean.NODE_EXTRA_CA_CERTS,
     RUST_LOG: 'warn,echoagent_lib::desktop_validation=info', ECHO_DESKTOP_REVIEW: '1',
     ECHO_DESKTOP_REVIEW_PROJECT: '1', ECHO_DESKTOP_REVIEW_PHASE: phase };
@@ -138,7 +135,7 @@ export async function prepareNativeProjectAccount(executable, plan, credentials 
   const file = join(home, 'native-project-sign-in.private.json');
   const { username, password } = credentials;
   saveJson(file, { serverUrl: plan.origin, username, password, allowLoopbackHttp: plan.allowLoopbackHttp });
-  const env = nativeEnvironment(home, plan.origin, 'collaboration-prepare');
+  const env = nativeEnvironment(plan.origin, 'collaboration-prepare');
   const child = spawn(executable, ['--data-home', home], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'] });
   const logs = captureReviewModelLogs(child, join(home, 'native-project-sign-in.log'), { apiKey: null });
   let ended = false;
@@ -163,7 +160,7 @@ export async function prepareNativeProjectAccount(executable, plan, credentials 
 }
 
 function runNative(executable, scope, output) {
-  const env = nativeEnvironment(scope.home, scope.serverUrl, scope.phase);
+  const env = nativeEnvironment(scope.serverUrl, scope.phase);
   const child = spawn(executable, ['--data-home', scope.home], { cwd: scope.cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   const logs = captureReviewModelLogs(child, join(output, 'app.log'), { apiKey: null });
   let termination;

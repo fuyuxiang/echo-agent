@@ -45,7 +45,6 @@ for (const { name, selection, scenario, storage = '' } of [
   { name: "providers::tests::unsaved_provider_probes_never_send_an_inherited_key_to_another_origin", selection: '[models]\ndefault = "review/mock"', scenario: "provider probes with distinct loopback origins" },
 ]) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "echo-runtime-smoke-")));
-  mkdirSync(join(home, "empty-legacy"));
   mkdirSync(join(home, "compat-home"));
   writeFileSync(join(home, "config.toml"), `
 ${selection}
@@ -67,7 +66,7 @@ enabled = false
 [features]
 remote_fetch = false
 `);
-  const env = { ...clean, ECHO_AGENT_HOME: home, GROK_HOME: join(home, "empty-legacy") };
+  const env = { ...clean, ECHO_AGENT_HOME: home };
   const args = ["--ignored", "--exact", name];
   const listed = spawnSync(executable, [...args, "--list"], { cwd, env, encoding: "utf8", timeout: 120_000 });
   const found = listed.stdout?.includes(`${name}: test`);

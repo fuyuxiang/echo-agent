@@ -410,7 +410,6 @@ mod tests {
             ])
             .env("ECHO_CONTINUATION_COMMAND_TEST", "1")
             .env("ECHO_AGENT_HOME", home.path())
-            .env("GROK_HOME", home.path().join("legacy-empty"))
             .output()
             .unwrap();
         assert!(

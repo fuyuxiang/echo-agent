@@ -29,8 +29,7 @@ hosted EchoAgent account is not required for the desktop integration.
 | Default runtime home | `~/.echo-agent` |
 | Bundled ripgrep variable | `ECHO_AGENT_TOOLS_BUNDLE_RG_PATH` (optional local override) |
 
-Legacy home and theme values are read only by narrowly scoped compatibility
-paths so existing local data can be imported safely.
+The terminal renderer maps saved legacy theme names to their current themes.
 
 ## Repository layout
 

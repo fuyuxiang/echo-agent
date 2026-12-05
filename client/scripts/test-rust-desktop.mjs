@@ -2,7 +2,7 @@ import { cleanNativeReviewEnvironment } from "./lib/native-review-isolation.mjs"
 // Full host tests with isolated state. macOS preparation adds only local test
 // signatures; it never changes operating-system checks or release identities.
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, realpathSync } from 'node:fs';
+import { mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { prepareMacosTestSignatures } from './prepare-macos-test-signatures.mjs';
@@ -12,7 +12,6 @@ const skillReloadSmoke = 'harness::skills::runtime_tests::resident_skill_reload_
 assert.equal(process.argv.length, verifyAutomationRestart ? 3 : 2,
   'This entry runs all host tests and optionally --with-automation-restart on macOS');
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'echo-host-tests-')));
-const legacy = join(home, 'empty-legacy'); mkdirSync(legacy, { mode: 0o700 });
 const clean = cleanNativeReviewEnvironment(process.env);
 // A proxy can retain its upstream socket after the client cancels. Local
 // transport assertions must observe the test client directly, as the fixed
@@ -21,7 +20,7 @@ const loopbackBypass = [...new Set(['127.0.0.1', 'localhost', '::1',
   ...(clean.NO_PROXY ?? '').split(','), ...(clean.no_proxy ?? '').split(',')]
   .map(value => value.trim()).filter(Boolean))].join(',');
 const env = { ...clean, NO_PROXY: loopbackBypass, no_proxy: loopbackBypass,
-  ECHO_AGENT_HOME: home, GROK_HOME: legacy };
+  ECHO_AGENT_HOME: home };
 console.log(`Isolated host test data: ${home}`);
 // Exercise the ONNX staging code on every supported host, including a clean
 // output tree and both Cargo layouts, before compiling the full application.

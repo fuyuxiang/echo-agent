@@ -11,7 +11,7 @@
 | 记忆与恢复 | `pnpm test:memory:rust`、`pnpm test:memory-shutdown`、`pnpm test:stability`、`pnpm test:stability:native` |
 | 办公文档、录音与语音推理 | `pnpm office:test`、`pnpm test:document-workspace`、`pnpm test:ui:office-workbench`、`pnpm test:ui:meetings`、`pnpm test:meeting-speech` |
 | 浏览器与电脑操作 | `pnpm test:desktop-browser`、`pnpm test:desktop-native`、`pnpm test:desktop-helper`、`pnpm test:ui:computer-task` |
-| 项目、专家协作与定时任务 | `pnpm test:ui:project-workspace`、`pnpm test:ui:expert-project`、`pnpm test:ui:scheduled-tasks` |
+| 项目讨论、项目内专家协作与定时任务 | `pnpm test:ui:project-workspace`、`pnpm test:ui:expert-project`、`pnpm test:ui:scheduled-tasks` |
 | 依赖与安装包 | `pnpm test:security`、`pnpm test:windows-packaging`、[三平台发行验收](desktop-release.md#构建与验收) |
 
 浏览器验收使用 Playwright。需要准备浏览器时运行 `pnpm exec playwright install chromium`。可用 `PLAYWRIGHT_MODULE` 指定独立安装的 `playwright/index.mjs`，用 `CHROME_BIN` 指定浏览器。日常 CI 的作业、平台和产物定义见 [ci.yml](../.github/workflows/ci.yml)。
@@ -41,9 +41,9 @@ cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custo
 | 扩展与知识 | [`validate-native-extensions-review.mjs`](../scripts/validate-native-extensions-review.mjs)、[`validate-native-knowledge-review.mjs`](../scripts/validate-native-knowledge-review.mjs) | 工具的取消与允许、来源撤销、引用与重启 |
 | 自动记忆与生命周期 | [`validate-native-memoryauto-review.mjs`](../scripts/validate-native-memoryauto-review.mjs)、[`validate-native-lifecycle-review.mjs`](../scripts/validate-native-lifecycle-review.mjs) | 自动提取、恢复、全新会话召回、退出和持续运行 |
 
-项目联调先让本次构建用 `--data-home` 打开专用数据目录，在应用中用获授权的测试账号登录后退出。运行 `pnpm test:project:native <程序> <专用目录中的 organization-profile.json>`。驱动在真实服务上创建验收项目和合成成果，等待调度实际到点。需要服务账号、微信、麦克风和云端转写的场景使用专用测试账号与合成输入。
+项目联调先让本次构建用 `--data-home` 打开专用数据目录，在应用中用获授权的测试账号登录后退出。按上文设置 `NATIVE_REVIEW_MODEL_CONFIG`，再运行 `pnpm test:project:native <程序> <专用目录中的 organization-profile.json>`。驱动在真实服务上创建验收项目和合成成果，等待调度实际到点。
 
-共享项目双账号验收使用两个获授权的组织测试账号、已迁移到 021 或以上的组织服务，以及至少一个已配置的真实组织模型。将 `origin` 和两个 `accounts` 对象写入专用私有 JSON，账号字段为 `username` 和 `password`。目录权限为 `0700`，文件权限为 `0600`。可选字段 `projectModelId` 和 `knowledgeScopeIds` 用于指定获批准的对话模型和知识范围。仅测试本机服务时可显式设置 `allowLoopbackHttp` 为 `true`。使用随桌面应用分发的组织 CA 时，给 Node 提供相同的信任证书。
+共享项目双账号验收在 macOS 上运行，使用两个获授权的组织测试账号、已启用 `projectConversation`、`taskIdentity` 和 `projectUnread` 的组织服务，以及至少一个已配置的真实组织模型。部署条件见 [组织服务配置](README.md#组织服务配置)。将 `origin` 和两个 `accounts` 对象写入专用私有 JSON，账号字段为 `username` 和 `password`。目录权限为 `0700`，文件权限为 `0600`。可选字段 `projectModelId` 和 `knowledgeScopeIds` 用于指定获批准的对话模型和知识范围。仅测试本机服务时可显式设置 `allowLoopbackHttp` 为 `true`。使用随桌面应用分发的组织 CA 时，给 Node 提供相同的信任证书。
 
 ```sh
 NODE_EXTRA_CA_CERTS="$PWD/src-tauri/certs/echo-agent-server-ca.pem" \
@@ -52,7 +52,7 @@ NODE_EXTRA_CA_CERTS="$PWD/src-tauri/certs/echo-agent-server-ca.pem" \
 
 `--prepare-owner` 通过桌面组织登录服务创建独立的测试配置。也可用已完成登录的全新专用配置文件替换此参数。第一个测试账号交付合成成果，第二个账号下载后完成验收。驱动保留创建的验收项目，并在只限所有者访问的临时目录输出 `result.json`。
 
-双账号桌面界面验收在已解锁的 macOS 图形会话运行。使用相同的私有验收配置、已迁移到 023 或以上的测试组织服务和真实模型。驱动依次打开两套隔离的桌面配置，经正常项目界面完成协作操作，并核对第二个账号通过系统保存窗口下载的文件字节。构建时启用专用的 `project-ui-review` 特性。
+双账号桌面界面验收在已解锁的 macOS 图形会话运行。使用相同的私有验收配置和真实模型，组织服务须应用到 023 迁移或以上。驱动依次打开两套隔离的桌面配置，经正常项目界面完成协作操作，并核对第二个账号通过系统保存窗口下载的文件字节。构建时启用专用的 `project-ui-review` 特性。
 
 ```sh
 cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol,project-ui-review --bin echoagent -j 2

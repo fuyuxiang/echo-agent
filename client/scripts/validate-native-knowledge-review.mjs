@@ -17,16 +17,16 @@ export const KNOWLEDGE_CHECKS = Object.freeze({
     'knowledge-update-and-revoke', 'memory-create-ui', 'knowledge-and-memory-real-answer', 'knowledge-source-reference-opens-original', 'memory-edit-and-fresh-session-recall', 'memory-forget-ui-and-retain-independent-record'],
   restart: ['knowledge-isolation', 'knowledge-and-memory-restart-storage', 'knowledge-history-citations-restored', 'knowledge-fresh-retrieval-and-forgotten-memory-exclusion'],
 });
-export function knowledgeEnvironment(base, home, phase) {
+export function knowledgeEnvironment(base, phase) {
   assert(Object.hasOwn(KNOWLEDGE_CHECKS, phase));
   const env = cleanNativeReviewEnvironment(base); delete env.ECHO_AGENT_HOME;
-  return { ...env, GROK_HOME: join(home, 'empty-legacy'), ECHO_RETRIEVAL_MODELS: resolve('src-tauri/resources/retrieval-models'),
+  return { ...env, ECHO_RETRIEVAL_MODELS: resolve('src-tauri/resources/retrieval-models'),
     RUST_LOG: 'warn', ECHO_DESKTOP_REVIEW: '1', ECHO_DESKTOP_REVIEW_KNOWLEDGE: '1', ECHO_DESKTOP_REVIEW_PHASE: phase };
 }
 export function createKnowledgeResources(home, nonce) {
   assert(/^\/private\/tmp\/echo-native-review-knowledge-[A-Za-z0-9_-]+$/.test(home)); assert(/^[a-f0-9]{32}$/.test(nonce));
   const cwd = join(home, 'workspaces/default'), root = join(cwd, 'knowledge-fixtures');
-  for (const p of [join(root,'active-source'), join(root,'revoked-source'), join(home,'empty-legacy')]) mkdirSync(p, { recursive:true, mode:0o700 });
+  for (const p of [join(root,'active-source'), join(root,'revoked-source')]) mkdirSync(p, { recursive:true, mode:0o700 });
   const files = new Map([
     [join(root, 'active-source/极光计划.md'), `# 极光计划差旅制度\n\n极光计划的住宿报销上限为每晚 520 元。\n规则校验码：OLD-${nonce}。\n`],
     [join(root, 'active-source/票据说明.txt'), `极光计划票据资料\n住宿报销需要电子发票与入住记录。\n票据指纹 INVOICE-${nonce}。\n`],
@@ -140,7 +140,7 @@ export async function runNativeKnowledgeReview(executable) {
       assert(!interrupted); const scope={schema:1,home,cwd,nonce,phase,modelId:PRIVATE_REVIEW_MODEL_ID,expected:expected??null};
       writeFileSync(join(home,'native-knowledge-manifest.private.json'),JSON.stringify(scope),{mode:0o600});
       const reportPath=join(home,'native-review.json');if(existsSync(reportPath))unlinkSync(reportPath);
-      const startedAt=Date.now();active=spawn(executable,['--data-home',home],{cwd,env:knowledgeEnvironment(process.env,home,phase),stdio:['ignore','pipe','pipe']});
+      const startedAt=Date.now();active=spawn(executable,['--data-home',home],{cwd,env:knowledgeEnvironment(process.env,phase),stdio:['ignore','pipe','pipe']});
       const child=active;let ended=false,code,signal,error;
       child.once('error',e=>{ended=true;error=e;});const closed=new Promise(r=>child.once('close',(c,s)=>{ended=true;code=c;signal=s;r();}));
       logs=captureReviewModelLogs(child,join(output,`${phase}-app.log`));

@@ -10,8 +10,6 @@ const home = mkdtempSync(join(tmpdir(), "echo-desktop-validation-"));
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path"));
 env.PATH = join(home, "empty-path");
 mkdirSync(env.PATH);
-env.GROK_HOME = join(home, "empty-legacy");
-mkdirSync(env.GROK_HOME);
 const app = spawn(resolve(executable), [], { env: { ...env, ECHO_AGENT_HOME: home, ECHO_DESKTOP_VALIDATION: "1" }, stdio: "inherit" });
 let error;
 let validationError;

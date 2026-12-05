@@ -77,7 +77,6 @@ function isUserInstruction(message, text) {
 const root = await realpath(await mkdtemp("/tmp/echo-runtime-recovery-"));
 const cwd = join(root, "workspace");
 await mkdir(cwd);
-await mkdir(join(root, "legacy"));
 const testName = "harness::agent_runtime::tests::automation_runtime_recovery_real_model";
 let current = null;
 let gated = false;
@@ -183,7 +182,6 @@ function launch(selectedPhase) {
       NATIVE_REVIEW_MODEL_CONFIG: "",
       ECHO_AGENT_HOME: root,
       ECHO_AGENT_ALLOW_INSECURE_LOOPBACK_HTTP: "1",
-      GROK_HOME: join(root, "legacy"),
       ECHO_AUTOMATION_RECOVERY_PHASE: selectedPhase,
       NO_PROXY: "127.0.0.1,localhost",
       no_proxy: "127.0.0.1,localhost",

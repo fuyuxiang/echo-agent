@@ -74,7 +74,6 @@ if(resource){
 } else {
   requestedModelId=seedReviewModel(home);
 }
-const legacy=join(home,'empty-legacy');mkdirSync(legacy,{mode:0o700});
 const bundle=join(home,'EchoAgent Controls.app'),contents=join(bundle,'Contents');
 mkdirSync(join(contents,'MacOS'),{recursive:true});
 const executable=join(contents,'MacOS','echoagent');copyFileSync(source,executable);chmodSync(executable,0o755);
@@ -98,7 +97,7 @@ try {
   execFileSync('/usr/bin/codesign',['--verify',bundle],{stdio:'pipe'});
   const signedHash=createHash('sha256');for await(const chunk of createReadStream(executable))signedHash.update(chunk);
   report.binarySha256=signedHash.digest('hex');
-  const environment={...cleanNativeReviewEnvironment(process.env),GROK_HOME:legacy,ECHO_DESKTOP_REVIEW:'1',ECHO_DESKTOP_REVIEW_CONTROLS:'1',ECHO_DESKTOP_REVIEW_CONTROLS_MODEL_ID:requestedModelId};
+  const environment={...cleanNativeReviewEnvironment(process.env),ECHO_DESKTOP_REVIEW:'1',ECHO_DESKTOP_REVIEW_CONTROLS:'1',ECHO_DESKTOP_REVIEW_CONTROLS_MODEL_ID:requestedModelId};
   delete environment.ECHO_AGENT_HOME;
   delete environment.ECHO_DESKTOP_REVIEW_CONTROLS_MODEL_RESOURCE;
   if(journey) {

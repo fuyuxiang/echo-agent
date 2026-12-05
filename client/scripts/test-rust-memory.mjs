@@ -1,7 +1,7 @@
 // Run the dependency crate's own tests; host tests do not execute those suites.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,9 +14,8 @@ const root = realpathSync(fileURLToPath(new URL('../', import.meta.url)));
 const workspace = realpathSync(join(root, 'agent/crates/echo-agent-memory'));
 const targetPath = join(root, 'src-tauri/target');
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'echo-memory-tests-')));
-const legacy = join(home, 'empty-legacy'); mkdirSync(legacy, { mode: 0o700 });
 const env = withNativeReviewLoopbackBypass({ ...cleanNativeReviewEnvironment(process.env),
-  ECHO_AGENT_HOME: home, GROK_HOME: legacy, CARGO_TARGET_DIR: targetPath });
+  ECHO_AGENT_HOME: home, CARGO_TARGET_DIR: targetPath });
 console.log(`Isolated memory library test data: ${home}`);
 const build = spawnSync('cargo', ['test', '--locked', '--manifest-path', join(root, 'agent/Cargo.toml'),
   '-p', 'echo-agent-memory', '--lib', '-j', '2', '--no-run', '--message-format=json'],

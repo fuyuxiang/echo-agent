@@ -20,7 +20,6 @@ fn native_runtime_group_contract() {
         ])
         .env("ECHO_GROUP_NATIVE_TEST", "1")
         .env("ECHO_AGENT_HOME", home.path())
-        .env("GROK_HOME", home.path().join("empty-legacy"))
         .env("ECHO_AGENT_REVIEW_ISOLATED", "1")
         .env("ECHO_AGENT_TELEMETRY_ENABLED", "false")
         .env("ECHO_AGENT_TELEMETRY_TRACE_UPLOAD", "false")

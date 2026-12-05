@@ -127,8 +127,8 @@ export async function runNativeProjectReview(executable,accountProfile) {
   const fixture=readFileSync(new URL('./fixtures/native-project-review.js',import.meta.url));const binary=readFileSync(executable);
   assert(binary.includes(fixture),'Rebuild native app with the current fixed project journey');
   const output=nativeReviewOutput('native-project','NATIVE_PROJECT_REVIEW_OUTPUT');
-  const cwd=join(home,'workspaces/default'),legacy=join(home,'empty-legacy');mkdirSync(cwd,{recursive:true,mode:0o700});mkdirSync(legacy,{mode:0o700});
-  for (const path of [join(home, 'workspaces'), cwd, legacy]) {
+  const cwd=join(home,'workspaces/default');mkdirSync(cwd,{recursive:true,mode:0o700});
+  for (const path of [join(home, 'workspaces'), cwd]) {
     const stat = lstatSync(path);
     assert(stat.isDirectory() && stat.uid === process.getuid() && realpathSync(path) === path);
   }
@@ -154,7 +154,7 @@ export async function runNativeProjectReview(executable,accountProfile) {
       writeFileSync(join(home,'native-project-manifest.private.json'),JSON.stringify(scope),{mode:0o600});
       const reportPath=join(home,'native-review.json');if(existsSync(reportPath))unlinkSync(reportPath);
       const clean=cleanNativeReviewEnvironment(process.env);const bypass=[clean.NO_PROXY,clean.no_proxy,'127.0.0.1','localhost','::1',new URL(original.serverUrl).hostname].filter(Boolean).join(',');
-      const env={...clean,GROK_HOME:legacy,NO_PROXY:bypass,no_proxy:bypass,ECHO_DESKTOP_REVIEW:'1',ECHO_DESKTOP_REVIEW_PROJECT:'1',ECHO_DESKTOP_REVIEW_PHASE:phase};
+      const env={...clean,NO_PROXY:bypass,no_proxy:bypass,ECHO_DESKTOP_REVIEW:'1',ECHO_DESKTOP_REVIEW_PROJECT:'1',ECHO_DESKTOP_REVIEW_PHASE:phase};
       const start=Date.now();active=spawn(executable,['--data-home',home],{cwd,env,stdio:['ignore','pipe','pipe']});
       const child=active;let ended=false,exitCode,signal,launchError;
       child.once('error',e=>{launchError=e;ended=true;});const closed=new Promise(resolve=>child.once('close',(code,sig)=>{exitCode=code;signal=sig;ended=true;resolve();}));

@@ -13,7 +13,6 @@ const prepared = prepareMacosTestSignatures(clean);
 const executable = prepared.signed.find(path => basename(path).startsWith("echoagent_lib-"));
 if (process.platform === "darwin") assert.ok(executable);
 const home = realpathSync(mkdtempSync(join(tmpdir(), "echo-memory-shutdown-")));
-mkdirSync(join(home, "empty-legacy"));
 mkdirSync(join(home, "compat-home"));
 writeFileSync(join(home, "config.toml"), `
 [models]
@@ -43,7 +42,7 @@ const args = executable ? ["--ignored", "--exact", name] : ["test", "--locked", 
 // acceptance must observe the client transport directly at the local fixture.
 const options = { cwd: executable ? resolve("src-tauri") : process.cwd(), env: {
   ...clean, NO_PROXY: "127.0.0.1,localhost,::1", no_proxy: "127.0.0.1,localhost,::1",
-  ECHO_AGENT_HOME: home, GROK_HOME: join(home, "empty-legacy"),
+  ECHO_AGENT_HOME: home,
 } };
 const listed = spawnSync(executable || "cargo", [...args, "--list"], { ...options, encoding: "utf8" });
 assert.equal(listed.status, 0, listed.error?.message || listed.stderr);

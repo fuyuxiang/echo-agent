@@ -19,16 +19,16 @@ export const EXTENSIONS_CHECKS = Object.freeze({
     'connector-tool-and-server-toggle', 'skill-native-inspection-install', 'skill-and-plugin-live-toggle', 'extensions-real-skill-plugin-mcp-task'],
   restart: ['extensions-isolation', 'extensions-restart-discovery', 'extensions-real-skill-plugin-mcp-task', 'extensions-remove-ui-and-source-preservation'],
 });
-export function extensionsEnvironment(base, legacy, phase) {
+export function extensionsEnvironment(base, phase) {
   assert(Object.hasOwn(EXTENSIONS_CHECKS, phase)); const env = cleanNativeReviewEnvironment(base);
   for (const key of ['ECHO_AGENT_HOME', 'NODE_OPTIONS', 'NODE_PATH']) delete env[key];
-  return { ...env, GROK_HOME: legacy, RUST_LOG: 'warn,echoagent_lib::mcp=info', ECHO_DESKTOP_REVIEW: '1', ECHO_DESKTOP_REVIEW_EXTENSIONS: '1', ECHO_DESKTOP_REVIEW_PHASE: phase };
+  return { ...env, RUST_LOG: 'warn,echoagent_lib::mcp=info', ECHO_DESKTOP_REVIEW: '1', ECHO_DESKTOP_REVIEW_EXTENSIONS: '1', ECHO_DESKTOP_REVIEW_PHASE: phase };
 }
 export function createExtensionResources(home, nonce) {
   assertSupportedNodeVersion();
   assert(/^\/private\/tmp\/echo-native-review-extensions-[A-Za-z0-9_-]+$/.test(home)); assert(/^[a-f0-9]{32}$/.test(nonce));
   const cwd = join(home, 'workspaces/default'), root = join(cwd, 'extension-fixtures'), skill = join(root, 'managed-skill'), plugin = join(root, 'plugin');
-  for (const p of [cwd, skill, join(plugin, 'skills/plugin-marker'), join(home, 'empty-legacy')]) mkdirSync(p, { recursive: true, mode: 0o700 });
+  for (const p of [cwd, skill, join(plugin, 'skills/plugin-marker')]) mkdirSync(p, { recursive: true, mode: 0o700 });
   const node = realpathSync(process.execPath);
   const files = new Map([
     [join(root, 'server.mjs'), readFileSync(new URL('./fixtures/native-extensions-mcp.mjs', import.meta.url))],
@@ -147,7 +147,7 @@ export async function runNativeExtensionsReview(executable) {
       const scope = { schema: 1, home, cwd, nonce, phase, modelId: PRIVATE_REVIEW_MODEL_ID, expected: expected ?? null };
       writeFileSync(join(home, 'native-extensions-manifest.private.json'), JSON.stringify(scope), { mode: 0o600 });
       const reportPath = join(home, 'native-review.json'); if (existsSync(reportPath)) unlinkSync(reportPath);
-      const startedAt = Date.now(); active = spawn(executable, ['--data-home', home], { cwd, env: extensionsEnvironment(process.env, join(home, 'empty-legacy'), phase), stdio: ['ignore', 'pipe', 'pipe'] });
+      const startedAt = Date.now(); active = spawn(executable, ['--data-home', home], { cwd, env: extensionsEnvironment(process.env, phase), stdio: ['ignore', 'pipe', 'pipe'] });
       const child = active; let ended = false, code, signal, error;
       child.once('error', e => { ended = true; error = e; });
       const closed = new Promise(resolve => child.once('close', (c, s) => { ended = true; code = c; signal = s; resolve(); }));

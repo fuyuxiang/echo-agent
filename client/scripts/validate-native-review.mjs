@@ -15,9 +15,6 @@ const outputRoot = nativeReviewOutput('native-desktop', 'UI_REVIEW_OUTPUT');
 mkdirSync(outputRoot, { recursive: true });
 const output = mkdtempSync(join(outputRoot, "run-"));
 const home = realpathSync(mkdtempSync(join(tmpdir(), "echo-native-review-")));
-// Prevent an isolated acceptance launch importing a retired real data home.
-const legacy = join(home, "empty-legacy");
-mkdirSync(legacy);
 const seedConfig = process.env.NATIVE_REVIEW_SEED_CONFIG;
 const seedAudio = process.env.NATIVE_REVIEW_AUDIO;
 const mediaRequested = !!(seedConfig || seedAudio);
@@ -45,7 +42,7 @@ const stopOwnedApp = () => {
 };
 process.once('SIGINT', stopOwnedApp);
 process.once('SIGTERM', stopOwnedApp);
-const launchEnv = { ...cleanNativeReviewEnvironment(process.env), GROK_HOME: legacy, ECHO_DESKTOP_REVIEW: "1" };
+const launchEnv = { ...cleanNativeReviewEnvironment(process.env), ECHO_DESKTOP_REVIEW: "1" };
 launchEnv.ECHO_DESKTOP_REVIEW_MEDIA = mediaRequested ? '1' : '0';
 launchEnv.ECHO_DESKTOP_REVIEW_EXTENDED = extendedRequested ? '1' : '0';
 // Exercise the production login/relaunch path, where a parent environment is

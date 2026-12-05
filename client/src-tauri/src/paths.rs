@@ -1,8 +1,4 @@
-//! EchoAgent runtime paths and one-time legacy data migration.
-//!
-//! EchoAgent owns `~/.echo-agent`. Startup imports data from installations
-//! created before the namespace migration, then configures the embedded
-//! runtime to use the EchoAgent directory exclusively.
+//! Data and workspace paths for the EchoAgent desktop host.
 
 use std::ffi::OsString;
 use std::fs;
@@ -13,16 +9,10 @@ use std::path::{Path, PathBuf};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 const HOME_ENV: &str = "ECHO_AGENT_HOME";
-// Construct retired names from fragments so they remain a compatibility-only
-// implementation detail and cannot be mistaken for current public settings.
-const LEGACY_HOME_ENV: &str = concat!("G", "ROK_HOME");
 const LEGACY_AUTH_ENV: &str = concat!("G", "ROK_AUTH");
 const LEGACY_AUTH_PATH_ENV: &str = concat!("G", "ROK_AUTH_PATH");
 const SECURE_PROVIDER_URLS_ENV: &str = "ECHO_AGENT_ENFORCE_SECURE_PROVIDER_URLS";
 const HOME_DIR_NAME: &str = ".echo-agent";
-const LEGACY_HOME_DIR_NAME: &str = concat!(".g", "rok");
-const MIGRATION_MARKER: &str = ".legacy-data-migrated";
-const LEGACY_AUTH_FILE: &str = "auth.json";
 
 /// Parse startup options without converting filesystem arguments to UTF-8.
 /// Other desktop/platform arguments are left for their existing handlers.
@@ -127,19 +117,6 @@ pub(crate) fn is_redirected_data_home(root: &Path, default: Option<&Path>) -> bo
     default.as_deref() != Some(identity.as_path())
 }
 
-/// Automatic discovery of retired catalogs belongs to the default profile.
-/// A redirected profile may still select a source explicitly via the catalog
-/// settings/environment, but must not silently import another profile's data.
-pub(crate) fn legacy_catalog_user_home() -> Option<PathBuf> {
-    legacy_catalog_home_for(&echo_agent_home_dir(), dirs::home_dir().as_deref())
-}
-
-fn legacy_catalog_home_for(data_home: &Path, user_home: Option<&Path>) -> Option<PathBuf> {
-    user_home
-        .filter(|home| path_identity(data_home) == path_identity(&home.join(HOME_DIR_NAME)))
-        .map(Path::to_path_buf)
-}
-
 fn path_identity(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
@@ -220,27 +197,12 @@ fn push_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
-fn legacy_home_dir() -> Option<PathBuf> {
-    let explicit = std::env::var_os(LEGACY_HOME_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    explicit.or_else(|| legacy_catalog_user_home().map(|home| home.join(LEGACY_HOME_DIR_NAME)))
-}
-
-/// Configure the embedded engine to use EchoAgent's home and import legacy
-/// data once. Existing EchoAgent files always win; migration never overwrites
-/// them and leaves the legacy directory untouched for rollback.
+/// Configure the embedded engine to use EchoAgent's data directory.
 pub fn initialize_runtime_home() -> Result<PathBuf, String> {
     let target = echo_agent_home_dir();
-    let legacy = legacy_home_dir();
-
-    // Set the runtime home even if migration later reports an I/O error, so
-    // every new write remains inside EchoAgent's current data directory.
     std::env::set_var(HOME_ENV, &target);
-    // Tell the embedded sampler to reject insecure provider URLs loaded from
-    // legacy or manually edited Runtime config. This is set by native startup,
-    // not by the WebView, so request-time enforcement cannot be bypassed by
-    // invoking a different settings command.
+    // Apply the provider URL policy at request time, including configurations
+    // edited directly on disk.
     std::env::set_var(SECURE_PROVIDER_URLS_ENV, "1");
     // Desktop extensions are local. Never auto-register a remote catalog,
     // even if a parent CLI process enabled it for its own use.
@@ -255,21 +217,7 @@ pub fn initialize_runtime_home() -> Result<PathBuf, String> {
         .map_err(|e| format!("create EchoAgent home {}: {e}", target.display()))?;
     harden_private_dir(&target)?;
 
-    let marker = target.join(MIGRATION_MARKER);
-    if let Some(legacy) =
-        legacy.filter(|legacy| legacy != &target && legacy.is_dir() && !marker.exists())
-    {
-        merge_missing(&legacy, &target).map_err(|e| format!("migrate legacy agent data: {e}"))?;
-        fs::write(
-            &marker,
-            b"Legacy agent data imported without overwriting existing files.\n",
-        )
-        .map_err(|e| format!("write migration marker {}: {e}", marker.display()))?;
-    }
-
-    // Migration may have copied a world-readable legacy file. Harden it on
-    // every startup so existing installations are repaired without requiring
-    // the user to save provider settings again.
+    // Enforce private permissions on existing model configuration at startup.
     let config = target.join("config.toml");
     if config.exists() {
         harden_private_file(&config)?;
@@ -477,64 +425,11 @@ pub(crate) fn harden_private_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn merge_missing(source: &Path, target: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        if entry.file_name() == LEGACY_AUTH_FILE {
-            continue;
-        }
-        let file_type = entry.file_type()?;
-        let destination = target.join(entry.file_name());
-
-        if file_type.is_dir() {
-            match fs::symlink_metadata(&destination) {
-                Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-                    continue;
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    fs::create_dir(&destination)?;
-                }
-                Err(error) => return Err(error),
-            }
-            merge_missing(&entry.path(), &destination)?;
-        } else if file_type.is_file() {
-            copy_file_if_missing(&entry.path(), &destination)?;
-        }
-        // Symlinks are intentionally skipped: migration must not traverse or
-        // recreate links that may point outside the legacy data directory.
-    }
-    Ok(())
-}
-
-fn copy_file_if_missing(source: &Path, destination: &Path) -> io::Result<()> {
-    let mut input = fs::File::open(source)?;
-    let mut output = match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
-        Err(error) => return Err(error),
-    };
-
-    if let Err(error) = io::copy(&mut input, &mut output) {
-        drop(output);
-        let _ = fs::remove_file(destination);
-        return Err(error);
-    }
-    if let Ok(permissions) = fs::metadata(source).map(|metadata| metadata.permissions()) {
-        let _ = fs::set_permissions(destination, permissions);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        default_workspace_path, legacy_catalog_home_for, merge_missing, parse_data_home_args,
-        redirected_default_workspace, reject_legacy_workbuddy_path, write_private_file,
+        default_workspace_path, initialize_runtime_home, parse_data_home_args,
+        redirected_default_workspace, reject_legacy_workbuddy_path, write_private_file, HOME_ENV,
     };
     use std::fs;
     use std::io::Write;
@@ -634,26 +529,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn redirected_profile_does_not_discover_default_profile_legacy_catalogs() {
-        let home = Path::new("/users/reviewer");
-        assert_eq!(
-            legacy_catalog_home_for(Path::new("/tmp/echo-review"), Some(home)),
-            None
-        );
-        assert_eq!(
-            legacy_catalog_home_for(&home.join(".echo-agent"), Some(home)),
-            Some(home.to_path_buf())
-        );
-        assert_eq!(
-            legacy_catalog_home_for(Path::new("/tmp/echo-review"), None),
-            None
-        );
-    }
-
     #[cfg(unix)]
     #[test]
-    fn canonical_default_profile_keeps_legacy_migration_and_workspace_compatibility() {
+    fn canonical_default_profile_uses_the_default_workspace() {
         let temp = tempfile::tempdir().unwrap();
         let user_home = temp.path().join("user");
         let actual_data = temp.path().join("data");
@@ -662,77 +540,71 @@ mod tests {
         std::os::unix::fs::symlink(&actual_data, user_home.join(".echo-agent")).unwrap();
         let canonical = actual_data.canonicalize().unwrap();
         assert_eq!(
-            legacy_catalog_home_for(&canonical, Some(&user_home)),
-            Some(user_home.clone())
-        );
-        assert_eq!(
             redirected_default_workspace(&canonical, Some(&user_home)),
             None
         );
-        assert_eq!(
-            legacy_catalog_home_for(&temp.path().join("review"), Some(&user_home)),
-            None
-        );
     }
 
     #[test]
-    fn migration_copies_nested_files_without_overwriting() {
-        let source = tempfile::tempdir().unwrap();
-        let target = tempfile::tempdir().unwrap();
-        let skills = source.path().join("resources/builtin-skills/local-skill");
-        fs::create_dir_all(source.path().join("memory/nested")).unwrap();
-        fs::create_dir_all(&skills).unwrap();
-        fs::write(skills.join("SKILL.md"), "legacy skill").unwrap();
-        fs::create_dir_all(target.path().join("memory")).unwrap();
-        fs::write(source.path().join("config.toml"), "legacy").unwrap();
-        fs::write(source.path().join("auth.json"), "legacy credentials").unwrap();
-        fs::write(source.path().join("memory/MEMORY.md"), "legacy memory").unwrap();
-        fs::write(source.path().join("memory/nested/fact.md"), "fact").unwrap();
-        fs::write(target.path().join("memory/MEMORY.md"), "current memory").unwrap();
+    fn startup_ignores_the_retired_data_home() {
+        const EXPECTED_HOME: &str = "ECHO_TEST_EXPECTED_RUNTIME_HOME";
+        if let Some(expected) = std::env::var_os(EXPECTED_HOME) {
+            let expected = Path::new(&expected);
+            assert_eq!(initialize_runtime_home().unwrap(), expected);
+            assert_eq!(
+                std::env::var_os(HOME_ENV).as_deref(),
+                Some(expected.as_os_str())
+            );
+            assert_eq!(
+                fs::read_to_string(expected.join("config.toml")).unwrap(),
+                "# current"
+            );
+            assert!(!expected.join("legacy-only.toml").exists());
+            return;
+        }
 
-        merge_missing(source.path(), target.path()).unwrap();
-
+        // Startup sets process-wide environment variables, so run it in an
+        // isolated test process for each form of the retired setting.
+        let home = tempfile::tempdir().unwrap();
+        let legacy = home.path().join(".grok");
+        fs::create_dir(&legacy).unwrap();
+        fs::write(legacy.join("legacy-only.toml"), "# retired").unwrap();
+        let mut cases = vec![(home.path().join("isolated-profile"), Some(&legacy))];
+        // On Unix dirs::home_dir uses HOME. Windows resolves the profile
+        // through the OS, so only exercise the explicit override there.
+        if cfg!(unix) {
+            cases.push((home.path().join(".echo-agent"), None));
+        }
+        for (expected, legacy_override) in cases {
+            fs::create_dir(&expected).unwrap();
+            fs::write(expected.join("config.toml"), "# current").unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "paths::tests::startup_ignores_the_retired_data_home",
+                ])
+                .env("HOME", home.path())
+                .env(EXPECTED_HOME, &expected)
+                .env_remove("GROK_HOME")
+                .env_remove(HOME_ENV);
+            if let Some(legacy_override) = legacy_override {
+                child
+                    .env("GROK_HOME", legacy_override)
+                    .env(HOME_ENV, &expected);
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         assert_eq!(
-            fs::read_to_string(target.path().join("config.toml")).unwrap(),
-            "legacy"
-        );
-        assert!(!target.path().join("auth.json").exists());
-        assert_eq!(
-            fs::read_to_string(target.path().join("memory/MEMORY.md")).unwrap(),
-            "current memory"
-        );
-        assert_eq!(
-            fs::read_to_string(target.path().join("memory/nested/fact.md")).unwrap(),
-            "fact"
-        );
-        assert_eq!(
-            fs::read_to_string(
-                target
-                    .path()
-                    .join("resources/builtin-skills/local-skill/SKILL.md")
-            )
-            .unwrap(),
-            "legacy skill"
-        );
-        assert_eq!(
-            fs::read_to_string(skills.join("SKILL.md")).unwrap(),
-            "legacy skill"
-        );
-    }
-
-    #[test]
-    fn migration_skips_incompatible_existing_entries() {
-        let source = tempfile::tempdir().unwrap();
-        let target = tempfile::tempdir().unwrap();
-        fs::create_dir_all(source.path().join("memory")).unwrap();
-        fs::write(source.path().join("memory/fact.md"), "fact").unwrap();
-        fs::write(target.path().join("memory"), "keep this file").unwrap();
-
-        merge_missing(source.path(), target.path()).unwrap();
-
-        assert_eq!(
-            fs::read_to_string(target.path().join("memory")).unwrap(),
-            "keep this file"
+            fs::read_to_string(legacy.join("legacy-only.toml")).unwrap(),
+            "# retired"
         );
     }
 

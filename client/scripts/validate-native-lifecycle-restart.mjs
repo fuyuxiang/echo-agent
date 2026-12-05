@@ -26,7 +26,7 @@ const artifact=join(cwd,'lifecycle-result.txt'),snapshot=()=>({sha256:createHash
 assert.deepEqual(snapshot(),prior.artifactAfterFinal);
 const receipt={kind:'native-lifecycle-direct-exit',home,cwd,nonce,passed:false,startedAt:new Date().toISOString(),errors:[]};
 let closed=false;
-const child=spawn(executable,['--data-home',home],{cwd,env:lifecycleEnvironment(process.env,home,'restart'),stdio:['ignore','pipe','pipe']});
+const child=spawn(executable,['--data-home',home],{cwd,env:lifecycleEnvironment(process.env,'restart'),stdio:['ignore','pipe','pipe']});
 child.once('error',e=>{receipt.errors.push(String(e));closed=true;});
 child.once('close',(exitCode,signal)=>{receipt.exitCode=exitCode;receipt.signal=signal;closed=true;});
 receipt.pid=child.pid;

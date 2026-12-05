@@ -187,8 +187,6 @@ export async function runNativeLocalReview({ executable, resourceOnly = false } 
   const meetingPath = join(home, 'meetings', fixture.id, 'manifest.json');
   writeFileSync(meetingPath, JSON.stringify(fixture, null, 2), { mode: 0o600, flag: 'wx' });
   assert(!existsSync(fixture.audioPath));
-  const legacy = join(home, 'empty-legacy');
-  mkdirSync(legacy, { mode: 0o700 });
   mkdirSync(join(home, 'workspaces', 'default'), { recursive: true, mode: 0o700 });
   const notifications = [], receiverErrors = [], controls = [];
   const result = { version: 1, home, output, resourceOnly, passed: false, nativeVerified: false,
@@ -257,7 +255,7 @@ export async function runNativeLocalReview({ executable, resourceOnly = false } 
       const launchEnv = { ...cleanNativeReviewEnvironment(process.env) };
       for (const name of Object.keys(launchEnv)) if (name.startsWith('ECHO_DESKTOP_REVIEW') || name.startsWith('ECHO_LOCAL_REVIEW')
         || name.startsWith('ECHO_WEBDAV_REVIEW') || ['ECHO_AGENT_HOME', 'ECHO_DESKTOP_VALIDATION', 'NATIVE_REVIEW_SEED_CONFIG', 'NATIVE_REVIEW_AUDIO'].includes(name)) delete launchEnv[name];
-      Object.assign(launchEnv, { GROK_HOME: legacy, ECHO_DESKTOP_REVIEW: '1', ECHO_DESKTOP_REVIEW_LOCAL: '1',
+      Object.assign(launchEnv, { ECHO_DESKTOP_REVIEW: '1', ECHO_DESKTOP_REVIEW_LOCAL: '1',
         ECHO_DESKTOP_REVIEW_MEDIA: '0', ECHO_DESKTOP_REVIEW_EXTENDED: '0', ECHO_LOCAL_REVIEW_MANIFEST: manifest,
         NO_PROXY: '127.0.0.1,localhost,::1', no_proxy: '127.0.0.1,localhost,::1' });
       const reportPath = join(home, 'native-review.json'), historyPath = join(home, 'native-review-history.jsonl');

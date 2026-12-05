@@ -6,9 +6,9 @@ import { nativeKnowledgeFolder } from './lib/native-knowledge-actions.mjs';
 const nonce='0123456789abcdef0123456789abcdef';
 function profile(){const home=realpathSync(mkdtempSync('/private/tmp/echo-native-review-knowledge-'));chmodSync(home,0o700);return home;}
 test('knowledge review clears ambient provider keys, user profiles and competing native suites',()=>{
- const env=knowledgeEnvironment({HOME:'/real/home',OPENAI_API_KEY:'secret',ANTHROPIC_API_KEY:'secret',ECHO_AGENT_HOME:'/real/profile',ECHO_DESKTOP_REVIEW_CORE:'1',NODE_OPTIONS:'--require=foreign'},'/private/tmp/owned','restart');
+ const env=knowledgeEnvironment({HOME:'/real/home',OPENAI_API_KEY:'secret',ANTHROPIC_API_KEY:'secret',ECHO_AGENT_HOME:'/real/profile',ECHO_DESKTOP_REVIEW_CORE:'1',NODE_OPTIONS:'--require=foreign'},'restart');
  assert.equal(env.HOME,'/real/home');for(const k of ['OPENAI_API_KEY','ANTHROPIC_API_KEY','ECHO_AGENT_HOME','ECHO_DESKTOP_REVIEW_CORE','NODE_OPTIONS'])assert(!Object.hasOwn(env,k));
- assert.equal(env.ECHO_DESKTOP_REVIEW_KNOWLEDGE,'1');assert.equal(env.ECHO_DESKTOP_REVIEW_PHASE,'restart');assert.equal(env.GROK_HOME,'/private/tmp/owned/empty-legacy');
+ assert.equal(env.ECHO_DESKTOP_REVIEW_KNOWLEDGE,'1');assert.equal(env.ECHO_DESKTOP_REVIEW_PHASE,'restart');
 });
 test('knowledge resource generation rejects ordinary user directory and invalid nonce',()=>{
  assert.throws(()=>createKnowledgeResources('/Users/example',nonce));assert.throws(()=>createKnowledgeResources('/private/tmp/echo-native-review-knowledge-test','bad'));

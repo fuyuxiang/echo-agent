@@ -21,9 +21,9 @@
 ```sh
 pnpm install --frozen-lockfile
 pnpm test:security
-python3 scripts/audit-dependencies.py --output /tmp/echo-dependency-audit
+pnpm security:audit --output /tmp/echo-dependency-audit
 ```
 
-审计可用 `npm` 或 `rust` 子命令限定生态。退出码 `0` 表示完成且未检出安全发现，`1` 表示检出需处理的安全问题，`2` 表示本次扫描未完成。Rust 报告分别记录安全发现、停止维护公告，以及经精确版本复核的不受影响条目。使用 [依赖安全 CI 作业](../.github/workflows/ci.yml) 对照审计证据。
+`pnpm test:security` 检查依赖兼容性和锁文件覆盖。`pnpm security:audit` 使用 Python 3.11+ 联网查询依赖公告，可用 `npm` 或 `rust` 子命令限定生态。退出码 `0` 表示完成且未检出安全发现，`1` 表示检出需处理的安全问题，`2` 表示本次扫描未完成。Rust 报告分别记录安全发现、停止维护公告，以及经精确版本复核的不受影响条目。使用 [依赖安全 CI 作业](../.github/workflows/ci.yml) 对照审计证据。
 
 依赖验证还包括受影响的测试、生产构建及启动检查。更改 SDK、原生依赖或随包资源时，按 [开发与验收](testing.md) 执行相关模块验证，并按 [桌面发行流程](desktop-release.md) 检查适用的安装包。

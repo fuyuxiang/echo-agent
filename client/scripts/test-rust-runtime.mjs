@@ -1,7 +1,7 @@
 // Include tests owned by the embedded Runtime, Tools and Sampler crates.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdtempSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,9 +15,8 @@ const workspace = realpathSync(join(root, 'agent/crates/echo-agent-runtime'));
 const target = join(root, 'src-tauri/target');
 const toolHome = homedir();
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'echo-runtime-tests-')));
-const legacy = join(home, 'empty-legacy'); mkdirSync(legacy, { mode: 0o700 });
 const env = withNativeReviewLoopbackBypass({ ...cleanNativeReviewEnvironment(process.env),
-  HOME: home, USERPROFILE: home, ECHO_AGENT_HOME: home, GROK_HOME: legacy,
+  HOME: home, USERPROFILE: home, ECHO_AGENT_HOME: home,
   XDG_CONFIG_HOME: join(home, 'config'), XDG_DATA_HOME: join(home, 'data'), XDG_CACHE_HOME: join(home, 'cache'),
   CARGO_HOME: process.env.CARGO_HOME || join(toolHome, '.cargo'),
   RUSTUP_HOME: process.env.RUSTUP_HOME || join(toolHome, '.rustup'), CARGO_TARGET_DIR: target });
@@ -83,8 +82,7 @@ const ignoredTests = new Set(testNames(ignored.stdout));
 const actorFilter = 'session::acp_session::';
 function groupEnvironment(label) {
   const groupHome = realpathSync(mkdtempSync(join(home, `${label}-`)));
-  const groupLegacy = join(groupHome, 'empty-legacy'); mkdirSync(groupLegacy, { mode: 0o700 });
-  return { ...env, HOME: groupHome, USERPROFILE: groupHome, ECHO_AGENT_HOME: groupHome, GROK_HOME: groupLegacy,
+  return { ...env, HOME: groupHome, USERPROFILE: groupHome, ECHO_AGENT_HOME: groupHome,
     XDG_CONFIG_HOME: join(groupHome, 'config'), XDG_DATA_HOME: join(groupHome, 'data'), XDG_CACHE_HOME: join(groupHome, 'cache'),
     ...(process.platform === 'win32' ? { APPDATA: join(groupHome, 'AppData/Roaming'), LOCALAPPDATA: join(groupHome, 'AppData/Local') } : {}) };
 }

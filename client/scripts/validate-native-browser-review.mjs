@@ -16,10 +16,10 @@ import { confirmNativeReviewWorkspace } from './lib/native-core-workspace-picker
 import { activateNativeReviewWindow } from './lib/native-review-window.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
-export function nativeBrowserReviewEnvironment(base, legacy, phase) {
+export function nativeBrowserReviewEnvironment(base, phase) {
   assert(['first-launch', 'restart'].includes(phase));
   const env = { ...cleanNativeReviewEnvironment(base), ECHO_DESKTOP_REVIEW: '1', ECHO_DESKTOP_REVIEW_BROWSER: '1',
-    ECHO_DESKTOP_REVIEW_PHASE: phase, GROK_HOME: legacy };
+    ECHO_DESKTOP_REVIEW_PHASE: phase };
   for (const key of Object.keys(env)) if ((key.startsWith('ECHO_DESKTOP_REVIEW_')
     && !['ECHO_DESKTOP_REVIEW_BROWSER', 'ECHO_DESKTOP_REVIEW_PHASE'].includes(key))
     || ['ECHO_AGENT_HOME', 'ECHO_DESKTOP_VALIDATION', 'NODE_OPTIONS', 'NODE_PATH'].includes(key)) delete env[key];
@@ -70,8 +70,8 @@ export async function runNativeBrowserReview(executable, modelId = 'echoagent-re
   assert(binaryBytes.includes(fixtureBytes), 'Rebuild the native executable with the current fixed browser fixture');
   const output = nativeReviewOutput('native-browser', 'NATIVE_BROWSER_REVIEW_OUTPUT');
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'echo-native-review-browser-'))); chmodSync(home, 0o700);
-  const cwd = join(home, 'workspaces/default'), legacy = join(home, 'empty-legacy');
-  mkdirSync(cwd, { recursive: true, mode: 0o700 }); mkdirSync(legacy, { mode: 0o700 });
+  const cwd = join(home, 'workspaces/default');
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
   const nonce = randomBytes(16).toString('hex'), revocations = readonlyCompatibilitySourceRevocations();
   writeFileSync(join(home, 'config.toml'), `[marketplace]\nofficial_marketplace_auto_installed = true\ndisabled_sources = [${revocations.map(JSON.stringify).join(', ')}]\n[claude_compat]\nimported = true\n`, { mode: 0o600 });
   seedReviewModel(home);
@@ -100,7 +100,7 @@ export async function runNativeBrowserReview(executable, modelId = 'echoagent-re
         expected: phase === 'restart' ? expected : null };
       writeFileSync(join(home, 'native-browser-manifest.private.json'), JSON.stringify(manifest), { mode: 0o600 });
       const reportPath = join(home, 'native-review.json'); if (existsSync(reportPath)) unlinkSync(reportPath);
-      const env = nativeBrowserReviewEnvironment(process.env, legacy, phase);
+      const env = nativeBrowserReviewEnvironment(process.env, phase);
       assert.equal(env.HOME, process.env.HOME);
       const start = Date.now(); const child = spawn(executable, ['--data-home', home], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
       active = child; let ended = false, code, signal, childError;

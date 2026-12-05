@@ -187,8 +187,6 @@ export async function runNativeWebDavReview({ executable, resourceOnly = false }
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'echo-native-review-')));
   assert(basename(home).startsWith('echo-native-review-') && statSync(home).mode % 0o1000 === 0o700);
   assert(within(realpathSync(tmpdir()), home) || within(realpathSync('/private/tmp'), home));
-  const legacy = join(home, 'empty-legacy');
-  mkdirSync(legacy, { mode: 0o700 });
   mkdirSync(join(home, 'workspaces', 'default'), { recursive: true, mode: 0o700 });
   const manifest = join(home, 'native-webdav-manifest.private.json');
   const serviceEvidence = join(output, 'standard-server.json');
@@ -229,7 +227,7 @@ export async function runNativeWebDavReview({ executable, resourceOnly = false }
       for await (const chunk of createReadStream(executable)) executableHash.update(chunk);
       result.executable = executable;
       result.binarySha256 = executableHash.digest('hex');
-      const launchEnv = { ...cleanNativeReviewEnvironment(process.env), GROK_HOME: legacy, ECHO_DESKTOP_REVIEW: '1',
+      const launchEnv = { ...cleanNativeReviewEnvironment(process.env), ECHO_DESKTOP_REVIEW: '1',
         ECHO_DESKTOP_REVIEW_WEBDAV: '1', ECHO_DESKTOP_REVIEW_MEDIA: '0', ECHO_DESKTOP_REVIEW_EXTENDED: '0',
         ECHO_WEBDAV_REVIEW_MANIFEST: manifest, NO_PROXY: '127.0.0.1,localhost,::1', no_proxy: '127.0.0.1,localhost,::1' };
       for (const name of ['ECHO_AGENT_HOME', 'ECHO_DESKTOP_VALIDATION', 'ECHO_DESKTOP_REVIEW_CODE',
