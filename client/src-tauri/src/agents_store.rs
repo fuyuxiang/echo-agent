@@ -672,13 +672,7 @@ pub(crate) fn resolve_profile(
     // Host services are session infrastructure, rather than portable expert
     // connectors. Keep their explicit references when connector inheritance is
     // restricted; availability and authorization remain controlled by the host.
-    for name in [
-        crate::team_mcp::MCP_SERVER_NAME,
-        crate::automation::MCP_SERVER_NAME,
-        crate::office_mcp::MCP_SERVER_NAME,
-        crate::live_info_mcp::MCP_SERVER_NAME,
-        crate::org_mcp::MCP_SERVER_NAME,
-    ] {
+    for name in crate::mcp::APP_MANAGED_MCP_SERVERS {
         if !def.mcp_servers.iter().any(|entry| {
             matches!(entry,
             echo_agent_core::config::McpServerRef::Named(existing) if existing == name)

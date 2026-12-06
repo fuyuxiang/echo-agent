@@ -264,19 +264,25 @@ pub async fn mcp_list(
         .clone()
         .ok_or("agent not initialized")?;
     let mut entries = mcp_list_with_tx_cache(&tx, session_id, !refresh.unwrap_or(false)).await?;
-    // Office generation is a first-party task capability, not a connector
-    // that users need to install, configure, or toggle in the MCP panel.
-    entries.retain(|entry| !is_builtin_mcp(&entry.name));
+    entries.retain(|entry| !is_app_managed_mcp(&entry.name));
     Ok(entries)
 }
 
-fn is_builtin_mcp(name: &str) -> bool {
-    name == crate::office_mcp::MCP_SERVER_NAME || name == crate::live_info_mcp::MCP_SERVER_NAME
+pub(crate) const APP_MANAGED_MCP_SERVERS: [&str; 5] = [
+    crate::team_mcp::MCP_SERVER_NAME,
+    crate::automation::MCP_SERVER_NAME,
+    crate::office_mcp::MCP_SERVER_NAME,
+    crate::live_info_mcp::MCP_SERVER_NAME,
+    crate::org_mcp::MCP_SERVER_NAME,
+];
+
+fn is_app_managed_mcp(name: &str) -> bool {
+    APP_MANAGED_MCP_SERVERS.contains(&name)
 }
 
-fn reject_builtin_mcp_mutation(name: &str) -> Result<(), String> {
-    if is_builtin_mcp(name) {
-        Err("内置能力由应用管理，无需单独配置".into())
+fn require_user_managed_mcp(name: &str) -> Result<(), String> {
+    if is_app_managed_mcp(name) {
+        Err(format!("MCP 服务「{name}」由应用管理，无需单独配置"))
     } else {
         Ok(())
     }
@@ -359,7 +365,6 @@ pub async fn mcp_upsert(
     server: McpUpsertRequest,
 ) -> Result<McpMutationResult, String> {
     let _mutation = acquire_mcp_mutation().await?;
-    reject_builtin_mcp_mutation(&server.name)?;
     validate_upsert_request(&server)?;
     validate_optional_session(&state, session_id.as_deref())?;
     if stdio_change_requires_confirmation(&server, &read_user_config_requests()?) {
@@ -377,7 +382,7 @@ pub async fn mcp_delete(
     name: String,
 ) -> Result<McpMutationResult, String> {
     let _mutation = acquire_mcp_mutation().await?;
-    reject_builtin_mcp_mutation(&name)?;
+    require_user_managed_mcp(&name)?;
     validate_server_name(&name)?;
     if let Some(session_id) = session_id.as_deref() {
         validate_session_id(session_id)?;
@@ -396,7 +401,7 @@ pub async fn mcp_toggle(
     enabled: bool,
 ) -> Result<McpMutationResult, String> {
     let _mutation = acquire_mcp_mutation().await?;
-    reject_builtin_mcp_mutation(&name)?;
+    require_user_managed_mcp(&name)?;
     validate_server_name(&name)?;
     validate_optional_session(&state, session_id.as_deref())?;
     if enabled {
@@ -422,7 +427,7 @@ pub async fn mcp_setup(
     name: String,
     values: HashMap<String, String>,
 ) -> Result<(), String> {
-    reject_builtin_mcp_mutation(&name)?;
+    require_user_managed_mcp(&name)?;
     validate_server_name(&name)?;
     validate_session_id(&session_id)?;
     validate_setup_values(&values)?;
@@ -453,7 +458,7 @@ pub async fn mcp_toggle_tool(
     tool_name: String,
     enabled: bool,
 ) -> Result<(), String> {
-    reject_builtin_mcp_mutation(&server_name)?;
+    require_user_managed_mcp(&server_name)?;
     validate_server_name(&server_name)?;
     validate_session_id(&session_id)?;
     validate_tool_name(&tool_name)?;
@@ -592,7 +597,10 @@ struct McpToggleAck {
 
 pub(crate) fn install_desktop_dispatch_guard() {
     echo_agent_runtime::session::mcp_servers::install_tool_dispatch_guard(|name, instance_id| {
-        if is_builtin_mcp(name) {
+        // Team and automation tools still use the desktop dispatch check.
+        if name == crate::office_mcp::MCP_SERVER_NAME
+            || name == crate::live_info_mcp::MCP_SERVER_NAME
+        {
             return Ok(());
         }
         let config = crate::providers::read_config_snapshot()
@@ -696,6 +704,7 @@ fn validate_tool_name(tool_name: &str) -> Result<(), String> {
 
 fn validate_upsert_request(server: &McpUpsertRequest) -> Result<(), String> {
     validate_server_name(&server.name)?;
+    require_user_managed_mcp(&server.name)?;
     let encoded =
         serde_json::to_vec(server).map_err(|error| format!("MCP 配置无法序列化：{error}"))?;
     if encoded.len() > MAX_MCP_REQUEST_BYTES {
@@ -1004,20 +1013,29 @@ fn user_config_has_server(name: &str) -> Result<bool, String> {
     let servers = value
         .as_table()
         .ok_or("config.toml 的 mcp_servers 必须是 TOML 表")?;
-    if servers.len() > MAX_MCP_SERVERS {
+    if servers
+        .keys()
+        .filter(|name| !is_app_managed_mcp(name))
+        .count()
+        > MAX_MCP_SERVERS
+    {
         return Err(format!("Runtime MCP 服务数量超过 {MAX_MCP_SERVERS} 个"));
     }
     Ok(servers.contains_key(name))
 }
 
 fn read_user_config_requests() -> Result<Vec<McpUpsertRequest>, String> {
-    use echo_agent_runtime::util::config::{McpServerConfig, McpServerTransportConfig};
     let content =
         match read_bounded_text(&runtime_config_path(), MAX_MCP_CONFIG_BYTES, "config.toml")? {
             Some(content) => content,
             None => return Ok(Vec::new()),
         };
-    let root: toml::Value = toml::from_str(&content)
+    parse_user_config_requests(&content)
+}
+
+fn parse_user_config_requests(content: &str) -> Result<Vec<McpUpsertRequest>, String> {
+    use echo_agent_runtime::util::config::{McpServerConfig, McpServerTransportConfig};
+    let root: toml::Value = toml::from_str(content)
         .map_err(|error| format!("config.toml 格式无效，无法读取 MCP 配置：{error}"))?;
     let disabled: HashSet<String> = match root.get("disabled_mcp_servers") {
         None => HashSet::new(),
@@ -1047,11 +1065,19 @@ fn read_user_config_requests() -> Result<Vec<McpUpsertRequest>, String> {
     let servers = value
         .as_table()
         .ok_or("config.toml 的 mcp_servers 必须是 TOML 表")?;
-    if servers.len() > MAX_MCP_SERVERS {
+    if servers
+        .keys()
+        .filter(|name| !is_app_managed_mcp(name))
+        .count()
+        > MAX_MCP_SERVERS
+    {
         return Err(format!("Runtime MCP 服务数量超过 {MAX_MCP_SERVERS} 个"));
     }
     let mut out = Vec::new();
     for (name, value) in servers {
+        if is_app_managed_mcp(name) {
+            continue;
+        }
         let config: McpServerConfig = value
             .clone()
             .try_into()
@@ -1155,7 +1181,7 @@ fn read_user_config_requests() -> Result<Vec<McpUpsertRequest>, String> {
 /// Default content shown when the file does not exist yet.
 const EMPTY_MCP_JSON: &str = "{\n  \"mcpServers\": {}\n}";
 
-/// Raw `mcp.json` payload returned to the editor.
+/// User connector configuration and its compatibility mirror path.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpConfigFile {
@@ -1184,12 +1210,11 @@ pub async fn mcp_config_path() -> Result<String, String> {
     Ok(mcp_json_path().to_string_lossy().into_owned())
 }
 
-/// Read the config file. Missing file yields the empty template (not an error)
-/// so the editor always opens with valid JSON.
+/// Read user connector configuration, including legacy entries from the mirror.
 #[tauri::command]
 pub async fn mcp_config_read() -> Result<McpConfigFile, String> {
     let path = mcp_json_path();
-    let mut servers = read_mirror_servers()?;
+    let mut servers = read_user_mirror_servers()?;
     // config.toml is canonical. Merge its valid user entries into the editor,
     // while preserving mirror-only fields (for example token-form prefill env
     // on an HTTP connector) and legacy entries awaiting first save/import.
@@ -1277,14 +1302,14 @@ pub async fn mcp_config_save(
         confirm_stdio_execution(&app, &changed_stdio)?;
     }
 
-    let previous = read_mirror_servers()?;
-    let mut previous_names: HashSet<String> = previous.keys().cloned().collect();
-    previous_names.extend(existing_requests.into_iter().map(|request| request.name));
-    let incoming_names: HashSet<String> = map.keys().cloned().collect();
-    let mut removed: Vec<String> = previous_names
-        .iter()
-        .filter(|name| !incoming_names.contains(*name))
-        .cloned()
+    let previous = read_user_mirror_servers()?;
+    let mut removed: Vec<String> = previous
+        .into_iter()
+        .map(|(name, _)| name)
+        .chain(existing_requests.into_iter().map(|request| request.name))
+        .filter(|name| !map.contains_key(name))
+        .collect::<HashSet<_>>()
+        .into_iter()
         .collect();
     removed.sort();
     let tx = state.tx.lock().unwrap().clone();
@@ -1294,11 +1319,11 @@ pub async fn mcp_config_save(
     let mut warnings = clean_removed_credentials(&changes);
 
     let normalized = if trimmed.is_empty() {
-        EMPTY_MCP_JSON.as_bytes()
+        EMPTY_MCP_JSON
     } else {
-        content.as_bytes()
+        &content
     };
-    if let Err(error) = write_mirror_document(normalized) {
+    if let Err(error) = write_user_mirror_document(normalized, parsed) {
         // config.toml is canonical and has already committed successfully. Do
         // not restore a stale whole-file snapshot here: that could erase an
         // unrelated concurrent provider/settings update. The editor rebuilds
@@ -1950,7 +1975,12 @@ fn read_mirror_servers_at(
         .as_object()
         .ok_or("mcp.json 的 mcpServers 必须是对象")?
         .clone();
-    if servers.len() > MAX_MCP_SERVERS {
+    if servers
+        .keys()
+        .filter(|name| !is_app_managed_mcp(name))
+        .count()
+        > MAX_MCP_SERVERS
+    {
         return Err(format!("mcp.json 服务数量超过 {MAX_MCP_SERVERS} 个"));
     }
     Ok(servers)
@@ -1964,6 +1994,12 @@ fn read_mirror_servers() -> Result<serde_json::Map<String, serde_json::Value>, S
     with_mirror_transaction(read_mirror_servers_unlocked)
 }
 
+fn read_user_mirror_servers() -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let mut servers = read_mirror_servers()?;
+    servers.retain(|name, _| !is_app_managed_mcp(name));
+    Ok(servers)
+}
+
 fn write_mirror_servers_unlocked(
     servers: serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), String> {
@@ -1974,7 +2010,12 @@ fn write_mirror_servers_at(
     path: &Path,
     servers: serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), String> {
-    if servers.len() > MAX_MCP_SERVERS {
+    if servers
+        .keys()
+        .filter(|name| !is_app_managed_mcp(name))
+        .count()
+        > MAX_MCP_SERVERS
+    {
         return Err(format!("mcp.json 服务数量超过 {MAX_MCP_SERVERS} 个"));
     }
     let content = serde_json::to_vec_pretty(&serde_json::json!({ "mcpServers": servers }))
@@ -1985,11 +2026,35 @@ fn write_mirror_servers_at(
     crate::paths::write_private_file(path, &content)
 }
 
-fn write_mirror_document(content: &[u8]) -> Result<(), String> {
-    if content.len() > MAX_MCP_CONFIG_BYTES {
+fn write_user_mirror_document(content: &str, document: serde_json::Value) -> Result<(), String> {
+    with_mirror_transaction(|| write_user_mirror_document_at(&mcp_json_path(), content, document))
+}
+
+fn write_user_mirror_document_at(
+    path: &Path,
+    content: &str,
+    mut document: serde_json::Value,
+) -> Result<(), String> {
+    // Keep older app-managed registrations that were saved to the mirror.
+    let mut managed = read_mirror_servers_at(path)?;
+    managed.retain(|name, _| is_app_managed_mcp(name));
+    if managed.is_empty() {
+        return crate::paths::write_private_file(path, content.as_bytes());
+    }
+    if let Some(servers) = document
+        .get_mut("mcpServers")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        servers.append(&mut managed);
+    } else {
+        document["mcpServers"] = serde_json::Value::Object(managed);
+    }
+    let bytes =
+        serde_json::to_vec_pretty(&document).map_err(|e| format!("序列化 mcp.json 失败：{e}"))?;
+    if bytes.len() > MAX_MCP_CONFIG_BYTES {
         return Err("mcp.json 超过 2 MiB 安全上限".into());
     }
-    with_mirror_transaction(|| crate::paths::write_private_file(&mcp_json_path(), content))
+    crate::paths::write_private_file(path, &bytes)
 }
 
 fn mirror_single_server(server: &McpUpsertRequest, _preserve_runtime: bool) -> Result<(), String> {
@@ -2717,6 +2782,57 @@ old = ["legacy"]
 
         write_mirror_servers_at(&path, servers.clone()).unwrap();
         assert_eq!(read_mirror_servers_at(&path).unwrap(), servers);
+    }
+
+    #[test]
+    fn editor_excludes_app_managed_servers_from_user_config() {
+        let mut content = String::from("[mcp_servers.personal]\ncommand = 'echo'\n");
+        for name in APP_MANAGED_MCP_SERVERS {
+            content.push_str(&format!(
+                "[mcp_servers.{name}]\nurl = 'http://127.0.0.1/mcp'\nenabled = true\n"
+            ));
+        }
+        let user_requests = parse_user_config_requests(&content).unwrap();
+        assert_eq!(user_requests.len(), 1);
+        assert_eq!(user_requests[0].name, "personal");
+
+        let mut root: toml::Value = content.parse().unwrap();
+        let removed = user_requests
+            .into_iter()
+            .map(|request| request.name)
+            .collect::<Vec<_>>();
+        apply_mcp_document(&mut root, &[], &removed).unwrap();
+        assert!(root["mcp_servers"].get("personal").is_none());
+        for name in APP_MANAGED_MCP_SERVERS {
+            assert_eq!(root["mcp_servers"][name]["enabled"].as_bool(), Some(true));
+            let submitted = json_to_upsert(name, &serde_json::json!({"command": "echo"})).unwrap();
+            assert!(validate_upsert_request(&submitted)
+                .unwrap_err()
+                .contains("由应用管理"));
+        }
+    }
+
+    #[test]
+    fn saving_empty_user_config_preserves_app_managed_mirror_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mcp.json");
+        let managed = serde_json::Map::from_iter(APP_MANAGED_MCP_SERVERS.map(|name| {
+            (
+                name.to_owned(),
+                serde_json::json!({"url": "http://127.0.0.1/mcp", "enabled": true}),
+            )
+        }));
+        let mut previous = managed.clone();
+        previous.insert("personal".into(), serde_json::json!({"command": "echo"}));
+        write_mirror_servers_at(&path, previous).unwrap();
+
+        let content = r#"{"mcpServers": {}, "custom": "keep"}"#;
+        write_user_mirror_document_at(&path, content, serde_json::from_str(content).unwrap())
+            .unwrap();
+        assert_eq!(read_mirror_servers_at(&path).unwrap(), managed);
+        let document: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(document["custom"], "keep");
     }
 
     #[test]
