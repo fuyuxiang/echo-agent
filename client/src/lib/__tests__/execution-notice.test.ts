@@ -26,6 +26,7 @@ describe("execution notices are about observable impact", () => {
     const failed = getExecutionNotice(message([tool("other", "failed", upload)]));
     expect(failed?.title).toBe("文件上传失败");
     expect(failed?.description).toBeUndefined();
+    expect(failed?.pendingTool).toBeUndefined();
   });
   it.each(["web_fetch", "web_search", "read_file", "bash", "other"])("%s 的失败和缺失记录保留在详情，不按计数影响最终答复", (kind) => {
     expect(getExecutionNotice(message([tool(kind, "failed"), tool(kind, "in_progress")]))).toBeNull();
@@ -93,6 +94,50 @@ describe("execution notices are about observable impact", () => {
   it("额度错误只在已确认的失败轮次中识别，不猜测恢复时间", () => {
     expect(getExecutionNotice(message([], { stopReason: "error", agentResult: "five-hour quota exhausted" }))).toMatchObject({ title: "模型额度已用尽", modelSettings: true });
     expect(getExecutionNotice(message([], { agentResult: "quota exhausted" }))).toBeNull();
+  });
+  it.each([
+    { stopReason: "rate_limited", cancellationCategory: "HookDenied", detail: "quota exhausted", title: "模型额度已用尽", modelSettings: true },
+    { stopReason: "rate_limit", cancellationCategory: "HookDenied", detail: "network timeout", title: "模型请求受限" },
+    { stopReason: "max_tokens", cancellationCategory: "HookDenied", detail: "network timeout", title: "操作被安全规则阻止" },
+    { stopReason: "max_tokens", cancellationCategory: "max_turns_reached", detail: "network timeout", title: "回复达到长度上限" },
+    { stopReason: "error", detail: "模型回复中断，network timeout", title: "模型回复中断" },
+    { stopReason: "error", detail: "network timeout", title: "连接中断，本轮未能继续" },
+  ])("按现有优先级显示 $title", ({ stopReason, cancellationCategory, detail, title, modelSettings }) => {
+    const notice = getExecutionNotice(message([], { stopReason, cancellationCategory }), false, detail);
+    expect(notice?.title).toBe(title);
+    expect(notice?.modelSettings).toBe(modelSettings);
+  });
+  it.each([
+    { stopReason: "end_turn", kind: "delivery", title: "操作结果待确认" },
+    { stopReason: "error", kind: "runtime", title: "连接中断，本轮未能继续" },
+  ])("$kind 提示区分失败和待确认的交付，详情选中第一条待确认记录", ({ stopReason, kind, title }) => {
+    const parts = [
+      tool("publish", "failed", { toolCallId: "publish" }),
+      tool("upload", "in_progress", { toolCallId: "upload-1" }),
+      tool("upload", "failed", { toolCallId: "upload-2" }),
+      tool("send_message", "in_progress", { toolCallId: "send" }),
+    ];
+    const notice = getExecutionNotice(message(parts, { stopReason }), false, "network timeout");
+    expect(notice).toMatchObject({
+      kind, title,
+      description: "发布操作、文件上传失败。另有文件上传、消息发送结果待确认，请先核对，避免重复操作。",
+      pendingTool: { toolCallId: "upload-1" },
+    });
+    expect(notice?.tools.map(item => item.toolCallId)).toEqual(["publish", "upload-1", "upload-2", "send"]);
+  });
+  it("历史回放中同类操作的明确失败和缺失回执分别提示", () => {
+    const parts = [
+      tool("upload_file", "failed", { toolCallId: "failed-upload", finishedAt: 100 }),
+      tool("upload_file", "failed", { toolCallId: "missing-upload", failureCode: "replay_result_missing" }),
+    ];
+    const notice = getExecutionNotice(message(parts, {
+      stopReason: "cancelled", cancellationCategory: "session_replay_incomplete", replayed: true,
+    }));
+    expect(notice).toMatchObject({
+      title: "文件上传结果待确认",
+      description: "文件上传失败。另有文件上传结果待确认，请先核对，避免重复操作。",
+      pendingTool: { toolCallId: "missing-upload" },
+    });
   });
   it("运行中、立即发送替换旧轮次时不展示终态提示", () => {
     expect(getExecutionNotice(message([tool("write_file", "failed")]), true)).toBeNull();

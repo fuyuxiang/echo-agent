@@ -46,7 +46,7 @@ let storeState: {
   plan: Plan | null;
   planRevisionDirty?: boolean;
   planApproval?: {requestId: string; sessionId: string; toolCallId: string; planContent?: string};
-  transcripts?: Record<string, { planRevisionDirty: boolean }>;
+  transcripts: Record<string, { planRevisionDirty: boolean }>;
   sessionId: string | null;
   agentMode: "default" | "browser_use" | "computer_use";
   control?: SessionControl;
@@ -59,6 +59,7 @@ let storeState: {
   streamingMessageId: null,
   error: null,
   plan: null,
+  transcripts: {},
   sessionId: "s1",
   agentMode: "default",
   control: undefined,

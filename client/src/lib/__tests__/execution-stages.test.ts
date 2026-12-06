@@ -47,4 +47,14 @@ describe("execution stages", () => {
     expect(initial[0].title).toBe("核对官方资料");
     expect(extended[0].title).toBe(initial[0].title);
   });
+  it("旧记录用工具之后的新说明开启阶段，空白说明仍保留在原始事件中", () => {
+    const legacyTool = { ...discovery("legacy"), streamId: undefined };
+    const blank = { kind: "text", text: " " } as const;
+    const next = { kind: "text", text: "整理已有结果" } as const;
+    const stages = executionStages([legacyTool, blank, next]);
+    expect(stages.map(stage => stage.id)).toEqual(["legacy:0", "legacy:1"]);
+    expect(stages[0].parts).toEqual([legacyTool]);
+    expect(stages[1].parts).toEqual([blank, next]);
+    expect(stages[1].progress).toEqual([next]);
+  });
 });

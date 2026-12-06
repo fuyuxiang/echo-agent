@@ -16,6 +16,10 @@
 
 浏览器验收使用 Playwright。需要准备浏览器时运行 `pnpm exec playwright install chromium`。可用 `PLAYWRIGHT_MODULE` 指定独立安装的 `playwright/index.mjs`，用 `CHROME_BIN` 指定浏览器。日常 CI 的作业、平台和产物定义见 [ci.yml](../.github/workflows/ci.yml)。
 
+前端覆盖率使用 `pnpm test:coverage`。用 `AUDIT_COVERAGE_DIR` 为每次运行指定独立的输出目录，并记录 Git 版本。统计包含未被测试导入的前端 TypeScript 源码，覆盖率报告可按文件核对语句、行、函数和分支。工具配置见 [vite.config.ts](../vite.config.ts)。
+
+调整对话的执行阶段或结果提示时，先用单元测试固定有重叠的状态、终态回执和旧会话回放行为，再运行 `pnpm test:ui:execution-progress` 和 `pnpm test:ui:execution-outcome`，核对受控 IPC 下的记录、提示和继续操作。
+
 ## 原生应用与真实模型
 
 在可用的图形会话中测试原生应用。先准备运行资源并构建包含前端的可执行文件。

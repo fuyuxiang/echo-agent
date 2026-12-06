@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {cleanNativeReviewEnvironment} from './lib/native-review-isolation.mjs';
 import {PRIVATE_REVIEW_MODEL_ID,seedReviewModel,captureReviewModelLogs,redactReviewModelSecrets} from './lib/native-review-model.mjs';
 import {nativeReviewOutput} from './lib/native-review-output.mjs';
-import {activateNativeReviewWindow,assertNativeReviewSessionUnlocked} from './lib/native-review-window.mjs';
+import { activateNativeReviewWindow, assertNativeReviewSessionUnlocked, captureOwnedWindow } from './lib/native-review-window.mjs';
 import {nativeLifecycleFolder} from './lib/native-lifecycle-actions.mjs';
 import {readonlyCompatibilitySourceRevocations} from './lib/native-core-review-isolation.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -21,15 +21,6 @@ const read=(p,root)=>{ordinary(p,root);return JSON.parse(readFileSync(p,'utf8'))
 const write=(p,v)=>{const temp=p+'.new';writeFileSync(temp,JSON.stringify(v,null,2),{mode:0o600});renameSync(temp,p);};
 const alive=pid=>{try{const s=execFileSync('/bin/ps',['-p',String(pid),'-o','stat='],{encoding:'utf8',timeout:3000}).trim();return !!s&&!s.startsWith('Z');}catch{return false;}};
 function metrics(pid){const p=execFileSync('/bin/ps',['-p',String(pid),'-o','rss=,%cpu='],{encoding:'utf8',timeout:3000}).trim().split(/\s+/).map(Number);assert(p.length===2&&p.every(Number.isFinite));let fds=null;try{fds=execFileSync('/usr/sbin/lsof',['-a','-p',String(pid),'-Ff'],{encoding:'utf8',timeout:5000,maxBuffer:4*1024*1024}).split('\n').filter(l=>/^f\d/.test(l)).length;}catch{}return{at:new Date().toISOString(),pid,rssKiB:p[0],cpuPercent:p[1],openFileDescriptors:fds};}
-function captureOwnedWindow(pid, path) {
-  assert(Number.isSafeInteger(pid) && pid > 1);
-  const script = `ObjC.import('CoreGraphics'); ObjC.bindFunction('CGWindowListCopyWindowInfo',['id',['uint32','uint32']]); JSON.stringify(ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1,0)).filter(w=>w.kCGWindowOwnerPID===${pid}&&w.kCGWindowLayer===0&&w.kCGWindowBounds.Width>=700).map(w=>w.kCGWindowNumber))`;
-  const ids = JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], { encoding: 'utf8', timeout: 5000 }));
-  if (!Array.isArray(ids) || ids.length !== 1) return null;
-  assert(Number.isSafeInteger(ids[0]) && ids[0] > 0);
-  execFileSync('/usr/sbin/screencapture', ['-x', '-l', String(ids[0]), path], { timeout: 5000 });
-  return { path, ownerPid: pid, windowId: ids[0], sha256: sha(readFileSync(path)) };
-}
 export async function runNativeLifecycleReview(executable){
  assert.equal(process.platform,'darwin');assertNativeReviewSessionUnlocked();executable=realpathSync(resolve(executable));const binary=readFileSync(executable),fixture=readFileSync(new URL('./fixtures/native-lifecycle-review.js',import.meta.url));assert(binary.includes(fixture),'Rebuild current fixed lifecycle fixture');
  const output=nativeReviewOutput('native-lifecycle','NATIVE_LIFECYCLE_REVIEW_OUTPUT'),home=realpathSync(mkdtempSync('/private/tmp/echo-native-review-lifecycle-'));chmodSync(home,0o700);const nonce=randomBytes(16).toString('hex'),cwd=lifecycleWorkspace(nonce),bootstrap=join(home,'workspaces/default');for(const p of [cwd,bootstrap])mkdirSync(p,{recursive:true,mode:0o700});

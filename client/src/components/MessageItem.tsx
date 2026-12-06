@@ -323,6 +323,7 @@ export const MessageItem = memo(function MessageItem({
   const desktopWaiting = automationStatus?.task?.phase === "waiting_user" && !automationStatus.task.authorized && automationStatus.task.outcome;
   const notice = desktopWaiting || (outcome?.kind === "stopped" && suppressStoppedNotice)
     || outcome?.kind === "empty" && automationStatus?.task?.scope ? null : outcome;
+  const detailTool = notice?.pendingTool ?? notice?.tools[0];
   const executionResult = [...new Set([message.agentResult, runtimeError].filter(Boolean))].join("\n") || undefined;
   const NoticeIcon = notice?.tone === "neutral" ? Info : CircleAlert;
   const hasToolWork = message.parts.some((part) => part.kind === "tool_call");
@@ -626,8 +627,8 @@ export const MessageItem = memo(function MessageItem({
                 {notice.description && <p>{notice.description}</p>}
               </div>
               <div className="execution-notice__actions">
-                {(notice.tools.length > 0 || executionResult) && <Button size="compact" variant="ghost" aria-label="查看详情" data-chat-reading="true" onClick={() => {
-                  if (notice.tools[0] && onOpenTool) onOpenTool(notice.tools[0]);
+                {(detailTool || executionResult) && <Button size="compact" variant="ghost" aria-label="查看详情" data-chat-reading="true" onClick={() => {
+                  if (detailTool && onOpenTool) onOpenTool(detailTool);
                   else setProcessReveal((value) => value + 1);
                 }}>详情</Button>}
                 {notice.modelSettings && onOpenModelSettings && <Button size="compact" variant="ghost" className="execution-notice__recovery" onClick={onOpenModelSettings}>模型设置</Button>}

@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { cleanNativeReviewEnvironment } from './lib/native-review-isolation.mjs';
 import { PRIVATE_REVIEW_MODEL_ID, seedReviewModel, captureReviewModelLogs, redactReviewModelSecrets } from './lib/native-review-model.mjs';
 import { nativeReviewOutput } from './lib/native-review-output.mjs';
-import { activateNativeReviewWindow, assertNativeReviewSessionUnlocked } from './lib/native-review-window.mjs';
+import { activateNativeReviewWindow, assertNativeReviewSessionUnlocked, captureOwnedWindow } from './lib/native-review-window.mjs';
 import { confirmNativeReviewWorkspace } from './lib/native-core-workspace-picker.mjs';
 import { nativeExtensionsAction } from './lib/native-extensions-actions.mjs';
 import { readonlyCompatibilitySourceRevocations } from './lib/native-core-review-isolation.mjs';
@@ -86,15 +86,6 @@ function fileBytes(path, home) {
   const r = relative(home, path); assert(r && !r.startsWith('../') && r !== '..' && !isAbsolute(r));
   const s = lstatSync(path); assert(s.isFile() && !s.isSymbolicLink() && realpathSync(path) === path && s.size <= 8 * 1024 * 1024);
   return readFileSync(path);
-}
-function captureOwnedWindow(pid, path) {
-  assert(Number.isSafeInteger(pid) && pid > 1);
-  const script = `ObjC.import('CoreGraphics'); ObjC.bindFunction('CGWindowListCopyWindowInfo',['id',['uint32','uint32']]); JSON.stringify(ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1,0)).filter(w=>w.kCGWindowOwnerPID===${pid}&&w.kCGWindowLayer===0&&w.kCGWindowBounds.Width>=700).map(w=>w.kCGWindowNumber))`;
-  const ids = JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], { encoding: 'utf8', timeout: 5000 }));
-  if (!Array.isArray(ids) || ids.length !== 1) return null;
-  assert(Number.isSafeInteger(ids[0]) && ids[0] > 0);
-  execFileSync('/usr/sbin/screencapture', ['-x', '-l', String(ids[0]), path], { timeout: 5000 });
-  return { path, ownerPid: pid, windowId: ids[0], sha256: sha(readFileSync(path)) };
 }
 function physicalProof(home, e, resources, phase, pids) {
   for (const f of resources.files) assert.equal(sha(fileBytes(f.path, home)), f.sha256, 'Product operation changed the source fixture');

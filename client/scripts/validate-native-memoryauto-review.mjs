@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {spawn,execFileSync} from 'node:child_process';
+import { spawn } from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {chmodSync,existsSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,readdirSync,unlinkSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {cleanNativeReviewEnvironment} from './lib/native-review-isolation.mjs';
 import {PRIVATE_REVIEW_MODEL_ID,seedReviewModel,captureReviewModelLogs,redactReviewModelSecrets} from './lib/native-review-model.mjs';
 import {nativeReviewOutput} from './lib/native-review-output.mjs';
-import {activateNativeReviewWindow,assertNativeReviewSessionUnlocked} from './lib/native-review-window.mjs';
+import { activateNativeReviewWindow, assertNativeReviewSessionUnlocked, captureOwnedWindow } from './lib/native-review-window.mjs';
 import {nativeMemoryAutoFolder} from './lib/native-memoryauto-actions.mjs';
 import {readonlyCompatibilitySourceRevocations} from './lib/native-core-review-isolation.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -23,15 +23,6 @@ export function verifyMemoryAutoReport(r,s,pid,started){assert.equal(r.kind,'nat
 function bytes(path,root){assert(path.startsWith(`${root}/`));const st=lstatSync(path);assert(st.isFile()&&!st.isSymbolicLink()&&realpathSync(path)===path&&st.size<8*1024*1024);return readFileSync(path);}
 function files(root){if(!existsSync(root))return[];const out=[];for(const entry of readdirSync(root,{withFileTypes:true})){const p=join(root,entry.name);assert(!entry.isSymbolicLink());if(entry.isDirectory())out.push(...files(p));else if(entry.isFile())out.push(p);}return out;}
 function physical(home,e,phase){const all=files(join(home,'memory')),ledgers=all.filter(p=>p.endsWith('/records.json')).map(path=>({path,data:JSON.parse(bytes(path,home))}));const records=ledgers.flatMap(l=>l.data.records??[]),active=records.filter(r=>r.status==='active');for(const marker of [e.reportB,e.archiveB,e.review]){const row=active.filter(r=>r.content.includes(marker));assert.equal(row.length,1);assert.equal(row[0].origin,'automatic');assert(!row[0].pinned&&row[0].sources.length>0&&row[0].evidence.includes(marker));}assert(!active.some(r=>r.content.includes(e.reportA)&&!r.content.includes(e.reportB)||r.content.includes(e.archiveA)&&!r.content.includes(e.archiveB)));const pending=all.filter(p=>p.includes('/pending/')&&p.endsWith('.json')&&!p.includes('/quarantine/')).map(path=>({path,sha256:sha(bytes(path,home)),data:JSON.parse(bytes(path,home))}));const relevant=pending.filter(p=>JSON.stringify(p.data).includes(e.queued));const logs=all.filter(p=>p.includes('/sessions/')&&p.endsWith('.md')).map(path=>({path,sha256:sha(bytes(path,home)),text:bytes(path,home).toString()}));assert(logs.length>=2,'Normal shutdown did not persist independent source session summaries');for(const id of [e.sourceSessionId,e.secondSessionId])assert(logs.some(l=>l.path.endsWith(`--sid-${id}.md`)),'A real source has no independent full-ID memory log');if(phase==='first-launch'){assert(relevant.length>0,'In-flight extraction was not durably checkpointed');assert(!active.some(r=>r.content.includes(e.queued)),'Queued fact completed before the intended exit');}else{assert.equal(relevant.length,0,'Recovered checkpoint remained pending');assert(active.some(r=>r.content.includes(e.queued)&&r.sources.includes(e.sourceSessionId)));}const docs=all.filter(p=>p.endsWith('/MEMORY.md')&&p!==join(home,'memory/MEMORY.md')).map(path=>({path,sha256:sha(bytes(path,home)),text:bytes(path,home).toString()}));if(phase==='restart'){assert(docs.some(d=>d.text.includes(e.review)),'No actual consolidated workspace document');assert(all.some(p=>p.endsWith('/.dream-lock')),'No successful dream consolidation timestamp');}return{records,ledgers:ledgers.map(l=>({path:l.path,sha256:sha(bytes(l.path,home))})),pending,sessionLogs:logs,consolidatedDocuments:docs};}
-function captureOwnedWindow(pid, path) {
-  assert(Number.isSafeInteger(pid) && pid > 1);
-  const script = `ObjC.import('CoreGraphics'); ObjC.bindFunction('CGWindowListCopyWindowInfo',['id',['uint32','uint32']]); JSON.stringify(ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1,0)).filter(w=>w.kCGWindowOwnerPID===${pid}&&w.kCGWindowLayer===0&&w.kCGWindowBounds.Width>=700).map(w=>w.kCGWindowNumber))`;
-  const ids = JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], { encoding: 'utf8', timeout: 5000 }));
-  if (!Array.isArray(ids) || ids.length !== 1) return null;
-  assert(Number.isSafeInteger(ids[0]) && ids[0] > 0);
-  execFileSync('/usr/sbin/screencapture', ['-x', '-l', String(ids[0]), path], { timeout: 5000 });
-  return { path, ownerPid: pid, windowId: ids[0], sha256: sha(readFileSync(path)) };
-}
 export async function runNativeMemoryAutoReview(executable){
  assert.equal(process.platform,'darwin');assertNativeReviewSessionUnlocked();executable=realpathSync(resolve(executable));const binary=readFileSync(executable),fixture=readFileSync(new URL('./fixtures/native-memoryauto-review.js',import.meta.url));assert(binary.includes(fixture),'Rebuild with the current fixed automatic-memory fixture');
  const output=nativeReviewOutput('native-memoryauto','NATIVE_MEMORYAUTO_REVIEW_OUTPUT'),home=realpathSync(mkdtempSync('/private/tmp/echo-native-review-memoryauto-'));chmodSync(home,0o700);const nonce=randomBytes(16).toString('hex'),cwd=persistentMemoryWorkspace(nonce),bootstrap=join(home,'workspaces/default');

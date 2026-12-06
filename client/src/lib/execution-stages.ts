@@ -16,18 +16,19 @@ export interface ExecutionStage {
 /** Group real events, without inventing a plan, milestones or completion. */
 export function executionStages(parts: MessagePart[]): ExecutionStage[] {
   const stages: ExecutionStage[] = [];
-  let identity: string | undefined;
+  let stage: ExecutionStage | undefined;
+  let stageKey: string | undefined;
   let planTitle: string | undefined;
   let streamIds = new Set<string>();
   for (const part of parts) {
     const key = part.stageTitle ? `plan:${part.stageTitle}` : part.streamId ? `stream:${part.streamId}` : undefined;
-    let stage = stages.slice(-1)[0];
     const sameStream = Boolean(part.streamId && streamIds.has(part.streamId));
     const samePlan = Boolean(part.stageTitle && part.stageTitle === planTitle);
     const changedPlan = Boolean(part.stageTitle && planTitle && part.stageTitle !== planTitle);
-    if (!stage || changedPlan || key !== identity && key !== undefined && !sameStream && !samePlan
-      || !key && !identity && part.kind === "text" && stage.tools.length > 0) {
-      identity = key;
+    const newStreamOrPlan = key !== undefined && key !== stageKey && !sameStream && !samePlan;
+    const legacyProgressAfterTool = !key && !stageKey && part.kind === "text" && !!stage?.tools.length;
+    if (!stage || changedPlan || newStreamOrPlan || legacyProgressAfterTool) {
+      stageKey = key;
       planTitle = undefined;
       streamIds = new Set();
       stage = { id: `${key ?? "legacy"}:${stages.length}`, title: "分析任务", planned: false, parts: [], progress: [], thoughts: [], tools: [] };
@@ -36,16 +37,16 @@ export function executionStages(parts: MessagePart[]): ExecutionStage[] {
     if (part.streamId) streamIds.add(part.streamId);
     if (part.stageTitle) {
       planTitle = part.stageTitle;
+      stage.title = planTitle;
       stage.planned = true;
     }
     stage.parts.push(part);
     if (part.kind === "text" && part.text.trim()) stage.progress.push(part);
     if (part.kind === "thought" && part.text.trim()) stage.thoughts.push(part);
     if (part.kind === "tool_call") stage.tools.push(part.toolCall);
-    if (planTitle) stage.title = planTitle;
   }
   for (const stage of stages) {
-    if (stage.parts.some(part => part.stageTitle)) continue;
+    if (stage.planned) continue;
     const description = stage.progress[0] && progressStageTitle(stage.progress[0].text);
     if (description) {
       // Quote a real public stage description, never raw reasoning or an
@@ -53,9 +54,10 @@ export function executionStages(parts: MessagePart[]): ExecutionStage[] {
       stage.title = description;
       continue;
     }
-    const activeTool = [...stage.tools].reverse().find(tool => tool.status === "in_progress") ?? stage.tools.slice(-1)[0];
-    stage.title = activeTool ? activeToolLabel(activeTool) : "分析任务";
-    if (activeTool && !stage.tools.some(tool => tool.status === "in_progress")) stage.title = stage.title.replace(/^正在/, "");
+    const runningTool = [...stage.tools].reverse().find(tool => tool.status === "in_progress");
+    const lastTool = stage.tools[stage.tools.length - 1];
+    if (runningTool) stage.title = activeToolLabel(runningTool);
+    else if (lastTool) stage.title = activeToolLabel(lastTool).replace(/^正在/, "");
   }
   return stages;
 }

@@ -23,6 +23,15 @@ try {
     if (scenario !== "history") store.startStreaming(sid, "outcome-review");
     const timestamp = Date.now() - 5000;
     const emit = (kind, payload, offset, generation) => store.applyUpdate({ sessionUpdate: kind, __sessionId: sid, ...payload, _meta: { agentTimestampMs: timestamp + offset, ...(scenario === "history" ? { isReplay: true } : { promptId: "outcome-review" }), ...(generation ? { streamStartMs: generation } : {}), ...(scenario.includes("browser-upload") && payload.toolCallId === "query-2" ? {"echo.agent/tool":{version:1,name:"echoagent-browser__browser_upload"}} : {}) } });
+    if (scenario === "mixed-delivery") {
+      emit("tool_call", { toolCallId: "publish-report", kind: "publish", title: "发布报告", status: "in_progress", content: [] }, 0, "publish-report");
+      emit("tool_call_update", { toolCallId: "publish-report", status: "failed" }, 500, "publish-report");
+      emit("tool_call", { toolCallId: "upload-unknown", kind: "upload", title: "上传附件一", status: "in_progress", content: [] }, 1000, "upload-attachments");
+      emit("tool_call", { toolCallId: "upload-failed", kind: "upload", title: "上传附件二", status: "in_progress", content: [] }, 2000, "upload-attachments");
+      emit("tool_call_update", { toolCallId: "upload-failed", status: "failed" }, 3000, "upload-attachments");
+      emit("agent_message_chunk", { content: { type: "text", text: "报告正文已整理。", _meta: { phase: "final_answer" } } }, 4000);
+      return;
+    }
     const firstFails = ["recovered", "alternate", "failed", "all-failed"].includes(scenario);
     emit("tool_call", { toolCallId: "query-1", kind: "web_fetch", title: "查询资料", rawInput: { city: "北京", source: "weather" }, status: "in_progress", content: [] }, 0, "weather-query");
     emit("tool_call_update", { toolCallId: "query-1", status: firstFails ? "failed" : "completed",
@@ -160,9 +169,33 @@ try {
       await page.locator(".msg__continuation-event").getByText("核对并继续", { exact: true }).waitFor();
     }
   }
+  for (const [width, height, theme] of [[1280, 800, "light"], [390, 844, "dark"]]) {
+    const scenario = "mixed-delivery";
+    console.log(`Checking ${scenario} ${width} ${theme}`);
+    await page.setViewportSize({ width, height }); await page.goto(`${base}&theme=${theme}`);
+    await page.locator(".session-header").waitFor();
+    if (width < 720) await page.getByRole("button", { name: "收起侧边栏", exact: true }).click();
+    await setup(scenario); await settle(scenario);
+    const notice = page.locator(".execution-notice");
+    const header = page.locator(".execution-process__header");
+    await notice.waitFor();
+    assert.equal(await notice.locator("strong").textContent(), "操作结果待确认");
+    assert.equal(await notice.locator("p").textContent(), "发布操作、文件上传失败。另有文件上传结果待确认，请先核对，避免重复操作。");
+    assert(await notice.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1));
+    assert.equal(await header.getAttribute("aria-expanded"), "false");
+
+    const details = notice.getByRole("button", { name: "查看详情", exact: true });
+    if (width < 720) await details.press("Enter");
+    else await details.click();
+    const panel = page.locator(".tool-side-panel");
+    await panel.getByRole("heading", { name: "上传附件一", exact: true }).waitFor();
+    assert.equal(await panel.locator(".tool-detail__status--pending").textContent(), "结果待确认");
+    assert.equal(await header.getAttribute("aria-expanded"), "false");
+    evidence.push({ scenario, width, height, theme, detail: "upload-unknown" });
+  }
   assert.deepEqual(errors, []);
   writeFileSync(join(output, "evidence.json"), JSON.stringify({ layouts: evidence, errors }, null, 2));
-  console.log(JSON.stringify({ ok: true, output, layouts: evidence.length, checks: ["explicit process outcome", "alternate recovery", "single runtime error", "delivery impact", "uncertain side effect", "history", "retained records", "safe continuation", "session restoration"], errors }, null, 2));
+  console.log(JSON.stringify({ ok: true, output, layouts: evidence.length, checks: ["explicit process outcome", "alternate recovery", "single runtime error", "delivery impact", "uncertain side effect", "mixed delivery detail", "history", "retained records", "safe continuation", "session restoration"], errors }, null, 2));
 } catch (error) {
   if (page) {
     await page.screenshot({path: join(output, "failure.png")}).catch(() => {});
