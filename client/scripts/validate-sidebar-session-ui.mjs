@@ -16,6 +16,93 @@ async function openTaskFilter(page) {
   return menu;
 }
 
+async function verifySessionMenuFocus() {
+  const url = new URL(base);
+  url.search = "surface=home&sidebarCatalog=short&projectSessions=1";
+  const hasFocus = locator => locator.evaluate(element => element === document.activeElement);
+  const hasFocusOutline = locator => locator.evaluate(element => {
+    const style = getComputedStyle(element);
+    return style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0;
+  });
+
+  for (const [theme, width] of [["light", 1280], ["dark", 960]]) {
+    const page = await browser.newPage({ viewport: { width, height: 800 }, colorScheme: theme });
+    try {
+      await page.goto(`${url}&theme=${theme}`, { waitUntil: "domcontentloaded", timeout: 90000 });
+      await page.locator('[data-catalog-project="sidebar-project-0"] .sidebar__node-action--disclosure').click({ timeout: 90000 });
+      const composer = page.locator(".echo-composer__input");
+      for (const sessionId of ["sidebar-task-0", "sidebar-child-0"]) {
+        const row = page.locator(`[data-session-id="${sessionId}"]`);
+        const opener = row.locator(".sidebar__conv-action");
+        const openSession = row.locator(".sidebar__conv-select");
+        const menu = page.getByRole("menu", { name: /会话操作$/ });
+        const rename = menu.getByRole("menuitem", { name: "重命名", exact: true });
+
+        await row.hover();
+        await opener.click();
+        await menu.waitFor();
+        assert.ok(await hasFocus(menu), `${sessionId}: pointer opening focuses the menu container`);
+        assert.equal(await hasFocusOutline(menu), false);
+        assert.equal(await hasFocusOutline(rename), false);
+        await composer.click();
+        await menu.waitFor({ state: "hidden" });
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.ok(await hasFocus(composer), `${sessionId}: an outside click keeps focus in the composer`);
+        await page.keyboard.type("focus check");
+        assert.equal(await composer.inputValue(), "focus check");
+        await composer.fill("");
+
+        await openSession.click({ button: "right" });
+        await menu.waitFor();
+        assert.ok(await hasFocus(menu));
+        assert.equal(await hasFocusOutline(rename), false);
+        await page.keyboard.press("ArrowDown");
+        assert.ok(await hasFocus(rename));
+        assert.ok(await hasFocusOutline(rename), `${sessionId}: switching to keyboard reveals the focus outline`);
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "hidden" });
+
+        await opener.focus();
+        await page.keyboard.press("Tab");
+        const nextTabStop = await page.evaluateHandle(() => document.activeElement);
+        await opener.focus();
+        await page.keyboard.press("Enter");
+        await rename.waitFor();
+        assert.ok(await hasFocus(rename));
+        assert.ok(await hasFocusOutline(rename), `${sessionId}: keyboard opening shows where Enter will act`);
+        await page.keyboard.press("Tab");
+        await menu.waitFor({ state: "hidden" });
+        assert.ok(await page.evaluate(element => element === document.activeElement, nextTabStop));
+        await nextTabStop.dispose();
+
+        await opener.focus();
+        await page.keyboard.press("Space");
+        await rename.waitFor();
+        await page.keyboard.press("Shift+Tab");
+        await menu.waitFor({ state: "hidden" });
+        assert.ok(await hasFocus(openSession), `${sessionId}: Shift+Tab continues before the opener`);
+
+        await page.keyboard.press("Shift+F10");
+        await rename.waitFor();
+        assert.ok(await hasFocus(rename));
+        await page.keyboard.press("Enter");
+        const name = menu.getByRole("textbox", { name: "会话名称" });
+        assert.ok(await hasFocus(name), `${sessionId}: the rename input receives keyboard focus`);
+        await page.keyboard.press("Tab");
+        assert.ok(await hasFocus(menu.getByRole("button", { name: "取消", exact: true })));
+        await page.keyboard.press("Tab");
+        assert.ok(await hasFocus(menu.getByRole("button", { name: "保存", exact: true })));
+        await page.keyboard.press("Tab");
+        await menu.waitFor({ state: "hidden" });
+        assert.ok(await hasFocus(opener), `${sessionId}: leaving the rename form resumes at the next control`);
+      }
+    } finally {
+      await page.close();
+    }
+  }
+  console.log("Session menu focus passed for standalone and project sessions in light and dark themes.");
+}
+
 async function verifyBatchTaskActions() {
   for (const [theme, width, fontSize] of [["light", 248, 13], ["dark", 220, 18]]) {
     const page = await browser.newPage({ viewport: { width: 1024, height: 640 }, colorScheme: theme });
@@ -287,7 +374,10 @@ async function verifySessionLayout() {
 try {
   browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   await verifyBatchTaskActions();
-  if (!process.argv.includes("--batch-only")) await verifySessionLayout();
+  if (!process.argv.includes("--batch-only")) {
+    await verifySessionMenuFocus();
+    await verifySessionLayout();
+  }
 } finally {
   // Close HTTP connections while Chromium exits; pending development requests
   // must not leave either side waiting for the other during teardown.

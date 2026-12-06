@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import { ListChecks } from "lucide-react";
@@ -17,6 +18,30 @@ import {
 
 const VIEWPORT_MARGIN = 8;
 const MENU_ITEM_SELECTOR = '[role="menuitem"]:not(:disabled)';
+
+export type SessionMenuEvent = ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLElement>;
+
+export function isSessionMenuShortcut(event: ReactKeyboardEvent<HTMLElement>): boolean {
+  return !event.defaultPrevented && !event.nativeEvent.isComposing &&
+    (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"));
+}
+
+export function getSessionMenuAnchor(event: SessionMenuEvent) {
+  const focused = document.activeElement;
+  const source = event.currentTarget;
+  const returnFocus = event.type === "click" ? source
+    : focused instanceof HTMLElement && source.contains(focused) ? focused
+    : source.querySelector<HTMLButtonElement>("button:not(:disabled)") ?? undefined;
+  const pointer = event.type === "contextmenu" && "clientX" in event
+    ? { x: event.clientX, y: event.clientY }
+    : undefined;
+  return {
+    returnFocus,
+    pointer,
+    rect: (returnFocus ?? source).getBoundingClientRect(),
+    openedFromKeyboard: "key" in event || (event.type === "click" && event.detail === 0),
+  };
+}
 
 function handleMenuKeyDown(
   event: ReactKeyboardEvent<HTMLElement>,
@@ -52,9 +77,11 @@ export interface SessionContextMenuProps {
   y: number;
   sessionId: string;
   sessionTitle: string;
+  openedFromKeyboard: boolean;
+  returnFocus?: HTMLElement;
   isPinned?: boolean;
   isArchived?: boolean;
-  onClose: () => void;
+  onClose: (restoreFocus?: boolean) => void;
   onRename?: (sessionId: string, newTitle: string) => void | Promise<void>;
   onDelete?: (sessionId: string) => void;
   onPin?: (sessionId: string, pinned: boolean) => void | Promise<void>;
@@ -75,6 +102,8 @@ export function SessionContextMenu({
   y,
   sessionId,
   sessionTitle,
+  openedFromKeyboard,
+  returnFocus,
   isPinned = false,
   isArchived = false,
   onClose,
@@ -93,6 +122,7 @@ export function SessionContextMenu({
   const hasBatchAction = Boolean(onBatch);
   const inputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const restoreRenameFocus = useRef(false);
 
   useLayoutEffect(() => {
     const menu = menuRef.current;
@@ -111,16 +141,22 @@ export function SessionContextMenu({
 
   useEffect(() => {
     if (renaming) {
+      restoreRenameFocus.current = true;
       inputRef.current?.focus();
       inputRef.current?.select();
     } else {
-      menuRef.current?.querySelector<HTMLButtonElement>(MENU_ITEM_SELECTOR)?.focus();
+      const menu = menuRef.current;
+      const item = openedFromKeyboard || restoreRenameFocus.current
+        ? menu?.querySelector<HTMLButtonElement>(MENU_ITEM_SELECTOR)
+        : null;
+      (item ?? menu)?.focus({ preventScroll: true });
+      restoreRenameFocus.current = false;
     }
-  }, [renaming]);
+  }, [openedFromKeyboard, renaming, sessionId]);
 
   useEffect(() => {
     const handlePointerDown = (event: PointerEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) onClose();
+      if (!menuRef.current?.contains(event.target as Node)) onClose(false);
     };
     document.addEventListener("pointerdown", handlePointerDown);
     return () => document.removeEventListener("pointerdown", handlePointerDown);
@@ -135,15 +171,26 @@ export function SessionContextMenu({
   const menu = (
     <div
       ref={menuRef}
-      className="context-menu"
+      className="context-menu context-menu--session"
       role="menu"
+      tabIndex={-1}
       aria-label={`${sessionTitle} 会话操作`}
       style={{ position: "fixed", ...position, zIndex: "var(--echo-layer-popover)" }}
       onClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => handleMenuKeyDown(event, () => {
-        if (renaming) setRenaming(false);
-        else onClose();
-      })}
+      onKeyDown={(event) => {
+        if (event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey) {
+          const fields = renaming ? event.currentTarget.querySelectorAll("input, button:not(:disabled)") : null;
+          if (fields && document.activeElement !== fields[event.shiftKey ? 0 : fields.length - 1]) return;
+          // Continue native Tab navigation from the opener instead of the portal.
+          returnFocus?.focus({ preventScroll: true });
+          onClose(false);
+          return;
+        }
+        handleMenuKeyDown(event, () => {
+          if (renaming) setRenaming(false);
+          else onClose();
+        });
+      }}
     >
       {renaming ? (
         <div className="context-menu__rename" role="none">
@@ -179,43 +226,43 @@ export function SessionContextMenu({
       ) : (
         <>
           {onRename && (
-            <button type="button" role="menuitem" className="context-menu__item" onClick={() => setRenaming(true)}>
+            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => setRenaming(true)}>
               <EditToolIcon size="sm" />
               <span>重命名</span>
             </button>
           )}
           {onPin && (
-            <button type="button" role="menuitem" className="context-menu__item" onClick={() => { void onPin(sessionId, !isPinned); onClose(); }}>
+            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void onPin(sessionId, !isPinned); onClose(); }}>
               <PinFilledIcon size="sm" />
               <span>{isPinned ? "取消置顶" : "置顶"}</span>
             </button>
           )}
           {onBatch && (
-            <button type="button" role="menuitem" className="context-menu__item" onClick={() => { onBatch(sessionId); onClose(); }}>
+            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onBatch(sessionId); onClose(); }}>
               <ListChecks size={16} aria-hidden="true" />
               <span>批量操作</span>
             </button>
           )}
           {onArchive && (
-            <button type="button" role="menuitem" className="context-menu__item" onClick={() => { void onArchive(sessionId, !isArchived); onClose(); }}>
+            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void onArchive(sessionId, !isArchived); onClose(); }}>
               <ArchiveIcon size="sm" />
               <span>{isArchived ? "恢复会话" : "归档"}</span>
             </button>
           )}
           {onDetach && (
-            <button type="button" role="menuitem" className="context-menu__item" onClick={() => { onDetach(sessionId); onClose(); }}>
+            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onDetach(sessionId); onClose(); }}>
               <LinkIcon size="sm" />
               <span>移出项目</span>
             </button>
           )}
           {onMoveToProject && (
-            <button type="button" role="menuitem" className="context-menu__item" onClick={() => { onMoveToProject(sessionId); onClose(); }}>
+            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onMoveToProject(sessionId); onClose(); }}>
               <LinkIcon size="sm" />
               <span>移入项目…</span>
             </button>
           )}
           {onWeixin && !isArchived && (
-            <button type="button" role="menuitem" className="context-menu__item" onClick={() => { void onWeixin(sessionId); onClose(); }}>
+            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void onWeixin(sessionId); onClose(); }}>
               <LinkIcon size="sm" />
               <span>在微信继续</span>
             </button>
@@ -223,7 +270,7 @@ export function SessionContextMenu({
           {onDelete && (
             <>
               <div className="context-menu__divider" role="separator" />
-              <button type="button" role="menuitem" className="context-menu__item context-menu__item--danger" onClick={() => { onDelete(sessionId); onClose(); }}>
+              <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item context-menu__item--danger" onClick={() => { onDelete(sessionId); onClose(); }}>
                 <DeleteIcon size="sm" />
                 <span>永久删除</span>
               </button>

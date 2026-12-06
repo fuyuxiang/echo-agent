@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { ActivityTab, AssetsTab, PlanTab, TaskTab } from "../project-tabs";
 import { ProjectDetailView } from "../ProjectDetailView";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
@@ -376,6 +377,38 @@ describe("项目计划/任务与 Agent 会话闭环", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "恢复会话" }));
 
     await waitFor(() => expect(onArchiveSession).toHaveBeenCalledWith("archived", false, "/workspace"));
+  });
+
+  it("项目会话菜单区分鼠标和键盘，关闭时保留点击目标的焦点", async () => {
+    const user = userEvent.setup();
+    render(<>
+      <ActivityTab projectId="p1" onOpenSession={vi.fn()} onRenameSession={vi.fn()} />
+      <input aria-label="项目任务输入框" />
+    </>);
+    const trigger = screen.getByRole("button", { name: "历史会话的会话操作" });
+    const input = screen.getByRole("textbox", { name: "项目任务输入框" });
+    const menu = () => screen.queryByRole("menu", { name: "历史会话 会话操作" });
+
+    await user.click(trigger);
+    expect(menu()).toHaveFocus();
+    await user.click(input);
+    expect(menu()).not.toBeInTheDocument();
+    await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    expect(input).toHaveFocus();
+
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("menuitem", { name: "重命名" })).toHaveFocus();
+    await user.tab();
+    expect(menu()).not.toBeInTheDocument();
+    expect(input).toHaveFocus();
+
+    const row = screen.getByText("历史会话", { exact: true }).closest("button")!;
+    row.focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    expect(screen.getByRole("menuitem", { name: "重命名" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(row).toHaveFocus());
   });
 
   it("项目对话永久删除必须二次确认，取消不触发后端", async () => {

@@ -42,7 +42,7 @@ import {
   CloseIcon,
   DeleteIcon,
 } from "@/foundation/components/Icon/icons";
-import { SessionContextMenu } from "./SessionContextMenu";
+import { getSessionMenuAnchor, isSessionMenuShortcut, SessionContextMenu, type SessionMenuEvent } from "./SessionContextMenu";
 import { weixinHandoff } from "@/lib/weixin-client";
 import { MoveToProjectDialog } from "./MoveToProjectDialog";
 import { useAppDialog } from "./AppDialog";
@@ -777,6 +777,7 @@ export function Sidebar({
     sessionTitle: string;
     isPinned: boolean;
     isArchived: boolean;
+    openedFromKeyboard: boolean;
     projectId?: string;
     returnFocus?: HTMLElement;
   } | null>(null);
@@ -829,16 +830,21 @@ export function Sidebar({
     [independent],
   );
 
-  const handleContextMenu = useCallback((e: React.MouseEvent, sessionId: string, sessionTitle: string, isPinned: boolean, isArchived: boolean, projectId?: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const focused = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-    const returnFocus = focused && e.currentTarget.contains(focused)
-      ? focused
-      : e.currentTarget.querySelector<HTMLElement>("button") ?? undefined;
-    setContextMenu({ x: e.clientX, y: e.clientY, sessionId, sessionTitle, isPinned, isArchived, projectId, returnFocus });
+  const openSessionMenu = useCallback((event: SessionMenuEvent, session: SessionSummary, projectId?: string) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const { pointer, rect, openedFromKeyboard, returnFocus } = getSessionMenuAnchor(event);
+    setContextMenu({
+      x: pointer?.x ?? rect.left,
+      y: pointer?.y ?? rect.bottom + 4,
+      sessionId: session.sessionId,
+      sessionTitle: session.title || "未命名会话",
+      isPinned: Boolean(session.pinned),
+      isArchived: Boolean(session.archived),
+      projectId,
+      openedFromKeyboard,
+      returnFocus,
+    });
   }, []);
 
   const resolveSessionCwd = useCallback((sessionId: string) => (
@@ -1005,23 +1011,6 @@ export function Sidebar({
     setFocusMovedSessionId(null);
   }, [focusMovedSessionId, moveDialog, projectsOpen, expandedProjects, projects]);
 
-  // Open the row's context menu anchored to its 更多 button.
-  const openMenuFromButton = useCallback((e: React.MouseEvent, sessionId: string, sessionTitle: string, isPinned: boolean, isArchived: boolean, projectId?: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    setContextMenu({
-      x: rect.left,
-      y: rect.bottom + 4,
-      sessionId,
-      sessionTitle,
-      isPinned,
-      isArchived,
-      projectId,
-      returnFocus: e.currentTarget as HTMLElement,
-    });
-  }, []);
-
   // A task row becomes a checkbox label in batch mode, so picking a task
   // anywhere on the row leaves the current conversation open.
   const renderConv = (s: SessionSummary, projectId?: string) => {
@@ -1073,14 +1062,10 @@ export function Sidebar({
           (checked ? " sidebar__conv--selected" : "") +
           (s.pinned ? " sidebar__conv--pinned" : "")
         }
-        onContextMenu={selecting ? undefined : (e) => handleContextMenu(
-          e,
-          s.sessionId,
-          sessionTitle,
-          s.pinned || false,
-          s.archived || false,
-          projectId,
-        )}
+        onContextMenu={selecting ? undefined : (event) => openSessionMenu(event, s, projectId)}
+        onKeyDown={selecting ? undefined : (event) => {
+          if (isSessionMenuShortcut(event)) openSessionMenu(event, s, projectId);
+        }}
       >
         {selecting ? <label className="sidebar__conv-select" title={description}>{rowContent}</label> : <button
           type="button"
@@ -1099,14 +1084,7 @@ export function Sidebar({
           aria-haspopup="menu"
           aria-expanded={contextMenu?.sessionId === s.sessionId}
           data-tip="会话操作"
-          onClick={(e) => openMenuFromButton(
-            e,
-            s.sessionId,
-            s.title || "未命名会话",
-            s.pinned || false,
-            s.archived || false,
-            projectId,
-          )}
+          onClick={(event) => openSessionMenu(event, s, projectId)}
         >
           <MoreDotsIcon size="sm" />
         </button>}
@@ -1634,14 +1612,16 @@ export function Sidebar({
           y={contextMenu.y}
           sessionId={contextMenu.sessionId}
           sessionTitle={contextMenu.sessionTitle}
+          openedFromKeyboard={contextMenu.openedFromKeyboard}
+          returnFocus={contextMenu.returnFocus}
           isPinned={contextMenu.isPinned}
           isArchived={contextMenu.isArchived}
-          onClose={() => {
+          onClose={(restoreFocus = true) => {
             const returnFocus = contextMenu.returnFocus;
-            const shouldRestoreFocus = !skipMenuFocusRestoreRef.current;
+            const shouldRestoreFocus = restoreFocus && !skipMenuFocusRestoreRef.current;
             skipMenuFocusRestoreRef.current = false;
             setContextMenu(null);
-            if (shouldRestoreFocus) requestAnimationFrame(() => returnFocus?.focus());
+            if (shouldRestoreFocus) requestAnimationFrame(() => returnFocus?.focus({ preventScroll: true }));
           }}
           onRename={handleRename}
           onDelete={requestDeleteSession}

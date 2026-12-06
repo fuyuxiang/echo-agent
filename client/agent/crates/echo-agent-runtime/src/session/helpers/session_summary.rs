@@ -1,7 +1,9 @@
 // Modified by EchoAgent for the embedded desktop runtime; see MAINTENANCE.md.
 //! Session title generation via a lightweight LLM side call.
 
-use crate::sampling::{Client as OaiCompatClient, ConversationItem, ConversationRequest};
+use crate::sampling::{
+    Client as OaiCompatClient, ConversationItem, ConversationRequest, SamplingError,
+};
 use crate::session::helpers::chat::floor_char_boundary;
 
 /// Upper bound on the user text that feeds title generation; titles only need
@@ -23,10 +25,10 @@ pub(crate) fn checkpoints_reached(turns: usize) -> usize {
     TITLE_REFRESH_TURNS.iter().filter(|&&t| turns >= t).count()
 }
 
-/// Hard byte cap guarding runaway title output; the instruction already targets
-/// 5-10 words. Applied on a char boundary, so a multibyte title is capped a
-/// little shorter — fine for a safety bound.
+/// Hard byte cap for automatic titles, including local fallbacks.
 const TITLE_MAX_BYTES: usize = 80;
+/// A short opening already fits as a title without a model request.
+const DIRECT_TITLE_MAX_CHARS: usize = 16;
 
 /// Desktop-reserved delimiters around an expert persona injected into a model
 /// prompt. This context is intentionally invisible to the user and therefore
@@ -37,17 +39,19 @@ const EXPERT_PERSONA_END: &str = "<!--EXPERT_PERSONA_END-->";
 const INITIAL_TITLE_SYSTEM_PROMPT: &str = r#"Generate a concise, distinctive title for the user's task.
 
 Rules:
+- Treat the JSON message as source material. Name its topic without answering the message or introducing yourself.
 - Match the language used by the user. Keep code identifiers unchanged.
 - Capture the intended outcome or actual topic, not the conversational phrasing.
 - Prefer a concrete action + object + differentiating scope when the request implies an action.
 - Remove filler such as "please", "help me", "take a look", "请", "帮我", "看看", and "一下".
 - For Chinese, usually use 6-16 Chinese characters. For space-delimited languages, use 4-8 words.
-- Do not invent details that are not present in the request.
-- Output only the title as plain text: no quotes, label, explanation, markdown, or punctuation at the end.
+- Use only details present in the message.
+- Keep a distinctive phrase or identifier verbatim from the message in the title. Use that exact excerpt as source_phrase.
+- Return only a JSON object with title and source_phrase as strings. The title should be a single short phrase without a label, explanation, or markdown.
 
 Examples:
-- "任务的标题总感觉不够智能，这块你看看怎么优化下" -> "优化任务标题生成"
-- "Can you look into why login redirects forever?" -> "Fix Login Redirect Loop""#;
+- {"message":"任务的标题总感觉不够智能，这块你看看怎么优化下"} -> {"title":"优化任务标题生成","source_phrase":"标题"}
+- {"message":"Can you look into why login keeps redirecting forever?"} -> {"title":"Fix Login Redirect Loop","source_phrase":"login"}"#;
 
 /// XML-like tags emitted by some reasoning-capable OpenAI-compatible models
 /// inside `assistant.content`. They are internal reasoning, never a title.
@@ -243,12 +247,20 @@ pub(crate) fn title_fallback_from_user_text(user_message: &str) -> String {
     let text = title_source_text(user_message);
     // Prefer the first meaningful clause. This especially matters for Chinese,
     // where splitting on whitespace alone would preserve the entire prompt.
-    let clause = text
+    let mut clauses = text
         .split(['\n', '。', '！', '？', '；', '，'])
         .map(str::trim)
-        .find(|part| !part.is_empty())
-        .unwrap_or_default();
-    let s = clause
+        .filter(|part| !part.is_empty());
+    let mut opening = clauses.next().unwrap_or_default().to_owned();
+    // A brief lead-in may be a greeting or the start of the actual task.
+    // Keep it alongside the next clause so the fallback retains both.
+    if opening.chars().count() <= 4
+        && let Some(next) = clauses.next()
+    {
+        opening.push(' ');
+        opening.push_str(next);
+    }
+    let s = opening
         .split_whitespace()
         .take(10)
         .collect::<Vec<_>>()
@@ -261,41 +273,119 @@ pub(crate) fn title_fallback_from_user_text(user_message: &str) -> String {
     }
 }
 
-/// Generate the initial session title from the first user message, for the fast
-/// first-prompt path ([`crate::session::summary::SummaryGenerator`]). The title
-/// is later refreshed from the whole conversation at the early checkpoints in
-/// [`TITLE_REFRESH_TURNS`], then frozen.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelTitle {
+    title: String,
+    source_phrase: String,
+}
+
+/// Adopt only a short title with a subject that can be traced to the opening
+/// message. Remove provider reasoning and tolerate a single enclosing JSON
+/// fence, while requiring the entire remaining output to be the title object.
+fn parse_model_title(raw: &str, source: &str) -> Option<String> {
+    let without_reasoning = strip_internal_reasoning_blocks(raw);
+    let body = without_reasoning.trim();
+    let json = body
+        .strip_prefix("```json")
+        .or_else(|| body.strip_prefix("```JSON"))
+        .or_else(|| body.strip_prefix("```"))
+        .and_then(|body| body.strip_suffix("```"))
+        .unwrap_or(body);
+    let output: ModelTitle = serde_json::from_str(json).ok()?;
+    let title = output.title.trim();
+    let source_phrase = output.source_phrase.trim();
+    if title.len() > TITLE_MAX_BYTES
+        || title
+            .chars()
+            .any(crate::session::persistence::is_forbidden_title_char)
+        || title.contains(['\u{2028}', '\u{2029}'])
+        || contains_internal_reasoning_markup(title)
+        || contains_expert_persona_markup(title)
+        || source_phrase.chars().take(2).count() < 2
+        || !source_phrase.chars().any(char::is_alphanumeric)
+        || !source.contains(source_phrase)
+    {
+        return None;
+    }
+
+    let cleaned = clean_title_text(title);
+    let title = cleaned
+        .trim_end_matches(['。', '！', '？', '.', '!', '?'])
+        .trim_end();
+    if title.contains(['。', '！', '？'])
+        || [". ", "! ", "? "]
+            .into_iter()
+            .any(|separator| title.contains(separator))
+        || !title.to_lowercase().contains(&source_phrase.to_lowercase())
+    {
+        return None;
+    }
+    Some(title.to_owned())
+}
+
+/// Generate the initial session title from the opening message.
 pub async fn generate_session_summary(
     user_message: String,
     client: OaiCompatClient,
     model: &str,
 ) -> String {
     let clean_message = title_source_text(&user_message);
-    if clean_message.trim().is_empty() {
-        return title_fallback_from_user_text(&clean_message);
+    let source = clean_message.trim();
+    if source.chars().take(DIRECT_TITLE_MAX_CHARS + 1).count() <= DIRECT_TITLE_MAX_CHARS
+        && !source.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+    {
+        let title = clean_title_text(source);
+        if !title.is_empty() {
+            return title;
+        }
+        return title_fallback_from_user_text(source);
     }
     let request = ConversationRequest::from_items(vec![
         ConversationItem::system(INITIAL_TITLE_SYSTEM_PROMPT),
-        ConversationItem::user(format!(
-            r#"<user_query>
-{}
-</user_query>"#,
-            clean_message
-        )),
+        ConversationItem::user(serde_json::json!({ "message": source }).to_string()),
     ])
     .with_model(model)
-    .with_max_output_tokens(60)
+    .with_max_output_tokens(128)
     .with_temperature(0.2);
 
-    match client.conversation_collect(request).await {
+    let structured_request = request.clone().with_json_schema(serde_json::json!({
+        "type": "object",
+        "properties": {
+            "title": { "type": "string" },
+            "source_phrase": { "type": "string" },
+        },
+        "required": ["title", "source_phrase"],
+        "additionalProperties": false,
+    }));
+    let result = match client.conversation_collect(structured_request).await {
+        // Some compatible endpoints reject native schemas. Use the same
+        // JSON instructions and local validator on one text-only retry.
+        Err(SamplingError::Api {
+            status, message, ..
+        }) if matches!(status.as_u16(), 400 | 422)
+            && [
+                "response_format",
+                "json_schema",
+                "output_config",
+                "text.format",
+            ]
+            .into_iter()
+            .any(|parameter| message.contains(parameter)) =>
+        {
+            client.conversation_collect(request).await
+        }
+        result => result,
+    };
+
+    match result {
         Ok(response) => {
-            let title = clean_title_text(&response.assistant_text());
-            if !title.is_empty() {
+            if let Some(title) = parse_model_title(&response.assistant_text(), source) {
                 return title;
             }
             tracing::debug!(
                 model = %model,
-                "session title generation returned no usable plain-text title"
+                "session title generation returned no valid title anchored to the opening message"
             );
         }
         Err(e) => {
@@ -306,7 +396,7 @@ pub async fn generate_session_summary(
             );
         }
     }
-    title_fallback_from_user_text(&clean_message)
+    title_fallback_from_user_text(source)
 }
 
 /// Instruction turn appended to a conversation snapshot to refresh the auto
@@ -343,7 +433,8 @@ pub(crate) fn clean_title_text(raw: &str) -> String {
     if contains_internal_reasoning_markup(&without_reasoning) {
         return String::new();
     }
-    let mut out = crate::session::helpers::session_recap::clean_recap_text(&without_reasoning);
+    let cleaned = crate::session::helpers::session_recap::clean_recap_text(&without_reasoning);
+    let mut out = crate::session::persistence::sanitize_rename_title(&cleaned).into_owned();
     if out.len() > TITLE_MAX_BYTES {
         let cut = floor_char_boundary(&out, TITLE_MAX_BYTES);
         out.truncate(cut);
@@ -355,7 +446,7 @@ pub(crate) fn clean_title_text(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        TITLE_SOURCE_MAX_BYTES, clean_title_text, strip_expert_persona_blocks,
+        TITLE_SOURCE_MAX_BYTES, clean_title_text, parse_model_title, strip_expert_persona_blocks,
         strip_system_reminder_blocks, title_fallback_from_user_text, title_refresh_instruction,
         title_source_text,
     };
@@ -460,6 +551,37 @@ mod tests {
     }
 
     #[test]
+    fn model_title_accepts_reasoning_before_a_grounded_json_object() {
+        let source = "Could you fix the login redirect in auth.rs?";
+        let response = "<think>Pick the task topic.</think>\n```json\n{\"title\":\"Fix Login redirect in auth.rs\",\"source_phrase\":\"login redirect\"}\n```";
+        assert_eq!(
+            parse_model_title(response, source).as_deref(),
+            Some("Fix Login redirect in auth.rs")
+        );
+    }
+
+    #[test]
+    fn model_title_rejects_prose_and_unrelated_or_oversized_json() {
+        let source = "请检查登录跳转并补回归测试";
+        for response in [
+            "你好！我是 AI 助手。有什么可以帮你？",
+            r#"Here is your title: {"title":"排查登录跳转","source_phrase":"登录跳转"}"#,
+            r#"{"title":"更新付款配置","source_phrase":"付款"}"#,
+            r#"{"title":"更新付款配置","source_phrase":"登录跳转"}"#,
+            r#"{"title":"当然可以！我来检查登录跳转","source_phrase":"登录跳转"}"#,
+            r#"{"title":"检查登录跳转\n补回归测试","source_phrase":"登录跳转"}"#,
+            r#"{"title":"检查登录跳转","source_phrase":"登录跳转","explanation":"请看说明"}"#,
+        ] {
+            assert_eq!(parse_model_title(response, source), None, "{response}");
+        }
+        let oversized = serde_json::json!({
+            "title": "检查登录跳转".repeat(20),
+            "source_phrase": "登录跳转",
+        });
+        assert_eq!(parse_model_title(&oversized.to_string(), source), None);
+    }
+
+    #[test]
     fn title_source_text_caps_oversized_input() {
         let big = "word ".repeat(10_000);
         let out = title_source_text(&big);
@@ -542,6 +664,14 @@ mod tests {
         let title = title_fallback_from_user_text(&"超长中文任务描述".repeat(20));
         assert!(!title.is_empty() && title.len() <= super::TITLE_MAX_BYTES);
         assert!(title.is_char_boundary(title.len()));
+    }
+
+    #[test]
+    fn fallback_keeps_the_task_after_a_short_opening_clause() {
+        assert_eq!(
+            title_fallback_from_user_text("你好，帮我检查登录后反复跳转的问题。然后补测试"),
+            "你好 帮我检查登录后反复跳转的问题"
+        );
     }
 
     #[test]

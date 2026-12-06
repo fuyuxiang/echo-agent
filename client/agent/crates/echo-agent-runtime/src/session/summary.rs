@@ -252,11 +252,11 @@ mod tests {
         let server = echo_agent_test_support::MockInferenceServer::start()
             .await
             .unwrap();
-        server.set_response("首问标题");
+        server.set_response(r#"{"title":"修复登录跳转循环","source_phrase":"登录跳转"}"#);
         let (mut generator, mut rx) = generator(server.url());
-        generator.update("修复登录跳转".into());
+        generator.update("请修复登录跳转循环并补上对应的回归测试".into());
         generator.update("北京天气怎么样".into());
-        assert_eq!(next_title(&mut rx).await, "首问标题");
+        assert_eq!(next_title(&mut rx).await, "修复登录跳转循环");
         for _ in 0..8 {
             generator.update("再问一个新话题".into());
         }
@@ -266,6 +266,71 @@ mod tests {
         let body = requests[0].body.as_ref().unwrap().to_string();
         assert!(body.contains("修复登录跳转"));
         assert!(!body.contains("北京天气"));
+    }
+
+    #[tokio::test]
+    async fn short_openings_use_their_own_text_without_a_model_request() {
+        let server = echo_agent_test_support::MockInferenceServer::start()
+            .await
+            .unwrap();
+        for opening in ["你好", "Thanks!", "HTTP 401", "你好，帮我查登录"] {
+            let (mut generator, mut rx) = generator(server.url());
+            generator.update(opening.into());
+            assert_eq!(next_title(&mut rx).await, opening);
+        }
+        assert!(server.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ungrounded_title_replies_fall_back_to_the_opening_task() {
+        let server = echo_agent_test_support::MockInferenceServer::start()
+            .await
+            .unwrap();
+        for reply in [
+            "你好！我是模型助手。有什么可以帮你？",
+            r#"{"title":"查看天气预报","source_phrase":"天气"}"#,
+        ] {
+            server.set_response(reply);
+            let (mut generator, mut rx) = generator(server.url());
+            generator.update("你好，帮我检查登录后反复跳转的问题。再补回归测试".into());
+            assert_eq!(
+                next_title(&mut rx).await,
+                "你好 帮我检查登录后反复跳转的问题"
+            );
+        }
+        assert_eq!(server.requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn compatible_provider_can_return_valid_json_without_native_schema() {
+        use echo_agent_test_support::ScriptedResponse;
+
+        let server = echo_agent_test_support::MockInferenceServer::start()
+            .await
+            .unwrap();
+        server.enqueue_response(
+            "/v1/chat/completions",
+            ScriptedResponse::json(
+                400,
+                serde_json::json!({"error": {"message": "response_format is not supported"}}),
+            ),
+        );
+        server.set_response(r#"{"title":"修复登录跳转循环","source_phrase":"登录跳转"}"#);
+        let (mut generator, mut rx) = generator(server.url());
+        generator.update("请修复登录跳转循环并补上对应的回归测试".into());
+        assert_eq!(next_title(&mut rx).await, "修复登录跳转循环");
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        let structured = requests[0].body.as_ref().unwrap();
+        assert_eq!(structured["response_format"]["type"], "json_schema");
+        let fallback = requests[1].body.as_ref().unwrap();
+        assert!(
+            fallback
+                .get("response_format")
+                .is_none_or(serde_json::Value::is_null)
+        );
+        assert_eq!(fallback["messages"], structured["messages"]);
     }
 
     #[tokio::test]
@@ -297,11 +362,14 @@ mod tests {
             .unwrap();
         server.set_chunk_delay(Some(std::time::Duration::from_secs(60)));
         let (mut generator, mut rx) = generator(server.url());
-        generator.update("修复登录跳转。保留现有鉴权".into());
+        generator.update("修复登录成功后反复跳转回登录页的问题。保留现有鉴权".into());
         generator.update("后来的问题".into());
         tokio::task::yield_now().await;
         tokio::time::advance(INITIAL_TITLE_TIMEOUT + std::time::Duration::from_secs(1)).await;
-        assert_eq!(next_title(&mut rx).await, "修复登录跳转");
+        assert_eq!(
+            next_title(&mut rx).await,
+            "修复登录成功后反复跳转回登录页的问题"
+        );
         assert!(rx.try_recv().is_err());
     }
 
@@ -310,11 +378,15 @@ mod tests {
         let server = echo_agent_test_support::MockInferenceServer::start()
             .await
             .unwrap();
-        server.set_response("恢复首问标题");
+        server.set_response(r#"{"title":"恢复首问问题","source_phrase":"问题"}"#);
         let (mut generator, mut rx) = generator(server.url());
-        generator.restore(false, true, Some("最初的问题".into()));
+        generator.restore(
+            false,
+            true,
+            Some("最初的问题是修复登录后反复跳转回登录页".into()),
+        );
         generator.update("恢复后的追问".into());
-        assert_eq!(next_title(&mut rx).await, "恢复首问标题");
+        assert_eq!(next_title(&mut rx).await, "恢复首问问题");
         let body = server.requests()[0].body.as_ref().unwrap().to_string();
         assert!(body.contains("最初的问题"));
         assert!(!body.contains("恢复后的追问"));
@@ -338,8 +410,8 @@ mod tests {
             fresh.is_idle(),
             "an empty resumed session still needs its first title"
         );
-        fresh.update("空会话的第一条问题".into());
-        assert_eq!(next_title(&mut rx).await, "恢复首问标题");
+        fresh.update("空会话的第一条问题也需要验证标题恢复流程".into());
+        assert_eq!(next_title(&mut rx).await, "恢复首问问题");
         assert_eq!(server.requests().len(), 2);
     }
 

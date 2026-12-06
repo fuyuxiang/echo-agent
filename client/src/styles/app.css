@@ -7551,7 +7551,8 @@ button.diff__path {
   overflow: auto;
   user-select: none;
 }
-.context-menu--text-input:focus { outline: none; }
+.context-menu--text-input:focus,
+.context-menu--session:focus { outline: none; }
 .context-menu--text-input > * { flex-shrink: 0; }
 .context-menu__item {
   display: flex;

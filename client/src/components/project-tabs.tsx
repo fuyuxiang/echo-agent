@@ -7,14 +7,14 @@ import { findModelChoiceLabel, modelChoiceLabel, modelDisplayName } from "@/lib/
  *  - 计划/任务: 持久化看板与列表，支持新建、流转和删除
  *  - 资产: 从用户选择的文件复制到项目私有目录，支持打开、新建目录和删除
  */
-import { useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useMemo, useRef, useState } from "react";
 import { flushProjectPersistence, useProjectsStore, PLAN_COLUMNS, type PlanStatus, type AssetItem } from "@/stores/projects-store";
 import { projectSessionTitle } from "@/lib/project-context";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { filesystemPickFiles, openLocalPath, projectAssetMakeDir, projectAssetRemove, projectAssetsImport, type PermissionMode } from "@/lib/agent-client";
 import { formatFileSize } from "@/lib/file-utils";
 import { useAppDialog } from "./AppDialog";
-import { SessionContextMenu } from "./SessionContextMenu";
+import { getSessionMenuAnchor, isSessionMenuShortcut, SessionContextMenu, type SessionMenuEvent } from "./SessionContextMenu";
 import { weixinHandoff } from "@/lib/weixin-client";
 import type { ModelOption } from "./ModelSelector";
 import { permissionModeLabel } from "./PermissionPicker";
@@ -249,6 +249,7 @@ export function ActivityTab({
     sessionId: string;
     title: string;
     archived: boolean;
+    openedFromKeyboard: boolean;
     returnFocus?: HTMLElement;
   } | null>(null);
   const skipMenuFocusRestoreRef = useRef(false);
@@ -326,36 +327,31 @@ export function ActivityTab({
   };
 
   const openMenu = (
-    event: ReactMouseEvent<HTMLElement>,
+    event: SessionMenuEvent,
     sessionId: string,
     title: string,
     archived: boolean,
-    fromPointer: boolean,
   ) => {
     event.preventDefault();
     event.stopPropagation();
-    const rect = event.currentTarget.getBoundingClientRect();
-    const focused = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : undefined;
+    const { pointer, rect, openedFromKeyboard, returnFocus } = getSessionMenuAnchor(event);
     setMenu({
-      x: fromPointer ? event.clientX : rect.right - 160,
-      y: fromPointer ? event.clientY : rect.bottom + 4,
+      x: pointer?.x ?? rect.right - 160,
+      y: pointer?.y ?? rect.bottom + 4,
       sessionId,
       title,
       archived,
-      returnFocus: focused && event.currentTarget.contains(focused)
-        ? focused
-        : event.currentTarget.querySelector<HTMLElement>("button") ?? undefined,
+      openedFromKeyboard,
+      returnFocus,
     });
   };
 
-  const closeMenu = () => {
+  const closeMenu = (restoreFocus = true) => {
     const returnFocus = menu?.returnFocus;
-    const shouldRestoreFocus = !skipMenuFocusRestoreRef.current;
+    const shouldRestoreFocus = restoreFocus && !skipMenuFocusRestoreRef.current;
     skipMenuFocusRestoreRef.current = false;
     setMenu(null);
-    if (shouldRestoreFocus) requestAnimationFrame(() => returnFocus?.focus());
+    if (shouldRestoreFocus) requestAnimationFrame(() => returnFocus?.focus({ preventScroll: true }));
   };
 
   const detachFromProject = (sessionId: string) => {
@@ -501,7 +497,10 @@ export function ActivityTab({
               <li
                 key={conversation.sessionId}
                 className="pd-conversation-row"
-                onContextMenu={(event) => openMenu(event, conversation.sessionId, title, archived, true)}
+                onContextMenu={(event) => openMenu(event, conversation.sessionId, title, archived)}
+                onKeyDown={(event) => {
+                  if (isSessionMenuShortcut(event)) openMenu(event, conversation.sessionId, title, archived);
+                }}
               >
                 <button
                   type="button"
@@ -540,7 +539,7 @@ export function ActivityTab({
                   aria-label={`${title}的会话操作`}
                   aria-haspopup="menu"
                   aria-expanded={menu?.sessionId === conversation.sessionId}
-                  onClick={(event) => openMenu(event, conversation.sessionId, title, archived, false)}
+                  onClick={(event) => openMenu(event, conversation.sessionId, title, archived)}
                 >
                   <MoreDotsIcon size="sm" />
                 </button>
@@ -564,6 +563,8 @@ export function ActivityTab({
           y={menu.y}
           sessionId={menu.sessionId}
           sessionTitle={menu.title}
+          openedFromKeyboard={menu.openedFromKeyboard}
+          returnFocus={menu.returnFocus}
           isArchived={menu.archived}
           onClose={closeMenu}
           onRename={onRenameSession ? renameSession : undefined}
