@@ -19,6 +19,8 @@ If no background service is installed, stop the foreground `echo-agent run` or `
 
 SQLite schema migrations run automatically when `echo_agent/storage/sqlite.py` initializes the database connection. **`echo-agent migrate` does not migrate the database schema.** If startup fails, inspect the error log before deciding whether to restore the pre-upgrade backup.
 
+When moving to a new machine or rebuilding the Runtime virtual environment, check any directory plugins you are keeping before starting Gateway. Plugins that use `pydantic-settings` need it installed separately. See [how to locate the service's Python environment and verify the plugin](../integrations/plugins/using-plugins.en.md#restore-directory-plugin-dependencies).
+
 ## What `migrate` does
 
 The CLI `migrate` command handles USER memory ownership keys and imports legacy `MEMORY.*.md` shards:

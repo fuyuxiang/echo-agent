@@ -30,7 +30,6 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.0",
-    "pydantic-settings>=2.0",
     # Default credential encryption and encrypted channel callbacks need this
     # even when no optional provider/channel extra is installed.
     "cryptography>=41.0",

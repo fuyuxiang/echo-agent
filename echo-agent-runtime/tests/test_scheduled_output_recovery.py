@@ -700,6 +700,34 @@ async def test_saved_report_download_stays_inside_workspace_and_requires_admin(r
 
 
 @pytest.mark.asyncio
+async def test_saved_report_download_indexes_match_detail_order(tmp_path):
+    local = tmp_path / "report.md"
+    local.write_text("Saved report")
+    event = OutboundEvent(channel="weixin", chat_id="user", content=[
+        ContentBlock(type=ContentType.FILE, url="https://example.com/remote.md"),
+        ContentBlock(type=ContentType.TEXT, text="Report caption"),
+        ContentBlock(type=ContentType.FILE, url=str(local)),
+        ContentBlock(type=ContentType.FILE, url="missing.md"),
+    ])
+    api = DeliveriesAPI(SimpleNamespace(
+        _workspace=tmp_path,
+        _agent_loop=SimpleNamespace(_turn_runs=SimpleNamespace(get_outbound_event=AsyncMock(return_value=event))),
+        _require_admin_token=lambda *args, **kwargs: None,
+    ))
+    request = MagicMock(match_info={"id": event.event_id})
+
+    detail = await api.message_detail(request)
+    assert json.loads(detail.text) == {
+        "text": "Report caption",
+        "files": ["remote.md", "report.md", "missing.md"],
+        "downloadable_files": [1],
+    }
+    for index, expected_status in enumerate([404, 200, 404]):
+        request.match_info["index"] = str(index)
+        assert (await api.download_file(request)).status == expected_status
+
+
+@pytest.mark.asyncio
 async def test_recovery_completes_all_text_fallback_parts_and_artifact_manifest(runtime):
     from echo_agent.artifacts.store import ArtifactStore
     from echo_agent.agent.tools.artifact import ArtifactDeliverTool

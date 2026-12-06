@@ -115,6 +115,22 @@ Agent: [调用 db-query 插件注册的 sql_query 工具]
 - Python 模块导入错误
 - `plugin.yaml` 格式不正确
 
+### 目录插件缺少 `pydantic-settings` { #restore-directory-plugin-dependencies }
+
+Runtime 基础安装已移除 `pydantic-settings`。如果全新安装或重建虚拟环境后，原有目录插件报 `No module named 'pydantic_settings'`，请在运行 Gateway 的 Python 环境中补装。`plugins.required` 中的插件如果加载失败，Runtime 会中止启动。
+
+systemd 用户服务可通过 `systemctl --user cat echo-agent` 查看 `ExecStart` 中的 Python 路径。系统级服务用 `systemctl cat echo-agent`。macOS 可在 `~/Library/LaunchAgents/com.echo-agent.gateway.plist` 的 `ProgramArguments` 第一项找到路径。前台或容器运行时，使用启动 Runtime 的环境中的 Python。
+
+将下列路径替换成实际值。使用源码安装脚本时，通常是安装目录下的 `venv/bin/python`。
+
+```bash
+runtime_python=/path/to/venv/bin/python
+uv pip install --python "$runtime_python" 'pydantic-settings>=2.0'
+"$runtime_python" -m echo_agent plugin check
+```
+
+如果该环境使用 pip 管理依赖，可改用 `"$runtime_python" -m pip install 'pydantic-settings>=2.0'`。服务如使用了自定义 `--workspace` 或 `--config`，插件检查也应传入相同参数。检查显示目标插件为 `OK` 后，重启 Runtime，在 Gateway 日志中确认插件已激活，再试用它提供的一项功能。通过 Python 包发布的插件应在自己的包元数据中声明依赖。
+
 ### 多个插件注册同名工具？
 
 注册表会拒绝重名工具和内置工具的保留别名：原工具保持不变，冲突插件激活失败。建议为工具名称添加插件前缀以避免冲突。

@@ -47,7 +47,7 @@ tests/
 
 ## 覆盖率要求
 
-`pyproject.toml` 中配置 `fail_under = 75`，CI 会在覆盖率低于此阈值时失败。
+本地运行 `python -m pytest tests/ --cov` 时，覆盖率检查按 `pyproject.toml` 统计语句与分支，综合覆盖率低于 75% 时返回失败。CI 的 Python 3.11 任务记录覆盖率，并将 XML 报告作为运行产物保留 30 天。CI 暂不强制覆盖率阈值，测试失败仍会使任务失败。
 
 ## 评估框架
 

@@ -1,7 +1,17 @@
 """Operator recovery for partial and uncertain native-channel deliveries."""
 from __future__ import annotations
 
+from pathlib import Path
+from urllib.parse import urlsplit
+
 from aiohttp import web
+
+from echo_agent.bus.events import OutboundEvent
+
+
+def _attachment_urls(event: OutboundEvent) -> list[str]:
+    """Keep download indexes aligned with the attachment list in message detail."""
+    return [block.url for block in event.content if block.url]
 
 
 class DeliveriesAPI:
@@ -19,17 +29,15 @@ class DeliveriesAPI:
         event = await store.get_outbound_event(request.match_info["id"]) if store else None
         if event is None:
             return web.json_response({"error": "delivery record not found"}, status=404)
-        from pathlib import Path
-        from urllib.parse import urlsplit
-        return web.json_response({"text": event.text,
-                                  "files": [Path(urlsplit(block.url).path).name for block in event.content if block.url],
-                                  "downloadable_files": [index for index, block in enumerate(b for b in event.content if b.url)
-                                                         if self._local_file(block.url) is not None]})
+        text = event.text
+        urls = _attachment_urls(event)
+        return web.json_response({
+            "text": text,
+            "files": [Path(urlsplit(url).path).name for url in urls],
+            "downloadable_files": [index for index, url in enumerate(urls) if self._local_file(url) is not None],
+        })
 
     def _local_file(self, url):
-        from pathlib import Path
-        from urllib.parse import urlsplit
-
         root = getattr(self._server, "_workspace", None)
         if not isinstance(root, (str, Path)) or urlsplit(url).scheme:
             return None
@@ -48,8 +56,8 @@ class DeliveriesAPI:
             index = int(request.match_info["index"])
         except (ValueError, TypeError):
             index = -1
-        blocks = [block for block in event.content if block.url] if event else []
-        path = self._local_file(blocks[index].url) if 0 <= index < len(blocks) else None
+        urls = _attachment_urls(event) if event else []
+        path = self._local_file(urls[index]) if 0 <= index < len(urls) else None
         if path is None:
             return web.json_response({"error": "saved report is unavailable"}, status=404)
         from urllib.parse import quote

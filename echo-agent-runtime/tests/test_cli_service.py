@@ -403,6 +403,31 @@ def test_systemd_user_is_current_detects_drift(systemd_user):
     assert systemd_user.is_current() is False
 
 
+@pytest.mark.parametrize("backend_type", [SystemdUserBackend, SystemdSystemBackend])
+def test_systemd_status_uses_installed_workspace_and_config(backend_type, tmp_path, monkeypatch, capsys):
+    backend = backend_type()
+    unit = tmp_path / "echo-agent.service"
+    monkeypatch.setattr(backend, "service_path", lambda: unit)
+    monkeypatch.setattr(f"{_PKG}.systemd.run", lambda *args, **kwargs: 0)
+    workspace = str(tmp_path / "custom work")
+    config = str(tmp_path / "custom config.yaml")
+    unit.write_text(backend._render(workspace, config), encoding="utf-8")
+
+    assert backend.is_current() is False
+    assert backend.is_current(workspace, config) is True
+    backend.status()
+    assert "stale" not in capsys.readouterr().out
+
+    unit.write_text(unit.read_text(encoding="utf-8") + "\n# modified\n", encoding="utf-8")
+    backend.status()
+    assert "Installed unit is stale" in capsys.readouterr().out
+
+    unit.unlink()
+    assert backend.is_current(workspace, config) is False
+    unit.mkdir()
+    assert backend.is_current(workspace, config) is False
+
+
 def test_systemd_user_start_requires_install(systemd_user, capsys):
     with pytest.raises(SystemExit):
         systemd_user.start()

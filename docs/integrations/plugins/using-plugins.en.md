@@ -46,6 +46,22 @@ plugins:
   extraDirs: ["/path/to/my-plugins"]
 ```
 
+#### Restore a directory plugin that uses `pydantic-settings` { #restore-directory-plugin-dependencies }
+
+The base Runtime install no longer includes `pydantic-settings`. If a directory plugin reports `No module named 'pydantic_settings'` after a clean install or a virtual environment rebuild, install the dependency in the Python environment that runs Gateway. A plugin listed under `plugins.required` will stop Runtime startup if it fails to load.
+
+For a systemd user service, run `systemctl --user cat echo-agent` and find the Python path in `ExecStart`. Use `systemctl cat echo-agent` for a system service. On macOS, use the first `ProgramArguments` entry in `~/Library/LaunchAgents/com.echo-agent.gateway.plist`. For foreground or container deployments, use the same Python environment that starts the Runtime.
+
+Replace the example path with the actual one. For installations created by the source installer, Python is typically at `venv/bin/python` under the install directory.
+
+```bash
+runtime_python=/path/to/venv/bin/python
+uv pip install --python "$runtime_python" 'pydantic-settings>=2.0'
+"$runtime_python" -m echo_agent plugin check
+```
+
+If the environment uses pip, run `"$runtime_python" -m pip install 'pydantic-settings>=2.0'` for the install step. Pass the service's `--workspace` and `--config` to the plugin check if it uses custom paths. Once the check reports `OK` for the plugin, restart the Runtime, confirm activation in the Gateway logs, and try one of the plugin's features. Packaged plugins should declare their dependencies in their own package metadata.
+
 ### From Python Package
 
 Install the package that declares the `echo_agent.plugins` entry point:

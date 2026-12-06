@@ -17,7 +17,6 @@ This list is generated from `project.dependencies` in `pyproject.toml`. The inst
 | Package | Version constraint |
 |---|---|
 | `pydantic` | `pydantic>=2.0` |
-| `pydantic-settings` | `pydantic-settings>=2.0` |
 | `cryptography` | `cryptography>=41.0` |
 | `regex` | `regex>=2024.11.6` |
 | `pyyaml` | `pyyaml>=6.0` |
@@ -43,6 +42,8 @@ This list is generated from `project.dependencies` in `pyproject.toml`. The inst
 | `prompt-toolkit` | `prompt-toolkit>=3.0` |
 | `httpx` | `httpx>=0.23` |
 | `rich` | `rich>=13.5` |
+
+Plugins and downstream packages that use `pydantic-settings` should declare it in their own package metadata. For plugins copied into a directory, install their dependencies in the Python environment that runs the Runtime.
 
 ## Optional dependency groups
 

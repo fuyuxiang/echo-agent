@@ -14,7 +14,9 @@ underlying ``OSError`` propagates directly, leaving fallback to the caller.
 
 from __future__ import annotations
 
+import errno
 import os
+import tempfile
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -34,6 +36,42 @@ def _validate(raw: bytes, *, source: str) -> bytes:
     return raw
 
 
+def _publish_posix_key(staged: Path, key_file: Path) -> bool:
+    import fcntl
+
+    lock_file = key_file.with_name(f"{key_file.name}.lock")
+    # Keep one lock inode for all publishers, including any already waiting.
+    fd = os.open(lock_file, os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            os.link(staged, key_file)
+        except FileExistsError:
+            return False
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):
+                raise
+            # A per-process policy can deny links to just one publisher.
+            # Both publication paths must use the same lock.
+            if os.path.lexists(key_file):
+                return False
+            os.replace(staged, key_file)
+        return True
+    finally:
+        os.close(fd)
+
+
+def _publish_key(staged: Path, key_file: Path) -> bool:
+    """Publish a complete key, returning False if another initializer won."""
+    if os.name != "nt":
+        return _publish_posix_key(staged, key_file)
+    try:
+        os.rename(staged, key_file)  # Fails if the destination exists on Windows.
+    except FileExistsError:
+        return False
+    return True
+
+
 def resolve_or_create_key(
     key_path: Path,
     env_name: str = "ECHO_AGENT_CREDENTIAL_KEY",
@@ -47,17 +85,22 @@ def resolve_or_create_key(
         return _validate(key_file.read_bytes(), source=str(key_file))
 
     key_file.parent.mkdir(parents=True, exist_ok=True)
-    # 从创建起即 0600，避免 write→chmod 之间的明文可读窗口；
-    # O_EXCL 消除两个进程同时生成时互相覆盖的竞态。
+    key = Fernet.generate_key()
+    fd, temporary = tempfile.mkstemp(dir=key_file.parent, prefix=".credential_key.", suffix=".tmp")
+    staged = Path(temporary)
     try:
-        fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        # 竞态下另一进程刚生成，读它的（已校验）
-        return _validate(key_file.read_bytes(), source=str(key_file))
-    try:
-        key = Fernet.generate_key()
-        os.write(fd, key)
+        # The temporary file is private from creation. Publish only after all
+        # bytes have been written and the file has been closed.
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(key)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if not _publish_key(staged, key_file):
+            return _validate(key_file.read_bytes(), source=str(key_file))
     finally:
-        os.close(fd)
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("Could not remove temporary credential key at {}: {}", staged, exc)
     logger.info("Generated credential encryption key at {}", key_file)
     return key

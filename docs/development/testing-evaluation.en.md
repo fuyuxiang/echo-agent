@@ -26,7 +26,7 @@ cd web && pnpm test --run
 
 ## Coverage Requirement
 
-`fail_under = 75` in pyproject.toml. CI fails if coverage drops below threshold.
+Run `python -m pytest tests/ --cov` locally to measure statement and branch coverage. The coverage check uses `pyproject.toml` and fails when the combined result falls below 75%. The Python 3.11 CI job records coverage and keeps the XML report as a run artifact for 30 days. Coverage is informational in CI. Test failures still fail the job.
 
 ## Evaluation Framework
 

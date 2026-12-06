@@ -32,17 +32,15 @@ jobs:
         with:
           python-version: "3.11"
 
-      # The website currently serves this public endpoint over HTTP only.
-      # Keep the last successful badges if fetching or validation fails.
-      - name: Fetch official download statistics
-        run: >-
-          curl --fail --silent --show-error --location
-          --retry 3 --connect-timeout 10 --max-time 30
-          http://www.ojlab.com/data/stats.json
-          -o "${RUNNER_TEMP}/echo-agent-download-stats.json"
-
-      - name: Render download badges
-        run: python scripts/update_download_badges.py "${RUNNER_TEMP}/echo-agent-download-stats.json"
+      - name: Fetch statistics and render download badges
+        shell: bash
+        run: |
+          stats_file="${RUNNER_TEMP}/echo-agent-download-stats.json"
+          curl -q --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' \
+            --retry 3 --connect-timeout 10 --max-time 30 \
+            --output "$stats_file" https://www.ojlab.com/data/stats.json
+          python scripts/update_download_badges.py "$stats_file"
 
       - name: Commit updated badges
         run: |

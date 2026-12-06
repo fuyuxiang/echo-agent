@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -1323,7 +1324,8 @@ async def test_tool_exception_after_message_appended_skips_compensation():
 
 
 @pytest.mark.asyncio
-async def test_multi_tool_batch_fail_fast_skips_later_serial_tools():
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+async def test_multi_tool_batch_fail_fast_skips_later_serial_tools(failure):
     """同一批 response.tool_calls 含两个工具：第一个执行抛异常时，必须
     fail-fast —— 第二个工具的 execute 根本不被调用（其副作用不发生），
     异常向上冒泡，且第一个工具拿到配对的 interrupted tool 消息。"""
@@ -1339,7 +1341,7 @@ async def test_multi_tool_batch_fail_fast_skips_later_serial_tools():
     # First tool blows up; second tool is a spy that must never be reached.
     async def _execute(name, args, exec_ctx):
         if name == "exec":
-            raise RuntimeError("first tool blew up")
+            raise failure("first tool blew up")
         return MagicMock(success=True, text="written", error=None, metadata={})
 
     tools_reg = MagicMock()
@@ -1349,7 +1351,7 @@ async def test_multi_tool_batch_fail_fast_skips_later_serial_tools():
     stage, _bus = _make_stage(provider=provider, tools=tools_reg)
     ctx = _make_ctx()
 
-    with pytest.raises(RuntimeError, match="first tool blew up"):
+    with pytest.raises(failure, match="first tool blew up"):
         await stage._run_tool_loop(ctx, ctx.messages)
 
     # Fail-fast: the second (serial) tool's execute was never called.

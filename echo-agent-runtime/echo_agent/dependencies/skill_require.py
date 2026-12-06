@@ -17,7 +17,7 @@ Behavior varies by environment:
 - TTY (CLI): prompt user to confirm install, sys.exit on failure
 - Non-TTY (channel/daemon): auto-install if allowed by config; on failure,
   print a user-friendly message to stdout (so the agent can relay it to
-  the channel user) and exit with code 0 to avoid crashing the skill runner
+  the channel user) and exit with code 1
 """
 
 from __future__ import annotations

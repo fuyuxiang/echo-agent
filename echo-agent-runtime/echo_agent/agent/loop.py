@@ -36,6 +36,7 @@ from echo_agent.bus.queue import MessageBus
 from echo_agent.config.schema import Config
 from echo_agent.cost.budget import CostTracker
 from echo_agent.memory.consolidator import MemoryConsolidator
+from echo_agent.memory.prefetch import RetrievalPrefetcher
 from echo_agent.memory.service import MemoryService
 from echo_agent.memory.store import MemoryStore
 from echo_agent.models.inference import InferenceController
@@ -624,34 +625,10 @@ class AgentLoop:
             clarify_manager=self.clarify,
             interrupt_manager=self.interrupt,
             turn_run_store=self._turn_runs,
+            workspace=workspace,
         )
-        # Retrieval prefetcher: after each reply ResponseStage fires this on the
-        # DISCARDABLE tier to warm the next turn's cache. Needs _hybrid_retriever
-        # (set by _init_advanced_memory above) and _put_retrieval_cache, both
-        # already initialized at this point.
-        from echo_agent.memory.prefetch import RetrievalPrefetcher
-
-        async def _knowledge_fetch(query: str, user_id: str, channel: str = "") -> str:
-            # search_async, NOT the sync search(): the sync path is keyword-only,
-            # so prefetching with it wrote a keyword-grade context into the cache
-            # that the reply path then served on every cache hit — silently
-            # dropping knowledge vector recall for those turns.
-            results = await self.knowledge.search_async(
-                query, limit=config.knowledge.max_results, user_id=user_id, channel=channel
-            )
-            return self.knowledge.format_results(results)
-
         self._prefetcher = (
-            RetrievalPrefetcher(
-                # limit=8 matches the inline sync path (5 memory + 3 episode)
-                # now that episodes ride the same retrieve() call.
-                self._hybrid_retriever,
-                self._put_retrieval_cache,
-                limit=8,
-                knowledge_fetch=_knowledge_fetch if self.knowledge else None,
-            )
-            if self._hybrid_retriever
-            else None
+            self._build_retrieval_prefetcher(config) if self._hybrid_retriever else None
         )
         # Skill admission gate — always-on, independent of evolution.enabled.
         # Uses its own TrajectoryStore over the shared storage backend so skill
@@ -753,8 +730,6 @@ class AgentLoop:
         # VectorIndex / embed_fn / 矛盾检测 / HybridRetriever / reflection 一并在那时构造。
         # 阶段 A 后至 start() 前，_vector_index / _embed_fn 保持 None 是安全的
         # （下游消费者与 retrieval.py 均有 None 判断），生产环境处理事件必经 start()。
-        vector_index = None
-        embed_fn = None
         self._local_embedder = None
         self._embed_model_id = ""
         self._embed_backend = config.memory.embedding_backend
@@ -771,8 +746,8 @@ class AgentLoop:
                 self.router,
                 emb_model,
             )
-        self._vector_index = vector_index
-        self._embed_fn = embed_fn
+        self._vector_index = None
+        self._embed_fn = None
 
     def _setup_delegation(self) -> None:
         if not self.config.multi_agent.enabled:
@@ -1215,29 +1190,28 @@ class AgentLoop:
             rerank_min_score=rerank_min_score,
         )
         self.memory.set_retriever(self._hybrid_retriever)
-        # context_stage 在 __init__ 里按值持有了 None，这里重指最终检索器。
+        # The stages hold the references passed at construction, so update both
+        # once the retriever is ready.
         self._context_stage._hybrid_retriever = self._hybrid_retriever
-        # prefetcher 只在存在检索器时才有意义；__init__ 时检索器为 None 故未建，
-        # 这里补建并重指 response_stage，使回复后预取重新生效。
-        from echo_agent.memory.prefetch import RetrievalPrefetcher
+        self._prefetcher = self._build_retrieval_prefetcher(config)
+        self._response_stage._prefetcher = self._prefetcher
 
+    def _build_retrieval_prefetcher(self, config: Config) -> RetrievalPrefetcher:
         async def _knowledge_fetch(query: str, user_id: str, channel: str = "") -> str:
-            # search_async (keyword + vector), not the keyword-only sync search —
-            # see the identical closure in __init__.
+            # Use the same keyword and vector retrieval as the inline path so
+            # a cache hit retains vector recall.
             results = await self.knowledge.search_async(
                 query, limit=config.knowledge.max_results, user_id=user_id, channel=channel
             )
             return self.knowledge.format_results(results)
 
-        self._prefetcher = RetrievalPrefetcher(
-            # limit=8 matches the inline sync path (5 memory + 3 episode) now
-            # that episodes ride the same retrieve() call.
+        return RetrievalPrefetcher(
             self._hybrid_retriever,
             self._put_retrieval_cache,
+            # The inline path's budget is five memories and three episodes.
             limit=8,
             knowledge_fetch=_knowledge_fetch if self.knowledge else None,
         )
-        self._response_stage._prefetcher = self._prefetcher
 
     async def _warmup_embedding(self) -> None:
         """Prime the embedding backend once at startup.

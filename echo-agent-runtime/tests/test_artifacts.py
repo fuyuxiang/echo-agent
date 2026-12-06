@@ -508,6 +508,32 @@ async def test_artifact_sweeper_removes_only_expired_owned_shape(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_manifest", ["[]", "null"], ids=["array", "null"])
+async def test_artifact_sweeper_skips_non_object_manifest(tmp_path, invalid_manifest):
+    store = _store(tmp_path)
+    session_key = "cli:cleanup"
+    session_dir = store.root / store.session_hash(session_key)
+
+    invalid = await store.create(session_key, filename="invalid.md")
+    invalid_manifest_path = session_dir / invalid["artifact_id"] / "manifest.json"
+    invalid_manifest_path.write_text(invalid_manifest, encoding="utf-8")
+
+    expired = await store.create(session_key, filename="expired.md")
+    expired_id = expired["artifact_id"]
+    await store.append(session_key, expired_id, sequence=0, content="expired")
+    await store.finalize(session_key, expired_id)
+    expired_dir = session_dir / expired_id
+    expired_manifest_path = expired_dir / "manifest.json"
+    manifest = json.loads(expired_manifest_path.read_text(encoding="utf-8"))
+    manifest["updated_at"] = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()
+    expired_manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert sweep(store.root, retention_days=30, max_total_mb=100) == 1
+    assert not expired_dir.exists()
+    assert invalid_manifest_path.read_text(encoding="utf-8") == invalid_manifest
+
+
+@pytest.mark.asyncio
 async def test_artifact_sweeper_preflights_unknown_nested_directories(tmp_path):
     store = _store(tmp_path)
     created = await store.create("cli:foreign", filename="report.md")

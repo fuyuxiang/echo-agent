@@ -77,7 +77,22 @@ jobs:
           pip install -e ".[all,dev]"
 
       - name: Run tests
+        if: matrix.python-version != '3.11'
         run: python -m pytest tests/ -v
+
+      # Collect comparable reports on one version without gating on coverage.
+      - name: Run tests with coverage
+        if: matrix.python-version == '3.11'
+        run: python -m pytest tests/ -v --cov --cov-fail-under=0 --cov-report=term --cov-report=xml:coverage.xml
+
+      - name: Upload Runtime coverage
+        if: ${{ !cancelled() && matrix.python-version == '3.11' && hashFiles('echo-agent-runtime/coverage.xml') != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: runtime-coverage-python-3.11
+          path: echo-agent-runtime/coverage.xml
+          if-no-files-found: error
+          retention-days: 30
 
   security:
     runs-on: ubuntu-latest
@@ -291,6 +306,16 @@ jobs:
               "$RUNTIME_SOURCE/scripts/validate-installed-skills.py" --extra "$install_mode" \
               --output "$RUNNER_TEMP/echo-installed-${install_mode}.json")
           done
+
+      - name: Validate installed plugin dependencies
+        run: |
+          RUNTIME_SOURCE="$PWD"
+          INSTALL_PYTHON="$RUNNER_TEMP/echo-agent-base/bin/python"
+          cd "$RUNNER_TEMP"
+          "$INSTALL_PYTHON" -I "$RUNTIME_SOURCE/scripts/validate-installed-plugins.py"
+          "$INSTALL_PYTHON" -m pip install "$RUNTIME_SOURCE/tests/fixtures/plugin-packages/settings-plugin"
+          "$INSTALL_PYTHON" -m pip check
+          "$INSTALL_PYTHON" -I "$RUNTIME_SOURCE/scripts/validate-installed-plugins.py" --with-settings-plugin
 
       - name: Install wheel and run smoke checks
         run: |

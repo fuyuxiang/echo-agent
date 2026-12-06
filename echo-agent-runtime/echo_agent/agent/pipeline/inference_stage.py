@@ -7,6 +7,7 @@ import hashlib
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from loguru import logger
@@ -37,6 +38,9 @@ from echo_agent.models.router import RouteDecision
 _ARTIFACT_TOOLS = frozenset({"artifact_create", "artifact_append", "artifact_validate", "artifact_finalize", "artifact_deliver"})
 
 if TYPE_CHECKING:
+    from echo_agent.bus.events import InboundEvent
+    from echo_agent.models.provider import ToolCallRequest
+    from echo_agent.session.manager import Session
     from echo_agent.agent.approval_gate import ApprovalGate
     from echo_agent.agent.cognitive_emitter import CognitiveEmitter
     from echo_agent.agent.planning.planner import AgentPlanner
@@ -117,6 +121,17 @@ class _LoopResult:
 
 
 @dataclass
+class _OutputRecovery:
+    """Retry state scoped to one pass through the inference loop."""
+
+    force_no_tools: bool = False
+    tried_empty_output: bool = False
+    continuation_attempts: int = 0
+    continuing_output: bool = False
+    artifact_retries: int = 0
+
+
+@dataclass
 class _BatchCounters:
     """Mutable carrier threaded through _execute_tool_batch so the batch can
     update the loop's running totals/flags in place (counters live in
@@ -181,6 +196,7 @@ class InferenceStage:
         clarify_manager: Any = None,
         interrupt_manager: Any = None,
         turn_run_store: Any = None,
+        workspace: Path | None = None,
     ):
         self._config = config
         self._bus = bus
@@ -215,6 +231,7 @@ class InferenceStage:
         self._clarify = clarify_manager
         self._interrupt = interrupt_manager
         self._turn_runs = turn_run_store
+        self._workspace = str(workspace) if workspace is not None else None
         # Read-only tool concurrency config (Task 2 added the fields, marked
         # effective). getattr fallbacks because some test configs are MagicMock.
         _tc = getattr(getattr(config, "agent", None), "tool_concurrency", None)
@@ -727,29 +744,9 @@ class InferenceStage:
         tool_defs = ctx.tool_defs
         stream_publisher = ctx.stream_publisher
 
-        # Standard inference loop
-        response_text = ""
-        _repeat_tracker: dict[str, int] = {}
-        loop_exhausted = True
-        budget_halted = False
-        # Degraded-convergence controls: force_no_tools strips tools from the
-        # NEXT call (set by the truncation recovery below). forcing_final marks the last
-        # iteration's forced-conclusion call; forced_convergence records that
-        # the pass ended that way so run() keeps the plan resumable.
-        force_no_tools = False
-        empty_truncation_retried = False
-        continuation_attempts = 0
-        continuation_active = False
-        forcing_final = False
-        forced_convergence = False
-        interrupted = False
-        errored = False
-        content_filtered = False
-        artifact_incomplete = False
-        output_truncated = False
-        awaiting_clarification = False
-        artifact_contract_retries = 0
-        delivery_pending = False
+        outcome = _LoopResult()
+        recovery = _OutputRecovery()
+        repeat_tracker: dict[str, int] = {}
 
         # Read nudge counters from session (do NOT write back — run() owns that)
         _skill_iters = session.metadata.get("_nudge_tool_iters_skill", 0)
@@ -800,44 +797,18 @@ class InferenceStage:
                 and self._interrupt.is_interrupted(getattr(event, "session_key", ""))
             ):
                 notice = "⏹ 已按你的请求停止。"
-                response_text = (
-                    f"{response_text}\n\n{notice}" if response_text.strip() else notice
+                outcome.response_text = (
+                    f"{outcome.response_text}\n\n{notice}" if outcome.response_text.strip() else notice
                 )
-                loop_exhausted = False
-                interrupted = True
+                outcome.loop_exhausted = False
+                outcome.interrupted = True
                 break
 
-            # Filter out circuit-broken tools
-            unavailable = self._circuit_breaker.get_unavailable_tools()
-            active_tool_defs = [
-                t for t in tool_defs
-                if t.get("function", {}).get("name") not in unavailable
-            ] if unavailable else tool_defs
-
-            if ctx.artifact_completion:
-                active_tool_defs = [t for t in active_tool_defs if t.get("function", {}).get("name") in _ARTIFACT_TOOLS]
-            if force_no_tools:
-                active_tool_defs = []
-            elif not ctx.artifact_required and iteration == self._max_iterations - 1 and iteration > 0 and active_tool_defs:
-                # Final-answer forcing: the last iteration must produce a
-                # conclusion instead of yet another tool round. Without this,
-                # exhausting the loop discards the entire turn's work and the
-                # user gets a generic failure. Strip tools and tell the model
-                # to wrap up. The LOOP_EXHAUSTED notice is appended only when
-                # this forced call actually delivers content — attaching it
-                # here would pair "以上是目前的进展" with a turn that may end
-                # in a budget halt or provider error and show no progress.
-                active_tool_defs = []
-                forcing_final = True
-                forced_convergence = True
-                messages.append({
-                    "role": "user",
-                    "content": (
-                        "[系统] 已达到本轮工具调用上限,不能再调用工具。"
-                        "请基于已收集到的信息直接给出最终结论;"
-                        "如果任务尚未完成,请说明当前进展和剩余缺口。"
-                    ),
-                })
+            active_tool_defs, forcing_final = self._tool_definitions_for_iteration(
+                ctx, tool_defs, messages, iteration=iteration, force_no_tools=recovery.force_no_tools,
+            )
+            if forcing_final:
+                outcome.forced_convergence = True
 
             llm_span = self._tracer.start_span(trace_id, f"llm_{iteration}", "llm_call", "llm_call")
 
@@ -854,98 +825,16 @@ class InferenceStage:
                 except BudgetExceeded as e:
                     logger.warning("Budget gate stopped inference: {}", e)
                     self._tracer.end_span(llm_span, metadata={"budget_exceeded": True})
-                    response_text = str(e)
-                    loop_exhausted = False
-                    budget_halted = True
+                    outcome.response_text = str(e)
+                    outcome.loop_exhausted = False
+                    outcome.budget_halted = True
                     break
 
-            _llm_started = time.monotonic()
-            # One thinking stream per LLM round. Built even when nothing will
-            # subscribe (non-cli channel) — it is a few attribute assignments,
-            # and `_thinking_sink` returning None is what actually keeps the
-            # provider from paying for the callback.
-            _thinking = ThinkingStream()
-            response, route_decision = await self._chat_stream_with_routing(
-                messages=messages,
-                tools=active_tool_defs if active_tool_defs else None,
-                on_delta=on_delta,
-                on_reasoning=self._thinking_sink(event, _thinking, _llm_started),
-                task_type=ctx.task_type,
-                content=event.text,
-                draft_policy=_draft_policy,
+            response, route_decision = await self._run_model_round(
+                event, stream_publisher, messages=messages, active_tool_defs=active_tool_defs,
+                on_delta=on_delta, task_type=ctx.task_type, draft_policy=_draft_policy,
+                llm_span=llm_span,
             )
-
-            # Optimistic streaming: the draft we just published belongs to this
-            # iteration only. If the model chose to call a tool, that text was a
-            # pre-tool preamble and the real answer comes from a later
-            # iteration — retract it so the two never appear concatenated.
-            if (
-                _draft_policy == "stream"
-                and on_delta is not None
-                and response.has_tool_calls
-            ):
-                await stream_publisher.discard()
-
-            # Surface model reasoning as a thinking event. Two shapes, one line
-            # on screen: providers that stream reasoning have already published
-            # partial snapshots under _thinking.thinking_id and this closes it
-            # out; providers that don't emit their whole trace here for the
-            # first time.
-            await self._settle_thinking(
-                event, _thinking, response,
-                int((time.monotonic() - _llm_started) * 1000),
-            )
-
-            # post_llm_call hook
-            if self._hook_registry and self._hook_registry.has_hooks("post_llm_call"):
-                response = await self._hook_registry.dispatch_modify(
-                    "post_llm_call", response, messages, session_key=event.session_key,
-                )
-
-            self._tracer.end_span(
-                llm_span,
-                metadata={
-                    "model": route_decision.model,
-                    "provider": route_decision.provider_name,
-                    "route_reason": route_decision.reason,
-                    "finish": response.finish_reason,
-                    "raw_finish": response.raw_finish_reason,
-                    "requested_max_tokens": route_decision.max_tokens,
-                },
-            )
-
-            if self._telemetry and self._telemetry.available and response.usage:
-                from echo_agent.observability.spans import start_llm_span, record_llm_usage, end_llm_span
-                otel_span = start_llm_span(self._telemetry.get_tracer(), route_decision.model, route_decision.provider_name)
-                record_llm_usage(otel_span, response.usage, route_decision.model)
-                end_llm_span(otel_span)
-
-            if self._cost_tracker is not None and response.usage:
-                _cost_before = self._cost_tracker.spent_usd
-                await self._cost_tracker.record(
-                    route_decision.model, response.usage, route_decision.provider_name,
-                    channel=event.channel,
-                )
-                _u = response.usage if isinstance(response.usage, dict) else {}
-                _turn_tokens = int(
-                    _u.get("total_tokens")
-                    or (int(_u.get("prompt_tokens") or _u.get("input_tokens") or 0)
-                        + int(_u.get("completion_tokens") or _u.get("output_tokens") or 0))
-                )
-                # Prompt tokens = the real current-window occupancy for the gauge.
-                _measured_used = int(_u.get("prompt_tokens") or _u.get("input_tokens") or 0)
-                # Push the routed model's real window into the (shared) compressor
-                # so the gauge shows the true max and compression triggers against
-                # the capped budget — both track the model that actually answered.
-                self._sync_context_window(route_decision.context_window)
-                await self._emit_cost(
-                    event, _turn_tokens,
-                    self._cost_tracker.spent_usd - _cost_before,
-                    self._cost_tracker.spent_usd,
-                    model=route_decision.model,
-                    messages=messages,
-                    measured_used=_measured_used,
-                )
 
             issues = self._inference.validate_response(response)
             if issues:
@@ -953,10 +842,10 @@ class InferenceStage:
 
             if response.finish_reason == "error":
                 logger.warning("LLM returned error in iteration {}: {}", iteration, response.content)
-                if not response_text:
-                    response_text = "I encountered an issue processing your request. Please try again."
-                loop_exhausted = False
-                errored = True
+                if not outcome.response_text:
+                    outcome.response_text = "I encountered an issue processing your request. Please try again."
+                outcome.loop_exhausted = False
+                outcome.errored = True
                 break
 
             if response.finish_reason == "content_filter":
@@ -966,128 +855,32 @@ class InferenceStage:
                 )
                 filtered_notice = "⚠️ 模型服务因内容安全策略未返回后续正文。请调整请求内容后重试。"
                 if response.content:
-                    response_text = merge_continuation(
-                        response_text, response.content, self._continuation_overlap_chars,
+                    outcome.response_text = merge_continuation(
+                        outcome.response_text, response.content, self._continuation_overlap_chars,
                     )
-                response_text = f"{response_text}\n\n{filtered_notice}" if response_text else filtered_notice
-                loop_exhausted = False
-                content_filtered = True
+                outcome.response_text = f"{outcome.response_text}\n\n{filtered_notice}" if outcome.response_text else filtered_notice
+                outcome.loop_exhausted = False
+                outcome.content_filtered = True
                 break
 
             if response.finish_reason == "length":
-                # Output hit max_tokens. Provider-level reasoning promotion may
-                # already have recovered text into content; whatever we have is
-                # partial. Never treat this as a clean stop.
-                logger.warning(
-                    "LLM output truncated at max_tokens in iteration {} "
-                    "(model {}, requested_max_tokens {}, completion_tokens {}, content_len {}, raw_finish {})",
-                    iteration,
-                    route_decision.model,
-                    route_decision.max_tokens,
-                    int((response.usage or {}).get("completion_tokens") or (response.usage or {}).get("output_tokens") or 0),
-                    len(response.content or ""),
-                    response.raw_finish_reason or "<unreported>",
-                )
-                if (
-                    ctx.artifact_required
-                    and "artifact_deliver" not in counters.successful_tools
+                if await self._recover_truncated_output(
+                    ctx, response, route_decision, iteration=iteration,
+                    can_retry=iteration + 1 < iteration_limit, messages=messages,
+                    outcome=outcome, recovery=recovery, counters=counters,
+                    stream_publisher=stream_publisher,
+                    discard_streamed_draft=_draft_policy == "stream" and on_delta is not None,
                 ):
-                    if (
-                        artifact_contract_retries < self._max_output_continuations
-                        and iteration + 1 < iteration_limit
-                    ):
-                        artifact_contract_retries += 1
-                        response_text = ""
-                        continuation_active = False
-                        force_no_tools = False
-                        if _draft_policy == "stream" and on_delta is not None:
-                            await stream_publisher.discard()
-                        messages.append({
-                            "role": "user",
-                            "content": (
-                                "[System: artifact contract recovery] Your previous prose or tool-call "
-                                "payload hit the single-output limit and was not accepted as the report. "
-                                "Continue the required artifact workflow now. Issue exactly one artifact "
-                                "tool call in this turn; for artifact_append keep content within its schema "
-                                "limit, then wait for the tool result. Do not paste report prose into chat."
-                            ),
-                        })
-                        logger.info(
-                            "Recovering truncated artifact workflow (attempt {}/{})",
-                            artifact_contract_retries, self._max_output_continuations,
-                        )
-                        continue
-                    counters.degraded_notices.append(notice_for(REASON_OUTPUT_TRUNCATED))
-                    response_text = (
-                        "⚠️ 报告在生成产物时连续命中单次输出上限，未能完成文件交付。"
-                        "已保留会话中的草稿记录，可回复“继续”重试。"
-                    )
-                    loop_exhausted = False
-                    artifact_incomplete = True
-                    output_truncated = True
-                    break
-                if response.content:
-                    response_text = merge_continuation(
-                        response_text, response.content, self._continuation_overlap_chars,
-                    )
-                    if (
-                        continuation_attempts < self._max_output_continuations
-                        and iteration + 1 < iteration_limit
-                    ):
-                        continuation_attempts += 1
-                        continuation_active = True
-                        force_no_tools = True
-                        messages.append({"role": "assistant", "content": response.content})
-                        messages.append({
-                            "role": "user",
-                            "content": (
-                                "[系统：自动续写] 上一段因单次输出上限中断。"
-                                "请从上一段最后一个字符之后继续，只输出缺失的后续正文；"
-                                "不要重复标题、前言或已输出段落，不要调用工具，并完整收尾。"
-                            ),
-                        })
-                        logger.info(
-                            "Continuing truncated output (attempt {}/{}, accumulated_chars={})",
-                            continuation_attempts, self._max_output_continuations, len(response_text),
-                        )
-                        continue
-                    counters.degraded_notices.append(notice_for(REASON_OUTPUT_TRUNCATED))
-                    if forcing_final:
-                        counters.degraded_notices.append(notice_for(REASON_LOOP_EXHAUSTED))
-                    loop_exhausted = False
-                    output_truncated = True
-                    break
-                if not empty_truncation_retried and iteration + 1 < iteration_limit:
-                    # Nothing recoverable — retry once without tools, asking
-                    # for a bounded plain-text conclusion. One extra call
-                    # salvages the whole turn's collected context. Requires a
-                    # remaining iteration: on the last one, continue would fall
-                    # off the range and the injected instruction would never
-                    # be answered, so give up below instead.
-                    empty_truncation_retried = True
-                    force_no_tools = True
-                    messages.append({
-                        "role": "user",
-                        "content": (
-                            "[系统] 你上一次的回复超出输出长度上限且未产生任何正文。"
-                            "请不要调用工具,直接用简短的篇幅给出最终结论。"
-                        ),
-                    })
                     continue
-                # Retry also truncated empty (or no iterations left to retry
-                # in) — give up with the truncation notice.
-                counters.degraded_notices.append(notice_for(REASON_OUTPUT_TRUNCATED))
-                loop_exhausted = False
-                output_truncated = True
                 break
 
             if response.content:
-                if continuation_active:
-                    response_text = merge_continuation(
-                        response_text, response.content, self._continuation_overlap_chars,
+                if recovery.continuing_output:
+                    outcome.response_text = merge_continuation(
+                        outcome.response_text, response.content, self._continuation_overlap_chars,
                     )
                 else:
-                    response_text = response.content
+                    outcome.response_text = response.content
 
             # Post-LLM interrupt checkpoint. An interrupt may have arrived DURING
             # the (long) LLM call above. Check here — BEFORE the has_tool_calls
@@ -1102,11 +895,11 @@ class InferenceStage:
                 and self._interrupt.is_interrupted(getattr(event, "session_key", ""))
             ):
                 notice = "⏹ 已按你的请求停止。"
-                response_text = (
-                    f"{response_text}\n\n{notice}" if response_text.strip() else notice
+                outcome.response_text = (
+                    f"{outcome.response_text}\n\n{notice}" if outcome.response_text.strip() else notice
                 )
-                loop_exhausted = False
-                interrupted = True
+                outcome.loop_exhausted = False
+                outcome.interrupted = True
                 break
 
             if not response.has_tool_calls:
@@ -1115,13 +908,13 @@ class InferenceStage:
                     and "artifact_deliver" not in counters.successful_tools
                 ):
                     if (
-                        artifact_contract_retries < self._max_output_continuations
+                        recovery.artifact_retries < self._max_output_continuations
                         and iteration + 1 < iteration_limit
                     ):
-                        artifact_contract_retries += 1
-                        response_text = ""
-                        continuation_active = False
-                        force_no_tools = False
+                        recovery.artifact_retries += 1
+                        outcome.response_text = ""
+                        recovery.continuing_output = False
+                        recovery.force_no_tools = False
                         if _draft_policy == "stream" and on_delta is not None:
                             await stream_publisher.discard()
                         messages.append({
@@ -1133,20 +926,20 @@ class InferenceStage:
                             ),
                         })
                         continue
-                    response_text = (
+                    outcome.response_text = (
                         "⚠️ 本轮未成功生成并交付要求的报告文件，因此任务不会被标记为完成。"
                         "请回复“继续”重试产物流程。"
                     )
-                    loop_exhausted = False
-                    artifact_incomplete = True
+                    outcome.loop_exhausted = False
+                    outcome.artifact_incomplete = True
                     break
-                if forcing_final:
+                if outcome.forced_convergence:
                     # The forced final call delivered its conclusion — now the
                     # "以上是目前的进展" notice is truthful. Gate on actual
                     # text so an empty forced reply doesn't claim progress
                     # that was never shown. The plan stays NOT complete: the
                     # model was cut off, not finished.
-                    if response_text:
+                    if outcome.response_text:
                         counters.degraded_notices.append(notice_for(REASON_LOOP_EXHAUSTED))
                 elif ctx.execution_plan and not ctx.execution_plan.is_complete:
                     from echo_agent.agent.planning.models import StepStatus
@@ -1158,86 +951,69 @@ class InferenceStage:
                         ctx.execution_plan.is_complete = True
                 if ctx.activity is not None:
                     ctx.activity.set_generating()
-                loop_exhausted = False
+                outcome.loop_exhausted = False
                 break
 
             if response.content:
                 await self._emit_progress(ctx, response.content)
 
-            assistant_msg: dict[str, Any] = {"role": "assistant", "content": response.content}
-            assistant_msg["tool_calls"] = [tc.to_openai_format() for tc in response.tool_calls]
-            # Anthropic validates the signature on every thinking block and
-            # requires them replayed unmodified in the turn that continues a tool
-            # call. They ride alongside the text rather than replacing it so the
-            # OpenAI-shaped `content` stays intact for every other provider; the
-            # Anthropic converter picks them up and others drop them. Kept off the
-            # persisted session history, which stays provider-neutral.
-            if getattr(response, "thinking_blocks", None):
-                assistant_msg["thinking_blocks"] = response.thinking_blocks
-            if getattr(response, "provider_content", None):
-                assistant_msg["provider_content"] = response.provider_content
-            messages.append(assistant_msg)
-
-            tool_call_fmts = [tc.to_openai_format() for tc in response.tool_calls]
-            session.add_message("assistant", response.content or "", tool_calls=tool_call_fmts,
-                                **({"provider_content": response.provider_content}
-                                   if getattr(response, "provider_content", None) else {}))
+            self._append_tool_request(response, messages, session)
 
             terminal_denial = await self._execute_tool_batch(
                 ctx=ctx, response=response, messages=messages, session=session,
                 trace_id=trace_id, iteration=iteration, event=event,
-                repeat_tracker=_repeat_tracker, counters=counters,
+                repeat_tracker=repeat_tracker, counters=counters,
             )
             if terminal_denial:
                 # ResponseStage will replace the generic fallback below with the
                 # deterministic degraded notice. Drop any pre-tool preamble so
                 # the final reply cannot contradict the timeout/delivery fact.
-                response_text = ""
-                loop_exhausted = False
+                outcome.response_text = ""
+                outcome.loop_exhausted = False
                 break
             if counters.delivery_pending:
-                response_text = ("报告已生成并保存。请重新登录微信，恢复后将自动补发。"
+                outcome.response_text = ("报告已生成并保存。请重新登录微信，恢复后将自动补发。"
                                  if counters.delivery_pending.get("recovery_action") == "relogin" else
                                  "报告已生成并保存。微信暂时拒收，系统将在冷却后自动重试，无需重新执行任务。"
                                  if counters.delivery_pending.get("recovery_action") == "retry_later" else
                                  "报告已生成并保存。请给微信机器人发送一条消息，恢复会话后将自动补发。")
-                delivery_pending = True
-                loop_exhausted = False
+                outcome.delivery_pending = True
+                outcome.loop_exhausted = False
                 break
             if ctx.artifact_required and "artifact_deliver" in counters.successful_tools:
                 # Delivery is the artifact contract's terminal side effect. Do
                 # not spend another model call merely to phrase a summary: that
                 # call could fail, be filtered, or truncate after the user has
                 # already received the file and falsely downgrade a success.
-                response_text = "报告已生成、校验并交付。"
-                loop_exhausted = False
+                outcome.response_text = "报告已生成、校验并交付。"
+                outcome.loop_exhausted = False
                 break
             if counters.im_clarification_text:
                 # 工具结果不是已发送消息。将本次解释和原问题一起交给正常出站链路，
                 # 不再让模型把问题替换成“已发给你”；下一轮仍沿用 IM 答案绑定。
-                response_text = "\n\n".join(part for part in (
+                outcome.response_text = "\n\n".join(part for part in (
                     (response.content or "").strip(), counters.im_clarification_text,
                 ) if part)
-                awaiting_clarification = True
-                loop_exhausted = False
+                outcome.awaiting_clarification = True
+                outcome.loop_exhausted = False
                 break
 
-        if loop_exhausted:
+        if outcome.loop_exhausted:
             logger.warning(
                 "Agent loop exhausted max iterations ({}) for session {}",
                 self._max_iterations, event.session_key,
             )
-            if not response_text:
-                response_text = "I encountered an issue processing your request. Please try again or rephrase your question."
+            if not outcome.response_text:
+                outcome.response_text = "I encountered an issue processing your request. Please try again or rephrase your question."
 
         # Safety net independent of loop_exhausted: empty content with no tool
         # calls breaks the loop with loop_exhausted=False, bypassing the guard
         # above. Ensure the user always receives a reply.
-        if not response_text:
-            response_text = "I encountered an issue processing your request. Please try again or rephrase your question."
+        if not outcome.response_text:
+            outcome.response_text = "I encountered an issue processing your request. Please try again or rephrase your question."
 
         if isinstance(getattr(session, "metadata", None), dict):
-            if ctx.artifact_required and not delivery_pending and "artifact_deliver" not in counters.successful_tools:
+            if ctx.artifact_required and not outcome.delivery_pending and "artifact_deliver" not in counters.successful_tools:
                 session.metadata["_artifact_continuation"] = {
                     "version": 1,
                     "trace_id": trace_id,
@@ -1253,35 +1029,292 @@ class InferenceStage:
                 # questions left it behind indefinitely, allowing a later bare
                 # "continue" to revive an unrelated report.
                 session.metadata.pop("_artifact_continuation", None)
-            if output_truncated:
+            if outcome.output_truncated:
                 session.metadata["_output_continuation"] = {
-                    "tail": response_text[-self._continuation_overlap_chars:],
+                    "tail": outcome.response_text[-self._continuation_overlap_chars:],
                     "trace_id": trace_id,
-                    "attempts": continuation_attempts,
+                    "attempts": recovery.continuation_attempts,
                     "updated_at": time.time(),
                 }
             else:
                 session.metadata.pop("_output_continuation", None)
 
-        return _LoopResult(
-            response_text=response_text,
-            awaiting_clarification=awaiting_clarification,
-            total_tool_calls=counters.total_tool_calls,
-            loop_exhausted=loop_exhausted,
-            budget_halted=budget_halted,
-            forced_convergence=forced_convergence,
-            interrupted=interrupted,
-            errored=errored,
-            content_filtered=content_filtered,
-            artifact_incomplete=artifact_incomplete,
-            delivery_pending=delivery_pending,
-            output_truncated=output_truncated,
-            should_review_skills=counters.should_review_skills,
-            should_review_memory=counters.should_review_memory,
-            skill_iters=counters.skill_iters,
-            memory_iters=counters.memory_iters,
-            degraded_notices=counters.degraded_notices,
+        outcome.total_tool_calls = counters.total_tool_calls
+        outcome.should_review_skills = counters.should_review_skills
+        outcome.should_review_memory = counters.should_review_memory
+        outcome.skill_iters = counters.skill_iters
+        outcome.memory_iters = counters.memory_iters
+        outcome.degraded_notices = counters.degraded_notices
+        return outcome
+
+    def _tool_definitions_for_iteration(
+        self, ctx: PipelineContext, tool_defs: list[dict[str, Any]], messages: list[dict[str, Any]],
+        *, iteration: int, force_no_tools: bool,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Select tools and append the conclusion prompt when the cap is reached."""
+        # Filter out circuit-broken tools
+        unavailable = self._circuit_breaker.get_unavailable_tools()
+        active_tool_defs = [
+            t for t in tool_defs
+            if t.get("function", {}).get("name") not in unavailable
+        ] if unavailable else tool_defs
+
+        if ctx.artifact_completion:
+            active_tool_defs = [t for t in active_tool_defs if t.get("function", {}).get("name") in _ARTIFACT_TOOLS]
+        forcing_final = False
+        if force_no_tools:
+            active_tool_defs = []
+        elif not ctx.artifact_required and iteration == self._max_iterations - 1 and iteration > 0 and active_tool_defs:
+            # Final-answer forcing: the last iteration must produce a
+            # conclusion instead of yet another tool round. Without this,
+            # exhausting the loop discards the entire turn's work and the
+            # user gets a generic failure. Strip tools and tell the model
+            # to wrap up. The LOOP_EXHAUSTED notice is appended only when
+            # this forced call actually delivers content — attaching it
+            # here would pair "以上是目前的进展" with a turn that may end
+            # in a budget halt or provider error and show no progress.
+            active_tool_defs = []
+            forcing_final = True
+            messages.append({
+                "role": "user",
+                "content": (
+                    "[系统] 已达到本轮工具调用上限,不能再调用工具。"
+                    "请基于已收集到的信息直接给出最终结论;"
+                    "如果任务尚未完成,请说明当前进展和剩余缺口。"
+                ),
+            })
+        return active_tool_defs, forcing_final
+
+    async def _run_model_round(
+        self, event: InboundEvent, stream_publisher: Any, *, messages: list[dict[str, Any]],
+        active_tool_defs: list[dict[str, Any]], on_delta: Any, task_type: str,
+        draft_policy: str, llm_span: Any,
+    ) -> tuple[LLMResponse, RouteDecision]:
+        """Run the model and settle its stream, hooks, trace and usage in order."""
+        started_at = time.monotonic()
+        # One thinking stream per LLM round. Built even when nothing will
+        # subscribe (non-cli channel) — it is a few attribute assignments,
+        # and `_thinking_sink` returning None is what actually keeps the
+        # provider from paying for the callback.
+        thinking = ThinkingStream()
+        response, route_decision = await self._chat_stream_with_routing(
+            messages=messages,
+            tools=active_tool_defs if active_tool_defs else None,
+            on_delta=on_delta,
+            on_reasoning=self._thinking_sink(event, thinking, started_at),
+            task_type=task_type,
+            content=event.text,
+            draft_policy=draft_policy,
         )
+
+        # Optimistic streaming: the draft we just published belongs to this
+        # iteration only. If the model chose to call a tool, that text was a
+        # pre-tool preamble and the real answer comes from a later
+        # iteration — retract it so the two never appear concatenated.
+        if (
+            draft_policy == "stream"
+            and on_delta is not None
+            and response.has_tool_calls
+        ):
+            await stream_publisher.discard()
+
+        # Surface model reasoning as a thinking event. Two shapes, one line
+        # on screen: providers that stream reasoning have already published
+        # partial snapshots under thinking.thinking_id and this closes it
+        # out; providers that don't emit their whole trace here for the
+        # first time.
+        await self._settle_thinking(
+            event, thinking, response,
+            int((time.monotonic() - started_at) * 1000),
+        )
+
+        # post_llm_call hook
+        if self._hook_registry and self._hook_registry.has_hooks("post_llm_call"):
+            response = await self._hook_registry.dispatch_modify(
+                "post_llm_call", response, messages, session_key=event.session_key,
+            )
+
+        self._tracer.end_span(
+            llm_span,
+            metadata={
+                "model": route_decision.model,
+                "provider": route_decision.provider_name,
+                "route_reason": route_decision.reason,
+                "finish": response.finish_reason,
+                "raw_finish": response.raw_finish_reason,
+                "requested_max_tokens": route_decision.max_tokens,
+            },
+        )
+
+        if self._telemetry and self._telemetry.available and response.usage:
+            from echo_agent.observability.spans import start_llm_span, record_llm_usage, end_llm_span
+            otel_span = start_llm_span(self._telemetry.get_tracer(), route_decision.model, route_decision.provider_name)
+            record_llm_usage(otel_span, response.usage, route_decision.model)
+            end_llm_span(otel_span)
+
+        if self._cost_tracker is not None and response.usage:
+            _cost_before = self._cost_tracker.spent_usd
+            await self._cost_tracker.record(
+                route_decision.model, response.usage, route_decision.provider_name,
+                channel=event.channel,
+            )
+            _u = response.usage if isinstance(response.usage, dict) else {}
+            _turn_tokens = int(
+                _u.get("total_tokens")
+                or (int(_u.get("prompt_tokens") or _u.get("input_tokens") or 0)
+                    + int(_u.get("completion_tokens") or _u.get("output_tokens") or 0))
+            )
+            # Prompt tokens = the real current-window occupancy for the gauge.
+            _measured_used = int(_u.get("prompt_tokens") or _u.get("input_tokens") or 0)
+            # Push the routed model's real window into the (shared) compressor
+            # so the gauge shows the true max and compression triggers against
+            # the capped budget — both track the model that actually answered.
+            self._sync_context_window(route_decision.context_window)
+            await self._emit_cost(
+                event, _turn_tokens,
+                self._cost_tracker.spent_usd - _cost_before,
+                self._cost_tracker.spent_usd,
+                model=route_decision.model,
+                messages=messages,
+                measured_used=_measured_used,
+            )
+        return response, route_decision
+
+    async def _recover_truncated_output(
+        self, ctx: PipelineContext, response: LLMResponse, route_decision: RouteDecision,
+        *, iteration: int, can_retry: bool, messages: list[dict[str, Any]],
+        outcome: _LoopResult, recovery: _OutputRecovery, counters: _BatchCounters,
+        stream_publisher: Any, discard_streamed_draft: bool,
+    ) -> bool:
+        """Handle the length limit. Return True when the loop should retry."""
+        # Output hit max_tokens. Provider-level reasoning promotion may
+        # already have recovered text into content; whatever we have is
+        # partial. Never treat this as a clean stop.
+        logger.warning(
+            "LLM output truncated at max_tokens in iteration {} "
+            "(model {}, requested_max_tokens {}, completion_tokens {}, content_len {}, raw_finish {})",
+            iteration,
+            route_decision.model,
+            route_decision.max_tokens,
+            int((response.usage or {}).get("completion_tokens") or (response.usage or {}).get("output_tokens") or 0),
+            len(response.content or ""),
+            response.raw_finish_reason or "<unreported>",
+        )
+        if (
+            ctx.artifact_required
+            and "artifact_deliver" not in counters.successful_tools
+        ):
+            if (
+                recovery.artifact_retries < self._max_output_continuations
+                and can_retry
+            ):
+                recovery.artifact_retries += 1
+                outcome.response_text = ""
+                recovery.continuing_output = False
+                recovery.force_no_tools = False
+                if discard_streamed_draft:
+                    await stream_publisher.discard()
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "[System: artifact contract recovery] Your previous prose or tool-call "
+                        "payload hit the single-output limit and was not accepted as the report. "
+                        "Continue the required artifact workflow now. Issue exactly one artifact "
+                        "tool call in this turn; for artifact_append keep content within its schema "
+                        "limit, then wait for the tool result. Do not paste report prose into chat."
+                    ),
+                })
+                logger.info(
+                    "Recovering truncated artifact workflow (attempt {}/{})",
+                    recovery.artifact_retries, self._max_output_continuations,
+                )
+                return True
+            counters.degraded_notices.append(notice_for(REASON_OUTPUT_TRUNCATED))
+            outcome.response_text = (
+                "⚠️ 报告在生成产物时连续命中单次输出上限，未能完成文件交付。"
+                "已保留会话中的草稿记录，可回复“继续”重试。"
+            )
+            outcome.loop_exhausted = False
+            outcome.artifact_incomplete = True
+            outcome.output_truncated = True
+            return False
+        if response.content:
+            outcome.response_text = merge_continuation(
+                outcome.response_text, response.content, self._continuation_overlap_chars,
+            )
+            if (
+                recovery.continuation_attempts < self._max_output_continuations
+                and can_retry
+            ):
+                recovery.continuation_attempts += 1
+                recovery.continuing_output = True
+                recovery.force_no_tools = True
+                messages.append({"role": "assistant", "content": response.content})
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "[系统：自动续写] 上一段因单次输出上限中断。"
+                        "请从上一段最后一个字符之后继续，只输出缺失的后续正文；"
+                        "不要重复标题、前言或已输出段落，不要调用工具，并完整收尾。"
+                    ),
+                })
+                logger.info(
+                    "Continuing truncated output (attempt {}/{}, accumulated_chars={})",
+                    recovery.continuation_attempts, self._max_output_continuations, len(outcome.response_text),
+                )
+                return True
+            counters.degraded_notices.append(notice_for(REASON_OUTPUT_TRUNCATED))
+            if outcome.forced_convergence:
+                counters.degraded_notices.append(notice_for(REASON_LOOP_EXHAUSTED))
+            outcome.loop_exhausted = False
+            outcome.output_truncated = True
+            return False
+        if not recovery.tried_empty_output and can_retry:
+            # Nothing recoverable — retry once without tools, asking
+            # for a bounded plain-text conclusion. One extra call
+            # salvages the whole turn's collected context. Requires a
+            # remaining iteration: on the last one, continue would fall
+            # off the range and the injected instruction would never
+            # be answered, so give up below instead.
+            recovery.tried_empty_output = True
+            recovery.force_no_tools = True
+            messages.append({
+                "role": "user",
+                "content": (
+                    "[系统] 你上一次的回复超出输出长度上限且未产生任何正文。"
+                    "请不要调用工具,直接用简短的篇幅给出最终结论。"
+                ),
+            })
+            return True
+        # Retry also truncated empty (or no iterations left to retry
+        # in) — give up with the truncation notice.
+        counters.degraded_notices.append(notice_for(REASON_OUTPUT_TRUNCATED))
+        outcome.loop_exhausted = False
+        outcome.output_truncated = True
+        return False
+
+    def _append_tool_request(
+        self, response: LLMResponse, messages: list[dict[str, Any]], session: Session,
+    ) -> None:
+        """Append the assistant's tool request to model input and session history."""
+        assistant_msg: dict[str, Any] = {"role": "assistant", "content": response.content}
+        assistant_msg["tool_calls"] = [tc.to_openai_format() for tc in response.tool_calls]
+        # Anthropic validates the signature on every thinking block and
+        # requires them replayed unmodified in the turn that continues a tool
+        # call. They ride alongside the text rather than replacing it so the
+        # OpenAI-shaped `content` stays intact for every other provider; the
+        # Anthropic converter picks them up and others drop them. Kept off the
+        # persisted session history, which stays provider-neutral.
+        if getattr(response, "thinking_blocks", None):
+            assistant_msg["thinking_blocks"] = response.thinking_blocks
+        if getattr(response, "provider_content", None):
+            assistant_msg["provider_content"] = response.provider_content
+        messages.append(assistant_msg)
+
+        tool_call_fmts = [tc.to_openai_format() for tc in response.tool_calls]
+        session.add_message("assistant", response.content or "", tool_calls=tool_call_fmts,
+                            **({"provider_content": response.provider_content}
+                               if getattr(response, "provider_content", None) else {}))
 
     async def _run_pre_tool_hook(self, tool_call: Any, exec_ctx: Any) -> tuple[Any, Any]:
         """Dispatch the pre_tool_call hook chain.
@@ -1322,23 +1355,28 @@ class InferenceStage:
 
     async def _execute_tool_batch(self, *, ctx, response, messages, session,
                                   trace_id, iteration, event, repeat_tracker, counters) -> bool:
-        """Execute one batch of tool_calls in three phases:
+        """Authorize, execute and record a batch in its original call order."""
+        decisions = await self._decide_tool_batch(
+            ctx, response.tool_calls, trace_id=trace_id, event=event,
+            repeat_tracker=repeat_tracker, counters=counters,
+        )
+        results, conc_idx = await self._run_tool_decisions(ctx, decisions)
+        await self._record_tool_batch(
+            ctx, decisions, results, conc_idx, messages=messages, session=session,
+            trace_id=trace_id, iteration=iteration, event=event, counters=counters,
+        )
+        return any(d.terminal for d in decisions)
 
-        A. serial decision (approval / repeat guard / pre_tool_call hook) ->
-           a _Decision per tool_call;
-        B. execution split into a concurrent read-only group and a serial group
-           (Task 3: conc_idx is always empty so everything is serial);
-        C. serial writeback in ORIGINAL tool_call order so message/session/span
-           ordering and circuit/nudge counters stay byte-equivalent.
-
-        Mutates ``messages``/``session`` in place and updates ``counters``.
-        """
-        _REPEAT_BLOCK_THRESHOLD = 4  # was a local in _run_tool_loop; value kept identical
+    async def _decide_tool_batch(
+        self, ctx: PipelineContext, tool_calls: list[ToolCallRequest], *,
+        trace_id: str, event: InboundEvent, repeat_tracker: dict[str, int], counters: _BatchCounters,
+    ) -> list[_Decision]:
+        """Approve and classify each call before any tool in the batch runs."""
+        _REPEAT_BLOCK_THRESHOLD = 4
         decisions: list[_Decision] = []
         awaiting_answer = False
 
-        # ---- Phase A: serial decision (approval / repeat / pre-hook) ----
-        for tool_index, tool_call in enumerate(response.tool_calls):
+        for tool_index, tool_call in enumerate(tool_calls):
             d = _Decision(tool_call=tool_call, index=tool_index, verdict="RUN")
             if ctx.artifact_completion and tool_call.name not in _ARTIFACT_TOOLS:
                 d.verdict = "DEFERRED"
@@ -1460,7 +1498,7 @@ class InferenceStage:
                     decisions.append(d)
                     continue
 
-            # classify for concurrency (Task 4 consumes this; harmless in Task 3)
+            # Classify the approved call using its final arguments.
             tool_obj = self._tools.get(tool_call.name)
             try:
                 d.read_only = bool(tool_obj and tool_obj.execution_mode(tool_call.arguments) == "read_only")
@@ -1473,8 +1511,12 @@ class InferenceStage:
             if (tool_call.name == "clarify" and not should_emit_cognitive(event.channel)
                     and tool_obj is not None and not tool_obj.validate_params(tool_call.arguments)):
                 awaiting_answer = True
+        return decisions
 
-        # ---- Phase B: split RUN decisions into concurrent / serial groups ----
+    async def _run_tool_decisions(
+        self, ctx: PipelineContext, decisions: list[_Decision],
+    ) -> tuple[dict[int, Any], set[int]]:
+        """Execute independent reads first, then the serial group."""
         run_decisions = [d for d in decisions if d.verdict == "RUN"]
         results: dict[int, object] = {}  # index -> ToolResult (or Exception)
 
@@ -1482,14 +1524,13 @@ class InferenceStage:
             plans = [ToolPlan(index=d.index, name=d.tool_call.name,
                               read_only=d.read_only, paths=d.paths, approved=d.approved)
                      for d in run_decisions]
-            conc_plans, _serial_plans = partition_concurrent(plans)
+            conc_plans, _serial_plans = partition_concurrent(plans, workspace=self._workspace)
             conc_idx = {p.index for p in conc_plans}
         else:
-            conc_idx = set()  # Task 3: everything serial. Task 4 flips this on.
+            conc_idx = set()
 
         by_index = {d.index: d for d in run_decisions}
 
-        # concurrent group (Task 3: conc_idx is empty, this never runs)
         if conc_idx:
             await self._emit_progress(
                 ctx, f"并行执行 {len(conc_idx)} 个只读工具", tool_hint=True,
@@ -1532,8 +1573,7 @@ class InferenceStage:
                 results[i] = res
                 # Emit a tool_call frame per concurrent tool too — the serial
                 # group emits inline, so without this the cli TUI would drop
-                # every concurrently-executed tool once Task 4 turns concurrency
-                # on. Exceptions surface as status="err".
+                # every concurrently-executed tool. Exceptions surface as status="err".
                 d = by_index[i]
                 if isinstance(res, BaseException):
                     await self._emit_tool_call(
@@ -1618,8 +1658,14 @@ class InferenceStage:
                 # once execute() has returned, by answer OR by crash. Tell the
                 # client explicitly on both paths so it never has to infer it.
                 await self._finish_clarify(tool_call, ctx.event)
+        return results, conc_idx
 
-        # ---- Phase C: serial writeback in ORIGINAL tool_call order ----
+    async def _record_tool_batch(
+        self, ctx: PipelineContext, decisions: list[_Decision], results: dict[int, Any], conc_idx: set[int],
+        *, messages: list[dict[str, Any]], session: Session, trace_id: str,
+        iteration: int, event: InboundEvent, counters: _BatchCounters,
+    ) -> None:
+        """Write tool results and plan progress in the model's original call order."""
         for d in decisions:
             tool_call = d.tool_call
             if d.verdict == "DEFERRED":
@@ -1756,8 +1802,6 @@ class InferenceStage:
                 )
             except Exception as e:
                 logger.debug("Plan step progress persistence failed: {}", e)
-
-        return any(d.terminal for d in decisions)
 
     def _can_retract_draft(self, channel: str) -> bool:
         """True when *channel* can visually replace text it already delivered,

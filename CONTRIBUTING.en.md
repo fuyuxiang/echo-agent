@@ -22,12 +22,20 @@ pip install -e ".[all,dev]"
 
 ## Pre-submit checks
 
-Make sure lint and tests pass before opening a PR — CI runs the same checks on every PR:
+From `echo-agent-runtime/`, run the lint and test commands used by CI.
 
 ```bash
-ruff check .
-pytest
+ruff check . ../scripts --config pyproject.toml
+python -m pytest tests/
 ```
+
+For Runtime Dashboard changes, use Node.js 24 and run the following from the same directory. The build also checks TypeScript and bundle size.
+
+```bash
+(cd web && pnpm install --frozen-lockfile && pnpm build && pnpm test --run)
+```
+
+Before refactoring a critical path, use deterministic inputs and tests to capture its outputs, errors, and side effects. Use local substitutes to verify calls to models, messaging channels, and external tools. Document the compatibility impact of changes to configuration, interfaces, or defaults in the PR.
 
 ## Opening a PR
 

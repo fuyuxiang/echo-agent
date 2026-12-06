@@ -539,7 +539,7 @@ async def test_webhook_final_outcome_sets_truthful_wait_and_cache_status() -> No
     assert cached.payload == result.payload
 
 
-def _gateway(tmp_path):
+def _gateway(tmp_path, *, api_tokens=()):
     from echo_agent.bus.queue import MessageBus
     from echo_agent.config.schema import (
         GatewayAuthConfig,
@@ -552,7 +552,7 @@ def _gateway(tmp_path):
         enabled=True,
         host="127.0.0.1",
         port=0,
-        auth=GatewayAuthConfig(mode="open"),
+        auth=GatewayAuthConfig(mode="open", api_tokens=list(api_tokens)),
         session_policy=GatewaySessionPolicyConfig(mode="none"),
     )
     bus = MessageBus()
@@ -1077,6 +1077,75 @@ async def test_gateway_cancelled_publish_preserves_unknown_claim_but_not_waiter(
 
 
 @pytest.mark.asyncio
+async def test_gateway_http_auth_precedes_admission_and_wait_cancellation_keeps_accepted_claim(tmp_path):
+    from echo_agent.gateway.session_context import get_session_var
+
+    gateway, publish = _gateway(tmp_path, api_tokens=("contract-token",))
+    headers = {"Idempotency-Key": "cancel-wait"}
+    body = {"user_id": "user", "chat_id": "chat", "text": "work", "wait": True}
+    unauthorized = _Request(body, headers=headers)
+    unauthorized.json = AsyncMock()
+    denied = await gateway._handle_message(unauthorized)
+    assert denied.status == 401
+    unauthorized.json.assert_not_awaited()
+    publish.assert_not_awaited()
+    assert gateway._message_idempotency.size == 0
+
+    backend = SQLiteBackend(tmp_path / "gateway-http-contract.db")
+    await backend.initialize()
+    store = TurnRunStore(backend)
+    gateway._bus.set_turn_run_store(store)
+    gateway._agent_loop = SimpleNamespace(turn_runs=store)
+    admitted = asyncio.Event()
+    observed = []
+
+    async def publish_from_accepted_turn(event):
+        assert (await store.get(event.event_id))["status"] == "accepted"
+        assert (await store.get_idempotency(event.event_id))["status"] == "pending"
+        assert event.event_id in gateway._pending_http
+        return True
+
+    async def notify_admitted(**_identity):
+        admitted.set()
+
+    headers["X-Echo-Agent-Token"] = "contract-token"
+    publish.side_effect = publish_from_accepted_turn
+    gateway.hooks.register("message_received", notify_admitted)
+
+    async def handle():
+        try:
+            return await gateway._handle_message(_Request(body, headers=headers))
+        finally:
+            observed.append(get_session_var("session_key"))
+
+    handler = asyncio.create_task(handle())
+    try:
+        await asyncio.wait_for(admitted.wait(), timeout=3)
+        event = publish.await_args.args[0]
+        assert (await store.get_idempotency(event.event_id))["status"] == "accepted"
+        handler.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await handler
+
+        assert observed == [""]
+        assert gateway._pending_http == {}
+        assert (await store.get(event.event_id))["status"] == "accepted"
+        retry = await gateway._handle_message(
+            _Request({**body, "wait": False}, headers=headers)
+        )
+        assert retry.status == 200
+        assert _response_json(retry) == {
+            "status": "accepted", "event_id": event.event_id, "session_key": event.session_key,
+        }
+        publish.assert_awaited_once()
+    finally:
+        if not handler.done():
+            handler.cancel()
+        await asyncio.gather(handler, return_exceptions=True)
+        await backend.close()
+
+
+@pytest.mark.asyncio
 async def test_gateway_final_settles_unknown_nonwait_http_claim(tmp_path) -> None:
     gateway, _publish = _gateway(tmp_path)
     claim = await gateway._message_idempotency.claim(
@@ -1107,6 +1176,59 @@ async def test_gateway_final_settles_unknown_nonwait_http_claim(tmp_path) -> Non
     assert settled.payload["reply"]["text"] == "finished despite disconnect"
 
 
+@pytest.mark.asyncio
+async def test_gateway_cancelled_reservation_preserves_another_owners_claim(tmp_path, monkeypatch):
+    backend = SQLiteBackend(tmp_path / "gateway-reservation-owner.db")
+    await backend.initialize()
+    store = TurnRunStore(backend)
+    owner, owner_publish = _gateway(tmp_path)
+    retry_gateway, retry_publish = _gateway(tmp_path)
+    owner._bus.set_turn_run_store(store)
+    retry_gateway._bus.set_turn_run_store(store)
+    body = {"platform": "api", "user_id": "user", "chat_id": "chat", "text": "work"}
+    headers = {"Idempotency-Key": "existing-reservation"}
+    reserved = asyncio.Event()
+    resume = asyncio.Event()
+    original_claim = store.claim_idempotency
+
+    async def hold_duplicate(*args, **kwargs):
+        claim = await original_claim(*args, **kwargs)
+        assert claim["outcome"] == "duplicate"
+        reserved.set()
+        await resume.wait()
+        return claim
+
+    try:
+        accepted = await owner._handle_message(_Request(body, headers=headers))
+        assert accepted.status == 200
+        payload = _response_json(accepted)
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "claim_idempotency", hold_duplicate)
+            request = asyncio.create_task(retry_gateway._handle_message(_Request(body, headers=headers)))
+            try:
+                await asyncio.wait_for(reserved.wait(), timeout=3)
+                request.cancel()
+                await asyncio.sleep(0)
+                resume.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(request, timeout=3)
+            finally:
+                resume.set()
+                if not request.done():
+                    request.cancel()
+                await asyncio.gather(request, return_exceptions=True)
+
+        assert retry_gateway._message_idempotency.size == 0
+        assert (await store.get_idempotency(payload["event_id"]))["status"] == "accepted"
+        replay = await retry_gateway._handle_message(_Request(body, headers=headers))
+        assert replay.status == 200
+        assert _response_json(replay) == payload
+        owner_publish.assert_awaited_once()
+        retry_publish.assert_not_awaited()
+    finally:
+        await backend.close()
+
+
 async def _ws_auth(ws) -> None:
     await ws.send_json({
         "type": "auth",
@@ -1115,6 +1237,174 @@ async def _ws_auth(ws) -> None:
         "chat_id": "chat",
     })
     assert (await asyncio.wait_for(ws.receive_json(), timeout=2))["type"] == "auth_ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["http", "ws"])
+@pytest.mark.parametrize("checkpoint", ["reservation", "lookup", "acceptance"])
+async def test_gateway_cancel_before_publish_allows_retry(tmp_path, monkeypatch, transport, checkpoint):
+    backend = SQLiteBackend(tmp_path / "gateway-cancel-before-publish.db")
+    await backend.initialize()
+    store = TurnRunStore(backend)
+    gateway, publish = _gateway(tmp_path)
+    gateway._bus.set_turn_run_store(store)
+    gateway._agent_loop = SimpleNamespace(turn_runs=store)
+    event_id = deterministic_event_id("gateway-message", f"{transport}\0anonymous\0gateway:api:chat", "retry-me")
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    method = {"reservation": "claim_idempotency", "lookup": "get", "acceptance": "accept"}[checkpoint]
+    original = getattr(store, method)
+
+    async def pause_after_storage(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        entered.set()
+        await resume.wait()
+        return result
+
+    async def cancel_at_checkpoint(handler):
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        assert (await store.get_idempotency(event_id))["status"] == "pending"
+        publish.assert_not_awaited()
+        handler.cancel()
+        await asyncio.sleep(0)
+        handler.cancel()
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(handler, timeout=3)
+
+    body = {"platform": "api", "user_id": "user", "chat_id": "chat", "text": "work"}
+    headers = {"Idempotency-Key": "retry-me"}
+    ws_message = {"type": "message", "text": "work", "idempotency_key": "retry-me"}
+    gateway_started = False
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(store, method, pause_after_storage)
+            if transport == "http":
+                handler = asyncio.create_task(gateway._handle_message(_Request(body, headers=headers)))
+                try:
+                    await cancel_at_checkpoint(handler)
+                finally:
+                    resume.set()
+                    if not handler.done():
+                        handler.cancel()
+                    await asyncio.gather(handler, return_exceptions=True)
+            else:
+                owner = asyncio.get_running_loop().create_future()
+                claim_message = gateway._claim_ws_message
+                duplicate_waiting = asyncio.Event()
+                wait_admitted = gateway._message_idempotency.wait_admitted
+
+                async def capture_handler(*args, **kwargs):
+                    if not owner.done():
+                        owner.set_result(asyncio.current_task())
+                    return await claim_message(*args, **kwargs)
+
+                async def capture_duplicate(*args, **kwargs):
+                    duplicate_waiting.set()
+                    return await wait_admitted(*args, **kwargs)
+
+                patch.setattr(gateway, "_claim_ws_message", capture_handler)
+                patch.setattr(gateway._message_idempotency, "wait_admitted", capture_duplicate)
+                await gateway.start()
+                gateway_started = True
+                async with aiohttp.ClientSession() as client:
+                    address = f"ws://127.0.0.1:{gateway.actual_port}/ws"
+                    async with client.ws_connect(address) as ws, client.ws_connect(address) as duplicate:
+                        await _ws_auth(ws)
+                        await _ws_auth(duplicate)
+                        await ws.send_json(ws_message)
+                        try:
+                            await asyncio.wait_for(entered.wait(), timeout=3)
+                            await duplicate.send_json(ws_message)
+                            await asyncio.wait_for(duplicate_waiting.wait(), timeout=3)
+                            await cancel_at_checkpoint(await asyncio.wait_for(owner, timeout=3))
+                            assert await asyncio.wait_for(duplicate.receive_json(), timeout=3) == {
+                                "type": "error", "error": "request was not accepted",
+                            }
+                        finally:
+                            resume.set()
+                gateway_started = False
+                await gateway.stop()
+
+        assert gateway._message_idempotency.size == 0
+        assert await store.get_idempotency(event_id) is None
+        assert await store.get(event_id) is None
+        assert not [call for call in publish.await_args_list if not call.args[0].is_control]
+
+        restarted, retry_publish = _gateway(tmp_path)
+        restarted._bus.set_turn_run_store(store)
+        restarted._agent_loop = SimpleNamespace(turn_runs=store)
+        if transport == "http":
+            retry = await restarted._handle_message(_Request(body, headers=headers))
+            assert retry.status == 200
+            assert _response_json(retry)["status"] == "accepted"
+        else:
+            try:
+                await restarted.start()
+                async with aiohttp.ClientSession() as client:
+                    async with client.ws_connect(f"ws://127.0.0.1:{restarted.actual_port}/ws") as ws:
+                        await _ws_auth(ws)
+                        await ws.send_json(ws_message)
+                        assert await asyncio.wait_for(ws.receive_json(), timeout=3) == {
+                            "type": "accepted", "event_id": event_id,
+                        }
+            finally:
+                await restarted.stop()
+        published = [call.args[0].event_id for call in retry_publish.await_args_list if not call.args[0].is_control]
+        assert published == [event_id]
+    finally:
+        resume.set()
+        try:
+            if gateway_started:
+                await gateway.stop()
+        finally:
+            await backend.close()
+
+
+@pytest.mark.asyncio
+async def test_gateway_ws_ack_waits_for_admission_persistence(tmp_path, monkeypatch):
+    backend = SQLiteBackend(tmp_path / "gateway-ws-contract.db")
+    await backend.initialize()
+    gateway, publish = _gateway(tmp_path)
+    store = TurnRunStore(backend)
+    gateway._bus.set_turn_run_store(store)
+    gateway._agent_loop = SimpleNamespace(turn_runs=store)
+    writing_admission = asyncio.Event()
+    allow_write = asyncio.Event()
+    mark_admitted = store.mark_idempotency_admitted
+
+    async def delayed_admission(event_id):
+        writing_admission.set()
+        await allow_write.wait()
+        await mark_admitted(event_id)
+
+    monkeypatch.setattr(store, "mark_idempotency_admitted", delayed_admission)
+    request = {"type": "message", "text": "work", "idempotency_key": "persist-before-ack"}
+    try:
+        await gateway.start()
+        async with aiohttp.ClientSession() as client:
+            async with client.ws_connect(f"ws://127.0.0.1:{gateway.actual_port}/ws") as ws:
+                await _ws_auth(ws)
+                await ws.send_json(request)
+                try:
+                    await asyncio.wait_for(writing_admission.wait(), timeout=3)
+                    event = publish.await_args.args[0]
+                    assert (await store.get(event.event_id))["status"] == "accepted"
+                    assert (await store.get_idempotency(event.event_id))["status"] == "pending"
+                    with pytest.raises(asyncio.TimeoutError):
+                        await asyncio.wait_for(ws.receive_json(), timeout=0.05)
+                finally:
+                    allow_write.set()
+
+                ack = await asyncio.wait_for(ws.receive_json(), timeout=3)
+                assert ack == {"type": "accepted", "event_id": event.event_id}
+                assert (await store.get_idempotency(event.event_id))["status"] == "accepted"
+                await ws.send_json(request)
+                assert await asyncio.wait_for(ws.receive_json(), timeout=3) == ack
+                publish.assert_awaited_once()
+    finally:
+        await gateway.stop()
+        await backend.close()
 
 
 @pytest.mark.asyncio

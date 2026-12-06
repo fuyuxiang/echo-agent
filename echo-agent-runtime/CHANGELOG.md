@@ -58,6 +58,7 @@
 - 网关配对校验保留输入类型与长度校验、身份摘要存储以及 `429` / `Retry-After` 重试反馈。
 
 ### Removed
+- Runtime 基础安装移除 `pydantic-settings`。使用它的插件和下游包应显式声明该依赖，目录插件应在 Runtime 的 Python 环境安装它。
 - 移除历史 PR #10、#11、#15、#16、#19、#20、#21、#22 引入且仍保留的改动：Atlas Cloud / Cheaper Inference 预设、Serply 搜索、Cohesivity 可选技能、微信输入状态、CI 覆盖率运行参数、异常调试日志、配对失败记录容量与回收、IFS 命令展开识别及模型端点凭据隔离。同步清理相关测试与文档，保留后续独立提交的配对输入校验、身份摘要及重试反馈；PR #23、#24 已先行回退。
 - **破坏性**：移除不再使用的桌面客户端专用网关扩展，包括聊天附件上传与 WebSocket 附件、WebSocket 技能管理帧、远程关停 API、进程 ready 标准输出信号，以及仅供该客户端消费的结构化空文本进度事件。通用 HTTP/WS 消息入口、内置 Dashboard、附着式 CLI/TUI、IM 媒体处理和本地文档解析保持不变
 - `desktop` 不再是 `gateway.known_platforms` 的内置平台，`channels.stream_optimistic_channels` 默认仅保留能够原地重绘的 `gateway:cli`

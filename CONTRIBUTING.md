@@ -22,12 +22,20 @@ pip install -e ".[all,dev]"
 
 ## 提交前检查
 
-PR 前请确保 lint 和测试都通过，CI 会在每个 PR 上跑同样的检查：
+在 `echo-agent-runtime/` 下运行与 CI 对应的 lint 和测试命令。
 
 ```bash
-ruff check .
-pytest
+ruff check . ../scripts --config pyproject.toml
+python -m pytest tests/
 ```
+
+修改 Runtime Dashboard 时，使用 Node.js 24，在同一目录执行以下命令。构建也会检查 TypeScript 和包体积。
+
+```bash
+(cd web && pnpm install --frozen-lockfile && pnpm build && pnpm test --run)
+```
+
+重构关键执行路径前，先用稳定的输入和测试确认现有输出、错误与副作用。涉及模型、消息通道或外部工具时，使用本地替身验证调用契约。修改配置、接口或默认行为时，在 PR 中说明兼容性影响。
 
 ## 提交 PR
 

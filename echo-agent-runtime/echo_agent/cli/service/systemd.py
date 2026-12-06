@@ -27,6 +27,15 @@ def _workdir(workspace: str | None) -> Path:
     return Path(workspace or "~/.echo-agent").expanduser().resolve()
 
 
+def _read_unit(path: Path) -> str | None:
+    if not path.exists():
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
 class SystemdUserBackend:
     name = "systemd-user"
 
@@ -97,30 +106,15 @@ class SystemdUserBackend:
         return result.returncode == 0
 
     def is_current(self, workspace: str | None = None, config: str | None = None) -> bool:
-        # 纯比对:入参为“本次期望的参数”,None 表示默认。install 据此判断已装内容
-        # 是否等于本次请求要装的内容,自定义 -w/-c 安装后普通 install 能检出差异。
-        unit_path = self.service_path()
-        if not unit_path.exists():
-            return False
-        try:
-            installed = unit_path.read_text(encoding="utf-8")
-        except OSError:
-            return False
-        return installed == self._render(workspace, config)
+        installed = _read_unit(self.service_path())
+        return installed is not None and installed == self._render(workspace, config)
 
     def _is_current_recovered(self) -> bool:
-        # status 探测专用:从已装 unit 的 ExecStart 回读 -w/-c 再自比对,避免把
-        # 自定义参数安装的服务误判为 stale。语义与 is_current 的“期望参数”区分开。
+        # Status compares using the workspace and config in the installed unit.
         from echo_agent.cli.service.base import parse_systemd_execstart
-        unit_path = self.service_path()
-        if not unit_path.exists():
-            return False
-        try:
-            installed = unit_path.read_text(encoding="utf-8")
-        except OSError:
-            return False
-        workspace, config = parse_systemd_execstart(installed)
-        return self.is_current(workspace, config)
+
+        installed = _read_unit(self.service_path())
+        return installed is not None and self.is_current(*parse_systemd_execstart(installed))
 
     def status(self) -> None:
         if not self.is_installed():
@@ -221,26 +215,14 @@ class SystemdSystemBackend:
         return result.returncode == 0
 
     def is_current(self, workspace: str | None = None, config: str | None = None) -> bool:
-        unit_path = self.service_path()
-        if not unit_path.exists():
-            return False
-        try:
-            installed = unit_path.read_text(encoding="utf-8")
-        except OSError:
-            return False
-        return installed == self._render(workspace, config)
+        installed = _read_unit(self.service_path())
+        return installed is not None and installed == self._render(workspace, config)
 
     def _is_current_recovered(self) -> bool:
         from echo_agent.cli.service.base import parse_systemd_execstart
-        unit_path = self.service_path()
-        if not unit_path.exists():
-            return False
-        try:
-            installed = unit_path.read_text(encoding="utf-8")
-        except OSError:
-            return False
-        workspace, config = parse_systemd_execstart(installed)
-        return self.is_current(workspace, config)
+
+        installed = _read_unit(self.service_path())
+        return installed is not None and self.is_current(*parse_systemd_execstart(installed))
 
     def status(self) -> None:
         if not self.is_installed():

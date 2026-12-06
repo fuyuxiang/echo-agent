@@ -56,13 +56,13 @@ def agent_loop_factory(tmp_path, monkeypatch):
     - _probe_spy: 包一层计数的 probe_embed_provider，验证 local 免探针。
     """
 
-    def _make(embedding_backend="auto", provider_embeds=None):
+    def _make(embedding_backend="auto", provider_embeds=None, *, knowledge_enabled=False):
         config = load_config(overrides={"workspace": str(tmp_path)})
         config.memory.enabled = True
         config.memory.vector_enabled = True
         config.memory.embedding_backend = embedding_backend
         # 关掉无关子系统，缩小构造面（探测特性只关心 memory/embed 链路）。
-        config.knowledge.enabled = False
+        config.knowledge.enabled = knowledge_enabled
         config.planning.enabled = False
         config.multi_agent.enabled = False
         config.observability.otel_enabled = False
@@ -120,6 +120,28 @@ async def test_auto_probe_success_uses_provider(agent_loop_factory):
     assert loop._vector_index is not None
     assert loop._vector_index.dimensions == 3
     assert loop._embed_model_id.startswith(("magicmock", "openai"))  # provider 型
+
+
+@pytest.mark.asyncio
+async def test_started_prefetcher_preserves_knowledge_scope(agent_loop_factory, monkeypatch):
+    from echo_agent.knowledge.index import KnowledgeSearchResult
+
+    loop = agent_loop_factory(knowledge_enabled=True)
+    loop.config.memory.vector_enabled = False
+    loop.config.knowledge.max_results = 3
+    search = AsyncMock(return_value=[KnowledgeSearchResult(
+        citation_id="K1", path="reports.md", title="Reports", text="Report context", score=1, chunk_id="reports-1",
+    )])
+    monkeypatch.setattr(loop.knowledge, "search_async", search)
+
+    assert loop._prefetcher is None
+    await loop.start()
+    await loop._response_stage._prefetcher.prefetch("shared-session", "reports", "user-42", channel="weixin")
+
+    search.assert_awaited_once_with("reports", limit=3, user_id="user-42", channel="weixin")
+    entry = loop._get_retrieval_cache("shared-session")
+    assert entry.knowledge_user_id == "user-42"
+    assert "[K1] Reports (reports.md)\nReport context" in entry.knowledge_context
 
 
 @pytest.mark.asyncio

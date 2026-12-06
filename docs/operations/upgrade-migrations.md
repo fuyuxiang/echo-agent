@@ -19,6 +19,8 @@ echo-agent gateway status
 
 SQLite 表结构迁移由 `echo_agent/storage/sqlite.py` 在数据库连接初始化时自动执行。**`echo-agent migrate` 不是数据库表结构迁移命令。**启动失败时应先查看错误日志，再决定是否从升级前备份恢复。
 
+迁移到新机器或重建 Runtime 虚拟环境时，请在启动 Gateway 前检查保留的目录插件。依赖 `pydantic-settings` 的插件需要单独补装该包。参见[定位服务的 Python 环境并检查插件](../integrations/plugins/using-plugins.md#restore-directory-plugin-dependencies)。
+
 ## `migrate` 命令的用途
 
 当前 CLI 的 `migrate` 子命令处理 USER 记忆的归属键，以及旧 `MEMORY.*.md` 分片的导入：

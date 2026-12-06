@@ -17,7 +17,6 @@ Gateway 使用 `aiohttp`，命令行使用 `argparse`。数据存储使用 SQLit
 | 包 | 版本约束 |
 |---|---|
 | `pydantic` | `pydantic>=2.0` |
-| `pydantic-settings` | `pydantic-settings>=2.0` |
 | `cryptography` | `cryptography>=41.0` |
 | `regex` | `regex>=2024.11.6` |
 | `pyyaml` | `pyyaml>=6.0` |
@@ -43,6 +42,8 @@ Gateway 使用 `aiohttp`，命令行使用 `argparse`。数据存储使用 SQLit
 | `prompt-toolkit` | `prompt-toolkit>=3.0` |
 | `httpx` | `httpx>=0.23` |
 | `rich` | `rich>=13.5` |
+
+使用 `pydantic-settings` 的插件和下游包应在自己的包元数据中声明它。对于直接复制的目录插件，请将插件所需依赖安装到 Runtime 使用的 Python 环境。
 
 ## 可选依赖组
 

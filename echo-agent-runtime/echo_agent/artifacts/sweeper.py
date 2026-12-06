@@ -28,6 +28,8 @@ def _entry(
         return None
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict):
+            return None
         if (
             manifest.get("version") != 1
             or manifest.get("artifact_id") != artifact_dir.name

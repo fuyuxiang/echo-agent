@@ -1,0 +1,14 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "echo-agent-settings-probe"
+version = "1.0.0"
+dependencies = ["echo-agent>=0.3.0", "pydantic-settings>=2.0"]
+
+[project.entry-points."echo_agent.plugins"]
+settings-probe = "echo_settings_probe"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["echo_settings_probe.py"]

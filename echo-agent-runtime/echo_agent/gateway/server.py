@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Coroutine
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +35,7 @@ from echo_agent.bus.events import (
 )
 from echo_agent.bus.idempotency import (
     BoundedIdempotencyStore,
+    IdempotencyClaim,
     IDEMPOTENCY_FINGERPRINT_METADATA,
     IDEMPOTENCY_NAMESPACE_METADATA,
     canonical_operation_fingerprint,
@@ -66,6 +69,27 @@ from echo_agent.gateway.ws_dashboard import DashboardWebSocket
 from echo_agent.gateway.ws_session import normalize_platform, resolve_client_session_key
 from echo_agent.gateway.ws_delivery import ConnectionKey, GatewayDeliveryScopes, connection_key
 from echo_agent.session.manager import SessionManager
+
+
+@dataclass(frozen=True)
+class _HttpMessage:
+    platform: str
+    user_id: str
+    chat_id: str
+    text: str
+    media_urls: list[str]
+    wait: bool
+    is_group: bool
+    timeout_seconds: int
+    session_key: str
+    idempotency_key: str
+
+
+@dataclass(frozen=True)
+class _HttpMessageClaim:
+    claim: IdempotencyClaim
+    event_id: str
+    fingerprint: str
 
 
 class GatewayServer:
@@ -269,6 +293,19 @@ class GatewayServer:
             )
             if hasattr(result, "__await__"):
                 await result
+        except asyncio.CancelledError:
+            # The acceptance row may have committed even though this task has
+            # not reached publication. Remove it before releasing idempotency.
+            self._discard_turn_interrupt_admission(event)
+
+            async def rollback() -> None:
+                try:
+                    await self._bus.release_turn_acceptance(event.event_id, event.session_key)
+                except Exception as exc:
+                    logger.error("Releasing cancelled turn acceptance {} failed: {}", event.event_id, exc)
+
+            await self._finish_cancelled_message_cleanup(rollback())
+            raise
         except Exception as e:
             # Status observability must never become a message-ingestion outage.
             logger.warning("Turn acceptance ledger write failed: {}", e)
@@ -1019,6 +1056,81 @@ class GatewayServer:
             )
 
     @staticmethod
+    async def _finish_cancelled_message_cleanup(operation: Coroutine[Any, Any, None]) -> None:
+        """Settle a rollback before propagating request cancellation."""
+        cleanup = asyncio.create_task(operation)
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                continue
+        cleanup.result()
+
+    async def _prepare_durable_message_claim(
+        self, claim: IdempotencyClaim, *, event_id: str, fingerprint: str, session_key: str,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Resolve the durable record before handing a new claim to the publisher."""
+        reservation = asyncio.create_task(self._bus.claim_durable_idempotency(
+            event_id, namespace="gateway-message", fingerprint=fingerprint, session_key=session_key,
+        ))
+        release_task: asyncio.Task[None] | None = None
+
+        async def release_owned() -> None:
+            nonlocal release_task
+            if release_task is None:
+                release_task = asyncio.create_task(self._release_durable_claim(event_id))
+            # Join any release already started so cancellation cannot repeat a
+            # DELETE after a different server has acquired the same key.
+            await asyncio.shield(release_task)
+
+        try:
+            try:
+                durable_claim = await asyncio.shield(reservation)
+            except Exception as exc:
+                logger.error("Durable message idempotency claim failed: {}", exc)
+                return "unavailable", None
+            if durable_claim.get("outcome") != "new":
+                return durable_claim.get("outcome", "unavailable"), durable_claim.get("row")
+
+            # A turn can outlive its replay record. Check it before publishing
+            # a request for the same deterministic event ID again.
+            try:
+                turn = await self._bus.get_turn_run(event_id)
+            except Exception:
+                await release_owned()
+                if claim.entry is not None:
+                    await self._message_idempotency.abort(claim.entry)
+                raise
+            if turn is None or claim.entry is None:
+                return "new", None
+            if durable_fingerprint_conflicts(turn, namespace="gateway-message", fingerprint=fingerprint):
+                await release_owned()
+                return "turn_conflict", None
+            try:
+                await self._bus.sync_durable_idempotency(turn)
+            except Exception as exc:
+                logger.error("Durable message idempotency sync failed: {}", exc)
+                await release_owned()
+                return "unavailable", None
+            return "duplicate", turn
+        except asyncio.CancelledError:
+            # An insert can commit before the storage call returns. Wait for
+            # its ownership result before deciding whether this request may
+            # release it. Publication has not started in this phase.
+            async def abandon() -> None:
+                try:
+                    if (await reservation).get("outcome") == "new":
+                        await release_owned()
+                except Exception as exc:
+                    logger.error("Settling cancelled durable message claim failed: {}", exc)
+                finally:
+                    if claim.entry is not None:
+                        await self._message_idempotency.abort(claim.entry)
+
+            await self._finish_cancelled_message_cleanup(abandon())
+            raise
+
+    @staticmethod
     def _http_final_response(
         event_id: str,
         session_key: str,
@@ -1155,7 +1267,20 @@ class GatewayServer:
         return None
 
     async def _handle_message(self, request: web.Request) -> web.Response:
-        """处理 HTTP 消息请求：认证 → 限流 → 会话管理 → 事件分发。"""
+        """Authenticate, resolve a submission or replay, and dispatch new work."""
+        message = await self._read_http_message(request)
+        if isinstance(message, web.Response):
+            return message
+
+        admission = None
+        if message.idempotency_key:
+            admission = await self._claim_http_message(request, message)
+            if isinstance(admission, web.Response):
+                return admission
+
+        return await self._dispatch_http_message(message, admission)
+
+    async def _read_http_message(self, request: web.Request) -> _HttpMessage | web.Response:
         guard = self._require_api_token(request, action="message")
         if guard is not None:
             return guard
@@ -1243,216 +1368,183 @@ class GatewayServer:
             )
             return web.json_response({"error": "forbidden session_key"}, status=403)
 
-        claim = None
-        event_id = ""
-        operation_fingerprint = ""
-        durable_claimed = False
-        if idempotency_key:
-            principal = "anonymous"
-            if self._tokens_configured():
-                principal = self.auth.principal_for_token(self._request_token(request)) or "invalid"
-            scope = f"http\0{principal}\0{session_key}"
-            event_id = deterministic_event_id(
-                "gateway-message",
-                scope,
-                idempotency_key,
-            )
-            operation_fingerprint = self._idempotency_fingerprint(
-                {
-                    "platform": platform,
-                    "user_id": user_id,
-                    "chat_id": chat_id,
-                    "text": text,
-                    "media_urls": media_urls,
-                    "is_group": is_group,
-                    "session_key": session_key,
-                }
-            )
-            claim = await self._message_idempotency.claim(
-                namespace="gateway-message",
-                scope=scope,
-                key=idempotency_key,
-                fingerprint=operation_fingerprint,
-                event_id=event_id,
-                context={
-                    "session_key": session_key,
-                    "wait": wait,
-                    "transport": "http",
-                },
-            )
-            if claim.outcome == "conflict":
-                return web.json_response(
-                    {"error": "idempotency key was already used for a different request"},
-                    status=409,
-                )
-            if claim.outcome == "full":
-                return web.json_response(
-                    {"error": "idempotency store is full"},
-                    status=503,
-                )
-            if claim.outcome == "duplicate" and claim.entry is not None:
-                cached = claim.entry.response if wait else claim.entry.admission
-                if cached is not None:
-                    return web.json_response(cached.payload, status=cached.status)
-                # A duplicate that races the admitting request must observe that
-                # request's real admission result. Returning a speculative 200 here
-                # could claim success just before the original is rejected by rate
-                # limiting, pending-capacity checks, or the inbound bus.
-                try:
-                    waiter = (
-                        self._message_idempotency.wait(
-                            claim.entry,
-                            timeout=timeout_seconds,
-                        )
-                        if wait
-                        else self._message_idempotency.wait_admitted(
-                            claim.entry,
-                            timeout=timeout_seconds,
-                        )
-                    )
-                    cached = await waiter
-                    return web.json_response(cached.payload, status=cached.status)
-                except asyncio.TimeoutError:
-                    return web.json_response(
-                        {
-                            "error": "timeout",
-                            "event_id": event_id,
-                            "session_key": session_key,
-                        },
-                        status=504,
-                    )
+        return _HttpMessage(
+            platform=platform,
+            user_id=user_id,
+            chat_id=chat_id,
+            text=text,
+            media_urls=media_urls,
+            wait=wait,
+            is_group=is_group,
+            timeout_seconds=timeout_seconds,
+            session_key=session_key,
+            idempotency_key=idempotency_key,
+        )
 
+    async def _claim_http_message(
+        self, request: web.Request, message: _HttpMessage,
+    ) -> _HttpMessageClaim | web.Response:
+        """Acquire a claim or return the response for a replay or rejection."""
+        session_key = message.session_key
+        idempotency_key = message.idempotency_key
+        wait = message.wait
+        timeout_seconds = message.timeout_seconds
+        principal = "anonymous"
+        if self._tokens_configured():
+            principal = self.auth.principal_for_token(self._request_token(request)) or "invalid"
+        scope = f"http\0{principal}\0{session_key}"
+        event_id = deterministic_event_id(
+            "gateway-message",
+            scope,
+            idempotency_key,
+        )
+        operation_fingerprint = self._idempotency_fingerprint(
+            {
+                "platform": message.platform,
+                "user_id": message.user_id,
+                "chat_id": message.chat_id,
+                "text": message.text,
+                "media_urls": message.media_urls,
+                "is_group": message.is_group,
+                "session_key": session_key,
+            }
+        )
+        claim = await self._message_idempotency.claim(
+            namespace="gateway-message",
+            scope=scope,
+            key=idempotency_key,
+            fingerprint=operation_fingerprint,
+            event_id=event_id,
+            context={
+                "session_key": session_key,
+                "wait": wait,
+                "transport": "http",
+            },
+        )
+        if claim.outcome == "conflict":
+            return web.json_response(
+                {"error": "idempotency key was already used for a different request"},
+                status=409,
+            )
+        if claim.outcome == "full":
+            return web.json_response(
+                {"error": "idempotency store is full"},
+                status=503,
+            )
+        if claim.outcome == "duplicate" and claim.entry is not None:
+            cached = claim.entry.response if wait else claim.entry.admission
+            if cached is not None:
+                return web.json_response(cached.payload, status=cached.status)
+            # A duplicate that races the admitting request must observe that
+            # request's real admission result. Returning a speculative 200 here
+            # could claim success just before the original is rejected by rate
+            # limiting, pending-capacity checks, or the inbound bus.
             try:
-                durable_claim = await self._bus.claim_durable_idempotency(
-                    event_id,
-                    namespace="gateway-message",
-                    fingerprint=operation_fingerprint,
-                    session_key=session_key,
-                )
-            except Exception as e:
-                logger.error("Durable idempotency claim failed: {}", e)
-                if claim.entry is not None:
-                    await self._message_idempotency.abort(claim.entry)
-                return web.json_response(
-                    {"error": "durable idempotency storage unavailable"},
-                    status=503,
-                )
-            durable_outcome = durable_claim.get("outcome")
-            durable_record = durable_claim.get("row")
-            if durable_outcome == "full":
-                if claim.entry is not None:
-                    await self._message_idempotency.abort(claim.entry)
-                return web.json_response(
-                    {"error": "durable idempotency store is full"},
-                    status=503,
-                )
-            if durable_outcome == "conflict":
-                if claim.entry is not None:
-                    await self._message_idempotency.abort(claim.entry)
-                return web.json_response(
-                    {"error": "idempotency key was already used for a different request"},
-                    status=409,
-                )
-            if durable_outcome == "duplicate" and isinstance(durable_record, dict):
-                response_status, response_payload, terminal = self._http_turn_run_response(
-                    durable_record,
-                    event_id,
-                    session_key,
-                )
-                if terminal:
-                    await self._message_idempotency.complete(
+                waiter = (
+                    self._message_idempotency.wait(
                         claim.entry,
-                        status=response_status,
-                        payload=response_payload,
+                        timeout=timeout_seconds,
                     )
-                else:
-                    await self._message_idempotency.abort(
+                    if wait
+                    else self._message_idempotency.wait_admitted(
                         claim.entry,
-                        status=response_status,
-                        payload=response_payload,
+                        timeout=timeout_seconds,
                     )
-                return web.json_response(response_payload, status=response_status)
-            if durable_outcome != "new":
-                if claim.entry is not None:
-                    await self._message_idempotency.abort(claim.entry)
-                return web.json_response(
-                    {"error": "durable idempotency storage unavailable"},
-                    status=503,
                 )
-            durable_claimed = True
+                cached = await waiter
+                return web.json_response(cached.payload, status=cached.status)
+            except asyncio.TimeoutError:
+                return web.json_response(
+                    {
+                        "error": "timeout",
+                        "event_id": event_id,
+                        "session_key": session_key,
+                    },
+                    status=504,
+                )
 
-            # The process-local replay record may have expired or disappeared
-            # across restart while the durable turn ledger still knows this
-            # deterministic event ID. Never republish such a turn and then call
-            # the duplicate-claim skip an HTTP "accepted" response.
-            try:
-                durable_row = await self._bus.get_turn_run(event_id)
-            except Exception:
-                await self._bus.release_durable_idempotency(event_id)
-                durable_claimed = False
-                if claim.entry is not None:
-                    await self._message_idempotency.abort(claim.entry)
-                raise
-            if durable_row is not None and claim.entry is not None:
-                if durable_fingerprint_conflicts(
-                    durable_row,
-                    namespace="gateway-message",
-                    fingerprint=operation_fingerprint,
-                ):
-                    await self._release_durable_claim(event_id)
-                    durable_claimed = False
-                    await self._message_idempotency.abort(
-                        claim.entry,
-                        status=409,
-                        payload={
-                            "error": "idempotency key was already used for a different request",
-                        },
-                    )
-                    return web.json_response(
-                        {
-                            "error": "idempotency key was already used for a different request",
-                        },
-                        status=409,
-                    )
-                try:
-                    await self._bus.sync_durable_idempotency(durable_row)
-                except Exception as e:
-                    logger.error("Durable idempotency sync failed: {}", e)
-                    # Release the tombstone claimed just above. Without this it
-                    # stayed `pending` for the full TTL and every retry replayed
-                    # "pending" even after the turn had completed. The guarded
-                    # DELETE cannot remove a racing owner's terminal row.
-                    await self._release_durable_claim(event_id)
-                    durable_claimed = False
-                    await self._message_idempotency.abort(claim.entry)
-                    return web.json_response(
-                        {"error": "durable idempotency storage unavailable"},
-                        status=503,
-                    )
-                response_status, response_payload, terminal = self._http_turn_run_response(
-                    durable_row,
-                    event_id,
-                    session_key,
-                )
-                if terminal:
-                    await self._message_idempotency.complete(
-                        claim.entry,
-                        status=response_status,
-                        payload=response_payload,
-                    )
-                else:
-                    # Wake concurrent duplicates with the same live snapshot,
-                    # then remove it so a later retry re-reads durable progress.
-                    await self._message_idempotency.abort(
-                        claim.entry,
-                        status=response_status,
-                        payload=response_payload,
-                    )
-                return web.json_response(
-                    response_payload,
+        durable_outcome, durable_record = await self._prepare_durable_message_claim(
+            claim, event_id=event_id, fingerprint=operation_fingerprint, session_key=session_key,
+        )
+        if durable_outcome == "turn_conflict":
+            payload = {"error": "idempotency key was already used for a different request"}
+            await self._message_idempotency.abort(claim.entry, status=409, payload=payload)
+            return web.json_response(payload, status=409)
+        if durable_outcome == "full":
+            if claim.entry is not None:
+                await self._message_idempotency.abort(claim.entry)
+            return web.json_response(
+                {"error": "durable idempotency store is full"},
+                status=503,
+            )
+        if durable_outcome == "conflict":
+            if claim.entry is not None:
+                await self._message_idempotency.abort(claim.entry)
+            return web.json_response(
+                {"error": "idempotency key was already used for a different request"},
+                status=409,
+            )
+        if durable_outcome == "duplicate" and isinstance(durable_record, dict):
+            response_status, response_payload, terminal = self._http_turn_run_response(
+                durable_record,
+                event_id,
+                session_key,
+            )
+            if terminal:
+                await self._message_idempotency.complete(
+                    claim.entry,
                     status=response_status,
+                    payload=response_payload,
                 )
+            else:
+                await self._message_idempotency.abort(
+                    claim.entry,
+                    status=response_status,
+                    payload=response_payload,
+                )
+            return web.json_response(response_payload, status=response_status)
+        if durable_outcome != "new":
+            if claim.entry is not None:
+                await self._message_idempotency.abort(claim.entry)
+            return web.json_response(
+                {"error": "durable idempotency storage unavailable"},
+                status=503,
+            )
 
+        return _HttpMessageClaim(claim, event_id, operation_fingerprint)
+
+    async def _http_message_content(self, message: _HttpMessage) -> list[ContentBlock]:
+        platform, text, media_urls = message.platform, message.text, message.media_urls
+        content_blocks = [ContentBlock(type=ContentType.TEXT, text=text)]
+        if media_urls:
+            paths = await asyncio.gather(
+                *(self.media_cache.download(url, platform) for url in media_urls),
+                return_exceptions=True,
+            )
+            for url, path in zip(media_urls, paths):
+                if isinstance(path, Exception):
+                    logger.warning("Gateway media download failed for {}: {}", url, path)
+                    continue
+                if not path:
+                    continue
+                content_blocks.append(
+                    ContentBlock(
+                        type=self._infer_media_content_type(str(path), url),
+                        url=str(path),
+                    )
+                )
+        return content_blocks
+
+    async def _dispatch_http_message(
+        self, message: _HttpMessage, admission: _HttpMessageClaim | None,
+    ) -> web.Response:
+        """Own HTTP admission, response waiting and cancellation cleanup."""
+        platform, user_id, chat_id = message.platform, message.user_id, message.chat_id
+        session_key = message.session_key
+        claim = admission.claim if admission is not None else None
+        event_id = admission.event_id if admission is not None else ""
+        operation_fingerprint = admission.fingerprint if admission is not None else ""
+        durable_claimed = admission is not None
         published = False
         publish_outcome_unknown = False
         pending_event_id = ""
@@ -1478,32 +1570,14 @@ class GatewayServer:
                 session_key=session_key,
             )
 
-            content_blocks = [ContentBlock(type=ContentType.TEXT, text=text)]
-            if media_urls:
-                paths = await asyncio.gather(
-                    *(self.media_cache.download(url, platform) for url in media_urls),
-                    return_exceptions=True,
-                )
-                for url, path in zip(media_urls, paths):
-                    if isinstance(path, Exception):
-                        logger.warning("Gateway media download failed for {}: {}", url, path)
-                        continue
-                    if not path:
-                        continue
-                    content_blocks.append(
-                        ContentBlock(
-                            type=self._infer_media_content_type(str(path), url),
-                            url=str(path),
-                        )
-                    )
-
+            content_blocks = await self._http_message_content(message)
             event = InboundEvent(
                 channel=f"gateway:{platform}",
                 sender_id=user_id,
                 chat_id=chat_id,
                 content=content_blocks,
                 session_key_override=session_key,
-                is_group=is_group,
+                is_group=message.is_group,
                 metadata={
                     "gateway": True,
                     "platform": platform,
@@ -1516,7 +1590,7 @@ class GatewayServer:
                 event.metadata[IDEMPOTENCY_NAMESPACE_METADATA] = "gateway-message"
                 event.metadata[IDEMPOTENCY_FINGERPRINT_METADATA] = operation_fingerprint
             future: asyncio.Future[dict[str, Any]] | None = None
-            if wait:
+            if message.wait:
                 if len(self._pending_http) >= self._MAX_PENDING_HTTP:
                     if durable_claimed:
                         await self._release_durable_claim(event_id)
@@ -1597,7 +1671,7 @@ class GatewayServer:
 
             if future:
                 try:
-                    payload = await asyncio.wait_for(future, timeout=timeout_seconds)
+                    payload = await asyncio.wait_for(future, timeout=message.timeout_seconds)
                 except asyncio.TimeoutError:
                     return web.json_response(
                         {
@@ -1826,6 +1900,184 @@ class GatewayServer:
 
     # ── WebSocket handler ─────────────────────────────────────────────────
 
+    async def _claim_ws_message(
+        self, websocket: web.WebSocketResponse, *, scope: str, key: str,
+        event_id: str, operation_fingerprint: str, session_key: str,
+    ) -> IdempotencyClaim | None:
+        """Acquire a claim or send the frame for a replay or rejection."""
+        claim = await self._message_idempotency.claim(
+            namespace="gateway-message",
+            scope=scope,
+            key=key,
+            fingerprint=operation_fingerprint,
+            event_id=event_id,
+            context={
+                "session_key": session_key,
+                "wait": False,
+                "transport": "ws",
+            },
+        )
+        if claim.outcome == "conflict":
+            await websocket.send_json(
+                {
+                    "type": "error",
+                    "error": "idempotency key was already used for a different request",
+                }
+            )
+            return None
+        if claim.outcome == "full":
+            await websocket.send_json(
+                {
+                    "type": "error",
+                    "error": "idempotency store is full",
+                }
+            )
+            return None
+        if claim.outcome == "duplicate" and claim.entry is not None:
+            cached = claim.entry.admission
+            if cached is None:
+                try:
+                    cached = await self._message_idempotency.wait_admitted(
+                        claim.entry,
+                        timeout=30,
+                    )
+                except asyncio.TimeoutError:
+                    await websocket.send_json(
+                        {
+                            "type": "error",
+                            "error": "idempotency outcome pending",
+                            "event_id": event_id,
+                        }
+                    )
+                    return None
+            await websocket.send_json({"type": "error", **cached.payload})
+            return None
+
+        try:
+            durable_outcome, durable_record = await self._prepare_durable_message_claim(
+                claim, event_id=event_id, fingerprint=operation_fingerprint, session_key=session_key,
+            )
+        except Exception as exc:
+            logger.error("Durable WS turn lookup failed: {}", exc)
+            durable_outcome, durable_record = "unavailable", None
+        if durable_outcome == "turn_conflict":
+            payload = {"type": "error", "error": "idempotency key was already used for a different request"}
+            await self._message_idempotency.abort(claim.entry, status=409, payload=payload)
+            await websocket.send_json(payload)
+            return None
+        if durable_outcome == "full":
+            await self._message_idempotency.abort(claim.entry)
+            await websocket.send_json(
+                {
+                    "type": "error",
+                    "error": "durable idempotency store is full",
+                }
+            )
+            return None
+        if durable_outcome == "conflict":
+            await self._message_idempotency.abort(claim.entry)
+            await websocket.send_json(
+                {
+                    "type": "error",
+                    "error": "idempotency key was already used for a different request",
+                }
+            )
+            return None
+        if durable_outcome == "duplicate" and isinstance(durable_record, dict):
+            payload, terminal = self._ws_turn_run_payload(
+                durable_record,
+                event_id,
+            )
+            if terminal:
+                await self._message_idempotency.complete(
+                    claim.entry,
+                    status=200,
+                    payload=payload,
+                )
+            else:
+                await self._message_idempotency.abort(
+                    claim.entry,
+                    status=200,
+                    payload=payload,
+                )
+            await websocket.send_json(payload)
+            return None
+        if durable_outcome != "new":
+            await self._message_idempotency.abort(claim.entry)
+            await websocket.send_json(
+                {
+                    "type": "error",
+                    "error": "durable idempotency storage unavailable",
+                }
+            )
+            return None
+
+        return claim
+
+    async def _dispatch_ws_interrupt(
+        self, websocket: web.WebSocketResponse, data: dict[str, Any], *,
+        platform: str, user_id: str, chat_id: str, session_key: str,
+    ) -> None:
+        interrupt_event = InboundEvent.text_message(
+            channel=f"gateway:{platform}",
+            sender_id=user_id,
+            chat_id=chat_id,
+            text="/__interrupt__",
+            session_key_override=session_key,
+            is_control=True,
+        )
+        # The client echoes the target turn's event_id (learned
+        # from that turn's `accepted` frame). Stamp it so the
+        # loop only stops that turn — a stop frame delayed past
+        # the turn's end can't clip the next one. Absent for
+        # older clients → stop whatever is running.
+        target_id = data.get("event_id")
+        if target_id:
+            interrupt_event.metadata["_interrupt_target_event_id"] = str(target_id)
+        # Only ACK if the interrupt actually entered the bus. A full queue
+        # or a stopped bus returns False; claiming "accepted" then
+        # would tell the user the turn was stopped when the stop
+        # frame was silently dropped. Mirror the normal-send path.
+        if not await self._bus.publish_inbound(interrupt_event):
+            await websocket.send_json({"type": "error", "error": "server overloaded"})
+            return
+        await websocket.send_json({"type": "accepted"})
+
+    async def _finish_ws_session(
+        self, websocket: web.WebSocketResponse, delivery_key: ConnectionKey | None,
+        *, platform: str, user_id: str, chat_id: str, session_key: str,
+    ) -> None:
+        # Only drop the slot if it still holds *this* socket — when two
+        # connections collapse onto the same delivery_key, an earlier
+        # connection's teardown must not delete the later one's slot.
+        if delivery_key and self._ws_clients.get(delivery_key) is websocket:
+            del self._ws_clients[delivery_key]
+        # Escape valve: a disconnect (/quit, Ctrl+C, dropped socket) must wake
+        # any clarify blocked on this session so the agent does not stay parked
+        # in wait_for_answer until the 24h registry backstop. Route it through
+        # the bus as an internal control command that the loop intercepts
+        # before the session lock. Best-effort — never let this break teardown.
+        session_still_connected = any(
+            (key[1] if isinstance(key, tuple) else key) == session_key and not ws.closed
+            for key, ws in self._ws_clients.items()
+        )
+        if session_key and not session_still_connected:
+            try:
+                cancel_event = InboundEvent.text_message(
+                    channel=f"gateway:{platform}",
+                    sender_id=user_id,
+                    chat_id=chat_id,
+                    text="/__clarify_cancel__",
+                    session_key_override=session_key,
+                    # Trusted internal producer: bypass the rate limiter so a
+                    # user who just flooded the session can't get this escape
+                    # valve dropped, leaving the agent parked until the 24h backstop.
+                    is_control=True,
+                )
+                await self._bus.publish_inbound(cancel_event)
+            except Exception as e:
+                logger.warning("Clarify cancel on ws disconnect failed: {}", e)
+
     async def _handle_websocket(self, request: web.Request) -> web.StreamResponse:
         """处理 WebSocket 连接：Origin 闸门 → 认证握手 → 消息循环 → 事件分发。"""
         # Gate A: reject cross-site browser upgrades BEFORE prepare(). Once the
@@ -2014,197 +2266,17 @@ class GatewayServer:
                                         "chat_id": chat_id,
                                     }
                                 )
-                                claim = await self._message_idempotency.claim(
-                                    namespace="gateway-message",
+                                claim = await self._claim_ws_message(
+                                    websocket,
                                     scope=scope,
                                     key=idempotency_key,
-                                    fingerprint=operation_fingerprint,
                                     event_id=event_id,
-                                    context={
-                                        "session_key": session_key,
-                                        "wait": False,
-                                        "transport": "ws",
-                                    },
+                                    operation_fingerprint=operation_fingerprint,
+                                    session_key=session_key,
                                 )
-                                if claim.outcome == "conflict":
-                                    await websocket.send_json(
-                                        {
-                                            "type": "error",
-                                            "error": "idempotency key was already used for a different request",
-                                        }
-                                    )
-                                    continue
-                                if claim.outcome == "full":
-                                    await websocket.send_json(
-                                        {
-                                            "type": "error",
-                                            "error": "idempotency store is full",
-                                        }
-                                    )
-                                    continue
-                                if claim.outcome == "duplicate" and claim.entry is not None:
-                                    cached = claim.entry.admission
-                                    if cached is None:
-                                        try:
-                                            cached = await self._message_idempotency.wait_admitted(
-                                                claim.entry,
-                                                timeout=30,
-                                            )
-                                        except asyncio.TimeoutError:
-                                            await websocket.send_json(
-                                                {
-                                                    "type": "error",
-                                                    "error": "idempotency outcome pending",
-                                                    "event_id": event_id,
-                                                }
-                                            )
-                                            continue
-                                    await websocket.send_json(cached.payload)
-                                    continue
-
-                                try:
-                                    durable_claim = await self._bus.claim_durable_idempotency(
-                                        event_id,
-                                        namespace="gateway-message",
-                                        fingerprint=operation_fingerprint,
-                                        session_key=session_key,
-                                    )
-                                except Exception as e:
-                                    logger.error(
-                                        "Durable WS idempotency claim failed: {}",
-                                        e,
-                                    )
-                                    await self._message_idempotency.abort(claim.entry)
-                                    await websocket.send_json(
-                                        {
-                                            "type": "error",
-                                            "error": "durable idempotency storage unavailable",
-                                        }
-                                    )
-                                    continue
-                                durable_outcome = durable_claim.get("outcome")
-                                durable_record = durable_claim.get("row")
-                                if durable_outcome == "full":
-                                    await self._message_idempotency.abort(claim.entry)
-                                    await websocket.send_json(
-                                        {
-                                            "type": "error",
-                                            "error": "durable idempotency store is full",
-                                        }
-                                    )
-                                    continue
-                                if durable_outcome == "conflict":
-                                    await self._message_idempotency.abort(claim.entry)
-                                    await websocket.send_json(
-                                        {
-                                            "type": "error",
-                                            "error": "idempotency key was already used for a different request",
-                                        }
-                                    )
-                                    continue
-                                if durable_outcome == "duplicate" and isinstance(durable_record, dict):
-                                    payload, terminal = self._ws_turn_run_payload(
-                                        durable_record,
-                                        event_id,
-                                    )
-                                    if terminal:
-                                        await self._message_idempotency.complete(
-                                            claim.entry,
-                                            status=200,
-                                            payload=payload,
-                                        )
-                                    else:
-                                        await self._message_idempotency.abort(
-                                            claim.entry,
-                                            status=200,
-                                            payload=payload,
-                                        )
-                                    await websocket.send_json(payload)
-                                    continue
-                                if durable_outcome != "new":
-                                    await self._message_idempotency.abort(claim.entry)
-                                    await websocket.send_json(
-                                        {
-                                            "type": "error",
-                                            "error": "durable idempotency storage unavailable",
-                                        }
-                                    )
+                                if claim is None:
                                     continue
                                 durable_claimed = True
-
-                                try:
-                                    durable_row = await self._bus.get_turn_run(event_id)
-                                except Exception as e:
-                                    logger.error("Durable WS turn lookup failed: {}", e)
-                                    await self._release_durable_claim(event_id)
-                                    durable_claimed = False
-                                    await self._message_idempotency.abort(claim.entry)
-                                    await websocket.send_json(
-                                        {
-                                            "type": "error",
-                                            "error": "durable idempotency storage unavailable",
-                                        }
-                                    )
-                                    continue
-                                if durable_row is not None and claim.entry is not None:
-                                    if durable_fingerprint_conflicts(
-                                        durable_row,
-                                        namespace="gateway-message",
-                                        fingerprint=operation_fingerprint,
-                                    ):
-                                        await self._release_durable_claim(event_id)
-                                        durable_claimed = False
-                                        payload = {
-                                            "type": "error",
-                                            "error": "idempotency key was already used for a different request",
-                                        }
-                                        await self._message_idempotency.abort(
-                                            claim.entry,
-                                            status=409,
-                                            payload=payload,
-                                        )
-                                        await websocket.send_json(payload)
-                                        continue
-                                    try:
-                                        await self._bus.sync_durable_idempotency(durable_row)
-                                    except Exception as e:
-                                        # Mirrors the HTTP path: release the
-                                        # tombstone instead of pinning this key
-                                        # at `pending` for its whole TTL. This
-                                        # was also unguarded, so a storage error
-                                        # escaped into the socket read loop.
-                                        logger.error(
-                                            "Durable WS idempotency sync failed: {}",
-                                            e,
-                                        )
-                                        await self._release_durable_claim(event_id)
-                                        durable_claimed = False
-                                        await self._message_idempotency.abort(claim.entry)
-                                        await websocket.send_json(
-                                            {
-                                                "type": "error",
-                                                "error": "durable idempotency storage unavailable",
-                                            }
-                                        )
-                                        continue
-                                    payload, terminal = self._ws_turn_run_payload(
-                                        durable_row,
-                                        event_id,
-                                    )
-                                    if terminal:
-                                        await self._message_idempotency.complete(
-                                            claim.entry,
-                                            status=200,
-                                            payload=payload,
-                                        )
-                                    else:
-                                        await self._message_idempotency.abort(
-                                            claim.entry,
-                                            status=200,
-                                            payload=payload,
-                                        )
-                                    await websocket.send_json(payload)
-                                    continue
 
                             if not self.rate_limiter.acquire(platform, chat_id):
                                 if durable_claimed:
@@ -2320,30 +2392,10 @@ class GatewayServer:
                             if not session_key:
                                 await websocket.send_json({"type": "error", "error": "authenticate first"})
                                 continue
-                            interrupt_event = InboundEvent.text_message(
-                                channel=f"gateway:{platform}",
-                                sender_id=user_id,
-                                chat_id=chat_id,
-                                text="/__interrupt__",
-                                session_key_override=session_key,
-                                is_control=True,
+                            await self._dispatch_ws_interrupt(
+                                websocket, data, platform=platform, user_id=user_id,
+                                chat_id=chat_id, session_key=session_key,
                             )
-                            # The client echoes the target turn's event_id (learned
-                            # from that turn's `accepted` frame). Stamp it so the
-                            # loop only stops that turn — a stop frame delayed past
-                            # the turn's end can't clip the next one. Absent for
-                            # older clients → stop whatever is running.
-                            target_id = data.get("event_id")
-                            if target_id:
-                                interrupt_event.metadata["_interrupt_target_event_id"] = str(target_id)
-                            # Only ACK if the interrupt actually entered the bus. A full queue
-                            # or a stopped bus returns False; claiming "accepted" then
-                            # would tell the user the turn was stopped when the stop
-                            # frame was silently dropped. Mirror the normal-send path.
-                            if not await self._bus.publish_inbound(interrupt_event):
-                                await websocket.send_json({"type": "error", "error": "server overloaded"})
-                                continue
-                            await websocket.send_json({"type": "accepted"})
 
                         if msg_type == "ping":
                             await websocket.send_json({"type": "pong"})
@@ -2376,36 +2428,10 @@ class GatewayServer:
         except Exception as e:
             logger.error("WebSocket error: {}", e)
         finally:
-            # Only drop the slot if it still holds *this* socket — when two
-            # connections collapse onto the same delivery_key, an earlier
-            # connection's teardown must not delete the later one's slot.
-            if delivery_key and self._ws_clients.get(delivery_key) is websocket:
-                del self._ws_clients[delivery_key]
-            # Escape valve: a disconnect (/quit, Ctrl+C, dropped socket) must wake
-            # any clarify blocked on this session so the agent does not stay parked
-            # in wait_for_answer until the 24h registry backstop. Route it through
-            # the bus as an internal control command that the loop intercepts
-            # before the session lock. Best-effort — never let this break teardown.
-            session_still_connected = any(
-                (key[1] if isinstance(key, tuple) else key) == session_key and not ws.closed
-                for key, ws in self._ws_clients.items()
+            await self._finish_ws_session(
+                websocket, delivery_key, platform=platform, user_id=user_id,
+                chat_id=chat_id, session_key=session_key,
             )
-            if session_key and not session_still_connected:
-                try:
-                    cancel_event = InboundEvent.text_message(
-                        channel=f"gateway:{platform}",
-                        sender_id=user_id,
-                        chat_id=chat_id,
-                        text="/__clarify_cancel__",
-                        session_key_override=session_key,
-                        # Trusted internal producer: bypass the rate limiter so a
-                        # user who just flooded the session can't get this escape
-                        # valve dropped, leaving the agent parked until the 24h backstop.
-                        is_control=True,
-                    )
-                    await self._bus.publish_inbound(cancel_event)
-                except Exception as e:
-                    logger.warning("Clarify cancel on ws disconnect failed: {}", e)
 
         return websocket
 
