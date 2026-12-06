@@ -138,6 +138,39 @@ staged into `office/licenses/` in the app resources during the build; remaining
 MIT license metadata for `@pdf-lib/fontkit` is staged there from its published
 package manifest. Exact package versions are pinned in `pnpm-lock.yaml`.
 
+The Office worker's `glob`, `minimatch`, `@isaacs/nonrecursive-glob-match`,
+`minipass`, `path-scurry`, and `lru-cache` dependencies are distributed under the
+[Blue Oak Model License 1.0.0](https://blueoakcouncil.org/license/1.0.0).
+
+The following Office worker dependencies are distributed under the MIT license.
+
+- `balanced-match` and `brace-expansion`: Copyright Julian Gruber, with the
+  TypeScript ports Copyright Isaac Z. Schlueter.
+- `unzipper`: Copyright (c) 2012–2013 Near Infinity Corporation.
+- `bluebird`: Copyright (c) 2013–2018 Petka Antonov.
+- `fs-extra`: Copyright (c) 2011–2024 JP Richardson.
+- `jsonfile`: Copyright (c) 2012–2015 JP Richardson.
+- `universalify`: Copyright (c) 2017 Ryan Zimmerman.
+- `node-int64`: Copyright (c) 2014 Robert Kieffer.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## Noto Sans SC UI webfont
 
 - Source: https://github.com/google/fonts/tree/main/ofl/notosanssc

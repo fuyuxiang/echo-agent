@@ -12,6 +12,8 @@ await build({
   platform: "node",
   format: "esm",
   target: "node22",
+  // ExcelJS uses unzipper for local ZIP streams. Its separate S3 reader loads this optional SDK on demand.
+  external: ["@aws-sdk/client-s3"],
   sourcemap: false,
   legalComments: "eof",
   banner: { js: 'import { createRequire as __echoCreateRequire } from "node:module"; const require = __echoCreateRequire(import.meta.url);' },

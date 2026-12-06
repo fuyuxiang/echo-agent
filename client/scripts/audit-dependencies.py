@@ -16,16 +16,13 @@ import urllib.request
 ROOT = Path(__file__).resolve().parent.parent
 SEVERITIES = ("info", "low", "moderate", "high", "critical")
 LEGACY_MINIMATCH_INTEGRITIES = {
-    "3.1.5": "sha512-VgjWUsnnT6n+NUk6eZq77zeFdpW2LWDzP6zFGrCbHXiYNul5Dzqk2HHQ5uFH2DNW5Xbp8+jVzaeNt94ssEEl4w==",
     "5.1.9": "sha512-7o1wEA2RyMP7Iu7GNba9vc0RWWGACJOCZBJX2GJWip0ikV+wcOsgVuY9uE8CPiyQhkGFSlhuSkZPavN7u1c2Fw==",
 }
 
 
 def reviewed_npm_exception(name, version, advisory, integrities):
-    # The database range <11.0.1 also includes the old callable API. These
-    # exact artifacts have no firstPhasePreProcess/secondPhasePreProcess or
-    # optimizationLevel option, so the reported amplification cannot occur.
-    # Keep them for legacy glob/archiver consumers; modern branches are upgraded.
+    # readdir-glob still uses the old callable API. This exact artifact has no
+    # firstPhasePreProcess/secondPhasePreProcess or optimizationLevel option.
     expected = LEGACY_MINIMATCH_INTEGRITIES.get(version)
     if (name == "minimatch" and advisory == "GHSA-g3hv-75wg-m249"
             and expected and integrities == {expected}):

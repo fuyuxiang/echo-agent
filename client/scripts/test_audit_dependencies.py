@@ -26,13 +26,13 @@ def counts(total):
     return {"info": 0, "low": 0, "moderate": total, "high": 0, "critical": 0}
 
 
-def npm_fixture(version="3.1.5", identifier=MINIMATCH_ADVISORY):
+def npm_fixture(version="5.1.9", identifier=MINIMATCH_ADVISORY):
     advisory = {"title": "globparts amplification", "url": "https://github.com/advisories/" + identifier,
                 "severity": "moderate"}
     data = {"metadata": {"vulnerabilities": counts(3)}, "vulnerabilities": {
         "minimatch": {"via": [advisory], "nodes": ["node_modules/minimatch"]},
-        "glob": {"via": ["minimatch"], "nodes": ["node_modules/glob"]},
-        "archiver": {"via": ["glob"], "nodes": ["node_modules/archiver"]},
+        "readdir-glob": {"via": ["minimatch"], "nodes": ["node_modules/readdir-glob"]},
+        "archiver": {"via": ["readdir-glob"], "nodes": ["node_modules/archiver"]},
     }}
     packages = {"node_modules/minimatch": {"version": version,
                 "integrity": audit.LEGACY_MINIMATCH_INTEGRITIES.get(version)}}
@@ -61,21 +61,21 @@ class NpmAuditReviewTests(AuditTestCase):
                 self.assertIsNone(audit.reviewed_npm_exception("minimatch", version, MINIMATCH_ADVISORY, identities))
             self.assertIsNone(audit.reviewed_npm_exception("minimatch", version, "GHSA-another", {integrity}))
             self.assertIsNone(audit.reviewed_npm_exception("another-package", version, MINIMATCH_ADVISORY, {integrity}))
-        for version in ["3.1.4", "5.1.8", "9.0.9", "10.2.6", "11.0.0"]:
+        for version in ["3.1.5", "5.1.8", "9.0.9", "10.2.6", "11.0.0"]:
             self.assertIsNone(audit.reviewed_npm_exception("minimatch", version, MINIMATCH_ADVISORY, {"any"}))
 
     def test_pnpm_reports_advisory_versions_and_dependency_paths(self):
         data, packages = npm_fixture()
         advisory = data["vulnerabilities"]["minimatch"]["via"][0]
         advisory.update(module_name="minimatch", github_advisory_id=MINIMATCH_ADVISORY,
-                        findings=[{"version": "3.1.5", "paths": [".>exceljs>archiver>glob>minimatch"]}])
+                        findings=[{"version": "5.1.9", "paths": [".>exceljs>archiver>readdir-glob>minimatch"]}])
         data = {"metadata": {"vulnerabilities": counts(1)}, "advisories": {"123": advisory}}
         report = audit.npm_audit_report(data, packages)
         self.assertEqual(report["affected_packages"], [])
         self.assertEqual(report["not_affected"][0]["paths"], advisory["findings"][0]["paths"])
         advisory["github_advisory_id"] = "GHSA-new-finding"
         report = audit.npm_audit_report(data, packages)
-        self.assertEqual(report["affected_packages"], ["minimatch@3.1.5"])
+        self.assertEqual(report["affected_packages"], ["minimatch@5.1.9"])
         self.assertEqual(report["security"][0]["advisory"], "GHSA-new-finding")
 
     def test_npm_recomputes_parent_packages_and_preserves_review_evidence(self):
@@ -86,7 +86,7 @@ class NpmAuditReviewTests(AuditTestCase):
         self.assertEqual(report["reported_counts"], counts(3))
         packages["node_modules/minimatch"]["integrity"] = "changed"
         report = audit.npm_audit_report(data, packages)
-        self.assertEqual(report["affected_packages"], ["archiver", "glob", "minimatch"])
+        self.assertEqual(report["affected_packages"], ["archiver", "minimatch", "readdir-glob"])
         self.assertEqual(report["not_affected"], [])
 
     def test_modern_or_mixed_artifacts_and_other_advisories_remain_failures(self):
@@ -96,13 +96,13 @@ class NpmAuditReviewTests(AuditTestCase):
         data, packages = npm_fixture(identifier="GHSA-new-finding")
         self.assertEqual(len(audit.npm_audit_report(data, packages)["security"]), 1)
         data, packages = npm_fixture()
-        packages["node_modules/consumer/node_modules/minimatch"] = {"version": "3.1.5", "integrity": "changed"}
+        packages["node_modules/consumer/node_modules/minimatch"] = {"version": "5.1.9", "integrity": "changed"}
         self.assertEqual(len(audit.npm_audit_report(data, packages)["affected_packages"]), 3)
         data, packages = npm_fixture()
-        data["vulnerabilities"]["glob"]["via"].append({
+        data["vulnerabilities"]["readdir-glob"]["via"].append({
             "title": "another issue", "url": "https://github.com/advisories/GHSA-new-finding"})
         report = audit.npm_audit_report(data, packages)
-        self.assertEqual(report["affected_packages"], ["archiver", "glob"])
+        self.assertEqual(report["affected_packages"], ["archiver", "readdir-glob"])
         self.assertEqual(report["security"][0]["advisory"], "GHSA-new-finding")
 
     def test_incomplete_or_inconsistent_scans_never_pass(self):
@@ -113,7 +113,7 @@ class NpmAuditReviewTests(AuditTestCase):
                     {"metadata": {"vulnerabilities": counts(True)}, "vulnerabilities": {}},
                     {"metadata": {"vulnerabilities": counts(-1)}, "vulnerabilities": {}}]
         data, _ = npm_fixture()
-        data["vulnerabilities"]["glob"]["via"] = ["missing"]
+        data["vulnerabilities"]["readdir-glob"]["via"] = ["missing"]
         examples.append(data)
         examples.append({"metadata": {"vulnerabilities": counts(1)}, "vulnerabilities": {
             "cycle": {"via": ["cycle"], "nodes": ["node_modules/cycle"]}}})
@@ -126,16 +126,16 @@ class NpmAuditReviewTests(AuditTestCase):
     def test_pnpm_reads_integrity_from_packages_and_never_from_snapshots(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            integrity = audit.LEGACY_MINIMATCH_INTEGRITIES["3.1.5"]
+            integrity = audit.LEGACY_MINIMATCH_INTEGRITIES["5.1.9"]
             path = root / "pnpm-lock.yaml"
-            path.write_text(f"packages:\n  minimatch@3.1.5:\n    resolution: {{integrity: {integrity}}}\n\n"
-                            "snapshots:\n  minimatch@3.1.5:\n    dependencies: {}\n")
+            path.write_text(f"packages:\n  minimatch@5.1.9:\n    resolution: {{integrity: {integrity}}}\n\n"
+                            "snapshots:\n  minimatch@5.1.9:\n    dependencies: {}\n")
             with patch.object(audit, "ROOT", root):
                 packages = audit.npm_lock_packages("frontend")
-                self.assertEqual(packages["minimatch@3.1.5"]["integrity"], integrity)
+                self.assertEqual(packages["minimatch@5.1.9"]["integrity"], integrity)
                 self.assertEqual(audit.npm_lock_packages("frontend", path.read_text().replace("\n", "\r\n")), packages)
                 path.write_text(path.read_text().replace(f"integrity: {integrity}", "tarball: https://example.com/other.tgz"))
-                self.assertIsNone(audit.npm_lock_packages("frontend")["minimatch@3.1.5"]["integrity"])
+                self.assertIsNone(audit.npm_lock_packages("frontend")["minimatch@5.1.9"]["integrity"])
 
     def test_incomplete_audit_exits_with_error_and_writes_a_summary(self):
         with tempfile.TemporaryDirectory() as directory, patch("sys.argv", ["audit-dependencies.py", "--output", directory]), \
