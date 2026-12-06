@@ -1,33 +1,34 @@
-import {
-  forwardRef,
-  useImperativeHandle,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { forwardRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { FileText, Users } from "lucide-react";
 
 import { atTokenAtCursor } from "@/lib/at-commands";
+import { useAnchoredFloating } from "@/lib/use-anchored-floating";
+import { Button } from "./Button";
 
-interface AtMentionMenuProps {
-  /** Full textarea content (so we can re-derive the active token). */
-  text: string;
-  /** Caret position passed in by the parent on every onChange/onSelect. */
-  cursor: number;
-  /** Workspace-relative file paths (from `buildFileIndex`). */
+interface AtMentionResultsProps {
+  anchorRef: RefObject<HTMLElement>;
+  /** Workspace-relative file paths from the file index. */
   filePaths: string[];
+  loading?: boolean;
   members?: { id: string; name: string; role?: string }[];
-  /** Called with the chosen mention string and a replacement-friendly form. */
   onPick: (mention: string, replacement: string, memberId?: string) => void;
 }
 
+interface AtMentionMenuProps extends AtMentionResultsProps {
+  text: string;
+  cursor: number;
+}
+
+type MentionKeyEvent = Pick<KeyboardEvent, "key" | "preventDefault">
+  & Partial<Pick<KeyboardEvent, "altKey" | "ctrlKey" | "metaKey" | "shiftKey" | "repeat">>;
+
 export interface AtMentionHandle {
-  /** Returns true when the menu consumed the key event. */
-  handleKeyDown: (event: { key: string; preventDefault: () => void }) => boolean;
+  handleKeyDown: (event: MentionKeyEvent) => boolean;
 }
 
 interface Match {
+  key: string;
   kind: "file" | "member";
   memberId?: string;
   label: string;
@@ -36,152 +37,227 @@ interface Match {
   replacement: string;
 }
 
-const FILE_LIMIT = 8;
-const TOTAL_LIMIT = 12;
+const PAGE_SIZE = 8;
 
-function atMenuKeyHandler(
-  event: { key: string; preventDefault: () => void },
-  matchCount: number,
-  activeIdx: number,
-  setActiveIdx: (n: number) => void,
-  onPickActive: () => void,
-  onDismiss: () => void,
-): boolean {
-  if (matchCount === 0) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onDismiss();
-      return true;
-    }
-    return false;
+function isSubsequence(query: string, text: string): boolean {
+  let offset = 0;
+  for (const char of query) {
+    const index = text.indexOf(char, offset);
+    if (index === -1) return false;
+    offset = index + char.length;
   }
-  switch (event.key) {
-    case "ArrowDown":
-      event.preventDefault();
-      setActiveIdx((activeIdx + 1) % matchCount);
-      return true;
-    case "ArrowUp":
-      event.preventDefault();
-      setActiveIdx((activeIdx - 1 + matchCount) % matchCount);
-      return true;
-    case "Home":
-      event.preventDefault();
-      setActiveIdx(0);
-      return true;
-    case "End":
-      event.preventDefault();
-      setActiveIdx(matchCount - 1);
-      return true;
-    case "Enter":
-    case "Tab":
-      event.preventDefault();
-      onPickActive();
-      return true;
-    case "Escape":
-      event.preventDefault();
-      onDismiss();
-      return true;
-    default:
-      return false;
-  }
+  return true;
 }
 
-/**
- * Inline candidate picker for "@…" mentions in the Composer textarea. Renders
- * nothing when there is no active mention token; otherwise a small floating
- * list of up to `TOTAL_LIMIT` entries  that the
- * parent textarea can navigate via `handleKeyDown`.
- */
-export const AtMentionMenu = forwardRef<AtMentionHandle, AtMentionMenuProps>(
-  function AtMentionMenu(
-    { text, cursor, filePaths, members, onPick },
-    ref,
-  ) {
-    const [activeIdx, setActiveIdx] = useState(0);
+function fileMatchRank(path: string, name: string, query: string): number {
+  if (!query || name === query || path === query) return 0;
+  if (name.startsWith(query)) return 1;
+  if (name.includes(query)) return 2;
+  if (isSubsequence(query, name)) return 3;
+  if (path.includes(query)) return 4;
+  if (isSubsequence(query, path)) return 5;
+  return -1;
+}
 
-    const matches: Match[] = useMemo(() => {
-      const token = atTokenAtCursor(text, cursor);
-      if (!token) return [];
-      const q = token.query;
-      const fileHits: Match[] = filePaths
-        .filter((p) => !q || p.toLowerCase().includes(q))
-        .slice(0, FILE_LIMIT)
-        .map((p) => ({
-          kind: "file",
-          label: p,
-          mention: "@" + p,
-          replacement: p,
+function matchingFiles(filePaths: string[], query: string): Match[] {
+  const matches: Array<{ match: Match; rank: number }> = [];
+  for (const path of filePaths) {
+    const separator = path.lastIndexOf("/");
+    const name = path.slice(separator + 1);
+    const rank = fileMatchRank(path.toLowerCase(), name.toLowerCase(), query);
+    if (rank < 0) continue;
+    matches.push({
+      rank,
+      match: {
+        key: `file:${path}`,
+        kind: "file",
+        label: name,
+        hint: separator >= 0 ? path.slice(0, separator) : undefined,
+        mention: `@${path}`,
+        replacement: path,
+      },
+    });
+  }
+  return matches.sort((a, b) => a.rank - b.rank).map(({ match }) => match);
+}
+
+function retainShownOrder(shown: Match[], incoming: Match[]): Match[] {
+  const remaining = new Map(incoming.map((match) => [match.key, match]));
+  const retained: Match[] = [];
+  for (const { key } of shown) {
+    const match = remaining.get(key);
+    if (!match) continue;
+    retained.push(match);
+    remaining.delete(key);
+  }
+  return [...retained, ...remaining.values()];
+}
+
+const AtMentionResults = forwardRef<AtMentionHandle, AtMentionResultsProps & { query: string }>(
+  function AtMentionResults({ anchorRef, filePaths, loading = false, members, onPick, query }, ref) {
+    const ranked = useMemo(() => {
+      const people = (members ?? [])
+        .filter(({ name }) => !query || name.toLowerCase().includes(query))
+        .map(({ id, name, role }): Match => ({
+          kind: "member", key: `member:${id}`, memberId: id,
+          label: name, hint: role, mention: `@${name}`, replacement: id,
         }));
-      const memberHits: Match[] = (members ?? []).filter(m => !q || m.name.toLowerCase().includes(q)).slice(0, 8).map(m => ({ kind: "member", memberId: m.id, label: m.name, hint: m.role, mention: `@${m.name}`, replacement: m.id }));
-      return [...memberHits, ...fileHits].slice(0, TOTAL_LIMIT);
-    }, [text, cursor, filePaths, members]);
+      return [...people, ...matchingFiles(filePaths, query)];
+    }, [filePaths, members, query]);
+    const [results, setResults] = useState(() => ({
+      source: ranked, ordered: ranked, limit: PAGE_SIZE, activeKey: ranked[0]?.key,
+    }));
+    const [dismissed, setDismissed] = useState(false);
+    const popup = useRef<HTMLDivElement>(null);
+    const list = useRef<HTMLUListElement>(null);
+    const scrollToActive = useRef(false);
+    const { style } = useAnchoredFloating(anchorRef, popup, !dismissed, {
+      width: "anchor", maxHeight: 248, offset: 4,
+    });
 
-    const activeIdxRef = useRef(activeIdx);
-    activeIdxRef.current = activeIdx;
+    if (results.source !== ranked) {
+      // Keep rows already offered for this query in place when more files arrive.
+      const ordered = retainShownOrder(results.ordered.slice(0, results.limit), ranked);
+      setResults({ ...results, source: ranked, ordered, activeKey: results.activeKey ?? ordered[0]?.key });
+    }
 
-    useImperativeHandle(
-      ref,
-      () => ({
-        handleKeyDown: (event) =>
-          atMenuKeyHandler(
-            event,
-            matches.length,
-            activeIdxRef.current,
-            setActiveIdx,
-            () => {
-              const m = matches[activeIdxRef.current];
-              if (m) {
-                if (m.memberId) onPick(m.mention, m.replacement, m.memberId);
-                else onPick(m.mention, m.replacement);
-              }
-            },
-            () => setActiveIdx(0),
-          ),
-      }),
-      [matches, onPick],
-    );
+    const shown = results.ordered.slice(0, results.limit);
+    const remaining = results.ordered.length - shown.length;
+    const activeIndex = shown.findIndex((match) => match.key === results.activeKey);
+    const pick = (match: Match) => {
+      if (match.memberId) onPick(match.mention, match.replacement, match.memberId);
+      else onPick(match.mention, match.replacement);
+    };
 
-    if (matches.length === 0) return null;
+    useLayoutEffect(() => {
+      if (!scrollToActive.current) return;
+      scrollToActive.current = false;
+      const viewport = list.current;
+      const row = viewport?.querySelector('[aria-selected="true"]');
+      if (!viewport || !row) return;
+      const bounds = viewport.getBoundingClientRect();
+      const option = row.getBoundingClientRect();
+      if (option.top < bounds.top) viewport.scrollTop += option.top - bounds.top;
+      else if (option.bottom > bounds.bottom) viewport.scrollTop += option.bottom - bounds.bottom;
+    });
 
-    return (
-      <div
-        className="at-menu"
-        role="listbox"
-        aria-label={members?.length ? "选择成员或引用资料" : "引用工作区文件"}
-        data-testid="at-menu"
-      >
-        <div className="at-menu__header">{members?.length ? "成员 · 文件" : "引用工作区文件"}</div>
-        <ul className="at-menu__list">
-          {matches.map((m, idx) => {
-            const active = idx === activeIdx;
-            return (
-              <li key={`${m.kind}:${m.replacement}`}>
-                <button
-                  type="button"
-                  className={`at-menu__item${active ? " at-menu__item--active" : ""}`}
-                  role="option"
-                  aria-selected={active}
-                  data-testid="at-menu-item"
-                  data-kind={m.kind}
-                  onClick={() => { if (m.memberId) onPick(m.mention, m.replacement, m.memberId); else onPick(m.mention, m.replacement); }}
-                  onMouseEnter={() => setActiveIdx(idx)}
-                >
-                  {m.kind === "member" ? <Users size={12} aria-hidden /> : <FileText size={12} aria-hidden />}
-                  <span className="at-menu__label">{m.label}</span>
-                  {m.hint ? <span className="at-menu__hint">{m.hint}</span> : null}
-                  <span className="at-menu__kind">
-                    {m.kind === "member" ? "成员" : "文件"}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </div>
+    useImperativeHandle(ref, () => ({
+      handleKeyDown(event) {
+        if (dismissed) return false;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setDismissed(true);
+          return true;
+        }
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+
+        const active = shown[activeIndex];
+        if (event.key === "Enter" || (event.key === "Tab" && active)) {
+          event.preventDefault();
+          if (active && !event.repeat) pick(active);
+          return true;
+        }
+        if (shown.length === 0) return false;
+
+        let limit = results.limit;
+        let nextIndex: number;
+        switch (event.key) {
+          case "ArrowDown":
+            if (activeIndex === shown.length - 1 && remaining > 0) limit += PAGE_SIZE;
+            nextIndex = (activeIndex + 1) % Math.min(limit, results.ordered.length);
+            break;
+          case "ArrowUp":
+            nextIndex = activeIndex > 0 ? activeIndex - 1 : shown.length - 1;
+            break;
+          case "Home":
+            nextIndex = 0;
+            break;
+          case "End":
+            nextIndex = shown.length - 1;
+            break;
+          default:
+            return false;
+        }
+        event.preventDefault();
+        scrollToActive.current = true;
+        setResults({ ...results, limit, activeKey: results.ordered[nextIndex].key });
+        return true;
+      },
+    }));
+
+    if (dismissed) return null;
+
+    const hasMembers = Boolean(members?.length);
+    const title = hasMembers ? "成员 · 文件" : "引用工作区文件";
+    const empty = query
+      ? hasMembers ? "没有匹配的成员或文件" : "没有匹配的文件"
+      : hasMembers ? "没有可提及的成员或可引用的文件" : "没有可引用的工作区文件";
+    return createPortal(
+      <div className="at-menu" data-testid="at-menu" ref={popup} style={{ ...style, overflowY: "hidden" }}>
+        <div className="at-menu__header">
+          {title}
+          {!query && <span>{hasMembers ? "输入成员名、文件名或路径搜索" : "输入文件名或路径搜索"}</span>}
+        </div>
+        {shown.length > 0 && (
+          <ul
+            className="at-menu__list"
+            ref={list}
+            role="listbox"
+            aria-label={hasMembers ? "选择成员或引用资料" : title}
+          >
+            {shown.map((match) => {
+              const active = match.key === results.activeKey;
+              return (
+                <li key={match.key} role="presentation">
+                  <button
+                    type="button"
+                    className={`at-menu__item${active ? " at-menu__item--active" : ""}`}
+                    role="option"
+                    aria-selected={active}
+                    tabIndex={-1}
+                    data-testid="at-menu-item"
+                    data-kind={match.kind}
+                    title={match.kind === "file" ? match.replacement : undefined}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => pick(match)}
+                    onMouseMove={() => {
+                      if (!active) setResults((current) => ({ ...current, activeKey: match.key }));
+                    }}
+                  >
+                    {match.kind === "member" ? <Users size={14} aria-hidden /> : <FileText size={14} aria-hidden />}
+                    <span className="at-menu__label">{match.label}</span>
+                    {match.hint && <span className="at-menu__hint">{match.hint}</span>}
+                    <span className="at-menu__kind" aria-hidden="true">{match.kind === "member" ? "成员" : "文件"}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {(loading || shown.length === 0) && <div className="at-menu__status" role="status">
+          {loading ? "正在扫描工作区文件…" : empty}
+        </div>}
+        {remaining > 0 && <div className="at-menu__footer">
+          <Button
+            size="compact"
+            variant="ghost"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setResults((current) => ({ ...current, limit: current.limit + PAGE_SIZE }))}
+          >
+            显示更多（{remaining}）
+          </Button>
+        </div>}
+      </div>,
+      document.body,
     );
   },
 );
 
-export function AtMentionMenuEmpty(): ReactNode {
-  return null;
-}
+export const AtMentionMenu = forwardRef<AtMentionHandle, AtMentionMenuProps>(function AtMentionMenu(
+  { text, cursor, ...props },
+  ref,
+) {
+  const token = atTokenAtCursor(text, cursor);
+  if (!token) return null;
+  return <AtMentionResults key={`${token.start}:${token.value}`} ref={ref} query={token.query} {...props} />;
+});

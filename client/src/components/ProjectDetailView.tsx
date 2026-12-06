@@ -876,6 +876,7 @@ export function ProjectDetailView({
               onOpenOrganization={onOpenOrganization}
               onClientSlashCommand={onClientSlashCommand}
               filePaths={mentionCandidates.filePaths}
+              filePathsLoading={mentionCandidates.loading}
             />
             {(sendError || (!projectModelId && live.defaultModelId)) && (
               <div className="pd-composer-warning" role="alert">

@@ -9,6 +9,103 @@ const server = await createUiReviewServer(0);
 const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 const initialHint = "描述你的任务，/ 查找命令，@ 引用文件";
 const evidence = [];
+
+async function verifyHomeMentions(page, input, width, theme) {
+  // Recreate the recording: root files are selectable while nested paths
+  // that sort ahead of them are still being scanned.
+  const scan = await page.evaluateHandle(() => {
+    const transport = window.__TAURI_INTERNALS__;
+    const original = transport.invoke;
+    const workspace = "/review/EchoAgent";
+    const folder = "01-原始资料";
+    const rootFiles = ["README.md", "已落地.docx", ...Array.from({ length: 10 }, (_, index) => `root-${index}.md`)];
+    const nestedFiles = ["Report.md", ...Array.from({ length: 12 }, (_, index) => `原文-${index}.md`)];
+    const entry = (parent, name, kind = "file") => ({
+      name, kind, path: `${parent}/${name}`, size: 0, modifiedAt: 0, isLarge: false, isBinary: false,
+    });
+    let releaseRoot;
+    let releaseNested;
+    const rootReady = new Promise((resolve) => { releaseRoot = resolve; });
+    const nestedReady = new Promise((resolve) => { releaseNested = resolve; });
+    transport.invoke = async (command, args = {}) => {
+      if (command !== "list_dir") return original(command, args);
+      if (args.path === workspace) {
+        await rootReady;
+        return [entry(workspace, folder, "directory"), ...rootFiles.map((name) => entry(workspace, name))];
+      }
+      if (args.path === `${workspace}/${folder}`) {
+        await nestedReady;
+        return nestedFiles.map((name) => entry(args.path, name));
+      }
+      return [];
+    };
+    return { releaseRoot, releaseNested };
+  });
+
+  const menu = page.getByTestId("at-menu");
+  const list = menu.getByRole("listbox", { name: "引用工作区文件" });
+  const file = list.getByRole("option", { name: "已落地.docx", exact: true });
+  const filenames = () => list.locator(".at-menu__label").allTextContents();
+  const isUncovered = (locator) => locator.evaluate((element) => {
+    const { left, top, width, height } = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  });
+  await input.fill("@");
+  const loading = menu.getByRole("status").filter({ hasText: "正在扫描工作区文件" });
+  await loading.waitFor();
+  assert.ok(await isUncovered(loading), "Loading feedback must not be clipped by the workspace");
+  await input.press("Enter");
+  assert.equal(await input.inputValue(), "@", "Enter while loading must keep the draft");
+  await scan.evaluate(({ releaseRoot }) => releaseRoot());
+  await file.waitFor();
+  const before = await filenames();
+  assert.deepEqual(before.slice(0, 2), ["README.md", "已落地.docx"]);
+
+  const box = await list.boundingBox();
+  assert.ok(box && box.y >= 0 && box.x >= 0 && box.x + box.width <= width, "Mention results should fit the window");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 320);
+  await page.waitForFunction(() => document.querySelector(".at-menu__list").scrollTop > 0);
+  await page.mouse.wheel(0, -320);
+  await page.waitForFunction(() => document.querySelector(".at-menu__list").scrollTop === 0);
+  await file.hover();
+  assert.equal(await file.getAttribute("aria-selected"), "true");
+  await scan.evaluate(({ releaseNested }) => releaseNested());
+  await menu.getByRole("status").waitFor({ state: "detached" });
+  assert.deepEqual(await filenames(), before);
+  assert.equal(await list.evaluate((element) => element.scrollTop), 0);
+  assert.equal(await file.getAttribute("aria-selected"), "true");
+  assert.ok(await isUncovered(menu.getByText("输入文件名或路径搜索")), "The search hint must stay visible in narrow windows");
+  await menu.screenshot({ path: join(output, `home-${width}-${theme}-mentions.png`) });
+  await input.press("Enter");
+  assert.equal(await input.inputValue(), "@/review/EchoAgent/已落地.docx ");
+  await menu.waitFor({ state: "detached" });
+
+  await input.fill("@");
+  await menu.getByRole("button", { name: "显示更多（17）" }).waitFor();
+  await input.press("End");
+  await input.press("ArrowDown");
+  assert.equal(await list.getByRole("option").count(), 16);
+  const selectionIsInView = await list.getByRole("option", { selected: true }).evaluate((option) => {
+    const row = option.getBoundingClientRect();
+    const bounds = option.closest('[role="listbox"]').getBoundingClientRect();
+    return row.top >= bounds.top - 1 && row.bottom <= bounds.bottom + 1;
+  });
+  assert.ok(selectionIsInView, "Keyboard selection must scroll into the list's viewport");
+  await menu.getByRole("button", { name: "显示更多（9）" }).click();
+  assert.equal(await list.getByRole("option").count(), 24);
+
+  await input.fill("@rpt");
+  await list.getByRole("option", { name: "Report.md 01-原始资料", exact: true }).waitFor();
+  await input.press("Escape");
+  await menu.waitFor({ state: "detached" });
+  assert.equal(await input.inputValue(), "@rpt");
+  assert.ok(await input.evaluate((element) => element === document.activeElement));
+  await input.fill("@zzzz");
+  await menu.getByRole("status").filter({ hasText: "没有匹配的文件" }).waitFor();
+  await scan.dispose();
+}
+
 let browser;
 try {
   browser = await (await reviewChromium()).launch({
@@ -220,11 +317,18 @@ try {
       assert.equal(await input.inputValue(), "会话创建失败后保留的任务草稿");
       assert(await input.isDisabled());
     }
+    if ([1440, 1280, 360].includes(width)) {
+      await page.goto(`${url}&automaticWorkspace`, { waitUntil: "networkidle" });
+      await applyFont();
+      const collapse = page.getByRole("button", { name: "收起侧边栏", exact: true });
+      if (width === 360 && await collapse.isVisible()) await collapse.click();
+      await verifyHomeMentions(page, input, width, theme);
+    }
     assert.deepEqual(errors, []);
     await page.close();
   }
   writeFileSync(join(output, "review.json"), JSON.stringify(evidence, null, 2));
-  console.log(`Passed ${evidence.length} home layouts, attachment hints, duplicate filtering, draft restoration, removal/focus and pending submission recovery. Evidence: ${output}`);
+  console.log(`Passed ${evidence.length} home layouts, attachment and draft interactions, pending submission recovery and @ mention interactions in 3 layouts. Evidence: ${output}`);
 } finally {
   await browser?.close();
   await server.close();

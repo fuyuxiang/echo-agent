@@ -33,9 +33,11 @@ describe("composer draft lifecycle", () => {
   ])("uses the selected file even when the task directory is allocated at send time", async ({ automaticWorkspace, cwd, mention }) => {
     const onSend = vi.fn().mockResolvedValue(true);
     render(<Composer {...base} onSend={onSend} cwd={cwd} automaticWorkspace={automaticWorkspace} defaultWorkspaceCwd="/work/Shared files" filePaths={["report.md"]} />);
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "核对 @rep" } });
+    const input = screen.getByRole("textbox");
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "核对 @rep" } });
     fireEvent.click(await screen.findByRole("option", { name: /report.md/ }));
-    expect(screen.getByRole("textbox")).toHaveValue(`核对 ${mention}`);
+    expect(input).toHaveValue(`核对 ${mention}`);
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => expect(onSend).toHaveBeenCalledWith(`核对 ${mention.trimEnd()}`, []));
   });

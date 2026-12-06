@@ -124,6 +124,7 @@ export function Composer({
   disabled,
   sendDisabled = false,
   filePaths,
+  filePathsLoading,
   onSend,
   onCancel,
   onControl,
@@ -209,8 +210,9 @@ export function Composer({
   disabled?: boolean;
   /** Block execution while preserving an editable draft (e.g. a missing task directory). */
   sendDisabled?: boolean;
-  /** SP4: workspace-relative file paths to back the `@` candidate picker. */
+  /** Workspace-relative file paths supplied by the surrounding view. */
   filePaths?: string[];
+  filePathsLoading?: boolean;
   mentionMembers?: { id: string; name: string; role?: string }[];
   onMentionMember?: (memberId: string) => void;
   onSend: (text: string, attachments?: string[]) => boolean | void | Promise<boolean | void>;
@@ -1169,10 +1171,13 @@ export function Composer({
     }
   };
 
-  // Cursor tracking for slash-command autocomplete.
+  // Cursor tracking for command and mention autocomplete.
   const [cursorPos, setCursorPos] = useState(0);
+  const [mentionInputFocused, setMentionInputFocused] = useState(false);
+  const composerRef = useRef<HTMLElement>(null);
   const mentionCwd = cwd || projectWorkspaceDefault?.cwd || defaultWorkspaceCwd;
-  const mentionCandidates = useWorkspaceMentions(mentionCwd, !draftOnly && Boolean(atTokenAtCursor(text, cursorPos)) && filePaths === undefined);
+  const mentionsEnabled = mentionInputFocused && !draftOnly && canEditDraft && !awaitingQuestion && !disabled && !expandedDraft;
+  const mentionCandidates = useWorkspaceMentions(mentionCwd, mentionsEnabled && filePaths === undefined && Boolean(atTokenAtCursor(text, cursorPos)));
   const updateTextAndCaret = (next: string, cursor: number) => {
     const epoch = scopeEpochRef.current;
     updateText(next);
@@ -1262,6 +1267,7 @@ export function Composer({
     >
       {Object.keys(storageErrors).length > 0 && <div role="alert" className="composer-storage-error">本机保存失败，当前输入仍保留在窗口中。请先复制内容或到「设置 → 数据管理 → 本机数据」导出备份，再重试保存。{Object.values(storageErrors)[0]}</div>}
       <section
+        ref={composerRef}
         className={composerCls}
         onClick={(event) => {
           const target = event.target as Element;
@@ -1421,7 +1427,13 @@ export function Composer({
             dismissPrediction();
           }}
           onCompositionEnd={() => { composingRef.current = false; setComposing(false); }}
-          onBlur={() => { releaseHeldVoice(); composingRef.current = false; setComposing(false); }}
+          onFocus={() => setMentionInputFocused(true)}
+          onBlur={() => {
+            setMentionInputFocused(false);
+            releaseHeldVoice();
+            composingRef.current = false;
+            setComposing(false);
+          }}
           onClick={(e) =>
             setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? cursorPos)
           }
@@ -1467,10 +1479,10 @@ export function Composer({
               dismissPrediction();
               return;
             }
-            if (
-              !e.nativeEvent.isComposing
-              && atMenuRef.current?.handleKeyDown(e as unknown as KeyboardEvent)
-            ) return;
+            if (atMenuRef.current?.handleKeyDown(e)) {
+              if (e.key === "Escape") e.stopPropagation();
+              return;
+            }
             if (
               !e.nativeEvent.isComposing
               && slashCommandsRef.current?.handleKeyDown(e)
@@ -1567,12 +1579,14 @@ export function Composer({
             onPick={handleSlashPick}
           />
         )}
-        {/* SP4: @-mention autocomplete */}
-        {!draftOnly && <AtMentionMenu
+        {mentionsEnabled && <AtMentionMenu
+          key={JSON.stringify([draftKey, mentionCwd])}
           ref={atMenuRef}
+          anchorRef={composerRef}
           text={text}
           cursor={cursorPos}
           filePaths={filePaths ?? mentionCandidates.filePaths}
+          loading={filePaths === undefined ? mentionCandidates.loading : filePathsLoading}
           members={mentionMembers}
           onPick={(mention, relativePath, memberId) => {
             if (memberId) onMentionMember?.(memberId);

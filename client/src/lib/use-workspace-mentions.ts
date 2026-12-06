@@ -3,35 +3,50 @@ import { useEffect, useState } from "react";
 import { buildFileIndex } from "@/lib/file-index";
 import { isTauriAvailable } from "@/lib/tauri-kb-reader";
 
+export interface WorkspaceMentions {
+  filePaths: string[];
+  loading: boolean;
+}
+
+const EMPTY_MENTIONS: WorkspaceMentions = { filePaths: [], loading: false };
+const LOADING_MENTIONS: WorkspaceMentions = { filePaths: [], loading: true };
+
 /**
  * Load the bounded workspace candidates shared by every Composer surface.
  * Results are abandoned on cwd changes so a slow repository never leaks its
  * paths into the next workspace.
  */
-export function useWorkspaceMentions(cwd?: string, enabled = true): {
-  filePaths: string[];
-} {
-  const [indexedRoot, setIndexedRoot] = useState<string>();
-  const [filePaths, setFilePaths] = useState<string[]>([]);
+export function useWorkspaceMentions(cwd?: string, enabled = true): WorkspaceMentions {
+  const root = enabled && isTauriAvailable() ? cwd?.trim() : undefined;
+  const [index, setIndex] = useState<{ root: string; mentions: WorkspaceMentions }>();
 
   useEffect(() => {
-    const root = cwd?.trim() ?? "";
+    if (!root) {
+      setIndex(undefined);
+      return;
+    }
     const signal = { aborted: false };
-    setIndexedRoot(root);
-    setFilePaths([]);
-    if (!enabled || !root || !isTauriAvailable()) return () => { signal.aborted = true; };
+    setIndex({ root, mentions: LOADING_MENTIONS });
 
     void buildFileIndex(root, {
       signal,
-      onProgress: (paths) => {
-        if (!signal.aborted) setFilePaths(paths);
+      onProgress: (filePaths) => {
+        if (!signal.aborted) setIndex({ root, mentions: { filePaths, loading: true } });
       },
-    }).then((result) => {
-      if (!signal.aborted) setFilePaths(result.paths);
-    }).catch(() => undefined);
+    }).then(({ paths: filePaths }) => {
+      if (!signal.aborted) setIndex({ root, mentions: { filePaths, loading: false } });
+    }).catch(() => {
+      if (!signal.aborted) {
+        setIndex((current) => ({
+          root,
+          mentions: { filePaths: current?.mentions.filePaths ?? [], loading: false },
+        }));
+      }
+    });
 
     return () => { signal.aborted = true; };
-  }, [cwd, enabled]);
+  }, [root]);
 
-  return enabled && indexedRoot === (cwd?.trim() ?? "") ? { filePaths } : { filePaths: [] };
+  if (!root) return EMPTY_MENTIONS;
+  return index?.root === root ? index.mentions : LOADING_MENTIONS;
 }
