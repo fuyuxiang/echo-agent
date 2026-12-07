@@ -7,7 +7,7 @@
   border-radius: 8px;
   background: var(--echo-warning-soft, rgba(217, 119, 6, 0.08));
   color: var(--echo-color-text-warning-default, #b45309);
-  font-size: 11px;
+  font-size: var(--echo-caption-compact-size);
   line-height: 1.35;
   margin: 4px 8px 2px;
 }

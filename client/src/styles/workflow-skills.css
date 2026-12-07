@@ -20,7 +20,7 @@
   gap: 4px 8px;
   margin-block: 4px 8px;
   color: var(--echo-text-secondary);
-  font-size: 13px;
+  font-size: var(--echo-ui-text-size);
 }
 
 .workflow-learning-note .btn {
@@ -31,13 +31,13 @@
 .workflow-learning-settings > summary {
   cursor: pointer;
   color: var(--echo-text-secondary);
-  font-size: 13px;
+  font-size: var(--echo-ui-text-size);
 }
 
 .workflow-capture > span,
 .workflow-task-binding > span,
 .workflow-state {
-  font-size: 13px;
+  font-size: var(--echo-ui-text-size);
   color: var(--echo-text-secondary);
 }
 
@@ -64,7 +64,7 @@
 }
 
 .workflow-dialog .sk-import-head h2 {
-  font-size: 18px;
+  font-size: var(--echo-page-title-size);
   margin: 0;
   overflow-wrap: anywhere;
 }
@@ -94,7 +94,7 @@
 
 .workflow-location {
   color: var(--echo-text-secondary);
-  font-size: 13px;
+  font-size: var(--echo-ui-text-size);
 }
 
 .workflow-location span {
@@ -105,7 +105,7 @@
   display: grid;
   gap: 5px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--echo-ui-text-size);
   font-weight: 500;
 }
 
@@ -136,7 +136,7 @@
 
 .workflow-dialog__body summary {
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--echo-ui-text-size);
 }
 
 .workflow-dialog__body pre {
@@ -149,7 +149,7 @@
   background: var(--echo-surface-canvas);
   border: 1px solid var(--echo-border-default);
   border-radius: 8px;
-  font-size: 12px;
+  font-size: var(--echo-caption-size);
 }
 
 .workflow-compare {
@@ -161,7 +161,7 @@
 
 .workflow-compare strong,
 .workflow-report__summary {
-  font-size: 13px;
+  font-size: var(--echo-ui-text-size);
 }
 
 .workflow-cases,
@@ -219,7 +219,7 @@
   gap: 5px;
   max-width: 550px;
   margin-bottom: 8px;
-  font-size: 13px;
+  font-size: var(--echo-ui-text-size);
 }
 
 .workflow-workspace select {

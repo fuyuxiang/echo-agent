@@ -38,7 +38,7 @@
 .assistant-welcome h1 {
   margin: 0;
   color: var(--echo-text-strong);
-  font-size: clamp(1.7rem, 3.2vw, 2.6rem);
+  font-size: var(--echo-font-display-size);
   font-weight: 680;
   line-height: 1.25;
   text-wrap: balance;
@@ -46,11 +46,15 @@
 
 .assistant-welcome h1:focus { outline: none; }
 
+@container app-main (max-width: 760px) {
+  .assistant-welcome h1 { font-size: var(--echo-font-display-compact-size); }
+}
+
 .assistant-welcome__description {
   max-width: 23em;
   margin: 14px auto 0;
   color: var(--echo-text-medium);
-  font-size: 1.06rem;
+  font-size: var(--echo-body-size);
   line-height: 1.75;
   text-wrap: balance;
   word-break: keep-all;
@@ -61,12 +65,13 @@
   width: min(100%, 18rem);
   margin-top: clamp(22px, 4vh, 36px);
   border-radius: var(--echo-radius-full);
-  font-size: 1rem;
+  font-size: var(--echo-control-font-size);
 }
 
 .assistant-welcome__note {
   margin: 12px 0 0;
   color: var(--echo-text-medium);
+  font-size: var(--echo-caption-size);
   line-height: 1.6;
 }
 

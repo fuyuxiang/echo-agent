@@ -161,9 +161,5 @@ function Fixture() {
 }
 const style = document.createElement("style"); style.textContent = `html,body,#root{height:100%;margin:0} .meeting-review-shell{height:100%;display:flex;min-width:0} .meeting-review-sidebar{width:200px;flex-shrink:0;background:var(--echo-bg-secondary);padding:24px 18px;box-sizing:border-box;display:flex;flex-direction:column;gap:28px;border-right:1px solid var(--echo-border)} .meeting-review-feedback{pointer-events:none;position:fixed;right:12px;bottom:12px;padding:8px 12px;max-width:calc(100% - 24px);background:var(--echo-bg-secondary);color:var(--echo-text-primary);z-index:30;border:1px solid var(--echo-border);border-radius:8px} @media(max-width:700px){.meeting-review-sidebar{display:none}}`;
 document.head.append(style);
-if (query.get("windowChrome") === "1" && !query.has("font")) {
-  applyFontSize(DEFAULT_FONT_SIZE);
-} else {
-  document.documentElement.style.fontSize = `${query.get("font") ?? "14"}px`;
-}
+applyFontSize(Number(query.get("font") ?? DEFAULT_FONT_SIZE));
 createRoot(document.getElementById("root")!).render(<ThemeProvider><Fixture /></ThemeProvider>);

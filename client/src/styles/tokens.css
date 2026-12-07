@@ -563,35 +563,25 @@ body {
   --echo-task-filter-selected-bg-active: color-mix(in srgb, var(--echo-task-filter-selected-bg), var(--echo-task-filter-text) 6%);
 }
 
-/* EchoAgent foundation tokens. Maintained directly in this CSS file. */
-/* EchoAgent Typography */
+/* Desktop typography. Use rem so each role follows the text-size preference. */
 :root {
   --echo-font-code-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --echo-font-mono: var(--echo-font-code-family);
   --echo-font-display-size: 2rem;
+  --echo-font-display-compact-size: 1.5rem;
   --echo-font-display-line-height: 1.3;
   --echo-font-display-weight: 700;
-  --echo-font-h1-size: 24px;
-  --echo-font-h1-line-height: 32px;
-  --echo-font-h1-weight: 600;
-  --echo-font-h2-size: 20px;
-  --echo-font-h2-line-height: 28px;
-  --echo-font-h2-weight: 600;
-  --echo-font-h3-size: 16px;
-  --echo-font-h3-line-height: 24px;
-  --echo-font-h3-weight: 600;
-  --echo-font-body-size: 14px;
-  --echo-font-body-line-height: 22px;
-  --echo-font-body-weight: 400;
-  --echo-font-body-strong-size: 14px;
-  --echo-font-body-strong-line-height: 22px;
-  --echo-font-body-strong-weight: 600;
-  --echo-font-caption-size: 12px;
-  --echo-font-caption-line-height: 18px;
-  --echo-font-caption-weight: 400;
-  --echo-font-code-size: 13px;
-  --echo-font-code-line-height: 20px;
-  --echo-font-code-weight: 400;
+  --echo-page-title-size: 1.125rem;
+  --echo-page-title-weight: 600;
+  --echo-page-title-line-height: 1.4;
+  --echo-content-title-size: 1rem;
+  --echo-reading-size: .9375rem;
+  --echo-body-size: .875rem;
+  --echo-ui-text-size: .8125rem;
+  --echo-caption-size: .75rem;
+  --echo-caption-compact-size: .6875rem;
+  --echo-control-font-size: var(--echo-ui-text-size);
+  --echo-line-height: 1.6;
 }
 
 /* EchoAgent foundation tokens. Maintained directly in this CSS file. */
@@ -686,27 +676,19 @@ body {
   --echo-resource-icon-size: 36px;
   --echo-resource-row-min-height: 88px;
   --echo-resource-template-min-height: 104px;
-  --echo-resource-title-size: .875rem;
-  --echo-resource-description-size: .8125rem;
-  --echo-resource-meta-size: .75rem;
+  --echo-resource-title-size: var(--echo-body-size);
+  --echo-resource-description-size: var(--echo-ui-text-size);
+  --echo-resource-meta-size: var(--echo-caption-size);
   --echo-radius-dialog: 16px;
-  --echo-control-font-size: .8125rem;
   --echo-control-line-height: 1.5;
   --echo-control-gap: 6px;
   --echo-page-gutter: 32px;
   --echo-page-width: 1120px;
-  --echo-page-title-size: 1.5rem;
-  --echo-page-title-weight: 600;
-  --echo-page-title-line-height: 1.4;
   --echo-section-gap: 24px;
   --echo-page-top: 32px;
   --echo-header-height: 56px;
   --echo-reading-width: 808px;
   --echo-home-width: 760px;
-  --echo-content-title-size: .9375rem;
-  --echo-body-size: .875rem;
-  --echo-caption-size: .75rem;
-  --echo-line-height: 1.6;
   /* Compatibility: brand and primary share the same product action palette. */
   --echo-button-brand-bg: var(--echo-button-primary-bg);
   --echo-button-brand-bg-hover: var(--echo-button-primary-bg-hover);

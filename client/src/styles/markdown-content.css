@@ -151,7 +151,7 @@
   overflow-x: auto;
   scrollbar-width: thin;
   font-family: var(--echo-font-code-family, ui-monospace, "Cascadia Code", Menlo, Consolas, monospace);
-  font-size: 0.8125rem;
+  font-size: var(--echo-ui-text-size, .8125rem);
   line-height: 1.6;
 }
 
@@ -182,7 +182,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   line-height: 22px;
-  font-size: 0.875rem;
+  font-size: var(--echo-body-size, .875rem);
   font-weight: 400 !important;
   color: var(--md-code-title);
 }
@@ -236,7 +236,7 @@
   color: var(--echo-status-success, #28b894);
 }
 .md-code-action-label {
-  font-size: 0.75rem;
+  font-size: var(--echo-caption-size, .75rem);
   font-weight: 400;
   line-height: 20px;
   white-space: nowrap;
@@ -252,7 +252,7 @@
   background-color: transparent;
   padding: 12px 16px !important;
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: var(--echo-ui-text-size, .8125rem);
   line-height: 1.6;
   font-family: var(--echo-font-code-family, ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, "DejaVu Sans Mono", monospace);
   overflow-x: auto;
@@ -265,7 +265,7 @@
   gap: 4px;
 }
 .md-mermaid-pending {
-  font-size: 0.75rem;
+  font-size: var(--echo-caption-size, .75rem);
   color: var(--echo-text-weak);
   padding: 0 6px;
 }
@@ -273,13 +273,13 @@
   padding: 24px 16px;
   text-align: center;
   color: var(--echo-text-weak);
-  font-size: 0.8125rem;
+  font-size: var(--echo-ui-text-size, .8125rem);
 }
 .md-mermaid-download-status {
   overflow: hidden;
   padding: 4px 16px;
   color: var(--echo-text-secondary);
-  font-size: 0.75rem;
+  font-size: var(--echo-caption-size, .75rem);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -377,7 +377,7 @@
 .md-image-preview__scale {
   min-width: 62px;
   text-align: center;
-  font-size: 0.75rem;
+  font-size: var(--echo-caption-size, .75rem);
   font-variant-numeric: tabular-nums;
 }
 .md-image-preview__stage {
@@ -403,7 +403,7 @@
   gap: 4px 16px;
   padding: 6px 16px;
   color: var(--echo-text-medium);
-  font-size: 0.6875rem;
+  font-size: var(--echo-caption-compact-size, .6875rem);
   border-top: 1px solid var(--echo-border-default);
 }
 .md-image-preview__canvas {
@@ -440,7 +440,7 @@
 .md-latex-error {
   margin-top: 8px;
   color: var(--echo-status-error, #e74856);
-  font-size: 0.75rem;
+  font-size: var(--echo-caption-size, .75rem);
   font-family: var(--echo-font-family, inherit);
   white-space: pre-wrap;
 }
@@ -454,7 +454,7 @@
   word-break: break-word;
   padding: 8px;
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: var(--echo-ui-text-size, .8125rem);
   font-family: var(--echo-font-code-family, monospace);
   color: var(--echo-text-medium);
 }

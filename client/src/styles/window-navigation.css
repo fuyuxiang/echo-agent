@@ -85,7 +85,7 @@
 
 .window-sidebar-navigation .window-sidebar-brand {
   margin-inline-start: 6px;
-  font-size: min(1rem, 15px);
+  font-size: var(--echo-reading-size);
   user-select: none;
   -webkit-app-region: drag;
 }
@@ -133,7 +133,7 @@
   background: var(--echo-surface-canvas);
   color: var(--echo-text-medium);
   font: inherit;
-  font-size: .875rem;
+  font-size: var(--echo-body-size);
   text-align: start;
   cursor: pointer;
 }

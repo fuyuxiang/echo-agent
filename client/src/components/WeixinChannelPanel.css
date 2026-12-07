@@ -1,9 +1,9 @@
 .weixin-channel { display: grid; gap: 16px; max-width: 680px; }
-.weixin-channel__intro h3 { margin: 0; color: var(--echo-text-strong); font-size: 16px; font-weight: 650; }
+.weixin-channel__intro h3 { margin: 0; color: var(--echo-text-strong); font-size: var(--echo-content-title-size); font-weight: 650; }
 .weixin-channel__intro p, .weixin-channel__card p { color: var(--echo-text-medium); line-height: 1.55; margin: 7px 0 12px; }
 .weixin-channel__intro p { margin-bottom: 0; }
 .weixin-channel__card { border: 1px solid var(--echo-border-default); border-radius: 12px; padding: 18px; }
-.weixin-channel__card h3 { font-size: 15px; margin: 0 0 8px; }
+.weixin-channel__card h3 { font-size: var(--echo-content-title-size); margin: 0 0 8px; }
 .weixin-channel__card-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .weixin-channel__card-header h3 { margin: 0; }
 .weixin-channel__recovery { display: flex; gap: 8px; margin-top: 12px; }
@@ -13,16 +13,16 @@
 .weixin-channel__workspace-access { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; cursor: pointer; }
 .weixin-channel__workspace-access span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .weixin-channel__workspace small { flex-shrink: 0; color: var(--echo-text-medium); }
-.weixin-channel__workspace-default { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: var(--echo-text-medium); font-size: 12px; cursor: pointer; }
+.weixin-channel__workspace-default { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: var(--echo-text-medium); font-size: var(--echo-caption-size); cursor: pointer; }
 .weixin-channel__workspace-default:has(input:disabled) { opacity: .45; cursor: default; }
 .weixin-channel__workspace input { accent-color: var(--echo-brand); }
 .weixin-channel__shared { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--echo-border-default); }
 .weixin-channel__shared > div { min-width: 0; }
 .weixin-channel__shared strong, .weixin-channel__shared small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .weixin-channel__shared small { color: var(--echo-text-medium); margin-top: 3px; }
-.weixin-channel__commands { display: grid; grid-template-columns: max-content 1fr; gap: 7px 18px; font-size: 13px; }
+.weixin-channel__commands { display: grid; grid-template-columns: max-content 1fr; gap: 7px 18px; font-size: var(--echo-ui-text-size); }
 .weixin-channel__commands span:nth-child(odd) { font-weight: 600; }
-.weixin-channel__guide summary { color: var(--echo-text-strong); font-size: 15px; font-weight: 600; cursor: pointer; }
+.weixin-channel__guide summary { color: var(--echo-text-strong); font-size: var(--echo-content-title-size); font-weight: 600; cursor: pointer; }
 .weixin-channel__guide[open] summary { margin-bottom: 16px; }
 .weixin-channel__shared button { flex-shrink: 0; }
 .weixin-channel__disconnect { justify-self: start; }

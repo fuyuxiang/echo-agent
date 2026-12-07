@@ -10,11 +10,46 @@
  */
 @import "./tokens.css";
 
-/* All authored typography uses rem, preserving the original 13px default
- * while letting the Settings preference scale text across every view. */
 body {
-  font-size: 0.8125rem;
+  font-size: var(--echo-ui-text-size);
   font-family: var(--echo-font-family);
+}
+
+.echo-startup-error {
+  max-width: 720px;
+  height: 100%;
+  margin-inline: auto;
+  padding: clamp(20px, 5vw, 48px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: var(--echo-body-size);
+  line-height: var(--echo-line-height);
+}
+
+.echo-startup-error h1 {
+  margin-block: 0;
+  line-height: var(--echo-page-title-line-height);
+}
+
+.echo-startup-error h1:focus { outline: none; }
+.echo-startup-error__hint { color: var(--echo-text-medium); }
+
+/* Plain headings in application panels use the same scale as PageHeading.
+ * Document and generated content keep their own relative heading hierarchy. */
+:where(h1):not(:where(.markdown-body *, .document-paper *, .office-workbench *)) {
+  font-size: var(--echo-page-title-size);
+}
+
+:where(h2, h3):not(:where(.markdown-body *, .document-paper *, .office-workbench *)) {
+  font-size: var(--echo-content-title-size);
+}
+
+:where(h4, h5, h6):not(:where(.markdown-body *, .document-paper *, .office-workbench *)) {
+  font-size: var(--echo-body-size);
+}
+
+:where(button, input, select, textarea) {
+  font-size: inherit;
 }
 
 /* Foundation Icon base (ported from EchoAgent agent-ui). */

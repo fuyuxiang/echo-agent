@@ -38,9 +38,7 @@ function formatTokens(value: number): string {
 }
 
 /**
- * Narrow columns (the 14-day trend is ~50px wide) cannot fit a grouped
- * 7-9 digit token count, so abbreviate there and keep the exact value in the
- * surrounding tooltip.
+ * Abbreviate the chart labels for scanning. The tooltip shows the exact count.
  */
 function formatTokensCompact(value: number): string {
   if (value < 1000) return String(value);
@@ -270,7 +268,7 @@ export function UsageQuotaPanel() {
 
       <div className="quota-panel__section">
         <h3>14 天趋势</h3>
-        <div className="quota-panel__trend" aria-label="近 14 天 Token 趋势">
+        <div className="quota-panel__trend" role="region" aria-label="近 14 天 Token 趋势" tabIndex={0}>
           {trendKeys.map((date) => {
             const value = trendSummary.byDate[date]?.tokens ?? 0;
             return (

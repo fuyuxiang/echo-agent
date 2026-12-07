@@ -16,7 +16,7 @@
   max-width: 640px;
   margin: 8px 0 0;
   color: var(--echo-text-medium);
-  font-size: var(--echo-control-font-size);
+  font-size: var(--echo-body-size);
   line-height: var(--echo-line-height);
 }
 .page-toolbar__navigation {
@@ -71,7 +71,7 @@
 }
 .org-connection-error details {
   margin-top: 6px;
-  font-size: 0.75rem;
+  font-size: var(--echo-caption-size);
 }
 .org-connection-error summary {
   cursor: pointer;
@@ -79,14 +79,14 @@
 .org-connection-error pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 0.75rem;
+  font-size: var(--echo-caption-size);
   max-height: 160px;
   overflow-y: auto;
 }
 .org-workspace-status {
   margin: 12px 0;
   color: var(--echo-text-medium);
-  font-size: 0.8125rem;
+  font-size: var(--echo-ui-text-size);
 }
 @container capability-page (max-width: 520px) {
   .capability-page__header--illustrated:has(> .page-toolbar__navigation) {

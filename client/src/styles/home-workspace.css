@@ -25,7 +25,7 @@
 }
 
 .home__title {
-  font-size: clamp(1.75rem, 3.6cqi, var(--echo-font-display-size));
+  font-size: var(--echo-font-display-size);
   font-weight: 600;
   line-height: 1.35;
   letter-spacing: -0.025em;
@@ -105,7 +105,7 @@
   gap: 4px 12px;
   flex-wrap: wrap;
   color: var(--echo-text-medium);
-  font-size: .875rem;
+  font-size: var(--echo-body-size);
   line-height: 1.55;
   overflow-wrap: anywhere;
   cursor: inherit;
@@ -129,7 +129,7 @@
 .composer-primary-tools .model-selector { min-width: 0; }
 .composer-primary-tools .model-selector__trigger { max-width: 100%; min-width: 0; }
 .composer-primary-tools .model-selector__label { max-width: 10rem; }
-.echo-composer__model-summary { color: var(--echo-text-medium); padding-inline: 4px; font-size: .75rem; }
+.echo-composer__model-summary { color: var(--echo-text-medium); padding-inline: 4px; font-size: var(--echo-caption-size); }
 .echo-composer__send {
   flex: 0 0 36px;
   width: 36px;
@@ -159,7 +159,7 @@
   .home { padding-block: 24px; }
 }
 
-.workspace-picker__error { max-width: 360px; padding: 8px 12px; color: var(--echo-status-error); white-space: normal; overflow-wrap: anywhere; font-size: 0.75rem; }
+.workspace-picker__error { max-width: 360px; padding: 8px 12px; color: var(--echo-status-error); white-space: normal; overflow-wrap: anywhere; font-size: var(--echo-caption-size); }
 
 /* 拖拽图片时的全卡片覆盖提示。Tauri onDragDropEvent 在 enter/over 期间触发,
    半透明遮罩 + 居中文案给用户一个明确的释放目标。
@@ -180,7 +180,7 @@
   background: var(--echo-brand-soft);
   border: 1.5px dashed color-mix(in srgb, var(--echo-brand) 65%, transparent);
   color: var(--echo-brand);
-  font-size: 0.875rem;
+  font-size: var(--echo-body-size);
   font-weight: 600;
   letter-spacing: 0;
   pointer-events: none;
@@ -194,12 +194,12 @@
 }
 
 .echo-composer__dropzone-title {
-  font-size: 0.9375rem;
+  font-size: var(--echo-reading-size);
   font-weight: 700;
 }
 
 .echo-composer__dropzone-hint {
-  font-size: 0.75rem;
+  font-size: var(--echo-caption-size);
   font-weight: 500;
   opacity: 0.85;
   letter-spacing: 0.2px;

@@ -31,6 +31,10 @@ function assertNoErrors() {
     `Production startup reported errors: ${JSON.stringify(report)}`);
 }
 
+function assertFontSize(actual, expected, label) {
+  assert.ok(Math.abs(parseFloat(actual) - expected) < 0.02, `${label}: expected ${expected}px, got ${actual}`);
+}
+
 try {
   const root = await realpath(resolve(process.argv[2] || "dist"));
   report.dist = root;
@@ -116,11 +120,19 @@ try {
   await page.waitForLoadState("networkidle", { timeout: 10000 });
   assertNoErrors();
   // Hold the real built JavaScript while the actual HTML/CSS paints. This
-  // distinguishes pre-React theme initialization from a later provider fix.
+  // Checks the saved appearance before the theme provider and bootstrap run.
   report.themeStartup = [];
-  for (const [preference, system, expected] of [["light", "dark", "light"], ["dark", "light", "dark"], ["system", "light", "light"], ["system", "dark", "dark"]]) {
+  for (const [preference, system, expected, savedFont, size] of [
+    ["light", "dark", "light", "11", 11],
+    ["dark", "light", "dark", "18", 18],
+    ["system", "light", "light", "21", 13],
+    ["system", "dark", "dark", null, 13],
+  ]) {
     const themed = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: system });
-    await themed.addInitScript(preference => localStorage.setItem("echoagent.theme", preference), preference);
+    await themed.addInitScript(({ preference, savedFont }) => {
+      localStorage.setItem("echoagent.theme", preference);
+      if (savedFont !== null) localStorage.setItem("echoagent.fontSize", savedFont);
+    }, { preference, savedFont });
     let heldScripts = 0;
     let release;
     const gate = new Promise(resolve => { release = resolve; });
@@ -133,22 +145,66 @@ try {
       const fallback = startup.locator(".echo-startup-fallback");
       await fallback.waitFor({ state: "attached" });
       assert.equal(await fallback.textContent(), "正在启动 EchoPilot…");
-      const initial = await startup.evaluate(() => ({
+      const initial = await fallback.evaluate(element => ({
         theme: document.documentElement.dataset.theme, scheme: document.documentElement.style.colorScheme,
         background: getComputedStyle(document.body).backgroundColor, mounted: !!document.querySelector(".window-sidebar-brand"),
+        font: getComputedStyle(element).fontSize,
       }));
       assert.equal(initial.theme, expected); assert.equal(initial.scheme, expected);
       assert.equal(initial.background, expected === "dark" ? "rgb(22, 23, 26)" : "rgb(248, 249, 251)");
+      assertFontSize(initial.font, 14 * size / 13, "First frame");
       assert(heldScripts > 0, "The real module requests must be held before capturing the first frame");
       assert.equal(initial.mounted, false, "The first-frame assertion must run before React mounts");
       await startup.screenshot({ path: join(output, `first-frame-${preference}-${system}.png`) });
       release();
       await startup.locator(".window-sidebar-brand").waitFor();
       assert.equal(await startup.evaluate(() => document.documentElement.dataset.theme), expected);
+      assertFontSize(await startup.locator("body").evaluate(element => getComputedStyle(element).fontSize), size, "Mounted UI");
       assert.deepEqual(startupErrors, []);
-      report.themeStartup.push({ preference, system, expected, initial });
+      report.themeStartup.push({ preference, system, expected, savedFont, initial });
     } finally { release(); await themed.close(); }
   }
+
+  const recovery = await browser.newContext({ viewport: { width: 1024, height: 680 } });
+  try {
+    await recovery.addInitScript(() => {
+      const attempts = "review.backupAckAttempts";
+      if (!sessionStorage.getItem(attempts)) localStorage.setItem("echoagent.fontSize", "18");
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (command) => {
+          if (command === "backup_restored_ui") return { "echoagent.fontSize": "11" };
+          if (command !== "backup_acknowledge_ui") throw new Error(`Unexpected recovery command: ${command}`);
+          const attempt = 1 + Number(sessionStorage.getItem(attempts));
+          sessionStorage.setItem(attempts, String(attempt));
+          if (attempt === 1) throw new Error("隔离验收：确认恢复失败");
+          delete window.__TAURI_INTERNALS__;
+        },
+      };
+    });
+    const startup = await recovery.newPage();
+    const errors = [];
+    startup.on("pageerror", error => errors.push(error.message));
+    await startup.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: "domcontentloaded" });
+    const failure = startup.getByRole("heading", { name: "启动未完成", exact: true });
+    await failure.waitFor();
+    assert.ok(await failure.evaluate(element => element === document.activeElement), "Startup error heading receives focus");
+    const detail = startup.getByText(/隔离验收：确认恢复失败/);
+    const failureFont = await detail.evaluate(element => getComputedStyle(element).fontSize);
+    assertFontSize(failureFont, 14 * 18 / 13, "Failed restore retains the previous text preference");
+    assert.equal(await startup.evaluate(() => localStorage.getItem("echoagent.fontSize")), "18");
+    const retry = startup.getByRole("button", { name: "重试", exact: true });
+    await startup.keyboard.press("Tab");
+    assert.ok(await retry.evaluate(element => element === document.activeElement &&
+      getComputedStyle(element).outlineStyle === "solid"), "Retry is the next keyboard stop and shows its focus outline");
+    await startup.screenshot({ path: join(output, "startup-restore-failure.png") });
+    await startup.keyboard.press("Enter");
+    await startup.locator(".window-sidebar-brand").waitFor();
+    const restoredFont = await startup.locator("body").evaluate(element => getComputedStyle(element).fontSize);
+    assertFontSize(restoredFont, 11, "Successful retry applies the restored text preference");
+    assert.equal(await startup.evaluate(() => localStorage.getItem("echoagent.fontSize")), "11");
+    assert.deepEqual(errors, []);
+    report.fontRecovery = { failureFont, restoredFont, keyboardRetry: true };
+  } finally { await recovery.close(); }
   report.passed = true;
 } catch (error) {
   report.error = error.stack || String(error);

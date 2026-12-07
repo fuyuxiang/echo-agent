@@ -1,7 +1,7 @@
 .automation-extra-directories {
   margin-block-start: 8px;
   min-width: 0;
-  font-size: .8125rem;
+  font-size: var(--echo-ui-text-size);
 }
 
 .automation-extra-directories p {

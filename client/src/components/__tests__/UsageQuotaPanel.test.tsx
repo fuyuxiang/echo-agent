@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { act, render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen, fireEvent, within } from "@testing-library/react";
 import { UsageQuotaPanel } from "../UsageQuotaPanel";
 import { recordUsage, clearUsage, loadQuotaConfig, saveQuotaConfig, todayKey, type UsageRecord } from "@/lib/usage-quota";
 
@@ -89,10 +89,11 @@ describe("UsageQuotaPanel", () => {
   it("趋势柱标签用紧凑数字，完整数值放在 tooltip", () => {
     recordUsage([], { modelId: "gpt-4", promptTokens: 1_200_000, completionTokens: 34_567 });
     render(<UsageQuotaPanel />);
-    // 趋势列只有 ~50px 宽，1,234,567 这类完整数字会被裁掉。
-    expect(screen.getByText("1.23M")).toBeInTheDocument();
+    const trend = screen.getByRole("region", { name: "近 14 天 Token 趋势" });
+    expect(trend).toHaveAttribute("tabindex", "0");
+    expect(within(trend).getByText("1.23M")).toBeInTheDocument();
     expect(
-      screen.getByTitle(`${todayKey()}: 1,234,567 Token`),
+      within(trend).getByTitle(`${todayKey()}: 1,234,567 Token`),
     ).toBeInTheDocument();
   });
 

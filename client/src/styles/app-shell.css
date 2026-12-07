@@ -101,7 +101,7 @@ body.vscode-dark #sidebar-task-filter-menu {
 .sidebar__logo {
   display: block;
   color: var(--echo-text-strong);
-  font-size: 1rem;
+  font-size: var(--echo-content-title-size);
   font-weight: 750;
   line-height: 1.4;
   letter-spacing: -.025em;
@@ -130,7 +130,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   padding: 9px 12px;
   border-radius: var(--echo-radius-control);
   color: var(--sidebar-text);
-  font-size: .875rem;
+  font-size: var(--echo-body-size);
   font-weight: 400;
   transition: background-color var(--echo-motion-duration-fast), color var(--echo-motion-duration-fast);
 }
@@ -199,14 +199,14 @@ body.vscode-dark #sidebar-task-filter-menu {
   gap: 8px;
   padding: 14px 10px;
   color: var(--echo-text-tertiary);
-  font-size: .8125rem;
+  font-size: var(--echo-ui-text-size);
   line-height: 1.6;
   text-align: left;
   overflow-wrap: anywhere;
 }
 .sidebar__empty-state strong {
   color: var(--echo-text-medium);
-  font-size: .8125rem;
+  font-size: var(--echo-ui-text-size);
   font-weight: 500;
 }
 
@@ -216,7 +216,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   padding: 6px 10px;
   gap: 6px;
   color: var(--sidebar-muted);
-  font-size: 0.75rem;
+  font-size: var(--echo-caption-size);
   font-weight: 500;
   letter-spacing: 0;
 }
@@ -308,7 +308,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   background: transparent;
   color: var(--echo-text-tertiary);
   cursor: pointer;
-  font-size: 0.75rem;
+  font-size: var(--echo-caption-size);
   font-weight: 600;
   text-align: left;
   white-space: nowrap;
@@ -335,7 +335,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   font-size: inherit;
 }
 
-.sidebar__catalog-more--compact { padding-inline: 6px; font-size: .6875rem; }
+.sidebar__catalog-more--compact { padding-inline: 6px; font-size: var(--echo-caption-compact-size); }
 .sidebar__section-head:has(> .sidebar__catalog-more--compact) .sidebar__section-label { padding-inline-end: 4px; }
 .sidebar__section-head:has(> .sidebar__catalog-more--compact) .sidebar__section-label > span {
   min-width: 0;
@@ -415,7 +415,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   background: transparent;
   color: var(--sidebar-text);
   font: inherit;
-  font-size: .8125rem;
+  font-size: var(--echo-ui-text-size);
   text-align: left;
   cursor: pointer;
   scroll-margin-block-start: 36px;
@@ -440,7 +440,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   height: auto;
   padding-block: 8px;
   color: var(--sidebar-text);
-  font-size: .8125rem;
+  font-size: var(--echo-ui-text-size);
 }
 
 .sidebar__more-item:hover { background: var(--sidebar-hover); }
@@ -476,8 +476,8 @@ body.vscode-dark #sidebar-task-filter-menu {
 
 .sidebar__conv-type { display: none; }
 
-.sidebar__conv-title { font-size: .8125rem; line-height: 20px; }
-.sidebar__conv-time { font-size: .75rem; color: var(--sidebar-muted); }
+.sidebar__conv-title { font-size: var(--echo-ui-text-size); line-height: 20px; }
+.sidebar__conv-time { font-size: var(--echo-caption-size); color: var(--sidebar-muted); }
 
 .sidebar__conv--active,
 .sidebar__conv--active:hover {
@@ -550,7 +550,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   padding: 4px 12px;
   border-radius: var(--echo-radius-control);
   color: var(--echo-text-strong);
-  font-size: 0.8125rem;
+  font-size: var(--echo-ui-text-size);
   cursor: pointer;
 }
 
@@ -560,7 +560,7 @@ body.vscode-dark #sidebar-task-filter-menu {
 
 .sidebar__batch-count {
   color: var(--echo-text-secondary);
-  font-size: 0.75rem;
+  font-size: var(--echo-caption-size);
   font-variant-numeric: tabular-nums;
 }
 

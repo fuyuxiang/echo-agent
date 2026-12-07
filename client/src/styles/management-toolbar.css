@@ -9,7 +9,6 @@
 }
 
 .page-toolbar.management-toolbar {
-  --management-toolbar-title-size: 1.125rem;
   --management-toolbar-control-height: var(--echo-size-control-md);
   display: flex;
   align-items: center;
@@ -33,7 +32,7 @@
   margin: 0;
   margin-inline-end: auto;
   color: var(--echo-text-strong);
-  font-size: var(--management-toolbar-title-size);
+  font-size: var(--echo-page-title-size);
   font-weight: var(--echo-page-title-weight);
   line-height: var(--echo-page-title-line-height);
   white-space: nowrap;
@@ -115,6 +114,6 @@
 
   .management-toolbar .panel-navigation__links button {
     padding-inline: 4px;
-    font-size: .75rem;
+    font-size: var(--echo-caption-size);
   }
 }

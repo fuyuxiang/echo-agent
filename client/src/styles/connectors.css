@@ -26,8 +26,8 @@
 .mcp-list .mcp-item-more .resource-more { width: 32px; height: 32px; border-color: transparent; background: transparent; }
 .mcp-service-preference { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 16px; border-bottom: 1px solid var(--echo-border-default); }
 .mcp-service-preference > div { display: grid; gap: 4px; }
-.mcp-service-preference strong { font-size: 13px; font-weight: 500; }
-.mcp-service-preference span { color: var(--echo-text-medium); font-size: 12px; }
+.mcp-service-preference strong { font-size: var(--echo-ui-text-size); font-weight: 500; }
+.mcp-service-preference span { color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
 .mcp-list.resource-list[data-view="list"] > .mcp-item-wrap { min-height: 0; }
 .mcp-list .mcp-item-wrap--expanded > .mcp-item { background: var(--echo-bg-hover); }
 .mcp-list .mcp-item-details { min-width: 0; padding: 0 16px 16px; }

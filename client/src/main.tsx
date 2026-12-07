@@ -32,9 +32,21 @@ async function bootstrap() {
 void bootstrap().catch((error) => {
   const root = document.getElementById("root")!;
   const panel = document.createElement("main");
-  panel.style.cssText = "padding:48px;max-width:720px;margin:auto;font:16px system-ui";
-  const heading = document.createElement("h1"); heading.textContent = "启动未完成";
-  const detail = document.createElement("p"); detail.textContent = `${String(error)}。请检查本机存储空间后重试；未完成的数据恢复会在下次启动时继续。`;
-  const retry = document.createElement("button"); retry.textContent = "重试"; retry.className = "echo-button echo-button--primary"; retry.onclick = () => location.reload();
-  panel.append(heading, detail, retry); root.replaceChildren(panel);
+  panel.className = "echo-startup-error";
+  const heading = document.createElement("h1");
+  heading.textContent = "启动未完成";
+  heading.tabIndex = -1;
+  const detail = document.createElement("p");
+  detail.textContent = error instanceof Error ? error.message : String(error);
+  const hint = document.createElement("p");
+  hint.className = "echo-startup-error__hint";
+  hint.textContent = "未完成的数据恢复会在重试后继续。";
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.textContent = "重试";
+  retry.className = "echo-button echo-button--primary";
+  retry.onclick = () => location.reload();
+  panel.append(heading, detail, hint, retry);
+  root.replaceChildren(panel);
+  heading.focus();
 });

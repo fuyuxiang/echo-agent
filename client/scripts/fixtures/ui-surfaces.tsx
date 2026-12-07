@@ -56,12 +56,14 @@ import { useGroupStore } from "../../src/features/groups/group-store";
 import { GroupWorkspace } from "../../src/features/groups/GroupWorkspace";
 import { useMessageQueueStore } from "../../src/stores/message-queue-store";
 import { ATTACHMENTS_META_KEY } from "../../src/lib/user-message";
+import { applyFontSize, readFontSize } from "../../src/lib/font-size";
 
 import { modelSettingsNativeReview } from "./model-settings-native-review";
 import { advancedSettingsNativeReview } from "./advanced-settings-native-review";
 import { securitySettingsNativeReview } from "./security-settings-native-review";
 
 const query = new URLSearchParams(location.search);
+if (query.has("typography")) applyFontSize(readFontSize());
 const modelSettingsReview = modelSettingsNativeReview(query);
 const advancedSettingsReview = advancedSettingsNativeReview(query);
 const securitySettingsReview = securitySettingsNativeReview(query);

@@ -1,3 +1,4 @@
+// The inline startup script in index.html mirrors these limits before modules load.
 export const FONT_SIZE_KEY = "echoagent.fontSize";
 export const DEFAULT_FONT_SIZE = 13;
 export const MIN_FONT_SIZE = 11;

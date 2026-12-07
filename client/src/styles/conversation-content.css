@@ -19,7 +19,7 @@
   align-items: center;
   gap: 6px;
   color: var(--echo-text-medium);
-  font-size: 0.6875rem;
+  font-size: var(--echo-caption-compact-size);
 }
 
 .automation-control__mode {
@@ -149,7 +149,7 @@
 .automation-control__more-menu p {
   margin: 0;
   color: var(--echo-text-weak);
-  font-size: 0.6875rem;
+  font-size: var(--echo-caption-compact-size);
   line-height: 1.45;
 }
 
@@ -242,7 +242,7 @@
   background: transparent;
   color: var(--echo-text-strong);
   font: inherit;
-  font-size: .875rem;
+  font-size: var(--echo-body-size);
   line-height: 1.6;
   overflow-y: auto;
   resize: none;
@@ -274,7 +274,7 @@
 
 .msg__inline-edit-error {
   color: var(--echo-status-error);
-  font-size: .8125rem;
+  font-size: var(--echo-ui-text-size);
   overflow-wrap: anywhere;
 }
 .msg__inline-edit-description {

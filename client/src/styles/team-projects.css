@@ -2,7 +2,7 @@
 .team-projects--detail { max-width: 1160px; margin: 0 auto; height: 100%; overflow: auto; box-sizing: border-box; }
 .team-projects header, .team-projects nav, .team-project-member, .team-project-execution { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .team-projects header h1, .team-projects header h2 { flex: 1; margin: 8px 0; }
-.team-projects h1 { font-size: 22px; }.team-projects h2 { font-size: 17px; }.team-projects h3 { font-size: 15px; }
+.team-projects h1 { font-size: var(--echo-page-title-size); }.team-projects h2 { font-size: var(--echo-content-title-size); }.team-projects h3 { font-size: var(--echo-body-size); }
 .team-projects section, .team-projects article { margin-top: 18px; }
 .team-projects button, .team-projects select, .team-projects input, .team-projects textarea { font: inherit; color: inherit; border: 1px solid var(--echo-border-default); border-radius: 7px; background: var(--echo-bg-primary); padding: 8px 12px; }
 .team-projects button { cursor: pointer; }.team-projects button:disabled { opacity: .5; cursor: default; }
@@ -27,14 +27,14 @@
 .team-project-checkbox { flex-direction: row !important; align-items: center; }
 .team-project-task-actions, .team-publication-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .team-project-task-actions > label { margin: 0; flex-direction: row; align-items: center; }
-.team-project-muted { color: var(--echo-text-medium); font-size: 12px; }
+.team-project-muted { color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
 .team-project-result { margin: 12px 0; padding: 12px; background: var(--echo-bg-secondary); border-radius: 8px; }
 .team-project-run details { margin: 12px 0; }
 .team-project-run summary { padding: 8px 0; cursor: pointer; font-weight: 600; }
 .team-project-run .markdown-body { min-width: 0; overflow-wrap: anywhere; }
-.team-project-status { padding: 3px 8px; border-radius: 6px; background: var(--echo-bg-secondary); font-size: 12px; }
+.team-project-status { padding: 3px 8px; border-radius: 6px; background: var(--echo-bg-secondary); font-size: var(--echo-caption-size); }
 .team-project-status--review { color: var(--echo-text-link); }
 @media (max-width: 600px) { .team-projects { padding: 12px; } .team-project-record { padding: 12px; } .team-project-task-actions { align-items: stretch; } .team-project-task-actions > label { width: 100%; } }
 
 .team-project-result p { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
-@media (max-width: 600px) { .team-projects > header h1 { order: -1; flex: 1 1 100%; font-size: 20px; } }
+@media (max-width: 600px) { .team-projects > header h1 { order: -1; flex: 1 1 100%; } }

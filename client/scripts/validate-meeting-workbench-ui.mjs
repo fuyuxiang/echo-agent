@@ -219,7 +219,7 @@ try {
     });
     assert.equal(appearance.background,theme==="light"?"rgb(255, 255, 255)":"rgb(32, 32, 32)");
     if(appearance.selected) assert.equal(appearance.selected,theme==="light"?"rgb(232, 232, 232)":"rgb(48, 48, 48)");
-    assert(appearance.font>=font,"minutes text must respect the chosen font size");
+    assert(Math.abs(appearance.font - 15 * font / 13) < .02, "minutes text uses the shared reading size and scales with the preference");
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     const playerBox=await page.locator(".meeting-player").boundingBox();assert(playerBox.y+playerBox.height<=801);
     if (width === 1440 && theme === "light" && font === 13) {

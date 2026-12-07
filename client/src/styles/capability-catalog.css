@@ -56,7 +56,7 @@
   background: transparent;
   color: var(--echo-text-medium);
   font: inherit;
-  font-size: .75rem;
+  font-size: var(--echo-caption-size);
   line-height: 1.5;
   white-space: nowrap;
   cursor: pointer;
@@ -162,7 +162,7 @@
 
 .capability-expert-identity h2 {
   margin: 0;
-  font-size: 1.75rem;
+  font-size: var(--echo-page-title-size);
   font-weight: 700;
   line-height: 1.43;
   overflow-wrap: anywhere;
@@ -171,7 +171,7 @@
 .capability-expert-identity p {
   margin: 0;
   color: var(--echo-text-medium);
-  font-size: .875rem;
+  font-size: var(--echo-body-size);
   line-height: 1.57;
   overflow-wrap: anywhere;
 }
@@ -181,8 +181,8 @@
   border-radius: 8px;
   background: var(--echo-search-hover);
   color: var(--echo-text-medium);
-  font-size: .75rem;
-  line-height: 18px;
+  font-size: var(--echo-caption-size);
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
@@ -224,9 +224,9 @@
 
 .capability-expert-section h3 {
   margin: 0;
-  font-size: 1rem;
+  font-size: var(--echo-content-title-size);
   font-weight: 700;
-  line-height: 24px;
+  line-height: 1.5;
 }
 
 .capability-expert-suggestions h3 { padding: 16px 16px 12px; }
@@ -271,7 +271,7 @@
   background: transparent;
   color: var(--echo-text-strong);
   font: inherit;
-  font-size: .875rem;
+  font-size: var(--echo-body-size);
   line-height: 22px;
   overflow-wrap: anywhere;
   text-align: start;
@@ -307,7 +307,7 @@
   min-height: 42px;
   padding: 0 16px;
   border-radius: inherit;
-  font-size: .875rem;
+  font-size: var(--echo-body-size);
   font-weight: 550;
   cursor: pointer;
 }
@@ -321,7 +321,7 @@
   background: var(--echo-bg-secondary);
   color: var(--echo-text-medium);
   font-family: var(--echo-font-code-family, monospace);
-  font-size: .8125rem;
+  font-size: var(--echo-ui-text-size);
   line-height: 1.7;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -346,7 +346,6 @@
 
 .capability-expert-footer .echo-button {
   --control-height: 38px;
-  --echo-control-font-size: .875rem;
   --echo-control-gap: 8px;
 }
 .capability-expert-footer .echo-button--secondary { --button-border: var(--echo-search-border); }
@@ -427,7 +426,6 @@
   .capability-expert-body,
   .capability-expert-footer { padding-inline: 16px; }
   .capability-expert-hero { gap: 10px; }
-  .capability-expert-identity h2 { font-size: 1.375rem; }
   .capability-expert-hero .capability-catalog-portrait { width: 48px; height: 48px; }
   .capability-expert-hero .colleague-avatar { zoom: .75; }
   .capability-skill-dialog > header, .capability-skill-dialog .org-detail-panel__body { padding-inline: 16px; }
@@ -468,8 +466,8 @@
   border: 0;
   border-radius: 0;
   color: var(--echo-text-medium);
-  font-size: 16px;
-  line-height: 24px;
+  font-size: var(--echo-page-title-size);
+  line-height: var(--echo-page-title-line-height);
 }
 .panel-section--capabilities .panel-navigation button[aria-current] {
   background: transparent;
@@ -493,16 +491,16 @@
 .capability-toolbar-slot :is(.capability-page__leading-actions, .capability-page__actions) > button { background: var(--button-bg); color: var(--button-fg); border: 1px solid var(--button-border); border-radius: var(--echo-radius-control); }
 .capability-toolbar-slot :is(.capability-page__leading-actions, .capability-page__actions) > button:hover { background: var(--button-hover); }
 .capability-toolbar-slot :is(.capability-page__leading-actions, .capability-page__actions) > button:active { background: var(--button-active); }
-.capability-toolbar-slot :is(.capability-page__leading-actions, .capability-page__actions) > button > span { flex-basis: auto; opacity: 1; font-size: 12px; line-height: 19px; }
+.capability-toolbar-slot :is(.capability-page__leading-actions, .capability-page__actions) > button > span { flex-basis: auto; opacity: 1; font-size: var(--echo-control-font-size); line-height: var(--echo-control-line-height); }
 .capability-toolbar-slot :is(.capability-button, .capability-search input) { --control-height: 32px; min-height: 32px; height: 32px; }
 .capability-toolbar-slot .capability-page__actions > button:first-child > svg { width: 18px; height: 18px; }
 .capability-toolbar-slot .capability-search { --capability-control-height: 32px; }
-.capability-toolbar-slot .capability-search input { font-size: 12px; }
+.capability-toolbar-slot .capability-search input { font-size: var(--echo-control-font-size); }
 
 .panel-section--capabilities .panel-navigation--directory .panel-navigation__links > button {
   min-height: var(--management-toolbar-control-height);
   padding-block: 0;
-  font-size: var(--management-toolbar-title-size);
+  font-size: var(--echo-page-title-size);
   line-height: var(--echo-page-title-line-height);
 }
 .panel-navigation--directory .panel-navigation__links > button:focus-visible { outline-offset: -2px; }
@@ -587,9 +585,8 @@
   padding: 0;
   border: 0;
 }
-.capability-page--directory .resource-row__title { font-size: 14px; line-height: 22px; font-weight: 500; }
-.capability-page--directory .resource-row__description { font-size: 12px; line-height: 19px; }
-.capability-page--directory .resource-row__meta { gap: 4px 8px; font-size: 12px; line-height: 19px; }
+.capability-page--directory .resource-row__title { font-weight: 500; }
+.capability-page--directory .resource-row__meta { gap: 4px 8px; }
 .capability-page--directory .resource-more {
   width: 32px;
   height: 32px;

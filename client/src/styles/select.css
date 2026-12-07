@@ -4,7 +4,7 @@
   --echo-select-control-height: 28px;
   --echo-select-padding: 3px 28px 3px 9px;
   --echo-select-padding-end: 28px;
-  --echo-select-font-size: .75rem;
+  --echo-select-font-size: var(--echo-caption-size);
 }
 /* Defaults stay below feature layout rules, such as the 48px model field.
  * Native chrome and arrow clearance are owned separately below. */
@@ -64,7 +64,7 @@ select.echo-select[aria-invalid="true"] { border-color: var(--echo-status-error)
 .echo-select-menu__option[aria-selected="true"] { color: var(--echo-brand); font-weight: 550; }
 .echo-select-menu__option[data-active="true"] { background: var(--echo-bg-hover); }
 .echo-select-menu__option[aria-disabled="true"] { color: var(--echo-control-disabled-fg); cursor: not-allowed; }
-.echo-select-menu__group { padding: 8px 10px 4px; color: var(--echo-text-medium); font-size: .6875rem; }
+.echo-select-menu__group { padding: 8px 10px 4px; color: var(--echo-text-medium); font-size: var(--echo-caption-compact-size); }
 .echo-select-menu__empty { padding: 10px; color: var(--echo-text-medium); }
 @media (pointer: coarse) { select.echo-select { --echo-select-control-height: 44px; } }
 @media (prefers-reduced-motion: reduce) { select.echo-select { transition: none; } }

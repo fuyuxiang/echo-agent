@@ -152,7 +152,7 @@
   .pd-side__title {
     grid-column: 1 / -1;
     margin: 0 0 2px;
-    font-size: 0.8125rem;
+    font-size: var(--echo-ui-text-size);
   }
 
   .pd-config-card {
@@ -235,7 +235,7 @@
   }
 
   .home__title {
-    font-size: clamp(1.5rem, 4.5cqi, 1.875rem);
+    font-size: var(--echo-font-display-compact-size);
   }
 .project-grid,
 .template-grid,
@@ -384,10 +384,6 @@
 
   .home {
     padding-inline: 24px;
-  }
-
-  .home__title {
-    font-size: 1.75rem;
   }
 
   .um-topbar-right {

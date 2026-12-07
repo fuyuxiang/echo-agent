@@ -9,7 +9,7 @@
 .echo-composer__prediction {
   min-width: 0;
   color: var(--echo-text-weak);
-  font-size: 0.875rem;
+  font-size: var(--echo-body-size);
   line-height: 25px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -28,7 +28,7 @@
   background: transparent;
   color: var(--echo-text-medium);
   font: inherit;
-  font-size: .75rem;
+  font-size: var(--echo-caption-size);
   cursor: pointer;
 }
 .echo-composer__prediction-accept:hover { background: var(--echo-bg-hover); color: var(--echo-text-strong); }

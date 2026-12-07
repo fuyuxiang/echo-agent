@@ -6,21 +6,26 @@
     <link rel="icon" type="image/png" href="/app-icon.png" />
     <title>EchoPilot</title>
     <script>
-      // Set the saved theme before styles and React load so startup never paints
-      // a light frame for users who selected dark mode.
+      // Set the saved appearance before styles and React load.
       (() => {
+        const root = document.documentElement;
         let theme = "light";
+        let fontSize = 13;
         try {
           const saved = localStorage.getItem("echoagent.theme");
           if (saved === "dark" || saved === "light") theme = saved;
           else if (saved === "system" && typeof window.matchMedia === "function") {
             theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
           }
+          // Match src/lib/font-size.ts before its module is available.
+          const savedSize = Number(localStorage.getItem("echoagent.fontSize"));
+          if (Number.isInteger(savedSize) && savedSize >= 11 && savedSize <= 18) fontSize = savedSize;
         } catch (_) {
-          // Storage may be unavailable in a restricted WebView; light is safe.
+          // The WebView can restrict storage during startup.
         }
-        document.documentElement.setAttribute("data-theme", theme);
-        document.documentElement.style.colorScheme = theme;
+        root.setAttribute("data-theme", theme);
+        root.style.colorScheme = theme;
+        root.style.fontSize = `${16 * fontSize / 13}px`;
       })();
     </script>
     <!--
@@ -54,7 +59,7 @@
           "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
           "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif
         );
-        font-size: var(--vscode-font-size, 13px);
+        font-size: var(--echo-ui-text-size, 0.8125rem);
         -webkit-font-smoothing: antialiased;
         -moz-osx-font-smoothing: grayscale;
       }
@@ -70,7 +75,7 @@
         place-items: center;
         background: var(--echo-surface-canvas, #F8F9FB);
         color: var(--echo-text-medium, #505A68);
-        font-size: 14px;
+        font-size: var(--echo-body-size, 0.875rem);
       }
 
       html[data-theme="dark"] .echo-startup-fallback {
