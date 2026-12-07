@@ -53,6 +53,12 @@ async function assertSkillCardLabels(list) {
 async function checkSkillCardInteraction(page, list) {
   const detailName = "查看技能 本机文档撰写 详情";
   const detailAction = list.getByRole("button", { name: detailName, exact: true });
+  // The name is always rendered in full, so a hint repeating it would only
+  // float over the description the card is showing.
+  assert.equal(await detailAction.getAttribute("title"), null,
+    "skill names do not repeat themselves in a hover hint");
+  assert.equal(await detailAction.getAttribute("data-tip"), null,
+    "skill names carry no hover hint");
   const card = list.getByRole("listitem").filter({ has: page.getByRole("button", { name: detailName, exact: true }) });
   const dialog = page.getByRole("dialog", { name: "技能详情：本机文档撰写" });
   await card.click({ position: { x: 8, y: 8 } });

@@ -59,7 +59,8 @@ function RuntimeSkillRow({
       <div className="sk-card-head resource-row__main">
         <SkillArtwork skill={skill} workflow={Boolean(onManageWorkflow)} />
         <div className="sk-inst-info">
-          <button type="button" className="sk-card-name resource-row__title capability-skill-open" title={name}
+          {/* 名称会换行完整显示，重复它的悬停提示只会浮在下方说明上。 */}
+          <button type="button" className="sk-card-name resource-row__title capability-skill-open"
             aria-haspopup="dialog" aria-label={`查看技能 ${name} 详情`}
             onClick={event => { event.currentTarget.focus({ preventScroll: true }); onOpen(); }}>
             {name}

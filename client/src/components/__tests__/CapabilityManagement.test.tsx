@@ -125,6 +125,15 @@ describe("统一扩展管理的真实页面交互", () => {
     expect(api.skillsList).toHaveBeenCalledTimes(3);
   });
 
+  it("技能卡片不用悬停提示重复可见的名称，说明文字保持可读", async () => {
+    render(<SkillsTab pills={null} />);
+    const name = await screen.findByRole("button", { name: "查看技能 测试技能 详情" });
+    expect(name).toHaveTextContent("测试技能");
+    expect(name).not.toHaveAttribute("title");
+    expect(name).not.toHaveAttribute("data-tip");
+    expect(screen.getByText("评审需求")).toBeInTheDocument();
+  });
+
   it("连接器页面支持无会话启停，继续调用原持久化接口", async () => {
     render(<ConnectorsTab pills={null} />);
     fireEvent.click(await screen.findByRole("button", { name: "查看详情 测试连接器" }));
