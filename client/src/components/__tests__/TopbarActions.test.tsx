@@ -113,7 +113,7 @@ describe("TopbarActions", () => {
     render(<TopbarActions sessionId="session-1" title="测试会话" onFind={vi.fn()} onRewind={vi.fn()} onFork={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
     expect(within(screen.getByRole("menu")).getAllByRole("menuitem").map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual([
-      "查找当前会话", "回溯…", "在新对话中继续", "导出整个会话…",
+      "查找当前会话", "回溯…", "从当前进度继续", "导出整个会话…",
     ]);
   });
 
@@ -123,22 +123,6 @@ describe("TopbarActions", () => {
     expect(screen.queryByRole("button", {name:"任务操作"})).toBeNull();
   });
 
-  it("运行中的空会话也可停止，停止请求等待期间不可重复操作", () => {
-    useSessionStore.getState().setMessages([]);
-    const onStop = vi.fn();
-    const view = render(<TopbarActions sessionId="session-1" title="运行中" onStop={onStop} />);
-    fireEvent.click(screen.getByRole("button", {name:"任务操作"}));
-    fireEvent.click(screen.getByRole("menuitem", {name:"停止当前执行"}));
-    expect(onStop).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("menu")).toBeNull();
-    view.rerender(<TopbarActions sessionId="session-1" title="运行中" onStop={onStop} stopping />);
-    fireEvent.click(screen.getByRole("button", {name:"任务操作"}));
-    fireEvent.click(screen.getByRole("menuitem", {name:"正在停止…"}));
-    expect(onStop).toHaveBeenCalledOnce();
-    view.rerender(<TopbarActions sessionId="session-2" title="空闲" />);
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.queryByRole("button", {name:"任务操作"})).toBeNull();
-  });
 
   it("支持方向键、Home/End 和 Escape，关闭后恢复触发按钮焦点", async () => {
     render(<TopbarActions sessionId="session-1" title="测试会话" />);
@@ -194,11 +178,11 @@ describe("session menu migration", () => {
     const select = (name: string) => { fireEvent.click(screen.getByRole("button", { name: "任务操作" })); fireEvent.click(screen.getByRole("menuitem", { name })); };
     select("查找当前会话"); expect(onFind).toHaveBeenCalledOnce();
     select("回溯…"); expect(onRewind).toHaveBeenCalledOnce();
-    select("在新对话中继续"); expect(onFork).toHaveBeenCalledOnce();
+    select("从当前进度继续"); expect(onFork).toHaveBeenCalledOnce();
     view.rerender(<TopbarActions sessionId="scope-a" title="A" onRewind={onRewind} onFork={onFork} historyDisabled />);
     fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
     expect(screen.getByRole("menuitem", { name: "回溯…" })).toBeDisabled();
-    expect(screen.getByRole("menuitem", { name: "在新对话中继续" })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: "从当前进度继续" })).toBeDisabled();
     view.rerender(<TopbarActions sessionId="scope-b" title="B" />);
     expect(screen.queryByRole("menu")).toBeNull();
   });

@@ -14,8 +14,10 @@ import { aggregateFileChanges } from "@/lib/file-changes";
 import type { ChatMessage } from "@/stores/session-store";
 import {
   useUnifiedTabs,
+  type UnifiedTab,
   type WorkspaceView,
 } from "@/lib/use-unified-tabs";
+import { clearWorkspaceWebTabs, getWorkspacePresentation, saveWorkspacePresentation, workspacePresentationKey } from "@/lib/workspace-presentation";
 import { ToolCallDetailBody } from "./ToolCallCard";
 import { executionToolStates } from "@/lib/tool-execution-state";
 import { automationStatusForMessage, computerTaskRunning } from "@/lib/computer-task";
@@ -31,12 +33,18 @@ import {
   isUnauthorizedPathError,
 } from "@/lib/artifact-access";
 import { invoke } from "@tauri-apps/api/core";
-import { ViewSelector, defaultViews } from "./workspace-panel/ViewSelector";
+import { ViewSelector } from "./workspace-panel/ViewSelector";
 import { ArtifactTabsBar } from "./workspace-panel/ArtifactTabsBar";
 import { FileTreeView } from "./workspace-panel/FileTreeView";
 import { ActionMenu } from "./ActionMenu";
-import { ArrowLeft, Settings2, FolderOpen, ExternalLink, Copy, RotateCw } from "lucide-react";
-import { BrowserPreview, type BrowserArtifactEditContext, type BrowserOpenRequest } from "./BrowserPreview";
+import { ArrowLeft, Settings2, FolderOpen, ExternalLink, Copy, RotateCw, Plus, MessageSquarePlus, Send, Square, Wrench } from "lucide-react";
+import { BrowserPreview, type BrowserArtifactEditContext, type BrowserOpenRequest, type BrowserTabAction, type BrowserTabState } from "./BrowserPreview";
+import { WorkspaceStart } from "./workspace-panel/WorkspaceStart";
+import { WorkspaceGit } from "./workspace-panel/WorkspaceGit";
+import { WorkspaceTerminal, closeWorkspaceTerminal } from "./workspace-panel/WorkspaceTerminal";
+import { WorkspaceSideChat } from "./workspace-panel/WorkspaceSideChat";
+import { useAppDialog } from "./AppDialog";
+import { normalizeWorkspacePath, relativeToWorkspace } from "@/lib/windows-path";
 import type { DocumentEditContext, OpenDocument } from "@/lib/document-workspace";
 const DocumentWorkbench = lazy(() => import("./DocumentWorkbench"));
 import {
@@ -55,14 +63,34 @@ interface PanelSelection {
   bodyScroll?: Partial<Record<WorkspaceView, number>>;
   fileTree?: { root?: string; expandedPaths: string[] };
 }
-const sessionSelections = new Map<string, PanelSelection>();
+const toolTabs = { terminal: "终端", sideChat: "侧边聊天" };
+const toolTabsWithChanges = { ...toolTabs, changes: "变更" };
+const surfaceLabels: Record<WorkspaceView, string> = {
+  start: "新标签页", artifacts: "成果", fileTree: "文件", changes: "变更", browser: "网页",
+  plan: "任务", subagents: "任务", git: "变更", ...toolTabs,
+};
+const browserTabsBySession = new Map<string, BrowserTabState>();
+type SavedPage = { label: string; url?: string; path?: string };
+const savedPageKey = (page: SavedPage) => page.path ? `artifact:${page.path}` : `url:${page.url}`;
+
+function recoverablePage(tab: BrowserTabState["tabs"][number]): SavedPage | undefined {
+  if (tab.artifactPath) return { label: tab.title || basename(tab.artifactPath), path: tab.artifactPath };
+  try {
+    const url = new URL(tab.url);
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password) return;
+    const label = tab.title && !/^https?:\/\//i.test(tab.title) ? tab.title : url.hostname;
+    url.search = "";
+    url.hash = "";
+    return { label, url: url.href };
+  } catch { return; }
+}
 
 // ---------- 持久化常量 ----------
 const WIDTH_KEY = "tool-side-panel-width";
 const NAV_WIDTH_KEY = "tool-side-panel-nav-width";
 const DEFAULT_WIDTH = 420;
 const DEFAULT_NAV_WIDTH = 180;
-const MIN_WIDTH = 280;
+const MIN_WIDTH = 360;
 const MAX_WIDTH_RATIO = 0.6; // 占视口 60%
 const MIN_NAV_WIDTH = 180;
 const MAX_NAV_WIDTH = 220;
@@ -73,6 +101,13 @@ interface ToolSidePanelProps {
   open: boolean;
   onEditDocument?: (context: DocumentEditContext) => void;
   documentAgentDisabled?: boolean;
+  approvalPending?: boolean;
+  assistantReady?: boolean;
+  onStopMainTask?: () => void;
+  stopMainTaskDisabled?: boolean;
+  modelId?: string;
+  onUseContext?: (context: string) => void;
+  onOpenWeb?: (url: string) => void;
   mode: ToolSidePanelMode;
   toolCall?: ToolCallView | null;
   artifacts: SessionArtifact[];
@@ -103,9 +138,10 @@ interface ToolSidePanelProps {
   onModeChange?: (mode: ToolSidePanelMode) => void;
   onSelectTool: (tc: ToolCallView) => void;
   onSelectArtifact: (a: SessionArtifact) => void;
-  onOpenArtifacts: () => void;
+  onOpenArtifacts?: () => void;
+  artifactPreviewOnly?: boolean;
   findToolCall?: (id: string) => ToolCallView | undefined;
-  details?: ReactNode;
+  details?: (onUseContext?: (text: string) => void) => ReactNode;
   detailsRef?: React.RefObject<HTMLDivElement>;
 }
 
@@ -113,6 +149,13 @@ export function ToolSidePanel({
   open,
   onEditDocument,
   documentAgentDisabled,
+  approvalPending = false,
+  assistantReady = false,
+  onStopMainTask,
+  stopMainTaskDisabled,
+  modelId,
+  onUseContext,
+  onOpenWeb,
   workspaceInfo,
   workspaceAvailable = true,
   mode,
@@ -140,6 +183,7 @@ export function ToolSidePanel({
   onModeChange,
   onSelectTool,
   onSelectArtifact,
+  artifactPreviewOnly = false,
   findToolCall,
   details,
   detailsRef,
@@ -155,6 +199,7 @@ export function ToolSidePanel({
     part => part.kind === "tool_call" ? [part.toolCall] : []), !toolMessageActive, toolAutomation).get(toolCall.toolCallId) : undefined,
   [toolMessage, toolCall?.toolCallId, toolMessageActive, toolAutomation]);
   const [legacyView, setView] = useState<WorkspaceView>(mode === "tool" ? "artifacts" : mode);
+  const [launcherRevision, setLauncherRevision] = useState(0);
   const view: WorkspaceView = onModeChange && mode !== "tool" ? mode : legacyView;
   useEffect(() => { if (mode !== "tool") setView(mode); }, [mode]);
   const browserVisited = useRef(false);
@@ -162,29 +207,31 @@ export function ToolSidePanel({
   const fileTreeVisit = useRef({ sessionId, visited: false });
   if (fileTreeVisit.current.sessionId !== sessionId) fileTreeVisit.current = { sessionId, visited: false };
   if (open && view === "fileTree") fileTreeVisit.current.visited = true;
-  const saved = sessionId ? sessionSelections.get(sessionId) : undefined;
+  const owner = workspacePresentationKey(sessionId, cwd);
+  const saved = useMemo(() => getWorkspacePresentation<PanelSelection>(owner, "selection"), [owner]);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | undefined>(saved?.artifact);
   const [selectedFilePath, setSelectedFilePath] = useState<string | undefined>(saved?.file);
   const [showList, setShowList] = useState(saved?.list ?? true);
-  const [selectionOwner, setSelectionOwner] = useState(sessionId);
+  const [selectionOwner, setSelectionOwner] = useState(owner);
   const listRef = useRef<HTMLDivElement>(null);
   const listContentRef = useRef<HTMLDivElement>(null);
   const restoringListRef = useRef(false);
+  const selectionSaveTimer = useRef<number>();
   const internalBodyRef = useRef<HTMLDivElement>(null);
   const bodyRef = detailsRef ?? internalBodyRef;
   const panelRef = useRef<HTMLElement>(null);
   const [measuredWidth, setMeasuredWidth] = useState(0);
-  const selectionRef = useRef<{ owner?: string; value: PanelSelection }>({ owner: sessionId, value: { list: true, scroll: 0 } });
-  if (selectionOwner !== sessionId) {
+  const selectionRef = useRef<{ owner?: string; value: PanelSelection }>({ owner, value: saved ?? { list: true, scroll: 0 } });
+  if (selectionOwner !== owner) {
     const previous = selectionRef.current;
-    if (previous.owner) sessionSelections.set(previous.owner, previous.value);
-    selectionRef.current = { owner: sessionId, value: saved ?? { list: true, scroll: 0 } };
-    setSelectionOwner(sessionId);
+    saveWorkspacePresentation(previous.owner, "selection", previous.value);
+    selectionRef.current = { owner, value: saved ?? { list: true, scroll: 0 } };
+    setSelectionOwner(owner);
     setSelectedArtifactId(saved?.artifact);
     setSelectedFilePath(saved?.file);
     setShowList(saved?.list ?? true);
   } else {
-    selectionRef.current = { owner: sessionId, value: { artifact: selectedArtifactId, file: selectedFilePath,
+    selectionRef.current = { owner, value: { artifact: selectedArtifactId, file: selectedFilePath,
       list: showList,
       bodyScroll: selectionRef.current.value.bodyScroll ?? saved?.bodyScroll,
       listScroll: selectionRef.current.value.listScroll ?? saved?.listScroll,
@@ -193,13 +240,22 @@ export function ToolSidePanel({
   }
   useEffect(() => () => {
     const { owner, value } = selectionRef.current;
-    if (!owner) return;
-    sessionSelections.set(owner, value);
-    if (sessionSelections.size > 50) sessionSelections.delete(sessionSelections.keys().next().value!);
+    window.clearTimeout(selectionSaveTimer.current);
+    saveWorkspacePresentation(owner, "selection", value);
   }, []);
+  const saveReadingPosition = () => {
+    window.clearTimeout(selectionSaveTimer.current);
+    selectionSaveTimer.current = window.setTimeout(() => {
+      const { owner, value } = selectionRef.current;
+      saveWorkspacePresentation(owner, "selection", value);
+    }, 250);
+  };
+  useEffect(() => {
+    if (selectionRef.current.owner === owner) saveWorkspacePresentation(owner, "selection", selectionRef.current.value);
+  }, [owner, selectedArtifactId, selectedFilePath, showList]);
   useLayoutEffect(() => {
-    if (bodyRef.current) bodyRef.current.scrollTop = saved?.bodyScroll?.[view] ?? 0;
-  }, [showList, view, sessionId]);
+    if (bodyRef.current && open) bodyRef.current.scrollTop = selectionRef.current.value.bodyScroll?.[view] ?? 0;
+  }, [open, showList, view, owner]);
   const handledPreview = useRef<{ path?: string | null; request?: number }>({});
   const handledNavigation = useRef(navigationRequestId);
   useLayoutEffect(() => {
@@ -223,8 +279,6 @@ export function ToolSidePanel({
     () => (messages ? aggregateFileChanges(messages).files : []),
     [messages],
   );
-  const hasChanges = changes.length > 0;
-
   // ---- 视图切换 ----
   const handleViewChange = useCallback((v: WorkspaceView) => {
     if (onModeChange) onModeChange(v);
@@ -265,7 +319,9 @@ export function ToolSidePanel({
 
   // ---- 统一标签页 ----
   const tabsApi = useUnifiedTabs({
-    resetKey: sessionId,
+    resetKey: owner,
+    persist: Boolean(owner),
+    tools: details ? toolTabsWithChanges : toolTabs,
     enabled: open,
     currentView: view,
     selectedArtifactId: view === "changes" && details ? undefined : selectedArtifactId,
@@ -275,12 +331,148 @@ export function ToolSidePanel({
     onViewChange: handleViewChange,
     onArtifactSelect: handleArtifactSelect,
     onFileSelect: handleFileSelect,
+    onAllTabsClosed: onModeChange && view !== "fileTree" && (view !== "artifacts" || artifactPreviewOnly) && (view !== "changes" || details)
+      ? () => handleViewChange("start") : undefined,
   });
+  const [browserState, setBrowserState] = useState<BrowserTabState | undefined>(() => owner ? browserTabsBySession.get(owner) : undefined);
+  const publishedPageKeys = useRef(new Set<string>());
+  const [savedPages, setSavedPages] = useState(() => {
+    const pages = getWorkspacePresentation<SavedPage[]>(owner, "browserPages");
+    return Array.isArray(pages) ? pages.filter(item => typeof item?.label === "string" && (item.path || item.url)) : [];
+  });
+  const [selectedPageKey, setSelectedPageKey] = useState(() => getWorkspacePresentation<string>(owner, "browserSelected"));
+  const [browserTabActions, setBrowserTabActions] = useState<BrowserTabAction[]>([]);
+  const browserActionSequence = useRef(0);
+  const handleBrowserTabAction = useCallback((sequence: number) => {
+    setBrowserTabActions(actions => actions.filter(action => action.sequence !== sequence));
+  }, []);
+  const { requestConfirmation, dialog: terminalDialog } = useAppDialog(owner);
+  const updateBrowserTabs = useCallback((state: BrowserTabState) => {
+    setBrowserState(state);
+    const livePages = state.tabs.flatMap(tab => recoverablePage(tab) ?? []);
+    const liveKeys = new Set(livePages.map(savedPageKey));
+    const previousLive = publishedPageKeys.current;
+    publishedPageKeys.current = liveKeys;
+    if (livePages.length || previousLive.size) {
+      setSavedPages(current => {
+        const dormant = current.filter(page => !liveKeys.has(savedPageKey(page)) && !previousLive.has(savedPageKey(page)));
+        return [...livePages, ...dormant];
+      });
+      const active = state.tabs.find(tab => tab.id === state.activeId);
+      const selected = active && recoverablePage(active);
+      if (selected) setSelectedPageKey(savedPageKey(selected));
+      else setSelectedPageKey(key => key && previousLive.has(key) ? undefined : key);
+    }
+    if (!owner) return;
+    browserTabsBySession.delete(owner);
+    browserTabsBySession.set(owner, state);
+    if (browserTabsBySession.size > 50) browserTabsBySession.delete(browserTabsBySession.keys().next().value!);
+  }, [owner]);
+  useEffect(() => { saveWorkspacePresentation(owner, "browserPages", savedPages); }, [owner, savedPages]);
+  useEffect(() => { saveWorkspacePresentation(owner, "browserSelected", selectedPageKey); }, [owner, selectedPageKey]);
+  const browserTabs: UnifiedTab[] = (browserState?.tabs ?? []).map(tab => ({
+    id: `browser:${tab.id}`, kind: "browser", label: tab.title || (tab.url === "about:blank" ? "新网页" : tab.url),
+    subtitle: tab.artifactPath ?? tab.url, viewWhenActive: "browser",
+  }));
+  const livePageKeys = new Set((browserState?.tabs ?? []).flatMap(tab => {
+    const page = recoverablePage(tab);
+    return page ? [savedPageKey(page)] : [];
+  }));
+  const dormantPages = savedPages.filter(page => !livePageKeys.has(savedPageKey(page)));
+  const dormantTabs: UnifiedTab[] = dormantPages.map(page => ({
+    id: `saved-page:${savedPageKey(page)}`, kind: "browser", label: page.label, subtitle: page.path ?? page.url, viewWhenActive: "browser",
+  }));
+  const restorePage = (page: SavedPage) => {
+    setSelectedPageKey(savedPageKey(page));
+    handleViewChange("browser");
+    const path = page.path;
+    if (path) {
+      const artifact = artifacts.find(item => artifactFileKey(item.path, cwd) === artifactFileKey(path, cwd));
+      if (artifact) onSelectArtifact(artifact);
+      else if (workspaceAvailable && cwd && relativeToWorkspace(cwd, artifactFileKey(path, cwd))) {
+        // The host opens the HTML against its authorized session workspace.
+        onSelectArtifact({ id: path, path, kind: "file", title: page.label, toolCallId: "", status: "completed" });
+      } else onToast?.("网页文件暂不可用，请恢复工作目录后重试");
+    } else if (page.url) onOpenWeb?.(page.url);
+  };
+  const [tabOrder, setTabOrder] = useState(() => {
+    const savedOrder = getWorkspacePresentation<string[]>(owner, "tabOrder");
+    return Array.isArray(savedOrder) ? Array.from(new Set(savedOrder.filter(key => typeof key === "string")
+      .map(key => key === "tool:git" ? "tool:changes" : key))) : [];
+  });
+  const clearWebTabs = useCallback(() => {
+    clearWorkspaceWebTabs();
+    browserTabsBySession.clear();
+    publishedPageKeys.current.clear();
+    setSavedPages(pages => pages.filter(page => page.path));
+    setSelectedPageKey(key => key?.startsWith("url:") ? undefined : key);
+    setTabOrder(order => order.filter(key => !key.startsWith("url:")));
+  }, []);
+  const tabOrderKey = (tab: UnifiedTab) => {
+    if (tab.id.startsWith("saved-page:")) return tab.id.slice(11);
+    const live = browserState?.tabs.find(item => `browser:${item.id}` === tab.id);
+    const page = live && recoverablePage(live);
+    return page ? savedPageKey(page) : tab.id;
+  };
+  const tabRank = new Map(tabOrder.map((key, index) => [key, index]));
+  const contentTabs = [...tabsApi.tabs, ...browserTabs, ...dormantTabs].sort((left, right) =>
+    (tabRank.get(tabOrderKey(left)) ?? tabOrder.length) - (tabRank.get(tabOrderKey(right)) ?? tabOrder.length));
+  const reorderTabs = (ids: string[]) => {
+    const ordered = ids.flatMap(id => {
+      const tab = contentTabs.find(item => item.id === id);
+      return tab ? [tabOrderKey(tab)] : [];
+    });
+    setTabOrder(ordered);
+    saveWorkspacePresentation(owner, "tabOrder", ordered);
+    tabsApi.reorderTabs(ids);
+  };
+  const pickTab = (id: string) => {
+    if (id.startsWith("saved-page:")) {
+      const page = dormantPages.find(item => savedPageKey(item) === id.slice(11));
+      if (page) restorePage(page);
+      return;
+    }
+    if (!id.startsWith("browser:")) return tabsApi.setActiveTab(id);
+    handleViewChange("browser");
+    const selectedId = Number(id.slice(8));
+    if (browserState?.activeId !== selectedId) {
+      const action: BrowserTabAction = { kind: "select", id: selectedId, sequence: ++browserActionSequence.current };
+      setBrowserTabActions(actions => actions.some(pending => pending.kind === action.kind && pending.id === action.id) ? actions : [...actions, action]);
+    }
+  };
+  const closeTab = (id: string, afterClose?: () => void): void | false => {
+    if (id.startsWith("saved-page:")) {
+      const key = id.slice(11);
+      setSavedPages(pages => pages.filter(page => savedPageKey(page) !== key));
+      if (selectedPageKey === key) setSelectedPageKey(undefined);
+      return;
+    }
+    if (id.startsWith("browser:")) {
+      const action: BrowserTabAction = { kind: "close", id: Number(id.slice(8)), sequence: ++browserActionSequence.current, onClosed: afterClose };
+      browserVisited.current = true;
+      setBrowserTabActions(actions => actions.some(pending => pending.kind === action.kind && pending.id === action.id) ? actions : [...actions, action]);
+      return false;
+    }
+    if (id === "tool:terminal" && sessionId) {
+      requestConfirmation({
+        title: "关闭终端标签", description: "当前终端会话将结束。", confirmLabel: "关闭终端", danger: true,
+        action: async () => { await closeWorkspaceTerminal(sessionId); tabsApi.closeTab(id); afterClose?.(); },
+      });
+      return false;
+    }
+    tabsApi.closeTab(id);
+  };
+  const openWorkspaceFile = (path: string) => {
+    if (!cwd || !workspaceAvailable) return;
+    const root = normalizeWorkspacePath(cwd);
+    handleViewChange("fileTree");
+    handleFileSelect(`${root.endsWith("/") ? root : root + "/"}${path}`);
+  };
 
   // ---- 面板布局状态 ----
   const shellLayout = useContext(SidebarLayoutContext);
   const [viewportWidth, setViewportWidth] = useState(getViewportWidth);
-  const panelMaxWidth = Math.min(getPanelMaxWidth(viewportWidth), shellLayout?.panelMaxWidth ?? Infinity);
+  const panelMaxWidth = Math.min(getPanelMaxWidth(viewportWidth), shellLayout?.availablePanelWidth ?? shellLayout?.panelMaxWidth ?? (viewportWidth - 480));
   const [width, setWidth] = useState<number>(() => {
     return readStoredDimension(
       WIDTH_KEY,
@@ -300,12 +492,29 @@ export function ToolSidePanel({
   const [resizePreview, setResizePreview] = useState<{ kind: "panel" | "nav"; width: number } | null>(null);
   const resizeCleanup = useRef<(() => void) | null>(null);
   const [documentEditing, setDocumentEditing] = useState(false);
-  const [maximized, setMaximized] = useState(false);
-  const fullView = maximized || documentEditing || viewportWidth < 1180 || panelMaxWidth < 380;
+  const [maximized, setMaximized] = useState(() => getWorkspacePresentation(owner, "maximized") === true);
+  const canSplit = panelMaxWidth >= MIN_WIDTH;
+  const fullView = !canSplit || (maximized && !approvalPending);
+  useEffect(() => { saveWorkspacePresentation(owner, "maximized", maximized); }, [owner, maximized]);
   const [pinned, setPinned] = useState(false);
   const [navCollapsed, setNavCollapsed] = useState(false);
+  const [gitAvailable, setGitAvailable] = useState(false);
+  const [changeScope, setChangeScope] = useState<"task" | "git">(() => {
+    const savedScope = getWorkspacePresentation<"task" | "git">(owner, "changeScope");
+    return savedScope ?? (getWorkspacePresentation(owner, "view") === "git" ? "git" : "task");
+  });
+  useEffect(() => { saveWorkspacePresentation(owner, "changeScope", changeScope); }, [owner, changeScope]);
+  const updateGitAvailability = useCallback((available: boolean) => {
+    setGitAvailable(available);
+    if (!available) setChangeScope("task");
+  }, []);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  useLayoutEffect(() => {
+    if (!open || !approvalPending) return;
+    if (maximized) setMaximized(false);
+    if (!canSplit) closeRef.current();
+  }, [open, approvalPending, maximized, canSplit]);
   const registerPanel = shellLayout?.registerPanel;
   useLayoutEffect(() => {
     registerPanel?.(open && !fullView ? { minimumWidth: MIN_WIDTH, close: () => closeRef.current() } : null);
@@ -382,11 +591,13 @@ export function ToolSidePanel({
     setPinned((current) => !current);
   }, []);
 
-  const views = defaultViews({ hasChanges, artifactCount: artifacts.length });
   const showToolDetail = mode === "tool";
+  const changesView = !showToolDetail && (view === "git" || view === "changes" && Boolean(details));
+  const showGit = workspaceAvailable && gitAvailable && changeScope === "git";
   const runtimeView = Boolean(details) && (view === "plan" || view === "subagents" || view === "changes");
-  const listView = !showToolDetail && (view === "artifacts" || view === "fileTree");
-  const split = listView && availablePanelWidth >= MIN_MAIN_WIDTH + renderedNavWidth + NAV_SASH_WIDTH && !effectiveNavCollapsed && !documentEditing;
+  const listView = !showToolDetail && (view === "fileTree" || view === "artifacts" && !artifactPreviewOnly);
+  const split = listView && (view !== "artifacts" || artifacts.length > 0)
+    && availablePanelWidth >= MIN_MAIN_WIDTH + renderedNavWidth + NAV_SASH_WIDTH && !effectiveNavCollapsed && !documentEditing;
   useLayoutEffect(() => {
     const viewport = listRef.current;
     if (!viewport || !open || !listView || !split && !showList) return;
@@ -413,7 +624,7 @@ export function ToolSidePanel({
     };
   }, [open, listView, split, showList, view, sessionId]);
   const list = <>
-    {view !== "fileTree" && <NavContent view={view} artifacts={artifacts} changes={changes}
+    {view !== "fileTree" && (!artifactPreviewOnly || view !== "artifacts") && <NavContent view={view} artifacts={artifacts} changes={changes}
       selectedArtifactId={selectedArtifactId}
       onArtifactSelect={handleArtifactSelect} />}
     {fileTreeVisit.current.visited && <div hidden={view !== "fileTree"} className="task-details__file-tree">
@@ -422,90 +633,152 @@ export function ToolSidePanel({
         initialExpandedPaths={selectionRef.current.value.fileTree?.root === cwd ? selectionRef.current.value.fileTree?.expandedPaths ?? [] : []}
         onExpandedPathsChange={expandedPaths => {
           selectionRef.current.value.fileTree = { root: cwd, expandedPaths };
-          if (sessionId) sessionSelections.set(sessionId, selectionRef.current.value);
+          saveWorkspacePresentation(owner, "selection", selectionRef.current.value);
         }} /> : <p className="tool-side-panel__empty">工作目录暂不可用，请先恢复连接</p>}
     </div>}
   </>;
-  const selectedName = basename((view === "artifacts" ? artifacts.find(a => a.id === selectedArtifactId)?.path : selectedFilePath) ?? previewPath ?? "");
-  const singleTab = tabsApi.tabs.length === 1 ? tabsApi.tabs[0] : undefined;
   const showingContent = !showToolDetail && !runtimeView && (!listView || split || !showList);
-  const activeContentTab = showingContent ? tabsApi.tabs.find(tab => tab.id === tabsApi.activeTabId) : undefined;
-  const singleCurrentTab = singleTab && activeContentTab?.id === singleTab.id ? singleTab : undefined;
-  const closeSingleContent = () => {
-    if (!singleTab) return;
-    tabsApi.closeTab(singleTab.id);
-    if (listView) setShowList(true);
-    window.requestAnimationFrame(() => {
-      const target = listRef.current?.querySelector<HTMLButtonElement>("button")
-        ?? panelRef.current?.querySelector<HTMLButtonElement>('.workspace-view-tabs [aria-selected="true"]');
-      target?.focus({preventScroll:true});
+  const dormantSelection = dormantPages.find(page => savedPageKey(page) === selectedPageKey);
+  const activeId = view === "browser"
+    ? browserState?.activeId != null ? `browser:${browserState.activeId}` : dormantSelection ? `saved-page:${savedPageKey(dormantSelection)}` : undefined
+    : tabsApi.activeTabId;
+  const activeContentTab = showingContent || changesView ? contentTabs.find(tab => tab.id === activeId) : undefined;
+  const currentSurface: UnifiedTab | undefined = activeContentTab ? undefined : {
+    id: showToolDetail ? "surface:detail" : `surface:${view}`, kind: "tool",
+    label: showToolDetail ? "操作详情" : surfaceLabels[view], viewWhenActive: view,
+  };
+  const visibleTabs = currentSurface ? [currentSurface, ...contentTabs] : contentTabs;
+  const returnToChat = () => {
+    onClose();
+    requestAnimationFrame(() => {
+      const chat = panelRef.current?.closest(".chatview");
+      const input = chat?.querySelector<HTMLElement>(".echo-composer__input");
+      input?.focus();
+      if (document.activeElement !== input) document.querySelector<HTMLElement>(".session-header__workspace-toggle")?.focus();
     });
   };
-  const closeContentButton = singleCurrentTab && !showToolDetail && !runtimeView
-    ? <button type="button" className="tool-side-panel__icon-btn" aria-label={`关闭标签 ${singleCurrentTab.label}`} data-tip="关闭当前内容" onClick={closeSingleContent}><CloseIcon size="sm" /></button>
-    : null;
+  const revealChat = () => {
+    if (!fullView) return;
+    if (canSplit) setMaximized(false);
+    else onClose();
+  };
+  const useContextInChat = onUseContext ? (value: string) => { revealChat(); onUseContext(value); } : undefined;
+  const navigateBack = () => {
+    if (onBack) onBack();
+    else setShowList(true);
+  };
+  const backLabel = onBack ? "返回上一视图" : view === "artifacts" ? "返回成果列表" : "返回文件列表";
+  const canAdjustFileList = listView && view === "fileTree" && availablePanelWidth >= MIN_MAIN_WIDTH + renderedNavWidth + NAV_SASH_WIDTH;
+  const fileListLayout = canAdjustFileList && <ActionMenu label="文件列表布局" menuLabel="文件列表布局" trigger={<Settings2 size={16} />}>
+    {({ close }) => <>
+      <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { handlePinnedToggle(); close(true); }}>{pinned ? <EchoUnpinIcon size="sm" /> : <EchoPinIcon size="sm" />}{pinned ? "取消钉住" : "钉住列表"}</button>
+      {!pinned && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+        if (!navCollapsed && !selectedFilePath) return;
+        setNavCollapsed(value => !value);
+        close();
+      }} disabled={!navCollapsed && !selectedFilePath}>{navCollapsed ? "展开列表" : "收起列表"}</button>}
+    </>}
+  </ActionMenu>;
   return <aside id="session-workspace" hidden={!open} ref={panelRef} className={"tool-side-panel task-details" + (fullView ? " tool-side-panel--maximized" : "") + (resizePreview ? " tool-side-panel--resizing" : "")}
-    style={fullView ? undefined : { width: `${renderedPanelWidth}px` }} aria-label="工作区面板">
+    style={fullView ? undefined : { width: `${renderedPanelWidth}px` }} aria-label="工作区面板"
+    onKeyDown={event => {
+      if (event.key !== "Escape" || event.defaultPrevented || !fullView || (event.target as HTMLElement).closest("[role=dialog], [role=alertdialog], .workspace-terminal")) return;
+      event.preventDefault();
+      if (canSplit) setMaximized(false);
+      else returnToChat();
+    }}>
     {!fullView && <div className="tool-side-panel__edge-sash" role="separator" tabIndex={0} aria-orientation="vertical"
       aria-label="调整工作面板宽度" aria-valuemin={MIN_WIDTH} aria-valuemax={panelMaxWidth} aria-valuenow={renderedPanelWidth}
       onPointerDown={event => beginResize(event, "panel")} onKeyDown={event => resizeByKey(event, "panel")} />}
     <div className="task-details__shell">
       <header className="tool-side-panel__header">
-        <ViewSelector view={view} views={views} onChange={handleViewChange} />
+        {(onBack || listView && !showList && !split) && <button type="button" className="tool-side-panel__icon-btn" onClick={navigateBack} aria-label={backLabel} title={backLabel}><ArrowLeft size={16} /></button>}
+        <ArtifactTabsBar tabs={visibleTabs} activeTabId={activeContentTab?.id ?? currentSurface?.id} fixedTabId={currentSurface?.id}
+          onSelect={pickTab} onClose={closeTab} onReorder={contentTabs.length > 1 ? reorderTabs : undefined} />
+        <button type="button" className="tool-side-panel__icon-btn" aria-label="新标签页" title="新标签页" onClick={() => {
+            setLauncherRevision(revision => revision + 1);
+            handleViewChange("start");
+            requestAnimationFrame(() => panelRef.current?.querySelector<HTMLInputElement>(".workspace-launcher__search input")?.focus());
+        }}><Plus size={17} /></button>
         <div className="tool-side-panel__actions">
-          {listView && availablePanelWidth >= MIN_MAIN_WIDTH + renderedNavWidth + NAV_SASH_WIDTH && <ActionMenu label="详情布局" menuLabel="详情布局选项" trigger={<Settings2 size={16} />}>
-            {({close}) => <>
-              <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { handlePinnedToggle(); close(true); }}>{pinned ? <EchoUnpinIcon size="sm" /> : <EchoPinIcon size="sm" />}{pinned ? "取消钉住" : "钉住列表"}</button>
-              <button type="button" role="menuitem" className="topbar-actions__item" disabled={pinned} title={pinned ? "先取消钉住列表" : undefined} onClick={() => { setNavCollapsed(v => !v); close(true); }}>{navCollapsed ? "展开列表" : "收起列表"}</button>
-            </>}
-          </ActionMenu>}
-          <button type="button" className="tool-side-panel__icon-btn" onClick={() => setMaximized(m => !m)} aria-label={maximized ? "恢复" : "最大化"} title={maximized ? "恢复" : "最大化"}>{maximized ? <RestoreIcon size="sm" /> : <MaximizeIcon size="sm" />}</button>
-          <button type="button" className="tool-side-panel__icon-btn" onClick={onClose} aria-label="关闭面板" title="返回会话"><CloseIcon size="sm" /></button>
+          {fullView && onStopMainTask && <button type="button" className="tool-side-panel__icon-btn"
+            disabled={stopMainTaskDisabled} onClick={onStopMainTask} aria-label="停止主任务" title="停止主任务并保留会话记录">
+            <Square size={14} fill="currentColor" aria-hidden="true" />
+          </button>}
+          {canSplit && <button type="button" className="tool-side-panel__icon-btn" disabled={approvalPending} onClick={() => setMaximized(m => !m)} aria-label={maximized ? "恢复" : "最大化"} title={maximized ? "恢复并排" : "铺满工作区"}>{maximized ? <RestoreIcon size="sm" /> : <MaximizeIcon size="sm" />}</button>}
+          <button type="button" className="tool-side-panel__icon-btn" onClick={returnToChat} aria-label="关闭面板" title="收起工作区"><CloseIcon size="sm" /></button>
         </div>
       </header>
-      {!showToolDetail && <ViewSelector view={view} views={views} onChange={handleViewChange} secondary />}
-      {view === "fileTree" && !showToolDetail && workspaceInfo}
-      {onBack && <div className="task-details__breadcrumb"><button type="button" onClick={onBack}><ArrowLeft size={15} />返回上一视图</button><span>{showToolDetail ? "操作详情" : singleTab?.label ?? selectedName}</span>{closeContentButton}</div>}
-      {showToolDetail && !onBack && <div className="task-details__breadcrumb"><strong>操作详情</strong></div>}
-      {tabsApi.tabs.length > 0 && !singleCurrentTab && !showToolDetail && !runtimeView && <div className="task-details__tabs"><ArtifactTabsBar tabs={tabsApi.tabs} activeTabId={activeContentTab?.id} onSelect={tabsApi.setActiveTab} onClose={tabsApi.closeTab} onReorder={tabsApi.reorderTabs} /></div>}
-      {singleCurrentTab && !showToolDetail && !runtimeView && !onBack && <div className="task-details__single-content">
-        {listView && !showList && !split && <button type="button" className="task-details__back-list" onClick={() => setShowList(true)}><ArrowLeft size={15} />返回{view === "artifacts" ? "成果列表" : "文件列表"}</button>}
-        <span title={singleCurrentTab.subtitle}>{singleCurrentTab.label}</span>{closeContentButton}
-      </div>}
-      {listView && !showList && !split && !singleCurrentTab && !onBack && <div className="task-details__breadcrumb"><button type="button" onClick={() => setShowList(true)}><ArrowLeft size={15} />返回{view === "artifacts" ? "成果列表" : "文件列表"}</button><span title={selectedName}>{selectedName}</span></div>}
+      {!showToolDetail && <ViewSelector view={view} onChange={handleViewChange} />}
       <div className="task-details__content">
         <div hidden={!listView || !split && !showList} className={split ? "task-details__list task-details__list--split" : "task-details__list"} style={split ? {width: renderedNavWidth} : undefined} ref={listRef} onScroll={e => {
           if (restoringListRef.current || !listView || !split && !showList) return;
           const value = selectionRef.current.value;
           value.scroll = e.currentTarget.scrollTop;
           value.listScroll = {...value.listScroll, [view]: value.scroll};
-          if (sessionId) sessionSelections.set(sessionId, value);
-        }}><div ref={listContentRef}>{list}</div></div>
+          saveReadingPosition();
+        }}><div ref={listContentRef}>{view === "fileTree" && <>
+          {fileListLayout && <div className="workspace-file-list__actions">{fileListLayout}</div>}
+          {workspaceInfo}
+        </>}{list}</div></div>
         {split && <div className="tool-side-panel__sash" role="separator" tabIndex={0} aria-orientation="vertical"
           aria-label="调整资源列表宽度" aria-valuemin={MIN_NAV_WIDTH} aria-valuemax={navMaxWidth} aria-valuenow={renderedNavWidth}
           onPointerDown={event => beginResize(event, "nav")} onKeyDown={event => resizeByKey(event, "nav")} />}
         <div hidden={listView && !split && showList} ref={bodyRef} onScroll={e => {
           const value = selectionRef.current.value;
           value.bodyScroll = {...value.bodyScroll, [view]:e.currentTarget.scrollTop};
-          if (sessionId) sessionSelections.set(sessionId,value);
-        }} className={"tool-side-panel__body task-details__body" + (view === "browser" && !showToolDetail ? " task-details__body--browser" : "")}>
-          <div hidden={!runtimeView || showToolDetail}>{details}</div>
+          saveReadingPosition();
+        }} className={"tool-side-panel__body task-details__body" + (view === "browser" && !showToolDetail ? " task-details__body--browser" : "") + (view === "sideChat" && !showToolDetail ? " task-details__body--side-chat" : "")}>
+          {navCollapsed && !showList && canAdjustFileList && <button type="button" className="btn btn--ghost"
+            onClick={() => setNavCollapsed(false)}>展开文件列表</button>}
+          {view === "start" && !showToolDetail && <WorkspaceStart key={launcherRevision} cwd={workspaceAvailable ? cwd : undefined} hasChanges={changes.length > 0}
+            onView={next => {
+              if (next === "fileTree") setSelectedFilePath(undefined);
+              handleViewChange(next);
+            }}
+            onFile={openWorkspaceFile} onWeb={url => onOpenWeb ? onOpenWeb(url) : handleViewChange("browser")} />}
+          {view === "terminal" && !showToolDetail && <WorkspaceTerminal sessionId={workspaceAvailable ? sessionId : undefined} active={open} />}
+          {(view === "sideChat" || tabsApi.tabs.some(tab => tab.id === "tool:sideChat")) && <div className="task-details__side-chat" hidden={view !== "sideChat" || showToolDetail}>
+            <WorkspaceSideChat parentId={sessionId} cwd={workspaceAvailable ? cwd : undefined} modelId={modelId} ready={assistantReady}
+              active={open && view === "sideChat" && !showToolDetail} onUseContext={useContextInChat} />
+          </div>}
+          {changesView && gitAvailable && workspaceAvailable && <div className="workspace-task-tabs" role="group" aria-label="变更范围">
+            <button type="button" aria-pressed={!showGit} onClick={() => setChangeScope("task")}>本任务</button>
+            <button type="button" aria-pressed={showGit} onClick={() => setChangeScope("git")}>Git 工作区</button>
+          </div>}
+          <div hidden={!runtimeView || showToolDetail || changesView && showGit}>{details?.(useContextInChat)}</div>
+          {changesView && workspaceAvailable && cwd && <WorkspaceGit key={owner} sessionId={sessionId} owner={owner}
+            active={open} visible={showGit} onRepositoryChange={updateGitAvailability} onOpenFile={openWorkspaceFile} onUseContext={useContextInChat} />}
           {browserVisited.current && <div className="task-details__browser" hidden={view !== "browser" || showToolDetail}><BrowserPreview key={sessionId} sessionId={sessionId} active={open && view === "browser" && !showToolDetail}
             request={browserRequest} panelCapabilities={browserPanel} onRequestHandled={onBrowserRequestHandled} onTakeOver={onBrowserTakeOver}
+            onTabsChange={updateBrowserTabs} onClearWebTabs={clearWebTabs} tabAction={browserTabActions[0]} onTabActionHandled={handleBrowserTabAction} onUseContext={useContextInChat}
             automation={browserAutomation} turnPending={turnPending}
             onShowArtifactSource={onShowBrowserArtifactSource}
-            onEditArtifact={documentAgentDisabled ? undefined : onEditBrowserArtifact}
+            onEditArtifact={documentAgentDisabled || !onEditBrowserArtifact ? undefined : context => { revealChat(); onEditBrowserArtifact(context); }}
             taskPage={automationStatus?.sessionId === sessionId && automationStatus?.browserRunning
               ? { url: automationStatus.browserUrl, title: automationStatus.browserTitle,
                 shared: automationStatus.execution?.browserSource === "panel" } : undefined}
-            agentWorking={automationStatus?.sessionId === sessionId && computerTaskRunning(automationStatus)} /></div>}
-          {(!listView || split || !showList) && ((!runtimeView && view !== "browser") || showToolDetail) && (showToolDetail ? toolCall ? <ToolCallDetailBody tc={toolCall} executionEnded={toolMessage ? !toolMessageActive : false} executionState={toolState} onOpenPath={path => onSelectArtifact({id:path,path,kind:toolCall.kind,title:toolCall.title,toolCallId:toolCall.toolCallId,status:toolCall.status})} /> : <p className="tool-side-panel__empty">选择操作查看详情</p> : <MainContent key={sessionId} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled} onEditModeChange={setDocumentEditing} onOpenArtifact={onSelectArtifact} view={view} artifacts={artifacts} sessionId={sessionId} cwd={cwd} previewPath={previewPath}
-            active={open} selectedArtifactId={selectedArtifactId} selectedFilePath={selectedFilePath}
-            onArtifactSelect={a => { const tc = findToolCall?.(a.toolCallId); if (tc) onSelectTool(tc); else onToast?.("关联工具记录已不可用，可继续预览文件内容"); }}
-            onOpenOs={path => openLocalPath(path,{cwd,type:"file",onToast,revealFile:false})} onToast={onToast} />)}
+            agentWorking={automationStatus?.sessionId === sessionId && computerTaskRunning(automationStatus)} />
+            {dormantSelection && browserState?.activeId == null && <div className="workspace-browser-restore">
+              <button type="button" className="btn btn--ghost" onClick={() => restorePage(dormantSelection)}>重新打开网页</button>
+            </div>}
+          </div>}
+          {showToolDetail && (toolCall ? <ToolCallDetailBody tc={toolCall} executionEnded={toolMessage ? !toolMessageActive : false} executionState={toolState}
+            onOpenPath={path => onSelectArtifact({ id: path, path, kind: toolCall.kind, title: toolCall.title, toolCallId: toolCall.toolCallId, status: toolCall.status })} />
+            : <p className="tool-side-panel__empty">选择操作查看详情</p>)}
+          {!showToolDetail && !runtimeView && (view === "fileTree" || view === "artifacts" || view === "changes")
+            && (!listView || split || !showList) && <MainContent key={sessionId}
+              onEditDocument={onEditDocument && (context => { revealChat(); onEditDocument(context); })}
+              onUseContext={useContextInChat}
+              documentAgentDisabled={documentAgentDisabled} onEditModeChange={setDocumentEditing} onOpenArtifact={onSelectArtifact}
+              view={view} artifacts={artifacts} sessionId={sessionId} cwd={cwd} previewPath={activeContentTab?.kind === "artifact" ? activeContentTab.subtitle : previewPath}
+              active={open} selectedArtifactId={selectedArtifactId} selectedFilePath={selectedFilePath}
+              onArtifactSelect={a => { const tc = findToolCall?.(a.toolCallId); if (tc) onSelectTool(tc); else onToast?.("关联工具记录已不可用，可继续预览文件内容"); }}
+              onOpenOs={path => openLocalPath(path, { cwd, type: "file", onToast, revealFile: false })} onToast={onToast} />}
         </div>
       </div>
     </div>
+    {terminalDialog}
   </aside>;
 }
 
@@ -562,9 +835,14 @@ function ArtifactsNavList({
   if (artifacts.length === 0) {
     return (
       <p className="tool-side-panel__empty">
-        本任务暂无可展示的文件。工具写入或修改文件后，相关记录会显示在这里。
+        本任务暂无成果
       </p>
     );
+  }
+  const names = new Map<string, number>();
+  for (const artifact of artifacts) {
+    const name = basename(artifact.path);
+    names.set(name, (names.get(name) ?? 0) + 1);
   }
   return (
     <ul className="artifacts-list">
@@ -580,10 +858,8 @@ function ArtifactsNavList({
             title={a.path}
           >
             <span className="artifacts-list__name">{basename(a.path)}</span>
-            <span className="artifacts-list__path">{a.path}</span>
-            <span className="artifacts-list__meta">
-              {(basename(a.path).split(".").pop() ?? "文件").toUpperCase()} · {a.status === "failed" ? "生成失败" : a.kind === "edit" || a.kind === "edit_file" ? "已更新" : "已生成"}
-            </span>
+            {(names.get(basename(a.path)) ?? 0) > 1 && <span className="artifacts-list__path">{a.path}</span>}
+            {a.status === "failed" && <span className="artifacts-list__meta">生成失败</span>}
           </button>
         </li>
       ))}
@@ -632,7 +908,7 @@ function ChangesNavList({
 // ---------- 主内容：按视图渲染详情 ----------
 
 function MainContent({
-  active, onEditDocument, documentAgentDisabled, onEditModeChange, onOpenArtifact,
+  active, onEditDocument, documentAgentDisabled, onEditModeChange, onOpenArtifact, onUseContext,
   view,
   artifacts,
   sessionId,
@@ -648,6 +924,7 @@ function MainContent({
   documentAgentDisabled?: boolean;
   onEditModeChange?: (editing: boolean) => void;
   onOpenArtifact?: (artifact: SessionArtifact) => void;
+  onUseContext?: (text: string) => void;
   active: boolean;
   view: WorkspaceView;
   artifacts: SessionArtifact[];
@@ -660,7 +937,6 @@ function MainContent({
   onOpenOs: (path: string) => Promise<boolean>;
   onToast?: (msg: string) => void;
 }) {
-  const [sendingArtifact, setSendingArtifact] = useState(false);
   if (view === "fileTree") {
     const path = selectedFilePath ?? null;
     if (!path) {
@@ -668,7 +944,7 @@ function MainContent({
     }
     return (
       <ArtifactFilePreview active={active} key={`${sessionId}:${path}`} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled} onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} path={path} cwd={cwd} sessionId={sessionId}
-          artifact={artifacts.find(item => artifactFileKey(item.path, cwd) === artifactFileKey(path, cwd))} onToast={onToast} onOpenOs={() => onOpenOs(path)} />
+          artifact={artifacts.find(item => artifactFileKey(item.path, cwd) === artifactFileKey(path, cwd))} onUseContext={onUseContext} onToast={onToast} onOpenOs={() => onOpenOs(path)} />
     );
   }
   if (view === "changes") {
@@ -678,7 +954,7 @@ function MainContent({
     }
     return (
       <ArtifactFilePreview active={active} key={`${sessionId}:${path}`} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled} onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} path={path} cwd={cwd} sessionId={sessionId}
-          artifact={artifacts.find(item => artifactFileKey(item.path, cwd) === artifactFileKey(path, cwd))} onToast={onToast} onOpenOs={() => onOpenOs(path)} />
+          artifact={artifacts.find(item => artifactFileKey(item.path, cwd) === artifactFileKey(path, cwd))} onUseContext={onUseContext} onToast={onToast} onOpenOs={() => onOpenOs(path)} />
     );
   }
   // artifacts：选中成果时预览其文件。
@@ -693,29 +969,9 @@ function MainContent({
     const path = a?.path ?? previewPath ?? null;
     if (!path) return <p className="tool-side-panel__empty">无文件路径</p>;
     return (
-      <div className="tool-side-panel__preview-wrap">
-        {a && (
-          <button
-            type="button"
-            className="tool-side-panel__link"
-            onClick={() => onArtifactSelect(a)}
-            title="查看产生此文件的工具调用"
-          >
-            查看关联工具
-          </button>
-        )}
-        {a?.status === "completed" && sessionId && (
-          <button type="button" className="tool-side-panel__link" disabled={sendingArtifact} onClick={() => {
-            setSendingArtifact(true);
-            void assistantSendArtifact(sessionId, path).then(
-              parts => onToast?.(parts > 1 ? `文件已拆分为 ${parts} 个附件并加入微信发送队列` : "文件已加入微信发送队列"),
-              error => onToast?.(`发送到微信失败：${errorMessage(error)}`),
-            ).finally(() => setSendingArtifact(false));
-          }}>{sendingArtifact ? "正在准备发送…" : "发送到微信"}</button>
-        )}
-        <ArtifactFilePreview active={active} key={`${sessionId}:${path}`} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled} onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} path={path} cwd={cwd} sessionId={sessionId}
-          artifact={artifacts.find(item => artifactFileKey(item.path, cwd) === artifactFileKey(path, cwd))} onToast={onToast} onOpenOs={() => onOpenOs(path)} />
-      </div>
+      <ArtifactFilePreview active={active} key={`${sessionId}:${path}`} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled}
+        onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} path={path} cwd={cwd} sessionId={sessionId} artifact={a}
+        onUseContext={onUseContext} onInspectTool={a ? () => onArtifactSelect(a) : undefined} onToast={onToast} onOpenOs={() => onOpenOs(path)} />
     );
   }
   return null;
@@ -733,7 +989,7 @@ type PreviewState =
 class ArtifactPathUnavailableError extends Error {}
 
 function ArtifactFilePreview({
-  active, onEditDocument, documentAgentDisabled, onEditModeChange, onOpenArtifact,
+  active, onEditDocument, documentAgentDisabled, onEditModeChange, onOpenArtifact, onUseContext, onInspectTool,
   path,
   cwd,
   sessionId,
@@ -746,6 +1002,8 @@ function ArtifactFilePreview({
   documentAgentDisabled?: boolean;
   onEditModeChange?: (editing: boolean) => void;
   onOpenArtifact?: (artifact: SessionArtifact) => void;
+  onUseContext?: (text: string) => void;
+  onInspectTool?: () => void;
   active: boolean;
   cwd?: string;
   sessionId?: string;
@@ -758,10 +1016,12 @@ function ArtifactFilePreview({
   const [retry, setRetry] = useState(0);
   const [authorizing, setAuthorizing] = useState(false);
   const [opening, setOpening] = useState(false);
+  const [sendingArtifact, setSendingArtifact] = useState(false);
   const kind = detectPreviewKind(path);
   const isDocument = kind === "docx" || kind === "markdown";
   const office = kind === "docx" || kind === "pptx" || kind === "sheet" || kind === "pdf";
   const canOpenOriginal = !sourceMissing && (state.type === "ready" || (state.type === "error" && state.canOpen));
+  const documentOpen = (state.type === "ready" || state.type === "recovered") && sessionId && isDocument;
 
   useEffect(() => {
     let cancelled = false;
@@ -850,12 +1110,26 @@ function ArtifactFilePreview({
       onSelect: () => void openLocalPath(path, { cwd, type: "file", onToast, revealFile: true, revealOnly: true }) },
     { label: "用系统应用打开", icon: ExternalLink, disabled: opening, onSelect: () => void openWithSystem() },
   );
+  if (onUseContext && (state.type === "ready" || state.type === "recovered")) originalActions.unshift({
+    label: "引用到主会话", icon: MessageSquarePlus,
+    onSelect: () => onUseContext(`请参考文件 ${JSON.stringify(path)}。`),
+  });
+  if (onInspectTool) originalActions.push({ label: "查看关联工具", icon: Wrench, onSelect: onInspectTool });
+  if (onInspectTool && artifact?.status === "completed" && sessionId) originalActions.push({
+    label: sendingArtifact ? "正在准备发送…" : "发送到微信", icon: Send, disabled: sendingArtifact,
+    onSelect: () => {
+      setSendingArtifact(true);
+      void assistantSendArtifact(sessionId, path).then(
+        parts => onToast?.(parts > 1 ? `文件已拆分为 ${parts} 个附件并加入微信发送队列` : "文件已加入微信发送队列"),
+        error => onToast?.(`发送到微信失败：${errorMessage(error)}`),
+      ).finally(() => setSendingArtifact(false));
+    },
+  });
   const reloadPreview = () => { setState({ type: "loading" }); setRetry(value => value + 1); };
   return (
     <div className={`artifact-file-preview${office ? " artifact-file-preview--office" : ""}`}>
-      {(!office || state.type !== "ready" && state.type !== "recovered") && <div className="file-preview__bar">
-        <span className="file-preview__path" title={path}>{basename(path)}</span>
-        <FilePreviewMenu fileKey={path} actions={state.type === "loading" || state.type === "unauthorized" || state.type === "ready" && isDocument && sessionId ? originalActions
+      {!documentOpen && (!office || state.type !== "ready") && <div className="file-preview__bar workspace-file-actions">
+        <FilePreviewMenu fileKey={path} actions={state.type === "loading" || state.type === "unauthorized" ? originalActions
           : [...originalActions, { label: "重新读取文件", icon: RotateCw, onSelect: reloadPreview }]} />
       </div>}
       {state.type === "loading" && <p className="tool-side-panel__empty">加载中…</p>}
@@ -885,14 +1159,15 @@ function ArtifactFilePreview({
           )}
         </div>
       )}
-      {(state.type === "ready" || state.type === "recovered") && sessionId && isDocument ? (
+      {documentOpen && sessionId ? (
         <Suspense fallback={<p className="tool-side-panel__empty">正在打开文档工作区…</p>}>
-          <DocumentWorkbench active={active} key={`${sessionId}:${path}:${retry}`} path={path} sessionId={sessionId} cwd={cwd} content={state.type === "ready" ? state.content : undefined}
+          <DocumentWorkbench active={active} compactHeader key={`${sessionId}:${path}:${retry}`} path={path} sessionId={sessionId} cwd={cwd} content={state.type === "ready" ? state.content : undefined}
             onToast={onToast} onAskAgent={onEditDocument} agentDisabled={documentAgentDisabled} onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} onSourceMissingChange={setSourceMissing} previewActions={originalActions} onReload={reloadPreview} />
         </Suspense>
       ) : state.type === "ready" && (
         <RichFilePreview
           active={active}
+          compactHeader
           filename={basename(path)}
           content={state.content}
           path={path} fileActions={originalActions} onReload={reloadPreview}

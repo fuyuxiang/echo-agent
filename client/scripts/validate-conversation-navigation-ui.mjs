@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createUiReviewServer, reviewChromium, reviewOutput } from "./ui-review-runtime.mjs";
+import { openWorkspaceView, workspaceFileAction } from "./session-review-navigation.mjs";
 const output = reviewOutput(mkdtempSync(join(tmpdir(),"echo-conversation-navigation-")));
 console.log(`Conversation UI evidence: ${output}`);
 const server = await createUiReviewServer(0);
@@ -15,7 +16,7 @@ try {
   page.setDefaultTimeout(15000); page.setDefaultNavigationTimeout(60000);
   const errors=[]; page.on("pageerror",e=>errors.push(e.message));
   const menu = async name => {await page.getByRole("button",{name:"任务操作",exact:true}).click();await page.getByRole("menuitem",{name,exact:true}).click();};
-  const category = async name => {if(await page.getByRole("button",{name:"展开工作区",exact:true}).count()) await page.getByRole("button",{name:"展开工作区",exact:true}).click();await page.getByRole("tab",{name,exact:true}).click();};
+  const category = name => openWorkspaceView(page, name);
   for(const [width,height,theme] of [[1536,900,"light"],[1280,800,"light"],[1024,768,"dark"],[768,800,"light"],[390,844,"dark"],[320,700,"light"]]) {
     await page.setViewportSize({width,height}); await page.goto(`${base}&state=files&theme=${theme}`);
     await page.getByRole("button",{name:"展开工作区",exact:true}).waitFor();
@@ -30,7 +31,8 @@ try {
     console.log(JSON.stringify({width,theme,geometry}));
     await page.screenshot({path:join(output,`${width}-${theme}-chat.png`)});
     assert.equal(geometry.overflow,false); assert.equal(geometry.headerHeight,52); assert.equal(geometry.composerOverflow,false);
-    assert.deepEqual(geometry.actions.map(b=>b.label),["任务操作","展开工作区"]);
+    assert.deepEqual(geometry.actions.map(b=>b.label),["任务操作","成果与进度","展开工作区"]);
+    assert.equal(new Set(geometry.actions.map(b=>b.width)).size, 1);
     for(const b of geometry.actions) assert(b.x>=0 && b.right<=width+1);
     const nav = page.getByRole("navigation", {name:"当前会话轮次导航"});
     if (width >= 1024) {
@@ -82,18 +84,19 @@ try {
     await menu("查找当前会话"); await page.getByRole("textbox",{name:"查找",exact:true}).fill("蓝牙"); await page.locator(".find-hit-active").first().waitFor(); await page.keyboard.press("Escape");
     await category("成果");
     const panel=page.getByRole("complementary",{name:"工作区面板"});
-    const tabs = panel.getByRole("tablist", { name: "工作区分类" }).getByRole("tab");
-    assert.deepEqual((await tabs.allTextContents()).map(label => label.replace(/\d+$/, "")), ["成果", "文件", "变更", "任务", "网页"]);
-    await panel.getByRole("button",{name:/^report\.md/}).click();
-    await page.getByRole("button",{name:"查看关联工具",exact:true}).waitFor();
+    const tabs = panel.getByRole("tablist", { name: "工作区文件和预览标签" });
+    const resultMenu = page.getByRole("menu", {name:"成果与进度"});
+    await resultMenu.getByRole("menuitem",{name:/^report\.md/}).click();
+    await panel.getByRole("button",{name:"更多文件操作",exact:true}).waitFor();
+    assert.equal(await panel.locator(".artifacts-list:visible").count(), 0);
     await panel.getByRole("button",{name:"关闭标签 report.md",exact:true}).click();
     assert.equal(await page.locator(".artifact-file-preview:visible").count(),0);
-    await panel.getByRole("button",{name:/^report\.md/}).click();
-    await page.getByRole("button",{name:"查看关联工具",exact:true}).waitFor();
-    await page.getByRole("button",{name:"查看关联工具",exact:true}).click();
-    await page.getByText("操作详情",{exact:true}).waitFor();
+    await category("成果");
+    await resultMenu.getByRole("menuitem",{name:/^report\.md/}).click();
+    await workspaceFileAction(page, "查看关联工具");
+    await tabs.getByRole("tab",{name:"操作详情",exact:true}).waitFor();
     await page.getByRole("button",{name:"返回上一视图",exact:true}).click();
-    await page.getByRole("button",{name:"查看关联工具",exact:true}).waitFor();
+    await panel.getByRole("button",{name:"更多文件操作",exact:true}).waitFor();
     await category("网页");
     const url=page.getByRole("textbox",{name:"预览网址"}); await url.fill("https://example.com/draft");
     await category("变更"); await category("网页"); assert.equal(await url.inputValue(),"https://example.com/draft");
@@ -104,6 +107,7 @@ try {
     assert.equal(panelGeometry.overflow,false);
     await page.screenshot({path:join(output,`${width}-${theme}-workspace.png`)});
     evidence.push({width,height,theme,geometry,panelGeometry});
+    await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
   }
   // Use the production tree with a nested native directory response; the base
   // empty-tree fixture cannot detect lost expansion or generated-file identity.
@@ -140,8 +144,14 @@ try {
   const contentTabs = page.getByRole("tablist",{name:"工作区文件和预览标签"});
   const generatedTab = contentTabs.getByRole("tab",{name:/report\.md/});
   assert.equal(await generatedTab.getAttribute("aria-selected"),"true");
+  const namesInOrder = await contentTabs.getByRole("tab").evaluateAll(tabs => tabs.map(tab => tab.getAttribute("aria-label")));
+  const generatedIndex = namesInOrder.indexOf("report.md");
+  const previousName = namesInOrder[(generatedIndex - 1 + namesInOrder.length) % namesInOrder.length];
   await generatedTab.focus(); await page.keyboard.press("ArrowLeft");
-  assert.equal(await contentTabs.getByRole("tab",{name:/nested-35\.md/}).getAttribute("aria-selected"),"true");
+  await contentTabs.getByRole("tab", { name: previousName, exact: true }).and(page.locator('[aria-selected="true"]')).waitFor();
+  const nestedTab = contentTabs.getByRole("tab", { name: "nested-35.md", exact: true });
+  await nestedTab.press("Enter");
+  await nestedTab.and(page.locator('[aria-selected="true"]')).waitFor();
   await page.screenshot({path:join(output,"nested-files-return-and-tabs.png")});
   await page.getByRole("button",{name:"返回文件列表",exact:true}).click();
   const savedTreeScroll = await page.locator(".task-details__list").evaluate(element=>element.scrollTop);
@@ -157,9 +167,9 @@ try {
   await page.getByRole("tab", { name: "计划", exact: true }).click();
   assert.equal(await page.getByRole("tab",{name:"计划",exact:true}).getAttribute("aria-selected"),"true");
   const step=page.getByRole("textbox",{name:"新增步骤",exact:true}); await step.fill("尚未保存的计划草稿");
-  await page.getByRole("tab",{name:"运行",exact:true}).click(); await page.getByRole("tab",{name:"计划",exact:true}).click(); assert.equal(await step.inputValue(),"尚未保存的计划草稿");
+  assert.equal(await page.getByRole("tab",{name:"运行",exact:true}).count(),0);
   await category("文件"); await category("任务"); assert.equal(await step.inputValue(),"尚未保存的计划草稿");
-  await page.getByRole("button",{name:"收起工作区",exact:true}).click(); await page.getByRole("button",{name:"展开工作区",exact:true}).click(); assert.equal(await step.inputValue(),"尚未保存的计划草稿");
+  await page.getByRole("button",{name:"收起任务进度",exact:true}).click(); await category("任务"); assert.equal(await step.inputValue(),"尚未保存的计划草稿");
   if (await page.getByRole("navigation",{name:"当前会话轮次导航"}).isVisible()) {
     const mark=page.locator(".conversation-nav__mark").first(); await mark.hover(); await page.locator(".conversation-nav__preview").waitFor();
     await page.screenshot({path:join(output,"round-preview.png")});
@@ -180,7 +190,7 @@ try {
   await touch.screenshot({path:join(output,"touch-reduced-motion.png")}); await touch.close();
   await page.setViewportSize({ width: 1024, height: 768 });
   await page.goto(`${base}&state=files&theme=dark`);
-  await page.getByRole("button", { name: "展开工作区", exact: true }).waitFor();
+  await page.locator(".session-header").waitFor();
   await page.evaluate(() => {
     const native = window.__TAURI_INTERNALS__.invoke;
     window.previewFallbackCalls = [];
@@ -200,7 +210,7 @@ try {
     };
   });
   await category("成果");
-  await page.getByRole("button", { name: /^report\.md/ }).click();
+  await page.getByRole("menuitem", { name: /^report\.md/ }).click();
   const preview = page.locator(".artifact-file-preview");
   await preview.getByRole("alert").getByText(/路径不存在/).waitFor();
   assert.equal(await preview.getByRole("button", { name: "用系统应用打开", exact: true }).count(), 0);

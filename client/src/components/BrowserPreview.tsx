@@ -14,6 +14,13 @@ export type BrowserOpenRequest = (
   | { kind: "artifact"; path: string }
 ) & { sequence: number };
 
+export interface BrowserTabState {
+  tabs: { id: number; title: string; url: string; artifactPath?: string }[];
+  activeId: number | null;
+}
+
+export type BrowserTabAction = { kind: "select" | "close"; id: number; sequence: number; onClosed?: () => void };
+
 interface BrowserPreviewProps {
   sessionId?: string;
   active: boolean;
@@ -27,6 +34,11 @@ interface BrowserPreviewProps {
   onTakeOver?: () => Promise<boolean | void>;
   onEditArtifact?: (context: BrowserArtifactEditContext) => void;
   onShowArtifactSource?: (path: string) => void;
+  onTabsChange?: (state: BrowserTabState) => void;
+  onClearWebTabs?: () => void;
+  tabAction?: BrowserTabAction;
+  onTabActionHandled?: (sequence: number) => void;
+  onUseContext?: (text: string) => void;
 }
 
 export interface BrowserArtifactEditContext {
@@ -104,7 +116,7 @@ let nextPanelOwner = 0;
 
 export function BrowserPreview({
   sessionId, active, request, panelCapabilities, agentWorking = false, turnPending = false, automation, taskPage,
-  onRequestHandled, onTakeOver, onEditArtifact, onShowArtifactSource,
+  onRequestHandled, onTakeOver, onEditArtifact, onShowArtifactSource, onTabsChange, onClearWebTabs, tabAction, onTabActionHandled, onUseContext,
 }: BrowserPreviewProps) {
   const [owner] = useState(() => `${Date.now()}-${++nextPanelOwner}`);
   const [view, setView] = useState<PanelView | null>(null);
@@ -130,6 +142,7 @@ export function BrowserPreview({
   const queue = useRef(Promise.resolve());
   const mount = useRef<Promise<PanelView | null>>(Promise.resolve(null));
   const lastRequest = useRef<number | undefined>(undefined);
+  const lastTabAction = useRef<number>();
   const selected = view?.tabs.find(tab => tab.id === view.activeId);
   const shownUrl = selected?.url === "about:blank" ? "" : selected?.url ?? "";
   const artifactPath = selected?.artifactPath;
@@ -293,8 +306,12 @@ export function BrowserPreview({
       const next = await command(action);
       if (next) setView(next);
       setDraft(null);
-      if (action.kind === "clearBrowsingData") setFeedback("已清除内置浏览器数据");
+      if (action.kind === "clearBrowsingData") {
+        onClearWebTabs?.();
+        setFeedback("已清除内置浏览器数据");
+      }
       layoutSync.current();
+      return next;
     } catch (cause) {
       setError(friendlyError(cause));
       if (action.kind === "artifact" && /当前桌面系统不支持内嵌网页/.test(String(cause))) {
@@ -303,7 +320,7 @@ export function BrowserPreview({
     } finally {
       setBusy(false);
     }
-  }, [command, editing, onShowArtifactSource]);
+  }, [command, editing, onClearWebTabs, onShowArtifactSource]);
 
   useEffect(() => {
     if (!editing || !active || sharedBusy) return;
@@ -343,6 +360,31 @@ export function BrowserPreview({
     setPermission(null);
     void run(action);
   }, [run, view?.allowPrivateNetwork, view?.developmentEndpoints]);
+
+  useEffect(() => {
+    if (view) onTabsChange?.({ tabs: view.tabs, activeId: view.activeId });
+  }, [view, onTabsChange]);
+
+  useEffect(() => {
+    if (!tabAction || busy || sharedBusy || lastTabAction.current === tabAction.sequence) return;
+    if (ready && !view) return;
+    lastTabAction.current = tabAction.sequence;
+    void (async () => {
+      try {
+        if (tabAction.kind === "select" && !ready) return;
+        const current = ready ? view : await command({ kind: "mount" });
+        if (!current) return;
+        setPermission(null);
+        const next = current.tabs.some(tab => tab.id === tabAction.id)
+          ? await run({ kind: tabAction.kind, id: tabAction.id }) : current;
+        if (next && !next.tabs.some(tab => tab.id === tabAction.id)) {
+          setView(next);
+          tabAction.onClosed?.();
+        }
+      } catch (cause) { setError(friendlyError(cause)); }
+      finally { onTabActionHandled?.(tabAction.sequence); }
+    })();
+  }, [ready, busy, sharedBusy, tabAction, view, run, command, onTabActionHandled]);
 
   useEffect(() => {
     if (!active || busy || sharedBusy || !request || lastRequest.current === request.sequence) return;
@@ -464,7 +506,7 @@ export function BrowserPreview({
       }
     }}>
       <div className="browser-preview__tab-strip">
-        <div className="browser-preview__tabs" aria-label="网页标签">
+        <div className="browser-preview__tabs" aria-label="网页标签" hidden={Boolean(onTabsChange)}>
           {view?.tabs.map(tab => (
             <div className="browser-preview__tab" key={tab.id}>
               <button type="button" aria-pressed={tab.id === view.activeId} title={tab.url} disabled={busy || sharedBusy}
@@ -549,6 +591,9 @@ export function BrowserPreview({
         {found === false && <span role="status">未找到匹配内容</span>}
       </form>}
       {feedback && <div className="browser-preview__status" role="status">{feedback}</div>}
+      {onUseContext && hasPage && <div className="browser-preview__status browser-preview__status-actions">
+        <button type="button" onClick={() => onUseContext(`请参考${artifactPath ? "网页成果" : "网页"} ${JSON.stringify(artifactPath ?? shownUrl)}。`)}>引用到会话</button>
+      </div>}
       {error && <div className="browser-preview__status browser-preview__status--error" role="alert">{error}</div>}
       {permission && <div className="browser-preview__status browser-preview__status-actions" role="group" aria-label="本地端口授权">
         <span>允许在此会话访问本地预览 {permission.endpoint}？</span>

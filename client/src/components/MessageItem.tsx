@@ -8,6 +8,7 @@ import {
   Play,
   FileText,
   MoreHorizontal,
+  MessageSquarePlus,
   Copy,
   Download,
   FileCode2,
@@ -224,6 +225,8 @@ export const MessageItem = memo(function MessageItem({
   onOpenArtifact,
   compactIdentity = false,
   hideIdentity = false,
+  compactActions = false,
+  onReferenceReply,
   edit,
   onRetry,
   onContinueInNewConversation,
@@ -255,6 +258,8 @@ export const MessageItem = memo(function MessageItem({
   compactIdentity?: boolean;
   /** The containing group message already provides the speaker and role. */
   hideIdentity?: boolean;
+  compactActions?: boolean;
+  onReferenceReply?: (text: string) => void;
   onOpenArtifact?: (artifact: SessionArtifact) => void;
   streaming: boolean;
   /** Suppress model-wait copy while a decision, cancellation or error takes priority. */
@@ -653,6 +658,11 @@ export const MessageItem = memo(function MessageItem({
               onClick={() => void copyText(plainText, "plain")} title={copyMainLabel} data-tip={copyMainLabel} aria-label={copyMainLabel} aria-live="polite">
               {copiedKind ? <Check size={14} /> : <Copy size={14} />}
             </button>}
+            {hasAnswerText && onReferenceReply && <button type="button" className="msg__action-btn"
+              onClick={() => onReferenceReply(markdownText)} aria-label="引用到主会话" title="引用到主会话">
+              <MessageSquarePlus size={14} aria-hidden="true" />
+            </button>}
+            {!compactActions && <>
             {hasAnswerText && <button type="button" className="msg__action-btn" onClick={toggleSpeak}
               aria-label={speechLabel} data-tip={speechLabel} data-active={speaking || undefined}>
               {speaking ? <Square size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
@@ -668,14 +678,15 @@ export const MessageItem = memo(function MessageItem({
               </button>
             </>}
             {hasAnswerText && onContinueInNewConversation && <button type="button" className="msg__action-btn"
-              aria-label="在新对话中继续" data-tip={continuationDisabledReason ?? "在新对话中继续"}
+              aria-label="从这条回复继续" data-tip={continuationDisabledReason ?? "从这条回复在新对话中继续"}
               disabled={continuationDisabled} title={continuationDisabledReason} onClick={onContinueInNewConversation}>
               <GitFork size={14} aria-hidden="true" />
             </button>}
             {showReplyRetry && <button type="button" className="msg__action-btn" onClick={() => onRetry(retryKind)}
               aria-label={retryLabel} data-tip={retryDisabledReason ?? messageRetryTitle(retryKind)} title={retryDisabledReason ?? messageRetryTitle(retryKind)} disabled={retrying || retryDisabled} aria-busy={retrying}>
               <RefreshCw size={14} className={retrying ? "msg__action-spin" : undefined} />
-              {(retryKind === "retry" || !hasAnswerText || message.stopReason && message.stopReason !== "end_turn" || retrying) && retryLabel}
+              {(retryKind === "retry" || !hasAnswerText || message.stopReason && message.stopReason !== "end_turn" || retrying) &&
+                <span className="msg__retry-label">{retryLabel}</span>}
             </button>}
             {exporting && <span className="msg__action-status" role="status">正在导出 {exporting.toUpperCase()}…</span>}
             {(hasAnswerText || onLearnWorkflow) && <ActionMenu label="更多回复操作" menuLabel={actionView === "export" ? "选择导出格式" : "当前回复操作"}
@@ -703,12 +714,13 @@ export const MessageItem = memo(function MessageItem({
                 </>}
               </>}
             </ActionMenu>}
+            </>}
           </div>}
           <MessageTime time={endTime} label={message.stopReason === "cancelled" ? "执行停止于" : "本轮结束于"} />
         </div>}
         {exportedArtifact && onOpenArtifact && <button type="button" className="msg__exported-artifact" title={exportedArtifact.path}
           onClick={() => onOpenArtifact(exportedArtifact)}><FileText size={15} /><span>{attachmentBasename(exportedArtifact.path)}</span><span>查看成果 →</span></button>}
-        {sessionId && <FeedbackDialog open={feedbackDialog !== null} sessionId={sessionId} messageId={message.id}
+        {!compactActions && sessionId && <FeedbackDialog open={feedbackDialog !== null} sessionId={sessionId} messageId={message.id}
           rating={feedbackDialog ?? feedback ?? "up"} onClose={() => setFeedbackDialog(null)} />}
 
       </div>

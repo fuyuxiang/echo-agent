@@ -1,11 +1,15 @@
-import { useContext, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
-import { PanelRight } from "lucide-react";
+import { ArrowLeft, FileText, ListChecks, PanelRight } from "lucide-react";
 import { SidebarToggleIcon, EchoNewTaskIcon, FolderIcon } from "@/foundation/components/Icon/icons";
 import { TopbarTitle } from "./TopbarTitle";
 import { TopbarActions, type TopbarActionsProps } from "./TopbarActions";
+import { ActionMenu } from "./ActionMenu";
+import type { SessionArtifact } from "@/lib/session-artifacts";
 
-export type WorkspaceTarget = "fileTree" | "changes" | "artifacts" | "browser" | "plan" | "subagents";
+import type { WorkspaceView } from "@/lib/use-unified-tabs";
+
+export type WorkspaceTarget = WorkspaceView;
 export interface SessionNavigationProps {
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
@@ -32,7 +36,8 @@ export function SessionNavigation({ sidebarCollapsed, onToggleSidebar, onNewTask
 
 /** One non-scrolling session header. Domain state and workspace navigation stay in ChatView. */
 export function SessionHeader({ sessionId, title, onRename, actions, searchable, activeView,
-  onView, onCloseView, onToggleWorkspace, onFind, findOpen, navigation, leading, backgroundActions, historyDisabled, projectBreadcrumb,
+  onView, onCloseView, onToggleWorkspace, onFind, findOpen, navigation, leading, historyDisabled, projectBreadcrumb,
+  artifacts = [], allArtifacts = artifacts, onOpenArtifact, onOpenTaskProgress,
 }: {
   sessionId: string;
   title: string;
@@ -47,40 +52,25 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
   findOpen: boolean;
   navigation?: SessionNavigationProps;
   leading?: ReactNode;
-  backgroundActions?: ReactNode;
   historyDisabled?: boolean;
   projectBreadcrumb?: ProjectSessionBreadcrumb;
+  artifacts?: readonly SessionArtifact[];
+  allArtifacts?: readonly SessionArtifact[];
+  onOpenArtifact?: (artifact: SessionArtifact) => void;
+  onOpenTaskProgress?: () => void;
 }) {
-  const headerRef = useRef<HTMLElement>(null);
-  const navigationRef = useRef<HTMLDivElement>(null);
-  const actionsRef = useRef<HTMLDivElement>(null);
-
-  useLayoutEffect(() => {
-    const header = headerRef.current;
-    const navigation = navigationRef.current;
-    const actions = actionsRef.current;
-    if (!header || !navigation || !actions) return;
-    // Reserve the wider side on both sides of the title, including macOS's
-    // traffic-light inset. Tool changes must not shift or overlap the title.
-    const measure = () => {
-      const bounds = header.getBoundingClientRect();
-      const left = navigation.getBoundingClientRect();
-      const right = actions.getBoundingClientRect();
-      const space = Math.ceil(Math.max(parseFloat(getComputedStyle(header).paddingInlineStart) || 0, left.width ? left.right - bounds.left : 0, bounds.right - right.left) + 12);
-      header.style.setProperty("--session-header-side-space", `${space}px`);
-    };
-    measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    [header, navigation, actions].forEach(element => observer?.observe(element));
-    return () => observer?.disconnect();
-  }, []);
-
+  const [showAll, setShowAll] = useState(false);
+  const completed = allArtifacts.filter(artifact => artifact.status === "completed");
+  const visible = showAll ? completed : artifacts;
+  const nameOf = (artifact: SessionArtifact) => artifact.path.split(/[\\/]/).pop() || artifact.title;
+  const names = new Map<string, number>();
+  for (const artifact of visible) names.set(nameOf(artifact), (names.get(nameOf(artifact)) ?? 0) + 1);
   const sessionTitle = onRename
     ? <TopbarTitle key={sessionId} title={title} onRename={onRename} />
     : <span className="main-topbar__title" title={title}>{title}</span>;
 
-  return <header ref={headerRef} className="main-topbar session-header" data-tauri-drag-region>
-    <div ref={navigationRef} className="session-header__navigation"><SessionNavigation {...navigation} />{leading}</div>
+  return <header className="main-topbar session-header" data-tauri-drag-region>
+    <div className="session-header__navigation"><SessionNavigation {...navigation} />{leading}</div>
     {projectBreadcrumb ? (
       <nav className="session-header__project-path" aria-label="项目会话路径">
         <button type="button" className="session-header__project-list" onClick={projectBreadcrumb.onOpenProjects}>
@@ -95,14 +85,34 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
         <span className="session-header__project-current" aria-current="page">{sessionTitle}</span>
       </nav>
     ) : <div className="session-header__identity" data-tauri-drag-region>{sessionTitle}</div>}
-    <div ref={actionsRef} className="session-header__actions">
-      {backgroundActions}
+    <div className="session-header__actions">
       <TopbarActions key={sessionId} sessionId={sessionId} title={title} {...actions} historyDisabled={historyDisabled}
         onFind={searchable ? onFind : undefined} findOpen={findOpen} />
+      {(completed.length > 0 || onOpenTaskProgress) && <ActionMenu label="成果与进度" menuLabel={showAll ? "全部成果" : "成果与进度"} resetKey={sessionId}
+        contentKey={showAll ? "all-artifacts" : "overview"} onBack={showAll ? () => setShowAll(false) : undefined}
+        onOpenChange={open => { if (!open) setShowAll(false); }}
+        triggerClassName="main-topbar__btn session-header__artifact-toggle" menuClassName="topbar-actions__menu session-artifacts-menu"
+        trigger={<><ListChecks size={18} aria-hidden="true" />{artifacts.length > 0 && <span className="session-header__artifact-count" aria-hidden="true">{artifacts.length > 99 ? "99+" : artifacts.length}</span>}</>}>
+        {({ close }) => <>
+          {showAll && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => setShowAll(false)}>
+            <ArrowLeft size={15} aria-hidden="true" />返回成果与进度</button>}
+          {visible.length > 0 && <div className="action-menu__heading">{showAll ? "全部成果" : "成果"}</div>}
+          {onOpenArtifact && visible.map(artifact => <button type="button" key={artifact.id} role="menuitem"
+            className="topbar-actions__item" title={artifact.path} onClick={() => { close(true); onOpenArtifact(artifact); }}>
+            <FileText size={15} aria-hidden="true" />
+            <span className="session-artifacts-menu__name">{names.get(nameOf(artifact))! > 1 ? artifact.path : nameOf(artifact)}</span>
+          </button>)}
+          {!showAll && completed.length > artifacts.length && <button type="button" role="menuitem" className="topbar-actions__item"
+            onClick={() => setShowAll(true)}><FileText size={15} aria-hidden="true" />查看全部成果</button>}
+          {!showAll && completed.length > 0 && onOpenTaskProgress && <div role="separator" className="action-menu__separator" />}
+          {!showAll && onOpenTaskProgress && <button type="button" role="menuitem" className="topbar-actions__item" aria-controls="session-task-progress"
+            onClick={() => { close(true); onOpenTaskProgress(); }}><ListChecks size={15} aria-hidden="true" />任务进度</button>}
+        </>}
+      </ActionMenu>}
       <button type="button" className="main-topbar__btn session-header__workspace-toggle"
         aria-label={activeView ? "收起工作区" : "展开工作区"} data-tip={activeView ? "收起工作区" : "展开工作区"}
         aria-expanded={Boolean(activeView)} aria-controls="session-workspace"
-        onClick={onToggleWorkspace ?? (() => activeView ? onCloseView() : onView("artifacts"))}>
+        onClick={onToggleWorkspace ?? (() => activeView ? onCloseView() : onView("start"))}>
         <PanelRight size={18} aria-hidden="true" />
       </button>
     </div>

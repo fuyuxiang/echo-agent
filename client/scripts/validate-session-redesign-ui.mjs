@@ -57,25 +57,25 @@ try {
     evidence.push({name,state,width,height,theme,font,geometry,contrast});
     if (state === "files") {
       const panel=page.getByRole("complementary",{name:"工作区面板"});
-      await panel.getByRole("button",{name:/^report\.md/}).click();
-      await page.getByRole("button",{name:"查看关联工具",exact:true}).waitFor();
+      const report = page.getByRole("menuitem",{name:/^report\.md/});
+      await report.click();
+      await panel.getByRole("button",{name:"更多文件操作",exact:true}).waitFor();
       await page.screenshot({path:join(output,`${name}-preview.png`)});
       if (width===1280) {
         assert.equal(await page.locator(".task-details__list:visible").count(),0,"default panel must show only the preview");
-        await page.getByRole("button",{name:"返回成果列表",exact:true}).click();
-        await panel.getByRole("button",{name:/^report\.md/}).waitFor();
-        await panel.getByRole("button",{name:/^report\.md/}).click();
-        await page.getByRole("button",{name:"查看关联工具",exact:true}).waitFor();
+        await openArtifacts();
+        await report.click();
+        await panel.getByRole("button",{name:"更多文件操作",exact:true}).waitFor();
         await openWorkspaceView(page, "文件");
         await panel.locator(".task-details__list").waitFor();
         assert.equal(await panel.locator(".artifact-file-preview").count(),0,"header navigation must show the file list");
         await openArtifacts();
-        await panel.getByRole("button",{name:/^report\.md/}).click();
-        await panel.getByRole("tab",{name:"文件",exact:true}).click();
+        await report.click();
+        await openWorkspaceView(page, "文件");
         await panel.locator(".task-details__list").waitFor();
         assert.equal(await panel.locator(".artifact-file-preview").count(),0,"view navigation must show the requested list");
-        await panel.getByRole("tab",{name:"成果",exact:true}).click();
-        await panel.getByRole("button",{name:/^report\.md/}).waitFor();
+        await openArtifacts();
+        await report.waitFor();
       }
     }
     if (state === "permission") {
@@ -111,7 +111,7 @@ try {
 
   // File selection, tabs and transcript drafts belong to their own session.
   await page.goto(`${base}&state=files`); await openArtifacts();
-  await page.getByRole("complementary",{name:"工作区面板"}).getByRole("button",{name:/^report\.md/}).click();
+  await page.getByRole("menuitem",{name:/^report\.md/}).click();
   await input.fill("A 的草稿");
   await page.evaluate(async () => {const {useSessionStore}=await import("/src/stores/session-store.ts"); useSessionStore.getState().setSession("review-b");});
   await page.getByRole("button",{name:"关闭标签 report.md",exact:true}).waitFor({state:"hidden"});

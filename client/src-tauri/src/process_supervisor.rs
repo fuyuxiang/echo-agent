@@ -1,22 +1,21 @@
 //! Owned process trees. Unix uses process groups; Windows uses Jobs.
 use std::io;
+mod terminal_tree;
 #[cfg(all(test, windows))]
 use std::time::Instant;
 #[cfg(test)]
 use std::{process::ExitStatus, time::Duration};
+pub(crate) use terminal_tree::TerminalTree;
 
-#[cfg(test)]
 pub struct AsyncChild {
     inner: Box<dyn process_wrap::tokio::ChildWrapper>,
 }
-#[cfg(test)]
 impl std::ops::Deref for AsyncChild {
     type Target = dyn process_wrap::tokio::ChildWrapper;
     fn deref(&self) -> &Self::Target {
         &*self.inner
     }
 }
-#[cfg(test)]
 impl std::ops::DerefMut for AsyncChild {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut *self.inner
@@ -115,8 +114,10 @@ mod windows_job {
         Foundation::{CloseHandle, HANDLE},
         System::{
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-                SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject,
+                SetInformationJobObject, TerminateJobObject,
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
                 JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
                 JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
             },
@@ -132,7 +133,6 @@ mod windows_job {
                 CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
                 THREADENTRY32,
             },
-            JobObjects::TerminateJobObject,
             Threading::{GetProcessId, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
         },
     };
@@ -153,7 +153,6 @@ mod windows_job {
             Ok(job)
         }
 
-        #[cfg(test)]
         pub(super) fn new_child() -> io::Result<Self> {
             let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
             if handle.is_null() {
@@ -208,12 +207,28 @@ mod windows_job {
             Ok(())
         }
 
-        #[cfg(test)]
         pub(super) fn terminate(&self) -> io::Result<()> {
             if unsafe { TerminateJobObject(self.0, 1) } == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
+        }
+
+        pub(super) fn has_processes(&self) -> io::Result<bool> {
+            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.0,
+                    JobObjectBasicAccountingInformation,
+                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                    std::mem::size_of_val(&info) as u32,
+                    ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(info.ActiveProcesses != 0)
         }
     }
 
@@ -410,7 +425,6 @@ pub fn with_external_installer_launch<T>(install: impl FnOnce() -> T) -> io::Res
     Ok(install())
 }
 
-#[cfg(test)]
 pub fn spawn_async(command: tokio::process::Command) -> io::Result<AsyncChild> {
     use process_wrap::tokio::*;
     let mut wrapped = CommandWrap::from(command);

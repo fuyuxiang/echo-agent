@@ -32,7 +32,7 @@ interface Props {
 export function CapabilityPage({ title, hideHeading = false, headingLevel = 2, description, metadata, className = "", search, leadingActions, actions, illustration, summary, children }: Props) {
   const toolbarHost = useContext(CapabilityToolbarContext);
   const sharedToolbar = hideHeading && toolbarHost;
-  const controls = <div className="capability-page__controls">
+  const controls = <div className="capability-page__controls" data-tauri-drag-region={sharedToolbar ? true : undefined}>
     {leadingActions && <div className="capability-page__leading-actions">{leadingActions}</div>}
     {search && <CapabilitySearch {...search} />}
     {actions && <div className="capability-page__actions">{actions}</div>}

@@ -1104,10 +1104,12 @@ export function Sidebar({
     }
     return ids;
   }, [projects]);
-  const taskSessions = useMemo(
-    () => allSessions.filter((session) => !projectSessionIds.has(session.sessionId)),
-    [allSessions, projectSessionIds],
-  );
+  const sideChatLinks = useSessionsStore(state => state.sideChats);
+  const taskSessions = useMemo(() => {
+    const sideChats = new Set(Object.values(sideChatLinks ?? {}).map(chat => chat.childId));
+    return allSessions.filter(session => !projectSessionIds.has(session.sessionId)
+      && (!sideChats.has(session.sessionId) || session.sessionId === currentSessionId || isWaitingForUser(session.status)));
+  }, [allSessions, currentSessionId, projectSessionIds, sideChatLinks]);
   const sessionSummaryById = useMemo(
     () => new Map(allSessions.map((session) => [session.sessionId, session])),
     [allSessions],

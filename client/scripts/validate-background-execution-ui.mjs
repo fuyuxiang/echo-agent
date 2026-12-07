@@ -38,8 +38,9 @@ try {
     window.backgroundReview = { emit, sessionId };
   });
   const original = page.locator(".msg-wrap").filter({ hasText: "已取得字体排查结论" });
-  const branch = original.getByRole("button", { name: "在新对话中继续", exact: true });
-  await page.getByRole("button", { name: "后台任务 1", exact: true }).click();
+  const branch = original.getByRole("button", { name: "从这条回复继续", exact: true });
+  await page.getByRole("button", { name: "成果与进度", exact: true }).click();
+  await page.getByRole("menuitem", { name: "任务进度", exact: true }).click();
   await page.getByText("本地预览服务", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "终止任务：本地预览服务" }).isEnabled(), true);
   assert.equal(await page.getByLabel("整体任务状态", { exact: true }).count(), 0);
@@ -47,7 +48,7 @@ try {
     const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
     return useSessionsStore.getState().independent.find(row => row.sessionId === window.backgroundReview.sessionId).status;
   }), "completed", "querying a persistent background service must not overwrite session lifecycle");
-  await page.getByRole("button", { name: "关闭面板", exact: true }).click();
+  await page.getByRole("button", { name: "收起任务进度", exact: true }).click();
   assert.equal(await branch.isDisabled(), false, "a persistent service must not prevent history branching");
   await page.screenshot({ path: join(output, "completed-with-service.png") });
   // Preserve the reader's position while an automatic continuation is admitted.
@@ -131,7 +132,7 @@ try {
     emit("turn_completed", { prompt_id: "failed-latest", stop_reason: "error" });
   });
   await page.getByRole("button", { name: "任务操作", exact: true }).click();
-  await page.getByRole("menuitem", { name: "在新对话中继续", exact: true }).click();
+  await page.getByRole("menuitem", { name: "从当前进度继续", exact: true }).click();
   await page.waitForFunction(async () => {
     const { useSessionStore } = await import("/src/stores/session-store.ts");
     return useSessionStore.getState().sessionId !== window.backgroundReview.sessionId;

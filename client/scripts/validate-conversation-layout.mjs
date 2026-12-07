@@ -29,7 +29,7 @@ export async function validateConversationLayout(page, output) {
   for (const [width, height, theme] of [[1920, 1080, "light"], [1024, 768, "dark"], [768, 720, "light"]]) {
     await page.setViewportSize({ width, height });
     await page.goto(`http://127.0.0.1:1439/__ui-review?surface=conversation-layout&theme=${theme}`);
-    await page.getByRole("button", { name: /后台任务/ }).waitFor();
+    await page.getByRole("button", { name: "成果与进度", exact: true }).waitFor();
     await summaryAligned();
     const toolbar = page.locator(".session-header");
     const openView = label => openWorkspaceView(page, label);
@@ -52,6 +52,7 @@ export async function validateConversationLayout(page, output) {
 
     const viewport = page.locator(".chatview__scroll");
     for (const label of ["变更", "运行"]) {
+      const closeLabel = label === "运行" ? "收起任务进度" : "关闭面板";
       await page.locator('.sidebar__conv[data-session-id="review-conversation"] .sidebar__conv-select').click();
       // Returning to A restores its details view as well as its reading position.
       const closeDetails = page.getByRole("button", { name: "关闭面板", exact: true });
@@ -66,14 +67,14 @@ export async function validateConversationLayout(page, output) {
       });
       await page.getByRole("button", { name: "回到最新消息" }).waitFor();
       await openView(label === "运行" ? "运行与协作" : "文件变更");
-      await page.getByRole("button",{name:"关闭面板",exact:true}).click();
+      await page.getByRole("button",{name:closeLabel,exact:true}).click();
       await page.waitForFunction(() => Math.abs(document.querySelector(".chatview__scroll").scrollTop - 650) < 2);
       await openView(label === "运行" ? "运行与协作" : "文件变更");
       await page.locator('.sidebar__conv[data-session-id="review-other"] .sidebar__conv-select').click();
       await atBottom();
-      assert.equal(await page.locator(".chatview__runtime-view:visible").count(), 0, "new session must not inherit a runtime panel");
+      assert.equal(await page.locator(".session-task-progress:visible, .file-changes-panel:visible").count(), 0, "new session must not inherit a runtime panel");
       await openView(label === "运行" ? "运行与协作" : "文件变更");
-      await page.getByRole("button", { name: "关闭面板", exact: true }).click();
+      await page.getByRole("button", { name: closeLabel, exact: true }).click();
       await atBottom();
     }
 

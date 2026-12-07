@@ -1,10 +1,13 @@
 import { describe, it, expect } from "vitest";
+import { renderHook } from "@testing-library/react";
 import {
   lastSegment,
   deriveBrowserLabel,
   deriveActiveTab,
+  useUnifiedTabs,
   type UseUnifiedTabsOptions,
 } from "../use-unified-tabs";
+import { saveWorkspacePresentation } from "../workspace-presentation";
 import type { SessionArtifact } from "../session-artifacts";
 import type { FileChange } from "../file-changes";
 
@@ -41,6 +44,20 @@ const change = (path: string): FileChange => ({
   approximate: false,
   ext: "ts",
   edits: 1,
+});
+
+it("restores one Changes tab at the first legacy Changes or Git position", () => {
+  const resetKey = "legacy-git-workspace";
+  saveWorkspacePresentation(resetKey, "tabs", [
+    { id: "tool:git", kind: "tool", label: "Git 工作区", viewWhenActive: "git" },
+    { id: "tool:fileTree", kind: "tool", label: "文件", viewWhenActive: "fileTree" },
+    { id: "tool:changes", kind: "tool", label: "变更", viewWhenActive: "changes" },
+  ]);
+  const { result } = renderHook(() => useUnifiedTabs(baseOptions({
+    resetKey, persist: true, currentView: "changes", tools: { changes: "变更", fileTree: "文件" },
+  })));
+  expect(result.current.tabs.map(tab => tab.id)).toEqual(["tool:changes", "tool:fileTree"]);
+  expect(result.current.activeTabId).toBe("tool:changes");
 });
 
 describe("lastSegment", () => {

@@ -67,7 +67,7 @@ describe("SubagentPanel", () => {
     expect(screen.getByText(/完成 1/)).toBeInTheDocument();
   });
 
-  it("live store 事件渲染实时进度(轮次/工具/时长)", () => {
+  it("实时状态显示在行内，轮次与工具数放在诊断信息中", () => {
     const evt: SubagentLiveEvent = {
       sessionId: "s1",
       phase: "progress",
@@ -88,9 +88,14 @@ describe("SubagentPanel", () => {
 
     render(<SubagentPanel messages={[]} />);
     expect(screen.getByText("搜索代码库")).toBeInTheDocument();
+    expect(screen.getByText("运行中")).toBeInTheDocument();
+    expect(screen.queryByText(/3 轮/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /搜索代码库/ }));
+    const diagnostics = screen.getByText("诊断信息").closest("details");
+    expect(diagnostics).not.toHaveAttribute("open");
+    fireEvent.click(screen.getByText("诊断信息"));
     expect(screen.getByText(/3 轮/)).toBeInTheDocument();
     expect(screen.getByText(/7 工具/)).toBeInTheDocument();
-    expect(screen.getByText("运行中")).toBeInTheDocument();
   });
 
   it("live + transcript 合并去重(live 优先)", () => {

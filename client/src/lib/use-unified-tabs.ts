@@ -14,9 +14,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionArtifact } from "@/lib/session-artifacts";
 import type { FileChange } from "@/lib/file-changes";
 import { artifactFileKey } from "./artifact-file-key";
+import { getWorkspacePresentation, saveWorkspacePresentation } from "./workspace-presentation";
 
 /** 右侧栏支持的视图。 */
 export type WorkspaceView =
+  | "start"
+  | "git"
+  | "terminal"
+  | "sideChat"
   | "artifacts"
   | "fileTree"
   | "browser"
@@ -25,7 +30,7 @@ export type WorkspaceView =
   | "subagents";
 
 /** 标签种类（决定图标 + 激活时切到哪个视图）。 */
-export type TabKind = "artifact" | "file" | "browser" | "changes";
+export type TabKind = "artifact" | "file" | "browser" | "changes" | "tool";
 
 /** 一个统一标签页的描述符。 */
 export interface UnifiedTab {
@@ -52,6 +57,8 @@ export interface UnifiedTab {
 export interface UseUnifiedTabsOptions {
   /** 会话级隔离键（通常是 sessionId）；变化时清空并恢复该会话的标签。 */
   resetKey?: string;
+  persist?: boolean;
+  tools?: Partial<Record<WorkspaceView, string>>;
   /** 是否启用自动开标签（面板关闭时可禁用）。 */
   enabled: boolean;
   /** 当前激活的视图。 */
@@ -156,6 +163,8 @@ function shouldSuppressRecentlyClosedAutoOpen(
 /** 根据当前视图 + selection 派生「本应激活」的 tab 描述符。 */
 export function deriveActiveTab(options: UseUnifiedTabsOptions): UnifiedTab | null {
   const { currentView } = options;
+  const tool = options.tools?.[currentView];
+  if (tool) return { id: `tool:${currentView}`, kind: "tool", label: tool, viewWhenActive: currentView };
   if (currentView === "artifacts") {
     const id = options.selectedArtifactId;
     if (!id) return null;
@@ -293,20 +302,29 @@ function cloneTabs(tabs: UnifiedTab[]): UnifiedTab[] {
   return tabs.map((tab) => ({ ...tab }));
 }
 
-function restoreSessionTabs(resetKey?: string): UnifiedTab[] {
+function restoreSessionTabs(resetKey?: string, persist?: boolean): UnifiedTab[] {
   if (resetKey === undefined) return [];
-  const cached = sessionTabsCache.get(resetKey);
+  const saved = persist ? getWorkspacePresentation<UnifiedTab[]>(resetKey, "tabs") : undefined;
+  const cached = persist
+    ? (Array.isArray(saved) ? saved.filter(tab => tab && typeof tab.id === "string") : undefined)
+    : sessionTabsCache.get(resetKey);
   if (!cached) return [];
   // refresh LRU position
   sessionTabsCache.delete(resetKey);
   sessionTabsCache.set(resetKey, cached);
-  return filterTabsByOwner(cloneTabs(cached), resetKey);
+  const owned = filterTabsByOwner(cloneTabs(cached), resetKey);
+  // Earlier versions stored Git as a separate tool tab. Keep its position in the merged changes view.
+  if (!persist || !owned.some(tab => tab.id === "tool:git")) return owned;
+  const migrated = owned.map(tab => tab.id === "tool:git"
+    ? { ...tab, id: "tool:changes", label: "变更", viewWhenActive: "changes" as const } : tab);
+  return migrated.filter((tab, index) => migrated.findIndex(item => item.id === tab.id) === index);
 }
 
-function saveSessionTabs(resetKey: string | undefined, tabs: UnifiedTab[]): void {
+function saveSessionTabs(resetKey: string | undefined, tabs: UnifiedTab[], persist?: boolean): void {
   if (resetKey === undefined) return;
   sessionTabsCache.delete(resetKey);
   sessionTabsCache.set(resetKey, cloneTabs(tabs));
+  if (persist) saveWorkspacePresentation(resetKey, "tabs", filterTabsByOwner(tabs, resetKey));
   while (sessionTabsCache.size > SESSION_TABS_CACHE_LIMIT) {
     const oldest = sessionTabsCache.keys().next().value;
     if (!oldest) return;
@@ -372,7 +390,7 @@ export function useUnifiedTabs(
 ): UseUnifiedTabsResult {
   const initialOpenTabsRef = useRef<UnifiedTab[] | undefined>(undefined);
   if (initialOpenTabsRef.current === undefined)
-    initialOpenTabsRef.current = restoreSessionTabs(options.resetKey);
+    initialOpenTabsRef.current = restoreSessionTabs(options.resetKey, options.persist);
   const [openTabs, setOpenTabs] = useState<UnifiedTab[]>(
     () => initialOpenTabsRef.current ?? [],
   );
@@ -391,7 +409,7 @@ export function useUnifiedTabs(
   // 卸载时保存当前标签（跨严格模式二次挂载也能恢复）。
   useEffect(
     () => () => {
-      saveSessionTabs(optionsRef.current.resetKey, openTabsRef.current);
+      saveSessionTabs(prevResetKeyRef.current, openTabsRef.current, optionsRef.current.persist);
     },
     [],
   );
@@ -399,17 +417,17 @@ export function useUnifiedTabs(
   // resetKey 不变时，标签变化即持久化。
   useEffect(() => {
     if (prevResetKeyRef.current !== options.resetKey) return;
-    saveSessionTabs(options.resetKey, openTabs);
-  }, [options.resetKey, openTabs]);
+    saveSessionTabs(options.resetKey, openTabs, options.persist);
+  }, [options.resetKey, options.persist, openTabs]);
 
   // resetKey 变化：保存旧会话标签 → 恢复新会话标签。
   useEffect(() => {
     const prevKey = prevResetKeyRef.current;
     const nextKey = options.resetKey;
     if (prevKey === nextKey) return;
-    saveSessionTabs(prevKey, openTabsRef.current);
+    saveSessionTabs(prevKey, openTabsRef.current, optionsRef.current.persist);
     prevResetKeyRef.current = nextKey;
-    const restored = restoreSessionTabs(nextKey);
+    const restored = restoreSessionTabs(nextKey, optionsRef.current.persist);
     setOpenTabs(restored);
     skipNextAutoOpenRef.current = true;
     recentlyClosedTabSignaturesRef.current.clear();
@@ -426,6 +444,7 @@ export function useUnifiedTabs(
       options.browserUrl,
       options.artifacts,
       options.changes,
+      options.tools,
     ],
   );
   const activeTabId = activeTabCandidate?.id;
@@ -477,6 +496,7 @@ export function useUnifiedTabs(
   // 数据变化时剔除失效标签（等恢复中的 artifact id 全部就位后再过滤，
   // 避免恢复瞬间数据未到导致标签被误删）。
   useEffect(() => {
+    if (optionsRef.current.persist) return;
     if (
       findMissingArtifactIds(
         pendingRestoreArtifactIdsRef.current,
@@ -496,7 +516,7 @@ export function useUnifiedTabs(
 
   const setActiveTab = useCallback(
     (id: string) => {
-      const tab = openTabs.find((t) => t.id === id);
+    const tab = filterTabsByOwner(openTabs, optionsRef.current.resetKey).find((t) => t.id === id);
       if (!tab) return;
       activateTab(tab, optionsRef.current);
     },
@@ -572,9 +592,9 @@ export function useUnifiedTabs(
       filterTabsByOwner(openTabs, options.resetKey).filter((tab) => {
         if (tab.kind === "browser")
           return !!options.browserUrl && tab.browserUrl === options.browserUrl;
-        if (tab.kind === "artifact" && tab.artifactId)
+        if (!options.persist && tab.kind === "artifact" && tab.artifactId)
           return artifactIdSet.has(tab.artifactId);
-        if (tab.kind === "changes" && tab.artifactId)
+        if (!options.persist && tab.kind === "changes" && tab.artifactId)
           return changesPathSet.has(tab.artifactId);
         return true;
       }),
@@ -582,6 +602,7 @@ export function useUnifiedTabs(
       openTabs,
       options.resetKey,
       options.browserUrl,
+      options.persist,
       artifactIdSet,
       changesPathSet,
     ],

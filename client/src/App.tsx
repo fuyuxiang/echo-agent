@@ -123,7 +123,7 @@ import { useGroupEvents, useGroupStore, type GroupSelectionResult } from "./feat
 import {
   checkQuota,
   consumeQuotaAlert,
-  isQuotaBlocking,
+  manualSendQuotaError,
   recordTurnUsage,
   loadUsage,
   loadQuotaConfig,
@@ -1764,10 +1764,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   };
 
   const ensureQuotaAllowsSend = (): boolean => {
-    const config = loadQuotaConfig();
-    if (!isQuotaBlocking(loadUsage(), config)) return true;
-    const quota = checkQuota(loadUsage(), config!);
-    showToast(`用量已达到 ${quota.limit.toLocaleString()} 的上限，请到「用量统计」调整`);
+    const error = manualSendQuotaError();
+    if (!error) return true;
+    showToast(error);
     return false;
   };
 

@@ -186,10 +186,12 @@ impl HarnessState {
 
     pub(crate) fn forget_session_workspace(&self, session_id: &str) {
         self.session_workspaces.lock().unwrap().remove(session_id);
+        crate::session_workspace_tools::forget_workspace_tools(session_id);
     }
 
     pub(crate) fn clear_session_workspaces(&self) {
         self.session_workspaces.lock().unwrap().clear();
+        crate::session_workspace_tools::close_terminals();
     }
 
     pub(crate) fn mark_runtime_models_initializing(&self) {

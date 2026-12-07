@@ -12,6 +12,7 @@ export const MAIN_CONTENT_MIN_WIDTH = 480;
 type PanelRegistration = { minimumWidth: number; close: () => void } | null;
 export const SidebarLayoutContext = createContext<{
   panelMaxWidth: number;
+  availablePanelWidth?: number;
   registerPanel: (panel: PanelRegistration) => void;
   collapsed: boolean;
   resizing: boolean;
@@ -131,10 +132,11 @@ export function useAppSidebarLayout() {
     panelMinimum || 280,
     containerWidth - occupiedWidth - Math.min(MAIN_CONTENT_MIN_WIDTH, Math.max(240, containerWidth - 280)),
   );
+  const availablePanelWidth = Math.max(0, containerWidth - occupiedWidth - MAIN_CONTENT_MIN_WIDTH);
   const expandSidebar = useCallback(() => setCollapsed(false), [setCollapsed]);
   const toggleSidebar = useCallback(() => setCollapsed(value => !value), [setCollapsed]);
-  const context = useMemo(() => ({ panelMaxWidth, registerPanel, collapsed, resizing, expandSidebar, toggleSidebar, windowNavigationMounted, setWindowNavigationMounted }),
-    [panelMaxWidth, registerPanel, collapsed, resizing, expandSidebar, toggleSidebar, windowNavigationMounted]);
+  const context = useMemo(() => ({ panelMaxWidth, availablePanelWidth, registerPanel, collapsed, resizing, expandSidebar, toggleSidebar, windowNavigationMounted, setWindowNavigationMounted }),
+    [panelMaxWidth, availablePanelWidth, registerPanel, collapsed, resizing, expandSidebar, toggleSidebar, windowNavigationMounted]);
   return {
     bodyRef, context, collapsed, setCollapsed, width, occupiedWidth, preferredWidth,
     maxWidth: bounds.maxWidth, restoreMaxWidth, commitWidth, setPreviewWidth, resizing, setResizing,

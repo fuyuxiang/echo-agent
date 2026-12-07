@@ -55,15 +55,17 @@ export async function validateWorkbenchTransitions(page, base, output) {
   const previewUrl = "https://example.com/workbench-review";
   await address.fill(previewUrl);
   await page.getByRole("button", { name: "打开网址", exact: true }).click();
-  await page.getByRole("button", { name: "网页验收样例", exact: true }).waitFor();
+  await page.getByRole("tab", { name: "网页验收样例", exact: true }).waitFor();
   assert.equal(await page.locator(".browser-preview__surface img, .browser-preview__surface iframe").count(), 0);
   assert.equal(await address.inputValue(), previewUrl);
-  assert.equal(await page.getByRole("button", { name: "网页验收样例", exact: true }).getAttribute("aria-pressed"), "true");
+  assert.equal(await page.getByRole("tab", { name: "网页验收样例", exact: true }).getAttribute("aria-selected"), "true");
+  const countPageOpens = () => page.evaluate(() => window.workbenchCalls.filter(c => c.command === "browser_panel" && c.args?.action?.kind === "open").length);
+  const openedPages = await countPageOpens();
   await openView("文件");
   await page.locator(".task-details__list").waitFor();
   await openView("网页预览");
   assert.equal(await address.inputValue(), previewUrl, "view changes preserve the browser tab");
-  assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "browser_panel" && c.args?.action?.kind === "open").length), 1);
+  assert.equal(await countPageOpens(), openedPages);
   await page.screenshot({ path: join(output, "empty-session-workspace.png") });
   console.log("Empty sessions retain directory and web browsing.");
 
@@ -183,16 +185,17 @@ export async function validateWorkbenchTransitions(page, base, output) {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(`${base}&state=files`);
   await openView("任务产物");
-  await page.getByRole("complementary", {name:"工作区面板"}).getByRole("button", { name: /^report\.md/ }).click();
+  await page.getByRole("menu", {name:"成果与进度"}).getByRole("menuitem", { name: /^report\.md/ }).click();
   const reportTab = page.getByRole("tab", { name: /report\.md/ });
   await page.getByRole("button",{name:"关闭标签 report.md",exact:true}).waitFor();
   await openView("网页预览");
   await address.fill("https://example.com/workbench-review");
   await page.getByRole("button",{name:"打开网址",exact:true}).click();
   await reportTab.click();
-  await page.getByRole("tab", { name: "成果", exact: true }).waitFor();
-  await page.getByRole("button", { name: "查看关联工具", exact: true }).waitFor();
+  assert.equal(await reportTab.getAttribute("aria-selected"), "true");
+  await page.getByRole("button", { name: "更多文件操作", exact: true }).waitFor();
   await page.screenshot({path:join(output,"artifact-preview.png")});
+  await page.getByRole("button", { name: "关闭面板", exact: true }).click();
   console.log("Message tool navigation preserves fresh reading snapshots.");
 
   for (const width of [900, 1280]) for (const theme of ["light", "dark"]) for (const mode of ["browser", "computer"]) {

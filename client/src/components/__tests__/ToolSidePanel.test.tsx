@@ -13,6 +13,17 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../office/OfficeWorkbench", () => ({ default: ({ filename, content }: { filename: string; content: string }) =>
   <section aria-label={`${filename} 文档工作台`} data-content={content} /> }));
 
+function openPanelView(name: "文件" | "网页") {
+  fireEvent.click(screen.getByRole("button", { name: "新标签页" }));
+  if (name === "网页") {
+    const search = screen.getByRole("searchbox", { name: "查找工作区文件或输入网址" });
+    fireEvent.change(search, { target: { value: "https://example.com" } });
+    fireEvent.submit(search.closest("form")!);
+    return;
+  }
+  fireEvent.click(screen.getByRole("button", { name: "任务文件" }));
+}
+
 function renderPanel(
   mode: ToolSidePanelMode = "artifacts",
   artifacts: SessionArtifact[] = [],
@@ -73,7 +84,7 @@ describe("ToolSidePanel resize lifecycle", () => {
   });
   it("resource-list separator commits independently and supports keyboard resizing", () => {
     localStorage.setItem("tool-side-panel-width", "700");
-    renderPanel();
+    renderPanel("artifacts", [artifact("C:/work/summary.md")]);
     const nav = screen.getByRole("separator", { name: "调整资源列表宽度" });
     fireEvent(nav, pointer("pointerdown", 500));
     fireEvent(window, pointer("pointermove", 520));
@@ -115,13 +126,14 @@ describe("ToolSidePanel navigation collapse", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
     localStorage.setItem("app-sidebar-width", "400");
     localStorage.setItem("tool-side-panel-width", "380");
+    const closeWorkspace = vi.fn();
     function CoordinatedPanel() {
       const layout = useAppSidebarLayout();
       return <SidebarLayoutContext.Provider value={layout.context}>
         <div ref={layout.bodyRef}>
           <button onClick={() => layout.setCollapsed(true)}>隐藏全局导航</button>
           <button onClick={() => layout.setCollapsed(false)}>恢复全局导航</button>
-          <ToolSidePanel open mode="artifacts" artifacts={[]} onClose={vi.fn()}
+          <ToolSidePanel open mode="artifacts" artifacts={[]} onClose={closeWorkspace}
             onSelectTool={vi.fn()} onSelectArtifact={vi.fn()} onOpenArtifacts={vi.fn()} />
         </div>
       </SidebarLayoutContext.Provider>;
@@ -132,9 +144,9 @@ describe("ToolSidePanel navigation collapse", () => {
       expect(panel).toHaveClass("tool-side-panel--maximized");
       expect(localStorage.getItem("tool-side-panel-width")).toBe("380");
       fireEvent.click(screen.getByText("隐藏全局导航"));
-      expect(panel).toHaveClass("tool-side-panel--maximized");
+      expect(panel).not.toHaveClass("tool-side-panel--maximized");
       fireEvent.click(screen.getByText("恢复全局导航"));
-      expect(panel).toHaveClass("tool-side-panel--maximized");
+      expect(closeWorkspace).toHaveBeenCalledOnce();
       expect(localStorage.getItem("tool-side-panel-width")).toBe("380");
     } finally {
       Object.defineProperty(window, "innerWidth", { value: originalViewport });
@@ -145,7 +157,7 @@ describe("ToolSidePanel navigation collapse", () => {
     Object.defineProperty(window, "innerWidth", {configurable:true, value:1280});
     const { container } = renderPanel("artifacts", [artifact("C:/work/single.md")]);
     expect(container.querySelector(".task-details__list--split")).toBeNull();
-    expect(screen.queryByRole("button", {name: "详情布局"})).toBeNull();
+    expect(screen.queryByRole("button", {name: "文件列表布局"})).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^single.md/ }));
     expect(screen.getByRole("button", {name: "返回成果列表"})).toBeInTheDocument();
     expect(container.querySelector(".task-details__list")).not.toBeVisible();
@@ -161,7 +173,7 @@ describe("ToolSidePanel navigation collapse", () => {
     const view = render(<ToolSidePanel {...props} previewRequestId={1} />);
     // The first preview mounts the lazy workspace and reads the file.
     await screen.findByText("Standalone content", undefined, { timeout: 4_000 });
-    expect(screen.queryByRole("tablist",{name:"工作区文件和预览标签"})).toBeNull();
+    expect(screen.getByRole("tab", { name: "note.md" })).toHaveAttribute("aria-selected", "true");
     fireEvent.click(screen.getByRole("button",{name:"关闭标签 note.md"}));
     expect(screen.queryByText("Standalone content")).toBeNull();
     expect(screen.queryByRole("button",{name:"关闭标签 note.md"})).toBeNull();
@@ -176,13 +188,13 @@ describe("ToolSidePanel navigation collapse", () => {
     renderPanel("artifacts",[artifact("/workspace/context.md")]);
     fireEvent.click(screen.getByRole("button",{name:/^context.md/}));
     await screen.findByText("File preview content");
-    fireEvent.click(screen.getByRole("tab",{name:"网页"}));
+    openPanelView("网页");
     const input=screen.getByRole("textbox",{name:"预览网址"});
     fireEvent.change(input,{target:{value:"https://example.com/draft"}});
     const tab=screen.getByRole("tab",{name:/context.md/});
     expect(tab).toHaveAttribute("aria-selected","false");
     fireEvent.click(tab);
-    expect(screen.getByRole("tab",{name:"成果"})).toHaveAttribute("aria-selected","true");
+    expect(tab).toHaveAttribute("aria-selected","true");
     expect(await screen.findByText("File preview content")).toBeInTheDocument();
   });
 
@@ -212,8 +224,8 @@ describe("ToolSidePanel navigation collapse", () => {
     expect(directory).toHaveAttribute("aria-expanded","true");
     expect(screen.getByRole("treeitem",{name:/nested.md/})).toBeVisible();
     expect(list.scrollTop).toBe(120);
-    fireEvent.click(screen.getByRole("tab",{name:"网页"}));
-    fireEvent.click(screen.getByRole("tab",{name:"文件"}));
+    openPanelView("网页");
+    openPanelView("文件");
     expect(directory).toHaveAttribute("aria-expanded","true");
     expect(list.scrollTop).toBe(120);
     unmount();
@@ -245,17 +257,23 @@ describe("ToolSidePanel navigation collapse", () => {
 
   it("exposes list layout controls only when a readable split fits", async () => {
     Object.defineProperty(window, "innerWidth", {configurable:true, value:1024});
+    vi.mocked(invoke).mockImplementation(async command => command === "list_dir"
+      ? [{ name: "notes.md", path: "C:\\work\\notes.md", kind: "file", size: 10 }] : "File content");
     const { container } = renderPanel("fileTree");
-    await screen.findByText("当前目录暂无可见文件。");
+    const file = await screen.findByRole("treeitem", { name: /notes.md/ });
+    expect(container.querySelector(".task-details__list--split")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "最大化" }));
     expect(container.querySelector(".task-details__list--split")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", {name: "详情布局"}));
+    fireEvent.click(file);
+    fireEvent.click(screen.getByRole("button", {name: "文件列表布局"}));
     fireEvent.click(screen.getByRole("menuitem", {name: "收起列表"}));
     expect(container.querySelector(".task-details__list--split")).toBeNull();
-    fireEvent.click(screen.getByRole("button", {name: "详情布局"}));
+    fireEvent.click(screen.getByRole("button", {name: "展开文件列表"}));
+    fireEvent.click(screen.getByRole("button", {name: "文件列表布局"}));
     fireEvent.click(screen.getByRole("menuitem", {name: "钉住列表"}));
     expect(container.querySelector(".task-details__list--split")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", {name: "详情布局"}));
-    expect(screen.getByRole("menuitem", {name: "收起列表"})).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", {name: "文件列表布局"}));
+    expect(screen.queryByRole("menuitem", {name: "收起列表"})).toBeNull();
   });
 
   it.each(["fileTree", "browser"] as const)(
@@ -268,16 +286,16 @@ describe("ToolSidePanel navigation collapse", () => {
       const panel = container.querySelector<HTMLElement>(".tool-side-panel");
       const nav = container.querySelector<HTMLElement>(".tool-side-panel__nav");
 
-      expect(panel).toHaveClass("tool-side-panel--maximized");
+      expect(panel).not.toHaveClass("tool-side-panel--maximized");
       if (mode === "fileTree") {
-        expect(container.querySelector(".task-details__list--split")).toBeInTheDocument();
+        expect(container.querySelector(".task-details__list--split")).toBeNull();
       } else {
         expect(nav).toBeNull();
         expect(screen.getByRole("textbox", { name: "预览网址" })).toBeInTheDocument();
       }
 
       await waitFor(() => {
-        expect(localStorage.getItem("tool-side-panel-width")).toBe("280");
+        expect(localStorage.getItem("tool-side-panel-width")).toBe("360");
         expect(localStorage.getItem("tool-side-panel-nav-width")).toBe("180");
       });
     },
@@ -292,9 +310,10 @@ describe("ToolSidePanel navigation collapse", () => {
       await waitFor(() => expect(invoke).toHaveBeenCalledWith("browser_panel", expect.objectContaining({
         sessionId: "session-1", action: { kind: "open", url: "https://example.com/review" },
       })));
-      fireEvent.click(screen.getByRole("tab", { name: "文件" }));
+      openPanelView("文件");
       expect(await screen.findByText("当前目录暂无可见文件。")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "详情布局" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "最大化" }));
+      expect(screen.getByRole("button", { name: "文件列表布局" })).toBeInTheDocument();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -452,7 +471,8 @@ describe("ToolSidePanel navigation collapse", () => {
     fireEvent.click(screen.getByRole("button", { name: /^report\.md/ }));
     await screen.findByText("preview ready");
     onSelectArtifact.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "查看关联工具" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多文件操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "查看关联工具" }));
     expect(onSelectTool).toHaveBeenCalledTimes(1);
     expect(onSelectTool).toHaveBeenCalledWith(tc);
     expect(onSelectArtifact).not.toHaveBeenCalled();
@@ -466,7 +486,8 @@ describe("ToolSidePanel navigation collapse", () => {
       onClose={vi.fn()} onSelectTool={onSelectTool} onSelectArtifact={vi.fn()} onOpenArtifacts={vi.fn()} onToast={onToast} findToolCall={() => undefined} />);
     fireEvent.click(screen.getByRole("button", { name: /^report\.md/ }));
     await screen.findByText("preview ready");
-    fireEvent.click(screen.getByRole("button", { name: "查看关联工具" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多文件操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "查看关联工具" }));
     expect(onSelectTool).not.toHaveBeenCalled();
     expect(onToast).toHaveBeenCalledWith("关联工具记录已不可用，可继续预览文件内容");
     expect(screen.getByText("preview ready")).toBeInTheDocument();

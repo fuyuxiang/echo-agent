@@ -14,6 +14,7 @@ import SpreadsheetCanvas from './SpreadsheetCanvas';
 export interface OfficeWorkbenchProps {
   filename: string; content: string; path?: string; active?: boolean;
   fileActions?: readonly FilePreviewAction[]; controls?: ReactNode; notices?: ReactNode; children?: ReactNode; embedded?: boolean;
+  compactHeader?: boolean;
   onCopyText?: FilePreviewCopyHandler; onReload?: () => void; sourceRevision?: string | number;
   reloadDisabled?: boolean;
   loadContent?: () => Promise<string>; fallback?: ReactNode; onSelectionText?: (text: string) => void;
@@ -52,7 +53,7 @@ function PageThumbnail({ model, index, selected, onSelect }: { model: OfficePrev
   </button>;
 }
 
-export default function OfficeWorkbench({ filename, content, path, active = true, fileActions = [], controls, notices, children, onCopyText, onReload, sourceRevision, loadContent, fallback, onSelectionText, embedded = false, reloadDisabled = false }: OfficeWorkbenchProps) {
+export default function OfficeWorkbench({ filename, content, path, active = true, fileActions = [], controls, notices, children, onCopyText, onReload, sourceRevision, loadContent, fallback, onSelectionText, embedded = false, compactHeader = false, reloadDisabled = false }: OfficeWorkbenchProps) {
   const kind = officeKind(filename) ?? 'docx';
   const [refresh, setRefresh] = useState(0);
   const customView = children != null;
@@ -160,7 +161,7 @@ export default function OfficeWorkbench({ filename, content, path, active = true
   const Icon = kind === 'pptx' ? Presentation : kind === 'sheet' ? FileSpreadsheet : FileText;
   const title = filename.split(/[\\/]/).pop() || filename;
   const showNavigation = navigation && !customView && (model || searchOpen);
-  const showFileHeader = !embedded || expanded;
+  const showFileHeader = (!embedded && !compactHeader) || expanded;
   const reload = () => onReload ? onReload() : setRefresh(value => value + 1);
   const selectNavigationPage = (index: number) => {
     changePage(index);
@@ -169,6 +170,9 @@ export default function OfficeWorkbench({ filename, content, path, active = true
   const fullscreenButton = <button ref={expandButton} type="button" aria-label={expanded ? '退出全屏预览' : '全屏预览'} data-modal-initial-focus={expanded || undefined} onClick={() => setExpanded(value => !value)}>
     {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
   </button>;
+  const fileMenu = <FilePreviewMenu fileKey={path ?? filename}
+    actions={[...fileActions, ...(!customView || onReload ? [{ label: '重新读取文档', icon: RotateCw, onSelect: reload, disabled: reloadDisabled }] : [])]}
+    layer={embedded ? 'calc(var(--echo-layer-dialog-local) + 3)' : expanded ? 'var(--echo-layer-dialog-popover)' : undefined} />;
   const workbench = <div ref={root} tabIndex={-1} className={`office-workbench office-workbench--${kind}${expanded ? ' office-workbench--expanded' : ''}${embedded ? ' office-workbench--embedded' : ''}`} aria-label={`${title} 文档工作台`} role={expanded ? 'dialog' : 'region'} aria-modal={expanded ? true : undefined}
     onKeyDown={event => {
       if (event.target instanceof HTMLElement && event.target.closest('input,textarea,select,[contenteditable="true"]')) return;
@@ -178,8 +182,7 @@ export default function OfficeWorkbench({ filename, content, path, active = true
       <span className="office-workbench__file-icon"><Icon size={19} aria-hidden /></span>
       <div className="office-workbench__file"><strong title={path || filename}>{title}</strong><span>{OFFICE_LABELS[kind]}{controls ? '' : ' · 只读预览'}</span></div>
       <div className="office-workbench__file-actions">
-        <FilePreviewMenu fileKey={path ?? filename} actions={[...fileActions, ...(!customView || onReload ? [{ label: '重新读取文档', icon: RotateCw, onSelect: reload, disabled: reloadDisabled }] : [])]}
-          layer={embedded ? 'calc(var(--echo-layer-dialog-local) + 3)' : expanded ? 'var(--echo-layer-dialog-popover)' : undefined} />
+        {fileMenu}
         {fullscreenButton}
       </div>
     </header>}
@@ -193,7 +196,7 @@ export default function OfficeWorkbench({ filename, content, path, active = true
       {controls && <div className="office-workbench__controls">{controls}</div>}
       <span className="office-workbench__toolbar-spacer" />
       <span className="office-workbench__copy-status" role="status">{copyStatus === 'copying' ? '正在复制…' : copyStatus === 'copied' ? '已复制文本' : copyStatus === 'failed' ? '复制失败，请重试' : ''}</span>
-      {!showFileHeader && fullscreenButton}
+      {!showFileHeader && <>{compactHeader && fileMenu}{fullscreenButton}</>}
     </div>
     {notices && <div className="office-workbench__notices">{notices}</div>}
     <div className="office-workbench__body">

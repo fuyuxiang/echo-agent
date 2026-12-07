@@ -130,7 +130,7 @@ try{
     await page.getByRole('menuitem',{name:`另存为 ${label}`,exact:true}).click();
     await page.getByText('已导出恢复的编辑稿',{exact:true}).waitFor();
     const office = page.locator('.artifact-file-preview--office .office-workbench');
-    await office.locator(`.office-workbench__file strong[title="/review/导出恢复稿.${format}"]`).waitFor();
+    await page.locator(`[role="tab"][title="/review/导出恢复稿.${format}"][aria-selected="true"]`).waitFor();
     if (format === 'pdf') {
       await office.locator('.office-page--pdf[data-page-rendered=true] canvas').waitFor();
     } else {

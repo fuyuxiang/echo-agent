@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createUiReviewServer, reviewChromium, reviewOutput } from "./ui-review-runtime.mjs";
 import { validateWorkbenchTransitions } from "./validate-session-workbench-transitions.mjs";
+import { validateWorkspacePresentation } from "./validate-workspace-presentation.mjs";
 
 const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-session-workbench-")));
 console.log(`Session workbench evidence: ${output}`);
@@ -14,6 +15,7 @@ let browser;
 const evidence = [];
 try {
   browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
+  await validateWorkspacePresentation(browser, base);
   const page = await browser.newPage();
   page.setDefaultNavigationTimeout(60000);
   const errors = []; page.on("pageerror", error => errors.push(error.message));
@@ -32,21 +34,27 @@ try {
         const rect = element => { const r = element.getBoundingClientRect(); return {x:r.x,y:r.y,right:r.right,bottom:r.bottom,width:r.width,height:r.height}; };
         const header = document.querySelector(".session-header");
         const caption = document.querySelector(".titlebar--windows");
+        const windowNavigation = document.querySelector(".window-sidebar-navigation");
+        const gutter = parseFloat(getComputedStyle(header).getPropertyValue("--echo-page-gutter"));
         return { header: rect(header), caption: caption && rect(caption), scroll: rect(document.querySelector(".chatview__scroll")), buttons: [...header.querySelectorAll("button")].filter(e => getComputedStyle(e).display !== "none").map(e => {
           const bounds = rect(e);
           return {label:e.getAttribute("aria-label"),...bounds,reachable:e.contains(document.elementFromPoint(bounds.x+bounds.width/2,bounds.y+bounds.height/2))};
         }),
-          overflow: document.documentElement.scrollWidth > innerWidth + 1, oldToolbars: document.querySelectorAll(".chatview__utility-bar").length, title: rect(document.querySelector(".main-topbar__title-area")) };
+          overflow: document.documentElement.scrollWidth > innerWidth + 1, oldToolbars: document.querySelectorAll(".chatview__utility-bar").length,
+          title: rect(header.querySelector(".main-topbar__title")), actions: rect(header.querySelector(".session-header__actions")),
+          windowNavigation: windowNavigation && rect(windowNavigation), gutter };
       });
       assert.equal(geometry.overflow, false, `horizontal overflow at ${width}`);
       assert.equal(geometry.oldToolbars, 0);
       assert.equal(geometry.header.height, 52);
+      assert.ok(Math.abs(geometry.title.x - geometry.header.x - geometry.gutter) <= 1, "Session title uses the shared page gutter");
+      assert.ok(geometry.title.width > 0 && geometry.title.right <= geometry.actions.x, "Session title fits before the actions");
       assert.ok(geometry.scroll.y >= geometry.header.bottom, "message history starts behind header");
       for (const button of geometry.buttons) assert.ok(button.x >= geometry.header.x && button.right <= geometry.header.right + 1, `header button clipped: ${JSON.stringify(button)}`);
       if (platform === "other") {
         assert.deepEqual(geometry.caption, { x: 0, y: 0, right: width, bottom: 32, width, height: 32 });
         assert.equal(geometry.header.y, geometry.caption.bottom, "Windows session header starts below the window title bar");
-        for (const button of geometry.buttons.filter(b => ["任务操作", "展开工作区"].includes(b.label))) {
+        for (const button of geometry.buttons.filter(b => ["任务操作", "成果与进度", "展开工作区"].includes(b.label))) {
           assert.ok(button.y >= geometry.caption.bottom && button.reachable, `Windows caption covers ${button.label}`);
         }
         const workspace = page.getByRole("button", { name: "展开工作区", exact: true });
@@ -62,24 +70,27 @@ try {
               const originalFont = root.style.fontSize;
               element.style.width = `${panelWidth}px`;
               root.style.fontSize = `${16 * font / 13}px`;
-              const nav = element.querySelector(".workspace-view-tabs");
+              const strip = element.querySelector(".artifact-tabs__list");
+              const header = element.querySelector(".tool-side-panel__header");
               const result = {
-                overflow: nav.scrollWidth - nav.clientWidth,
-                iconsVisible: getComputedStyle(nav.querySelector(".workspace-view-icon")).display !== "none",
+                overflow: header.scrollWidth - header.clientWidth,
+                width: strip.clientWidth,
+                tabCount: strip.querySelectorAll('[role="tab"]').length,
               };
               element.style.width = originalWidth;
               root.style.fontSize = originalFont;
               return result;
             }, { panelWidth, font });
-            assert.ok(tabs.overflow <= 1, `Workspace tabs clipped at ${panelWidth}px, font ${font}`);
-            assert.equal(tabs.iconsVisible, panelWidth === 480);
+            assert.ok(tabs.overflow <= 1 && tabs.width >= 120, `Workspace tab or controls clipped at ${panelWidth}px, font ${font}`);
+            assert.equal(tabs.tabCount, 1, "The launcher has a single tab and no permanent category strip");
           }
         }
         await page.getByRole("button", { name: "收起工作区", exact: true }).click();
       }
       if (platform === "mac" && collapsed) {
-        assert.equal(geometry.header.y, 48, "Collapsed macOS session header starts below the native row");
-        assert.ok(geometry.buttons[0].x >= 128, "Session controls clear the app sidebar buttons");
+        assert.equal(geometry.header.y, 0, "Collapsed macOS session header stays in the top row");
+        assert.ok(geometry.windowNavigation && geometry.header.x >= geometry.windowNavigation.right,
+          "The collapsed sidebar keeps its controls clear of the session header");
       }
       const before = geometry.header;
       await page.locator(".chatview__scroll").evaluate(e => { e.scrollTop = 100; e.dispatchEvent(new WheelEvent("wheel", {deltaY:-1})); });
@@ -100,7 +111,7 @@ try {
   await page.goto(`${base}&theme=light&platform=mac`);
   await page.getByRole("button",{name:"任务操作",exact:true}).click();
   const taskMenu = page.getByRole("menu",{name:"当前会话操作",exact:true});
-  assert.deepEqual(await taskMenu.getByRole("menuitem").evaluateAll(items => items.map(item => item.getAttribute("aria-label") ?? item.textContent)), ["查找当前会话","历史提问","回溯…","在新对话中继续","导出整个会话…"]);
+  assert.deepEqual(await taskMenu.getByRole("menuitem").evaluateAll(items => items.map(item => item.getAttribute("aria-label") ?? item.textContent)), ["查找当前会话","历史提问","回溯…","从当前进度继续","导出整个会话…"]);
   await page.screenshot({path:join(output,"current-conversation-tools.png")});
   await page.keyboard.press("Escape");
   await page.getByRole("button",{name:"编辑标题",exact:true}).click();
@@ -145,12 +156,18 @@ try {
     if (state === "empty") { assert.equal(await page.getByRole("button",{name:"查找当前会话"}).count(),0); assert.equal(await page.getByRole("button",{name:"任务操作",exact:true}).count(),0); }
     if (state === "files") { await openView("文件变更"); await page.getByRole("region",{name:"文件变更",exact:true}).waitFor(); }
     if (state === "plan") { await openView("执行计划"); await page.getByText("验证工作台交互与交付",{exact:true}).waitFor(); }
-    if (state === "collaboration") { await openView("运行与协作"); await page.getByText("核对交付文档",{exact:true}).waitFor(); }
+    if (state === "collaboration") {
+      await openView("运行与协作");
+      const subagent = page.getByRole("button", { name: /核对交付文档/ });
+      await subagent.click();
+      await page.getByRole("button", { name: "终止任务：核对交付文档", exact: true }).waitFor();
+      assert.equal(await page.getByText("核对交付文档", { exact: true }).count(), 1);
+    }
     if (state === "permission") {
       await page.getByRole("button",{name:"允许一次",exact:true}).waitFor();
       assert.equal(await page.locator(".session-header [role=status]").count(), 0);
       assert.equal(await page.locator(".tasks-panel").count(), 0, "background details must not cover decisions");
-      await page.getByRole("button", {name:/后台任务/}).waitFor();
+      await page.getByRole("button", {name:"成果与进度", exact:true}).waitFor();
       const allow = page.getByRole("button",{name:"允许一次",exact:true});
       await allow.click({trial:true});
       await page.getByRole("button",{name:"拒绝本次",exact:true}).click({trial:true});
@@ -167,6 +184,8 @@ try {
     if (state === "paused") await page.getByText("任务已暂停，可继续执行",{exact:true}).waitFor();
     if (state === "failed") await page.getByRole("alert").filter({hasText:"本轮任务失败"}).waitFor();
     await page.screenshot({path:join(output,`state-${state}.png`)});
+    const closePanel = page.getByRole("button", { name: "关闭面板", exact: true });
+    if (await closePanel.isVisible()) await closePanel.click();
   }
   for (const [width,font] of [[1440,16],[900,16],[390,16],[320,16],[390,20],[320,20]]) for (const theme of ["light","dark"]) {
     await page.setViewportSize({width,height:900});
@@ -179,11 +198,11 @@ try {
     assert.equal(await page.getByRole("button",{name:"发送选项",exact:true}).count(),0);
     const input = page.locator(".echo-composer__input");
     await input.fill("请保留这条补充要求");
-    assert.equal(await stop.count(),0,"a draft changes the primary action to queue");
-    assert.equal(await page.locator(".echo-composer__send").count(),1);
+    assert.equal(await stop.count(),1,"stop must remain alongside queue with a draft");
+    assert.equal(await page.locator(".echo-composer__send").count(),2);
     await page.getByRole("button",{name:"加入队列",exact:true}).click({trial:true});
     await page.getByRole("button",{name:"任务操作",exact:true}).click();
-    await page.getByRole("menuitem",{name:"停止当前执行",exact:true}).click({trial:true});
+    assert.equal(await page.getByRole("menuitem",{name:/停止/}).count(),0);
     await page.keyboard.press("Escape");
     const geometry = await page.locator(".echo-composer__footer").evaluate(element => {
       const r=element.getBoundingClientRect();
@@ -195,8 +214,7 @@ try {
     assert.equal(geometry.overflow,false,`draft overflow at ${width} ${theme}`);
     assert.equal(geometry.clipped,false,`composer controls clipped at ${width} ${theme}`);
     await page.screenshot({path:join(output,`running-draft-${width}-${theme}-${font}.png`)});
-    await page.getByRole("button",{name:"任务操作",exact:true}).click();
-    await page.getByRole("menuitem",{name:"停止当前执行",exact:true}).click();
+    await stop.click();
     await page.getByText("已停止（发送新消息可继续此任务）",{exact:true}).waitFor();
     assert.equal(await input.inputValue(),"请保留这条补充要求","stopping must preserve the draft");
     assert.equal(await page.evaluate(()=>window.workbenchCalls.some(c=>c.command==="review_send" || c.command==="review_send_now")),false);

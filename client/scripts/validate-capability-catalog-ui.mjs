@@ -236,19 +236,24 @@ try {
     assert.equal(await page.getByText("我的工作空间", { exact: true }).count(), 0);
     const toolbar = await page.evaluate(() => {
       const selected = document.querySelector('.panel-navigation__links > button[aria-current]');
+      const controls = document.querySelector('.capability-toolbar-slot .capability-page__controls');
       const search = document.querySelector('.capability-toolbar-slot .capability-search');
       const primary = document.querySelector('.capability-toolbar-slot .capability-button--primary');
       const centerY = element => {
         const { y, height } = element.getBoundingClientRect();
         return y + height / 2;
       };
+      const gapX = (controls.getBoundingClientRect().left + search.getBoundingClientRect().left) / 2;
+      const gapTarget = document.elementFromPoint(gapX, centerY(search));
       return { tabY: centerY(selected), searchY: centerY(search), primaryY: centerY(primary),
+        gapDragRegion: gapTarget?.getAttribute('data-tauri-drag-region'),
         tabIconCount: selected.querySelectorAll('svg').length, primaryBackground: getComputedStyle(primary).backgroundColor };
     });
     assert.equal(toolbar.tabIconCount, 0, "the approved tabs use text with an underline");
     if (width > 700) {
       assert(Math.abs(toolbar.tabY - toolbar.searchY) < 2 && Math.abs(toolbar.searchY - toolbar.primaryY) < 2,
         "tabs, search and primary action share one toolbar row");
+      assert.equal(toolbar.gapDragRegion, "true", "the space before search directly hits a window drag region");
     }
     assert.equal(toolbar.primaryBackground, theme === "light" ? "rgb(36, 36, 36)" : "rgb(255, 255, 255)");
     assert.equal(await experts.getByRole("listitem").count(), payload.experts.length);

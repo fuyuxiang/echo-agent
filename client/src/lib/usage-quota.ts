@@ -588,6 +588,13 @@ export function isQuotaBlocking(records: UsageRecord[], config: QuotaConfig | nu
     && checkQuota(records, config).exceeded;
 }
 
+export function manualSendQuotaError(): string | undefined {
+  const config = loadQuotaConfig();
+  if (config && isQuotaBlocking(loadUsage(), config)) {
+    return `用量已达到 ${config.tokenLimit.toLocaleString()} 的上限，请到「用量统计」调整`;
+  }
+}
+
 /**
  * 在当前周期首次跨过 80% / 100% 时返回告警级别。
  * 记录阈值状态避免每轮对话重复通知。

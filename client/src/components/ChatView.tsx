@@ -4,7 +4,7 @@ import { isManagedTaskWorkspace } from "@/lib/display-path";
 import { SessionWorkspaceDirectory, SessionWorkspaceWarning } from "./SessionWorkspace";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
 import { shallow } from "zustand/shallow";
-import { Play } from "lucide-react";
+import { Play, X } from "lucide-react";
 import { TasksPanel } from "./TasksPanel";
 import { executionSource, resolveExecutionTurn, turnPresentation, validPromptIndex } from "@/lib/execution-turn";
 import { useSessionStore, type ChatMessage, type ToolCallView } from "@/stores/session-store";
@@ -21,6 +21,7 @@ import { ConversationOrigin, ContinuationLinks } from "./ConversationContinuatio
 import {
   collectSessionArtifacts,
   findToolCall,
+  listSessionDeliverables,
   type SessionArtifact,
 } from "@/lib/session-artifacts";
 import { artifactFileKey } from "@/lib/artifact-file-key";
@@ -39,6 +40,8 @@ import { ConversationNavigator } from "./ConversationNavigator";
 import { buildConversationTurns } from "@/lib/conversation-navigation";
 import { FileChangesPanel } from "./FileChangesPanel";
 import { SubagentPanel } from "./SubagentPanel";
+import { deriveSubagents } from "@/lib/subagents";
+import { ViewSelector } from "./workspace-panel/ViewSelector";
 import { SessionHeader, type ProjectSessionBreadcrumb, type SessionNavigationProps, type WorkspaceTarget } from "./SessionHeader";
 import { selectPermissionForSession, usePermissionStore } from "@/stores/permission-store";
 import { QueuePanel } from "./QueuePanel";
@@ -70,13 +73,18 @@ import type {
   MessageRetrySendRequest,
 } from "@/lib/message-retry";
 import type { SubagentOpenContext, SubagentScrollRestore } from "@/lib/subagent-navigation";
+import { getWorkspacePresentation, saveWorkspacePresentation, workspacePresentationKey } from "@/lib/workspace-presentation";
 
 type WorkspaceView = WorkspaceTarget | "tool";
-
-type RuntimePanelKey = "changes" | "subagents" | "plan";
-function runtimePanelKey(view: WorkspaceView | null): RuntimePanelKey | null {
-  return view === "changes" || view === "subagents" || view === "plan" ? view : null;
+const restorableViews: readonly WorkspaceTarget[] = ["start", "artifacts", "fileTree", "changes", "browser", "terminal", "sideChat"];
+function restoredWorkspace(owner: string | undefined) {
+  const value = getWorkspacePresentation<WorkspaceTarget>(owner, "view");
+  if (value === "git") return "changes";
+  if (value === "artifacts" && !getWorkspacePresentation<{ artifact?: string }>(owner, "selection")?.artifact) return "start";
+  return value && restorableViews.includes(value) ? value : undefined;
 }
+
+type TaskProgressView = "plan" | "subagents";
 
 function historyIsBusy(state: { streaming: boolean; sendNowPending?: boolean; control?: SessionControl }): boolean {
   return state.streaming || Boolean(state.sendNowPending)
@@ -328,22 +336,22 @@ export function ChatView({
   useEffect(() => () => {
     if (jumpHighlightTimerRef.current !== null) window.clearTimeout(jumpHighlightTimerRef.current);
   }, []);
-  // 文件变更聚合面板(对齐 EchoAgent file-changes-panel)。
-  // A single session-owned view prevents files, plans and runtime details stacking.
-  const sessionWorkspaceViews = useRef(new Map<string, WorkspaceView | null>()).current;
-  const detailsRef = useRef<HTMLDivElement>(null);
-  const lastWorkspaceViews = useRef(new Map<string, WorkspaceView>()).current;
-  const [workspaceView, setWorkspaceView] = useState<WorkspaceView | null>(() => sessionId ? sessionWorkspaceViews.get(sessionId) ?? null : null);
+  const workspaceOwner = workspacePresentationKey(sessionId, cwd);
+  const taskPanelRef = useRef<HTMLDivElement>(null);
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView | null>(() => getWorkspacePresentation(workspaceOwner, "open") === true ? restoredWorkspace(workspaceOwner) ?? "start" : null);
   // A tab activation changes both the view and selection in one React batch.
   // Selection callbacks must see the view selected earlier in that batch.
   const workspaceViewRef = useRef(workspaceView);
   workspaceViewRef.current = workspaceView;
-  const subagentsOpen = workspaceView === "subagents";
-  const planOpen = workspaceView === "plan";
-  const visitedRuntime = useRef<{session: string | null; views: Set<RuntimePanelKey>}>({session: sessionId, views: new Set()});
-  if (visitedRuntime.current.session !== sessionId) visitedRuntime.current = {session: sessionId, views: new Set()};
-  const currentRuntime = runtimePanelKey(workspaceView);
-  if (currentRuntime) visitedRuntime.current.views.add(currentRuntime);
+  const visitedChanges = useRef<string | null>(null);
+  if (workspaceView === "changes") visitedChanges.current = sessionId;
+  const [requestedTaskView, setTaskView] = useState<TaskProgressView | null>(null);
+  const [backgroundTaskOwner, setBackgroundTaskOwner] = useState<string>();
+  const updateBackgroundAvailability = useCallback((owner: string, available: boolean) => {
+    setBackgroundTaskOwner(previous => available ? owner : previous === owner ? undefined : previous);
+  }, []);
+  const visitedTaskViews = useRef<{session: string | null; views: Set<TaskProgressView>}>({session: sessionId, views: new Set()});
+  if (visitedTaskViews.current.session !== sessionId) visitedTaskViews.current = {session: sessionId, views: new Set()};
   const [historyAction, setHistoryAction] = useState<"rewind" | null>(null);
   const historyDisabled = !workspace.available || workspace.busy || draftOnly || modelLoading || historyIsBusy({ streaming, sendNowPending, control });
   const modelLoadingRef = useRef(modelLoading || draftOnly);
@@ -528,7 +536,7 @@ export function ChatView({
       || useContinuationStore.getState().pending[sessionId]) return;
     const lastReply = [...messages].reverse().find(message => message.role === "assistant");
     if (lastReply && resolveExecutionTurn(lastReply).origin !== "user") {
-      onToast?.("这是后台接续处理，请在任务操作中选择“在新对话中继续”，或发送消息说明需要核对的内容");
+      onToast?.("这是后台接续处理，请在任务操作中选择“从当前进度继续”，或发送消息说明需要核对的内容");
       return;
     }
     const targetSessionId = sessionId;
@@ -741,6 +749,10 @@ export function ChatView({
     const justExported = previewRequest?.sessionId === sessionId && previewRequest.artifact?.verifiedOutput ? [previewRequest.artifact] : [];
     return collectSessionArtifacts(messages, cwd, [...restoredArtifacts, ...registered, ...justExported]);
   }, [messages, exportArtifacts, restoredArtifacts, sessionId, cwd, previewRequest]);
+  const deliverables = useMemo(() => {
+    const outputs = exportArtifacts?.sessionId === sessionId ? exportArtifacts?.items ?? [] : [];
+    return listSessionDeliverables(artifacts, new Set(outputs.map(item => artifactFileKey(item.path, cwd))), cwd);
+  }, [artifacts, cwd, exportArtifacts, sessionId]);
 
   const artifactCatalogRef = useRef(artifacts);
   artifactCatalogRef.current = artifacts;
@@ -754,22 +766,29 @@ export function ChatView({
 
   // Restore only the selected session's view; tool and preview payloads never cross sessions.
   useLayoutEffect(() => {
-    const restored = sessionId ? sessionWorkspaceViews.get(sessionId) ?? null : null;
+    const restored = getWorkspacePresentation(workspaceOwner, "open") === true ? restoredWorkspace(workspaceOwner) ?? "start" : null;
     workspaceViewRef.current = restored;
     setWorkspaceView(restored);
+    setTaskView(null);
     setHistoryAction(null);
     setActiveTool(null);
     setPreviewRequest(null);
-  }, [sessionId]);
+  }, [workspaceOwner]);
 
   useEffect(() => {
     if (subagentScrollRestore?.parentSessionId === sessionId) {
-      workspaceViewRef.current = "subagents";
-      setWorkspaceView("subagents");
+      setTaskView("subagents");
     }
   }, [sessionId, subagentScrollRestore?.sequence]);
   const liveMap = useSubagentStore(s => sessionId ? s.bySession[sessionId] : undefined);
   const liveSubagents = useMemo(() => Object.values(liveMap ?? {}), [liveMap]);
+  const hasSubagentProgress = useMemo(() => liveSubagents.length > 0 || deriveSubagents(messages).length > 0, [liveSubagents, messages]);
+  const hasExecutionProgress = hasSubagentProgress || (Boolean(sessionId) && backgroundTaskOwner === sessionId);
+  const defaultTaskView: TaskProgressView | null = hasVisiblePlan ? "plan" : hasExecutionProgress ? "subagents" : null;
+  const taskView = requestedTaskView && ((requestedTaskView === "plan" ? hasVisiblePlan : hasExecutionProgress)
+    ? requestedTaskView : defaultTaskView);
+  const planOpen = taskView === "plan";
+  if (taskView) visitedTaskViews.current.views.add(taskView);
   const conversationTurns = useMemo(() => buildConversationTurns(messages, questions, liveSubagents), [messages, questions, liveSubagents]);
   const searchable = messages.some(m => m.parts.some(p => p.kind === "text" && p.text.trim()));
   const hasContent = messages.some(m => m.parts.length > 0 || m.attachments?.length);
@@ -923,14 +942,10 @@ export function ChatView({
     closeQuestionHistory();
     if (workspaceViewRef.current === next) return;
     workspaceViewRef.current = next;
-    if (sessionId) {
-      sessionWorkspaceViews.set(sessionId, next === "tool" ? "artifacts" : next);
-      if (next) lastWorkspaceViews.set(sessionId, next);
-      if (lastWorkspaceViews.size > 50) lastWorkspaceViews.delete(lastWorkspaceViews.keys().next().value!);
-      if (sessionWorkspaceViews.size > 50) sessionWorkspaceViews.delete(sessionWorkspaceViews.keys().next().value!);
-    }
+    saveWorkspacePresentation(workspaceOwner, "open", next !== null);
+    if (next && next !== "tool") saveWorkspacePresentation(workspaceOwner, "view", next);
     setWorkspaceView(next);
-  }, [closeQuestionHistory, sessionId]);
+  }, [closeQuestionHistory, workspaceOwner]);
 
   const lastBrowserRun = useRef<string | null>(null);
   useEffect(() => {
@@ -961,7 +976,7 @@ export function ChatView({
     setPreviewRequest(null);
     transitionWorkspace("tool");
   }, [pushWorkspaceFrame, transitionWorkspace]);
-  const handleSelectArtifact = useCallback((artifact: SessionArtifact, sourceOnly = false) => {
+  const handleSelectArtifact = useCallback((artifact: SessionArtifact, sourceOnly = false, preferArtifactView = false) => {
     const current = workspaceViewRef.current;
     if (current === "tool") pushWorkspaceFrame();
     if (!sourceOnly && !artifact.restoredCopy && sessionId && browserPanel?.artifacts !== false && /\.html?$/i.test(artifact.path) && "__TAURI_INTERNALS__" in window) {
@@ -971,7 +986,7 @@ export function ChatView({
     }
     setPreviewRequest({ path: artifact.path, artifact, sessionId, sequence: ++previewSequence.current });
     const catalogued = artifact.verifiedOutput || artifactCatalogRef.current.some(item => artifactFileKey(item.path, cwd) === artifactFileKey(artifact.path, cwd));
-    transitionWorkspace(current === "fileTree" ? "fileTree" : catalogued ? "artifacts" : "fileTree");
+    transitionWorkspace(!preferArtifactView && current === "fileTree" ? "fileTree" : catalogued ? "artifacts" : "fileTree");
   }, [browserPanel?.artifacts, cwd, pushWorkspaceFrame, sessionId, transitionWorkspace]);
   const markdownConfig = useMemo(() => {
     const previewablePaths = new Set(markdownArtifactPaths);
@@ -1019,11 +1034,6 @@ export function ChatView({
       if (workspaceViewRef.current === "tool") transitionWorkspace("artifacts");
     }
   }, [messages, activeTool, transitionWorkspace]);
-  const handleOpenArtifacts = useCallback(() => {
-    setWorkspaceNavigationId(value => value + 1);
-    transitionWorkspace("artifacts");
-  }, [transitionWorkspace]);
-
   const jumpToQuestion = useCallback((messageId: string) => {
     if (inheritedIds.has(messageId)) expandHistory(true);
     const row = Array.from(scrollRef.current?.querySelectorAll<HTMLElement>("[data-msg-id]") ?? [])
@@ -1071,24 +1081,22 @@ export function ChatView({
   const restoredSequenceRef = useRef<number | null>(null);
   const restoreFrameRef = useRef<number | null>(null);
   const restoreSubagentRow = useCallback((key: string) => {
-    if (workspaceView !== "subagents" || !subagentScrollRestore || subagentScrollRestore.parentSessionId !== sessionId
+    if (taskView !== "subagents" || !subagentScrollRestore || subagentScrollRestore.parentSessionId !== sessionId
       || restoredSequenceRef.current === subagentScrollRestore.sequence) return;
     if (restoreFrameRef.current !== null) window.cancelAnimationFrame(restoreFrameRef.current);
-    // Child rows mount before the workspace restores its own scroll cache.
-    // Apply the exact parent-row position after both layout passes have settled.
     restoreFrameRef.current = window.requestAnimationFrame(() => {
       restoreFrameRef.current = null;
-      if (activeSessionRef.current !== sessionId || workspaceViewRef.current !== "subagents") return;
-      const viewport = detailsRef.current;
+      if (activeSessionRef.current !== sessionId) return;
+      const viewport = taskPanelRef.current;
       const row = Array.from(viewport?.querySelectorAll<HTMLElement>("[data-subagent-key]") ?? [])
         .find(node => node.dataset.subagentKey === key);
-      if (!viewport || !row) return;
+      if (!viewport || !row || row.closest("[hidden]")) return;
       viewport.scrollTop = subagentScrollRestore.scrollTop;
       const actualOffset = row.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
       viewport.scrollTop += actualOffset - subagentScrollRestore.rowOffset;
       restoredSequenceRef.current = subagentScrollRestore.sequence;
     });
-  }, [sessionId, subagentScrollRestore, workspaceView]);
+  }, [sessionId, subagentScrollRestore, taskView]);
   useEffect(() => () => {
     if (restoreFrameRef.current !== null) window.cancelAnimationFrame(restoreFrameRef.current);
   }, []);
@@ -1098,7 +1106,7 @@ export function ChatView({
 
   const openSubagentSession = useCallback((childSessionId: string, childCwd: string | undefined, subagentKey: string) => {
     if (!sessionId || !onOpenSubagentSession) return;
-    const viewport = detailsRef.current;
+    const viewport = taskPanelRef.current;
     const row = Array.from(viewport?.querySelectorAll<HTMLElement>("[data-subagent-key]") ?? [])
       .find((node) => node.dataset.subagentKey === subagentKey);
     const rowOffset = viewport && row
@@ -1171,6 +1179,23 @@ export function ChatView({
     });
   }, [findActive, findOccurrences, findQuery]);
   const closeWorkspace = () => transitionWorkspace(null);
+  const openTaskProgress = (view: TaskProgressView) => {
+    if (scrollRef.current?.closest(".chatview")?.querySelector(".tool-side-panel--maximized:not([hidden])")) closeWorkspace();
+    setTaskView(view);
+  };
+  const appendWorkspaceContext = (text: string) => {
+    if (!sessionId) return;
+    const current = useSessionStore.getState().sessionId;
+    if (current !== sessionId) return;
+    const previous = useSessionsStore.getState().drafts[sessionId] ?? "";
+    setDraft(sessionId, previous.trim() ? `${previous}\n\n${text}` : text);
+    requestAnimationFrame(() => {
+      if (useSessionStore.getState().sessionId !== sessionId) return;
+      const input = document.querySelector<HTMLTextAreaElement>(".chatview__main .echo-composer__input");
+      input?.focus();
+      if (input) input.setSelectionRange(input.value.length, input.value.length);
+    });
+  };
   const openWorkspace = (view: WorkspaceTarget) => {
     setWorkspaceNavigationId(value => value + 1);
     transitionWorkspace(workspaceViewRef.current === view ? null : view);
@@ -1247,7 +1272,7 @@ export function ChatView({
     const frame = requestAnimationFrame(() => {
       handledAttentionRef.current = attentionRequest;
       if (promotedPermission) return;
-      if (selectedAttention === "plan" && !planOpen) openWorkspace("plan");
+      if (selectedAttention === "plan" && !planOpen) setTaskView("plan");
       const card = trayAttentionRef.current?.querySelector<HTMLElement>(".chatview__attention-item:not([hidden]) :is(.perm-inline, .question-inline, .yield-banner)");
       card?.scrollIntoView?.({ block: "nearest" });
       const input = (card ?? trayAttentionRef.current)?.querySelector<HTMLElement>("input:not(:disabled), textarea:not(:disabled), button:not(:disabled)");
@@ -1388,12 +1413,9 @@ export function ChatView({
     {sessionId && <SessionHeader key={sessionId} sessionId={sessionId} title={title || "新任务"}
       onRename={onRename} navigation={navigation ?? { onNewTask }} leading={headerLeading}
       projectBreadcrumb={projectBreadcrumb}
-      backgroundActions={<TasksPanel sessionId={sessionId} refreshSignal={taskRefreshSignal} onToast={onToast}
-        presentation="summary" onOpen={() => transitionWorkspace("subagents")} />}
+      artifacts={deliverables} allArtifacts={artifacts} onOpenArtifact={artifact => handleSelectArtifact(artifact, false, true)}
+      onOpenTaskProgress={defaultTaskView ? () => openTaskProgress(taskView ?? defaultTaskView) : undefined}
       actions={{ onToast,
-        onStop: taskRunning ? () => { void cancelTask("stop"); } : undefined,
-        stopping: cancellationPending,
-        stopDisabled: sendNowPending || replacingTurn,
         onMenuOpen: closeQuestionHistory,
         onQuestionHistory: questions.length ? trigger => {
           questionHistoryTriggerRef.current = trigger;
@@ -1405,13 +1427,40 @@ export function ChatView({
       }} historyDisabled={historyDisabled || replacingTurn || continuationPending || retryBlocked}
       searchable={searchable} activeView={workspaceView} onView={openWorkspace} onCloseView={closeWorkspace}
       onToggleWorkspace={() => {
-        const last = sessionId ? lastWorkspaceViews.get(sessionId) : undefined;
-        transitionWorkspace(workspaceViewRef.current ? null : last === "tool" && !activeTool ? "artifacts" : last ?? "artifacts");
+        transitionWorkspace(workspaceViewRef.current ? null : restoredWorkspace(workspaceOwner) ?? "start");
       }}
       onFind={() => findOpen ? closeFind() : openFind()} findOpen={findOpen}
     />}
+    {!modelLoading && <SessionWorkspaceWarning workspace={workspace} onNewTask={onNewTask} />}
     <div className={"chatview" + (panelOpen ? " chatview--with-panel" : "")}>
       <div className="chatview__main">
+        <section id="session-task-progress" className="session-task-progress" aria-label="任务进度"
+          key={sessionId} hidden={!taskView}>
+          <div className="session-task-progress__header">
+            <strong>任务进度</strong>
+            {taskView && <ViewSelector view={taskView} showPlan={hasVisiblePlan} showExecution={hasExecutionProgress} onChange={view => {
+              if (view === "plan" || view === "subagents") setTaskView(view);
+            }} />}
+            <button type="button" className="main-topbar__btn" aria-label="收起任务进度" onClick={() => {
+              setTaskView(null);
+              document.querySelector<HTMLButtonElement>(".session-header__artifact-toggle")?.focus();
+            }}><X size={16} aria-hidden="true" /></button>
+          </div>
+          <div className="session-task-progress__body" ref={taskPanelRef}>
+            {hasVisiblePlan && visitedTaskViews.current.views.has("plan") && <section hidden={!planOpen}>
+              <PlanPanel sessionId={sessionId ?? undefined} onSend={onSend} onToast={onToast} />
+            </section>}
+            <section hidden={taskView !== "subagents"}>
+              <TasksPanel sessionId={!modelLoading ? sessionId ?? undefined : undefined} refreshSignal={taskRefreshSignal}
+                visible={taskView === "subagents"} onAvailabilityChange={updateBackgroundAvailability} onToast={onToast}
+                renderSubagents={(runningTasks, stop, isStopping) => (hasSubagentProgress || runningTasks.length > 0)
+                  && visitedTaskViews.current.views.has("subagents") && <SubagentPanel messages={messages} cwd={cwd}
+                    onOpenSession={onOpenSubagentSession ? openSubagentSession : undefined}
+                    restorePoint={subagentScrollRestore} onRestoreReady={restoreSubagentRow}
+                    runningTasks={runningTasks} onStop={stop} isStopping={isStopping} />} />
+            </section>
+          </div>
+        </section>
         {notice}
         {continuationFeedback && <div className="conversation-continuation-feedback" role={continuationFeedback.pending ? "status" : "alert"}>
           <span>{continuationFeedback.pending ? continuationFeedback.refreshing ? "正在刷新原对话…" : "正在创建新对话…" : `创建接续对话失败：${continuationFeedback.error}`}</span>
@@ -1421,7 +1470,6 @@ export function ChatView({
             <button type="button" onClick={() => { if (sessionId) continuationOperations.current.delete(sessionId); refreshContinuation(value => value + 1); }}>关闭</button>
           </>}
         </div>}
-        {!modelLoading && <SessionWorkspaceWarning workspace={workspace} onNewTask={onNewTask} />}
         {traceLoadError && <div className="chatview__error-banner" role="alert">
           <span>{traceLoadError}</span>
           <button type="button" disabled={draftOnly} onClick={() => { if (sessionId) void restoreKnowledgeTraces(sessionId); }}>重试恢复知识来源</button>
@@ -1513,7 +1561,7 @@ export function ChatView({
           </div>
           {awaitingPlan && <div className="chatview__attention-item" hidden={selectedAttention !== "plan"}>
             <div className="yield-banner" role="status"><span>待确认计划</span><button type="button" className="btn btn--ghost"
-              onClick={() => { if (!planOpen) openWorkspace("plan"); }}>审阅计划</button></div>
+              onClick={() => openTaskProgress("plan")}>审阅计划</button></div>
           </div>}
           {/* 消息队列(对齐 EchoAgent message-queue):流式时可继续排队 prompt。
               非流式时面板为空(QueuePanel 内部 queue.length===0 直接 return null)。 */}
@@ -1604,39 +1652,27 @@ export function ChatView({
         </div>
       </div>
 
-      <ToolSidePanel key={sessionId}
+      <ToolSidePanel key={workspaceOwner}
         documentAgentDisabled={!workspace.available || workspace.busy || streaming || awaitingQuestion || awaitingDecision || awaitingPlan || !apiReady || replacingTurn || continuationPending}
+        approvalPending={awaitingDecision || awaitingQuestion || awaitingPlan}
+        assistantReady={apiReady && !modelLoading}
+        onStopMainTask={taskRunning ? () => { void cancelTask("stop"); } : undefined}
+        stopMainTaskDisabled={cancellationPending || sendNowPending || replacingTurn}
+        modelId={modelId}
+        onUseContext={appendWorkspaceContext}
+        onOpenWeb={url => {
+          if (!sessionId) return;
+          setBrowserRequest({ sessionId, kind: "open", url, sequence: ++previewSequence.current });
+          transitionWorkspace("browser");
+        }}
         onEditDocument={context => {
           if (context.sessionId !== sessionId) return;
           setDocumentEdit(context);
-          closeWorkspace();
           requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".chatview .echo-composer__input")?.focus());
         }}
-        detailsRef={detailsRef}
-        details={<section className="chatview__runtime-view" aria-label="任务工作视图">
-
-              <section hidden={!planOpen}>
-              {visitedRuntime.current.views.has("plan") && (hasVisiblePlan
-                ? <PlanPanel sessionId={sessionId ?? undefined} onSend={onSend} onToast={onToast} />
-                : <p className="tool-side-panel__empty">当前任务暂无执行计划。</p>)}
-              </section>
-              <section hidden={workspaceView !== "changes"}>
-              {visitedRuntime.current.views.has("changes") && (
-                <><FileChangesPanel messages={messages} /></>
-              )}
-              </section>
-              <section hidden={!subagentsOpen}>
-              {visitedRuntime.current.views.has("subagents") && (
-                <><TasksPanel sessionId={sessionId ?? undefined} refreshSignal={taskRefreshSignal} onToast={onToast} /><SubagentPanel
-                  messages={messages}
-                  cwd={cwd}
-                  onOpenSession={onOpenSubagentSession ? openSubagentSession : undefined}
-                  restorePoint={subagentScrollRestore}
-                  onRestoreReady={restoreSubagentRow}
-                /></>
-              )}
-              </section>
-              </section>}
+        artifactPreviewOnly
+        details={useContextInChat => sessionId && visitedChanges.current === sessionId && <FileChangesPanel key={sessionId} messages={messages} onUseContext={useContextInChat}
+          onOpenFile={path => handleSelectArtifact({ id: path, path, kind: "file", title: path, toolCallId: "", status: "completed" })} />}
         open={panelOpen}
         mode={panelMode}
         toolCall={activeTool}
@@ -1652,16 +1688,8 @@ export function ChatView({
         onShowBrowserArtifactSource={path => handleSelectArtifact({ id: path, path, kind: "file", title: path,
           toolCallId: "", status: "completed" }, true)}
         onEditBrowserArtifact={({ path, tag, id, label }) => {
-          if (!sessionId) return;
           const target = `<${tag}>${id ? `（id 为 ${JSON.stringify(id)}）` : ""}${label ? `，内容为 ${JSON.stringify(label)}` : ""}`;
-          const prompt = `请修改 HTML 产物 ${JSON.stringify(path)} 中的元素 ${target}。\n具体修改要求：`;
-          setDraft(sessionId, draft.trim() ? `${draft}\n\n${prompt}` : prompt);
-          closeWorkspace();
-          requestAnimationFrame(() => {
-            const input = document.querySelector<HTMLTextAreaElement>(".chatview .echo-composer__input");
-            input?.focus();
-            if (input) input.setSelectionRange(input.value.length, input.value.length);
-          });
+          appendWorkspaceContext(`请修改 HTML 产物 ${JSON.stringify(path)} 中的元素 ${target}。\n具体修改要求：`);
         }}
         navigationRequestId={workspaceNavigationId}
         workspaceInfo={<SessionWorkspaceDirectory workspace={workspace} managedTaskWorkspace={managedTaskWorkspace} onOpen={openWorkspaceDirectory} />}
@@ -1677,7 +1705,6 @@ export function ChatView({
         onBack={workspaceTrailDepth ? handleWorkspaceBack : undefined}
         onSelectTool={handleOpenTool}
         onSelectArtifact={handleSelectArtifact}
-        onOpenArtifacts={handleOpenArtifacts}
         findToolCall={(id) => findToolCall(messages, id)}
       />
       {retryDialog}

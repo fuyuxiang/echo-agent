@@ -267,13 +267,13 @@ describe("Composer", () => {
     ["补充要求", []],
     ["", ["/tmp/方案.docx"]],
     ["补充要求", ["/tmp/方案.docx"]],
-  ])("正文或附件使唯一主按钮切换为入队，成功后恢复停止：%s %j", (draft, attachments) => {
+  ])("正文或附件可入队，同时保留停止入口：%s %j", (draft, attachments) => {
     const onCancel = vi.fn();
     const onEnqueue = vi.fn();
     const { container } = render(<Composer {...base} streaming onCancel={onCancel} onEnqueue={onEnqueue}
       externalText={draft} externalAttachments={attachments} externalTextNonce={1} />);
-    expect(container.querySelectorAll(".echo-composer__send")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "停止任务" })).toBeNull();
+    expect(container.querySelectorAll(".echo-composer__send")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "停止任务" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "加入队列" }), { detail: 1 });
     expect(onEnqueue).toHaveBeenCalledExactlyOnceWith(draft || "请分析附件。", attachments);
     fireEvent.click(screen.getByRole("button", { name: "停止任务" }), { detail: 2 });

@@ -26,14 +26,13 @@ export function SessionWorkspaceDirectory({ workspace, managedTaskWorkspace = fa
 }) {
   return <section className="session-workspace-directory" aria-label="本任务工作目录">
     <div className="session-workspace-directory__heading">
-      <strong>{managedTaskWorkspace ? "任务文件夹" : "工作目录"}</strong>
-      <button type="button" disabled={!workspace.cwd || !workspace.available || workspace.busy} onClick={onOpen}>
-        <FolderOpen size={14} aria-hidden="true" />打开文件夹
+      <span className="session-workspace-directory__path" title={workspace.cwd}>
+        {managedTaskWorkspace ? "任务文件夹" : displayPath(workspace.cwd ?? "工作目录")}
+      </span>
+      <button type="button" aria-label="打开文件夹" title="打开文件夹" disabled={!workspace.cwd || !workspace.available || workspace.busy} onClick={onOpen}>
+        <FolderOpen size={15} aria-hidden="true" />
       </button>
     </div>
-    <span className="session-workspace-directory__path" title={workspace.cwd}>{displayPath(workspace.cwd ?? "尚未创建")}</span>
-    <small>{workspace.checking ? "正在检查目录…" : !workspace.available ? "目录暂不可用，可恢复原目录或重新授权"
-      : managedTaskWorkspace ? "本会话固定使用此任务文件夹。要使用其他目录，请新建任务。" : "本会话固定使用此目录；切换目录请新建任务"}</small>
     {!workspace.checking && !workspace.available && <div className="session-workspace-warning__actions">
       <button type="button" disabled={workspace.busy} onClick={() => void workspace.retry()}>{workspace.busy ? "正在检查…" : "恢复连接"}</button>
       <button type="button" disabled={workspace.busy} onClick={() => void workspace.authorize()}>重新授权</button>

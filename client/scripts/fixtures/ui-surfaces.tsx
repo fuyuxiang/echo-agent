@@ -385,7 +385,8 @@ if (query.get("surface") === "workbench") {
     id: "workbench-artifact-links", role: "assistant", complete: true, parts: [
       { kind: "tool_call", toolCall: {
         toolCallId: "review-write-artifacts", title: "生成交付文件", kind: "edit", status: "completed",
-        content: ["site/index.html", "使用 说明.md"].map(path => ({ type: "diff" as const, diff: { path, old: "", new: "验收内容" } })),
+        content: ["site/index.html", "使用 说明.md", ...(query.has("workspaceAudit") ? ["src/internal.ts", ".cache/build.log"] : [])]
+          .map(path => ({ type: "diff" as const, diff: { path, old: "", new: "验收内容" } })),
       } },
       { kind: "text", text: "交付网页 `site/index.html`，见 [`使用说明`](./使用%20说明.md)。参考文件 `notes.md`。" },
     ],
@@ -448,6 +449,8 @@ const emptyBrowserPanel = {
 };
 const browserPanels = new Map<string, typeof emptyBrowserPanel>();
 let automationApprovalResolved = false;
+let workspaceTaskListAttempted = false;
+const pendingWorkspaceGit = new Map<string, (error: Error) => void>();
 const workbenchCalls: unknown[] = [];
 Object.assign(window, { workbenchCalls });
 const callbacks = new Map();
@@ -525,7 +528,61 @@ Object.assign(window, {
         case "agent_resolve_plan_approval": planReviewOutcomes.push(args); return true;
         case "read_text_file": return executionReviewFinalMarkdown;
         case "path_stat": return { path: args.path, absolute: args.path, exists: true, kind: "file" };
-        case "list_dir": return [];
+        case "list_dir": return query.has("workspaceAudit") && args.path?.endsWith("desktop-client")
+          ? ["说明.md", "接口.md", "工作区网页.html"].map(name => ({name, path: `${args.path}/${name}`, kind: "file", size: 10})) : [];
+        case "workspace_git_status": {
+          if ((window as any).workspaceAuditHoldGit) {
+            return new Promise((_, reject) => pendingWorkspaceGit.set(args.requestId, reject));
+          }
+          return query.has("workspaceAudit") ? [{path:"说明.md",index:"M",worktree:"M"}] : null;
+        }
+        case "cancel_workspace_git_query": {
+          pendingWorkspaceGit.get(args.requestId)?.(new Error("已取消 Git 查询"));
+          pendingWorkspaceGit.delete(args.requestId);
+          return null;
+        }
+        case "workspace_git_diff": return "-原文\n+新内容";
+        case "workspace_terminal": {
+          if (args.action.kind === "close") {
+            if ((window as any).workspaceAuditRejectTerminalClose) {
+              (window as any).workspaceAuditRejectTerminalClose = false;
+              throw new Error("终端尚未退出，请重试");
+            }
+            (window as any).workspaceTerminal = null;
+            return null;
+          }
+          if (args.action.kind === "start") (window as any).workspaceTerminal = {cwd:"/review/EchoAgent",screen:{lines:["测试终端"],cursor:{row:1,col:1}},exitCode:null};
+          if (args.action.kind === "input" && (window as any).workspaceTerminal)
+            (window as any).workspaceTerminal.screen.lines.push(args.action.text);
+          return (window as any).workspaceTerminal ?? null;
+        }
+        case "agent_new_session": if (query.has("workspaceAudit")) return "review-workspace-side-chat"; return null;
+        case "agent_set_knowledge_sources": return {
+          personalSelected: args.personal, organizationSelected: args.organization,
+          personalAttached: args.personal, organizationAttached: args.organization,
+        };
+        case "agent_send": {
+          if (query.has("workspaceAudit") && args.sessionId === "review-workspace-side-chat") {
+            const chat = useSessionStore.getState();
+            chat.applyUpdate({__sessionId:args.sessionId,sessionUpdate:"user_message_chunk",content:{type:"text",text:args.displayText}, _meta:{promptId:args.promptId}} as Parameters<typeof chat.applyUpdate>[0]);
+            chat.applyUpdate({__sessionId:args.sessionId,sessionUpdate:"agent_message_chunk",content:{type:"text",text:"侧边聊天回复"}, _meta:{promptId:args.promptId}} as Parameters<typeof chat.applyUpdate>[0]);
+            if (!(window as any).workspaceAuditHoldSideTurn) {
+              chat.markComplete({sessionId:args.sessionId,promptId:args.promptId,stopReason:"end_turn"});
+              useSessionsStore.getState().upsert({sessionId:args.sessionId,status:"completed"});
+            } else {
+              await new Promise<void>(resolve => { (window as any).workspaceAuditReleaseSideTurn = resolve; });
+              (window as any).workspaceAuditReleaseSideTurn = undefined;
+            }
+          }
+          return null;
+        }
+        case "agent_cancel": {
+          if (query.has("workspaceAudit") && args.sessionId === "review-workspace-side-chat") {
+            useSessionStore.getState().markComplete({sessionId:args.sessionId,promptId:args.promptId,stopReason:"cancelled"});
+            (window as any).workspaceAuditReleaseSideTurn?.();
+          }
+          return null;
+        }
         case "agent_list_pending_interactions": {
           const state = query.get("state") ?? "long";
           if (query.get("surface") === "execution" || query.get("surface") === "workbench" && state === "question") return {
@@ -643,7 +700,26 @@ Object.assign(window, {
         case "permission_save": rules = args.rules; return;
         case "automation_capabilities": return { operationsEnabled: false, unconfirmedPauses: {}, browser: { available: true, browserName: "Chrome" }, computer: { available: true, platform: "macos", screenCapture: true, inputControl: true } };
         case "browser_panel": {
-          if (args.action.kind === "dispose") browserPanels.delete(args.sessionId);
+          if (args.action.kind === "dispose" && !args.owner) browserPanels.delete(args.sessionId);
+          if (query.has("workspaceAudit")) {
+            const previous = browserPanels.get(args.sessionId) ?? emptyBrowserPanel;
+            if (args.action.kind === "open" || args.action.kind === "artifact") {
+              const id = Math.max(0, ...previous.tabs.map(tab => tab.id)) + 1;
+              const tab = args.action.kind === "artifact"
+                ? { id, url: "echo-preview://page/index.html", title: "交付网页", artifactPath: args.action.path }
+                : { id, url: args.action.url, title: id === 1 && args.action.url.includes("example.org") ? "网页验收样例" : new URL(args.action.url).hostname };
+              const tabs = args.action.newTab || args.action.kind === "artifact" ? [...previous.tabs, tab]
+                : [...previous.tabs.filter(item => item.id !== previous.activeId), tab];
+              browserPanels.set(args.sessionId, { ...previous, tabs, activeId: id });
+            } else if (args.action.kind === "select" && previous.tabs.some(tab => tab.id === args.action.id)) {
+              browserPanels.set(args.sessionId, { ...previous, activeId: args.action.id });
+            } else if (args.action.kind === "close") {
+              const tabs = previous.tabs.filter(tab => tab.id !== args.action.id);
+              browserPanels.set(args.sessionId, { ...previous, tabs, activeId: tabs.some(tab => tab.id === previous.activeId) ? previous.activeId : tabs[0]?.id ?? null });
+            }
+            return browserPanels.get(args.sessionId) ?? emptyBrowserPanel;
+          }
+          if (args.action.kind === "close") browserPanels.delete(args.sessionId);
           if (args.action.kind === "open") {
             browserPanels.set(args.sessionId, {
               ...emptyBrowserPanel,
@@ -761,7 +837,15 @@ Object.assign(window, {
           return {status:"success"};
         }
         case "tasks_list":
+          if (query.has("tasksInitialFailure")) {
+            if (!workspaceTaskListAttempted) {
+              workspaceTaskListAttempted = true;
+              throw new Error("后台任务暂不可读");
+            }
+            return [{ id: "review-recovered-task", source: "task", description: "恢复的后台任务", status: "running", sessionId: args.sessionId }];
+          }
           if (query.get("surface") === "workbench" && !["running", "permission", "collaboration", "paused", "browser-paused", "computer-paused"].includes(query.get("state") || "complete")) return [];
+          if (query.get("state") === "collaboration") return [{ id: "review-child", source: "subagent", description: "核对交付文档", status: "running", sessionId: args.sessionId }];
           return [{ id: "review-task", source: "task", description: "执行代码验证和生成报告", status: "running", sessionId: args.sessionId }];
         case "org_library_query": {
           orgLibraryCalls.push({...args});
@@ -907,9 +991,12 @@ function ConversationLayoutFixture() {
           return query.get("rejectSend") !== "1";
         }} onCancel={action => {
           if (!sessionId) return false;
-          (window as any).workbenchCalls.push({command:"review_cancel",args:{sessionId,action}});
-          useSessionStore.getState().requestControl(sessionId, action ?? "stop");
-          useSessionStore.getState().confirmControl(sessionId, action ?? "stop");
+          const store = useSessionStore.getState();
+          const transcript = store.transcripts[sessionId];
+          const promptId = transcript?.messages.find(message => message.id === transcript.streamingMessageId)?.promptId;
+          (window as any).workbenchCalls.push({command:"review_cancel",args:{sessionId,action,promptId}});
+          store.requestControl(sessionId, action ?? "stop", promptId);
+          store.confirmControl(sessionId, action ?? "stop");
           useMessageQueueStore.getState().pauseQueued(sessionId);
           return true;
         }}

@@ -1,0 +1,320 @@
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+import { createUiReviewServer, reviewChromium } from "./ui-review-runtime.mjs";
+import { workspaceFileAction } from "./session-review-navigation.mjs";
+
+export async function validateWorkspacePresentation(browser, base) {
+  const page = await browser.newPage({
+    viewport: { width: 1130, height: 826 },
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+  });
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const url = base + "&platform=mac&windowChrome=1&state=artifact-links&workspaceAudit=1";
+  const panel = page.getByRole("complementary", { name: "工作区面板" });
+  const mainTabs = panel.getByRole("tablist", { name: "工作区文件和预览标签" });
+  const composer = page.locator(".chatview__main .echo-composer__input");
+  const chooseFile = async name => {
+    const search = panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" });
+    await search.fill(name);
+    await panel.getByRole("button", { name, exact: true }).click();
+  };
+  const chooseLauncher = () => panel.getByRole("button", { name: "新标签页", exact: true }).click();
+  const openChanges = async () => {
+    const entry = panel.getByRole("button", { name: "变更", exact: true });
+    if (!await entry.isVisible()) await panel.getByText("更多工具", { exact: true }).click();
+    await entry.click();
+  };
+  const tab = name => panel.getByRole("tab", { name, exact: true });
+  const sidebarSession = id => page.locator(`.sidebar__conv[data-session-id="${id}"] .sidebar__conv-select`);
+  const requestApproval = (id, owner = "review-conversation") => page.evaluate(async ({ requestId, sessionId }) => {
+    const { usePermissionStore } = await import("/src/stores/permission-store.ts");
+    usePermissionStore.getState().request({
+      requestId, sessionId, toolCallId: requestId,
+      toolKind: "edit", title: "批准修改交付物", rawInput: { path: "/review/交付记录.md", content: "正文" },
+      options: [{ optionId: "allow", kind: "allow", title: "允许一次" }, { optionId: "deny", kind: "deny", title: "拒绝本次" }],
+    });
+  }, { requestId: id, sessionId: owner });
+  const dismissApproval = (id, name, optionId) => page.getByRole("button", { name, exact: true }).click().then(() =>
+    page.waitForFunction(({id, optionId}) => window.workbenchCalls.some(call => call.command === "agent_resolve_permission" && call.args.requestId === id && call.args.optionId === optionId), {id, optionId}));
+  try {
+    await page.goto(base + "&state=empty", { waitUntil: "domcontentloaded", timeout: 45_000 });
+    const middle = page.getByRole("button", { name: "成果与进度", exact: true });
+    await page.getByRole("button", { name: "展开工作区", exact: true }).waitFor();
+    await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "tasks_list"));
+    assert.equal(await middle.count(), 0);
+    await page.getByRole("button", { name: "展开工作区", exact: true }).click();
+    await tab("新标签页").waitFor();
+    assert.equal(await mainTabs.getByRole("tab").count(), 1);
+    assert.equal(await tab("新标签页").getAttribute("aria-selected"), "true");
+    assert.equal(await panel.getByRole("button", { name: "终端", exact: true }).count(), 0);
+    assert.equal(await panel.getByRole("button", { name: "成果", exact: true }).count(), 0);
+    assert.equal(await panel.getByRole("button", { name: "任务", exact: true }).count(), 0);
+    await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
+    await page.goto(base + "&state=empty&tasksInitialFailure=1", { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await middle.click();
+    await page.getByRole("menuitem", { name: "任务进度", exact: true }).click();
+    await page.getByRole("alert").filter({ hasText: "后台任务暂不可读" }).waitFor();
+    await page.getByRole("button", { name: "重试加载运行中任务", exact: true }).click();
+    await page.getByText("恢复的后台任务", { exact: true }).waitFor();
+    await page.goto(base + "&state=plan", { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await middle.click();
+    const results = page.getByRole("menu", { name: "成果与进度", exact: true });
+    assert.deepEqual(await results.getByRole("menuitem").allTextContents(), ["任务进度"]);
+    await results.getByRole("menuitem", { name: "任务进度", exact: true }).click();
+    await page.getByRole("region", { name: "任务进度", exact: true }).getByRole("tab", { name: "计划", exact: true }).waitFor();
+    await page.getByRole("button", { name: "展开工作区", exact: true }).click();
+    await openChanges();
+    await panel.getByRole("region", { name: "文件变更" }).waitFor();
+    assert.equal(await panel.getByRole("button", { name: "Git 工作区", exact: true }).count(), 0);
+    await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
+
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    const header = page.locator(".session-header");
+    await header.getByRole("button", { name: "成果与进度", exact: true }).waitFor();
+    assert.deepEqual(await header.locator(".session-header__actions button").evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label"))),
+      ["任务操作", "成果与进度", "展开工作区"]);
+    await header.getByRole("button", { name: "成果与进度", exact: true }).press("ArrowDown");
+    await results.getByRole("menuitem", { name: "使用 说明.md", exact: true }).waitFor();
+    assert.deepEqual((await results.getByRole("menuitem").allTextContents()).sort(), ["index.html", "使用 说明.md", "查看全部成果"]);
+    await results.getByRole("menuitem", { name: "查看全部成果", exact: true }).click();
+    const all = page.getByRole("menu", { name: "全部成果", exact: true });
+    await all.getByRole("menuitem", { name: "internal.ts", exact: true }).waitFor();
+    await all.getByRole("menuitem", { name: "build.log", exact: true }).waitFor();
+    await all.getByRole("menuitem", { name: "返回成果与进度", exact: true }).click();
+    assert.ok(await panel.isHidden());
+    await results.getByRole("menuitem", { name: "使用 说明.md", exact: true }).click();
+    await panel.waitFor();
+    assert.ok(await panel.evaluate(node => !node.classList.contains("tool-side-panel--maximized")));
+    await tab("使用 说明.md").waitFor();
+    await panel.getByRole("button", { name: "关闭标签 使用 说明.md", exact: true }).click();
+    await composer.fill("右侧开启时可以输入");
+    await composer.press("Enter");
+    await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "review_send" && call.args.text === "右侧开启时可以输入"));
+    await composer.fill("审批前的草稿");
+    await requestApproval("workspace-split-approval");
+    await dismissApproval("workspace-split-approval", "允许一次", "allow");
+    assert.equal(await composer.inputValue(), "审批前的草稿");
+    assert.ok(await panel.isVisible());
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      useSessionStore.getState().startStreaming("review-conversation", "workspace-main-stop");
+    });
+    const mainStop = page.locator(".chatview__main").getByRole("button", { name: "停止任务", exact: true });
+    assert.equal(await mainStop.count(), 1);
+    await page.locator(".chatview__main").getByRole("button", { name: "加入队列", exact: true }).waitFor();
+    await header.getByRole("button", { name: "任务操作", exact: true }).click();
+    assert.equal(await page.getByRole("menuitem", { name: /停止/ }).count(), 0);
+    await page.keyboard.press("Escape");
+    await mainStop.click();
+    await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "review_cancel"
+      && call.args.sessionId === "review-conversation" && call.args.action === "stop" && call.args.promptId === "workspace-main-stop"));
+    assert.equal(await composer.inputValue(), "审批前的草稿");
+    assert.ok(await panel.isVisible());
+
+    await chooseLauncher();
+    await chooseFile("说明.md");
+    await chooseLauncher();
+    await chooseFile("接口.md");
+    await tab("说明.md").click();
+    await workspaceFileAction(page, "引用到主会话");
+    await page.waitForFunction(() => document.querySelector(".chatview__main .echo-composer__input")?.value.includes("说明.md"));
+    assert.match(await composer.inputValue(), /审批前的草稿[\s\S]*说明\.md/);
+    await chooseLauncher();
+    await panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" }).fill("https://example.org");
+    const openUrl = panel.getByRole("button", { name: "打开网址", exact: true });
+    assert.equal(await openUrl.count(), 1);
+    await openUrl.click();
+    await tab("网页验收样例").waitFor();
+    await chooseLauncher();
+    await panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" }).fill("example.com");
+    await panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" }).press("Enter");
+    await tab("example.com").waitFor();
+    await tab("接口.md").click();
+    await sidebarSession("review-other").click();
+    assert.ok(await panel.isHidden());
+    await sidebarSession("review-conversation").click();
+    await tab("说明.md").waitFor();
+    assert.equal(await tab("接口.md").getAttribute("aria-selected"), "true");
+    await tab("网页验收样例").click();
+    await page.waitForFunction(() => document.querySelector('input[aria-label="预览网址"]')?.value.includes("example.org"));
+    assert.match(await panel.getByRole("textbox", { name: "预览网址" }).inputValue(), /example\.org/);
+
+    await tab("接口.md").click();
+    await panel.getByRole("button", { name: "最大化", exact: true }).click();
+    await panel.getByRole("button", { name: "恢复", exact: true }).waitFor();
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      useSessionStore.getState().startStreaming("review-conversation", "workspace-maximized-stop");
+    });
+    await panel.getByRole("button", { name: "停止主任务", exact: true }).click();
+    await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "review_cancel"
+      && call.args.promptId === "workspace-maximized-stop"));
+    await panel.getByRole("button", { name: "恢复", exact: true }).waitFor();
+    await requestApproval("workspace-full-approval");
+    await dismissApproval("workspace-full-approval", "拒绝本次", "deny");
+    await composer.waitFor();
+    assert.ok(await panel.evaluate(node => !node.classList.contains("tool-side-panel--maximized")));
+    await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
+    await page.getByRole("button", { name: "展开工作区", exact: true }).click();
+    assert.equal(await tab("接口.md").getAttribute("aria-selected"), "true");
+    await page.reload();
+    await tab("接口.md").waitFor();
+    assert.equal(await tab("接口.md").getAttribute("aria-selected"), "true");
+    await tab("网页验收样例").waitFor();
+    await tab("example.com").click();
+    await page.waitForFunction(() => document.querySelector('input[aria-label="预览网址"]')?.value.includes("example.com"));
+    await tab("网页验收样例").waitFor();
+    await tab("example.com").press("Delete");
+    await tab("example.com").waitFor({ state: "detached" });
+    await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "browser_panel" && call.args.action.kind === "close"));
+    await chooseLauncher();
+    await chooseFile("工作区网页.html");
+    await tab("交付网页").waitFor();
+    await page.waitForFunction(() => localStorage.getItem("echoagent.workspace-presentation.v1")?.includes("工作区网页.html"));
+    await page.reload();
+    await tab("交付网页").waitFor();
+    await panel.getByRole("button", { name: "重新打开网页", exact: true }).click();
+    await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "browser_panel"
+      && call.args.action.kind === "artifact" && call.args.action.path.endsWith("工作区网页.html")));
+
+    await chooseLauncher();
+    await openChanges();
+    await panel.getByRole("button", { name: "Git 工作区", exact: true }).click();
+    assert.equal(await tab("变更").count(), 1);
+    assert.equal(await tab("Git 工作区").count(), 0);
+    await panel.getByRole("button", { name: "说明.md", exact: true }).first().click();
+    await panel.getByText("+新内容", { exact: false }).waitFor();
+    await page.evaluate(() => { window.workspaceAuditHoldGit = true; });
+    await panel.getByRole("button", { name: "刷新", exact: true }).click();
+    await panel.getByRole("button", { name: "取消查询", exact: true }).click();
+    await panel.getByRole("alert").filter({ hasText: "已取消 Git 查询" }).waitFor();
+    await page.evaluate(() => { window.workspaceAuditHoldGit = false; });
+    await panel.getByRole("button", { name: "刷新", exact: true }).click();
+    await panel.getByText("+新内容", { exact: false }).waitFor();
+    await panel.getByRole("button", { name: "本任务", exact: true }).click();
+    await panel.getByRole("region", { name: "文件变更" }).waitFor();
+    await chooseLauncher();
+    await panel.getByText("更多工具", { exact: true }).click();
+    await panel.getByRole("button", { name: "终端", exact: true }).click();
+    await panel.getByRole("button", { name: "启动终端", exact: true }).click();
+    const terminal = panel.getByRole("textbox", { name: "终端输入", exact: true });
+    await terminal.fill("pwd");
+    await terminal.press("Enter");
+    await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "workspace_terminal" && call.args.action.text === "\r"));
+    await page.evaluate(() => { window.workspaceAuditRejectTerminalClose = true; });
+    await panel.getByRole("button", { name: "结束终端", exact: true }).click();
+    const closeTerminal = page.getByRole("alertdialog", { name: "结束终端" });
+    await closeTerminal.getByRole("button", { name: "结束终端", exact: true }).click();
+    await closeTerminal.getByText("终端尚未退出，请重试").waitFor();
+    await closeTerminal.getByRole("button", { name: "结束终端", exact: true }).click();
+    await panel.getByRole("button", { name: "启动终端", exact: true }).waitFor();
+    await chooseLauncher();
+    await panel.getByRole("button", { name: "侧边聊天", exact: true }).click();
+    assert.equal(await panel.getByRole("heading", { name: "侧边聊天", exact: true }).count(), 0);
+    const sideInput = panel.getByRole("textbox", { name: "侧边聊天输入", exact: true });
+    await page.evaluate(async () => {
+      const { saveQuotaConfig, todayKey } = await import("/src/lib/usage-quota.ts");
+      localStorage.setItem("echoagent.usage", JSON.stringify([{ date: todayKey(), modelId: "review", promptTokens: 1, completionTokens: 1, ts: Date.now() }]));
+      saveQuotaConfig({ period: "daily", tokenLimit: 1, enforcement: "block" });
+    });
+    await sideInput.fill("配额达到时保留侧边草稿");
+    await sideInput.press("Enter");
+    await panel.getByRole("alert").filter({ hasText: "用量已达到" }).waitFor();
+    assert.equal(await sideInput.inputValue(), "配额达到时保留侧边草稿");
+    assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "agent_new_session").length), 0);
+    await page.evaluate(() => { localStorage.removeItem("echoagent.usage"); localStorage.removeItem("echoagent.quota"); });
+    const quote = await page.locator(".chatview__main .msg__bubble").last().evaluate(bubble => {
+      const range = document.createRange();
+      range.selectNodeContents(bubble);
+      const selection = document.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      return selection.toString().trim();
+    });
+    await panel.getByRole("button", { name: "引用主会话选区", exact: true }).click();
+    assert.equal(await panel.locator(".workspace-side-chat__reference > span").textContent(), quote);
+    await panel.getByRole("textbox", { name: "侧边聊天输入", exact: true }).fill("请简要解释这项工作");
+    await panel.getByRole("textbox", { name: "侧边聊天输入", exact: true }).press("Enter");
+    await page.waitForFunction(reference => window.workbenchCalls.some(call => call.command === "agent_send"
+      && call.args.sessionId === "review-workspace-side-chat" && call.args.mode === "ask"
+      && call.args.text.includes(reference) && !call.args.displayText.includes(reference)), quote);
+    await panel.getByText("侧边聊天回复", { exact: true }).waitFor();
+    assert.ok(await panel.locator(".workspace-side-chat .msg--user .msg__bubble").isVisible());
+    assert.ok(await panel.locator(".workspace-side-chat .msg--assistant .msg__body").isVisible());
+    assert.equal(await panel.getByRole("button", { name: "语音输入", exact: true }).count(), 0);
+    assert.equal(await sidebarSession("review-workspace-side-chat").count(), 0);
+    await composer.fill("主会话独立草稿");
+    await requestApproval("workspace-side-approval", "review-workspace-side-chat");
+    await panel.getByRole("button", { name: "允许一次", exact: true }).waitFor();
+    assert.ok(await panel.getByRole("textbox", { name: "侧边聊天输入", exact: true }).isDisabled());
+    assert.ok(await composer.isEnabled());
+    assert.equal(await composer.inputValue(), "主会话独立草稿");
+    await dismissApproval("workspace-side-approval", "允许一次", "allow");
+    await panel.getByRole("button", { name: "引用到主会话", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector(".chatview__main .echo-composer__input")?.value.includes("侧边聊天回复"));
+    assert.match(await composer.inputValue(), /主会话独立草稿[\s\S]*侧边聊天回复/);
+    assert.ok(await composer.isVisible());
+    await sideInput.fill("侧边独立草稿");
+    await sidebarSession("review-other").click();
+    await panel.waitFor({ state: "hidden" });
+    await sidebarSession("review-conversation").click();
+    await panel.getByText("侧边聊天回复", { exact: true }).waitFor();
+    assert.equal(await tab("侧边聊天").getAttribute("aria-selected"), "true");
+    assert.equal(await sideInput.inputValue(), "侧边独立草稿");
+    await page.setViewportSize({ width: 900, height: 826 });
+    await page.locator(".tool-side-panel--maximized:not([hidden])").waitFor();
+    await requestApproval("workspace-narrow-approval");
+    await dismissApproval("workspace-narrow-approval", "允许一次", "allow");
+    await panel.waitFor({ state: "hidden" });
+    await composer.waitFor();
+    await page.getByRole("button", { name: "展开工作区", exact: true }).click();
+    await panel.getByText("侧边聊天回复", { exact: true }).waitFor();
+    await page.evaluate(() => { window.workspaceAuditHoldSideTurn = true; });
+    await sideInput.press("Enter");
+    await page.waitForFunction(() => typeof window.workspaceAuditReleaseSideTurn === "function");
+    const stop = panel.getByRole("button", { name: "停止任务", exact: true });
+    assert.ok(await stop.isEnabled());
+    await stop.click();
+    await page.waitForFunction(() => {
+      const sent = window.workbenchCalls.find(call => call.command === "agent_send" && call.args.displayText === "侧边独立草稿");
+      return sent && window.workbenchCalls.some(call => call.command === "agent_cancel" && call.args.cancelAction === "stop"
+        && call.args.sessionId === sent.args.sessionId && call.args.promptId === sent.args.promptId);
+    });
+    await stop.waitFor({ state: "detached" });
+    await sideInput.fill("工作区缓存淘汰之后的侧边草稿");
+    await page.evaluate(async () => {
+      const { saveWorkspacePresentation, workspacePresentationKey } = await import("/src/lib/workspace-presentation.ts");
+      for (let index = 0; index < 55; index++) saveWorkspacePresentation(workspacePresentationKey(`other-workspace-${index}`), "view", "start");
+      const stored = JSON.parse(localStorage.getItem("echoagent.workspace-presentation.v1"));
+      if (Object.keys(stored).some(key => key.includes("review-conversation"))) throw new Error("原工作区未被淘汰");
+    });
+    await page.reload();
+    await page.getByRole("button", { name: "展开工作区", exact: true }).click();
+    await panel.getByRole("button", { name: "侧边聊天", exact: true }).click();
+    assert.equal(await sideInput.inputValue(), "工作区缓存淘汰之后的侧边草稿");
+    const sideId = await page.evaluate(async () => {
+      const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
+      return useSessionsStore.getState().sideChats["review-conversation"]?.childId;
+    });
+    assert.equal(sideId, "review-workspace-side-chat");
+    assert.deepEqual(errors, []);
+    console.log("Workspace: contextual header, results preview, split input/stop/approval, full and narrow approval, session tab restoration, merged changes, terminal and side chat passed.");
+  } finally {
+    await page.close();
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const server = await createUiReviewServer(0);
+  let browser;
+  try {
+    browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
+    await validateWorkspacePresentation(browser, `http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=workbench`);
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+}

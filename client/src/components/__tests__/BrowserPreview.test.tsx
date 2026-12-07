@@ -138,14 +138,17 @@ describe("BrowserPreview", () => {
 
   it("explains the account-wide impact before closing public tabs and clearing data", async () => {
     vi.mocked(invoke).mockResolvedValue({ ...empty, canClearBrowsingData: true, profileTabCount: 3 });
-    render(<BrowserPreview sessionId="session" active />);
+    const onClearWebTabs = vi.fn();
+    render(<BrowserPreview sessionId="session" active onClearWebTabs={onClearWebTabs} />);
     click("网页工具");
     await waitFor(() => expect(screen.getByRole("button", { name: "清除浏览数据" })).toBeEnabled());
     click("清除浏览数据");
     expect(screen.getByRole("group", { name: "清除浏览数据确认" })).toHaveTextContent("各会话中的公网网页标签（3 个）");
     expect(call("clearBrowsingData")).toHaveLength(0);
+    expect(onClearWebTabs).not.toHaveBeenCalled();
     click("清除");
     await waitFor(() => expect(call("clearBrowsingData")).toHaveLength(1));
+    await waitFor(() => expect(onClearWebTabs).toHaveBeenCalledOnce());
   });
 
   it("offers the actual task browser after pausing instead of opening a new copy of the URL", async () => {

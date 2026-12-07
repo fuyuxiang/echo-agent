@@ -11,12 +11,25 @@ import {
 import { persistSessionStatus } from "@/lib/session-status-persistence";
 import { touchDraft } from "@/lib/draft-lifecycle";
 import { saveDraftAttachments } from "@/lib/draft-attachments";
+import { clearLegacyWorkspaceSideChats, legacyWorkspaceSideChats } from "@/lib/workspace-presentation";
 
 /**
  * Sentinel draft keys for sessions that don't have a real sessionId yet.
  * Used when the user is typing on HomePage before a session has been created.
  */
 export const HOME_DRAFT_KEY = "__home__";
+const SIDE_CHAT_KEY = "echoagent.side-chats.v1";
+interface SideChat { childId?: string; draft?: string; reference?: string }
+
+function isSideChatMap(value: unknown): value is Record<string, SideChat> {
+  return !!value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every(chat =>
+    chat && typeof chat === "object" && !Array.isArray(chat)
+    && [chat.childId, chat.draft, chat.reference].every(field => field === undefined || typeof field === "string"));
+}
+
+const storedSideChats = readDurable<Record<string, SideChat> | null>(SIDE_CHAT_KEY, null, isSideChatMap);
+const initialSideChats = storedSideChats ?? legacyWorkspaceSideChats();
+if (!storedSideChats && Object.keys(initialSideChats).length && writeDurable(SIDE_CHAT_KEY, initialSideChats)) clearLegacyWorkspaceSideChats();
 
 export type TaskStatusFilter = "working" | "completed" | "failed" | "attention" | "planning";
 
@@ -80,6 +93,7 @@ interface SessionsState {
    * The `__home__` sentinel covers the HomePage ("新建任务") input.
    */
   drafts: Record<string, string>;
+  sideChats: Record<string, SideChat>;
 
   setIndependent: (list: SessionSummary[]) => void;
   /** Merge a partial cwd-scoped hydration into the complete catalog. */
@@ -100,6 +114,7 @@ interface SessionsState {
   setDraft: (id: string, text: string) => void;
   /** Drop the draft for one session id (no-op if absent). */
   clearDraft: (id: string) => void;
+  updateSideChat: (parentId: string, patch: SideChat) => void;
   /** Insert or merge a session entry. A cwd-less patch updates an existing row
    *  or waits for a later authoritative catalog hydration. */
   upsert: (s: Partial<SessionSummary> & { sessionId: string }) => void;
@@ -130,6 +145,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   filterDate: null,
   pendingSessionPatches: {},
   drafts: readDurable<Record<string, string>>("echoagent.drafts.v1", {}, isStringMap),
+  sideChats: initialSideChats,
 
   setIndependent: (incoming) =>
     set((state) => {
@@ -207,6 +223,13 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       delete next[id];
       return { drafts: next };
     }),
+  updateSideChat: (parentId, patch) => set(state => {
+    if (state.deletedSessionIds.includes(parentId) || (patch.childId && state.deletedSessionIds.includes(patch.childId))) return state;
+    const chat = { ...state.sideChats[parentId], ...patch };
+    const sideChats = { ...state.sideChats, [parentId]: chat };
+    if (!chat.childId && !chat.draft && !chat.reference) delete sideChats[parentId];
+    return { sideChats };
+  }),
 
   upsert: (incoming) => {
     if (get().deletedSessionIds.includes(incoming.sessionId)) return;
@@ -298,13 +321,19 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       // If neither the visible lists nor an explicit cwd knew this id, preserve
       // object identity and counts instead of applying a speculative decrement.
       const found = !!removed || !!state.pendingSessionPatches[id];
-      if (!found && !explicitCwd) return { drafts, deletedSessionIds };
+      const sideChats = Object.fromEntries(Object.entries(state.sideChats).flatMap(([parent, chat]) => {
+        if (parent === id) return [];
+        if (chat.childId !== id) return [[parent, chat]];
+        return chat.draft || chat.reference ? [[parent, { ...chat, childId: undefined }]] : [];
+      }));
+      if (!found && !explicitCwd) return { drafts, deletedSessionIds, sideChats };
 
       return {
         independent,
         deletedSessionIds,
         workspaces,
         drafts,
+        sideChats,
         pendingSessionPatches,
         currentSessionId:
           state.currentSessionId === id ? null : state.currentSessionId,
@@ -314,6 +343,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
 
 useSessionsStore.subscribe((state, previous) => {
   if (state.currentSessionId !== previous.currentSessionId) saveRecoverySessionId(state.currentSessionId);
+  if (state.sideChats !== previous.sideChats) writeDurable(SIDE_CHAT_KEY, state.sideChats);
   if (state.drafts !== previous.drafts) {
     writeDurable("echoagent.drafts.v1", state.drafts);
     for (const id of new Set([...Object.keys(state.drafts), ...Object.keys(previous.drafts)])) {

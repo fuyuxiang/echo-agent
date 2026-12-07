@@ -22,7 +22,7 @@ import { createPortal } from "react-dom";
 import type { UnifiedTab } from "@/lib/use-unified-tabs";
 import { pickFileEmoji } from "./file-tab-icon";
 import { IS_MACOS } from "@/lib/platform";
-import { Globe } from "lucide-react";
+import { FileText, Folder, GitCompareArrows, Globe, LayoutGrid, ListChecks, MessageSquare, Terminal, Wrench } from "lucide-react";
 
 const DRAG_START_THRESHOLD = 4;
 
@@ -34,6 +34,14 @@ function clamp(value: number, min: number, max: number): number {
 /** 按 tab kind / label 选图标（SP2 起全部走 SVG）。 */
 function pickTabIcon(tab: UnifiedTab): React.ReactNode {
   if (tab.kind === "browser") return <Globe size={12} aria-hidden />;
+  if (tab.kind === "tool") {
+    const ViewIcon = {
+      start: LayoutGrid, artifacts: FileText, fileTree: Folder, changes: GitCompareArrows,
+      plan: ListChecks, subagents: ListChecks, browser: Globe, git: GitCompareArrows,
+      terminal: Terminal, sideChat: MessageSquare,
+    }[tab.viewWhenActive];
+    return tab.id === "surface:detail" ? <Wrench size={14} aria-hidden /> : <ViewIcon size={14} aria-hidden />;
+  }
   // file / artifact / changes：用文件名后缀映射。
   const name =
     tab.kind === "file"
@@ -108,12 +116,15 @@ export function ArtifactTabsBar({
   onSelect,
   onClose,
   onReorder,
+  fixedTabId,
 }: {
   tabs: UnifiedTab[];
   activeTabId?: string;
   onSelect: (id: string) => void;
-  onClose: (id: string) => void;
+  onClose: (id: string, afterClose?: () => void) => void | false;
   onReorder?: (orderedIds: string[]) => void;
+  /** A launcher or list view can label the current surface without becoming a saved tab. */
+  fixedTabId?: string;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef(new Map<string, HTMLElement>());
@@ -152,7 +163,7 @@ export function ArtifactTabsBar({
     if (!activeTabId || dragStateRef.current) return;
     const node = tabRefs.current.get(activeTabId);
     if (!node) return;
-    node.scrollIntoView({ block: "nearest", inline: "nearest" });
+    node.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeTabId, tabs]);
 
   const setOrderedIds = useCallback((nextOrder: string[]) => {
@@ -225,11 +236,16 @@ export function ArtifactTabsBar({
       const next = id === activeTabIdForRender
         ? renderedTabs[index + 1] ?? renderedTabs[index - 1]
         : renderedTabs.find((tab) => tab.id === activeTabIdForRender);
-      onClose(id);
-      if (restoreKeyboardFocus && next) {
+      const restoreFocus = () => {
+        if (!restoreKeyboardFocus) return;
+        if (!next || !tabRefs.current.has(next.id)) {
+          requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
+          return;
+        }
         if (id === activeTabIdForRender) onSelect(next.id);
         tabRefs.current.get(next.id)?.focus();
-      }
+      };
+      if (onClose(id, restoreFocus) !== false) restoreFocus();
     },
     [onClose, onSelect, renderedTabs, activeTabIdForRender],
   );
@@ -249,12 +265,17 @@ export function ArtifactTabsBar({
       return;
     } else if (event.key === "Delete") {
       event.preventDefault();
+      if (id === fixedTabId) return;
       const adjacent = renderedTabs[index + 1] ?? renderedTabs[index - 1];
-      onClose(id);
-      if (adjacent) {
+      const restoreFocus = () => {
+        if (!adjacent || !tabRefs.current.has(adjacent.id)) {
+          requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
+          return;
+        }
         onSelect(adjacent.id);
         tabRefs.current.get(adjacent.id)?.focus();
-      }
+      };
+      if (onClose(id, restoreFocus) !== false) restoreFocus();
       return;
     }
     if (nextIndex !== undefined) {
@@ -413,20 +434,21 @@ export function ArtifactTabsBar({
             className={
               "artifact-tab" +
               (tab.id === activeTabIdForRender ? " artifact-tab--active" : "") +
-              (onReorder && tabs.length > 1 ? " artifact-tab--draggable" : "") +
+              (tab.id !== fixedTabId && onReorder && tabs.length > 1 ? " artifact-tab--draggable" : "") +
               (dragSnapshot?.id === tab.id ? " artifact-tab--drag-placeholder" : "")
             }
             onClick={() => handleSelect(tab.id)}
-            onPointerDown={(e) => handlePointerDown(e, tab.id)}
+            onPointerDown={tab.id === fixedTabId ? undefined : e => handlePointerDown(e, tab.id)}
             onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
             role="tab"
+            aria-label={tab.label}
             aria-selected={tab.id === activeTabIdForRender}
             tabIndex={tab.id === (activeTabIdForRender ?? renderedTabs[0]?.id) ? 0 : -1}
             title={tab.subtitle ?? tab.label}
           >
             <span className="artifact-tab__icon">{pickTabIcon(tab)}</span>
             <span className="artifact-tab__name">{tab.label}</span>
-            <button
+            {tab.id !== fixedTabId && <button
               type="button"
               className="artifact-tab__close"
               onClick={(e) => handleClose(e, tab.id)}
@@ -434,7 +456,7 @@ export function ArtifactTabsBar({
               aria-label={`关闭标签 ${tab.label}`}
             >
               ×
-            </button>
+            </button>}
           </div>
         ))}
       </div>

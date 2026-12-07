@@ -16,6 +16,13 @@ try {
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=execution&state=running&theme=${theme}`);
     await page.locator('[data-execution-ready="true"]').waitFor();
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      const { useSubagentStore } = await import("/src/stores/subagent-store.ts");
+      const { sessionId } = useSessionStore.getState();
+      useSubagentStore.getState().applyEvent({ sessionId, subagentId: "team-test",
+        phase: "spawned", description: "核验交付文件", status: "running" });
+    });
     await openWorkspaceView(page, "运行与协作");
     const subagents = page.getByRole("region", { name: "子代理运行时" });
     await subagents.waitFor();

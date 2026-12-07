@@ -7,7 +7,7 @@
  *
  * 详情嵌入任务详情容器；会话页头只显示数量摘要。通过 refreshSignal 刷新。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   TaskListIcon,
   CloseIcon,
@@ -26,9 +26,12 @@ interface TasksPanelProps {
   onToast?: (msg: string) => void;
   presentation?: "summary" | "details";
   onOpen?: () => void;
+  visible?: boolean;
+  onAvailabilityChange?: (sessionId: string, available: boolean) => void;
+  renderSubagents?: (tasks: RunningTask[], stop: (task: RunningTask) => void, isStopping: (task: RunningTask) => boolean) => ReactNode;
 }
 
-export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "details", onOpen }: TasksPanelProps) {
+export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "details", onOpen, visible = true, onAvailabilityChange, renderSubagents }: TasksPanelProps) {
   const [tasks, setTasks] = useState<RunningTask[]>([]);
   const [tasksSessionId, setTasksSessionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -42,6 +45,8 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
   const reloadGenerationRef = useRef(0);
   const lastRefreshSignalRef = useRef(refreshSignal);
   const onToastRef = useRef(onToast);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
 
   useEffect(() => {
     onToastRef.current = onToast;
@@ -63,7 +68,7 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
       // removes the user's only way to terminate background work.
       const message = String(cause).replace(/^Error:\s*/, "");
       setError(message);
-      onToastRef.current?.(`加载运行中任务失败：${message}`);
+      if (visibleRef.current) onToastRef.current?.(`加载运行中任务失败：${message}`);
     } finally {
       if (reloadGenerationRef.current === generation) setLoading(false);
     }
@@ -96,6 +101,12 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
     void reload();
   }, [refreshSignal, reload, sessionId]);
 
+  const ownsTasks = tasksSessionId === sessionId;
+  const hasTasksOrError = Boolean(error) || ownsTasks && tasks.length > 0;
+  useEffect(() => {
+    if (sessionId) onAvailabilityChange?.(sessionId, hasTasksOrError);
+  }, [hasTasksOrError, onAvailabilityChange, sessionId]);
+
   const handleKill = useCallback(
     async (task: RunningTask) => {
       if (!sessionId) return;
@@ -125,23 +136,24 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
     [onToast, reload, sessionId],
   );
 
-  if (!sessionId || tasksSessionId !== sessionId && !error) return null;
+  const shownTasks = renderSubagents ? tasks.filter(task => task.source === "task") : tasks;
+  const showTasks = visible && sessionId && (ownsTasks || error) && (!onAvailabilityChange || shownTasks.length > 0 || error);
   if (presentation === "summary") {
-    if (!tasks.length && !error) return null;
+    if (!showTasks || !tasks.length && !error) return null;
     const label = error ? "检查后台任务" : `后台任务 ${tasks.length}`;
     return <button type="button" className="session-background-tasks" aria-label={label} data-tip={label} onClick={onOpen}>
       <TaskListIcon size="sm" /><span>{error ? "检查" : tasks.length}</span>
     </button>;
   }
 
-  return (
-    <aside
+  return <>
+    {showTasks && <aside
       className={`tasks-panel tasks-panel--inline${collapsed ? " tasks-panel--collapsed" : ""}`}
       aria-label="运行中任务"
     >
       <div className="tasks-panel__header">
         <h3 className="tasks-panel__title">
-          <TaskListIcon size="sm" /> 运行中任务 ({tasks.length})
+          <TaskListIcon size="sm" /> 运行中任务 ({shownTasks.length})
         </h3>
         <div className="tasks-panel__actions">
           {!collapsed && (
@@ -171,12 +183,12 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
         <>
           {error && (
             <div className="tasks-panel__loading" role="alert">
-              刷新失败：{error}。已保留上次结果。
+              {ownsTasks ? `刷新失败：${error}。已保留上次结果。` : `无法加载运行中任务：${error}`}
             </div>
           )}
-          {tasks.length === 0 && !error && <p className="tool-side-panel__empty">当前没有运行中的后台任务</p>}
+          {shownTasks.length === 0 && !error && <p className="tool-side-panel__empty">当前没有运行中的后台任务</p>}
           <ul className="tasks-panel__list">
-            {tasks.map((task) => {
+            {shownTasks.map((task) => {
               const taskKey = `${task.source}:${task.id}`;
               const killing = killingTaskKeys.has(taskKey);
               return (
@@ -209,6 +221,8 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
           </ul>
         </>
       )}
-    </aside>
-  );
+    </aside>}
+    {renderSubagents?.(ownsTasks ? tasks.filter(task => task.source === "subagent") : [], handleKill,
+      task => killingTaskKeys.has(`${task.source}:${task.id}`))}
+  </>;
 }

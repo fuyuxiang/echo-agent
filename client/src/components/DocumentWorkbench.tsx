@@ -4,7 +4,7 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { TableKit } from '@tiptap/extension-table';
 import TextAlign from '@tiptap/extension-text-align';
-import { Bold, Italic, Underline, List, ListOrdered, AlignLeft, AlignCenter, AlignRight, Undo2, Redo2, Table2, Download, History, Sparkles, Pencil, Check, Copy, Plus, Trash2 } from 'lucide-react';
+import { Bold, Italic, Underline, List, ListOrdered, AlignLeft, AlignCenter, AlignRight, Undo2, Redo2, Table2, Download, History, Sparkles, Pencil, Check, Copy, Plus, Trash2, RotateCw } from 'lucide-react';
 import { DocumentCanvas } from './DocumentCanvas';
 import { FilePreview } from './FilePreview';
 import { ActionMenu } from './ActionMenu';
@@ -18,13 +18,14 @@ import type { DocumentExportReceipt } from '@/lib/document-export';
 import { useSessionsStore } from '@/stores/sessions-store';
 import type { SessionArtifact } from '@/lib/session-artifacts';
 import OfficeWorkbench from './office/OfficeWorkbench';
-import type { FilePreviewAction } from './FilePreviewMenu';
+import { FilePreviewMenu, type FilePreviewAction } from './FilePreviewMenu';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 export interface DocumentWorkbenchProps {
   path: string; sessionId: string; cwd?: string; content?: string;
   active?: boolean;
+  compactHeader?: boolean;
   onToast?: (message:string)=>void;
   onAskAgent?: (context:DocumentEditContext)=>void;
   onOpenArtifact?: (artifact:SessionArtifact)=>void;
@@ -53,7 +54,7 @@ function documentStatus(state:DocumentSnapshot):string {
   return state.record.revision===state.record.exportedRevision?'已保存 · Word 已同步':'编辑稿已保存 · Word 待同步';
 }
 
-export default function DocumentWorkbench({path,sessionId,cwd,content,active=true,onToast,onAskAgent,onOpenArtifact,onEditModeChange,onSourceMissingChange,onReload,agentDisabled,previewActions}:DocumentWorkbenchProps) {
+export default function DocumentWorkbench({path,sessionId,cwd,content,active=true,compactHeader=false,onToast,onAskAgent,onOpenArtifact,onEditModeChange,onSourceMissingChange,onReload,agentDisabled,previewActions}:DocumentWorkbenchProps) {
   const recoverMissingOnly=content===undefined;
   const session=useMemo(()=>documentSession(sessionId,path,recoverMissingOnly),[sessionId,path,recoverMissingOnly]);
   const state=useSyncExternalStore(session.subscribe,session.snapshot,session.snapshot);
@@ -158,7 +159,7 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
     {state.phase==='loading' ? <p role="status">正在读取已恢复的编辑稿…</p> : <p role="alert">{state.message || '原文件已移动或删除，没有可打开的已保存编辑稿。'}</p>}
     {state.phase!=='loading' && onReload && <button type="button" onClick={onReload}>重新检查原件</button>}
   </div>;
-  if(!model)return <section className="document-workbench document-workbench--unified" aria-label="文档工作区"><OfficeWorkbench filename={path.split(/[\\/]/).pop() ?? path} path={path} content={content ?? ''} active={active} fileActions={previewActions} onReload={onReload}
+  if(!model)return <section className="document-workbench document-workbench--unified" aria-label="文档工作区"><OfficeWorkbench filename={path.split(/[\\/]/).pop() ?? path} path={path} content={content ?? ''} active={active} compactHeader={compactHeader} fileActions={previewActions} onReload={onReload}
     notices={<p className="document-workbench__hint">此文档暂不支持内容编辑，可继续查看原件版式。</p>}/></section>;
   const workbenchActions = (
     <div className="document-workbench__actions">
@@ -232,7 +233,7 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
   if (!markdown && content !== undefined && !sourceMissing) {
     const pendingDraft = state.hasUnsavedChanges || Boolean(record && record.revision !== record.exportedRevision);
     return <section className="document-workbench document-workbench--unified" aria-label="文档工作区">
-      <OfficeWorkbench filename={path.split(/[\\/]/).pop() ?? path} path={path} content={content} active={active}
+      <OfficeWorkbench filename={path.split(/[\\/]/).pop() ?? path} path={path} content={content} active={active} compactHeader={compactHeader}
         controls={workbenchActions} notices={workbenchNotices} fileActions={previewActions} onReload={onReload}
         reloadDisabled={locked || editingDocument || state.hasUnsavedChanges}
         sourceRevision={`${record?.fileSha256 ?? ''}:${state.opened?.fileSha256 ?? ''}`}
@@ -244,5 +245,13 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
       >{editingDocument || pendingDraft ? editingCanvas : undefined}</OfficeWorkbench>
     </section>;
   }
-  return <section className="document-workbench" aria-label="文档工作区">{workbenchActions}{workbenchNotices}{editingCanvas}</section>;
+  return <section className="document-workbench" aria-label="文档工作区">
+    {compactHeader ? <div className="workspace-document-tools">
+      {workbenchActions}
+      <FilePreviewMenu fileKey={path} actions={[...(previewActions ?? []), ...(onReload ? [
+        { label: "重新读取文件", icon: RotateCw, onSelect: onReload, disabled: locked || editingDocument || state.hasUnsavedChanges },
+      ] : [])]} />
+    </div> : workbenchActions}
+    {workbenchNotices}{editingCanvas}
+  </section>;
 }

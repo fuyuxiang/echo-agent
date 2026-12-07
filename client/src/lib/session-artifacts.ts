@@ -23,6 +23,19 @@ export interface SessionArtifact {
   producedAt?: number;
 }
 
+/** Keep the session menu focused on handoff files. All collected paths remain available to previews and change history. */
+export function listSessionDeliverables(artifacts: readonly SessionArtifact[], explicitOutputs: ReadonlySet<string>, cwd?: string): SessionArtifact[] {
+  const root = cwd?.replace(/\\/g, "/").replace(/\/$/, "");
+  return artifacts.filter(item => {
+    if (item.status !== "completed") return false;
+    if (item.restoredCopy || explicitOutputs.has(item.id)) return true;
+    const path = item.path.replace(/\\/g, "/");
+    const localPath = root && path.startsWith(root + "/") ? path.slice(root.length + 1) : path.split("/").pop() ?? path;
+    return !/(?:^|\/)(?:\.git|\.echoagent|\.codex|\.cache|node_modules|logs?|tmp|temp)(?:\/|$)/i.test(localPath)
+      && /\.(?:docx?|odt|xlsx?|ods|pptx?|odp|pdf|md|txt|rtf|csv|tsv|html?|png|jpe?g|webp|gif|svg|zip|mp[34]|wav)$/i.test(path);
+  });
+}
+
 /**
  * Collect unique output files from completed tool calls in the transcript.
  *

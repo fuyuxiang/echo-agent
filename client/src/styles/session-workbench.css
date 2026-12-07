@@ -31,6 +31,7 @@
   align-items: center;
   gap: 12px;
   padding: 0 16px;
+  padding-inline-start: var(--echo-page-gutter);
   border-bottom: 1px solid var(--echo-border-weak);
   background: var(--echo-surface-canvas);
   box-sizing: border-box;
@@ -41,16 +42,12 @@
 .session-header__navigation:empty { display: none; }
 .app--macos .app__body--collapsed:not(:has(> .window-sidebar-navigation)) .session-header__navigation { align-self: flex-start; margin-top: 12px; }
 .session-header__identity {
-  position: absolute; inset-block: 0; left: 50%; transform: translateX(-50%);
-  display: flex; align-items: center; justify-content: center; min-width: 0;
-  width: max-content; max-width: min(560px, max(0px, calc(100% - 2 * var(--session-header-side-space, 160px))));
+  display: flex; align-items: center; min-width: 0;
 }
-.session-header__identity .main-topbar__title-area {
-  position: relative; flex: 0 1 auto; min-width: 0; max-width: 100%; margin-left: 0; padding-inline: 28px;
-}
-.session-header__identity .main-topbar__title { min-width: 0; max-width: 100%; margin-left: 0; text-align: center; }
-.session-header__identity .main-topbar__title-edit { position: absolute; right: 0; width: 24px; }
-.session-header__identity .main-topbar__title-input { width: 360px; min-width: 0; max-width: 100%; margin-left: 0; text-align: center; }
+.session-header__identity .main-topbar__title-area,
+.session-header__identity .main-topbar__title,
+.session-header__identity .main-topbar__title-input { margin-left: 0; min-width: 0; max-width: 100%; }
+.session-header__identity .main-topbar__title-input { width: 360px; }
 .session-header__project-path {
   display: flex; align-items: center; gap: 8px; min-width: 0;
   color: var(--echo-text-medium); font-size: var(--echo-body-size); white-space: nowrap;
@@ -95,6 +92,7 @@
 .msg__more-menu { min-width: min(184px, calc(100vw - 16px)); }
 .msg__export-menu { width: 280px; }
 .msg__action-status { color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
+.subagent-panel__open-session + .subagent-panel__stop { margin-inline-start:6px; }
 .context-usage__pill--attention { color: var(--echo-color-text-warning-default); }
 .context-usage__estimate { margin: 0 0 12px; color: var(--echo-text-medium); font-size: var(--echo-caption-size); line-height: 1.6; }
 @container session-header (max-width: 560px) {
@@ -129,6 +127,18 @@
 /* Quiet session chrome, with labels available through the shared tooltip portal. */
 .session-header__workspace-toggle { position:relative; }
 .session-header__workspace-toggle[aria-expanded=true] { background:var(--echo-bg-hover); color:var(--echo-text-strong); }
+.session-header__artifact-toggle { position:relative; }
+.session-header__artifact-count { position:absolute; inset-block-end:0; inset-inline-end:0; min-width:13px; padding:0 2px; border-radius:6px; border:1px solid var(--echo-surface-canvas); background:var(--echo-bg-tertiary); color:var(--echo-text-strong); font-size:9px; font-variant-numeric:tabular-nums; line-height:11px; text-align:center; pointer-events:none; }
+.session-artifacts-menu { width:min(340px, calc(100vw - 16px)); }
+.session-artifacts-menu__name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.session-task-progress { display:flex; flex:none; flex-direction:column; max-height:min(42%, 370px); min-height:0; border-bottom:1px solid var(--echo-border-weak); background:var(--echo-bg-primary); }
+.session-task-progress[hidden] { display:none; }
+.session-task-progress__header { display:flex; align-items:center; flex:none; gap:6px; padding:4px 12px; }
+.session-task-progress__header > strong { margin-right:4px; color:var(--echo-text-medium); font-size:var(--echo-caption-size); white-space:nowrap; }
+.session-task-progress__header .workspace-task-tabs { padding:0; border:0; }
+.session-task-progress__header > button { margin-left:auto; }
+.session-task-progress__body { overflow:auto; overscroll-behavior:contain; min-height:0; padding:0 12px 10px; }
+.session-task-progress__body .tasks-panel, .session-task-progress__body .subagent-panel { max-width:none; }
 .chatview .chatview__inner, .chatview .chatview__footer { max-width:808px; padding-left:24px; padding-right:24px; }
 .chatview .chatview__inner { gap:22px; padding-top:24px; padding-bottom:20px; }
 .chatview .msg--user > div { max-width:85%; }
@@ -164,6 +174,16 @@
   .conversation-nav { display:none; }
   .chatview .chatview__inner, .chatview .chatview__footer { padding-left:16px; padding-right:16px; }
 }
+@container chat-main (max-width:360px) {
+  .msg__actions--footer .msg__retry-label { display:none; }
+}
+@media (pointer:fine) {
+  @container chat-main (max-width:260px) {
+    .chatview .chatview__inner { padding-inline:12px; }
+    .chatview .msg__actions--footer { gap:0; }
+    .chatview .msg__actions--footer .msg__action-btn { min-width:24px; padding-inline:3px; }
+  }
+}
 @media (hover:none), (pointer:coarse) {
   .conversation-nav { display:none; }
   .chatview .msg__action-btn { min-width:36px; min-height:36px; }
@@ -171,14 +191,13 @@
 @media (prefers-reduced-motion:reduce) { .conversation-nav__mark span { transition:none; } }
 
 /* The fixed directory belongs with files, not the conversation title. */
-.session-workspace-directory { flex: none; padding: 12px 16px; display: grid; gap: 7px; border-bottom: 1px solid var(--echo-border-default); min-width: 0; }
-.session-workspace-directory__heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-.session-workspace-directory__heading strong { font-size: var(--echo-ui-text-size); font-weight: 500; }
+.session-workspace-directory { flex: none; padding: 4px 6px 8px; margin-bottom: 6px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; border-bottom: 1px solid var(--echo-border-weak); min-width: 0; }
+.session-workspace-directory__heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .session-workspace-directory button, .session-workspace-warning button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--echo-border-default); background: var(--echo-bg-primary); color: var(--echo-text-strong); border-radius: 6px; padding: 5px 8px; font: inherit; font-size: var(--echo-caption-size); cursor: pointer; }
 .session-workspace-directory button:hover, .session-workspace-warning button:hover { background: var(--echo-bg-hover); }
 .session-workspace-directory button:disabled, .session-workspace-warning button:disabled { opacity: .55; cursor: default; }
-.session-workspace-directory__path { overflow-wrap: anywhere; font-size: var(--echo-caption-size); color: var(--echo-text-strong); user-select: text; }
-.session-workspace-directory small { font-size: var(--echo-caption-compact-size); line-height: 1.5; color: var(--echo-text-medium); }
+.session-workspace-directory__heading button { flex:none; border:0; background:transparent; min-height:28px; }
+.session-workspace-directory__path { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--echo-caption-size); color:var(--echo-text-medium); user-select:text; }
 .session-workspace-warning { display: grid; gap: 6px; flex: none; margin: 12px 16px; padding: 12px; border: 1px solid var(--echo-border-default); border-radius: 10px; color: var(--echo-text-strong); font-size: var(--echo-ui-text-size); line-height: 1.6; }
 .session-workspace-warning__path, .session-workspace-warning details { overflow-wrap: anywhere; font-size: var(--echo-caption-size); color: var(--echo-text-medium); }
 .session-workspace-warning details p { margin: 4px 0; }

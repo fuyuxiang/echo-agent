@@ -128,14 +128,14 @@ describe("assistant message actions", () => {
     expect(screen.queryByRole("button", { name: /查看过程/ })).toBeNull();
   });
 
-  it("回复操作栏可以从当前轮次在新对话中继续，并说明禁用原因", () => {
+  it("回复操作栏可以从当前轮次从这条回复继续，并说明禁用原因", () => {
     const onContinue = vi.fn();
     const view = renderMessage(completedMessage, {onContinueInNewConversation:onContinue});
-    fireEvent.click(screen.getByRole("button", { name: "在新对话中继续" }));
+    fireEvent.click(screen.getByRole("button", { name: "从这条回复继续" }));
     expect(onContinue).toHaveBeenCalledOnce();
     view.unmount();
     renderMessage(completedMessage, {onContinueInNewConversation:onContinue,continuationDisabled:true,continuationDisabledReason:"等待执行结束"});
-    const item = screen.getByRole("button", { name: "在新对话中继续" });
+    const item = screen.getByRole("button", { name: "从这条回复继续" });
     expect(item).toBeDisabled();
     expect(item).toHaveAttribute("title","等待执行结束");
   });

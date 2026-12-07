@@ -21,6 +21,7 @@ vi.mock("@/lib/use-session-automation", () => ({ useSessionAutomation: (id: stri
 }) }));
 beforeEach(() => { automationState.status = null; automationState.approvals = []; automationState.error = null; });
 beforeEach(() => useContinuationStore.setState({pending:{}}));
+beforeEach(() => localStorage.removeItem("echoagent.workspace-presentation.v1"));
 const artifactMocks = vi.hoisted(() => ({ load: vi.fn(async () => [] as import("@/lib/session-artifacts").SessionArtifact[]) }));
 const workspaceMock = vi.hoisted(() => ({ missing: false }));
 vi.mock("@/lib/use-session-workspace", async original => {
@@ -173,12 +174,35 @@ import { useSubagentStore } from "@/stores/subagent-store";
 import { ARTIFACT_CATALOG_EVENT } from "@/lib/artifact-catalog";
 
 function workspaceItem(name: string) {
+  if (name === "执行计划" || name === "运行与协作") {
+    if (!screen.queryByRole("region", { name: "任务进度" })) {
+      fireEvent.click(screen.getByRole("button", { name: "成果与进度" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "任务进度" }));
+    }
+    fireEvent.click(screen.getByRole("tab", { name: name === "执行计划" ? "计划" : "运行" }));
+    return;
+  }
   const expand = screen.queryByRole("button", { name: "展开工作区" });
   if (expand) fireEvent.click(expand);
-  const labels: Record<string, string> = {"文件变更":"变更", "任务产物":"成果", "网页预览":"网页", "文件.*工作目录":"文件", "执行计划":"计划", "运行与协作":"运行"};
+  const labels: Record<string, string> = {"文件变更":"变更", "文件.*工作目录":"任务文件"};
   const target = labels[name] ?? name;
-  if (["计划", "运行", "团队"].includes(target) && !screen.queryByRole("tab", { name: target })) fireEvent.click(screen.getByRole("tab", {name:"任务"}));
-  fireEvent.click(screen.getByRole("tab", { name: target }));
+  const panel = within(screen.getByRole("complementary", { name: "工作区面板" }));
+  fireEvent.click(panel.getByRole("button", { name: "新标签页" }));
+  if (name === "网页预览") {
+    const search = panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" });
+    fireEvent.change(search, { target: { value: "https://example.com" } });
+    fireEvent.submit(search.closest("form")!);
+    return;
+  }
+  if (target === "变更" && !panel.queryByRole("button", { name: target })) fireEvent.click(panel.getByText("更多工具"));
+  fireEvent.click(panel.getByRole("button", { name: target }));
+}
+async function openConversationArtifacts() {
+  const menu = screen.queryByRole("menu", { name: "成果与进度" });
+  if (!menu) fireEvent.click(await screen.findByRole("button", { name: "成果与进度" }));
+  const content = within(await screen.findByRole("menu", { name: "成果与进度" }));
+  await waitFor(() => expect(content.getAllByRole("menuitem").some(item => item.textContent !== "任务进度")).toBe(true));
+  return content;
 }
 function sessionItem(name: string) {
   fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
@@ -439,7 +463,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     expect(screen.queryByRole("button", { name: /^(重试|重新生成|重新执行)$/ })).toBeNull();
     const original = container.querySelector('[data-msg-id="main"]') as HTMLElement;
     expect(within(original).getByRole("group", { name: "回复操作" })).toHaveClass("msg__actions--latest");
-    expect(within(original).getByRole("button", { name: "在新对话中继续" })).toBeEnabled();
+    expect(within(original).getByRole("button", { name: "从这条回复继续" })).toBeEnabled();
     expect(baseProps.onRetrySend).not.toHaveBeenCalled();
   });
 
@@ -601,20 +625,18 @@ describe("ChatView pause/yield/resume 闭环", () => {
     expect(rewindExecute).not.toHaveBeenCalled();
   });
 
-  it("有草稿时通过顶部任务菜单停止，保留输入并阻止重复操作", async () => {
+  it("有草稿时通过输入区停止，保留输入并阻止重复操作", async () => {
     let finish!: (accepted: boolean) => void;
     baseProps.onCancel.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
     setStore({streaming:true,streamingMessageId:"a1"});
     renderChat();
     fireEvent.change(screen.getByRole("textbox"), {target:{value:"保留补充要求"}});
     expect(screen.queryByRole("button", {name:"发送选项"})).toBeNull();
-    expect(screen.queryByRole("button", {name:"停止任务"})).toBeNull();
-    sessionItem("停止当前执行");
+    fireEvent.click(screen.getByRole("button", {name:"停止任务"}));
     expect(baseProps.onCancel).toHaveBeenCalledExactlyOnceWith("stop");
     expect(screen.getByRole("button", {name:"加入队列"})).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", {name:"任务操作"}));
-    expect(screen.getByRole("menuitem", {name:"正在停止…"})).toBeDisabled();
-    fireEvent.click(screen.getByRole("menuitem", {name:"正在停止…"}));
+    expect(screen.getByRole("button", {name:"正在停止"})).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", {name:"正在停止"}));
     expect(baseProps.onCancel).toHaveBeenCalledOnce();
     await act(async () => finish(false));
     expect(screen.getByRole("button", {name:"加入队列"})).toBeEnabled();
@@ -622,7 +644,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     expect(baseProps.onSend).not.toHaveBeenCalled();
   });
 
-  it("普通任务只有一个输入框主按钮，有草稿时停止入口由顶部菜单承接", async () => {
+  it("有草稿时停止和入队都在输入区，顶部菜单不重复提供停止", async () => {
     setStore({ streaming: true, streamingMessageId: "a1", messages: [
       ...storeState.messages,
       { id: "a1", role: "assistant", complete: false, startedAt: Date.now(), parts: [] },
@@ -637,9 +659,12 @@ describe("ChatView pause/yield/resume 闭环", () => {
     expect(screen.getAllByRole("button", { name: "停止任务" })).toHaveLength(1);
     const input = container.querySelector(".echo-composer__input")!;
     fireEvent.change(input, { target: { value: "请补充出处" } });
-    expect(screen.queryByRole("button", { name: "停止任务" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "停止任务" })).toHaveLength(1);
     expect(screen.getByRole("button", { name: "加入队列" })).toBeEnabled();
-    sessionItem("停止当前执行");
+    fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
+    expect(screen.queryByRole("menuitem", { name: /停止/ })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "停止任务" }));
     await waitFor(() => expect(baseProps.onCancel).toHaveBeenCalledExactlyOnceWith("stop"));
     expect(baseProps.onSend).not.toHaveBeenCalled();
     expect(input).toHaveValue("请补充出处");
@@ -757,7 +782,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     setStore({ plan: { entries: [] }, planRevisionDirty: true, transcripts: { s1: { planRevisionDirty: true } } });
     rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
     expect(screen.getByRole("textbox", { name: "新增步骤" })).toHaveValue("保留待确认的新增草稿");
-    fireEvent.click(screen.getByRole("button", { name: "关闭面板" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起任务进度" }));
     expect(screen.queryByRole("textbox", { name: "新增步骤" })).not.toBeInTheDocument();
     workspaceItem("执行计划");
     expect(screen.getByRole("textbox", { name: "新增步骤" })).toHaveValue("保留待确认的新增草稿");
@@ -773,7 +798,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     expect(screen.queryByText("计划 1/2")).toBeNull();
     workspaceItem("执行计划");
     expect(screen.getByRole("tab",{name:"计划"})).toHaveAttribute("aria-selected","true");
-    fireEvent.click(screen.getByRole("button", { name: "收起工作区" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起任务进度" }));
     expect(screen.queryByRole("tab",{name:"计划"})).toBeNull();
   });
 
@@ -829,6 +854,12 @@ describe("ChatView pause/yield/resume 闭环", () => {
   });
 
   it.each(["变更", "运行"])("跨会话关闭%s面板不会恢复旧会话的位置或停止跟随", (label) => {
+    if (label === "运行") {
+      for (const sessionId of ["s1", "s2"]) {
+        useSubagentStore.getState().applyEvent({ sessionId, phase: "spawned", subagentId: `child-${sessionId}`,
+          description: "检查工作进度", status: "running" });
+      }
+    }
     const { container, rerender } = renderChat();
     const viewport = container.querySelector<HTMLElement>(".chatview__scroll")!;
     Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 2000 });
@@ -841,9 +872,9 @@ describe("ChatView pause/yield/resume 闭环", () => {
     setStore({ sessionId: "s2", messages: [...storeState.messages] });
     rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
     expect(viewport.scrollTop).toBe(1600);
-    expect(screen.queryByRole("region", { name: "任务工作视图" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "任务进度" })).toBeNull();
     workspaceItem(label === "运行" ? "运行与协作" : "文件变更");
-    fireEvent.click(screen.getByRole("button", { name: "关闭面板" }));
+    fireEvent.click(screen.getByRole("button", { name: label === "运行" ? "收起任务进度" : "关闭面板" }));
     fireEvent.scroll(viewport);
     expect(viewport.scrollTop).toBe(1600);
     expect(screen.queryByRole("button", { name: "回到最新消息" })).toBeNull();
@@ -874,7 +905,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     let rowTop = 150;
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
     const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      if (this.classList.contains("task-details__body")) return { top: 50 } as DOMRect;
+      if (this.classList.contains("session-task-progress__body")) return { top: 50 } as DOMRect;
       if (this.classList.contains("subagent-panel__row")) return { top: rowTop } as DOMRect;
       return originalRect.call(this);
     });
@@ -887,7 +918,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
       Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 400 });
       workspaceItem("运行与协作");
       fireEvent.click(screen.getByRole("button", { name: /核验任务/ }));
-      const detailsViewport = container.querySelector<HTMLElement>(".task-details__body")!;
+      const detailsViewport = container.querySelector<HTMLElement>(".session-task-progress__body")!;
       detailsViewport.scrollTop = 350;
       fireEvent.click(screen.getByRole("button", { name: "打开完整工作记录" }));
       expect(openChild).toHaveBeenCalledWith("child", "/workspace", {
@@ -902,7 +933,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
         subagentKey: "child", scrollTop: 350, rowOffset: 100, sequence: 1 };
       rerender(<ThemeProvider><ChatView {...props} subagentScrollRestore={restorePoint} /></ThemeProvider>);
       await waitFor(() => expect(screen.getByRole("button", { name: /核验任务/ })).toHaveAttribute("aria-expanded", "true"));
-      await waitFor(() => expect(container.querySelector<HTMLElement>(".task-details__body")!.scrollTop).toBe(450));
+      await waitFor(() => expect(container.querySelector<HTMLElement>(".session-task-progress__body")!.scrollTop).toBe(450));
     } finally {
       rectSpy.mockRestore();
     }
@@ -1479,6 +1510,7 @@ it("restored native export receipts become reachable after history loading binds
   const button = screen.getByRole("button", { name: "展开工作区" });
   expect(artifactMocks.load).toHaveBeenCalledWith("export-history");
   fireEvent.click(button);
+  await openConversationArtifacts();
   expect((await screen.findAllByText("report.docx")).length).toBeGreaterThan(0);
 });
 
@@ -1495,7 +1527,8 @@ it("does not report a stale session export failure after a newer read succeeds",
     window.dispatchEvent(new CustomEvent(ARTIFACT_CATALOG_EVENT, { detail: { source: "document-export", sessionId: "export-history" } }));
   });
   fireEvent.click(screen.getByRole("button", { name: "展开工作区" }));
-  expect(await screen.findByRole("tab", { name: "成果" })).toHaveAttribute("aria-description", "1 项成果");
+  const menu = await openConversationArtifacts();
+  expect(await menu.findByRole("menuitem", { name: /^report\.docx/ })).toBeVisible();
   await act(async () => { rejectOld(new Error("旧读取失败")); });
   expect(onToast).not.toHaveBeenCalledWith(expect.stringContaining("旧读取失败"));
 });
@@ -1515,8 +1548,8 @@ it("opens the restored copy when the original workspace is unavailable", async (
   try {
     render(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
     fireEvent.click(screen.getByRole("button", { name: "展开工作区" }));
-    expect(await screen.findByRole("tab", { name: "成果" })).toHaveAttribute("aria-description", "1 项成果");
-    fireEvent.click(await screen.findByRole("button", { name: /^file-report\.md/ }));
+    const menu = await openConversationArtifacts();
+    fireEvent.click(await menu.findByRole("menuitem", { name: /^file-report\.md/ }));
     expect(await screen.findByText("已恢复的报告正文")).toBeVisible();
     expect(ipc).toHaveBeenCalledWith("read_text_file", expect.objectContaining({ path }), undefined);
   } finally {
@@ -1630,6 +1663,7 @@ describe("session workbench entry paths", () => {
     setStore({messages:[]});
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound/workspace" /></ThemeProvider>);
     expect(screen.queryByRole("button",{name:"查找当前会话"})).toBeNull();
+    expect(screen.queryByRole("button",{name:"成果与进度"})).toBeNull();
     expect(screen.getByRole("button",{name:"展开工作区"})).toBeVisible();
     expect(screen.queryByRole("button", {name:"打开工作目录"})).toBeNull();
     expect(screen.getByRole("textbox")).toBeVisible();
@@ -1653,13 +1687,13 @@ describe("session workbench entry paths", () => {
     expect(screen.queryByRole("dialog",{name:"历史提问"})).toBeNull();
     await waitFor(()=>expect(screen.getByRole("button",{name:"任务操作"})).toHaveFocus());
   });
-  it("计划、网页预览和变更保持互斥，并提供相同关闭路径", () => {
+  it("计划留在主会话，网页和变更共享独立工作区", () => {
     setStore({plan:{entries:[{content:"执行交付核验",status:"pending",priority:"high"}]}});
     renderChat();
     workspaceItem("执行计划");
     expect(screen.getByText("执行交付核验")).toBeVisible();
     workspaceItem("网页预览");
-    expect(screen.getByText("执行交付核验")).not.toBeVisible();
+    expect(within(screen.getByRole("region", { name: "任务进度" })).getByText("执行交付核验")).toBeVisible();
     expect(screen.getByRole("complementary",{name:"工作区面板"})).toBeVisible();
     workspaceItem("文件变更");
     expect(screen.getByRole("complementary",{name:"工作区面板"})).toBeVisible();
@@ -1674,47 +1708,40 @@ describe("session workbench entry paths", () => {
     expect(screen.getByText("先核对当前任务，再生成交付文档")).toBeVisible();
     expect(screen.getByRole("group",{name:"计划审批"})).toBeVisible();
   });
-  it("返回列表后可重复打开底部同一成果，视图切换不会自动打开旧文件", async () => {
-    const width=window.innerWidth;
-    Object.defineProperty(window,"innerWidth",{configurable:true,value:1280});
-    try {
+  it("会话成果可独立打开，预览后关闭再打开不影响文件列表", async () => {
+    setStore({ sessionId: "standalone-result-review" });
     artifactMocks.load.mockResolvedValue(["report.md","second.txt","third.txt","fourth.txt"].map(name=>({id:name,path:`/bound/${name}`,kind:"file",title:name,toolCallId:"",status:"completed" as const})));
     const view=render(<ThemeProvider><ChatView {...baseProps} cwd="/bound" /></ThemeProvider>);
-    workspaceItem("任务产物");
-    const panel=screen.getByRole("complementary",{name:"工作区面板"});
-    fireEvent.click(await within(panel).findByRole("button",{name:/^report\.md/}));
-    expect(await screen.findByRole("button",{name:"查看关联工具"})).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button",{name:"返回成果列表"}));
-    fireEvent.click(within(panel).getByRole("button",{name:/^report\.md/}));
-    expect(await screen.findByRole("button",{name:"查看关联工具"})).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button",{name:"返回成果列表"}));
-    expect(view.container.querySelector(".task-details__list")).toBeInTheDocument();
-    expect(view.container.querySelector(".artifact-file-preview")).toBeNull();
-    fireEvent.click(within(panel).getByRole("button",{name:/^report\.md/}));
+    const openReport = async () => {
+      const menu = await openConversationArtifacts();
+      await act(async () => { fireEvent.click(menu.getByRole("menuitem", { name: "report.md" })); });
+    };
+    await openConversationArtifacts();
+    expect(screen.queryByRole("complementary", { name: "工作区面板" })).toBeNull();
+    await openReport();
+    expect(await screen.findByRole("button",{name:"更多文件操作"})).toBeInTheDocument();
+    expect(view.container.querySelector(".artifacts-list")).toBeNull();
+    fireEvent.click(screen.getByRole("button", {name:"关闭标签 report.md"}));
+    await openReport();
+    expect(await screen.findByRole("button",{name:"更多文件操作"})).toBeInTheDocument();
     workspaceItem("文件.*工作目录");
     await waitFor(()=>expect(view.container.querySelector(".task-details__list")).toBeInTheDocument());
     expect(view.container.querySelector(".artifact-file-preview")).toBeNull();
-    workspaceItem("任务产物");
-    fireEvent.click(within(panel).getByRole("button",{name:/^report\.md/}));
-    fireEvent.click(within(panel).getByRole("tab",{name:"文件"}));
-    await waitFor(()=>expect(view.container.querySelector(".task-details__list")).toBeInTheDocument());
-    expect(view.container.querySelector(".artifact-file-preview")).toBeNull();
-    fireEvent.click(within(panel).getByRole("tab",{name:"成果"}));
-    expect(within(panel).getByRole("button",{name:/^report\.md/})).toBeInTheDocument();
-    } finally { Object.defineProperty(window,"innerWidth",{configurable:true,value:width}); }
+    await openReport();
+    expect(await screen.findByRole("button",{name:"更多文件操作"})).toBeInTheDocument();
   });
   it("从浏览器标签切回产物时，选择回调不会覆盖同一批次选定的视图", async () => {
     artifactMocks.load.mockResolvedValue([{ id: "workbench-report", path: "/bound/report.md", kind: "file", title: "report.md", toolCallId: "", status: "completed" }]);
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound" /></ThemeProvider>);
-    workspaceItem("任务产物");
-    fireEvent.click(await within(screen.getByRole("complementary", {name:"工作区面板"})).findByRole("button", { name: /^report\.md/ }));
+    const resultMenu = await openConversationArtifacts();
+    fireEvent.click(resultMenu.getByRole("menuitem", { name: "report.md" }));
     expect(await screen.findByRole("button", { name: "关闭标签 report.md" })).toBeInTheDocument();
     workspaceItem("网页预览");
     fireEvent.change(screen.getByRole("textbox",{name:"预览网址"}), {target:{value:"https://example.com"}});
     fireEvent.click(screen.getByRole("tab", { name: /report\.md/ }));
-    expect(screen.getByRole("tab", { name: "成果" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "report.md" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("button", { name: "关闭标签 report.md" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "查看关联工具" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "更多文件操作" })).toBeInTheDocument();
   });
   it("从更多进入回溯，仅在确认范围后调用当前会话并刷新", async () => {
     vi.mocked(rewindPoints).mockResolvedValue([{promptIndex:3,promptPreview:"交付核验"}]);
@@ -1733,7 +1760,7 @@ describe("session workbench entry paths", () => {
   it("接续直接创建并沿用原目录，不需要重复确认", async () => {
     const onForked=vi.fn();
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound/workspace" onForked={onForked} /></ThemeProvider>);
-    sessionItem("在新对话中继续");
+    sessionItem("从当前进度继续");
     expect(screen.queryByRole("dialog",{name:"分叉此会话？"})).toBeNull();
     await waitFor(()=>expect(onForked).toHaveBeenCalledWith("new-fork","workbench","/bound/workspace", expect.objectContaining({sessionId:"new-fork"})));
     expect(sessionContinue).toHaveBeenCalledWith("workbench","/bound/workspace", expect.objectContaining({requestId:expect.any(String)}));
@@ -1747,7 +1774,7 @@ describe("session workbench entry paths", () => {
       { id: "a1", role: "assistant", complete: true, promptId: "p1", promptIndex: 1, stopReason: "error", parts: [] },
     ] });
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound/workspace" /></ThemeProvider>);
-    sessionItem("在新对话中继续");
+    sessionItem("从当前进度继续");
     await waitFor(() => expect(sessionContinue).toHaveBeenCalledWith("workbench", "/bound/workspace",
       expect.objectContaining({ targetPromptIndex: 1, sourcePromptId: "p1" })));
   });
@@ -1755,7 +1782,7 @@ describe("session workbench entry paths", () => {
   it("接续创建失败后重试复用请求标识，避免重复会话", async () => {
     vi.mocked(sessionContinue).mockRejectedValueOnce(new Error("暂时不可用"));
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound/workspace" /></ThemeProvider>);
-    sessionItem("在新对话中继续");
+    sessionItem("从当前进度继续");
     expect(await screen.findByRole("alert")).toHaveTextContent("暂时不可用");
     const first = vi.mocked(sessionContinue).mock.calls[vi.mocked(sessionContinue).mock.calls.length - 1]?.[2];
     fireEvent.click(screen.getByRole("button", {name:"重试创建"}));
@@ -1768,7 +1795,7 @@ describe("session workbench entry paths", () => {
     let finish!: () => void;
     const onRewound = vi.fn(() => new Promise<void>(resolve => {finish = resolve;}));
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound/workspace" onRewound={onRewound} /></ThemeProvider>);
-    sessionItem("在新对话中继续");
+    sessionItem("从当前进度继续");
     await screen.findByRole("button", {name:"刷新原对话"});
     const requests = vi.mocked(sessionContinue).mock.calls;
     const firstRequest = requests[requests.length - 1]?.[2];
@@ -1785,7 +1812,7 @@ describe("session workbench entry paths", () => {
     expect(useContinuationStore.getState().pending.workbench).toBeUndefined();
     expect(input).toHaveValue("保留的草稿");
     expect(screen.queryByRole("alert")).toBeNull();
-    sessionItem("在新对话中继续");
+    sessionItem("从当前进度继续");
     await waitFor(()=>expect(baseProps.onForked).toHaveBeenCalled());
     expect(requests[requests.length - 1]?.[2].requestId).not.toBe(firstRequest?.requestId);
   });
@@ -1794,7 +1821,7 @@ describe("session workbench entry paths", () => {
     vi.mocked(sessionContinue).mockRejectedValueOnce(new Error("接续位置失效"));
     const onRewound = vi.fn().mockRejectedValueOnce(new Error("读取历史失败")).mockResolvedValueOnce(undefined);
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound/workspace" onRewound={onRewound} /></ThemeProvider>);
-    sessionItem("在新对话中继续");
+    sessionItem("从当前进度继续");
     fireEvent.click(await screen.findByRole("button",{name:"刷新原对话"}));
     expect(await screen.findByRole("alert")).toHaveTextContent("刷新原对话失败：读取历史失败");
     expect(useContinuationStore.getState().pending.workbench).toBeUndefined();
@@ -1833,7 +1860,7 @@ describe("session workbench entry paths", () => {
     it.each(busyStates)("%s 时立即关闭，任务稳定后也不复活旧确认", async (_label, patch, loading) => {
       vi.mocked(rewindPoints).mockResolvedValue([{ promptIndex: 0, promptPreview: "待回溯步骤" }]);
       const view = renderChat();
-      sessionItem(action === "rewind" ? "回溯…" : "在新对话中继续");
+      sessionItem(action === "rewind" ? "回溯…" : "从当前进度继续");
       if (action === "rewind") fireEvent.click(await screen.findByRole("button", { name: /回到此步执行前|恢复从此步起修改的文件/ }));
       expect(await screen.findByRole("button", { name: action === "rewind" ? "确认回溯" : "创建分叉" })).toBeEnabled();
       setStore(patch);
@@ -1842,7 +1869,7 @@ describe("session workbench entry paths", () => {
       expect(screen.queryByRole("button", { name: "创建分叉" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
       expect(screen.getByRole("menuitem", { name: "回溯…" })).toBeDisabled();
-      expect(screen.getByRole("menuitem", { name: "在新对话中继续" })).toBeDisabled();
+      expect(screen.getByRole("menuitem", { name: "从当前进度继续" })).toBeDisabled();
       setStore({ streaming: false, sendNowPending: false, control: undefined });
       view.rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
       await act(async () => {});
@@ -1890,7 +1917,7 @@ describe("session workbench entry paths", () => {
     fireEvent.click(screen.getByRole("button", { name: /edit 更新交付文档$/ }));
     fireEvent.click(screen.getByRole("button", { name: "在工作区查看详情" }));
     expect(viewport.scrollTop).toBe(following ? 1600 : 600);
-    expect(screen.queryByRole("region", { name: "任务工作视图" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "任务进度" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "关闭面板" }));
     viewport.scrollTop = 900;
     fireEvent.wheel(viewport, { deltaY: -1 });

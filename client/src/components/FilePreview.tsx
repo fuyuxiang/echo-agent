@@ -61,16 +61,17 @@ interface FilePreviewProps {
   docExtractor?: (filename: string) => ZipReader | null;
   fileActions?: readonly FilePreviewAction[];
   embedded?: boolean;
+  compactHeader?: boolean;
   path?: string;
   onReload?: () => void;
   active?: boolean;
 }
 
-export function FilePreview({ filename, content, onCopyText, docExtractor, fileActions, path, onReload, active = true, embedded = false }: FilePreviewProps) {
+export function FilePreview({ filename, content, onCopyText, docExtractor, fileActions, path, onReload, active = true, embedded = false, compactHeader }: FilePreviewProps) {
   const kind = detectPreviewKind(filename);
   if (!docExtractor && (kind === "pptx" || kind === "docx" || kind === "sheet" || kind === "pdf")) {
     return <Suspense fallback={<div className="office-workbench__empty" role="status">正在打开文档工作台…</div>}>
-      <OfficeWorkbench filename={filename} content={content} path={path} active={active} fileActions={fileActions} onReload={onReload} onCopyText={onCopyText} embedded={embedded} />
+      <OfficeWorkbench filename={filename} content={content} path={path} active={active} fileActions={fileActions} onReload={onReload} onCopyText={onCopyText} embedded={embedded} compactHeader={compactHeader} />
     </Suspense>;
   }
 

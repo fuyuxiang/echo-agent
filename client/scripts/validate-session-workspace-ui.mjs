@@ -37,6 +37,7 @@ try {
     });
     assert.ok(fits, `long directory path overflow at ${width}`);
     await page.screenshot({path:join(output, `files-${width}-${theme}.png`)});
+    await page.getByRole("button", {name:"关闭面板",exact:true}).click();
 
     await page.goto(`${base}?surface=workbench&workspace=missing&theme=${theme}`);
     await page.getByRole("alert").filter({hasText:"本任务的工作目录已找不到"}).waitFor();
@@ -58,11 +59,11 @@ try {
     await page.getByRole("button", {name:"恢复连接",exact:true}).click();
     await page.waitForFunction(() => window.workspaceReloaded);
     await page.getByRole("alert").filter({hasText:"本任务的工作目录已找不到"}).waitFor({state:"detached"});
-    assert.equal(await input.inputValue(), "保留这条草稿");
     await openFolder.click();
     await page.waitForFunction(() => window.workbenchCalls.some(c => c.command === "open_path" && c.args.path.includes("desktop-client")));
-    assert.ok(await retry.isEnabled(), "restoring the directory must restore reply actions");
     await page.getByRole("button", {name:"关闭面板",exact:true}).click();
+    assert.equal(await input.inputValue(), "保留这条草稿");
+    assert.ok(await retry.isEnabled(), "restoring the directory must restore reply actions");
   }
   await page.goto(`${base}?surface=workbench&workspace=automatic`);
   await page.getByRole("button", { name: "收起侧边栏", exact: true }).click();
@@ -78,7 +79,7 @@ try {
   await page.setViewportSize({width:1280,height:900});
   await page.goto(`${base}?surface=workbench&state=files`);
   await openWorkspaceView(page, "成果");
-  await page.getByRole("button", {name:/^report.md/}).click();
+  await page.getByRole("menuitem", {name:/^report\.md/}).click();
   await page.getByRole("button", { name: "更多文件操作", exact: true }).click();
   await page.getByRole("menuitem", { name: "在文件夹中显示", exact: true }).click();
   await page.waitForFunction(() => window.workbenchCalls.some(c => c.command === "reveal_in_folder" && c.args.path.endsWith("report.md")));
@@ -95,7 +96,7 @@ try {
     await html.press("Enter");
     const panel = page.getByRole("complementary", {name:"工作区面板"});
     const webPreview = panel.getByRole("region", {name:"网页", exact:true});
-    await webPreview.getByRole("button", {name:"交付网页", exact:true}).waitFor();
+    await panel.getByRole("tab", {name:"交付网页", exact:true}).waitFor();
     const requestedPath = await page.evaluate(() => window.workbenchCalls.find(call => call.command === "browser_panel" && call.args.action.kind === "artifact")?.args.action.path);
     assert.equal(requestedPath, deliveredHtmlPath);
     assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => ["open_path", "reveal_in_folder"].includes(call.command)).length), 0);

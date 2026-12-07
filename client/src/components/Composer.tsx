@@ -154,6 +154,9 @@ export function Composer({
   showMeta = false,
   focusRequest = 0,
   compact = false,
+  minimal = false,
+  inputLabel = "输入问题或任务",
+  leadingTools,
   projectDraftPermission,
   showDisclaimer = false,
   permissionInline = false,
@@ -253,6 +256,10 @@ export function Composer({
   focusRequest?: number;
   /** Keep the card compact when showing the task settings row. */
   compact?: boolean;
+  /** Short conversations use the shared editor and send action without task settings. */
+  minimal?: boolean;
+  inputLabel?: string;
+  leadingTools?: ReactNode;
   /** Permission for the next project task, independent of the Home draft. */
   projectDraftPermission?: ProjectDraftPermission;
   /** Show "内容由 AI 生成" disclaimer below card (chat page). */
@@ -570,7 +577,7 @@ export function Composer({
   const voiceActive = voiceStatus !== "idle";
   const recognitionRef = useRef<VoiceRecognition | null>(null);
   const voiceBinding = useShortcut("voice");
-  const voiceReady = apiReady && !awaitingQuestion && !disabled && !draftOnly;
+  const voiceReady = !minimal && apiReady && !awaitingQuestion && !disabled && !draftOnly;
   const heldVoice = useRef<HeldVoice | null>(null);
   const clearHeldVoice = useCallback(() => {
     const held = heldVoice.current;
@@ -913,6 +920,7 @@ export function Composer({
   // obtain real paths in a desktop webview; DOM `onDrop` only sees File
   // blobs. The listener lives for the lifetime of this Composer instance.
   useEffect(() => {
+    if (minimal) return;
     let unlisten: (() => void) | null = null;
     let cancelled = false;
     (async () => {
@@ -969,7 +977,7 @@ export function Composer({
       if (unlisten) unlisten();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [minimal]);
 
   /** Handle supported clipboard files without disturbing ordinary text/HTML paste. */
   const handlePaste = async (
@@ -1281,7 +1289,7 @@ export function Composer({
   const [mentionInputFocused, setMentionInputFocused] = useState(false);
   const composerRef = useRef<HTMLElement>(null);
   const mentionCwd = cwd || projectWorkspaceDefault?.cwd || defaultWorkspaceCwd;
-  const mentionsEnabled = mentionInputFocused && !draftOnly && canEditDraft && !awaitingQuestion && !disabled && !expandedDraft;
+  const mentionsEnabled = !minimal && mentionInputFocused && !draftOnly && canEditDraft && !awaitingQuestion && !disabled && !expandedDraft;
   const mentionCandidates = useWorkspaceMentions(mentionCwd, mentionsEnabled && filePaths === undefined && Boolean(atTokenAtCursor(text, cursorPos)));
   const updateTextAndCaret = (next: string, cursor: number) => {
     const epoch = scopeEpochRef.current;
@@ -1344,6 +1352,7 @@ export function Composer({
 
   const composerCls = [
     "echo-composer",
+    minimal && "echo-composer--minimal",
     draftOnly && "echo-composer--draft-only",
     !apiReady && !draftOnly && "echo-composer--disabled",
     !apiReady && !draftOnly && !openSetup && "echo-composer--waiting",
@@ -1358,13 +1367,14 @@ export function Composer({
   } else if (voiceBinding === "Alt") {
     voiceTitle = `${shortcutHint("长按开始语音输入", voiceBinding)}，松开结束`;
   }
-  const stopAction = streaming && !hasDraft;
-  const stopBusy = cancelling || stopping;
   const controlIntent = attachments.length === 0 && onControl && parseSessionControlIntent(text);
+  const stopAction = streaming && (!hasDraft || controlIntent === "stop");
+  const stopBusy = cancelling || stopping;
+  const stopDisabled = Boolean(disabled || workspacePicking || sendNowPending || sending || stopBusy);
   const primaryLabel = stopAction ? stopBusy ? "正在停止" : "停止任务"
     : controlIntent ? `${controlIntent === "pause" ? "暂停" : "停止"}任务` : streaming ? "加入队列" : "发送";
   const primaryDisabled = stopAction
-    ? Boolean(disabled || workspacePicking || sendNowPending || sending || stopBusy)
+    ? stopDisabled
     : Boolean(disabled || sendDisabled || workspacePicking || !apiReady || sending || stopBusy || awaitingQuestion || sendNowPending || !hasDraft || streaming && !onEnqueue && !controlIntent);
   const primaryTitle = stopAction ? "停止当前执行，保留会话记录"
     : !apiReady ? setupHint
@@ -1392,6 +1402,7 @@ export function Composer({
           input.focus({ preventScroll: true });
         }}
         onDragOver={(event) => {
+          if (minimal) return;
           // SP4: HTML5 fallback for in-webview drag from the file tree.
           // Tauri also fires `onDragDropEvent` with real paths; this branch
           // covers the JS-only event with `application/x-echo-paths` mime.
@@ -1401,6 +1412,7 @@ export function Composer({
           }
         }}
         onDrop={(event) => {
+          if (minimal) return;
           if (!event.dataTransfer.types.includes("application/x-echo-paths")) return;
           event.preventDefault();
           if (draftOnly) return;
@@ -1507,7 +1519,7 @@ export function Composer({
         <textarea
           ref={ref}
           className="echo-composer__input"
-          aria-label="输入问题或任务"
+          aria-label={inputLabel}
           aria-describedby={visiblePrediction ? predictionDescriptionId : undefined}
           rows={1}
           value={text}
@@ -1532,7 +1544,7 @@ export function Composer({
           onSelect={(e) =>
             setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? cursorPos)
           }
-          onPaste={draftOnly ? undefined : handlePaste}
+          onPaste={draftOnly || minimal ? undefined : handlePaste}
           onCompositionStart={() => {
             if (recognitionRef.current || heldVoice.current) cancelVoice();
             composingRef.current = true;
@@ -1653,7 +1665,7 @@ export function Composer({
         </div>
         {visiblePrediction && <button type="button" className="echo-composer__prediction-accept"
           onClick={() => acceptPrediction(visiblePrediction.text)}><kbd>Tab</kbd> 填入建议</button>}
-        {(text.length > 400 || text.split("\n").length > 8) && <button type="button" className="composer-expand-draft"
+        {!minimal && (text.length > 400 || text.split("\n").length > 8) && <button type="button" className="composer-expand-draft"
           disabled={!apiReady || awaitingQuestion || disabled} onClick={event => {
             event.stopPropagation();
             setExpandedDraft({ scope: draftKey === undefined ? undefined : String(draftKey), selection: [ref.current?.selectionStart ?? 0, ref.current?.selectionEnd ?? 0] });
@@ -1694,6 +1706,7 @@ export function Composer({
         {(showMeta || permissionInline) && <AutomationBoundaryNotice role={boundaryRole} automationMode={automationMode} />}
         <div className="echo-composer__footer">
           <div className="echo-composer__context">
+            {minimal ? leadingTools : <>
             <InputAddMenu
               disabled={!apiReady || awaitingQuestion || disabled}
               allowMeetingHistoryWhileDisabled={!apiReady && !awaitingQuestion && !disabled}
@@ -1757,8 +1770,10 @@ export function Composer({
               </div>
             )}
             {permissionInline && (permissionControl ?? <PermissionPicker onToast={onToast} sessionId={commandSessionId} />)}
+            </>}
           </div>
           <div className="composer-primary-tools">
+            {!minimal && <>
             {voiceActive && <span className="echo-composer__voice-status" role="status">
               <AudioLines size={14} aria-hidden="true" />{voiceStatus === "listening" ? "正在聆听" : "正在结束"}
             </span>}
@@ -1801,6 +1816,14 @@ export function Composer({
             >
               {voiceActive ? <Square size={16} /> : <Mic size={16} />}
             </button>
+            </>}
+            {streaming && !stopAction && <button type="button"
+              className="echo-composer__send echo-composer__send--stop"
+              onClick={event => { event.stopPropagation(); if (event.detail <= 1) void stop(); }}
+              disabled={stopDisabled} aria-label={stopBusy ? "正在停止" : "停止任务"} aria-busy={stopBusy}
+              title="停止当前执行，保留草稿和附件">
+              <Square size={13} fill="currentColor" />
+            </button>}
             <button type="button"
               className={"echo-composer__send" + (stopAction ? " echo-composer__send--stop" : streaming ? " echo-composer__send--queue" : !hasDraft ? " echo-composer__send--empty" : "")}
               onClick={event => {

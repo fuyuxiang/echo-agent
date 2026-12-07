@@ -11,6 +11,7 @@ import { useSubagentStore, type SubagentRuntime } from "@/stores/subagent-store"
 import { useSessionStore, type ChatMessage } from "@/stores/session-store";
 import { deriveSubagents, type SubagentActivity } from "@/lib/subagents";
 import type { SubagentScrollRestore } from "@/lib/subagent-navigation";
+import type { RunningTask } from "@/lib/types";
 
 interface SubagentPanelProps {
   messages?: ChatMessage[];
@@ -18,11 +19,18 @@ interface SubagentPanelProps {
   onOpenSession?: (sessionId: string, cwd: string | undefined, subagentKey: string) => void | Promise<void>;
   restorePoint?: SubagentScrollRestore | null;
   onRestoreReady?: (subagentKey: string) => void;
+  runningTasks?: RunningTask[];
+  onStop?: (task: RunningTask) => void;
+  isStopping?: (task: RunningTask) => boolean;
 }
+
+const EMPTY_TASKS: RunningTask[] = [];
 
 const STATUS_LABEL: Record<string, string> = {
   running: "运行中",
   in_progress: "运行中",
+  pending: "等待执行",
+  paused: "已暂停",
   completed: "已完成",
   failed: "失败",
   cancelled: "已取消",
@@ -88,6 +96,7 @@ interface PanelItem {
   subagentType?: string;
   taskPrompt?: string;
   status: string;
+  runningTask?: RunningTask;
   durationMs?: number;
   turnCount?: number;
   toolCallCount?: number;
@@ -210,10 +219,14 @@ function EvidenceDetails({
   item,
   cwd,
   onOpenSession,
+  onStop,
+  stopping,
 }: {
   item: PanelItem;
   cwd?: string;
   onOpenSession?: SubagentPanelProps["onOpenSession"];
+  onStop?: () => void;
+  stopping?: boolean;
 }) {
   const facts = [
     ["子代理 ID", item.id],
@@ -253,8 +266,8 @@ function EvidenceDetails({
           <div className="subagent-panel__detail-text subagent-panel__detail-text--error">{item.error}</div>
         </section>
       )}
-      <section className="subagent-panel__detail-section">
-        <h4>处理凭证</h4>
+      <details className="subagent-panel__detail-section">
+        <summary>诊断信息</summary>
         <dl className="subagent-panel__facts">
           {facts.map(([label, value]) => (
             <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
@@ -283,7 +296,7 @@ function EvidenceDetails({
             </dd>
           </div>
         </dl>
-      </section>
+      </details>
       {item.childSessionId && onOpenSession && (
         <button
           type="button"
@@ -294,11 +307,13 @@ function EvidenceDetails({
           打开完整工作记录
         </button>
       )}
+      {onStop && <button type="button" className="subagent-panel__open-session subagent-panel__stop"
+        aria-label={`终止任务：${item.description}`} disabled={stopping} onClick={onStop}>终止子代理</button>}
     </div>
   );
 }
 
-export function SubagentPanel({ messages = [], cwd, onOpenSession, restorePoint, onRestoreReady }: SubagentPanelProps) {
+export function SubagentPanel({ messages = [], cwd, onOpenSession, restorePoint, onRestoreReady, runningTasks = EMPTY_TASKS, onStop, isStopping }: SubagentPanelProps) {
   const sessionId = useSessionStore((state) => state.sessionId);
   const liveSubagents = useSubagentStore((state) =>
     sessionId ? state.getForSession(sessionId) : [],
@@ -310,10 +325,16 @@ export function SubagentPanel({ messages = [], cwd, onOpenSession, restorePoint,
   }, [sessionId, restorePoint?.sequence, restorePoint?.subagentKey, restorePoint?.parentSessionId]);
 
   const fallbackActivities = useMemo(() => deriveSubagents(messages), [messages]);
-  const items = useMemo(
-    () => mergePanelItems(liveSubagents, fallbackActivities),
-    [liveSubagents, fallbackActivities],
-  );
+  const items = useMemo(() => {
+    const combined = mergePanelItems(liveSubagents, fallbackActivities);
+    for (const task of runningTasks) {
+      const item = combined.find(item => navigationKey(item) === task.id || item.id === task.id);
+      if (item) item.runningTask = task;
+      else combined.push({ key: `running:${task.id}`, id: task.id, description: task.description || "子代理",
+        subagentType: task.kind, source: "runtime", status: task.status || "running", runningTask: task });
+    }
+    return combined;
+  }, [liveSubagents, fallbackActivities, runningTasks]);
   useLayoutEffect(() => {
     if (restorePoint?.parentSessionId === sessionId
       && items.some((item) => navigationKey(item) === restorePoint.subagentKey)) {
@@ -360,21 +381,20 @@ export function SubagentPanel({ messages = [], cwd, onOpenSession, restorePoint,
         <div className="subagent-panel__list">
           {groups.map((group) => (
             <section className="subagent-panel__group" key={group.id}>
-              <div className="subagent-panel__group-head">
+              {group.info && <div className="subagent-panel__group-head">
                 <span>
-                  {group.info
-                    ? group.info.number === latestTurnNumber
-                      ? `当前轮次 · 第 ${group.info.number} 轮`
-                      : `历史 · 第 ${group.info.number} 轮`
-                    : "未归属轮次"}
+                  {group.info.number === latestTurnNumber
+                    ? `当前轮次 · 第 ${group.info.number} 轮`
+                    : `历史 · 第 ${group.info.number} 轮`}
                 </span>
-                {group.info?.prompt && <span title={group.info.prompt}>{group.info.prompt}</span>}
-              </div>
+                {group.info.prompt && <span title={group.info.prompt}>{group.info.prompt}</span>}
+              </div>}
               <ul>
                 {group.items.map((item) => {
                   const stableKey = navigationKey(item);
                   const expanded = expandedKey === stableKey;
-                  const bits = progressBits(item);
+                  const duration = formatDuration(item.durationMs);
+                  const runningTask = item.runningTask;
                   return (
                     <li key={item.key} className={`subagent-panel__item subagent-panel__row--${item.status}`}>
                       <button
@@ -388,21 +408,15 @@ export function SubagentPanel({ messages = [], cwd, onOpenSession, restorePoint,
                         <span className="subagent-panel__info">
                           <span className="subagent-panel__name-line">
                             <span className="subagent-panel__name">{item.description}</span>
-                            {item.subagentType && <span className="subagent-panel__type">{item.subagentType}</span>}
                           </span>
-                          {bits.length > 0 && (
-                            <span className="subagent-panel__progress">
-                              {bits.map((bit) => <span key={bit}>{bit}</span>)}
-                              {item.contextUsagePct != null && item.contextUsagePct > 0 && (
-                                <span className="subagent-panel__ctx">{item.contextUsagePct}% ctx</span>
-                              )}
-                            </span>
-                          )}
+                          {duration && <span className="subagent-panel__progress">{duration}</span>}
                         </span>
                         <span className="subagent-panel__status">{STATUS_LABEL[item.status] ?? item.status}</span>
                         <ChevronDownIcon className={`subagent-panel__chevron${expanded ? " is-open" : ""}`} size="sm" />
                       </button>
-                      {expanded && <EvidenceDetails item={item} cwd={cwd} onOpenSession={onOpenSession} />}
+                      {expanded && <EvidenceDetails item={item} cwd={cwd} onOpenSession={onOpenSession}
+                        onStop={runningTask && onStop ? () => onStop(runningTask) : undefined}
+                        stopping={runningTask && isStopping?.(runningTask)} />}
                     </li>
                   );
                 })}

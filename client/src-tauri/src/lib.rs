@@ -75,6 +75,7 @@ mod session_artifacts;
 mod session_continuation;
 mod session_title;
 mod session_workspace;
+mod session_workspace_tools;
 mod sessions;
 mod shell_fs;
 mod skill_installer;
@@ -397,6 +398,7 @@ pub(crate) async fn shutdown_application_for_exit(app: &tauri::AppHandle) -> Res
 }
 
 fn mark_application_exit_ready() {
+    session_workspace_tools::close_terminals();
     host_watchdog::finish_exit();
     EXIT_READY.store(true, Ordering::Release);
 }
@@ -1375,6 +1377,10 @@ pub fn run() {
             shell_fs::write_text_file,
             shell_fs::export_text_file,
             shell_fs::list_dir,
+            session_workspace_tools::workspace_git_status,
+            session_workspace_tools::workspace_git_diff,
+            session_workspace_tools::cancel_workspace_git_query,
+            session_workspace_tools::workspace_terminal,
             shell_fs::browse_directory,
             shell_fs::echo_agent_data_dir,
             shell_fs::open_echo_agent_data_dir,

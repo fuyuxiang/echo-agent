@@ -436,7 +436,7 @@ window.__echoNativeCoreReview = async function ({ home, nonce } = {}) {
           return visible(control) && !control.disabled ? control : null;
         }, 'conversation actions')).click();
         (await wait(() => [...document.querySelectorAll('[role="menuitem"]')]
-          .find(el => visible(el) && !el.disabled && el.textContent.trim() === '在新对话中继续'), 'continue conversation')).click();
+          .find(el => visible(el) && !el.disabled && el.textContent.trim() === '从当前进度继续'), 'continue conversation')).click();
         const next = await wait(async () => (await catalog()).find((item) => !old.has(item.sessionId) && !item.hidden), 'real fork ID');
         assert(next.sessionId !== e.sessionId && next.cwd === scope.cwd, 'Fork ID/workspace invalid'); e.ownedSessionIds.push(next.sessionId);
         await wait(() => selected() === next.sessionId, 'actual fork selection');
@@ -520,10 +520,8 @@ window.__echoNativeCoreReview = async function ({ home, nonce } = {}) {
         const child = events.find((event) => event.phase === 'finished' && event.status === 'completed' && event.output?.includes(m.child));
         assert(child && child.subagentId !== e.sessionId && events.some((event) => event.phase === 'spawned' && event.subagentId === child.subagentId), 'No actual spawned/completed child with exact output');
         e.child = { sessionId: child.subagentId, marker: m.child };
-        const expand = document.querySelector('button[aria-label="展开工作区"]');
-        if (visible(expand)) expand.click();
-        (await wait(() => [...document.querySelectorAll('[role="tablist"][aria-label="工作区分类"] [role="tab"]')]
-          .find(item => visible(item) && item.textContent.trim() === '任务'), 'actual task workspace tab')).click();
+        (await wait(() => document.querySelector('.session-header button[aria-label="成果与进度"]'), 'session results and progress')).click();
+        (await wait(() => button(document.querySelector('[role="menu"][aria-label="成果与进度"]'), '任务进度'), 'session task progress')).click();
         (await wait(() => [...document.querySelectorAll('[role="tablist"][aria-label="任务视图"] [role="tab"]')]
           .find(item => visible(item) && item.textContent.trim() === '运行'), 'actual running workspace tab')).click();
         const panel = await wait(() => { const item = document.querySelector('.subagent-panel[aria-label="子代理运行时"]');
