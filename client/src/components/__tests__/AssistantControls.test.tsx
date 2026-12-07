@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantControls } from "../AssistantControls";
 import {
-  assistantActions, assistantActivity, assistantFiles, assistantResolveAction, assistantSendFile,
+  assistantActions, assistantActivity, assistantFiles, assistantResolveAction, assistantRestoreParts, assistantSendFile,
 } from "@/lib/assistant-client";
 
 vi.mock("@/lib/assistant-client", () => ({
@@ -49,6 +49,17 @@ describe("我的助理的操作与交付物", () => {
     const request = await screen.findByRole("region", { name: "待确认的助理操作" });
     fireEvent.click(within(request).getByRole("button", { name: "确认" }));
     await waitFor(() => expect(assistantResolveAction).toHaveBeenCalledWith("assistant-chat", "ABCD0123", true));
+  });
+
+  it("取消分卷选择后安静返回交付物面板", async () => {
+    vi.mocked(assistantRestoreParts).mockResolvedValue("已取消分卷选择");
+    renderControls();
+    fireEvent.click(screen.getByRole("button", { name: "文件与交付物" }));
+    const restore = screen.getByRole("button", { name: "重组微信文件分卷" });
+    fireEvent.click(restore);
+    await waitFor(() => expect(restore).toBeEnabled());
+    expect(assistantRestoreParts).toHaveBeenCalledWith("assistant-chat");
+    expect(screen.queryByText("已取消分卷选择")).toBeNull();
   });
 
   it("结果待核验时打开原任务，用户可关闭记录", async () => {

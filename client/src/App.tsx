@@ -1,7 +1,8 @@
 import { listen as listenDesktopEvent } from "@tauri-apps/api/event";
-import { AssistantSettings } from "@/components/AssistantSettings";
+import { AssistantWelcome } from "@/components/AssistantWelcome";
 import { AssistantControls } from "@/components/AssistantControls";
 import { assistantOpen, assistantPreferences, assistantSessionScope, type AssistantPreferences, type AssistantSessionScope } from "@/lib/assistant-client";
+import { readDurable, writeDurable } from "@/lib/durable-ui-state";
 import { bindTeamProjectSession, canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, teamProjectRequest, type OpenTeamExecution, type TeamProjectSnapshot, type StartTeamWork } from "@/lib/team-project-client";
 import { projectSharingAccount } from "@/lib/project-sharing";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
@@ -192,6 +193,7 @@ const ChatView = lazy(() => import("./components/ChatView").then((module) => ({ 
 import { GroupActionsHost } from "./features/groups/GroupActions";
 const GroupChat = lazy(() => import("./features/groups/GroupChat").then(module => ({ default: module.GroupChat })));
 const SettingsPanel = lazy(() => import("./components/SettingsPanel").then((module) => ({ default: module.SettingsPanel })));
+const ASSISTANT_WELCOME_KEY = "echoagent.assistantWelcomeSeen";
 const SearchOverlay = lazy(() => import("./components/SearchOverlay").then((module) => ({ default: module.SearchOverlay })));
 const AboutDialog = lazy(() => import("./components/AboutDialog").then((module) => ({ default: module.AboutDialog })));
 const UpdateDialog = lazy(() => import("./components/UpdateDialog").then((module) => ({ default: module.UpdateDialog })));
@@ -350,6 +352,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const [assistantScopeRevision, setAssistantScopeRevision] = useState(0);
   const [assistantScopeError, setAssistantScopeError] = useState<{ sessionId: string; message: string }>();
   const [assistantFirstUse, setAssistantFirstUse] = useState(false);
+  const [assistantWelcomeSeen, setAssistantWelcomeSeen] = useState(() =>
+    readDurable<boolean>(ASSISTANT_WELCOME_KEY, false, (value): value is boolean => typeof value === "boolean"));
   const openingAssistant = useRef(false);
   useEffect(() => {
     const onPreferences = (event: Event) => {
@@ -364,6 +368,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("model");
   const [settingsModelId, setSettingsModelId] = useState<string>();
   const [settingsTarget, setSettingsTarget] = useState<SettingsDirectTarget>();
+  const [assistantSetupOpen, setAssistantSetupOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [trayAttention, setTrayAttention] = useState<{ sessionId: string; sequence: number } | null>(null);
   const [trayNewRequest, setTrayNewRequest] = useState(0);
@@ -490,10 +495,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const modalOpen = useModalPresence();
   const { confirm: confirmAutomationExit, dismiss: dismissAutomationExit, dialog: automationExitDialog } = useAppDialog();
 
-  const openSettings = useCallback((section: SettingsSectionId = "general", target?: SettingsDirectTarget) => {
+  const openSettings = useCallback((section: SettingsSectionId = "general", target?: SettingsDirectTarget, options?: { assistantSetup: boolean }) => {
     setSettingsModelId(undefined);
     setSettingsSection(section);
     setSettingsTarget(target);
+    setAssistantSetupOpen(options?.assistantSetup ?? false);
     setSearchOpen(false);
     setAboutOpen(false);
     setSettingsOpen(true);
@@ -3537,6 +3543,13 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     capabilityReturnFocus.current = null;
   }, [placeholderView, currentSessionId]);
   const viewingAssistant = !!assistantScope && !placeholderView;
+  const showAssistantWelcome = viewingAssistant && !assistantScope?.historyOnly && !scopeError
+    && assistantFirstUse && !assistantWelcomeSeen;
+  const continueAssistantSetup = () => {
+    writeDurable(ASSISTANT_WELCOME_KEY, true);
+    setAssistantWelcomeSeen(true);
+    openSettings("assistant", undefined, { assistantSetup: true });
+  };
   const openAssistant = async (localOnly?: boolean) => {
     if (openingAssistant.current) return;
     openingAssistant.current = true;
@@ -3647,7 +3660,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           <ComposerCapabilityNavigation.Provider value={openComposerCapability}>
           {/* Keep the source composer and its draft controls mounted during management. */}
           <div className="app__composer-source" hidden={Boolean(capabilityVisit)}>
-          {(!currentSessionId || placeholderView) && !(init?.ok && !initError && ["项目", "组织", "专家·技能·连接器", "项目协作", "技能", "连接器", "插件", "自动化", "知识库", "录音转写"].includes(placeholderView ?? "")) && (
+          {(!currentSessionId || placeholderView || showAssistantWelcome) && !(init?.ok && !initError && ["项目", "组织", "专家·技能·连接器", "项目协作", "技能", "连接器", "插件", "自动化", "知识库", "录音转写"].includes(placeholderView ?? "")) && (
             <header className="main-page-controls" data-tauri-drag-region>
               <SessionNavigation sidebarCollapsed={sidebarCollapsed} onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)} onNewTask={handleNewSession} />
             </header>
@@ -3705,6 +3718,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   cwd={newSessionTargetCwd}
                   onSelectWorkspace={handleSelectWorkspace}
                 />
+              ) : showAssistantWelcome ? (
+                <AssistantWelcome onContinue={continueAssistantSetup} />
               ) : currentSessionId ? (
                 <ChatView
                   taskRefreshSignal={taskRefreshSignal}
@@ -3729,9 +3744,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                         canSwitch={assistantScope.weixinConnected}
                         onSwitch={() => { void openAssistant(assistantScope.historyOnly || !assistantScope.localOnly); }}
                         onSettings={() => openSettings("assistant")}
-                        onOpenTask={id => { void handleSelectSession(id); }}>
-                        {assistantFirstUse && <details open><summary>设置助理偏好</summary><AssistantSettings firstUse /></details>}
-                      </AssistantControls>
+                        onOpenTask={id => { void handleSelectSession(id); }} />
                     )}
                     {(legacySessions.has(currentSessionId) || /^代码开发[：:]/.test(currentEntry?.title ?? "")) && (
                       <div className="conversation-continuation-feedback" role="note">
@@ -3878,6 +3891,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             initialSection={settingsSection}
             initialModelId={settingsModelId}
             initialTarget={settingsTarget}
+            assistantSetup={assistantSetupOpen && settingsSection === "assistant"}
             sessionId={currentSessionId ?? undefined}
             cwd={activeSessionCwd || newSessionTargetCwd}
             onClose={() => setSettingsOpen(false)}

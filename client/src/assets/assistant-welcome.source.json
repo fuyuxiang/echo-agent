@@ -1,0 +1,8 @@
+{
+  "asset": "assistant-welcome.webp",
+  "generatedAt": "2026-12-07",
+  "tool": "Built-in image_gen.imagegen (GPT Image)",
+  "referenceAsset": "../../public/app-icon.png",
+  "transparentBackground": true,
+  "prompt": "Generate a transparent 3D welcome illustration for EchoPilot, using the attached project app icon as the brand reference. Extract its visual idea into a new isolated sculpture: three gently curved tapered ribbons that read together as the EchoPilot E, with one small orbiting sphere near the right edge and a single delicate orbital sweep. Use the application's indigo #4F5BD5 and periwinkle #A5AEFF as the main body colors, with a restrained ice-blue rim highlight recalling the existing icon. Smooth frosted glass over satin ceramic, calm studio lighting, subtle depth and a clear silhouette at 160 pixels on white or charcoal. Center the mark in a square with generous transparent margins. The silhouette must be the three ribbons and sphere only. True alpha, no rounded-square app icon frame, no space scene, no bloom cloud, no text, no lettering outside the sculptural E, no UI."
+}

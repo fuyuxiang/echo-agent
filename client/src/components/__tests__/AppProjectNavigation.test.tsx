@@ -68,6 +68,7 @@ vi.mock("@/lib/agent-client", async (original) => ({
 import App from "@/App";
 import { ProjectsPanel } from "@/components/ProjectsPanel";
 import * as client from "@/lib/agent-client";
+import { defaultAssistantPreferences, type AssistantPreferences } from "@/lib/assistant-client";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useProjectsStore } from "@/stores/projects-store";
@@ -128,6 +129,52 @@ it("从任务历史还原助理范围，失效的共享会话保留浏览入口"
   fireEvent.click(screen.getByRole("button", { name: "打开仅桌面对话" }));
   expect(await screen.findByText("仅桌面")).toBeVisible();
   expect(invoke).toHaveBeenCalledWith("assistant_open", { localOnly: true });
+});
+
+it.each(["返回会话", "保存并进入会话"])("首次使用从欢迎页进入设置，点击「%s」后进入同一会话", async action => {
+  const session = { sessionId: "assistant-local", cwd: "/workspace/Assistant/local", title: "我的助理", currentModelId: "model-a" };
+  const scope = { localOnly: true, historyOnly: false, weixinConnected: false };
+  vi.mocked(client.agentListAllSessions).mockResolvedValue([session] as never);
+  const invokeOther = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "assistant_session_scope") return scope;
+    if (command === "assistant_open") return { ...session, ...scope };
+    if (command === "assistant_preferences") return defaultAssistantPreferences;
+    if (command === "assistant_save_preferences") {
+      const { preferences } = args as { preferences: AssistantPreferences };
+      return { ...preferences, configured: true };
+    }
+    if (command === "assistant_actions" || command === "assistant_files") return [];
+    return invokeOther?.(command, args) ?? null;
+  });
+
+  await start();
+  const openAssistant = screen.getByRole("button", { name: "打开我的助理" });
+  fireEvent.click(openAssistant);
+  const welcome = await screen.findByRole("region", { name: "认识你的 EchoPilot 助理" });
+  expect(within(welcome).getByRole("heading")).toHaveFocus();
+  expect(screen.queryByTestId("composer-state")).toBeNull();
+  expect(screen.queryByLabelText("助理怎么称呼你")).toBeNull();
+  fireEvent.click(within(welcome).getByRole("button", { name: "继续" }));
+
+  const settings = await screen.findByRole("dialog", { name: "设置" });
+  const nickname = await within(settings).findByLabelText("助理怎么称呼你");
+  if (action === "保存并进入会话") fireEvent.change(nickname, { target: { value: "小鱼" } });
+  fireEvent.click(within(settings).getByRole("button", { name: action }));
+  await waitFor(() => expect(settings).not.toBeInTheDocument());
+  expect(screen.getByTestId("composer-state")).toHaveTextContent("可编辑");
+  expect(useSessionsStore.getState().currentSessionId).toBe(session.sessionId);
+  if (action === "保存并进入会话") {
+    expect(invoke).toHaveBeenCalledWith("assistant_save_preferences", { preferences: { ...defaultAssistantPreferences, nickname: "小鱼" } });
+  } else {
+    expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "assistant_save_preferences")).toBe(false);
+  }
+
+  fireEvent.click(screen.getByRole("button", { name: "返回首页" }));
+  await screen.findByText("首页");
+  fireEvent.click(openAssistant);
+  expect(await screen.findByText("已进入会话")).toBeVisible();
+  expect(screen.queryByRole("region", { name: "认识你的 EchoPilot 助理" })).toBeNull();
 });
 
 it("把项目页面的实际位置传到侧栏，离开页面后清理选中位置", async () => {

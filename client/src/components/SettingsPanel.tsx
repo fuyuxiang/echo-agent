@@ -123,6 +123,7 @@ export function SettingsPanel({
   initialSection = "general",
   initialModelId,
   initialTarget,
+  assistantSetup = false,
   onRestoreSession,
   sessionHistory,
   onDeleteSession,
@@ -144,6 +145,7 @@ export function SettingsPanel({
   initialSection?: SettingsSectionId;
   initialModelId?: string;
   initialTarget?: SettingsDirectTarget;
+  assistantSetup?: boolean;
   sessionHistory?: SessionHistoryControls;
   onRestoreSession?: (sessionId: string, archived: boolean, cwd?: string) => Promise<void>;
   onDeleteSession?: (sessionId: string, cwd?: string) => Promise<void>;
@@ -217,9 +219,11 @@ export function SettingsPanel({
     });
   };
   const requestClose = () => confirmLeave(onClose);
-  const modalRef = useModalFocus<HTMLDivElement>(open, requestClose, undefined, () => initialTarget
-    ? document.querySelector<HTMLElement>(`[data-settings-return-focus="${initialTarget}"]`)
-    : null);
+  const modalRef = useModalFocus<HTMLDivElement>(open, requestClose, undefined, () => {
+    if (assistantSetup) return document.querySelector<HTMLElement>(".chatview .echo-composer__input")
+      ?? document.querySelector<HTMLElement>('.sidebar__nav-item[aria-label="我的助理"]');
+    return initialTarget ? document.querySelector<HTMLElement>(`[data-settings-return-focus="${initialTarget}"]`) : null;
+  });
   const archivedCount = useSessionsStore((state) => state.independent
     .filter((session) => session.archived && !session.hidden).length);
 
@@ -417,7 +421,13 @@ export function SettingsPanel({
               ) : active === "cloud-storage" ? (
                 <SettingsSection title="云存储" desc="连接 WebDAV 浏览和传输文件，仅在手动操作时上传本地资料。"><CloudStoragePanel onToast={onToast} onUnsavedChange={setCloudDirty} /></SettingsSection>
               ) : active === "assistant" ? (
-                <SettingsSection title="我的助理" desc="这些偏好同时适用于桌面和微信。"><AssistantSettings /></SettingsSection>
+                <SettingsSection className="settings-section--preferences" title="我的助理" desc="这些偏好同时适用于桌面和微信。" actions={assistantSetup && (
+                  <Button size="compact" variant="ghost" onClick={requestClose}>
+                    <ArrowLeft size={14} aria-hidden="true" />返回会话
+                  </Button>
+                )}>
+                  <AssistantSettings firstUse={assistantSetup} onSaved={assistantSetup ? onClose : undefined} />
+                </SettingsSection>
               ) : active === "general" ? (
                 <GeneralSettingsPanel />
               ) : active === "shortcuts" ? (

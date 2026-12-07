@@ -52,10 +52,35 @@ try {
       await setting.waitFor({ state: "visible" });
       if (target === "assistant-personalization") {
         const name = setting.getByRole("textbox", {name: "助理名称"});
+        const style = setting.getByRole("combobox", { name: "回复风格" });
+        const desktop = setting.getByRole("switch", { name: "桌面提醒" });
+        const weixin = setting.getByRole("switch", { name: "微信提醒" });
+        const quietStart = setting.getByLabel("免打扰开始");
+        const quietEnd = setting.getByLabel("免打扰结束");
+        await setting.getByRole("heading", { name: "对话偏好" }).waitFor();
+        await setting.getByRole("heading", { name: "关注任务时的提醒" }).waitFor();
         await name.fill("晨报助理");
+        await style.press("ArrowDown");
+        const styles = page.getByRole("listbox", { name: "回复风格" });
+        await styles.waitFor();
+        await style.press("Escape");
+        await styles.waitFor({ state: "hidden" });
+        assert(await style.isVisible(), "Closing the style picker must leave settings open");
+        await style.press("ArrowDown");
+        await style.press("End");
+        await style.press("Enter");
+        await desktop.press("Space");
+        await weixin.locator("..").locator(".sk-toggle-track").click();
+        await quietStart.fill("22:30");
+        await quietEnd.fill("07:00");
         await setting.getByRole("button", {name: "保存"}).click();
         await setting.getByRole("status").filter({hasText: "偏好已保存"}).waitFor();
         assert.equal(await name.inputValue(), "晨报助理");
+        assert.equal(await style.inputValue(), "detailed");
+        assert.equal(await desktop.isChecked(), false);
+        assert.equal(await weixin.isChecked(), false);
+        assert.equal(await quietStart.inputValue(), "22:30");
+        assert.equal(await quietEnd.inputValue(), "07:00");
         assert.equal(await setting.getByText(/任务推荐|后续推荐/).count(), 0);
       }
       if (target === "usage-limits") assert(await setting.getByRole("spinbutton", { name: "Token 上限" }).isVisible());

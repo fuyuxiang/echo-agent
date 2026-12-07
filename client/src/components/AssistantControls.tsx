@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
+import { FolderOpen, History, Settings2 } from "lucide-react";
 import {
   assistantActions, assistantActivity, assistantFiles, assistantResolveAction, assistantSendFile, assistantPickAndSend, assistantRestoreParts, assistantOpenFile,
   type AssistantAction, type AssistantActivity, type AssistantFile,
@@ -7,7 +8,7 @@ import { flushProjectPersistence } from "@/stores/projects-store";
 import { friendlyError } from "@/lib/error-format";
 import { Button } from "./Button";
 
-export function AssistantControls({ sessionId, refresh, localOnly, historyOnly, canSwitch, onSwitch, onSettings, onOpenTask, children }: {
+export function AssistantControls({ sessionId, refresh, localOnly, historyOnly, canSwitch, onSwitch, onSettings, onOpenTask }: {
   sessionId: string;
   refresh: number;
   localOnly: boolean;
@@ -16,12 +17,12 @@ export function AssistantControls({ sessionId, refresh, localOnly, historyOnly, 
   onSwitch: () => void;
   onSettings: () => void;
   onOpenTask: (sessionId: string) => void;
-  children?: ReactNode;
 }) {
   const [actions, setActions] = useState<AssistantAction[]>([]);
   const [files, setFiles] = useState<AssistantFile[]>([]);
   const [activity, setActivity] = useState<AssistantActivity[]>([]);
   const [showActivity, setShowActivity] = useState(false);
+  const [showFiles, setShowFiles] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [hint, setHint] = useState("");
   const [changed, setChanged] = useState(0);
@@ -51,8 +52,10 @@ export function AssistantControls({ sessionId, refresh, localOnly, historyOnly, 
 
   async function act(key: string, run: () => Promise<string>) {
     setBusy(key);
+    setHint("");
     try {
-      setHint(await run());
+      const message = await run();
+      if (message !== "已取消文件选择" && message !== "已取消分卷选择") setHint(message);
     } catch (error) {
       setHint(friendlyError(error));
     } finally {
@@ -64,12 +67,17 @@ export function AssistantControls({ sessionId, refresh, localOnly, historyOnly, 
   return (
     <div className="assistant-controls">
       <div className="assistant-controls__toolbar">
-        <span>{historyOnly ? "历史记录" : localOnly ? "仅桌面" : "微信共用"}</span>
-        {(canSwitch || historyOnly) && <Button type="button" onClick={onSwitch}>{localOnly && !historyOnly ? "打开微信共用对话" : "打开仅桌面对话"}</Button>}
-        <Button type="button" onClick={onSettings}>助理设置</Button>
-        <Button type="button" aria-expanded={showActivity} onClick={() => setShowActivity(value => !value)}>活动记录</Button>
+        <span className="assistant-controls__scope">{historyOnly ? "历史记录" : localOnly ? "仅桌面" : "微信共用"}</span>
+        {(canSwitch || historyOnly) && <Button variant="ghost" size="compact" onClick={onSwitch}>{localOnly && !historyOnly ? "打开微信共用对话" : "打开仅桌面对话"}</Button>}
+        {!historyOnly && <Button variant="ghost" size="compact" aria-expanded={showFiles} onClick={() => setShowFiles(value => !value)}>
+          <FolderOpen size={15} aria-hidden="true" />文件与交付物{files.length > 0 && `（${files.length}）`}
+        </Button>}
+        <Button variant="ghost" size="compact" aria-expanded={showActivity} onClick={() => setShowActivity(value => !value)}>
+          <History size={15} aria-hidden="true" />活动记录
+        </Button>
+        <Button variant="ghost" size="compact" onClick={onSettings}><Settings2 size={15} aria-hidden="true" />助理设置</Button>
       </div>
-      {historyOnly ? <p role="status">此对话的授权范围已变化。你可以在这里查看记录。</p> : children}
+      {historyOnly && <p role="status">此对话的授权范围已变化。你可以在这里查看记录。</p>}
       {actions.map(action => <section key={action.id} className="assistant-controls__item" aria-label="待确认的助理操作">
         <div><strong>{action.title}</strong><p>{action.detail}</p>
           {action.status === "unknown" && <p>上次执行结果待核验，请先查看原任务及成果。</p>}
@@ -84,8 +92,7 @@ export function AssistantControls({ sessionId, refresh, localOnly, historyOnly, 
           {action.status === "unknown" ? "核对后关闭" : action.status === "ready" ? "取消提交" : "拒绝"}
         </Button>}
       </section>)}
-      {!historyOnly && <details>
-        <summary>文件与交付物{files.length > 0 && `（${files.length}）`}</summary>
+      {!historyOnly && showFiles && <div className="assistant-controls__files">
         <div className="assistant-controls__toolbar">
         {canSwitch && <Button type="button" disabled={!!busy} onClick={() => void act("pick-files", assistantPickAndSend)}>选文件发到微信</Button>}
         <Button type="button" disabled={!!busy} onClick={() => void act("restore-parts", () => assistantRestoreParts(sessionId))}>重组微信文件分卷</Button>
@@ -105,7 +112,7 @@ export function AssistantControls({ sessionId, refresh, localOnly, historyOnly, 
               : `录音已拆成 ${parts} 段并加入微信发送队列`;
           })}>{file.size > 20 * 1024 * 1024 ? (file.name.toLowerCase().endsWith(".wav") ? "分段发到微信" : "分卷发到微信") : "发送到微信"}</Button>}
         </div>)}
-      </details>}
+      </div>}
       {showActivity && <div className="assistant-controls__activity">
         {activity.length ? activity.map((entry, index) => <div key={entry.at + index} className="assistant-controls__item">
           <span>{entry.title} · {entry.status}</span>

@@ -9,7 +9,7 @@ const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-settings-controls-"
 const server = await createUiReviewServer(0);
 const base = `http://127.0.0.1:${server.httpServer.address().port}`;
 const evidence = [];
-const surfaces = ["model", "notify-channels", "agent-mail", "weixin-unconnected", "weixin-connected", "general", "personalize", "shortcuts", "memory", "personal-memory", "agent-settings", "usage", "cloud-storage", "data", "archived", "security", "help"];
+const surfaces = ["model", "notify-channels", "agent-mail", "weixin-unconnected", "weixin-connected", "general", "assistant", "personalize", "shortcuts", "memory", "personal-memory", "agent-settings", "usage", "cloud-storage", "data", "archived", "security", "help"];
 const variants = [[1440,1000,"light",13], [1440,1000,"dark",13], [1024,680,"light",18], [1024,680,"dark",18]];
 let browser;
 async function inspect(page, context) {
@@ -103,11 +103,11 @@ try {
       await page.locator(".settings-modal").waitFor();
       assert(Math.abs(await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize)) - 16*font/13) < .01,`${surface}: requested reading size was reset`);
       await inspect(page,{surface,width,height,theme,font});
-      if(width===1440 && ["model","agent-mail","weixin-unconnected","notify-channels","general","personalize","memory","usage","data","security","help","agent-settings","weixin-connected","cloud-storage"].includes(surface)) {
+      if(width===1440 && ["model","agent-mail","weixin-unconnected","notify-channels","general","assistant","personalize","memory","usage","data","security","help","agent-settings","weixin-connected","cloud-storage"].includes(surface)) {
         await page.evaluate(() => document.activeElement?.blur());
         await page.screenshot({path:join(output,`${surface}-${theme}.png`)});
       }
-      if (width === 1024 && ["general", "usage", "security"].includes(surface)) await page.screenshot({path:join(output,`${surface}-${theme}-1024.png`)});
+      if (width === 1024 && ["general", "assistant", "usage", "security"].includes(surface)) await page.screenshot({path:join(output,`${surface}-${theme}-1024.png`)});
       if (surface === "cloud-storage") {
         await page.getByRole("combobox", { name: "选择云存储源" }).selectOption("review-dav");
         await page.getByText("浏览云端文件", { exact: true }).waitFor();
