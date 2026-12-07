@@ -87,6 +87,50 @@ describe("Composer continuous voice input", () => {
     expect(rounds).toHaveLength(0);
   });
 
+  it("starts a hold-to-talk dictation while the task input is not focused", () => {
+    const rounds = dictation();
+    render(<Composer {...props} />);
+    const alt = { key: "Alt", code: "AltLeft", altKey: true };
+    fireEvent.keyDown(document.body, alt);
+    act(() => vi.advanceTimersByTime(350));
+    expect(rounds).toHaveLength(1);
+    // 落点必须可见:任务输入框接管焦点,用户能看到识别文字写在哪里。
+    expect(input()).toHaveFocus();
+    expect(microphone()).toHaveAttribute("aria-pressed", "true");
+    act(() => rounds[0].onresult?.(result("在输入框外说的话")));
+    expect(input()).toHaveValue("在输入框外说的话");
+    fireEvent.keyUp(document.body, { ...alt, altKey: false });
+    expect(rounds[0].stop).toHaveBeenCalledOnce();
+    expect(props.onSend).not.toHaveBeenCalled();
+  });
+
+  it("does not take the keyboard away from another text field", () => {
+    const rounds = dictation();
+    render(<><input aria-label="其它输入框" /><Composer {...props} /></>);
+    const other = screen.getByLabelText("其它输入框");
+    other.focus();
+    const alt = { key: "Alt", code: "AltLeft", altKey: true };
+    fireEvent.keyDown(other, alt);
+    act(() => vi.advanceTimersByTime(600));
+    expect(rounds).toHaveLength(0);
+    expect(other).toHaveFocus();
+  });
+
+  it("does not start dictation behind an open dialog or a blocked task input", () => {
+    const rounds = dictation();
+    const { unmount } = render(<><div role="dialog" aria-label="弹窗" /><Composer {...props} /></>);
+    const alt = { key: "Alt", code: "AltLeft", altKey: true };
+    fireEvent.keyDown(document.body, alt);
+    act(() => vi.advanceTimersByTime(600));
+    expect(rounds).toHaveLength(0);
+    unmount();
+
+    render(<Composer {...props} awaitingQuestion />);
+    fireEvent.keyDown(document.body, alt);
+    act(() => vi.advanceTimersByTime(600));
+    expect(rounds).toHaveLength(0);
+  });
+
   it("preserves manual edits after release even when final recognition arrives later", () => {
     const rounds = dictation();
     render(<Composer {...props} />);

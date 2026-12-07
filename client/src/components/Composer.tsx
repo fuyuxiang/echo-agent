@@ -111,6 +111,15 @@ function discardUnsentAttachments(paths: string[]) {
   }
 }
 
+/** 焦点是否落在可编辑控件上:这类控件拥有键盘时不应被语音手势抢占。 */
+function isTextEntryElement(node: Element | null): boolean {
+  if (!node) return false;
+  const element = node as HTMLElement;
+  if (element.isContentEditable) return true;
+  const tag = element.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
 /**
  * Home, session and project tasks share a toolbar with optional execution settings.
  * showDisclaimer 时卡片下方渲染免责声明行。
@@ -555,11 +564,18 @@ export function Composer({
   const recognitionRef = useRef<AsrStop | null>(null);
   const voiceBinding = useShortcut("voice");
   const heldVoice = useRef<HeldVoice | null>(null);
-  const releaseHeldVoice = () => {
+  /** 取消尚未开始的长按:等待阈值期间手势被打断(例如输入框失焦)。 */
+  const cancelHeldVoice = () => {
     const held = heldVoice.current;
     if (!held) return;
     heldVoice.current = null;
     window.clearTimeout(held.timer);
+  };
+  /** 结束长按手势:取消等待,并停止已经开始的录音。 */
+  const releaseHeldVoice = () => {
+    const held = heldVoice.current;
+    if (!held) return;
+    cancelHeldVoice();
     if (held.stop && held.stop === recognitionRef.current) held.stop();
   };
   const voiceSessionRef = useRef(0);
@@ -779,6 +795,87 @@ export function Composer({
       }
     }
   };
+
+  // 语音输入是当前任务输入框的能力,落点就是这个草稿。键盘手势与麦克风按钮
+  // 因此共用一套语义:不要求输入框先获得焦点,识别文字一律写进这个草稿。
+  const voiceReadyRef = useRef(false);
+  voiceReadyRef.current = apiReady && !awaitingQuestion && !disabled && !draftOnly;
+  const toggleVoiceRef = useRef(toggleVoice);
+  toggleVoiceRef.current = toggleVoice;
+
+  /** 手势归属:焦点在本输入框内,或焦点不在任何输入域时由本输入框接管;
+   *  焦点在别的输入域(全局搜索、设置项)时不抢占,也不吞掉按键。 */
+  const ownsVoiceGesture = () => {
+    const root = composerRef.current;
+    // 隐藏的输入框(例如首页正在创建任务)不接管手势,否则文字会写进看不见的地方。
+    if (!root || root.closest("[hidden]")) return false;
+    const active = document.activeElement;
+    if (!active) return true;
+    if (root.contains(active)) return true;
+    return !isTextEntryElement(active);
+  };
+
+  /** 手势从输入框外触发时把焦点交给任务输入框,让用户看到识别文字写到哪里。 */
+  const focusComposerForDictation = () => {
+    const input = ref.current;
+    if (!input || input.disabled) return;
+    if (document.activeElement === input) return;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(input.value.length, input.value.length);
+  };
+
+  useEffect(() => {
+    // 捕获阶段处理:语音手势优先于输入框自身的 Enter/换行等快捷键,
+    // 与之前「语音先于换行判定」的顺序保持一致。
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!voiceReadyRef.current) return;
+      if (event.isComposing || event.keyCode === 229 || composingRef.current) return;
+      if (isGlobalShortcutBlocked()) return;
+      if (!ownsVoiceGesture()) return;
+      if (voiceBinding === "Alt" && isSoloAlt(event)) {
+        event.preventDefault();
+        // 按住超过阈值才开始听写,松开结束;期间按下其它键视为手势中断。
+        if (event.repeat || heldVoice.current || recognitionRef.current) return;
+        const held: HeldVoice = { code: event.code };
+        heldVoice.current = held;
+        held.timer = window.setTimeout(() => {
+          if (heldVoice.current !== held) return;
+          if (!voiceReadyRef.current || isGlobalShortcutBlocked()
+            || recognitionRef.current || composingRef.current) {
+            // 手势没能开始听写:清掉这次按住,避免下一次长按被误判为「已在按住」。
+            cancelHeldVoice();
+            return;
+          }
+          focusComposerForDictation();
+          toggleVoiceRef.current();
+          held.stop = recognitionRef.current ?? undefined;
+        }, VOICE_HOLD_DELAY_MS);
+        return;
+      }
+      releaseHeldVoice();
+      if (matchesShortcut("voice", event)) {
+        event.preventDefault();
+        if (!event.repeat) {
+          focusComposerForDictation();
+          toggleVoiceRef.current();
+        }
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      const held = heldVoice.current;
+      if (!held) return;
+      if (event.code ? event.code === held.code : event.key === "Alt") {
+        event.preventDefault();
+        releaseHeldVoice();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+    };
+  }, [voiceBinding]);
 
   useEffect(() => {
     if (!apiReady || awaitingQuestion || disabled || draftOnly) {
@@ -1430,7 +1527,8 @@ export function Composer({
           onFocus={() => setMentionInputFocused(true)}
           onBlur={() => {
             setMentionInputFocused(false);
-            releaseHeldVoice();
+            // 失焦只打断「还没开始」的长按;已经开始的录音由松开 Alt 结束。
+            cancelHeldVoice();
             composingRef.current = false;
             setComposing(false);
           }}
@@ -1438,11 +1536,6 @@ export function Composer({
             setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? cursorPos)
           }
           onKeyUp={(e) => {
-            const held = heldVoice.current;
-            if (held && (e.code ? e.code === held.code : e.key === "Alt")) {
-              e.preventDefault();
-              releaseHeldVoice();
-            }
             setCursorPos(e.currentTarget.selectionStart ?? cursorPos);
           }}
           onKeyDown={(e) => {
@@ -1452,28 +1545,6 @@ export function Composer({
             if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
             if (draftOnly) return;
             const key = e.nativeEvent;
-            const voiceReady = apiReady && !awaitingQuestion && !disabled && !isGlobalShortcutBlocked();
-            if (voiceReady && voiceBinding === "Alt" && isSoloAlt(key)) {
-              e.preventDefault();
-              if (!e.repeat && !heldVoice.current && !recognitionRef.current) {
-                const input = e.currentTarget;
-                const held: HeldVoice = { code: e.code };
-                heldVoice.current = held;
-                held.timer = window.setTimeout(() => {
-                  if (heldVoice.current !== held || document.activeElement !== input || isGlobalShortcutBlocked()) return;
-                  if (recognitionRef.current || composingRef.current) return;
-                  toggleVoice();
-                  held.stop = recognitionRef.current ?? undefined;
-                }, VOICE_HOLD_DELAY_MS);
-              }
-              return;
-            }
-            releaseHeldVoice();
-            if (voiceReady && matchesShortcut("voice", key)) {
-              e.preventDefault();
-              if (!e.repeat) toggleVoice();
-              return;
-            }
             if (visiblePrediction && e.key === "Escape") {
               e.preventDefault();
               dismissPrediction();
