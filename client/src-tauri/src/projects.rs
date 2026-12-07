@@ -1016,7 +1016,7 @@ fn build_automation_context(
 
 #[tauri::command]
 pub fn projects_save(
-    projects: Vec<Value>,
+    mut projects: Vec<Value>,
     detached_session_id: Option<String>,
     removed_project_ids: Option<Vec<String>>,
 ) -> Result<(), String> {
@@ -1039,6 +1039,7 @@ pub fn projects_save(
             crate::paths::write_private_file(&project_removals_dir().join(id), b"")?;
         }
     }
+    merge_unseen_assistant_conversations(&previous, &mut projects, detached_session_id.as_deref());
     let next = project_memberships(&projects);
     let retired: HashSet<String> = project_memberships(&previous)
         .into_iter()
@@ -1056,6 +1057,51 @@ pub fn projects_save(
     }
     finish_project_removals(&crate::paths::echo_agent_home_dir(), &projects);
     Ok(())
+}
+
+/// Keep a newly linked task while the renderer is saving a snapshot taken
+/// before that link. A snapshot containing the row acknowledges the update.
+fn merge_unseen_assistant_conversations(
+    previous: &[Value],
+    projects: &mut [Value],
+    detached: Option<&str>,
+) {
+    let memberships = project_memberships(projects);
+    let mut unseen = HashMap::<&str, Vec<Value>>::new();
+    for project in previous {
+        let (Some(owner), Some(rows)) =
+            (project["id"].as_str(), project["conversations"].as_array())
+        else {
+            continue;
+        };
+        unseen.entry(owner).or_default().extend(
+            rows.iter()
+                .filter(|row| {
+                    row["sessionId"].as_str().is_some_and(|session| {
+                        row["assistantLinkPendingSync"].as_bool() == Some(true)
+                            && Some(session) != detached
+                            && !memberships.contains_key(session)
+                    })
+                })
+                .cloned(),
+        );
+    }
+    for project in projects {
+        let incoming = project["id"]
+            .as_str()
+            .and_then(|id| unseen.remove(id))
+            .unwrap_or_default();
+        if let Some(rows) = project["conversations"].as_array_mut() {
+            for row in rows.iter_mut() {
+                if let Some(object) = row.as_object_mut() {
+                    object.remove("assistantLinkPendingSync");
+                }
+            }
+            rows.splice(0..0, incoming);
+        } else if !incoming.is_empty() {
+            project["conversations"] = Value::Array(incoming);
+        }
+    }
 }
 
 /// Grant only selected, catalogued project files. Sharing uses import-size
@@ -1318,6 +1364,50 @@ fn remove_project_directory(data_home: &Path, project_id: &str) -> Result<(), St
         .map_err(|error| format!("删除项目资产副本失败：{error}"))
 }
 
+/// Atomically link an independent task without replacing the renderer's whole
+/// project catalogue or touching the task's bound filesystem workspace.
+pub(crate) fn attach_independent_session(
+    project_id: &str,
+    task: &crate::sessions::SessionSummary,
+) -> Result<(), String> {
+    validate_project_id(project_id)?;
+    let _guard = access().lock().map_err(|_| "项目存储锁已损坏")?;
+    let path = store_path();
+    let mut projects = read_from(&path)?;
+    let metadata = crate::meta::read_state();
+    let memberships = project_memberships(&projects);
+    if project_id_for_session(
+        &projects,
+        &memberships,
+        &metadata.session_projects,
+        &task.session_id,
+    )?
+    .is_some()
+        || task.hidden
+        || task.archived == Some(true)
+    {
+        return Err("只能移入独立且未归档的任务".into());
+    }
+    let project = projects
+        .iter_mut()
+        .find(|row| row["id"].as_str() == Some(project_id))
+        .ok_or("目标项目不存在")?;
+    let object = project.as_object_mut().ok_or("目标项目记录无效")?;
+    let conversations = object
+        .entry("conversations")
+        .or_insert_with(|| serde_json::json!([]))
+        .as_array_mut()
+        .ok_or("项目会话记录无效")?;
+    conversations.insert(
+        0,
+        serde_json::json!({"sessionId":task.session_id,"title":task.title,
+        "createdAt":chrono::Utc::now().to_rfc3339(),"modelId":task.current_model_id,
+        "archived":false,"pendingProjectContext":true,"assistantLinkPendingSync":true}),
+    );
+    validate(&projects)?;
+    write_to(&path, &projects)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1325,6 +1415,23 @@ mod tests {
         validate_selected_assets, write_to, MAX_BYTES,
     };
     use serde_json::json;
+
+    #[test]
+    fn a_stale_project_snapshot_preserves_an_unseen_assistant_link() {
+        let previous = [json!({"id":"p", "name":"Project", "conversations":[
+            {"sessionId":"new-task", "assistantLinkPendingSync":true}
+        ]})];
+        let stale = json!({"id":"p", "name":"Edited project", "conversations":[]});
+        let mut editor = [stale.clone()];
+        super::merge_unseen_assistant_conversations(&previous, &mut editor, None);
+        assert_eq!(editor[0]["name"], "Edited project");
+        assert_eq!(editor[0]["conversations"][0]["sessionId"], "new-task");
+        super::merge_unseen_assistant_conversations(&previous, &mut editor, None);
+        assert!(editor[0]["conversations"][0]["assistantLinkPendingSync"].is_null());
+        let mut detached = [stale];
+        super::merge_unseen_assistant_conversations(&previous, &mut detached, Some("new-task"));
+        assert_eq!(detached[0]["conversations"], json!([]));
+    }
 
     #[test]
     fn project_directory_cleanup_waits_for_the_durable_removal() {

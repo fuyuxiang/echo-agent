@@ -828,7 +828,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
       });
       if (!changed) return;
       set({ projects: next });
-      persist(next);
+      persist(next, sessionId);
     },
   };
 });

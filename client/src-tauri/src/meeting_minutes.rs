@@ -1409,6 +1409,28 @@ pub async fn meeting_export(
 }
 
 #[tauri::command]
+pub(crate) async fn meeting_send_weixin(
+    app: tauri::AppHandle,
+    meeting_id: String,
+) -> Result<usize, String> {
+    let record = read_meeting(&meeting_id)?;
+    if record.recorded_samples == 0 || is_job_active(&meeting_id)? {
+        return Err("请在录音保存后发送".into());
+    }
+    let _audio = audio::owned_audio_file(&meeting_id)?;
+    let path = meeting_dir(&meeting_id)?.join("recording.wav");
+    let file = crate::assistant::DeliveryFile {
+        path: path.to_string_lossy().into_owned(),
+        name: format!(
+            "{}-录音.wav",
+            crate::document_export::safe_file_title(&record.title)
+        ),
+        sha256: None,
+    };
+    crate::weixin::queue_desktop_file(&app, "", &file, false).await
+}
+
+#[tauri::command]
 pub fn meeting_delete(meeting_id: String) -> Result<(), String> {
     if is_job_active(&meeting_id)? {
         return Err("会议正在处理中，暂时不能删除".into());

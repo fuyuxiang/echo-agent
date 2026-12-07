@@ -47,6 +47,16 @@ describe("WeixinChannelPanel", () => {
     return timers.mock.calls.find(([, delay]) => delay === 10_000)![0] as () => void;
   }
 
+  it("在首次微信消息到达前提示怎样接收桌面附件", async () => {
+    backend.status.mockResolvedValueOnce({ ...connectedStatus, contextReady: false, pendingReplies: 1 });
+    render(<WeixinChannelPanel />);
+    expect(await screen.findByText(/请先在微信给 ClawBot 发一条消息/)).toBeInTheDocument();
+    expect(screen.getByText("1 条消息或附件等待发送。")).toBeInTheDocument();
+    backend.status.mockResolvedValueOnce({ ...connectedStatus, contextReady: true });
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(screen.queryByText(/请先在微信给 ClawBot 发一条消息/)).toBeNull());
+  });
+
   it("解除绑定后忽略旧轮询响应", async () => {
     let resolvePoll!: (status: typeof connectedStatus) => void;
     const pending = new Promise<typeof connectedStatus>(resolve => { resolvePoll = resolve; });

@@ -235,7 +235,18 @@ async fn handle_post(
             "serverInfo": { "name": MCP_SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
         }),
         "ping" => json!({}),
-        "tools/list" => office_tools(),
+        "tools/list" => {
+            let mut tools = office_tools();
+            if crate::assistant::is_assistant_session(&session_id)
+                || crate::meta::session_workspace(&session_id)
+                    .is_some_and(|cwd| crate::assistant::is_workspace(&cwd))
+            {
+                if let Some(list) = tools.get_mut("tools").and_then(Value::as_array_mut) {
+                    list.extend(crate::assistant::tools());
+                }
+            }
+            tools
+        }
         "tools/call" => match call_tool(&state.app, &session_id, &request.params).await {
             Ok(receipt) => json!({ "content": [{ "type": "text", "text": receipt.to_string() }] }),
             Err(error) => {
@@ -249,6 +260,15 @@ async fn handle_post(
 
 async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<Value, String> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    if name.starts_with("assistant_") {
+        return crate::assistant::call_tool(
+            app,
+            session_id,
+            name,
+            params.get("arguments").unwrap_or(&Value::Null),
+        )
+        .await;
+    }
     if name == "office_check_invoice_amounts" {
         let args = params.get("arguments").cloned().ok_or("缺少金额参数")?;
         return invoice_amounts::check(args);
@@ -400,6 +420,7 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
         key.as_deref().map(|k| (k, digest.as_str())),
     )
     .await?;
+    crate::assistant::office_result(app, session_id, &receipt);
     serde_json::to_value(receipt).map_err(|error| error.to_string())
 }
 

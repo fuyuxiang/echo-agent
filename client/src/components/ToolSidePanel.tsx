@@ -1,3 +1,4 @@
+import { assistantSendArtifact } from "@/lib/assistant-client";
 import { MAX_ZIP_INPUT_BYTES } from "@/lib/zip-reader";
 import { artifactFileKey } from "@/lib/artifact-file-key";
 /** One session-scoped container for resources, runtime details and tool inspection.
@@ -659,6 +660,7 @@ function MainContent({
   onOpenOs: (path: string) => Promise<boolean>;
   onToast?: (msg: string) => void;
 }) {
+  const [sendingArtifact, setSendingArtifact] = useState(false);
   if (view === "fileTree") {
     const path = selectedFilePath ?? null;
     if (!path) {
@@ -701,6 +703,15 @@ function MainContent({
           >
             查看关联工具
           </button>
+        )}
+        {a?.status === "completed" && sessionId && (
+          <button type="button" className="tool-side-panel__link" disabled={sendingArtifact} onClick={() => {
+            setSendingArtifact(true);
+            void assistantSendArtifact(sessionId, path).then(
+              parts => onToast?.(parts > 1 ? `文件已拆分为 ${parts} 个附件并加入微信发送队列` : "文件已加入微信发送队列"),
+              error => onToast?.(`发送到微信失败：${errorMessage(error)}`),
+            ).finally(() => setSendingArtifact(false));
+          }}>{sendingArtifact ? "正在准备发送…" : "发送到微信"}</button>
         )}
         <ArtifactFilePreview active={active} key={`${sessionId}:${path}`} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled} onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} path={path} cwd={cwd} sessionId={sessionId}
           artifact={artifacts.find(item => artifactFileKey(item.path, cwd) === artifactFileKey(path, cwd))} onToast={onToast} onOpenOs={() => onOpenOs(path)} />

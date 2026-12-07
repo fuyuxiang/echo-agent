@@ -871,6 +871,7 @@ pub async fn agent_init(
     // previous process. Reconcile volatile persisted badges before exposing
     // the catalog; a renderer reload that reuses the live Runtime returned
     // above and deliberately keeps its in-flight states.
+    crate::assistant::clear_running();
     if let Err(error) = crate::meta::mark_transient_statuses_stopped() {
         tracing::warn!(%error, "failed to reconcile persisted session lifecycle states");
     }
@@ -1174,6 +1175,34 @@ pub async fn agent_new_session(
     expert: Option<crate::agents_store::ExpertSelection>,
     project_id: Option<String>,
 ) -> Result<String, String> {
+    agent_new_session_with_reservation(
+        app,
+        state,
+        cwd,
+        model_id,
+        permission_mode,
+        expected_permission_mode,
+        expert,
+        project_id,
+        None,
+        |_| Ok(()),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn agent_new_session_with_reservation(
+    app: tauri::AppHandle,
+    state: State<'_, HarnessState>,
+    cwd: String,
+    model_id: Option<String>,
+    permission_mode: Option<String>,
+    expected_permission_mode: Option<String>,
+    expert: Option<crate::agents_store::ExpertSelection>,
+    project_id: Option<String>,
+    operation_id: Option<String>,
+    reserve: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<String, String> {
     crate::harness::policy::require_feature("sessions")?;
     crate::org::enforce_skill_lease();
     if let Some(project_id) = project_id.as_deref() {
@@ -1226,6 +1255,7 @@ pub async fn agent_new_session(
         .ok_or("agent not initialized")?;
 
     let key = SessionCreationKey {
+        operation_id,
         cwd,
         project_id,
         profile_key,
@@ -1234,6 +1264,7 @@ pub async fn agent_new_session(
     };
     if let Some(session_id) = reclaim_created_session(&state, &tx, &key)? {
         tracing::info!(%session_id, "adopting an unacknowledged session");
+        reserve(&session_id)?;
         return Ok(session_id);
     }
     request_new_session(
@@ -1243,6 +1274,7 @@ pub async fn agent_new_session(
         &key,
         profile,
         expert.as_ref().map(|expert| expert.raw.as_str()),
+        reserve,
     )
     .await
 }
@@ -1284,12 +1316,19 @@ async fn request_new_session(
     key: &SessionCreationKey,
     profile: Option<serde_json::Value>,
     definition: Option<&str>,
+    reserve: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<String, String> {
     tracing::info!(
         model_id = key.model_id.as_deref(),
         "agent new_session command send"
     );
     let (mut creation, result_tx) = state.session_creations.join(key)?;
+    if let Err(error) = reserve(&creation.id.to_string()) {
+        if result_tx.is_some() {
+            state.session_creations.finish(key, creation.id);
+        }
+        return Err(error);
+    }
     if let Some(result_tx) = result_tx {
         let creation_id = creation.id;
         let session_id = creation_id.to_string();
@@ -1887,6 +1926,16 @@ async fn agent_send_impl(
         &session_id,
         None,
     )?;
+    let assistant_workspace = crate::assistant::is_workspace(&workspace);
+    let assistant_lock = assistant_workspace.then(|| crate::assistant::turn_lock(&session_id));
+    let _assistant_turn = assistant_lock
+        .as_ref()
+        .map(|guard| {
+            guard
+                .try_lock()
+                .map_err(|_| "助理正在处理上一条消息，请稍候")
+        })
+        .transpose()?;
     let attachments = attachments.unwrap_or_default();
     let attachments = if attachments.is_empty() {
         Vec::new()
@@ -1944,12 +1993,23 @@ async fn agent_send_impl(
     } else {
         text
     };
+    let assistant_context = if assistant_workspace {
+        crate::assistant::check_conversation_access(&app, &session_id).await?;
+        Some(crate::assistant::prompt_context(&session_id)?)
+    } else {
+        None
+    };
+    let assistant_text = assistant_context.as_ref().map(|context| format!(
+        "你是 EchoAgent 的个人助理。日常问题直接回答；查询、管理任务和交付成果时使用已授权的助理工具。创建 Office 文件使用 office_create。仅根据实际工具回执报告状态。助理偏好：{context}\n\n用户消息：{text}"
+    ));
     let project_context = crate::projects::session_prompt_context(&session_id)?;
     let mut prepared_prompt = agent_runtime::prepare_mode_prompt(
         &session_id,
-        &text,
+        assistant_text.as_deref().unwrap_or(&text),
         &attachments,
-        display_text.as_deref(),
+        display_text
+            .as_deref()
+            .or_else(|| assistant_context.as_ref().map(|_| text.as_str())),
         prompt_id.as_deref(),
         send_now,
         mode.as_deref(),
@@ -2017,8 +2077,18 @@ async fn agent_send_impl(
     }
     tracing::info!(%session_id, attachment_count = attachments.len(), send_now, "agent prompt send");
     let enqueue = || {
-        agent_runtime::enqueue_prepared_prompt(&tx, prepared_prompt)
-            .map_err(|error| error.to_string())
+        if weixin.is_some() && crate::assistant::has_live_prompt(&session_id) {
+            return Err("目标任务还有正在运行的回合，请等它结束后重试".into());
+        }
+        let response = agent_runtime::enqueue_prepared_prompt(&tx, prepared_prompt)
+            .map_err(|error| error.to_string())?;
+        if let Some(id) = admitted_prompt_id.as_deref() {
+            if weixin.is_some() {
+                crate::weixin::admit_assistant_turn(&app, &session_id, id);
+            }
+            crate::assistant::observe_admission(&session_id, id);
+        }
+        Ok(response)
     };
     let response = match registration {
         _ if withdrawn() => Err("消息已取消".into()),
@@ -2039,6 +2109,7 @@ async fn agent_send_impl(
     }
     if result.is_err() {
         if let Some(run) = prompt_id.as_deref() {
+            crate::assistant::observe_send_failure(&session_id, run);
             let _ = crate::org::record_project_run(
                 &app,
                 &session_id,
@@ -3541,6 +3612,7 @@ mod tests {
     fn orphaned_session_is_adopted_only_for_a_matching_request() {
         let state = HarnessState::default();
         let key = SessionCreationKey {
+            operation_id: None,
             cwd: "/work".into(),
             model_id: Some("model-a".into()),
             permission_mode: "auto".into(),
@@ -3628,6 +3700,7 @@ mod tests {
         let (client, _agent) = echo_agent_acp::acp_channels();
         *state.tx.lock().unwrap() = Some(client.tx.clone());
         let key = SessionCreationKey {
+            operation_id: None,
             cwd: cwd.to_string_lossy().into_owned(),
             model_id: Some("configured-model".into()),
             permission_mode: "ask".into(),

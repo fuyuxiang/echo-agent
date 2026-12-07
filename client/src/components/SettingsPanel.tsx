@@ -38,6 +38,7 @@ import { useModalFocus } from "@/lib/use-modal-focus";
 import { useAppDialog } from "./AppDialog";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { SettingsDraftContext, type SettingsDraftState } from "@/lib/settings-drafts";
+import { AssistantSettings } from "./AssistantSettings";
 import { SettingsSearch } from "./SettingsSearch";
 import { Button } from "./Button";
 import { KeyboardShortcutsPanel } from "./KeyboardShortcutsPanel";
@@ -48,6 +49,7 @@ export type SettingsSectionId =
   | "notify-channels"
   | "weixin-channel"
   | "general"
+  | "assistant"
   | "agent-settings"
   | "shortcuts"
   | "memory"
@@ -77,6 +79,7 @@ interface NavGroup {
 const NAV_GROUPS: NavGroup[] = [
   { label: "偏好", items: [
     { id: "general", label: "通用", icon: SettingsIcon },
+    { id: "assistant", label: "我的助理", icon: MessageCircle },
     { id: "shortcuts", label: "快捷键", icon: Keyboard },
     { id: "notify-channels", label: "通知", icon: Bell },
   ] },
@@ -413,6 +416,8 @@ export function SettingsPanel({
                 <SettingsSection title="微信连接" desc="在微信继续任务时，电脑需联网且 EchoAgent 正在运行。"><WeixinChannelPanel onToast={onToast} /></SettingsSection>
               ) : active === "cloud-storage" ? (
                 <SettingsSection title="云存储" desc="连接 WebDAV 浏览和传输文件，仅在手动操作时上传本地资料。"><CloudStoragePanel onToast={onToast} onUnsavedChange={setCloudDirty} /></SettingsSection>
+              ) : active === "assistant" ? (
+                <SettingsSection title="我的助理" desc="这些偏好同时适用于桌面和微信。"><AssistantSettings /></SettingsSection>
               ) : active === "general" ? (
                 <GeneralSettingsPanel />
               ) : active === "shortcuts" ? (

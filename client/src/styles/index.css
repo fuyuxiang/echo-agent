@@ -17,6 +17,7 @@
 @import "./organization-workspace.css";
 @import "./settings-controls.css";
 @import "./session-workbench.css";
+@import "./assistant.css";
 @import "./permissions.css";
 @import "./toast.css";
 @import "./task-details.css";

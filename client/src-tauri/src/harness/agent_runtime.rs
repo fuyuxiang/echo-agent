@@ -479,6 +479,9 @@ pub(crate) async fn new_desktop_session(
     );
     let meta = req.meta.get_or_insert_with(Default::default);
     meta.insert("sessionId".into(), session_id.into());
+    if crate::assistant::is_workspace(cwd) {
+        meta.insert("echoagent.assistant".into(), true.into());
+    }
     if let Some(profile) = profile {
         meta.insert("agentProfile".into(), profile.clone());
     }
@@ -627,6 +630,11 @@ async fn load_session_with_servers(
     )
     .mcp_servers(servers)
     .meta(Some(permission_mode_meta(permission_mode)));
+    if crate::assistant::is_workspace(cwd) {
+        req.meta
+            .get_or_insert_with(Default::default)
+            .insert("echoagent.assistant".into(), true.into());
+    }
     if let Some(cursor) = cursor {
         let meta = req.meta.get_or_insert_with(Default::default);
         meta.insert("cursor".into(), serde_json::json!(cursor));

@@ -1,3 +1,4 @@
+import { MessageCircle as AssistantNavIcon } from "lucide-react";
 import type { SessionHistoryControls } from "@/lib/types";
 import { useState, useCallback, useRef, useEffect, useMemo, useContext, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
@@ -566,6 +567,7 @@ function MoreDropdown({
  */
 export function Sidebar({
   onNewSession,
+  onOpenAssistant,
   onSelect,
   onNavigate,
   onOpenUnreadAutomations,
@@ -588,6 +590,7 @@ export function Sidebar({
   projectView,
 }: {
   onNewSession: () => void;
+  onOpenAssistant?: () => void;
   onSelect: (sessionId: string, cwd?: string) => void;
   onNavigate: (label: string) => void;
   onOpenUnreadAutomations?: () => void;
@@ -1325,6 +1328,12 @@ export function Sidebar({
           <EchoNewTaskIcon size={18} />
           <span>新建任务</span>
         </button>
+        {onOpenAssistant && <button type="button"
+          className={"sidebar__nav-item" + (activeNav === "我的助理" ? " sidebar__nav-item--active" : "")}
+          aria-label="我的助理" aria-current={activeNav === "我的助理" ? "page" : undefined}
+          data-tip={sidebarLayout?.collapsed ? "我的助理" : undefined} onClick={onOpenAssistant}>
+          <AssistantNavIcon size={18} aria-hidden="true" /><span>我的助理</span>
+        </button>}
         {menuLayout.primary.map(id => {
           const { label, route, icon: Icon } = SIDEBAR_MENU_ITEMS[id];
           const isActive = isSidebarMenuItemActive(id, activeNav);

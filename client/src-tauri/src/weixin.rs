@@ -13,7 +13,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::async_runtime::JoinHandle;
-use tauri::{AppHandle, Listener, Manager, State};
+use tauri::{AppHandle, Emitter, Listener, Manager, State};
 use url::Url;
 use uuid::Uuid;
 
@@ -54,6 +54,43 @@ struct Binding {
     outbound_routes: VecDeque<(String, String)>,
     outbound_pending: VecDeque<(String, String)>,
     outbox: VecDeque<OutboundText>,
+    file_outbox: VecDeque<OutboundFile>,
+    assistant_requests: Vec<AssistantRequest>,
+    assistant_notice_ids: VecDeque<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum AssistantRequest {
+    Current {
+        prompt: String,
+        session: String,
+        process: Uuid,
+    },
+    Legacy(String, String),
+}
+
+impl AssistantRequest {
+    fn prompt(&self) -> &str {
+        match self {
+            Self::Current { prompt, .. } | Self::Legacy(prompt, _) => prompt,
+        }
+    }
+
+    fn session(&self) -> &str {
+        match self {
+            Self::Current { session, .. } | Self::Legacy(_, session) => session,
+        }
+    }
+
+    fn belongs_to(&self, process_id: Uuid) -> bool {
+        matches!(self, Self::Current { process, .. } if *process == process_id)
+    }
+}
+
+fn assistant_process_id() -> Uuid {
+    static PROCESS: OnceLock<Uuid> = OnceLock::new();
+    *PROCESS.get_or_init(Uuid::now_v7)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,6 +110,7 @@ struct InboundAttempt {
     description: String,
 }
 
+#[derive(Clone)]
 pub(crate) struct PromptAuthorization {
     bot_id: String,
     user_id: String,
@@ -86,6 +124,19 @@ impl PromptAuthorization {
             user_id: binding.user_id.clone(),
             access_revision: binding.access_revision.clone(),
         }
+    }
+
+    pub(crate) fn assistant_audience(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let identity = (&self.bot_id, &self.user_id, &self.access_revision);
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&identity).expect("serializable identity"))
+        )
+    }
+
+    pub(crate) fn check_session(&self, app: &AppHandle, id: &str) -> Result<(), String> {
+        self.with_session(app, id, |_, _| Ok(()))
     }
 
     fn require_current(&self, binding: &Binding) -> Result<(), String> {
@@ -189,13 +240,104 @@ pub(crate) struct WeixinState {
     worker_generation: AtomicU64,
     worker_alive: AtomicBool,
     outbox_alive: AtomicBool,
-    output: Mutex<HashMap<String, String>>,
+    output: Mutex<HashMap<(String, String), ReplyOutput>>,
     pending: Mutex<HashMap<String, Pending>>,
     progress_at: Mutex<HashMap<String, Instant>>,
+    assistant_turns: Mutex<HashMap<String, AssistantTurn>>,
+    prompt_gates: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     last_success: Mutex<Option<SystemTime>>,
     last_error: Mutex<Option<String>>,
     outbox_error: Mutex<Option<String>>,
     paused_until: Mutex<Option<Instant>>,
+}
+
+#[derive(Default)]
+struct ReplyOutput {
+    filter: echo_agent_memory::text_utils::PublicText,
+    text: String,
+    private: bool,
+}
+
+impl ReplyOutput {
+    fn push(&mut self, text: &str, private: bool) {
+        self.private |= private;
+        if self.private {
+            self.text.clear();
+        } else if self.text.len() < 32_000 {
+            let public = self.filter.push(text);
+            let end = public.floor_char_boundary((32_000 - self.text.len()).min(public.len()));
+            self.text.push_str(&public[..end]);
+        }
+    }
+
+    fn finish(mut self) -> Option<String> {
+        if self.private {
+            return None;
+        }
+        self.text.push_str(&self.filter.finish());
+        (!self.text.trim().is_empty()).then_some(self.text)
+    }
+}
+
+struct AssistantTurn {
+    prompt_id: String,
+    authorization: PromptAuthorization,
+    admitted: bool,
+    files: Vec<crate::assistant::DeliveryFile>,
+    _completion: tokio::sync::oneshot::Sender<()>,
+}
+
+pub(crate) fn assistant_audience() -> Result<Option<String>, String> {
+    Ok(load_binding()?
+        .map(|binding| PromptAuthorization::from_binding(&binding).assistant_audience()))
+}
+
+pub(crate) fn assistant_authorization(audience: &str) -> Result<PromptAuthorization, String> {
+    let binding = load_binding()?.ok_or("微信已解除绑定")?;
+    let authorization = PromptAuthorization::from_binding(&binding);
+    if authorization.assistant_audience() != audience {
+        return Err("微信连接或授权已变化，请重新打开助理".into());
+    }
+    Ok(authorization)
+}
+
+pub(crate) fn assistant_sessions(
+    app: &AppHandle,
+    audience: &str,
+) -> Result<Vec<SessionSummary>, String> {
+    assistant_authorization(audience)?.with_binding(|binding| Ok(accessible_sessions(app, binding)))
+}
+
+pub(crate) fn assistant_archived_sessions(
+    app: &AppHandle,
+    audience: &str,
+) -> Result<Vec<SessionSummary>, String> {
+    let access = app.state::<crate::shell_fs::FilesystemAccess>();
+    assistant_authorization(audience)?.with_binding(|binding| {
+        Ok(crate::sessions::list_all_sessions(true)?
+            .into_iter()
+            .filter(|task| {
+                if task.archived != Some(true)
+                    || task.hidden
+                    || crate::assistant::is_workspace(Path::new(&task.cwd))
+                {
+                    return false;
+                }
+                access.require_workspace(&task.cwd).is_ok_and(|cwd| {
+                    binding.shared_sessions.contains(&task.session_id)
+                        || binding
+                            .allowed_workspaces
+                            .iter()
+                            .any(|allowed| allowed == &cwd.to_string_lossy())
+                })
+            })
+            .collect())
+    })
+}
+
+pub(crate) fn assistant_workspaces(audience: &str) -> Result<Vec<String>, String> {
+    assistant_authorization(audience)?
+        .with_binding(|binding| Ok(binding.allowed_workspaces.clone()))
 }
 
 struct WorkerGuard {
@@ -228,6 +370,7 @@ pub(crate) struct WeixinStatus {
     default_workspace: Option<String>,
     shared_sessions: Vec<SharedSession>,
     pending_replies: usize,
+    context_ready: bool,
     online: bool,
     last_error: Option<String>,
 }
@@ -490,11 +633,9 @@ async fn send_workspace_file(
     session_id: &str,
     relative: &str,
 ) -> Result<(), String> {
-    use md5::Digest;
     use std::path::Component;
-    let (binding, root) = authorization.with_session(app, session_id, |binding, workspace| {
-        Ok((binding.clone(), workspace.to_path_buf()))
-    })?;
+    let root =
+        authorization.with_session(app, session_id, |_, workspace| Ok(workspace.to_path_buf()))?;
     let relative = PathBuf::from(relative.trim());
     if relative.as_os_str().is_empty()
         || relative.is_absolute()
@@ -516,16 +657,28 @@ async fn send_workspace_file(
     if metadata.len() > crate::shell_fs::MAX_ATTACHMENT_FILE_BYTES {
         return Err("文件不能超过 20 MB".into());
     }
-    let bytes = std::fs::read(&path).map_err(|e| format!("读取文件失败：{e}"))?;
-    if bytes.len() as u64 > crate::shell_fs::MAX_ATTACHMENT_FILE_BYTES {
-        return Err("文件不能超过 20 MB".into());
-    }
     let name = path
         .file_name()
-        .and_then(|v| v.to_str())
+        .and_then(|name| name.to_str())
         .ok_or("文件名无效")?;
+    let delivery = crate::assistant::DeliveryFile {
+        path: path.to_string_lossy().into_owned(),
+        name: name.into(),
+        sha256: None,
+    };
+    queue_file(app, session_id, &delivery, authorization, false).await
+}
+
+async fn upload_file(
+    binding: &Binding,
+    name: &str,
+    bytes: Vec<u8>,
+    recheck: impl std::future::Future<Output = Result<(), String>> + Send,
+) -> Result<Value, String> {
+    use md5::Digest;
     let is_image = matches!(
-        path.extension()
+        Path::new(name)
+            .extension()
             .and_then(|v| v.to_str())
             .map(str::to_ascii_lowercase)
             .as_deref(),
@@ -535,16 +688,18 @@ async fn send_workspace_file(
     let mut file_key = [0_u8; 16];
     getrandom::fill(&mut key).map_err(|_| "无法生成微信附件密钥")?;
     getrandom::fill(&mut file_key).map_err(|_| "无法生成微信附件标识")?;
-    let encrypted = encrypt_media(bytes.clone(), &key)?;
+    let size = bytes.len();
     let digest = hex::encode(md5::Md5::digest(&bytes));
+    let encrypted = encrypt_media(bytes, &key)?;
+    let encrypted_size = encrypted.len();
     let response = api_post(
         &binding.base_url,
         "ilink/bot/getuploadurl",
         Some(&token()?),
         json!({
             "filekey": hex::encode(file_key), "media_type": if is_image { 1 } else { 3 },
-            "to_user_id": binding.user_id, "rawsize": bytes.len(), "rawfilemd5": digest,
-            "filesize": encrypted.len(), "no_need_thumb": true, "aeskey": hex::encode(key),
+            "to_user_id": binding.user_id, "rawsize": size, "rawfilemd5": digest,
+            "filesize": encrypted_size, "no_need_thumb": true, "aeskey": hex::encode(key),
             "base_info": base_info()
         }),
         Duration::from_secs(15),
@@ -576,19 +731,11 @@ async fn send_workspace_file(
     {
         return Err("微信上传地址不在允许的域名内".into());
     }
-    // The upload URL request awaited a remote response. Check before sending
-    // bytes as well as before publishing the download key to the chat.
-    let require_same_workspace = |binding: &Binding, workspace: &Path| {
-        if root != workspace {
-            return Err("会话工作区已变化，请重新选择任务".into());
-        }
-        Ok(binding.clone())
-    };
-    authorization.with_session(app, session_id, require_same_workspace)?;
+    recheck.await?;
     let upload = api_client(Duration::from_secs(60))?
         .post(upload_url)
         .header("Content-Type", "application/octet-stream")
-        .body(encrypted.clone())
+        .body(encrypted)
         .send()
         .await
         .map_err(|e| format!("上传微信附件失败：{e}"))?;
@@ -600,32 +747,419 @@ async fn send_workspace_file(
         .get("x-encrypted-param")
         .and_then(|v| v.to_str().ok())
         .ok_or("微信附件上传缺少下载参数")?;
+    Ok(uploaded_file_item(
+        name,
+        is_image,
+        size,
+        encrypted_size,
+        query,
+        &key,
+    ))
+}
+
+fn uploaded_file_item(
+    name: &str,
+    is_image: bool,
+    size: usize,
+    encrypted_size: usize,
+    query: &str,
+    key: &[u8; 16],
+) -> Value {
     let key64 = base64::engine::general_purpose::STANDARD.encode(hex::encode(key));
-    let item = if is_image {
-        json!({"type": 2, "image_item": {"media": {"encrypt_query_param": query, "aes_key": key64, "encrypt_type": 1}, "mid_size": encrypted.len()}})
+    if is_image {
+        json!({"type": 2, "image_item": {"media": {"encrypt_query_param": query, "aes_key": key64, "encrypt_type": 1}, "mid_size": encrypted_size}})
     } else {
-        json!({"type": 4, "file_item": {"media": {"encrypt_query_param": query, "aes_key": key64, "encrypt_type": 1}, "file_name": name, "len": bytes.len().to_string()}})
+        json!({"type": 4, "file_item": {"media": {"encrypt_query_param": query, "aes_key": key64, "encrypt_type": 1}, "file_name": name, "len": size.to_string()}})
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutboundFile {
+    client_id: String,
+    session_id: String,
+    name: String,
+    sha256: String,
+    access_revision: String,
+    context_token: Option<String>,
+    desktop_grant: bool,
+    awaiting_receipt: bool,
+    #[serde(default)]
+    receipt_since: i64,
+    #[serde(default)]
+    confirmed: bool,
+}
+
+fn file_path(app: &AppHandle, client_id: &str) -> Result<PathBuf, String> {
+    let id = Uuid::parse_str(client_id).map_err(|_| "无效的微信附件编号")?;
+    if id.to_string() != client_id {
+        return Err("无效的微信附件编号".into());
+    }
+    let directory = crate::paths::desktop_data_dir(app)?.join("weixin-outbox");
+    crate::paths::harden_private_dir(&directory)?;
+    Ok(directory.join(client_id))
+}
+
+pub(crate) async fn queue_desktop_file(
+    app: &AppHandle,
+    session_id: &str,
+    file: &crate::assistant::DeliveryFile,
+    split_original: bool,
+) -> Result<usize, String> {
+    let binding = load_binding()?.ok_or("请先在设置中绑定微信")?;
+    queue_delivery(
+        app,
+        session_id,
+        file,
+        &PromptAuthorization::from_binding(&binding),
+        true,
+        split_original,
+    )
+    .await
+}
+
+pub(crate) async fn queue_authorized_file(
+    app: &AppHandle,
+    session_id: &str,
+    file: &crate::assistant::DeliveryFile,
+    audience: &str,
+) -> Result<usize, String> {
+    queue_delivery(
+        app,
+        session_id,
+        file,
+        &assistant_authorization(audience)?,
+        false,
+        true,
+    )
+    .await
+}
+
+const MAX_QUEUED_FILES: usize = 24;
+const MAX_LARGE_FILE: u64 = 200 * 1024 * 1024;
+static FILE_STAGING: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+async fn queue_file(
+    app: &AppHandle,
+    session_id: &str,
+    file: &crate::assistant::DeliveryFile,
+    authorization: &PromptAuthorization,
+    desktop_grant: bool,
+) -> Result<(), String> {
+    queue_delivery(app, session_id, file, authorization, desktop_grant, false)
+        .await
+        .map(|_| ())
+}
+
+async fn queue_delivery(
+    app: &AppHandle,
+    session_id: &str,
+    file: &crate::assistant::DeliveryFile,
+    authorization: &PromptAuthorization,
+    desktop_grant: bool,
+    split_original: bool,
+) -> Result<usize, String> {
+    let staging = FILE_STAGING.get_or_init(Default::default).lock().await;
+    let app = app.clone();
+    let session_id = session_id.to_owned();
+    let file = file.clone();
+    let authorization = authorization.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _staging = staging;
+        stage_file_delivery(
+            &app,
+            &session_id,
+            &file,
+            &authorization,
+            desktop_grant,
+            split_original,
+        )
+    })
+    .await
+    .map_err(|error| format!("准备微信附件失败：{error}"))?
+}
+
+fn stage_file_delivery(
+    app: &AppHandle,
+    session_id: &str,
+    file: &crate::assistant::DeliveryFile,
+    authorization: &PromptAuthorization,
+    desktop_grant: bool,
+    split_original: bool,
+) -> Result<usize, String> {
+    use sha2::{Digest, Sha256};
+    if !desktop_grant {
+        authorization.with_session(app, session_id, |_, root| {
+            crate::document_verification::workspace_path(root, &file.path).map(|_| ())
+        })?;
+    }
+    if file.name.is_empty()
+        || file
+            .name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+    {
+        return Err("文件名无效".into());
+    }
+    let original_path = Path::new(&file.path);
+    let limit = crate::shell_fs::MAX_ATTACHMENT_FILE_BYTES as usize;
+    let bytes = crate::shell_fs::read_regular_file_bounded(original_path, MAX_LARGE_FILE)?;
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    if file
+        .sha256
+        .as_ref()
+        .is_some_and(|expected| expected != &sha256)
+    {
+        return Err("文件内容已变化，请重新选择要发送的版本".into());
+    }
+    let parts = if bytes.len() <= limit {
+        vec![(file.name.clone(), bytes)]
+    } else if original_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+    {
+        split_wav(&file.name, &bytes, limit)?
+    } else if split_original {
+        split_binary(&file.name, &sha256, &bytes, limit)?
+    } else {
+        return Err("文件超过微信单文件 20 MB 上限，可从桌面打开原件或选择分卷发送".into());
     };
-    let _outbox_guard = OUTBOX_LOCK
+    let mut staged = Vec::with_capacity(parts.len());
+    let result = (|| {
+        for (name, bytes) in parts {
+            let id = Uuid::now_v7().to_string();
+            let path = file_path(app, &id)?;
+            let sha256 = format!("{:x}", Sha256::digest(&bytes));
+            crate::paths::write_private_file(&path, &bytes)?;
+            staged.push((id, name, path, sha256));
+        }
+        mutate_binding(|binding| {
+            authorization.require_current(binding)?;
+            if binding.file_outbox.len() + staged.len() > MAX_QUEUED_FILES {
+                return Err("微信待发送附件过多，请稍后再发送".into());
+            }
+            for (id, name, _, sha256) in &staged {
+                binding.file_outbox.push_back(OutboundFile {
+                    client_id: id.clone(),
+                    session_id: session_id.into(),
+                    name: name.clone(),
+                    sha256: sha256.clone(),
+                    access_revision: binding.access_revision.clone(),
+                    context_token: binding.context_token.clone(),
+                    desktop_grant,
+                    awaiting_receipt: false,
+                    receipt_since: 0,
+                    confirmed: false,
+                });
+            }
+            Ok(())
+        })?;
+        Ok::<_, String>(())
+    })();
+    if let Err(error) = result {
+        for (_, _, path, _) in staged {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(error);
+    }
+    let status = if staged.len() > 1 {
+        "微信附件已分段排队"
+    } else {
+        "微信附件已排队"
+    };
+    let _ = crate::assistant::record(
+        file.name.clone(),
+        status,
+        (!session_id.is_empty()).then(|| session_id.into()),
+    );
+    OUTBOX_NOTIFY
+        .get_or_init(tokio::sync::Notify::new)
+        .notify_one();
+    Ok(staged.len())
+}
+
+fn split_wav(name: &str, bytes: &[u8], limit: usize) -> Result<Vec<(String, Vec<u8>)>, String> {
+    if bytes.get(..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WAVE") {
+        return Err("音频格式无效，无法分段".into());
+    }
+    let mut format = None;
+    let mut audio = None;
+    let mut start = 12;
+    while let Some(header) = bytes.get(start..start + 8) {
+        let size = u32::from_le_bytes(header[4..8].try_into().expect("chunk size")) as usize;
+        let end = start + 8 + size;
+        let value = bytes.get(start + 8..end).ok_or("音频数据不完整")?;
+        match &header[..4] {
+            b"fmt " if format.is_none() => format = Some(value),
+            b"data" if audio.is_none() => audio = Some(value),
+            _ => {}
+        }
+        start = end + size % 2;
+    }
+    let format = format
+        .filter(|format| format.len() >= 16 && format[..2] == [1, 0])
+        .ok_or("超限音频需要 PCM WAV 格式才能分段")?;
+    let audio = audio.ok_or("音频缺少数据")?;
+    let frame = u16::from_le_bytes([format[12], format[13]]) as usize;
+    let header = 28 + format.len() + format.len() % 2;
+    if frame == 0 || audio.is_empty() || audio.len() % frame != 0 || limit <= header + frame {
+        return Err("音频采样帧无效，无法分段".into());
+    }
+    let segment = ((limit - header - 1) / frame) * frame;
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("录音");
+    let total = audio.len().div_ceil(segment);
+    Ok(audio
+        .chunks(segment)
+        .enumerate()
+        .map(|(index, chunk)| {
+            let mut wav = Vec::with_capacity(header + chunk.len() + chunk.len() % 2);
+            wav.extend(b"RIFF");
+            wav.extend(((header + chunk.len() + chunk.len() % 2 - 8) as u32).to_le_bytes());
+            wav.extend(b"WAVEfmt ");
+            wav.extend((format.len() as u32).to_le_bytes());
+            wav.extend(format);
+            if format.len() % 2 == 1 {
+                wav.push(0);
+            }
+            wav.extend(b"data");
+            wav.extend((chunk.len() as u32).to_le_bytes());
+            wav.extend(chunk);
+            if chunk.len() % 2 == 1 {
+                wav.push(0);
+            }
+            (format!("{stem}-{:02}-of-{total:02}.wav", index + 1), wav)
+        })
+        .collect())
+}
+
+fn split_binary(
+    name: &str,
+    sha256: &str,
+    bytes: &[u8],
+    limit: usize,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut parts = bytes
+        .chunks(limit)
+        .enumerate()
+        .map(|(index, chunk)| (format!("{name}.part{:02}", index + 1), chunk.to_vec()))
+        .collect::<Vec<_>>();
+    let manifest = json!({"name": name, "sha256": sha256, "size": bytes.len(),
+        "parts": parts.iter().map(|(name, _)| name).collect::<Vec<_>>()});
+    parts.push((
+        format!("{name}.echo-parts.json"),
+        serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?,
+    ));
+    Ok(parts)
+}
+
+async fn deliver_file_head(app: &AppHandle, file: OutboundFile) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let binding = load_binding()?.ok_or("微信已解除绑定")?;
+    let auth = PromptAuthorization::from_binding(&binding);
+    let check = || async {
+        if file.access_revision != auth.access_revision {
+            return Err("微信访问授权已变化".to_string());
+        }
+        if !file.session_id.is_empty() {
+            crate::org::require_assistant_task_access(app, &file.session_id).await?;
+            if !file.desktop_grant {
+                crate::assistant::check_conversation_access(app, &file.session_id).await?;
+            }
+        }
+        if file.desktop_grant {
+            auth.with_binding(|_| Ok(()))
+        } else {
+            auth.check_session(app, &file.session_id)
+        }
+    };
+    let path = file_path(app, &file.client_id)?;
+    let retire = |status: &str| -> Result<(), String> {
+        mutate_binding(|current| {
+            if current.bot_id == binding.bot_id && current.user_id == binding.user_id {
+                current
+                    .file_outbox
+                    .retain(|item| item.client_id != file.client_id);
+            }
+            Ok(())
+        })?;
+        let _ = std::fs::remove_file(&path);
+        let _ = crate::assistant::record(
+            file.name.clone(),
+            status,
+            (!file.session_id.is_empty()).then(|| file.session_id.clone()),
+        );
+        Ok(())
+    };
+    if check().await.is_err() {
+        return retire("授权已变化，附件未发送");
+    }
+    if file.confirmed {
+        return retire("微信已接受附件");
+    }
+    if file.awaiting_receipt {
+        let elapsed = chrono::Utc::now()
+            .timestamp()
+            .saturating_sub(file.receipt_since);
+        if elapsed < 30 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            return Ok(());
+        }
+        return retire("微信发送结果待核验");
+    }
+    let bytes = match crate::shell_fs::read_regular_file_bounded(
+        &path,
+        crate::shell_fs::MAX_ATTACHMENT_FILE_BYTES,
+    ) {
+        Ok(bytes) if format!("{:x}", Sha256::digest(&bytes)) == file.sha256 => bytes,
+        _ => return retire("附件不可用或内容已变化"),
+    };
+    let item = upload_file(&binding, &file.name, bytes, check()).await?;
+    let _guard = OUTBOX_LOCK
         .get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
         .await;
-    let current = authorization.with_session(app, session_id, require_same_workspace)?;
-    api_post(
-        &current.base_url,
-        "ilink/bot/sendmessage",
-        Some(&token()?),
-        json!({
-            "msg": {"from_user_id": "", "to_user_id": current.user_id,
-                "client_id": Uuid::now_v7().to_string(), "message_type": 2,
-                "message_state": 2, "context_token": current.context_token,
-                "item_list": [item]},
-            "base_info": base_info()
-        }),
+    if check().await.is_err() {
+        return retire("授权已变化，附件未发送");
+    }
+    let credential = token()?;
+    mutate_binding(|current| {
+        auth.require_current(current)?;
+        let queued = current
+            .file_outbox
+            .iter_mut()
+            .find(|item| item.client_id == file.client_id)
+            .ok_or("附件已取消")?;
+        queued.awaiting_receipt = true;
+        queued.receipt_since = chrono::Utc::now().timestamp();
+        Ok(())
+    })?;
+    let reply = api_post(
+        &binding.base_url, "ilink/bot/sendmessage", Some(&credential),
+        json!({"msg":{"from_user_id":"","to_user_id":binding.user_id,"client_id":file.client_id,
+            "message_type":2,"message_state":2,"context_token":file.context_token.as_ref().or(binding.context_token.as_ref()),
+            "item_list":[item]},"base_info":base_info()}),
         Duration::from_secs(15),
-    )
-    .await?;
-    Ok(())
+    ).await;
+    match reply {
+        Ok(response) => {
+            if let Some(message_id) = response.get("message_id").and_then(protocol_id) {
+                mutate_binding(|current| {
+                    if auth.require_current(current).is_ok() && !file.session_id.is_empty() {
+                        remember_outbound_route(current, message_id, file.session_id.clone());
+                    }
+                    Ok(())
+                })?;
+            }
+            retire("微信已接受附件")
+        }
+        Err(error) => {
+            tracing::warn!(%error, "Weixin attachment receipt is uncertain; waiting for the channel echo");
+            Ok(())
+        }
+    }
 }
 
 async fn download_attachments(app: &AppHandle, message: &Value) -> Result<Vec<String>, String> {
@@ -802,7 +1336,12 @@ pub(crate) fn weixin_status(state: State<'_, WeixinState>) -> Result<WeixinStatu
             .and_then(default_workspace)
             .map(str::to_string),
         shared_sessions,
-        pending_replies: binding.as_ref().map_or(0, |value| value.outbox.len()),
+        pending_replies: binding
+            .as_ref()
+            .map_or(0, |value| value.outbox.len() + value.file_outbox.len()),
+        context_ready: binding
+            .as_ref()
+            .is_some_and(|value| value.context_token.is_some()),
         online: connected
             && state.worker_alive.load(Ordering::SeqCst)
             && state.outbox_alive.load(Ordering::SeqCst)
@@ -944,6 +1483,7 @@ pub(crate) async fn weixin_qr_poll(
         if connected {
             *state.login.lock().unwrap() = None;
             start_worker(&app);
+            let _ = app.emit("assistant://binding-changed", ());
         }
         return Ok(QrPoll {
             status: status.into(),
@@ -994,6 +1534,8 @@ pub(crate) async fn weixin_qr_poll(
             binding.outbound_routes.clear();
             binding.outbound_pending.clear();
             binding.outbox.clear();
+            binding.file_outbox.clear();
+            binding.assistant_requests.clear();
             save_binding(&binding)
         })();
         if let Err(error) = save_result {
@@ -1003,6 +1545,7 @@ pub(crate) async fn weixin_qr_poll(
         *active = None;
         drop(active);
         start_worker(&app);
+        let _ = app.emit("assistant://binding-changed", ());
     }
     Ok(QrPoll {
         status: status.into(),
@@ -1065,6 +1608,7 @@ pub(crate) async fn weixin_set_workspaces(
         }
         Ok(())
     })?;
+    let _ = app.emit("assistant://binding-changed", ());
     weixin_status(app.state::<WeixinState>())
 }
 
@@ -1105,6 +1649,7 @@ pub(crate) async fn weixin_revoke_session(
             .lock()
             .unwrap()
             .remove(&session_id);
+        let _ = app.emit("assistant://binding-changed", ());
     }
     weixin_status(app.state::<WeixinState>())
 }
@@ -1150,6 +1695,11 @@ fn session_accessible_workspace(
         return None;
     }
     let cwd = access.require_workspace(&session.cwd).ok()?;
+    if crate::assistant::is_workspace(&cwd) {
+        let audience = PromptAuthorization::from_binding(binding).assistant_audience();
+        return crate::assistant::audience_allows_session(&session.session_id, &audience)
+            .then_some(cwd);
+    }
     let allowed = binding
         .allowed_workspaces
         .iter()
@@ -1166,7 +1716,10 @@ fn accessible_sessions(app: &AppHandle, binding: &Binding) -> Vec<SessionSummary
     crate::sessions::list_all_sessions(false)
         .unwrap_or_default()
         .into_iter()
-        .filter(|session| session_accessible(binding, session, &access))
+        .filter(|session| {
+            !crate::assistant::is_workspace(Path::new(&session.cwd))
+                && session_accessible(binding, session, &access)
+        })
         .collect()
 }
 
@@ -1310,6 +1863,9 @@ pub(crate) async fn weixin_handoff(app: AppHandle, session_id: String) -> Result
         .ok_or("会话不存在")?;
     app.state::<crate::shell_fs::FilesystemAccess>()
         .require_workspace(&session.cwd)?;
+    if crate::assistant::is_workspace(Path::new(&session.cwd)) {
+        return Err("在微信发送“返回助理”即可打开助理".into());
+    }
     let binding = mutate_binding(|current| {
         if current.bot_id != binding.bot_id {
             return Err("微信绑定已变化，请重试".into());
@@ -1414,12 +1970,26 @@ pub(crate) async fn weixin_disconnect(app: AppHandle) -> Result<(), String> {
     app.state::<WeixinState>().pending.lock().unwrap().clear();
     app.state::<WeixinState>().output.lock().unwrap().clear();
     let _guard = BINDING_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+    if let Some(binding) = load_binding()? {
+        for item in binding.file_outbox {
+            if let Ok(path) = file_path(&app, &item.client_id) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    app.state::<WeixinState>()
+        .assistant_turns
+        .lock()
+        .unwrap()
+        .clear();
     crate::org::credential_delete(CREDENTIAL_ACCOUNT)?;
     match std::fs::remove_file(state_path()) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("删除微信通道配置失败：{error}")),
-    }
+    }?;
+    let _ = app.emit("assistant://binding-changed", ());
+    Ok(())
 }
 
 pub(crate) fn init(app: &AppHandle) {
@@ -1431,6 +2001,14 @@ pub(crate) fn init(app: &AppHandle) {
         let Some(session_id) = value.get("sessionId").and_then(Value::as_str) else {
             return;
         };
+        let meta = value.get("_meta");
+        if meta
+            .and_then(|value| value.get("isReplay").or_else(|| value.get("replay")))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            return;
+        }
         let kind = value
             .get("sessionUpdate")
             .or_else(|| value.get("type"))
@@ -1484,6 +2062,12 @@ pub(crate) fn init(app: &AppHandle) {
         if kind != Some("agent_message_chunk") {
             return;
         }
+        let Some(prompt_id) = meta
+            .and_then(|value| value.get("promptId").or_else(|| value.get("prompt_id")))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
         let Some(content) = value.get("content") else {
             return;
         };
@@ -1503,10 +2087,14 @@ pub(crate) fn init(app: &AppHandle) {
             return;
         }
         let state = update_app.state::<WeixinState>();
-        let mut text = state.output.lock().unwrap();
-        let output = text.entry(session_id.to_string()).or_default();
-        if output.len() < 32_000 {
-            output.push_str(&delta);
+        let private = meta
+            .and_then(|value| value.get(echo_agent_runtime::session::PRIVATE_MEMORY_LOOKUP_META))
+            .and_then(Value::as_bool)
+            == Some(true);
+        let mut outputs = state.output.lock().unwrap();
+        let key = (session_id.to_string(), prompt_id.to_string());
+        if outputs.len() < MAX_ROUTES || outputs.contains_key(&key) {
+            outputs.entry(key).or_default().push(&delta, private);
         }
     });
     let complete_app = app.clone();
@@ -1519,13 +2107,93 @@ pub(crate) fn init(app: &AppHandle) {
             .output
             .lock()
             .unwrap()
-            .remove(&complete.session_id);
+            .remove(&(complete.session_id.clone(), complete.prompt_id.clone()))
+            .and_then(ReplyOutput::finish);
         complete_app
             .state::<WeixinState>()
             .progress_at
             .lock()
             .unwrap()
             .remove(&complete.session_id);
+        let turn = {
+            let state = complete_app.state::<WeixinState>();
+            let mut turns = state.assistant_turns.lock().unwrap();
+            if turns
+                .get(&complete.session_id)
+                .is_some_and(|turn| turn.prompt_id == complete.prompt_id)
+            {
+                turns.remove(&complete.session_id)
+            } else {
+                None
+            }
+        };
+        if let Some(turn) = turn {
+            let app = complete_app.clone();
+            tauri::async_runtime::spawn(async move {
+                if crate::assistant::check_conversation_access(&app, &complete.session_id)
+                    .await
+                    .is_err()
+                    || crate::org::require_assistant_task_access(&app, &complete.session_id)
+                        .await
+                        .is_err()
+                {
+                    let _ = finish_assistant_request(&turn.authorization, &complete.prompt_id);
+                    return;
+                }
+                let Ok(binding) =
+                    turn.authorization
+                        .with_session(&app, &complete.session_id, |binding, _| Ok(binding.clone()))
+                else {
+                    let _ = finish_assistant_request(&turn.authorization, &complete.prompt_id);
+                    return;
+                };
+                let deliver =
+                    complete.stop_reason == "end_turn" && complete.cancellation_category.is_none();
+                let mut body = if deliver {
+                    output
+                        .filter(|text| !text.trim().is_empty())
+                        .unwrap_or_else(|| "本轮已结束，可在桌面查看记录。".into())
+                } else {
+                    format!("回合结束：{}", complete.stop_reason)
+                };
+                if !deliver && !turn.files.is_empty() {
+                    body.push_str("\n已生成的文件可在桌面成果中查看。");
+                }
+                for file in turn.files.into_iter().filter(|_| deliver) {
+                    match queue_delivery(
+                        &app,
+                        &complete.session_id,
+                        &file,
+                        &turn.authorization,
+                        false,
+                        true,
+                    )
+                    .await
+                    {
+                        Ok(count) if count > 1 && file.name.to_lowercase().ends_with(".wav") => {
+                            body.push_str(&format!(
+                                "\n音频已拆成 {count} 段单独播放：{}",
+                                file.name
+                            ));
+                        }
+                        Ok(count) if count > 1 => body.push_str(&format!(
+                            "\n附件已分卷排队：{}。下载全部分卷和清单后，在桌面助理重组原件。",
+                            file.name
+                        )),
+                        Ok(_) => body.push_str(&format!("\n附件已排队：{}", file.name)),
+                        Err(error) => body.push_str(&format!(
+                            "\n附件《{}》：{error}，可在桌面打开原件。",
+                            file.name
+                        )),
+                    }
+                }
+                if let Err(error) = send_text(&binding, &body, Some(&complete.session_id)).await {
+                    tracing::warn!(%error, "Weixin assistant reply was not queued");
+                }
+                let _ = finish_assistant_request(&turn.authorization, &complete.prompt_id);
+            });
+            return;
+        }
         let Some(binding) = load_binding().ok().flatten() else {
             return;
         };
@@ -1543,7 +2211,6 @@ pub(crate) fn init(app: &AppHandle) {
         let mut body = if complete.stop_reason == "end_turn" {
             output
                 .filter(|text| !text.trim().is_empty())
-                .or(complete.agent_result.filter(|text| !text.trim().is_empty()))
                 .unwrap_or_else(|| "任务已完成，可在桌面查看完整记录。".into())
         } else {
             format!("任务结束：{}", complete.stop_reason)
@@ -1571,9 +2238,9 @@ pub(crate) fn init(app: &AppHandle) {
         let Some(binding) = load_binding().ok().flatten() else {
             return;
         };
-        if !accessible_sessions(&permission_app, &binding)
-            .iter()
-            .any(|s| s.session_id == permission.session_id)
+        if PromptAuthorization::from_binding(&binding)
+            .check_session(&permission_app, &permission.session_id)
+            .is_err()
         {
             return;
         }
@@ -1654,9 +2321,9 @@ pub(crate) fn init(app: &AppHandle) {
         let Some(binding) = load_binding().ok().flatten() else {
             return;
         };
-        if !accessible_sessions(&question_app, &binding)
-            .iter()
-            .any(|s| s.session_id == question.session_id)
+        if PromptAuthorization::from_binding(&binding)
+            .check_session(&question_app, &question.session_id)
+            .is_err()
         {
             return;
         }
@@ -1715,9 +2382,9 @@ pub(crate) fn init(app: &AppHandle) {
         let Some(binding) = load_binding().ok().flatten() else {
             return;
         };
-        if !accessible_sessions(&plan_app, &binding)
-            .iter()
-            .any(|s| s.session_id == plan.session_id)
+        if PromptAuthorization::from_binding(&binding)
+            .check_session(&plan_app, &plan.session_id)
+            .is_err()
         {
             return;
         }
@@ -1853,8 +2520,12 @@ async fn outbox_loop(app: AppHandle) {
             tokio::time::sleep(remaining.min(Duration::from_secs(30))).await;
             continue;
         }
-        if binding.outbox.is_empty() {
+        if binding.outbox.is_empty() && binding.file_outbox.is_empty() {
             *app.state::<WeixinState>().outbox_error.lock().unwrap() = None;
+            notified.await;
+            continue;
+        }
+        if binding.outbox.is_empty() && binding.context_token.is_none() {
             notified.await;
             continue;
         }
@@ -1864,7 +2535,20 @@ async fn outbox_loop(app: AppHandle) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
-        match deliver_outbox_head(&app).await {
+        let result = if binding.outbox.is_empty() {
+            deliver_file_head(
+                &app,
+                binding
+                    .file_outbox
+                    .front()
+                    .expect("nonempty outbox")
+                    .clone(),
+            )
+            .await
+        } else {
+            deliver_outbox_head(&app).await
+        };
+        match result {
             Ok(()) => {
                 failures = 0;
                 *app.state::<WeixinState>().outbox_error.lock().unwrap() = None;
@@ -1902,7 +2586,12 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
         let access = app.state::<crate::shell_fs::FilesystemAccess>();
         sessions.iter().any(|session| {
             &session.session_id == id && session_accessible(&binding, session, &access)
-        })
+        }) && crate::org::require_assistant_task_access(app, id)
+            .await
+            .is_ok()
+            && crate::assistant::check_conversation_access(app, id)
+                .await
+                .is_ok()
     } else {
         true
     };
@@ -1991,6 +2680,45 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
 }
 
 fn recover_inflight(binding: &Binding) -> Result<(), String> {
+    let process = assistant_process_id();
+    if binding
+        .assistant_requests
+        .iter()
+        .any(|entry| !entry.belongs_to(process))
+    {
+        mutate_binding(|current| {
+            if current.bot_id != binding.bot_id || current.user_id != binding.user_id {
+                return Err("微信绑定已变化".into());
+            }
+            let interrupted = current
+                .assistant_requests
+                .iter()
+                .filter(|entry| !entry.belongs_to(process))
+                .count();
+            if interrupted == 0 {
+                return Ok(());
+            }
+            if current.outbox.len() >= MAX_OUTBOX {
+                return Err("微信待发送消息过多，暂缓恢复".into());
+            }
+            current.outbox.push_back(OutboundText {
+                client_id: Uuid::now_v7().to_string(),
+                text: format!(
+                    "有 {interrupted} 条助理请求在重启时结果待核验，请先查看原任务和成果。"
+                ),
+                session_id: None,
+                context_token: current.context_token.clone(),
+                request_code: None,
+            });
+            current
+                .assistant_requests
+                .retain(|entry| entry.belongs_to(process));
+            Ok(())
+        })?;
+        OUTBOX_NOTIFY
+            .get_or_init(tokio::sync::Notify::new)
+            .notify_one();
+    }
     loop {
         let current = load_binding()?.ok_or("微信已解除绑定")?;
         if current.bot_id != binding.bot_id || current.user_id != binding.user_id {
@@ -2292,12 +3020,34 @@ async fn process_message(app: &AppHandle, message: &Value) -> Result<(), String>
                     .outbound_pending
                     .iter()
                     .any(|(id, _)| id == client_id)
+                    || binding
+                        .file_outbox
+                        .iter()
+                        .any(|file| file.client_id == client_id && file.awaiting_receipt)
             })
     {
         mutate_binding(|current| {
             reconcile_bot_echo(current, message);
+            if let Some(client_id) = message.get("client_id").and_then(Value::as_str) {
+                let session = current
+                    .file_outbox
+                    .iter_mut()
+                    .find(|file| file.client_id == client_id && file.awaiting_receipt)
+                    .map(|file| {
+                        file.confirmed = true;
+                        file.session_id.clone()
+                    });
+                if let Some(session) = session.filter(|id| !id.is_empty()) {
+                    if let Some(id) = message.get("message_id").and_then(protocol_id) {
+                        remember_outbound_route(current, id, session);
+                    }
+                }
+            }
             Ok(())
         })?;
+        OUTBOX_NOTIFY
+            .get_or_init(tokio::sync::Notify::new)
+            .notify_one();
         return Ok(());
     }
     if message.get("from_user_id").and_then(Value::as_str) != Some(binding.user_id.as_str())
@@ -2324,6 +3074,9 @@ async fn process_message(app: &AppHandle, message: &Value) -> Result<(), String>
                 return Err("微信绑定已变化".into());
             }
             current.context_token = Some(context.into());
+            OUTBOX_NOTIFY
+                .get_or_init(tokio::sync::Notify::new)
+                .notify_one();
             Ok(())
         })?;
     }
@@ -2445,22 +3198,31 @@ async fn route_message(
         .map(|reference| quoted_session_target(binding, &sessions, &all_sessions, reference))
         .transpose()?
         .flatten();
-    if let Some(target) = quoted_target {
+    if attachments.is_empty() && matches!(input, "返回助理" | "/assistant") {
         *binding = mutate_binding(|current| {
             authorization.require_current(current)?;
-            let accessible = accessible_sessions(app, current);
-            if !accessible
-                .iter()
-                .any(|session| session.session_id == target)
-            {
-                return Err("引用消息所属任务已不可通过微信访问，请在桌面检查授权。".into());
-            }
-            current.active_session = Some(target.to_string());
+            current.active_session = None;
             Ok(())
         })?;
+        return send_text(binding, "已返回「我的助理」。", None).await;
+    }
+    if attachments.is_empty() {
+        if let Some((verb, code)) = input.split_once(' ') {
+            if matches!(verb, "确认助理" | "拒绝助理") {
+                let result = crate::assistant::resolve_action(
+                    app,
+                    None,
+                    Some(&authorization.assistant_audience()),
+                    code.trim(),
+                    verb == "确认助理",
+                )
+                .await?;
+                return send_text(binding, &result, None).await;
+            }
+        }
     }
     if attachments.is_empty() && (input == "帮助" || input == "/help") {
-        return send_text(binding, "微信继续 · 常用指令\n\n• 任务 / 任务2：查看任务、翻页\n• 切换 #编号：进入已有任务\n• 状态 / 停止：查看或停止当前任务\n\n• 工作区：查看可用目录\n•「新任务：内容」：在默认工作区创建任务\n•「新任务 2：内容」：在指定工作区创建任务\n• /文件 相对路径：取回工作区文件\n\n普通消息会继续当前任务。", None).await;
+        return send_text(binding, "微信继续 · 常用指令\n\n• 返回助理：回到常驻助理\n• 任务 / 任务2：查看任务、翻页\n• 切换 #编号：进入已有任务\n• 状态 / 停止：查看或停止当前任务\n• 工作区：查看可用目录\n• 新任务：内容\n• /文件 相对路径：取回当前任务文件", None).await;
     }
     if attachments.is_empty() {
         if let Some(page) = task_page_command(input)? {
@@ -2503,6 +3265,14 @@ async fn route_message(
         .await;
     }
     if attachments.is_empty() && (input == "状态" || input == "/status") {
+        if binding.active_session.is_none() {
+            return send_text(
+                binding,
+                "当前对话是「我的助理」。可以直接问某个任务的进展。",
+                None,
+            )
+            .await;
+        }
         let current = sessions
             .iter()
             .find(|s| Some(&s.session_id) == binding.active_session.as_ref())
@@ -2547,6 +3317,32 @@ async fn route_message(
         return send_text(binding, &text, None).await;
     }
     if attachments.is_empty() && (input == "停止" || input == "/stop") {
+        if binding.active_session.is_none() {
+            let session = crate::assistant::current_session(&authorization.assistant_audience())?
+                .ok_or("没有正在运行的助理会话")?;
+            authorization.check_session(app, &session)?;
+            let prompt = app
+                .state::<WeixinState>()
+                .assistant_turns
+                .lock()
+                .unwrap()
+                .get(&session)
+                .filter(|turn| turn.admitted)
+                .map(|turn| turn.prompt_id.clone())
+                .ok_or("没有正在运行的微信助理回合")?;
+            crate::harness::commands::agent_cancel(
+                app.state(),
+                session.clone(),
+                Some("stop".into()),
+                Some(prompt),
+                None,
+                None,
+                None,
+                None,
+            )
+            .await?;
+            return send_text(binding, "已处理停止请求。", Some(&session)).await;
+        }
         let current = sessions
             .iter()
             .find(|s| Some(&s.session_id) == binding.active_session.as_ref())
@@ -2590,7 +3386,7 @@ async fn route_message(
         return send_text(
             binding,
             &format!(
-                "已发送 #{} 的文件：{}",
+                "已加入微信发送队列 #{}：{}",
                 short_id(&current.session_id),
                 relative.trim()
             ),
@@ -2670,19 +3466,23 @@ async fn route_message(
             Some(&session_id),
         )
         .await?;
-        return crate::harness::commands::agent_send_from_weixin(
-            app.clone(),
+        return submit_assistant_prompt(
+            app,
             authorization,
-            session_id,
+            &session_id,
             prompt.into(),
             attachments,
             Uuid::now_v7().to_string(),
-        )
-        .await;
+        );
+    }
+    if quoted_target.is_none() && binding.active_session.is_none() {
+        return send_assistant_prompt(app, authorization, input, attachments).await;
     }
     let current = sessions
         .iter()
-        .find(|s| Some(&s.session_id) == binding.active_session.as_ref())
+        .find(|s| {
+            Some(s.session_id.as_str()) == quoted_target.or(binding.active_session.as_deref())
+        })
         .ok_or("尚未选择任务，请发送“任务”选择已有会话，或发送“新任务：...”")?;
     ensure_runtime(app).await?;
     if app
@@ -2698,19 +3498,18 @@ async fn route_message(
         )
         .await?;
     }
-    crate::harness::commands::agent_send_from_weixin(
-        app.clone(),
+    submit_assistant_prompt(
+        app,
         authorization,
-        current.session_id.clone(),
+        &current.session_id,
         input.into(),
         attachments,
         Uuid::now_v7().to_string(),
-    )
-    .await?;
+    )?;
     send_text(
         binding,
         &format!(
-            "已送达 #{}《{}》",
+            "已接收 #{}《{}》的请求",
             short_id(&current.session_id),
             current.title
         ),
@@ -2719,7 +3518,280 @@ async fn route_message(
     .await
 }
 
-async fn ensure_runtime(app: &AppHandle) -> Result<(), String> {
+async fn send_assistant_prompt(
+    app: &AppHandle,
+    authorization: &PromptAuthorization,
+    input: &str,
+    attachments: Vec<String>,
+) -> Result<(), String> {
+    let audience = authorization.assistant_audience();
+    let session = crate::assistant::open(app, &audience).await?;
+    let state = app.state::<HarnessState>();
+    ensure_runtime(app).await?;
+    if state.session_workspace(&session.session_id).is_err() {
+        crate::harness::commands::agent_load_session(
+            app.clone(),
+            state,
+            session.session_id.clone(),
+            session.cwd,
+        )
+        .await?;
+    }
+    submit_assistant_prompt(
+        app,
+        authorization,
+        &session.session_id,
+        input.into(),
+        attachments,
+        Uuid::now_v7().to_string(),
+    )
+}
+
+pub(crate) fn submit_assistant_prompt(
+    app: &AppHandle,
+    authorization: &PromptAuthorization,
+    session_id: &str,
+    input: String,
+    attachments: Vec<String>,
+    prompt_id: String,
+) -> Result<(), String> {
+    let weixin = app.state::<WeixinState>();
+    mutate_binding(|binding| {
+        authorization.require_current(binding)?;
+        if binding
+            .assistant_requests
+            .iter()
+            .any(|entry| entry.prompt() == prompt_id)
+        {
+            return Err("此回合已进入微信处理队列".into());
+        }
+        if binding
+            .assistant_requests
+            .iter()
+            .filter(|entry| {
+                entry.session() == session_id && entry.belongs_to(assistant_process_id())
+            })
+            .count()
+            >= 8
+        {
+            return Err("该会话的待处理消息已达上限，请稍候".into());
+        }
+        if binding.assistant_requests.len() >= MAX_INFLIGHT {
+            return Err("待处理的助理请求过多".into());
+        }
+        binding.assistant_requests.push(AssistantRequest::Current {
+            prompt: prompt_id.clone(),
+            session: session_id.into(),
+            process: assistant_process_id(),
+        });
+        Ok(())
+    })?;
+    let gate = {
+        let mut gates = weixin.prompt_gates.lock().unwrap();
+        gates.retain(|_, gate| gate.strong_count() > 0);
+        if let Some(gate) = gates.get(session_id).and_then(std::sync::Weak::upgrade) {
+            gate
+        } else {
+            let gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+            gates.insert(session_id.into(), std::sync::Arc::downgrade(&gate));
+            gate
+        }
+    };
+    let app = app.clone();
+    let authorization = authorization.clone();
+    let session_id = session_id.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let _turn_guard = gate.lock().await;
+        if authorization.check_session(&app, &session_id).is_err() {
+            let _ = finish_assistant_request(&authorization, &prompt_id);
+            crate::assistant::finish_dispatched_action(&prompt_id, "授权已变化，任务请求未派发");
+            return;
+        }
+        let (completion, mut done) = tokio::sync::oneshot::channel();
+        app.state::<WeixinState>()
+            .assistant_turns
+            .lock()
+            .unwrap()
+            .insert(
+                session_id.clone(),
+                AssistantTurn {
+                    prompt_id: prompt_id.clone(),
+                    authorization: authorization.clone(),
+                    admitted: false,
+                    files: Vec::new(),
+                    _completion: completion,
+                },
+            );
+        let mut result = crate::harness::commands::agent_send_from_weixin(
+            app.clone(),
+            &authorization,
+            session_id.clone(),
+            input,
+            attachments,
+            prompt_id.clone(),
+        )
+        .await;
+        if result.is_ok()
+            && tokio::time::timeout(Duration::from_secs(5), &mut done)
+                .await
+                .is_err()
+        {
+            let unclaimed = app
+                .state::<WeixinState>()
+                .assistant_turns
+                .lock()
+                .unwrap()
+                .get(&session_id)
+                .is_some_and(|turn| turn.prompt_id == prompt_id);
+            if unclaimed {
+                result = Err("没有可核验的回合回执，请先在桌面查看任务和成果".into());
+            } else {
+                // The host already claimed completion. Give its delivery work
+                // time to queue attachments before releasing the next request.
+                let _ = done.await;
+            }
+        }
+        if let Err(error) = result {
+            let weixin = app.state::<WeixinState>();
+            {
+                let mut turns = weixin.assistant_turns.lock().unwrap();
+                if turns
+                    .get(&session_id)
+                    .is_some_and(|turn| turn.prompt_id == prompt_id)
+                {
+                    turns.remove(&session_id);
+                }
+            }
+            let _ = finish_assistant_request(&authorization, &prompt_id);
+            crate::assistant::mark_dispatch_uncertain(&prompt_id);
+            if let Ok(binding) =
+                authorization.with_session(&app, &session_id, |binding, _| Ok(binding.clone()))
+            {
+                let _ = send_text(
+                    &binding,
+                    &format!("本轮助理请求未完成：{error}"),
+                    Some(&session_id),
+                )
+                .await;
+            }
+        }
+    });
+    Ok(())
+}
+
+fn finish_assistant_request(auth: &PromptAuthorization, prompt_id: &str) -> Result<(), String> {
+    mutate_binding(|binding| {
+        if auth.bot_id == binding.bot_id && auth.user_id == binding.user_id {
+            binding
+                .assistant_requests
+                .retain(|entry| entry.prompt() != prompt_id);
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+pub(crate) fn admit_assistant_turn(app: &AppHandle, session_id: &str, prompt_id: &str) {
+    if let Some(turn) = app
+        .state::<WeixinState>()
+        .assistant_turns
+        .lock()
+        .unwrap()
+        .get_mut(session_id)
+    {
+        if turn.prompt_id == prompt_id {
+            turn.admitted = true;
+        }
+    }
+}
+
+pub(crate) async fn notify_assistant(
+    audience: &str,
+    id: &str,
+    session_id: Option<&str>,
+    text: &str,
+) -> Result<(), String> {
+    let auth = assistant_authorization(audience)?;
+    let current = crate::assistant::current_session(audience)?;
+    let target = session_id.or(current.as_deref()).ok_or("助理会话已变化")?;
+    let texts = outbound_segments(text, Some(target));
+    mutate_binding(|binding| {
+        auth.require_current(binding)?;
+        if binding.context_token.is_none() {
+            return Err("等待微信建立聊天".into());
+        }
+        if binding.assistant_notice_ids.iter().any(|item| item == id) {
+            return Ok(());
+        }
+        if binding.outbox.len() + texts.len() > MAX_OUTBOX {
+            return Err("微信待发送消息过多".into());
+        }
+        if binding.assistant_notice_ids.len() >= MAX_ROUTES {
+            binding.assistant_notice_ids.pop_front();
+        }
+        binding.assistant_notice_ids.push_back(id.into());
+        for text in texts {
+            binding.outbox.push_back(OutboundText {
+                client_id: Uuid::now_v7().to_string(),
+                text,
+                session_id: Some(target.into()),
+                context_token: binding.context_token.clone(),
+                request_code: None,
+            });
+        }
+        Ok(())
+    })?;
+    OUTBOX_NOTIFY
+        .get_or_init(tokio::sync::Notify::new)
+        .notify_one();
+    Ok(())
+}
+
+pub(crate) async fn present_assistant_action(
+    audience: &str,
+    id: &str,
+    session_id: &str,
+    text: &str,
+) -> Result<bool, String> {
+    // One complete message keeps the operation and its confirmation code together.
+    if text.chars().count() > MAX_REPLY_CHARS - 80 {
+        return Ok(false);
+    }
+    notify_assistant(
+        audience,
+        &format!("action:{session_id}:{id}"),
+        Some(session_id),
+        text,
+    )
+    .await?;
+    Ok(true)
+}
+
+pub(crate) fn attach_assistant_file(
+    app: &AppHandle,
+    session_id: &str,
+    file: crate::assistant::DeliveryFile,
+) {
+    if let Some(turn) = app
+        .state::<WeixinState>()
+        .assistant_turns
+        .lock()
+        .unwrap()
+        .get_mut(session_id)
+    {
+        if turn.admitted
+            && turn.files.len() < 20
+            && !turn
+                .files
+                .iter()
+                .any(|item| item.path == file.path && item.sha256 == file.sha256)
+        {
+            turn.files.push(file);
+        }
+    }
+}
+
+pub(crate) async fn ensure_runtime(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<HarnessState>();
     let init = crate::harness::commands::agent_init(
         app.clone(),
@@ -2753,9 +3825,9 @@ async fn resolve_interaction(
         .get(code)
         .cloned()
         .ok_or("确认编号不存在或已过期")?;
-    if !accessible_sessions(app, binding)
-        .iter()
-        .any(|s| s.session_id == pending.session_id)
+    if PromptAuthorization::from_binding(binding)
+        .check_session(app, &pending.session_id)
+        .is_err()
     {
         return Err("此会话未授权微信访问".into());
     }
@@ -2976,7 +4048,7 @@ mod tests {
         cdn_url, decrypt_media, default_workspace, encrypt_media, format_task_page, message_id,
         outbound_segments, quoted_session_marker, quoted_session_target, reconcile_bot_echo,
         reply_context, reviewable_permission_details, revoke_session_access, task_page_command,
-        validate_base_url, Binding, InboundAttempt, OutboundText,
+        uploaded_file_item, validate_base_url, Binding, InboundAttempt, OutboundText,
     };
     use crate::sessions::SessionSummary;
     use aes::cipher::{BlockEncrypt, KeyInit};
@@ -3271,6 +4343,78 @@ mod tests {
     }
 
     #[test]
+    fn office_and_audio_use_downloadable_file_items() {
+        let key = [0x3a; 16];
+        for name in ["方案.docx", "演示.pptx", "录音.wav", "录音.mp3"] {
+            let item = uploaded_file_item(name, false, 42, 48, "fixture-download", &key);
+            assert_eq!(item["type"], 4);
+            assert_eq!(item["file_item"]["file_name"], name);
+            assert_eq!(item["file_item"]["len"], "42");
+            let media = &item["file_item"]["media"];
+            assert_eq!(media["encrypt_query_param"], "fixture-download");
+            assert_eq!(media["encrypt_type"], 1);
+            assert_eq!(
+                base64::engine::general_purpose::STANDARD
+                    .decode(media["aes_key"].as_str().unwrap())
+                    .unwrap(),
+                hex::encode(key).as_bytes()
+            );
+        }
+        let image = uploaded_file_item("预览.png", true, 42, 48, "fixture-download", &key);
+        assert_eq!(image["type"], 2);
+        assert_eq!(image["image_item"]["mid_size"], 48);
+    }
+
+    #[test]
+    fn split_pcm_wav_stays_bounded_and_preserves_sample_order() {
+        let samples = (0..40).collect::<Vec<u8>>();
+        let mut original = Vec::new();
+        original.extend(b"RIFF");
+        original.extend((36 + samples.len() as u32).to_le_bytes());
+        original.extend(b"WAVEfmt ");
+        original.extend(16_u32.to_le_bytes());
+        original.extend([1, 0, 1, 0, 0x80, 0x3e, 0, 0, 0, 0x7d, 0, 0, 2, 0, 16, 0]);
+        original.extend(b"data");
+        original.extend((samples.len() as u32).to_le_bytes());
+        original.extend(&samples);
+        let parts = super::split_wav("录音.wav", &original, 60).unwrap();
+        assert_eq!(parts.len(), 3);
+        let bytes: Vec<_> = parts
+            .iter()
+            .flat_map(|(name, bytes)| {
+                assert!(name.ends_with(".wav"));
+                assert!(bytes.len() <= 60);
+                assert_eq!(&bytes[8..12], b"WAVE");
+                bytes[44..].iter().copied()
+            })
+            .collect();
+        assert_eq!(bytes, samples);
+        assert!(super::split_wav("broken.wav", &original[..50], 60).is_err());
+    }
+
+    #[test]
+    fn assistant_audience_changes_when_access_is_revoked_or_binding_changes() {
+        let mut binding = Binding {
+            bot_id: "bot".into(),
+            user_id: "user".into(),
+            access_revision: "original".into(),
+            ..Default::default()
+        };
+        let before = super::PromptAuthorization::from_binding(&binding).assistant_audience();
+        binding.access_revision = "new grant".into();
+        assert_ne!(
+            before,
+            super::PromptAuthorization::from_binding(&binding).assistant_audience()
+        );
+        binding.access_revision = "original".into();
+        binding.user_id = "other".into();
+        assert_ne!(
+            before,
+            super::PromptAuthorization::from_binding(&binding).assistant_audience()
+        );
+    }
+
+    #[test]
     #[allow(deprecated)]
     fn decrypts_weixin_media_and_rejects_invalid_padding() {
         let key = [7_u8; 16];
@@ -3300,5 +4444,41 @@ mod tests {
             &mut invalid,
         ));
         assert!(decrypt_media(invalid.to_vec(), &key64, false).is_err());
+    }
+    #[test]
+    fn assistant_queue_recovers_only_prior_process_requests() {
+        let process = uuid::Uuid::now_v7();
+        let legacy: super::AssistantRequest =
+            serde_json::from_value(json!(["old", "task"])).unwrap();
+        let current = super::AssistantRequest::Current {
+            prompt: "new".into(),
+            session: "task".into(),
+            process,
+        };
+        let prior = super::AssistantRequest::Current {
+            prompt: "prior".into(),
+            session: "task".into(),
+            process: uuid::Uuid::now_v7(),
+        };
+        let still_queued = [legacy, current, prior]
+            .into_iter()
+            .filter(|item| item.belongs_to(process))
+            .collect::<Vec<_>>();
+        assert_eq!(still_queued.len(), 1);
+        assert_eq!(still_queued[0].prompt(), "new");
+        assert_eq!(still_queued[0].session(), "task");
+    }
+
+    #[test]
+    fn weixin_reply_capture_discards_private_turns() {
+        let mut output = super::ReplyOutput::default();
+        output.push("partial", false);
+        output.push("local-only answer", true);
+        output.push("trailing text", false);
+        assert!(output.finish().is_none());
+        let mut output = super::ReplyOutput::default();
+        output.push("<thi", false);
+        output.push("nk>hidden</think>public reply", false);
+        assert_eq!(output.finish().as_deref(), Some("public reply"));
     }
 }

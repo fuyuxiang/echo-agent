@@ -1979,6 +1979,18 @@ pub(crate) async fn handle_prompt_complete(app: &AppHandle, mut complete: Comple
     }
     let failed = disposition == CompletionDisposition::Failed;
     let stopped = disposition == CompletionDisposition::Stopped;
+    if disposition != CompletionDisposition::Superseded {
+        let status = if failed {
+            "failed"
+        } else if stopped && complete.cancel_trigger.as_deref() == Some("pause") {
+            "paused"
+        } else if stopped {
+            "stopped"
+        } else {
+            "completed"
+        };
+        crate::assistant::observe_completion(&complete, status);
+    }
     {
         let project_app = app.clone();
         let project_completion = complete.clone();

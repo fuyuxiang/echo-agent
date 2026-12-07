@@ -401,6 +401,54 @@ fn rewind_filtered_live(raw: &str) -> Vec<&str> {
     filter_rewind_lines(raw.lines().filter(|l| !l.trim().is_empty()).collect())
 }
 
+/// Read a shareable reply from a complete, rewind-filtered transcript. A private
+/// memory turn contributes neither its answer nor a match for a search query.
+pub fn public_task_reply(contents: &str, query: Option<&str>) -> Option<String> {
+    use echo_agent_memory::text_utils::PublicText;
+
+    let needle = query.map(str::to_lowercase);
+    let mut latest = None;
+    let mut reply = String::new();
+    let mut filter = PublicText::default();
+    let mut private = false;
+    let mut saw_user = false;
+    let mut finish = |reply: &mut String, filter: &mut PublicText, private: bool| {
+        reply.push_str(&filter.finish());
+        let text = reply.trim();
+        if !private && !text.is_empty() && needle.as_ref().is_none_or(|query| text.to_lowercase().contains(query)) {
+            let start = text.ceil_char_boundary(text.len().saturating_sub(16 * 1024));
+            latest = Some(text[start..].to_owned());
+        } else if needle.is_none() {
+            latest = None;
+        }
+        reply.clear();
+        *filter = PublicText::default();
+    };
+    for line in rewind_filtered_live(contents) {
+        let Ok(SessionUpdate::Acp(notification)) = SessionUpdateEnvelope::from_str(line) else {
+            continue;
+        };
+        match notification.update {
+            acp::SessionUpdate::UserMessageChunk(_) => {
+                finish(&mut reply, &mut filter, private);
+                private = false;
+                saw_user = true;
+            }
+            acp::SessionUpdate::AgentMessageChunk(chunk) if saw_user => {
+                private |= notification.meta.as_ref()
+                    .and_then(|meta| meta.get(crate::session::PRIVATE_MEMORY_LOOKUP_META))
+                    .and_then(serde_json::Value::as_bool) == Some(true);
+                if !private && let acp::ContentBlock::Text(text) = chunk.content {
+                    reply.push_str(&filter.push(&text.text));
+                }
+            }
+            _ => {}
+        }
+    }
+    finish(&mut reply, &mut filter, private);
+    latest
+}
+
 /// Unpaired spawns across the rewind-filtered timeline. Substring pre-filter
 /// keeps non-subagent lines off the JSON path.
 pub(crate) fn collect_unfinished_subagents(filtered: &[&str]) -> Vec<(String, String)> {

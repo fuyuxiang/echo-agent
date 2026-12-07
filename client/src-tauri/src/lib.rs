@@ -7,6 +7,7 @@
 mod agent_admin;
 mod agents_store;
 mod app_updater;
+mod assistant;
 mod attachment_blob;
 mod attachment_preview;
 mod automation;
@@ -956,6 +957,7 @@ pub fn run() {
             org::start_background_sync(app.handle().clone());
             personal_knowledge::start_background_index(app.handle().clone());
             weixin::init(app.handle());
+            assistant::start(app.handle());
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             setup_desktop_lifecycle(app)?;
             native_project_validation::prepare_at_startup(app.handle()).map_err(std::io::Error::other)?;
@@ -995,6 +997,18 @@ pub fn run() {
             weixin::weixin_set_workspaces,
             weixin::weixin_revoke_session,
             weixin::weixin_handoff,
+            assistant::assistant_open,
+            assistant::assistant_session_scope,
+            assistant::assistant_preferences,
+            assistant::assistant_save_preferences,
+            assistant::assistant_activity,
+            assistant::assistant_files,
+            assistant::assistant_send_file,
+            assistant::assistant_send_artifact,
+            assistant::assistant_pick_and_send,
+            assistant::assistant_restore_parts,
+            assistant::assistant_actions,
+            assistant::assistant_resolve_action,
             weixin::weixin_disconnect,
             webview_recovery::desktop_recovery_status,
             webview_recovery::desktop_renderer_heartbeat,
@@ -1236,6 +1250,7 @@ pub fn run() {
             meeting_minutes::meeting_get,
             meeting_minutes::meeting_job_active,
             meeting_minutes::meeting_export,
+            meeting_minutes::meeting_send_weixin,
             document_export::document_export,
             document_workspace::document_workspace_open,
             document_workspace::document_workspace_save,

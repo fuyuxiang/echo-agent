@@ -1,3 +1,4 @@
+import { meetingSendWeixin } from "@/lib/assistant-client";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AudioLines,
@@ -220,6 +221,7 @@ export function MeetingMinutesPanel({
   const [playPosition, setPlayPosition] = useState(-1);
   const [follow, setFollow] = useState(true);
   const [menu, setMenu] = useState<"export" | null>(null);
+  const [sendingRecording, setSendingRecording] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<number, HTMLDivElement>());
   const tabTouched = useRef(false);
@@ -783,6 +785,13 @@ export function MeetingMinutesPanel({
           {menu === "export" && <div className="meeting-workbench__menu" aria-label="导出选项">
             {selected.minutes && <>{(["minutes_docx", "minutes_pdf", "minutes"] as const).map((kind, index) => <button key={kind} type="button" disabled={readOnly || hasTranscriptDraft || !!minutesConflict} onClick={() => void doExport(kind)}>{["Word", "PDF", "Markdown"][index]}</button>)}</>}
             <button type="button" disabled={readOnly || !selected.transcript.length || !!transcriptConflict} onClick={() => void doExport("transcript")}>原文 TXT</button><button type="button" disabled={readOnly || !selected.transcript.length || !!transcriptConflict} onClick={() => void doExport("srt")}>字幕 SRT</button><button type="button" disabled={!selected.recordedSamples} onClick={() => void doExport("audio")}>音频</button>
+            <button type="button" disabled={!selected.recordedSamples || readOnly || sendingRecording} onClick={() => {
+              setSendingRecording(true);
+              void meetingSendWeixin(selected.id).then(parts => {
+                setMenu(null);
+                onToast?.(parts > 1 ? `录音已拆成 ${parts} 段并加入微信发送队列` : "录音已加入微信发送队列");
+              }, error => onToast?.(errorText(error))).finally(() => setSendingRecording(false));
+            }}>{sendingRecording ? "正在准备发送…" : "录音发到微信"}</button>
             {hasTranscriptDraft && <span className="meeting-muted">原文尚有校对草稿，请保存原文并更新纪要后再导出纪要。</span>}
           </div>}
           {!recordingThis && <nav className="meeting-tabs" aria-label="会议内容">

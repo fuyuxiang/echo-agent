@@ -438,6 +438,49 @@ pub fn append_with_target(
     )
 }
 
+pub(crate) async fn assistant_desktop_reminder(
+    app: &AppHandle,
+    id: &str,
+    session_id: Option<&str>,
+    body: &str,
+) -> Result<(), String> {
+    let key = format!("assistant-reminder:{id}");
+    if read_store()?
+        .entries
+        .iter()
+        .any(|entry| entry.dedupe_key.as_deref() == Some(&key))
+    {
+        return Ok(());
+    }
+    let title = "我的助理";
+    let notification_id = append_once_at(
+        &store_path(),
+        NotificationKind::TaskUpdate,
+        title,
+        Some(body),
+        session_id,
+        None,
+        None,
+        "info",
+        Some(&key),
+    )?;
+    if crate::harness::policy::require_feature("notifications").is_ok()
+        && desktop_status(&read_channels()?, None).enabled
+    {
+        let message = NotifyMessage {
+            title: title.into(),
+            body: Some(body.into()),
+            session_id: session_id.map(str::to_owned),
+            notification_id: Some(notification_id),
+            ..Default::default()
+        };
+        if let Err(error) = show_desktop_notification(app, &message).await {
+            tracing::warn!(%error, "could not show assistant system notification; inbox entry retained");
+        }
+    }
+    Ok(())
+}
+
 /// Automation record identity is distinct from permission/request navigation.
 pub(crate) fn append_automation_once(
     record_id: &str,

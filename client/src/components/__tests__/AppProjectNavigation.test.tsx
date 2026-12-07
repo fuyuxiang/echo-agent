@@ -29,6 +29,7 @@ vi.mock("@/components/Sidebar", () => ({Sidebar: (props: ComponentProps<typeof i
   <button onClick={() => props.onOpenProjectDraft?.("project-b")}>新建 B 对话</button>
   <button onClick={() => props.onOpenProject?.("project-b")}>打开 B 项目</button>
   <button onClick={() => props.onSelect("work-session", "/workspace")}>从侧栏打开项目会话</button>
+  <button onClick={props.onOpenAssistant}>打开我的助理</button>
   <button onClick={() => props.onNavigate?.("项目")}>查看项目</button>
   <button onClick={() => props.onNewSession()}>返回首页</button>
 </aside>}));
@@ -40,6 +41,8 @@ vi.mock("@/components/ChatView", async () => {
       searchable={false}
       activeView={null} onView={() => {}} onCloseView={() => {}} onFind={() => {}} findOpen={false} />
     <div>已进入会话<span data-testid="session-cwd">{props.cwd}</span><button onClick={props.onNewTask}>从任务新建</button></div>
+    {props.notice}
+    <output data-testid="composer-state">{props.draftOnly ? "只读" : "可编辑"}</output>
   </> };
 });
 vi.mock("@/lib/agent-client", async (original) => ({
@@ -101,6 +104,31 @@ async function sendProjectDraft() {
   await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
 }
+
+it("从任务历史还原助理范围，失效的共享会话保留浏览入口", async () => {
+  const history = { sessionId: "work-session", cwd: "/workspace/Assistant/previous", title: "历史助理", currentModelId: "model-a" };
+  const local = { sessionId: "assistant-local", cwd: "/workspace/Assistant/local", title: "我的助理", currentModelId: "model-a" };
+  vi.mocked(client.agentListAllSessions).mockResolvedValue([history, local] as never);
+  const invokeOther = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "assistant_session_scope") {
+      return (args as { sessionId?: string }).sessionId === history.sessionId
+        ? { localOnly: false, historyOnly: true, weixinConnected: true }
+        : { localOnly: true, historyOnly: false, weixinConnected: true };
+    }
+    if (command === "assistant_preferences") return { name: "我的助理", configured: true };
+    if (command === "assistant_open") return { ...local, localOnly: true, historyOnly: false, weixinConnected: true };
+    if (command === "assistant_actions" || command === "assistant_files") return [];
+    return invokeOther?.(command, args) ?? null;
+  });
+  await start();
+  fireEvent.click(screen.getByRole("button", { name: "从侧栏打开项目会话" }));
+  expect(await screen.findByText("历史记录")).toBeVisible();
+  expect(screen.getByTestId("composer-state")).toHaveTextContent("只读");
+  fireEvent.click(screen.getByRole("button", { name: "打开仅桌面对话" }));
+  expect(await screen.findByText("仅桌面")).toBeVisible();
+  expect(invoke).toHaveBeenCalledWith("assistant_open", { localOnly: true });
+});
 
 it("把项目页面的实际位置传到侧栏，离开页面后清理选中位置", async () => {
   await start();

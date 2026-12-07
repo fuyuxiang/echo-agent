@@ -3339,6 +3339,56 @@ pub(crate) fn require_shared_project_prompt(question: &str) -> Result<(), String
     Ok(())
 }
 
+pub(crate) async fn require_assistant_task_access(
+    app: &AppHandle,
+    session: &str,
+) -> Result<bool, String> {
+    if project_binding(session)?.is_some() {
+        authorized_project_session(app, session)
+            .await?
+            .ok_or("组织项目任务当前不可访问")?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Distinguish confirmed loss of a cited project from an unavailable check.
+pub(crate) async fn assistant_project_source_access(
+    app: &AppHandle,
+    session: &str,
+) -> Result<bool, String> {
+    let Some(binding) = project_binding(session)? else {
+        return Ok(false);
+    };
+    let state = app.state::<OrgState>();
+    let context = active_account_context(&state.inner).await?;
+    if context.account_id != binding.account_id {
+        return Ok(false);
+    }
+    let authenticated = authenticated_response_for_context(
+        &state.inner,
+        Method::GET,
+        &format!("/api/v1/projects/{}", binding.project_id),
+        None,
+        Some(&context),
+    )
+    .await?;
+    if matches!(
+        authenticated.response.status(),
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
+    ) {
+        require_account_context(&state.inner, &authenticated.context).await?;
+        return Ok(false);
+    }
+    let project = response_data(authenticated.response).await?;
+    require_account_context(&state.inner, &authenticated.context).await?;
+    if project.get("role").and_then(Value::as_str) == Some("viewer") {
+        return Ok(false);
+    }
+    require_project_execution_role(&project)?;
+    Ok(true)
+}
+
 /// Every new turn resolves fresh project facts and checks live membership under
 /// the original account. Persisted private tokens and another user's CWD never
 /// become part of a handoff.

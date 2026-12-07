@@ -6,6 +6,8 @@ type CreationResult = Option<Result<String, String>>;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct SessionCreationKey {
+    /// Independent assistant approvals must not adopt another creator's task.
+    pub operation_id: Option<String>,
     pub cwd: String,
     pub project_id: Option<String>,
     pub profile_key: Option<String>,
@@ -92,12 +94,27 @@ mod tests {
 
     fn key() -> SessionCreationKey {
         SessionCreationKey {
+            operation_id: None,
             cwd: "/task".into(),
             project_id: None,
             profile_key: None,
             model_id: Some("model".into()),
             permission_mode: "ask".into(),
         }
+    }
+
+    #[test]
+    fn assistant_creation_reservations_are_separate_from_desktop_creation() {
+        let requests = SessionCreations::default();
+        let (desktop, _) = requests.join(&key()).unwrap();
+        let assistant = SessionCreationKey {
+            operation_id: Some("action-1".into()),
+            ..key()
+        };
+        let (first, _) = requests.join(&assistant).unwrap();
+        let (retry, _) = requests.join(&assistant).unwrap();
+        assert_ne!(desktop.id, first.id);
+        assert_eq!(retry.id, first.id);
     }
 
     #[tokio::test]

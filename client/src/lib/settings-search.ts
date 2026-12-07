@@ -31,6 +31,7 @@ const SETTINGS_SEARCH: SettingsSearchEntry[] = [
   { section: "agent-settings", title: "子代理最大层级", category: "高级设置", keywords: "开发者选项 执行参数 嵌套 深度 分派 agent", target: "subagents" },
   { section: "agent-settings", title: "重新加载配置", category: "高级设置", keywords: "配置未生效 刷新 MCP 连接器 技能 模型", target: "reload" },
   { section: "agent-settings", title: "接入监控服务", category: "高级设置", keywords: "诊断数据上报 遥测 OTLP 端点 日志 排查", target: "diagnostics" },
+  { section: "assistant", title: "我的助理", category: "偏好", keywords: "个性化 称呼 助理名称 回复风格 长期指令 提醒 免打扰", target: "assistant-personalization" },
   { section: "weixin-channel", title: "微信连接", category: "连接与数据", keywords: "远程 对话 消息通道 绑定 扫码" },
   { section: "cloud-storage", title: "云存储", category: "连接与数据", keywords: "WebDAV 文件 传输 上传 下载 存储源" },
   { section: "usage", title: "模型用量", category: "连接与数据", keywords: "用量统计 tokens 费用 趋势 请求" },

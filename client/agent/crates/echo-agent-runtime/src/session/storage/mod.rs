@@ -1402,7 +1402,7 @@ pub use jsonl::JsonlStorageAdapter;
 pub use replay::load_updates_for_replay_at;
 pub use replay::{
     PreparedReplay, ReplayEmission, ReplayLookupFallback, ReplayPathHint, ReplayedUpdate,
-    load_updates_for_replay, prepare_replay_lines, replay_would_emit, stream_replay_updates_at,
+    load_updates_for_replay, prepare_replay_lines, public_task_reply, replay_would_emit, stream_replay_updates_at,
     stream_replay_updates_at_hinted,
 };
 pub(crate) use replay::{ReplayToolCollapser, filter_delta_replay_lines};
@@ -2819,6 +2819,32 @@ mod tests {
         assert!(result[1].contains("resp1"));
         assert!(result[2].contains("replacement"));
         assert!(result[3].contains("resp3"));
+    }
+
+    #[test]
+    fn public_task_reply_respects_the_visible_timeline_and_private_turns() {
+        let chunk = |kind: &str, text: &str| {
+            acp_envelope(&serde_json::json!({"sessionUpdate":kind,
+                "content":{"type":"text","text":text}}).to_string())
+        };
+        let first = chunk("user_message_chunk", "first");
+        let first_reply = chunk("agent_message_chunk", "<think>hidden</think>public answer");
+        let second = chunk("user_message_chunk", "second");
+        let second_reply = chunk("agent_message_chunk", "obsolete draft");
+        let rewind = echo_agent_envelope(
+            r#"{"sessionUpdate":"rewind_marker","target_prompt_index":1,"created_at":"2024-01-01"}"#,
+        );
+        let visible = [first, first_reply, second, second_reply, rewind].join("\n");
+        assert_eq!(public_task_reply(&visible, None).as_deref(), Some("public answer"));
+        assert!(public_task_reply(&visible, Some("obsolete draft")).is_none());
+        let next = chunk("user_message_chunk", "local lookup");
+        let mut reply: serde_json::Value =
+            serde_json::from_str(&chunk("agent_message_chunk", "local-only answer")).unwrap();
+        reply["params"]["_meta"] = serde_json::json!({"privateMemoryLookup":true});
+        let with_private = [visible, next, reply.to_string()].join("\n");
+        assert!(public_task_reply(&with_private, None).is_none());
+        assert!(public_task_reply(&with_private, Some("local-only answer")).is_none());
+        assert_eq!(public_task_reply(&with_private, Some("public")).as_deref(), Some("public answer"));
     }
 
     #[test]

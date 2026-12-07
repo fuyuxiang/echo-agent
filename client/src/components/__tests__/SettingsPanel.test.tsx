@@ -366,7 +366,8 @@ describe("SettingsPanel", () => {
       expect(screen.getByRole("heading", { name: group, level: 2 })).toBeInTheDocument();
     }
 
-    expect(container.querySelectorAll(".settings-navigation__item")).toHaveLength(12);
+    expect(container.querySelectorAll(".settings-navigation__item")).toHaveLength(13);
+    expect(screen.getByRole("button", { name: "我的助理" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "通知" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "通用" })).toHaveAttribute("aria-current", "page");
     expect(await screen.findByRole("heading", { name: "通用", level: 2 })).toBeInTheDocument();

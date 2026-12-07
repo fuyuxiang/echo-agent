@@ -4532,6 +4532,29 @@ impl MvpAgent {
             }
         }
         let mut session_memory_config = self.memory_config.clone();
+        if session_meta.and_then(|meta| meta.get("echoagent.assistant")).and_then(serde_json::Value::as_bool) == Some(true) {
+            // The assistant's history can be exposed through a messaging channel.
+            // Keep general filesystem, shell, memory and delegated tools out of it.
+            agent_definition.memory = None;
+            session_memory_config = None;
+            agent_definition.allowed_subagent_types = Some(Vec::new());
+            let allowed = [
+                "office_create", "office_verify", "office_document_read", "office_document_update",
+                "assistant_tasks", "assistant_task_action", "assistant_files", "assistant_file_action", "assistant_audio",
+            ].into_iter().map(|name| format!("echoagent-office__{name}")).collect::<Vec<_>>();
+            agent_definition.session_tools_allowlist = Some(
+                ["search_tool", "use_tool"].into_iter().map(str::to_owned).chain(allowed.iter().cloned()).collect()
+            );
+            if !agent_definition.tool_config.tools.iter().any(|tool| tool.id.rsplit(':').next() == Some("use_tool")) {
+                agent_definition.tool_config.tools.push((&echo_agent_tools::implementations::use_tool::UseTool).into());
+            }
+            for tool in &mut agent_definition.tool_config.tools {
+                if tool.id.rsplit(':').next() == Some("use_tool") {
+                    tool.params.get_or_insert_with(Default::default)
+                        .insert("allowed_tool_names".into(), serde_json::json!(allowed));
+                }
+            }
+        }
         if let Some(group) = collaboration {
             let valid = |s: &str| !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
             let gid = group.get("groupId").and_then(serde_json::Value::as_str).filter(|s| valid(s));

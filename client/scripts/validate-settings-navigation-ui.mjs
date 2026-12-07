@@ -18,8 +18,9 @@ try {
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(font => localStorage.setItem("echoagent.fontSize", String(font)), font);
-    await page.goto(`${origin}/__ui-review?surface=general&theme=${theme}`, { waitUntil: "networkidle" });
+    await page.goto(`${origin}/__ui-review?surface=general&theme=${theme}`, { waitUntil: "domcontentloaded" });
     const search = page.getByRole("combobox", { name: "搜索设置" });
+    await search.waitFor();
     await page.screenshot({ path: join(output, `general-${width}-${theme}.png`) });
     await page.evaluate(async () => {
       const { recordUsage } = await import("/src/lib/usage-quota.ts");
@@ -27,6 +28,7 @@ try {
     });
     for (const [query, title, target] of [
       ["字号", "字体大小", "font-size"],
+      ["助理名称", "我的助理", "assistant-personalization"],
       ["后台运行", "关闭窗口后继续运行", "background"],
       ["输入框", "输入建议", "composer-predictions"],
       ["快捷键", "快捷键", "shortcuts"],
@@ -48,6 +50,14 @@ try {
       await results.getByRole("option").filter({ hasText: title }).click();
       const setting = page.locator(`[data-setting-id="${target}"]`);
       await setting.waitFor({ state: "visible" });
+      if (target === "assistant-personalization") {
+        const name = setting.getByRole("textbox", {name: "助理名称"});
+        await name.fill("晨报助理");
+        await setting.getByRole("button", {name: "保存"}).click();
+        await setting.getByRole("status").filter({hasText: "偏好已保存"}).waitFor();
+        assert.equal(await name.inputValue(), "晨报助理");
+        assert.equal(await setting.getByText(/任务推荐|后续推荐/).count(), 0);
+      }
       if (target === "usage-limits") assert(await setting.getByRole("spinbutton", { name: "Token 上限" }).isVisible());
       if (target === "usage-records") assert(await setting.getByRole("button", { name: "导出 CSV" }).isVisible());
       if (target === "usage-rates") {

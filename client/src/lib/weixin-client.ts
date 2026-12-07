@@ -9,6 +9,7 @@ export interface WeixinStatus {
   defaultWorkspace?: string;
   sharedSessions: Array<{ sessionId: string; title: string; cwd: string }>;
   pendingReplies: number;
+  contextReady?: boolean;
   online: boolean;
   lastError?: string;
 }

@@ -1,0 +1,24 @@
+.assistant-settings { display: grid; gap: 14px; max-width: 640px; }
+.assistant-settings > label { display: grid; gap: 6px; }
+.assistant-settings :is(input:not([type="checkbox"]), select, textarea) {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--echo-border-default);
+  padding: 7px 10px;
+  border-radius: 6px;
+  min-width: 0;
+}
+.assistant-settings fieldset { border: 1px solid var(--echo-border-default); border-radius: 6px; display: grid; gap: 8px; }
+.assistant-settings fieldset > label { display: flex; align-items: center; gap: 8px; }
+.assistant-settings__hours, .assistant-settings__actions, .assistant-controls__toolbar {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+}
+.assistant-settings__hours label { display: grid; gap: 4px; }
+.assistant-controls { margin: 8px 0; display: grid; gap: 8px; }
+.assistant-controls__item {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  border-bottom: 1px solid var(--echo-border-default); padding: 6px 0; overflow-wrap: anywhere;
+}
+.assistant-controls__item > :first-child { flex: 1; min-width: 0; }
+.assistant-controls__activity { max-height: 200px; overflow: auto; }

@@ -1480,6 +1480,38 @@ fn clear_removed_models_from_root(root: &Path) -> Result<usize, String> {
     Ok(migrated)
 }
 
+/// Read shareable text using the same timeline as Runtime replay.
+pub(crate) fn public_task_reply(
+    session_id: &str,
+    expected_cwd: &str,
+    query: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some((directory, _, cwd)) = find_persisted_summary(&agent_sessions_root(), session_id)?
+    else {
+        return Ok(None);
+    };
+    if cwd != expected_cwd {
+        return Err("任务工作区已变化，请重新选择任务".into());
+    }
+    // A partial journal cannot establish which replies survived a rewind.
+    const MAX_TASK_TRANSCRIPT_BYTES: u64 = 8 * 1024 * 1024;
+    let bytes = match crate::shell_fs::read_regular_file_bounded_io(
+        &directory.join("updates.jsonl"),
+        MAX_TASK_TRANSCRIPT_BYTES,
+    ) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return Err("任务记录超出助理读取上限，请在桌面查看完整记录".into());
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let contents = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+    Ok(echo_agent_runtime::session::storage::public_task_reply(
+        contents, query,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

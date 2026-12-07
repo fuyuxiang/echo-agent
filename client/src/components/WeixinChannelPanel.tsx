@@ -234,10 +234,11 @@ export function WeixinChannelPanel(_props: { onToast?: (message: string) => void
     {status?.connected && <>
       <section className="weixin-channel__card"><div className="weixin-channel__card-header"><h3>{status.online && !statusError ? "已连接" : "已绑定，连接中"}</h3><button type="button" className="settings-btn weixin-channel__secondary" onClick={refreshStatus}>刷新状态</button></div>
         <p>连接状态：{statusError ? `无法确认 · ${statusError}` : status.online ? "正在接收微信消息" : "暂时无法接收消息，等待自动恢复"}{status.lastError && !statusError ? ` · ${status.lastError}` : ""}</p>
-        {status.pendingReplies > 0 && <p role="status">{status.pendingReplies} 条文字回复待发送，连接恢复后自动重试。</p>}
+        {status.pendingReplies > 0 && <p role="status">{status.pendingReplies} 条消息或附件等待发送。</p>}
+        {status.contextReady === false && <p>请先在微信给 ClawBot 发一条消息，随后即可接收桌面发出的附件。</p>}
 
-        <p>当前会话：{status.activeSession ? `${status.activeSessionTitle ?? "任务"}` : "尚未选择"}</p>
-        <p>右键任务并选择「在微信继续」，即可切换微信会话。</p>
+        <p>当前会话：{status.activeSession ? `${status.activeSessionTitle ?? "任务"}` : "我的助理"}</p>
+        <p>右键任务并选择「在微信继续」可切换会话。在微信发送「返回助理」可回到我的助理。</p>
       </section>
       <section className="weixin-channel__card"><h3>授权工作区</h3>
         <p>微信可访问授权目录中的任务，新任务默认在标记的目录创建。</p>
