@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer } from "../Composer";
 import { changeShortcut, useKeyboardShortcuts } from "@/lib/keyboard-shortcuts";
@@ -15,6 +16,9 @@ const props = { streaming: false, apiReady: true, onSend: vi.fn(() => true), onC
 const microphone = () => screen.getByRole("button", { name: "语音输入" });
 const input = () => screen.getByRole("textbox");
 const result = (text: string, isFinal = true) => ({ resultIndex: 0, results: [{ isFinal, 0: { transcript: text } }] });
+const alt = { key: "Alt", code: "AltLeft", altKey: true };
+const altRelease = { ...alt, altKey: false };
+const holdAlt = () => act(() => vi.advanceTimersByTime(350));
 
 function dictation() {
   const rounds: SpeechRecognitionLike[] = [];
@@ -116,6 +120,88 @@ describe("Composer continuous voice input", () => {
     expect(other).toHaveFocus();
   });
 
+  it("can release the recording after focus has moved to another field", () => {
+    const rounds = dictation();
+    render(<><input aria-label="查找会话" /><Composer {...props} /></>);
+    const field = screen.getByRole("textbox", { name: "输入问题或任务" });
+    const search = screen.getByRole("textbox", { name: "查找会话" });
+    act(() => field.focus());
+    fireEvent.keyDown(field, alt);
+    holdAlt();
+    act(() => search.focus());
+    expect(rounds[0].stop).not.toHaveBeenCalled();
+    fireEvent.keyUp(search, altRelease);
+    expect(rounds[0].stop).toHaveBeenCalledOnce();
+    expect(search).toHaveFocus();
+    expect(screen.getByText("正在结束")).toBeVisible();
+    act(() => { rounds[0].onresult?.(result("语音草稿")); rounds[0].onend?.(); });
+    expect(field).toHaveValue("语音草稿");
+    expect(screen.queryByText("正在结束")).not.toBeInTheDocument();
+    expect(props.onSend).not.toHaveBeenCalled();
+  });
+
+  it("cancels a pending hold when another field takes focus", () => {
+    const rounds = dictation();
+    render(<><input aria-label="查找会话" /><Composer {...props} /></>);
+    const search = screen.getByRole("textbox", { name: "查找会话" });
+    fireEvent.keyDown(document.body, alt);
+    act(() => search.focus());
+    holdAlt();
+    expect(search).toHaveFocus();
+    expect(rounds).toHaveLength(0);
+
+    act(() => search.blur());
+    fireEvent.keyUp(document.body, altRelease);
+    fireEvent.keyDown(document.body, alt);
+    holdAlt();
+    expect(rounds).toHaveLength(1);
+  });
+
+  it.each(["pending", "listening"])("ends a %s hold when the draft is hidden", async phase => {
+    const rounds = dictation();
+    const draft = (hidden: boolean) => <div hidden={hidden}><Composer {...props} /></div>;
+    const view = render(draft(false));
+    fireEvent.keyDown(document.body, alt);
+    if (phase === "listening") holdAlt();
+    await act(async () => view.rerender(draft(true)));
+    holdAlt();
+    if (phase === "listening") expect(rounds[0].stop).toHaveBeenCalledOnce();
+    else expect(rounds).toHaveLength(0);
+  });
+
+  it("stops a hold when the window loses focus even without an Alt keyup", () => {
+    const rounds = dictation();
+    render(<Composer {...props} />);
+    fireEvent.keyDown(document.body, alt);
+    holdAlt();
+    fireEvent.blur(window);
+    fireEvent.keyUp(document.body, altRelease);
+    expect(rounds[0].stop).toHaveBeenCalledOnce();
+  });
+
+  it("does not carry a pending hold over to a different draft", () => {
+    const rounds = dictation();
+    const view = render(<Composer {...props} draftKey="first" />);
+    fireEvent.keyDown(document.body, alt);
+    view.rerender(<Composer {...props} draftKey="second" draft="另一个任务" />);
+    holdAlt();
+    expect(rounds).toHaveLength(0);
+    expect(input()).toHaveValue("另一个任务");
+  });
+
+  it("keeps the current focus if the shortcut cannot start speech recognition", () => {
+    vi.stubGlobal("SpeechRecognition", undefined);
+    vi.stubGlobal("webkitSpeechRecognition", undefined);
+    const onToast = vi.fn();
+    render(<><button type="button">会话列表</button><Composer {...props} onToast={onToast} /></>);
+    const button = screen.getByRole("button", { name: "会话列表" });
+    act(() => button.focus());
+    fireEvent.keyDown(button, alt);
+    holdAlt();
+    expect(button).toHaveFocus();
+    expect(onToast).toHaveBeenCalledExactlyOnceWith("当前环境不支持语音输入");
+  });
+
   it("does not start dictation behind an open dialog or a blocked task input", () => {
     const rounds = dictation();
     const { unmount } = render(<><div role="dialog" aria-label="弹窗" /><Composer {...props} /></>);
@@ -166,6 +252,38 @@ describe("Composer continuous voice input", () => {
     expect(rounds).toHaveLength(1);
     fireEvent.click(microphone());
     expect(rounds).toHaveLength(2);
+  });
+
+  it("leaves Enter on a focused button when voice is bound to Enter", async () => {
+    vi.useRealTimers();
+    const rounds = dictation();
+    const onClick = vi.fn();
+    expect(changeShortcut("send", "Ctrl+Enter")).toBeUndefined();
+    expect(changeShortcut("voice", "Enter")).toBeUndefined();
+    render(<><button type="button" onClick={onClick}>新建任务</button><Composer {...props} /></>);
+    const button = screen.getByRole("button", { name: "新建任务" });
+    act(() => button.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(onClick).toHaveBeenCalledOnce();
+    expect(button).toHaveFocus();
+    expect(rounds).toHaveLength(0);
+  });
+
+  it("uses a bound Enter once without picking an open file suggestion", async () => {
+    vi.useRealTimers();
+    const rounds = dictation();
+    expect(changeShortcut("send", "Ctrl+Enter")).toBeUndefined();
+    expect(changeShortcut("voice", "Enter")).toBeUndefined();
+    render(<Composer {...props} cwd="/work" filePaths={["report.md"]} />);
+    const field = input();
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: "核对 @rep" } });
+    await screen.findByRole("option", { name: /report.md/ });
+    await userEvent.keyboard("{Enter}");
+    expect(rounds).toHaveLength(1);
+    expect(rounds[0].abort).not.toHaveBeenCalled();
+    expect(field).toHaveValue("核对 @rep");
+    expect(microphone()).toHaveAttribute("aria-pressed", "true");
   });
 
   it("uses the configured send and newline shortcuts", async () => {

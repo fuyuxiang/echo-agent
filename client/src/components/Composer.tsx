@@ -93,9 +93,15 @@ interface AttachmentAdmissionSummary {
 }
 
 interface HeldVoice {
-  code: string;
+  code?: string;
   timer?: number;
-  stop?: AsrStop;
+  visibilityObserver?: MutationObserver;
+  recognition?: VoiceRecognition;
+}
+
+interface VoiceRecognition {
+  stop: AsrStop;
+  stopping: boolean;
 }
 
 interface DraftSubmission {
@@ -560,24 +566,20 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeExpertName, sceneTag]);
   const hasRefs = blockList.length > 0;
-  const [listening, setListening] = useState(false);
-  const recognitionRef = useRef<AsrStop | null>(null);
+  const [voiceStatus, setVoiceStatus] = useState<"idle" | "listening" | "stopping">("idle");
+  const voiceActive = voiceStatus !== "idle";
+  const recognitionRef = useRef<VoiceRecognition | null>(null);
   const voiceBinding = useShortcut("voice");
+  const voiceReady = apiReady && !awaitingQuestion && !disabled && !draftOnly;
   const heldVoice = useRef<HeldVoice | null>(null);
-  /** 取消尚未开始的长按:等待阈值期间手势被打断(例如输入框失焦)。 */
-  const cancelHeldVoice = () => {
+  const clearHeldVoice = useCallback(() => {
     const held = heldVoice.current;
-    if (!held) return;
+    if (!held) return null;
     heldVoice.current = null;
     window.clearTimeout(held.timer);
-  };
-  /** 结束长按手势:取消等待,并停止已经开始的录音。 */
-  const releaseHeldVoice = () => {
-    const held = heldVoice.current;
-    if (!held) return;
-    cancelHeldVoice();
-    if (held.stop && held.stop === recognitionRef.current) held.stop();
-  };
+    held.visibilityObserver?.disconnect();
+    return held;
+  }, []);
   const voiceSessionRef = useRef(0);
   const mountedRef = useRef(true);
   const onDraftChangeRef = useRef(onDraftChange);
@@ -588,18 +590,30 @@ export function Composer({
     if (focusRequest) ref.current?.focus();
   }, [focusRequest]);
 
-  const cancelVoice = () => {
+  const cancelVoice = useCallback(() => {
     voiceSessionRef.current += 1;
-    window.clearTimeout(heldVoice.current?.timer);
-    heldVoice.current = null;
-    const stopRecognition = recognitionRef.current;
+    clearHeldVoice();
+    const recognition = recognitionRef.current;
     recognitionRef.current = null;
-    if (mountedRef.current) setListening(false);
+    if (mountedRef.current) setVoiceStatus("idle");
     try {
-      if (stopRecognition?.abort) stopRecognition.abort();
-      else stopRecognition?.();
+      if (recognition?.stop.abort) recognition.stop.abort();
+      else if (recognition && !recognition.stopping) recognition.stop();
     } catch { /* The draft already owns the visible transcript. */ }
-  };
+  }, [clearHeldVoice]);
+
+  const stopVoice = useCallback((recognition: VoiceRecognition) => {
+    if (recognition !== recognitionRef.current || recognition.stopping) return;
+    recognition.stopping = true;
+    if (mountedRef.current) setVoiceStatus("stopping");
+    try { recognition.stop(); }
+    catch { cancelVoice(); }
+  }, [cancelVoice]);
+
+  const releaseHeldVoice = useCallback(() => {
+    const held = clearHeldVoice();
+    if (held?.recognition) stopVoice(held.recognition);
+  }, [clearHeldVoice, stopVoice]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -732,11 +746,7 @@ export function Composer({
   }, [externalTextNonce]);
 
   // A logical dictation may span several native recognition sessions.
-  const toggleVoice = () => {
-    if (recognitionRef.current) {
-      recognitionRef.current();
-      return;
-    }
+  const startVoice = () => {
     const provider = getActiveAsr() ?? (webSpeechAsr.isAvailable() ? webSpeechAsr : null);
     if (!provider) {
       onToast?.("当前环境不支持语音输入");
@@ -752,10 +762,11 @@ export function Composer({
     const finish = () => {
       if (!isCurrentVoice()) return;
       ended = true;
+      if (recognitionRef.current && heldVoice.current?.recognition === recognitionRef.current) clearHeldVoice();
       recognitionRef.current = null;
-      setListening(false);
+      setVoiceStatus("idle");
     };
-    setListening(true);
+    setVoiceStatus("listening");
     try {
       const stopRecognition = provider.listen("zh-CN", {
         onInterim: interim => {
@@ -785,8 +796,12 @@ export function Composer({
       });
       // Providers may synchronously fail/end inside listen(). Never overwrite
       // that terminal state with a stale stop handle or a listening indicator.
-      if (isCurrentVoice()) recognitionRef.current = stopRecognition;
-      else if (stopRecognition.abort) stopRecognition.abort();
+      if (isCurrentVoice()) {
+        const recognition = { stop: stopRecognition, stopping: false };
+        recognitionRef.current = recognition;
+        return recognition;
+      }
+      if (stopRecognition.abort) stopRecognition.abort();
       else stopRecognition();
     } catch {
       if (isCurrentVoice()) {
@@ -796,103 +811,96 @@ export function Composer({
     }
   };
 
-  // 语音输入是当前任务输入框的能力,落点就是这个草稿。键盘手势与麦克风按钮
-  // 因此共用一套语义:不要求输入框先获得焦点,识别文字一律写进这个草稿。
-  const voiceReadyRef = useRef(false);
-  voiceReadyRef.current = apiReady && !awaitingQuestion && !disabled && !draftOnly;
-  const toggleVoiceRef = useRef(toggleVoice);
-  toggleVoiceRef.current = toggleVoice;
-
-  /** 手势归属:焦点在本输入框内,或焦点不在任何输入域时由本输入框接管;
-   *  焦点在别的输入域(全局搜索、设置项)时不抢占,也不吞掉按键。 */
-  const ownsVoiceGesture = () => {
-    const root = composerRef.current;
-    // 隐藏的输入框(例如首页正在创建任务)不接管手势,否则文字会写进看不见的地方。
-    if (!root || root.closest("[hidden]")) return false;
-    const active = document.activeElement;
-    if (!active) return true;
-    if (root.contains(active)) return true;
-    return !isTextEntryElement(active);
+  const toggleVoice = () => {
+    clearHeldVoice();
+    if (recognitionRef.current) stopVoice(recognitionRef.current);
+    else startVoice();
   };
 
-  /** 手势从输入框外触发时把焦点交给任务输入框,让用户看到识别文字写到哪里。 */
-  const focusComposerForDictation = () => {
+  const startVoiceRef = useRef(startVoice);
+  useLayoutEffect(() => { startVoiceRef.current = startVoice; });
+
+  useLayoutEffect(() => {
     const input = ref.current;
-    if (!input || input.disabled) return;
-    if (document.activeElement === input) return;
-    input.focus({ preventScroll: true });
-    input.setSelectionRange(input.value.length, input.value.length);
-  };
+    if (voiceBinding !== "Alt" || !voiceReady || !input) return;
 
-  useEffect(() => {
-    // 捕获阶段处理:语音手势优先于输入框自身的 Enter/换行等快捷键,
-    // 与之前「语音先于换行判定」的顺序保持一致。
+    const isDraftHidden = () => Boolean(input.closest("[hidden], [inert]"));
+    const canStartHold = () => input.isConnected && !input.disabled && !isDraftHidden()
+      && !document.hidden && !isGlobalShortcutBlocked() && !composingRef.current
+      && !recognitionRef.current
+      && (document.activeElement === input || !isTextEntryElement(document.activeElement));
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!voiceReadyRef.current) return;
-      if (event.isComposing || event.keyCode === 229 || composingRef.current) return;
-      if (isGlobalShortcutBlocked()) return;
-      if (!ownsVoiceGesture()) return;
-      if (voiceBinding === "Alt" && isSoloAlt(event)) {
-        event.preventDefault();
-        // 按住超过阈值才开始听写,松开结束;期间按下其它键视为手势中断。
-        if (event.repeat || heldVoice.current || recognitionRef.current) return;
-        const held: HeldVoice = { code: event.code };
-        heldVoice.current = held;
-        held.timer = window.setTimeout(() => {
-          if (heldVoice.current !== held) return;
-          if (!voiceReadyRef.current || isGlobalShortcutBlocked()
-            || recognitionRef.current || composingRef.current) {
-            // 手势没能开始听写:清掉这次按住,避免下一次长按被误判为「已在按住」。
-            cancelHeldVoice();
-            return;
-          }
-          focusComposerForDictation();
-          toggleVoiceRef.current();
-          held.stop = recognitionRef.current ?? undefined;
-        }, VOICE_HOLD_DELAY_MS);
+      // 按下其它键会中断长按，即使此时焦点已经移到其它控件。
+      if (!isSoloAlt(event)) {
+        releaseHeldVoice();
         return;
       }
-      releaseHeldVoice();
-      if (matchesShortcut("voice", event)) {
-        event.preventDefault();
-        if (!event.repeat) {
-          focusComposerForDictation();
-          toggleVoiceRef.current();
-        }
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229
+        || event.repeat || heldVoice.current || !canStartHold()) return;
+      event.preventDefault();
+      const held: HeldVoice = { code: event.code === "AltLeft" || event.code === "AltRight" ? event.code : undefined };
+      heldVoice.current = held;
+      // 管理页会隐藏草稿并保留挂载。仅在长按期间观察输入框及其祖先。
+      held.visibilityObserver = new MutationObserver(() => {
+        if (isDraftHidden()) releaseHeldVoice();
+      });
+      for (let element: HTMLElement | null = input; element; element = element.parentElement) {
+        held.visibilityObserver.observe(element, { attributeFilter: ["hidden", "inert"] });
       }
+      held.timer = window.setTimeout(() => {
+        if (heldVoice.current !== held) return;
+        if (!canStartHold()) {
+          clearHeldVoice();
+          return;
+        }
+        const recognition = startVoiceRef.current();
+        if (heldVoice.current !== held) {
+          if (recognition) stopVoice(recognition);
+          return;
+        }
+        if (!recognition) {
+          clearHeldVoice();
+          return;
+        }
+        held.recognition = recognition;
+        if (document.activeElement !== input) {
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
+      }, VOICE_HOLD_DELAY_MS);
     };
     const onKeyUp = (event: KeyboardEvent) => {
       const held = heldVoice.current;
       if (!held) return;
-      if (event.code ? event.code === held.code : event.key === "Alt") {
+      const hasAltCode = event.code === "AltLeft" || event.code === "AltRight";
+      if (held.code && hasAltCode ? event.code === held.code : event.key === "Alt") {
         event.preventDefault();
         releaseHeldVoice();
       }
     };
+    const onFocusIn = () => {
+      if (heldVoice.current && !heldVoice.current.recognition && !canStartHold()) clearHeldVoice();
+    };
+    const onVisibilityChange = () => { if (document.hidden) releaseHeldVoice(); };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("focusin", onFocusIn);
+    window.addEventListener("blur", releaseHeldVoice);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
-    };
-  }, [voiceBinding]);
-
-  useEffect(() => {
-    if (!apiReady || awaitingQuestion || disabled || draftOnly) {
-      releaseHeldVoice();
-      cancelVoice();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiReady, awaitingQuestion, disabled, draftOnly]);
-
-  useEffect(() => {
-    window.addEventListener("blur", releaseHeldVoice);
-    return () => {
+      window.removeEventListener("focusin", onFocusIn);
       window.removeEventListener("blur", releaseHeldVoice);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       releaseHeldVoice();
     };
-  }, [voiceBinding]);
-  useEffect(() => () => cancelVoice(), []);
+  }, [draftKey, voiceBinding, voiceReady, clearHeldVoice, releaseHeldVoice, stopVoice]);
+
+  useEffect(() => {
+    if (!voiceReady) cancelVoice();
+  }, [voiceReady, cancelVoice]);
+  useEffect(() => () => cancelVoice(), [cancelVoice]);
 
   // Drag-hover state drives the drop overlay. The actual path collection is
   // driven by Tauri's native onDragDropEvent below — the DOM-level
@@ -1292,7 +1300,7 @@ export function Composer({
   const slashVisible = slashCommandsEnabled && !!slashTokenAtCursor(text, cursorPos) && apiReady && !streaming;
   const visiblePrediction = prediction && prediction.sessionId === String(draftKey)
     && predictionKey !== dismissedPrediction && !text.length && !(draft ?? "").length
-    && !attachments.length && !listening && !composing && !expandedDraft && !sceneTag
+    && !attachments.length && !voiceActive && !composing && !expandedDraft && !sceneTag
     && apiReady && !streaming && !sending && !cancelling && !sendNowPending
     && !awaitingQuestion && !disabled && !sendDisabled && !slashVisible ? prediction : null;
 
@@ -1342,6 +1350,14 @@ export function Composer({
     homeLayout && "echo-composer--home",
   ].filter(Boolean).join(" ");
   const hasDraft = Boolean(text.trim() || attachments.length);
+  let voiceTitle = shortcutHint("语音输入", voiceBinding);
+  if (voiceStatus === "stopping") voiceTitle = "正在结束语音输入";
+  else if (heldVoice.current?.recognition) voiceTitle = "语音输入中，松开结束";
+  else if (voiceStatus === "listening") {
+    voiceTitle = shortcutHint("停止语音输入", voiceBinding === "Alt" ? null : voiceBinding);
+  } else if (voiceBinding === "Alt") {
+    voiceTitle = `${shortcutHint("长按开始语音输入", voiceBinding)}，松开结束`;
+  }
   const stopAction = streaming && !hasDraft;
   const stopBusy = cancelling || stopping;
   const controlIntent = attachments.length === 0 && onControl && parseSessionControlIntent(text);
@@ -1527,8 +1543,7 @@ export function Composer({
           onFocus={() => setMentionInputFocused(true)}
           onBlur={() => {
             setMentionInputFocused(false);
-            // 失焦只打断「还没开始」的长按;已经开始的录音由松开 Alt 结束。
-            cancelHeldVoice();
+            if (heldVoice.current && !heldVoice.current.recognition) clearHeldVoice();
             composingRef.current = false;
             setComposing(false);
           }}
@@ -1545,6 +1560,11 @@ export function Composer({
             if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
             if (draftOnly) return;
             const key = e.nativeEvent;
+            if (voiceReady && voiceBinding !== "Alt" && matchesShortcut("voice", key) && !isGlobalShortcutBlocked()) {
+              e.preventDefault();
+              if (!e.repeat) toggleVoice();
+              return;
+            }
             if (visiblePrediction && e.key === "Escape") {
               e.preventDefault();
               dismissPrediction();
@@ -1739,8 +1759,8 @@ export function Composer({
             {permissionInline && (permissionControl ?? <PermissionPicker onToast={onToast} sessionId={commandSessionId} />)}
           </div>
           <div className="composer-primary-tools">
-            {listening && <span className="echo-composer__voice-status" role="status">
-              <AudioLines size={14} aria-hidden="true" />正在聆听
+            {voiceActive && <span className="echo-composer__voice-status" role="status">
+              <AudioLines size={14} aria-hidden="true" />{voiceStatus === "listening" ? "正在聆听" : "正在结束"}
             </span>}
             <ContextUsagePill key={usageSessionId ?? "new-task"} sessionId={usageSessionId} active={streaming} onRefreshSignal={contextRefreshSignal}
               estimate={text.trim() ? cost : undefined} />
@@ -1767,22 +1787,19 @@ export function Composer({
             ) : (apiReady || !openSetup) && <span className="echo-composer__model-summary">{modelSummary ?? "自动选择"}</span>}
             <button
               className={
-                "echo-composer__tool" + (listening ? " echo-composer__tool--active" : "")
+                "echo-composer__tool" + (voiceActive ? " echo-composer__tool--active" : "")
               }
               onClick={(e) => {
                 e.stopPropagation();
                 void toggleVoice();
               }}
-              disabled={!apiReady || awaitingQuestion || disabled || draftOnly}
+              disabled={!voiceReady}
               aria-label="语音输入"
-              aria-pressed={listening}
+              aria-pressed={voiceActive}
               aria-keyshortcuts={voiceBinding && voiceBinding !== "Alt" ? ariaShortcut(voiceBinding) : undefined}
-              title={voiceBinding === "Alt"
-                ? listening ? heldVoice.current?.stop ? "语音输入中，松开结束" : "停止语音输入"
-                  : shortcutHint("长按开始语音输入", voiceBinding)
-                : shortcutHint(listening ? "停止语音输入" : "语音输入", voiceBinding)}
+              title={voiceTitle}
             >
-              {listening ? <Square size={16} /> : <Mic size={16} />}
+              {voiceActive ? <Square size={16} /> : <Mic size={16} />}
             </button>
             <button type="button"
               className={"echo-composer__send" + (stopAction ? " echo-composer__send--stop" : streaming ? " echo-composer__send--queue" : !hasDraft ? " echo-composer__send--empty" : "")}
