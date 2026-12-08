@@ -465,7 +465,10 @@ window.__echoNativeCoreReview = async function ({ home, nonce } = {}) {
       });
       await stage('core-project-move-switch-ui', async () => {
         (await wait(() => [...document.querySelectorAll('.sidebar__nav-item')].find((el) => el.textContent.trim() === '项目'), 'project navigation')).click();
-        (await wait(() => button(document, '新建项目'), 'project create')).click(); const name = `隔离核心项目${[...nonce.slice(0, 8)].map(char => '零一二三四五六七八九甲乙丙丁戊己'[parseInt(char, 16)]).join('')}`;
+        (await wait(() => [...document.querySelectorAll('.project-templates button')]
+          .find((el) => visible(el) && !el.disabled && el.querySelector('.resource-template__title')?.textContent === '空白模板'),
+        'blank project template')).click();
+        const name = `隔离核心项目${[...nonce.slice(0, 8)].map(char => '零一二三四五六七八九甲乙丙丁戊己'[parseInt(char, 16)]).join('')}`;
         set(await wait(() => document.querySelector('#create-project-name'), 'project name'), name);
         set(await wait(() => document.querySelector('#create-project-model'), 'project default model'), scope.modelId);
         await delay(150);

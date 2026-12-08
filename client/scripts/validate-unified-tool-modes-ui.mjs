@@ -67,6 +67,8 @@ try {
     await page.setViewportSize({width,height:900});
     await page.goto(`${base}?surface=workbench&state=empty&noNativeTask=1&theme=${theme}&networkApproval=1`,{waitUntil:"domcontentloaded"});
     await page.locator(".session-header").waitFor();
+    const narrow = width < 720;
+    if (narrow) await page.getByRole("button", { name: "收起侧边栏", exact: true }).click();
     await openWorkspaceView(page,"网页");
     const tools=page.getByRole("button",{name:"网页工具",exact:true});
     await tools.click();
@@ -75,12 +77,21 @@ try {
     const browserCalls=()=>page.evaluate(()=>window.workbenchCalls.filter(c=>["automation_set_private_network","automation_clear_browser_data"].includes(c.command)));
     assert.equal(await checkbox.isChecked(),false);await checkbox.click();
     const approval=page.getByRole("region",{name:"操作授权"});await approval.waitFor();
-    assert.equal(await checkbox.isChecked(),false,"network access remains disabled until explicit approval");
-    assert.equal(await controls.getByRole("region",{name:"操作授权"}).count(),1);
-    await tools.click();
-    assert.equal(await approval.isVisible(),true,"the pending approval remains accessible with browser tools collapsed");
+    if (narrow) {
+      // A full-width workspace closes to reveal its decision in the main conversation.
+      assert(await page.locator(".chatview__main").getByRole("region", { name: "操作授权" }).isVisible());
+      assert(await controls.isHidden());
+      const status = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("automation_status", { sessionId: "review-conversation" }));
+      assert.equal(status.allowPrivateNetwork, false, "network access remains disabled until explicit approval");
+    } else {
+      assert.equal(await checkbox.isChecked(),false,"network access remains disabled until explicit approval");
+      assert.equal(await controls.getByRole("region",{name:"操作授权"}).count(),1);
+      await tools.click();
+      assert.equal(await approval.isVisible(),true,"the pending approval remains accessible with browser tools collapsed");
+    }
     await approval.getByRole("button",{name:"允许一次",exact:true}).click();await approval.waitFor({state:"hidden"});
-    await tools.click();
+    if (narrow) await openWorkspaceView(page, "网页");
+    if (!await controls.isVisible()) await tools.click();
     await page.waitForFunction(()=>document.querySelector(".browser-preview__task-access input[type=checkbox]")?.checked===true);
     assert.deepEqual((await browserCalls()).map(c=>c.args),[{sessionId:"review-conversation",allowed:true}]);
     const clear=controls.getByRole("button",{name:"清除任务浏览器数据",exact:true});

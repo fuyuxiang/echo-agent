@@ -99,8 +99,13 @@ window.__echoNativeLocalReview = async ({ invoke, context, scope }) => {
       return visible(element) && !element.disabled ? element : null;
     }, 'Actual Settings entry')).click();
     await click(() => document.querySelector('.settings-modal-overlay .settings-navigation'), '通知');
-    await click(panel, '添加渠道');
-    await waitFor(notificationPanelReady, 'Actual notification channel panel loaded');
+    await waitFor(() => {
+      const current = panel();
+      if (!visible(current)) return null;
+      const error = current.querySelector('.panel-inline-error');
+      if (visible(error)) throw new Error(error.textContent.trim());
+      return current.querySelector('.notify-panel__channel-actions [role="status"]') ? null : current;
+    }, 'Actual notification channel settings');
   };
   const closeSettings = async () => {
     const element = document.querySelector('.settings-modal__close[aria-label="关闭设置"]');
@@ -164,15 +169,17 @@ window.__echoNativeLocalReview = async ({ invoke, context, scope }) => {
       .find((element) => visible(element) && !element.disabled && element.getAttribute('aria-disabled') !== 'true'
         && element.querySelector('.iam-item__label')?.textContent === '会议录音与纪要'), 'Actual meeting-history menu entry without a configured model');
     meetingEntry.click();
-    await waitFor(() => visible(meetingPanel()) && meetingPanel().querySelector('h1')?.textContent === '录音转写', 'Actual meeting page without a configured model');
-    if (!meetingPanel().querySelector('.meeting-start')) await click(meetingPanel, '新建录音');
-    assert(meetingPanel().textContent.includes('录音和转写在本机处理'), 'Local transcription notice was lost');
+    await waitFor(() => visible(meetingPanel()) && meetingPanel().getAttribute('aria-label') === '会议记录', 'Actual meeting page without a configured model');
+    // The empty form can appear briefly while the saved recording list loads.
+    await click(meetingPanel, '新建录音');
+    await waitFor(() => meetingPanel()?.querySelector('.meeting-start__minutes')?.textContent.includes('当前可录音并在本机转写'),
+      'Local recording and transcription without a configured model');
     const start = [...meetingPanel().querySelectorAll('button')].find((element) => element.textContent.trim() === '开始录音');
     assert(visible(start) && !start.disabled, 'Local recording unavailable without a configured chat model');
     const library = meetingPanel().querySelector('button[aria-label="展开录音列表"]');
     if (library) library.click();
     const selected = await waitFor(() => [...meetingPanel().querySelectorAll('.meeting-library__item')]
-      .find((element) => element.querySelector('strong')?.textContent === report.expected.meetingTitle), 'Actual isolated meeting list');
+      .find((element) => visible(element) && element.querySelector('strong')?.textContent === report.expected.meetingTitle), 'Actual isolated meeting list');
     selected.click();
     await waitFor(() => meetingPanel()?.querySelector('.meeting-workbench__record-header h2')?.textContent === report.expected.meetingTitle
       && visible(meetingPanel().querySelector('[aria-label="录音播放器"]')) && button(meetingPanel(), '编辑纪要'), 'Selected isolated meeting and saved controls without a configured model');
@@ -222,8 +229,10 @@ window.__echoNativeLocalReview = async ({ invoke, context, scope }) => {
       record(active, { meetingId, exactSavedMinutes: true, noAsrPageEntry: true, retryPlayerControlAvailable: true });
       active = required[3];
       await openSettings();
-      const remove = row(report.expected.finalLabel)?.querySelector(`button[aria-label="移除 ${CSS.escape(report.expected.finalLabel)}"]`);
-      assert(visible(remove) && !remove.disabled, 'Actual channel remove unavailable');
+      const remove = await waitFor(() => {
+        const control = row(report.expected.finalLabel)?.querySelector(`button[aria-label="移除 ${CSS.escape(report.expected.finalLabel)}"]`);
+        return visible(control) && !control.disabled ? control : null;
+      }, 'Actual restored channel remove control');
       remove.click();
       const dialog = await waitFor(() => [...document.querySelectorAll('.app-dialog')]
         .find((element) => visible(element) && element.querySelector('.app-dialog__title')?.textContent === '移除通知渠道？'), 'Actual remove confirmation');
@@ -238,6 +247,8 @@ window.__echoNativeLocalReview = async ({ invoke, context, scope }) => {
       assert((await call('notify_channels_list')).length === 0, 'Isolated notification profile is not empty');
       record(active, { actualSettingsAndChannelTabs: true, emptyProfile: true });
       active = required[2];
+      await click(panel, '添加渠道');
+      await waitFor(notificationPanelReady, 'Actual notification channel add form');
       const created = await save(report.expected.label, scope.receiverUrl, false);
       assert(created.enabled, 'New UI-created channel is not enabled');
       report.expected.channelId = created.id;

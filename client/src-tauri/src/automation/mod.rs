@@ -2443,6 +2443,21 @@ fn initialize_result(params: &Value) -> Value {
 }
 
 fn tools_list_result() -> Value {
+    let mut wait_for_schema = schema(
+        json!({
+            "elementRef": {"type":"string","description":"Target element reference from the current browser snapshot, including any frame prefix. Required for appears, disappears and text_equals."},
+            "state": {"type":"string","enum":["appears","disappears","text_equals","url_equals","page_text_contains"]},
+            "text": {"type":"string","maxLength":64000,"description":"Exact element text or value for text_equals, the full URL for url_equals, or a distinctive rendered text fragment in the top-level page for page_text_contains."},
+            "timeoutMs": {"type":"integer","minimum":100,"maximum":30000}
+        }),
+        &["state"],
+    );
+    wait_for_schema["oneOf"] = json!([
+        {"properties":{"state":{"enum":["appears","disappears"]}},"required":["elementRef"]},
+        {"properties":{"state":{"const":"text_equals"}},"required":["elementRef","text"]},
+        {"properties":{"state":{"const":"url_equals"}},"required":["text"]},
+        {"properties":{"state":{"const":"page_text_contains"},"text":{"minLength":1}},"required":["text"]}
+    ]);
     let mut result = json!({ "tools": [
         tool("automation_begin", "Select capabilities only when the current real user task needs web-page or application-UI interaction. Ordinary document generation, reading, editing, export, rendering and file verification use file/Office tools in default mode; use echoagent-office__office_verify for content checks and never activate automation just to check a file. The main model decides when UI interaction is needed; no mode selection by the user is required. Must precede browser_* and computer_* calls. Use the current host-provided turnId; new starts a separate task, continue preserves the previous user scope. Scope and permissions are supplied and checked by the host. Does not replace your other tools.", schema(json!({"turnId":{"type":"string"},"mode":{"enum":["computer_use","browser_use"]},"task":{"enum":["new","continue"]}}), &["turnId","mode","task"])),
         tool("automation_complete", "Finish this task using host verification receipt IDs obtained AFTER its latest write. Revokes execution. A model assertion or a dispatched action is not evidence.", schema(json!({"evidenceIds":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"string"}},"summary":{"type":"string","maxLength":2000}}), &["evidenceIds","summary"])),
@@ -2454,7 +2469,7 @@ fn tools_list_result() -> Value {
         tool("browser_start", "Start the task-isolated controlled browser. Call before other browser tools.", object_schema(&[])),
         tool("browser_navigate", "Navigate the controlled browser to an absolute public http/https URL and wait for DOM readiness.", schema(json!({ "url": {"type":"string","maxLength":4096} }), &["url"])),
         tool("browser_continue","Continue a byte-bounded browser observation. Cursor is single-use and expires after 120 seconds.",schema(json!({"cursor":{"type":"string"}}),&["cursor"])),
-        tool("browser_wait_for","Verify a browser outcome using actual page state. Returns a host verification receipt for task completion; timeout is not success.",schema(json!({"elementRef":{"type":"string"},"state":{"enum":["appears","disappears","text_equals","url_equals"]},"text":{"type":"string","maxLength":64000},"timeoutMs":{"type":"integer","minimum":100,"maximum":30000}}),&["state"])),
+        tool("browser_wait_for", "Verify a browser outcome and return a host receipt. For appears, disappears or text_equals, pass the target's elementRef from browser_snapshot. For text_equals pass its exact text or value. For url_equals pass the full URL as text. For a success message or other rendered text on the top-level page without an element ref, use page_text_contains with a distinctive text fragment. Whitespace in that fragment is normalized. Use the successful wait receipt with automation_complete. A timeout does not verify the outcome.", wait_for_schema),
         tool("browser_snapshot", "Return current page title, URL, readable text and interactive elements with stable element refs.", object_schema(&[])),
         tool("browser_screenshot", "Capture the visible controlled-browser viewport. Returns an image and viewport metadata.", object_schema(&[])),
         tool("browser_click", "Click an element ref from browser_snapshot, or viewport coordinates. Ordinary actions run under the active task; unrequested consequential actions require confirmation.", schema(json!({
@@ -3160,7 +3175,9 @@ async fn browser_tool(
         #[cfg(any(target_os = "macos", windows))]
         guard.as_ref().ok_or("browser_unavailable")?.claim_native_input().await?;
         guard.as_ref().ok_or("browser_unavailable")?.resume_extension().await?;
-        guard.as_mut().ok_or("browser_unavailable")?.select_reference_frame(&mut resolved_args).await?;
+        if name != "browser_wait_for" || !matches!(resolved_args["state"].as_str(), Some("url_equals" | "page_text_contains")) {
+            guard.as_mut().ok_or("browser_unavailable")?.select_reference_frame(&mut resolved_args).await?;
+        }
     }
     let args=&resolved_args;
     // Never hold the browser mutex while waiting for a human decision. This
@@ -4957,6 +4974,19 @@ mod tests {
             click["inputSchema"]["oneOf"],
             json!([
                 {"required":["ref"]}, {"required":["frameId","x","y"]}
+            ])
+        );
+        let wait_for = tools
+            .iter()
+            .find(|tool| tool["name"] == "browser_wait_for")
+            .unwrap();
+        assert_eq!(
+            wait_for["inputSchema"]["oneOf"],
+            json!([
+                {"properties":{"state":{"enum":["appears","disappears"]}},"required":["elementRef"]},
+                {"properties":{"state":{"const":"text_equals"}},"required":["elementRef","text"]},
+                {"properties":{"state":{"const":"url_equals"}},"required":["text"]},
+                {"properties":{"state":{"const":"page_text_contains"},"text":{"minLength":1}},"required":["text"]}
             ])
         );
         for tool_name in ["computer_click", "computer_type", "computer_key"] {

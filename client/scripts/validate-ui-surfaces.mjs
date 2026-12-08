@@ -248,7 +248,8 @@ page.setDefaultNavigationTimeout(60000);
         assert.equal(await page.getByRole("checkbox").count(), 2);
       }
       if (surface === "weixin-offline") {
-        await page.getByText("3 条文字回复待发送，连接恢复后自动重试。").waitFor();
+        await page.getByText("连接状态：暂时无法接收消息，等待自动恢复 · 微信连接超时", { exact: true }).waitFor();
+        await page.getByRole("status").filter({ hasText: "3 条消息或附件等待发送。" }).waitFor();
       }
       if (surface === "weixin-unconnected") {
         await page.getByRole("button", { name: "获取绑定二维码" }).click();

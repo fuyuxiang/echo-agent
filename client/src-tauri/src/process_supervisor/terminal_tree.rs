@@ -1,4 +1,3 @@
-use echo_agent_pty::pty::PtyChild;
 use std::{
     io, thread,
     time::{Duration, Instant},
@@ -48,10 +47,10 @@ impl TerminalTree {
         }
     }
 
-    pub(crate) fn leader_exited(&self, child: &mut PtyChild) -> io::Result<bool> {
+    pub(crate) fn leader_exited(&self, is_alive: impl FnOnce() -> bool) -> io::Result<bool> {
         #[cfg(unix)]
         {
-            let _ = child;
+            let _ = is_alive;
             let mut status = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
             // Observe the exit without reaping the process and releasing the session id.
             let result = unsafe {
@@ -69,7 +68,7 @@ impl TerminalTree {
         }
         #[cfg(windows)]
         {
-            Ok(!child.is_alive())
+            Ok(!is_alive())
         }
     }
 

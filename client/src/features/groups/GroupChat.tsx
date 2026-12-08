@@ -329,6 +329,7 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
         {reply && <div className="group-reply">回复：{quoted?.text.slice(0, 120)}<button type="button" aria-label="取消回复" onClick={() => { setReply(null); setTargets([]); }}><X size={13} /></button></div>}
         </div>
         <Composer slashCommandsEnabled={false} permissionInline permissionControl={<PermissionPicker groupId={group.id} groupPermissionMode={group.permissionMode} compact={chatWidth !== null && chatWidth < 520} disabled={group.archived} onToast={onToast} />} modelSummary="成员模型" onOpenKnowledgeBase={onOpenKnowledgeBase} onOpenOrganization={onOpenOrganization} streaming={false} disabled={group.archived} sendDisabled={refreshingSend} apiReady models={models} cwd={group.cwd} filePaths={mentions.filePaths} filePathsLoading={mentions.loading}
+          filePathsNotice={mentions.notice}
           mentionMembers={members.map(member => ({ id: member.id, name: member.name, role: member.role }))}
           onMentionMember={id => { mentionSelections.current.add(id); setTargets(previous => [...new Set([...previous.filter(target => target !== group.coordinatorId), id])]); }}
           draft={draft} draftKey={`group:${group.id}`} knowledgeSessionId={`group:${group.id}`} knowledgeDeferred onToast={onToast}

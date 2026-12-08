@@ -12,10 +12,12 @@ export async function validateConversationLayout(page, output) {
       && !document.querySelector(".chatview__jump-latest");
   });
   const summaryAligned = () => page.waitForFunction(() => {
-    const summary = document.querySelector(".session-background-tasks")?.getBoundingClientRect();
+    const trigger = document.querySelector('.session-header button[aria-label="成果与进度"]');
+    const summary = trigger?.getBoundingClientRect();
     const header = document.querySelector(".session-header")?.getBoundingClientRect();
-    return summary && header && summary.top >= header.top && summary.bottom <= header.bottom
-      && summary.left >= header.left && summary.right <= header.right;
+    return summary?.width && summary.height && header && summary.top >= header.top && summary.bottom <= header.bottom
+      && summary.left >= header.left && summary.right <= header.right
+      && trigger.contains(document.elementFromPoint(summary.left + summary.width / 2, summary.top + summary.height / 2));
   });
   const rows = () => page.locator(".sidebar__conv").evaluateAll(elements => elements.map(element => {
     const rect = node => {
@@ -31,7 +33,6 @@ export async function validateConversationLayout(page, output) {
     await page.goto(`http://127.0.0.1:1439/__ui-review?surface=conversation-layout&theme=${theme}`);
     await page.getByRole("button", { name: "成果与进度", exact: true }).waitFor();
     await summaryAligned();
-    const toolbar = page.locator(".session-header");
     const openView = label => openWorkspaceView(page, label);
     const originalComposer = await page.locator(".chatview .echo-composer").boundingBox();
     await openView("网页预览");
@@ -43,7 +44,7 @@ export async function validateConversationLayout(page, output) {
     }
     await page.screenshot({ path: join(output, `conversation-dock-${width}-${theme}.png`) });
     layouts += 1;
-    await openView("网页预览");
+    await page.getByRole("button", { name: "关闭面板", exact: true }).click();
     await summaryAligned();
     await page.getByRole("button", { name: "收起侧边栏", exact: true }).click();
     await summaryAligned();

@@ -140,6 +140,7 @@ export function Composer({
   sendDisabled = false,
   filePaths,
   filePathsLoading,
+  filePathsNotice,
   onSend,
   onCancel,
   onControl,
@@ -231,6 +232,7 @@ export function Composer({
   /** Workspace-relative file paths supplied by the surrounding view. */
   filePaths?: string[];
   filePathsLoading?: boolean;
+  filePathsNotice?: string;
   mentionMembers?: { id: string; name: string; role?: string }[];
   onMentionMember?: (memberId: string) => void;
   onSend: (text: string, attachments?: string[]) => boolean | void | Promise<boolean | void>;
@@ -1690,6 +1692,7 @@ export function Composer({
           cursor={cursorPos}
           filePaths={filePaths ?? mentionCandidates.filePaths}
           loading={filePaths === undefined ? mentionCandidates.loading : filePathsLoading}
+          fileNotice={filePaths === undefined ? mentionCandidates.notice : filePathsNotice}
           members={mentionMembers}
           onPick={(mention, relativePath, memberId) => {
             if (memberId) onMentionMember?.(memberId);

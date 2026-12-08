@@ -13,7 +13,7 @@ try {
   page.setDefaultNavigationTimeout(150_000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
-  await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=workbench&platform=win&continuation=1&state=running`);
+  await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=workbench&platform=win&continuation=1&state=running&persistentBackgroundTask=1`);
   await page.locator(".echo-composer__input").waitFor();
   await page.locator(".echo-composer__input").fill("保留中的下一条消息");
   await page.evaluate(async () => {
@@ -21,9 +21,6 @@ try {
     const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
     const state = useSessionStore.getState();
     const sessionId = state.sessionId;
-    const invoke = window.__TAURI_INTERNALS__.invoke;
-    window.__TAURI_INTERNALS__.invoke = (command, args) => command === "tasks_list" && args?.sessionId === sessionId
-      ? Promise.resolve([{ id: "preview-service", source: "task", description: "本地预览服务", status: "running", sessionId }]) : invoke(command, args);
     state.setMessages([]);
     state.pushUser("排查微信输入框字体");
     state.startStreaming(sessionId, "video-human");

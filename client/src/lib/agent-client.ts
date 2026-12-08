@@ -2053,6 +2053,14 @@ export async function listDir(
   });
 }
 
+export function listDirForIndex(path: string, cwd: string): Promise<{
+  entries: DirEntry[];
+  truncated: boolean;
+  unreadable: boolean;
+}> {
+  return invoke("list_dir_for_index", { path, cwd });
+}
+
 // ---------- projects (durable backend state) ----------
 
 /** Load the canonical project collection from EchoAgent's private data dir. */

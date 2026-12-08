@@ -76,7 +76,8 @@ export function WorkspaceTerminal({ sessionId, active }: { sessionId?: string; a
   }, [active, running, run]);
 
   const handleKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (composing.current || event.nativeEvent.isComposing || event.key === "Process" || event.metaKey ||
+    if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+      event.key === "Process" || event.metaKey ||
       (event.ctrlKey && event.key.toLowerCase() === "v")) return;
     const ctrl = event.ctrlKey && /^[a-z]$/i.test(event.key) ? String.fromCharCode(event.key.toLowerCase().charCodeAt(0) - 96) : undefined;
     const key = ctrl ?? keys[event.key];

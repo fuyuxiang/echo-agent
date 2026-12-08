@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 
-import { buildFileIndex } from "@/lib/file-index";
+import { buildFileIndex, fileIndexNotice } from "@/lib/file-index";
 import { isTauriAvailable } from "@/lib/tauri-kb-reader";
 
 export interface WorkspaceMentions {
   filePaths: string[];
   loading: boolean;
+  notice?: string;
 }
 
 const EMPTY_MENTIONS: WorkspaceMentions = { filePaths: [], loading: false };
@@ -33,14 +34,13 @@ export function useWorkspaceMentions(cwd?: string, enabled = true): WorkspaceMen
       onProgress: (filePaths) => {
         if (!signal.aborted) setIndex({ root, mentions: { filePaths, loading: true } });
       },
-    }).then(({ paths: filePaths }) => {
-      if (!signal.aborted) setIndex({ root, mentions: { filePaths, loading: false } });
+    }).then(result => {
+      if (!signal.aborted) setIndex({
+        root, mentions: { filePaths: result.paths, loading: false, notice: fileIndexNotice(result) },
+      });
     }).catch(() => {
       if (!signal.aborted) {
-        setIndex((current) => ({
-          root,
-          mentions: { filePaths: current?.mentions.filePaths ?? [], loading: false },
-        }));
+        setIndex({ root, mentions: { filePaths: [], loading: false, notice: "无法读取工作区文件。" } });
       }
     });
 

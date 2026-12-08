@@ -1,5 +1,6 @@
 use crate::{
-    harness::state::HarnessState, process_supervisor::TerminalTree, shell_fs::FilesystemAccess,
+    harness::state::HarnessState, process_supervisor::terminal_tree::TerminalTree,
+    shell_fs::FilesystemAccess,
 };
 use echo_agent_pty::{
     pty::{PtyChild, PtyConfig, PtyHandle, PtyMaster},
@@ -364,7 +365,7 @@ impl WorkspaceTerminal {
                 .map_err(|error| format!("无法结束终端：{error}"))?;
             if !self
                 .tree
-                .leader_exited(&mut self.child)
+                .leader_exited(|| self.child.is_alive())
                 .map_err(|error| error.to_string())?
             {
                 return Err("终端尚未退出，请重试".into());
@@ -379,7 +380,7 @@ impl WorkspaceTerminal {
         if self.exit_code.is_none()
             && self
                 .tree
-                .leader_exited(&mut self.child)
+                .leader_exited(|| self.child.is_alive())
                 .map_err(|error| error.to_string())?
         {
             // Even a normal shell exit can leave jobs in the terminal session.

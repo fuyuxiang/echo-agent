@@ -191,7 +191,11 @@ describe("document actions after navigation", () => {
   it.each([false, true])("does not reopen a closed panel, including after reopening it before completion (%s)", async reopen => {
     const pending = deferred<EditableDocument>();
     const session = sessionFor();
-    session.copy.mockReturnValue(pending.promise);
+    session.copy.mockImplementation(async () => {
+      session.update({ operation: "copy" });
+      try { return await pending.promise; }
+      finally { session.update({ operation: null }); }
+    });
     const open = vi.fn(), toast = vi.fn();
     const view = render(<DocumentWorkbench {...base} active onOpenArtifact={open} onToast={toast} />);
     fireEvent.click(screen.getByRole("button", { name: "创建可编辑副本" }));
@@ -310,6 +314,31 @@ describe("document actions after navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试读取" }));
     expect(session.refresh).toHaveBeenCalledOnce();
     expect(session.flush).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original readable and restores copy after the editing workspace reconnects", async () => {
+    const session = sessionFor();
+    render(<DocumentWorkbench {...base} />);
+    const copy = screen.getByRole("button", { name: "创建可编辑副本" });
+    expect(copy).toBeEnabled();
+    act(() => session.update({ phase: "error", failure: "read", message: "文档编辑能力暂不可用" }));
+    expect(screen.getByRole("heading", { name: "原文" })).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("原件内容预览 · 编辑工作区不可用");
+    expect(copy).toBeDisabled();
+    expect(screen.queryByText("创建可编辑副本后可调整文字和表格，原文件会保留。")).not.toBeInTheDocument();
+    expect(screen.getByText("仍可阅读和复制原件内容。")).toBeVisible();
+    const recovery = deferred<void>();
+    session.refresh.mockImplementationOnce(async () => {
+      await recovery.promise;
+      session.update({ phase: "ready", failure: null, message: "" });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "重试加载编辑工作区" }));
+    expect(copy).toBeDisabled();
+    expect(copy).toHaveAccessibleName("创建可编辑副本");
+    await act(async () => recovery.resolve());
+    expect(session.refresh).toHaveBeenCalledTimes(2);
+    expect(copy).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "重试加载编辑工作区" })).not.toBeInTheDocument();
   });
 });
 

@@ -1377,6 +1377,7 @@ pub fn run() {
             shell_fs::write_text_file,
             shell_fs::export_text_file,
             shell_fs::list_dir,
+            shell_fs::list_dir_for_index,
             session_workspace_tools::workspace_git_status,
             session_workspace_tools::workspace_git_diff,
             session_workspace_tools::cancel_workspace_git_query,
@@ -1421,6 +1422,11 @@ pub fn run() {
         .expect("error while building EchoAgent");
 
     app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if matches!(&event, tauri::RunEvent::Exit) {
+            automation::native_panel::dispose_before_exit();
+        }
+
         if let tauri::RunEvent::ExitRequested { api, .. } = &event {
             if !EXIT_READY.load(Ordering::Acquire) {
                 api.prevent_exit();

@@ -10,6 +10,7 @@ const query = new URLSearchParams(location.search);
 const theme = query.get("theme") === "dark" ? "dark" : "light";
 document.documentElement.dataset.theme = theme;
 const title = "会话导出 · 阅读效果验收";
+const wideTableColumns = 20;
 const markdown = [
   "# 产品方案与验收结果", "", "**重点结论**：HTML 应直接展示排版后的正文。使用 `exportHtml()` 保存文件。", "",
   "## 功能对照", "", "| 能力 | 客户端 | HTML 导出 |", "| --- | --- | --- |",
@@ -21,8 +22,8 @@ const markdown = [
   "```latex", "\\frac{1}{2} + \\frac{1}{2} = 1", "```", "",
   "## 流程与思维导图", "", "```mermaid", "flowchart LR", " A[生成 Markdown] --> B[渲染正文] --> C[保存 HTML]", "```", "",
   "```mermaid", "mindmap", "  root((离线阅读))", "    表格", "    代码", "    公式与图表", "```", "",
-  "## 长内容的阅读", "", "| " + Array.from({ length: 8 }, (_, i) => `较长的列标题${i + 1}`).join(" | ") + " |",
-  "| " + Array(8).fill("---").join(" | ") + " |", "| " + Array(8).fill("列中的长内容用于验证局部滚动").join(" | ") + " |", "",
+  "## 长内容的阅读", "", "| " + Array.from({ length: wideTableColumns }, (_, i) => `较长的列标题${i + 1}`).join(" | ") + " |",
+  "| " + Array(wideTableColumns).fill("---").join(" | ") + " |", "| " + Array(wideTableColumns).fill("列中的长内容用于验证局部滚动").join(" | ") + " |", "",
   "```text", "a_very_long_code_line_".repeat(20), "```", "",
   "![内嵌图片](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=)", "",
   "![外部图片](https://example.test/tracker.png)", "", "<script>window.pwned = true</script>", "", "**正文结束**",

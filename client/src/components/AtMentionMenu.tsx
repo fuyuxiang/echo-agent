@@ -11,6 +11,7 @@ interface AtMentionResultsProps {
   /** Workspace-relative file paths from the file index. */
   filePaths: string[];
   loading?: boolean;
+  fileNotice?: string;
   members?: { id: string; name: string; role?: string }[];
   onPick: (mention: string, replacement: string, memberId?: string) => void;
 }
@@ -94,7 +95,7 @@ function retainShownOrder(shown: Match[], incoming: Match[]): Match[] {
 }
 
 const AtMentionResults = forwardRef<AtMentionHandle, AtMentionResultsProps & { query: string }>(
-  function AtMentionResults({ anchorRef, filePaths, loading = false, members, onPick, query }, ref) {
+  function AtMentionResults({ anchorRef, filePaths, loading = false, fileNotice, members, onPick, query }, ref) {
     const ranked = useMemo(() => {
       const people = (members ?? [])
         .filter(({ name }) => !query || name.toLowerCase().includes(query))
@@ -234,8 +235,8 @@ const AtMentionResults = forwardRef<AtMentionHandle, AtMentionResultsProps & { q
             })}
           </ul>
         )}
-        {(loading || shown.length === 0) && <div className="at-menu__status" role="status">
-          {loading ? "正在扫描工作区文件…" : empty}
+        {(loading || fileNotice || shown.length === 0) && <div className="at-menu__status" role="status">
+          {loading ? "正在扫描工作区文件…" : fileNotice || empty}
         </div>}
         {remaining > 0 && <div className="at-menu__footer">
           <Button

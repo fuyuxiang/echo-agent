@@ -13,8 +13,14 @@ try{
   const replaceCell = async (cell, text) => {
     const previous = await cell.innerText();
     await cell.click();
-    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home');
-    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+ArrowRight' : 'Shift+End');
+    await cell.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
     await page.waitForFunction(value => window.getSelection()?.toString() === value, previous);
     await page.keyboard.insertText(text);
   };
@@ -110,7 +116,20 @@ try{
   }
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?scenario=markdown-simple`);
   const staleCopy=page.getByRole('button',{name:'创建可编辑副本',exact:true});
-  await staleCopy.waitFor();
+  await staleCopy.and(page.locator('button:enabled')).waitFor();
+  await page.evaluate(() => {
+    window.documentReview.failOpen = true;
+    window.dispatchEvent(new Event('focus'));
+  });
+  const editingFailure = page.getByRole('alert').filter({ hasText: '编辑工作区暂不可用' });
+  await editingFailure.waitFor();
+  assert(await staleCopy.isDisabled());
+  assert(await page.getByRole('heading', { name: '可编辑说明', exact: true }).isVisible());
+  assert(await editingFailure.getByText('仍可阅读和复制原件内容。', { exact: true }).isVisible());
+  await page.evaluate(() => { window.documentReview.failOpen = false; });
+  await editingFailure.getByRole('button', { name: '重试加载编辑工作区', exact: true }).click();
+  await editingFailure.waitFor({ state: 'hidden' });
+  assert(await staleCopy.isEnabled());
   await page.evaluate(()=>window.documentReview.replaceMarkdown('# 外部已更新\n\n这里是重新读取后的内容。'));
   await staleCopy.click();
   await page.getByRole('alert').filter({hasText:'原文件已变化'}).waitFor();

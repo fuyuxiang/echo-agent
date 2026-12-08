@@ -153,8 +153,9 @@ pub(super) fn attach(view: &WKWebView) {
 }
 
 pub(super) fn detach(view: &WKWebView) {
-    REGISTRY.with_borrow_mut(|registry| {
-        registry.views.remove(&view_key(view));
+    // On a direct process exit the registry may already have been destroyed.
+    let _ = REGISTRY.try_with(|registry| {
+        registry.borrow_mut().views.remove(&view_key(view));
     });
 }
 

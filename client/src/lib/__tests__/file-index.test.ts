@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const listDir = vi.fn();
-vi.mock("@/lib/agent-client", () => ({ listDir: (path: string) => listDir(path) }));
+vi.mock("@/lib/agent-client", () => ({ listDirForIndex: (path: string) => listDir(path) }));
 
 import { buildFileIndex } from "../file-index";
 
@@ -12,7 +12,11 @@ interface FakeEntry {
 }
 
 function tree(map: Record<string, FakeEntry[]>) {
-  listDir.mockImplementation(async (path: string) => map[path] ?? []);
+  listDir.mockImplementation(async (path: string) => listing(map[path] ?? []));
+}
+
+function listing(entries: FakeEntry[], truncated = false, unreadable = false) {
+  return { entries, truncated, unreadable };
 }
 
 function file(parent: string, name: string): FakeEntry {
@@ -77,12 +81,33 @@ describe("buildFileIndex", () => {
 
   it("survives an unreadable directory", async () => {
     listDir.mockImplementation(async (path: string) => {
-      if (path === "/repo") return [dir("/repo", "locked"), file("/repo", "ok.ts")];
+      if (path === "/repo") return listing([dir("/repo", "locked"), file("/repo", "ok.ts")]);
       if (path === "/repo/locked") throw new Error("EACCES");
-      return [];
+      return listing([]);
     });
     const result = await buildFileIndex("/repo");
     expect(result.paths).toEqual(["ok.ts"]);
+    expect(result.unreadable).toBe(true);
+  });
+
+  it("reports when the host skipped or capped directory entries", async () => {
+    listDir.mockResolvedValueOnce(listing([file("/repo", "ok.ts")], true, true));
+    await expect(buildFileIndex("/repo")).resolves.toEqual({
+      paths: ["ok.ts"], truncated: true, unreadable: true,
+    });
+  });
+
+  it("reports when a nested directory is beyond the depth limit", async () => {
+    listDir.mockImplementation(async (path: string) => listing([dir(path, "nested")]));
+    await expect(buildFileIndex("/repo")).resolves.toEqual({
+      paths: [], truncated: true, unreadable: false,
+    });
+    expect(listDir).toHaveBeenCalledTimes(13);
+  });
+
+  it("reports an unreadable workspace root instead of returning an empty index", async () => {
+    listDir.mockRejectedValueOnce(new Error("读取目录失败：EACCES"));
+    await expect(buildFileIndex("/repo")).rejects.toThrow("读取目录失败：EACCES");
   });
 
   it("stops when the walk is aborted", async () => {

@@ -357,7 +357,9 @@ void (async () => {
         }
         const projectNav = await waitFor(() => [...document.querySelectorAll('.sidebar__nav-item')].find((item) => item.textContent?.trim() === '项目'));
         projectNav.click();
-        const createProject = await waitFor(() => [...document.querySelectorAll('button')].find((item) => item.textContent?.trim() === '新建项目'));
+        const createProject = await waitFor(() => [...document.querySelectorAll('.project-templates button')]
+          .find((item) => item.getClientRects().length > 0 && !item.disabled
+            && item.querySelector('.resource-template__title')?.textContent === '空白模板'));
         createProject.click();
         const projectInput = await waitFor(() => document.querySelector('#create-project-name'));
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(projectInput, projectName);

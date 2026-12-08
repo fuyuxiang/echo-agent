@@ -34,7 +34,8 @@ export default defineConfig({
     strictPort: true,
     // Tauri waits for this string before launching the webview.
     watch: {
-      ignored: ["**/src-tauri/**"],
+      // Native test builds can emit HTML in nested Cargo targets.
+      ignored: ["**/src-tauri/**", "**/target/**", "**/ci-artifacts/**"],
     },
   },
   // Produce asset URLs that work from the tauri:// or file:// origin

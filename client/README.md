@@ -31,6 +31,8 @@ EchoAgent 将会话绑定到实际工作目录。你可以选择模型和权限�
 
 桌面发行目标为 **Windows x86_64**、**macOS Apple Silicon** 和 **macOS Intel**。公开安装包见 [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)。本文档对应当前源码。要使用这里介绍的能力，请使用对应版本的安装包，或按下文从源码运行。
 
+安装包和应用名称为 EchoAgent，打开后窗口内显示 EchoPilot。
+
 ### 从源码运行
 
 构建需要 Node.js **22.23.4+（22.x）或 24.22.1+（24.x）**、pnpm **10**、Rust **1.96.0+**（stable）、Protocol Buffers 编译器 `protoc`，以及对应平台的原生工具链。macOS 需要 Xcode Command Line Tools；Windows 需要 Visual Studio 2022 C++ 构建工具和 Windows SDK。完整的内嵌 Agent Runtime 源码已经随仓库提交，无需初始化 submodule。

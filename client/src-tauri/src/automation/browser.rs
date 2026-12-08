@@ -494,14 +494,15 @@ impl BrowserController {
     }
 
     pub async fn current_url(&mut self) -> Result<String, String> {
-        let frame = self.active_frame.take();
-        let value = self.evaluate("location.href", true).await;
-        self.active_frame = frame;
-        let value = value?;
+        let value = self.evaluate_main_frame("location.href").await?;
         value
             .as_str()
             .map(str::to_string)
             .ok_or_else(|| "浏览器没有返回当前地址".to_string())
+    }
+
+    async fn evaluate_main_frame(&mut self, expression: &str) -> Result<Value, String> {
+        self.evaluate_in_frame(expression, true, None).await
     }
 
     pub async fn snapshot(&mut self) -> Result<Value, String> {
@@ -705,28 +706,67 @@ impl BrowserController {
         Ok(())
     }
     pub async fn wait_for(&mut self, args: &Value) -> Result<Value, String> {
+        enum Condition<'a> {
+            Url(&'a str),
+            PageText(String),
+            Element(String),
+        }
+
+        let state = args["state"].as_str().ok_or("state_required")?;
+        let expected_text = || {
+            args["text"]
+                .as_str()
+                .filter(|text| text.chars().count() <= 64_000)
+                .ok_or("invalid_argument: text must be a string of at most 64000 characters")
+        };
+        let condition = match state {
+            "url_equals" => Condition::Url(expected_text()?),
+            "page_text_contains" => {
+                let text = expected_text()?;
+                if text.trim().is_empty() {
+                    return Err(
+                        "invalid_argument: page_text_contains requires nonblank text".into(),
+                    );
+                }
+                Condition::PageText(format!(
+                    "({})({})",
+                    include_str!("browser-page-text-match.js"),
+                    json!(text)
+                ))
+            }
+            "appears" | "disappears" | "text_equals" => {
+                if state == "text_equals" {
+                    expected_text()?;
+                }
+                let reference = json!(args["elementRef"]
+                    .as_str()
+                    .filter(|reference| !reference.is_empty())
+                    .ok_or("elementRef_required")?);
+                Condition::Element(format!("(()=>{{const nodes=globalThis.__echoQueryAll('[data-echo-ref='+CSS.escape({reference})+']');if(nodes.length>1)return {{ambiguous:true}};const e=nodes[0];if(e?.type==='password')return {{protected:true}};return {{exists:!!e,value:e?(e.value??e.innerText??''):null}};}})()"))
+            }
+            _ => return Err("unsupported_wait_state".into()),
+        };
         let deadline = tokio::time::Instant::now()
             + Duration::from_millis(args["timeoutMs"].as_u64().unwrap_or(5000).clamp(100, 30000));
-        let state = args["state"].as_str().ok_or("state_required")?;
         loop {
-            let observed = if state == "url_equals" {
-                json!({"matches":self.current_url().await?.as_str()==args["text"].as_str().unwrap_or("")})
-            } else {
-                let reference = serde_json::to_string(
-                    args["elementRef"].as_str().ok_or("elementRef_required")?,
-                )
-                .map_err(|e| e.to_string())?;
-                self.evaluate(&format!("(()=>{{const nodes=globalThis.__echoQueryAll('[data-echo-ref='+CSS.escape({reference})+']');if(nodes.length>1)return {{ambiguous:true}};const e=nodes[0];if(e?.type==='password')return {{protected:true}};return {{exists:!!e,value:e?(e.value??e.innerText??''):null}};}})()"),true).await?
-            };
-            if observed["ambiguous"] == true || observed["protected"] == true {
-                return Err("target_unavailable: ambiguous or protected browser condition".into());
-            }
-            let verified = match state {
-                "appears" => observed["exists"] == true,
-                "disappears" => observed["exists"] == false,
-                "text_equals" => observed["exists"] == true && observed["value"] == args["text"],
-                "url_equals" => observed["matches"] == true,
-                _ => return Err("unsupported_wait_state".into()),
+            let verified = match &condition {
+                Condition::Url(expected) => self.current_url().await? == *expected,
+                Condition::PageText(expression) => {
+                    self.evaluate_main_frame(expression).await? == true
+                }
+                Condition::Element(expression) => {
+                    let observed = self.evaluate(expression, true).await?;
+                    if observed["ambiguous"] == true || observed["protected"] == true {
+                        return Err(
+                            "target_unavailable: ambiguous or protected browser condition".into(),
+                        );
+                    }
+                    match state {
+                        "appears" => observed["exists"] == true,
+                        "disappears" => observed["exists"] == false,
+                        _ => observed["exists"] == true && observed["value"] == args["text"],
+                    }
+                }
             };
             if verified {
                 return Ok(json!({"verified":true,"status":"verified","condition":state}));
@@ -1701,9 +1741,19 @@ impl BrowserController {
     }
 
     async fn evaluate(&mut self, expression: &str, return_by_value: bool) -> Result<Value, String> {
+        self.evaluate_in_frame(expression, return_by_value, self.active_frame.clone())
+            .await
+    }
+
+    async fn evaluate_in_frame(
+        &mut self,
+        expression: &str,
+        return_by_value: bool,
+        frame: Option<String>,
+    ) -> Result<Value, String> {
         let expression = format!("globalThis.__echoQueryAll=({DEEP_QUERY_JS});{expression}");
         let mut params = json!({"expression":expression,"returnByValue":return_by_value,"awaitPromise":true,"userGesture":true});
-        let frame = if let Some(frame) = self.active_frame.clone() {
+        let frame = if let Some(frame) = frame {
             frame
         } else {
             let tree = self.call_page("Page.getFrameTree", json!({})).await?;
@@ -2297,6 +2347,78 @@ mod tests {
     fn cdp_modifier_mapping_is_stable() {
         assert_eq!(cdp_modifiers(&["cmd".into(), "shift".into()]).unwrap(), 12);
         assert!(cdp_modifiers(&["hyper".into()]).is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated ECHO_AGENT_HOME and Chromium; supports ECHO_BROWSER_TEST_HEADLESS=1"]
+    async fn controlled_browser_verifies_same_page_submission_text() {
+        use super::super::task::TaskExecution;
+
+        assert!(crate::paths::redirected_data_home().is_some());
+        let session = format!("browser-receipt-{}", uuid::Uuid::now_v7());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let fixture = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                axum::response::Html(
+                    r#"<!doctype html>
+                    <form><button>Save</button></form>
+                    <p hidden>Order saved 42</p><p role="status"></p>
+                    <script>
+                    document.querySelector('form').onsubmit = event => {
+                        event.preventDefault();
+                        setTimeout(() => { document.querySelector('[role=status]').textContent = 'Order saved 42'; }, 80);
+                    };
+                    </script>"#,
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+        let mut browser = BrowserController::launch(&session, true).await.unwrap();
+        browser.navigate(&url).await.unwrap();
+        let initial_url = browser.current_url().await.unwrap();
+        let condition =
+            json!({"state":"page_text_contains","text":" Order  saved\n42 ","timeoutMs":1000});
+        let hidden = browser
+            .wait_for(
+                &json!({"state":"page_text_contains","text":"Order saved 42","timeoutMs":100}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hidden, json!({"verified":false,"status":"timeout"}));
+        for invalid in [
+            json!({"state":"page_text_contains"}),
+            json!({"state":"page_text_contains","text":" \n\t"}),
+        ] {
+            assert!(browser.wait_for(&invalid).await.is_err());
+        }
+
+        let mut task = TaskExecution::new(false, Some("Save the test order".into()));
+        task.resume(true);
+        let timeout = task.record("browser_wait_for", &hidden, false);
+        assert!(task.complete(&[timeout], "Order saved").is_err());
+        let snapshot = browser.snapshot().await.unwrap();
+        let mut args = json!({"elementRef":snapshot["elements"][0]["ref"]});
+        browser.select_reference_frame(&mut args).await.unwrap();
+        let interaction = browser
+            .prepare_interaction(json!({"kind":"click","reference":args["elementRef"]}))
+            .await
+            .unwrap();
+        let click = browser.click(&interaction, "left", 1).await.unwrap();
+        task.record("browser_click", &click, true);
+
+        let observation = browser.wait_for(&condition).await.unwrap();
+        assert_eq!(browser.current_url().await.unwrap(), initial_url);
+        assert_eq!(
+            observation,
+            json!({"verified":true,"status":"verified","condition":"page_text_contains"})
+        );
+        let receipt = task.record("browser_wait_for", &observation, false);
+        task.complete(&[receipt], "Order saved").unwrap();
+        browser.stop().await.unwrap();
+        remove_profile(&session).await.unwrap();
+        server.abort();
     }
 
     #[tokio::test]

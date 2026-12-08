@@ -191,6 +191,7 @@ try {
     await panel.getByRole("heading", { name: "上传附件一", exact: true }).waitFor();
     assert.equal(await panel.locator(".tool-detail__status--pending").textContent(), "结果待确认");
     assert.equal(await header.getAttribute("aria-expanded"), "false");
+    await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
     evidence.push({ scenario, width, height, theme, detail: "upload-unknown" });
   }
   assert.deepEqual(errors, []);

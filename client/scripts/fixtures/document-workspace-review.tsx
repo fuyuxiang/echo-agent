@@ -27,7 +27,7 @@ function wordBlocks(nodes:DocumentNode[]=[]):Array<Paragraph|Table> {
   const runs=(node:DocumentNode):TextRun[]=>node.type==='text'?[new TextRun({text:node.text ?? '',bold:node.marks?.some(m=>m.type==='bold'),italics:node.marks?.some(m=>m.type==='italic')})]:(node.content??[]).flatMap(runs);
   return nodes.map(node=>node.type==='table'?new Table({width:{size:100,type:WidthType.PERCENTAGE},rows:(node.content??[]).map(row=>new TableRow({children:(row.content??[]).map(cell=>new TableCell({children:wordBlocks(cell.content) as Paragraph[]}))}))}):new Paragraph({children:runs(node)}));
 }
-const review={calls,records,replaceMarkdown:(text:string)=>{markdownContent=text;},delayRestore:false,delayCopy:false,delayDraftSave:false,failPublication:false,failDraftSave:false,
+const review={calls,records,replaceMarkdown:(text:string)=>{markdownContent=text;},delayRestore:false,delayCopy:false,delayDraftSave:false,failPublication:false,failDraftSave:false,failOpen:false,
   releaseRestore:null as null|(()=>void),releaseCopy:null as null|(()=>void),releaseDraftSave:null as null|(()=>void),agentUpdate:(path:string,text:string)=>{
   const record=records[path];record.history.push({revision:record.revision,document:clone(record.document),actor:record.actor,savedAt:record.savedAt});
   record.document=JSON.parse(JSON.stringify(record.document).replaceAll('6:30',text).replaceAll('7:00',text));record.revision++;record.exportedRevision=record.revision;record.fileSha256=fileHash(record.revision);record.actor='Agent 修改';record.savedAt=Date.now();commit();
@@ -53,6 +53,7 @@ Object.assign(window,{documentReview:review,__TAURI_INTERNALS__:{transformCallba
   }
   if(command==='read_text_file')return markdownContent;
   if(command==='document_workspace_open') {
+    if(review.failOpen)throw new Error('编辑工作区暂不可用');
     const sourceMissing=missing && args.path===path;
     if(sourceMissing && args.recoverMissingOnly!==true)throw new Error('恢复稿应仅请求缺失的原件');
     return clone({document:record ?? null,path:args.path,fileSha256:record?.fileSha256 ?? 'a'.repeat(64),byteSize:record?.byteSize ?? 100,sourceMissing});

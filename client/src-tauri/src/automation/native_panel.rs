@@ -10,6 +10,9 @@ mod artifact_editor;
 #[cfg(any(target_os = "macos", windows))]
 pub(super) use desktop::SharedBrowser;
 
+#[cfg(target_os = "macos")]
+pub(crate) use desktop::dispose_before_exit;
+
 #[cfg(any(target_os = "macos", windows))]
 pub(super) fn network_available() -> bool {
     #[cfg(windows)]
@@ -366,6 +369,18 @@ mod desktop {
             let old = PANELS.with_borrow_mut(std::mem::take);
             drop(old);
         });
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn dispose_before_exit() {
+        // Tabs unregister their WebKit frames on drop. The frame registry
+        // must still be alive when the main thread releases these views.
+        OWNER.with_borrow_mut(Option::take);
+        VIEWPORT.with_borrow_mut(Option::take);
+        let panels = PANELS.with_borrow_mut(std::mem::take);
+        let clear_view = CLEAR_VIEW.with_borrow_mut(Option::take);
+        drop(clear_view);
+        drop(panels);
     }
 
     static PUBLIC_PROXY: OnceCell<Arc<BrowserNetworkProxy>> = OnceCell::const_new();

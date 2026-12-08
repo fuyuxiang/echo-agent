@@ -1470,6 +1470,30 @@ pub async fn list_dir(
             include_hidden,
             ignore_files,
         )
+        .map(|listing| listing.entries)
+    })
+    .await
+    .map_err(|error| format!("读取目录任务失败：{error}"))?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryListing {
+    entries: Vec<DirEntry>,
+    truncated: bool,
+    unreadable: bool,
+}
+
+/// List a workspace directory and report omissions to the recursive index.
+#[tauri::command]
+pub async fn list_dir_for_index(
+    access: State<'_, FilesystemAccess>,
+    path: String,
+    cwd: String,
+) -> Result<DirectoryListing, String> {
+    let (authorized, ignore_root) = resolve_list_dir_paths(&access, &path, Some(&cwd))?;
+    tokio::task::spawn_blocking(move || {
+        list_dir_resolved(authorized, ignore_root, None, None, None)
     })
     .await
     .map_err(|error| format!("读取目录任务失败：{error}"))?
@@ -1492,6 +1516,7 @@ fn list_dir_authorized(
         include_hidden,
         ignore_files,
     )
+    .map(|listing| listing.entries)
 }
 
 fn resolve_list_dir_paths(
@@ -1520,7 +1545,7 @@ fn list_dir_resolved(
     max_entries: Option<usize>,
     include_hidden: Option<bool>,
     ignore_files: Option<Vec<String>>,
-) -> Result<Vec<DirEntry>, String> {
+) -> Result<DirectoryListing, String> {
     let limit = max_entries
         .unwrap_or(DIRECTORY_LIST_MAX_ENTRIES)
         .min(DIRECTORY_LIST_MAX_ENTRIES);
@@ -1535,10 +1560,15 @@ fn list_dir_resolved(
         .map_err(|e| format!("读取目录失败：{e}"))?;
 
     let mut entries: Vec<DirEntry> = Vec::new();
+    let mut truncated = false;
+    let mut unreadable = false;
     for entry in read {
         let entry = match entry {
             Ok(e) => e,
-            Err(_) => continue, // skip unreadable entries
+            Err(_) => {
+                unreadable = true;
+                continue;
+            }
         };
         let file_name = entry.file_name();
         let name = file_name.to_string_lossy().to_string();
@@ -1547,9 +1577,14 @@ fn list_dir_resolved(
             continue;
         }
         let ft = entry.file_type();
+        unreadable |= ft.is_err();
         // SP5: classify symlinks explicitly. All file operations reject symlinks
         // elsewhere, so exposing them here would only mislead users.
         if ft.as_ref().map(|t| t.is_symlink()).unwrap_or(false) {
+            if entries.len() >= limit {
+                truncated = true;
+                break;
+            }
             entries.push(DirEntry {
                 name,
                 path: entry.path().to_string_lossy().to_string(),
@@ -1559,9 +1594,6 @@ fn list_dir_resolved(
                 is_large: false,
                 is_binary: false,
             });
-            if entries.len() >= limit {
-                break;
-            }
             continue;
         }
         let is_dir = ft.as_ref().map(|t| t.is_dir()).unwrap_or(false);
@@ -1578,6 +1610,10 @@ fn list_dir_resolved(
             &ignore_names,
         ) {
             continue;
+        }
+        if entries.len() >= limit {
+            truncated = true;
+            break;
         }
         let is_file = ft.as_ref().map(|t| t.is_file()).unwrap_or(false);
         let kind = if is_dir {
@@ -1614,9 +1650,6 @@ fn list_dir_resolved(
             is_large,
             is_binary,
         });
-        if entries.len() >= limit {
-            break;
-        }
     }
     // Directories first, then files; each group alphabetical (case-insensitive).
     entries.sort_by(|a, b| {
@@ -1625,7 +1658,11 @@ fn list_dir_resolved(
         bd.cmp(&ad)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    Ok(entries)
+    Ok(DirectoryListing {
+        entries,
+        truncated,
+        unreadable,
+    })
 }
 
 /// Browse / open a directory in the file manager (implements frontend's browse_directory).
@@ -1913,6 +1950,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(entries.len(), DIRECTORY_LIST_MAX_ENTRIES);
+    }
+
+    #[test]
+    fn directory_index_reports_only_entries_omitted_by_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["first.txt", "second.txt", ".hidden.txt"] {
+            std::fs::write(tmp.path().join(name), "").unwrap();
+        }
+        let root = tmp.path().to_path_buf();
+        let listing = list_dir_resolved(root.clone(), root.clone(), Some(2), None, None).unwrap();
+        assert_eq!(listing.entries.len(), 2);
+        assert!(!listing.truncated && !listing.unreadable);
+
+        std::fs::write(root.join("third.txt"), "").unwrap();
+        let listing = list_dir_resolved(root.clone(), root, Some(2), None, None).unwrap();
+        assert_eq!(listing.entries.len(), 2);
+        assert!(listing.truncated);
     }
 
     // --- list_dir (logic check via direct std::fs + IGNORED_DIRS semantics) ---

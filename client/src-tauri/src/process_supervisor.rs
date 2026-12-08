@@ -1,11 +1,12 @@
 //! Owned process trees. Unix uses process groups; Windows uses Jobs.
 use std::io;
-mod terminal_tree;
+// The standalone stability harness imports this file with #[path].
+#[path = "process_supervisor/terminal_tree.rs"]
+pub(crate) mod terminal_tree;
 #[cfg(all(test, windows))]
 use std::time::Instant;
 #[cfg(test)]
 use std::{process::ExitStatus, time::Duration};
-pub(crate) use terminal_tree::TerminalTree;
 
 pub struct AsyncChild {
     inner: Box<dyn process_wrap::tokio::ChildWrapper>,

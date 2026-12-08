@@ -19,6 +19,7 @@ try {
   for (const [width, height] of [[800, 640], [1024, 768], [1440, 1000]]) {
     for (const font of [13, 18]) for (const theme of ["light", "dark"]) {
       const page = await browser.newPage({ viewport: { width, height } });
+      page.setDefaultTimeout(20_000);
       page.setDefaultNavigationTimeout(60000);
       const errors = []; page.on("pageerror", error => errors.push(error.message));
       await page.addInitScript(font => {
@@ -96,6 +97,7 @@ try {
     console.log(`Notification settings passed at ${width}×${height}`);
   }
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  page.setDefaultTimeout(20_000);
   page.setDefaultNavigationTimeout(60000);
   for (const failure of ["channel-error", "desktop-error"]) {
     await page.goto(`${origin}/__ui-review?surface=notify-channels&notificationState=${failure}`, { waitUntil: "networkidle" });

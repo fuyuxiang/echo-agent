@@ -114,6 +114,31 @@ export async function validateWorkspacePresentation(browser, base) {
     assert.ok(await panel.isVisible());
 
     await chooseLauncher();
+    const workspaceSearch = panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" });
+    await page.evaluate(() => { window.workspaceAuditUnreadable = true; });
+    await workspaceSearch.fill("说明.md");
+    await panel.getByRole("alert").filter({ hasText: "读取目录失败：权限不足（目录 401）" }).waitFor();
+    assert.equal(await panel.getByText("没有找到匹配的文件。", { exact: true }).count(), 0);
+    await page.evaluate(() => {
+      window.workspaceAuditUnreadable = false;
+      window.workspaceAuditUnreadableChild = true;
+    });
+    const retrySearch = panel.getByRole("button", { name: "重试查找", exact: true });
+    await retrySearch.press("Enter");
+    assert.ok(await workspaceSearch.evaluate(element => document.activeElement === element));
+    assert.equal(await workspaceSearch.inputValue(), "说明.md");
+    await panel.getByRole("status").filter({ hasText: "部分目录或文件无法读取" }).waitFor();
+    assert.ok(await panel.getByRole("button", { name: "说明.md", exact: true }).isVisible());
+    await workspaceSearch.fill("补充.md");
+    await panel.getByRole("status").filter({ hasText: "已搜索范围内无匹配" }).waitFor();
+    assert.equal(await panel.getByText("没有找到匹配的文件。", { exact: true }).count(), 0);
+    await page.evaluate(() => { window.workspaceAuditUnreadableChild = false; });
+    await retrySearch.press("Enter");
+    await panel.getByRole("button", { name: "nested/补充.md", exact: true }).waitFor();
+    assert.ok(await workspaceSearch.evaluate(element => document.activeElement === element));
+    await page.keyboard.press("Enter");
+    await tab("补充.md").waitFor();
+    await chooseLauncher();
     await chooseFile("说明.md");
     await chooseLauncher();
     await chooseFile("接口.md");
@@ -200,9 +225,15 @@ export async function validateWorkspacePresentation(browser, base) {
     await panel.getByRole("button", { name: "终端", exact: true }).click();
     await panel.getByRole("button", { name: "启动终端", exact: true }).click();
     const terminal = panel.getByRole("textbox", { name: "终端输入", exact: true });
+    const terminalInputs = () => page.evaluate(() => window.workbenchCalls
+      .filter(call => call.command === "workspace_terminal" && call.args.action.kind === "input")
+      .map(call => call.args.action.text));
+    await terminal.dispatchEvent("keydown", { key: "Enter", keyCode: 229, isComposing: false });
+    await terminal.fill("中文 空格");
     await terminal.fill("pwd");
     await terminal.press("Enter");
     await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "workspace_terminal" && call.args.action.text === "\r"));
+    assert.deepEqual(await terminalInputs(), ["中文 空格", "pwd", "\r"], "The IME confirmation key must never be sent to the shell");
     await page.evaluate(() => { window.workspaceAuditRejectTerminalClose = true; });
     await panel.getByRole("button", { name: "结束终端", exact: true }).click();
     const closeTerminal = page.getByRole("alertdialog", { name: "结束终端" });

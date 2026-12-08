@@ -31,6 +31,8 @@ Instructions for documents, recordings, scheduling, and WeChat are in the [user 
 
 Desktop release targets are **Windows x86_64**, **macOS Apple Silicon**, and **macOS Intel**. Public installers are listed on [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases). This guide describes the current source. To use the capabilities described here, use an installer built from the corresponding version or run from source as described below.
 
+The installer and installed app are named EchoAgent. The desktop interface displays EchoPilot.
+
 ### Run from source
 
 You need Node.js **22.23.4+ (22.x) or 24.22.1+ (24.x)**, pnpm **10**, Rust **1.96.0+** (stable), the Protocol Buffers compiler `protoc`, and your platform's native build tools. macOS requires Xcode Command Line Tools. Windows requires the Visual Studio 2022 C++ build tools and Windows SDK. The embedded Agent Runtime source is committed in this repository; no submodule initialization is needed.

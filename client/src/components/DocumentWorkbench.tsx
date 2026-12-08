@@ -46,7 +46,7 @@ function documentStatus(state:DocumentSnapshot):string {
   if(state.phase==='conflict')return '存在版本冲突';
   if(state.phase==='error') {
     if(state.failure==='save')return '编辑稿保存失败 · 修改已保留';
-    return state.record?'读取最新稿失败 · 当前内容已保留':'文档读取失败';
+    return state.record?'读取最新稿失败 · 当前内容已保留':'原件内容预览 · 编辑工作区不可用';
   }
   if(!state.record)return '原件内容预览';
   if(state.publishing)return '正在更新 Word…';
@@ -155,6 +155,10 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
   });
   const status=sourceMissing ? `原件缺失 · 已恢复编辑稿${record ? ` · 版本 ${record.revision}` : ''}` : documentStatus(state);
   const retryRead=state.failure==='read'||!state.record;
+  const editingWorkspaceUnavailable=!record && state.phase==='error';
+  const copyHint=initial?.limitations.length
+    ? `此文件包含${initial.limitations.join('、')}，暂不能完整转换为可编辑 Word 副本。${markdown?'可继续阅读原文，或让 Agent 根据原文件另行整理。':'可继续在此查看原件版式；修改复杂内容请用系统应用。'}`
+    : editingWorkspaceUnavailable || stalePreview ? undefined : '创建可编辑副本后可调整文字和表格，原文件会保留。';
   if(!model && sourceMissing)return <div className="document-workbench">
     {state.phase==='loading' ? <p role="status">正在读取已恢复的编辑稿…</p> : <p role="alert">{state.message || '原文件已移动或删除，没有可打开的已保存编辑稿。'}</p>}
     {state.phase!=='loading' && onReload && <button type="button" onClick={onReload}>重新检查原件</button>}
@@ -174,7 +178,7 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
           {({close})=><>{(['docx','pdf'] as const).map(format=><button type="button" role="menuitem" disabled={locked||state.phase==='conflict'} className="topbar-actions__item" key={format} onClick={()=>{close(true);void exportDocument(format);}}>另存为 {format==='docx'?'Word':'PDF'}</button>)}</>}
         </ActionMenu>
         <button type="button" aria-label="文档版本历史" aria-expanded={showHistory} onClick={()=>setShowHistory(value=>!value)}><History size={15}/></button>
-      </> : <button type="button" disabled={locked||state.phase==='loading'||Boolean(initial?.limitations.length)||stalePreview||!state.opened} aria-describedby={initial?.limitations.length?limitationsId:undefined} onClick={()=>void createCopy()}><Pencil size={14}/>{locked?'正在创建副本…':'创建可编辑副本'}</button>}
+      </> : <button type="button" disabled={locked||state.phase==='loading'||editingWorkspaceUnavailable||Boolean(initial?.limitations.length)||stalePreview||!state.opened} aria-describedby={initial?.limitations.length?limitationsId:undefined} onClick={()=>void createCopy()}><Pencil size={14}/>{state.operation==='copy'?'正在创建副本…':'创建可编辑副本'}</button>}
       <button type="button" aria-label="复制文本" onClick={()=>{if(!active)return;const epoch=viewEpoch.current;void copyShareText(markdown&&!record&&content!==undefined?content:documentText(model)).then(ok=>{if(actions.mounted && viewEpoch.current===epoch)onToast?.(ok?'已复制文件内容':'复制失败');});}}><Copy size={14}/></button>
     </div>
   );
@@ -183,17 +187,18 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
       <p>当前显示已保存的编辑稿。可另存为 Word 或 PDF，原路径不会被写入。</p>
       {onReload && <button type="button" disabled={locked} onClick={onReload}>重新检查原件</button>}
     </div>}
-    {!record && <p id={limitationsId} className="document-workbench__hint">{initial?.limitations.length?`此文件包含${initial.limitations.join('、')}，暂不能完整转换为可编辑 Word 副本。${markdown?'可继续阅读原文，或让 Agent 根据原文件另行整理。':'可继续在此查看原件版式；修改复杂内容请用系统应用。'}`:'创建可编辑副本后可调整文字和表格，原文件会保留。'}</p>}
+    {!record && copyHint && <p id={limitationsId} className="document-workbench__hint">{copyHint}</p>}
     {!record && stalePreview && <div className="document-workbench__notice" role="alert">
       <p>原文件已变化或预览未包含完整内容，请重新读取后再创建副本。</p>
       {onReload && <button type="button" onClick={onReload}>重新读取文件</button>}
     </div>}
     {!sourceMissing && (state.message||state.record?.externalChange) && <div className="document-workbench__notice" role="alert">
       <p>{state.message || 'Word 文件已在其他位置修改。编辑稿已保留，请另存为副本，避免覆盖外部修改。'}</p>
+      {editingWorkspaceUnavailable && <p>仍可阅读和复制原件内容。</p>}
       {state.phase==='conflict' && <button type="button" disabled={locked} onClick={()=>void run(()=>session.refresh(true))}>放弃本地改动，读取最新稿</button>}
       {(state.phase==='conflict'||state.record?.externalChange) && <button type="button" disabled={locked} onClick={()=>void createCopy()}>将我的修改另存为副本</button>}
-      {state.phase==='error' && <button type="button" disabled={locked} onClick={()=>void run(()=>retryRead?session.refresh():session.flush())}>{retryRead?'重试读取':'重试保存'}</button>}
-      {!state.record && onReload && <button type="button" onClick={onReload}>重新读取文件</button>}
+      {state.phase==='error' && <button type="button" disabled={locked} onClick={()=>void run(()=>retryRead?session.refresh():session.flush())}>{retryRead?(state.record?'重试读取':'重试加载编辑工作区'):'重试保存'}</button>}
+      {!state.record && !stalePreview && onReload && <button type="button" disabled={locked} onClick={onReload}>重新读取原件</button>}
     </div>}
     {!sourceMissing && state.syncError && !state.record?.externalChange && <div className="document-workbench__notice" role="alert">
       <p>编辑稿已保留，Word 文件尚未更新：{state.syncError}</p>
@@ -228,7 +233,7 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
     <div className="document-workbench__canvas" onMouseUp={()=>{if(!editingDocument){const selected=window.getSelection();selection.current=selected?.anchorNode && selected.focusNode && selected.rangeCount && selected.getRangeAt(0).commonAncestorContainer.parentElement?.closest('.document-workbench__canvas')?selected.toString().slice(0,8000):'';transaction(value=>value+1);}}}>
       {editingDocument?<EditorContent editor={editor}/>:markdown&&!record&&content!==undefined?<FilePreview filename={path.split(/[\\/]/).pop() ?? path} content={content}/>:<DocumentCanvas document={model}/>}
     </div>
-    <small className="document-workbench__footnote">{markdown&&!state.record?'按 Markdown 原文阅读，创建可编辑副本不会修改原文件。':'内容与基础格式实时呈现。Word 的分页和复杂排版以导出文件为准。'}</small>
+    <small className="document-workbench__footnote">{markdown&&!state.record?(editingWorkspaceUnavailable?'当前显示 Markdown 原文。':'按 Markdown 原文阅读，创建可编辑副本不会修改原文件。'):'内容与基础格式实时呈现。Word 的分页和复杂排版以导出文件为准。'}</small>
   </>;
   if (!markdown && content !== undefined && !sourceMissing) {
     const pendingDraft = state.hasUnsavedChanges || Boolean(record && record.revision !== record.exportedRevision);

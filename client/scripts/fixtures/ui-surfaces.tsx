@@ -528,8 +528,21 @@ Object.assign(window, {
         case "agent_resolve_plan_approval": planReviewOutcomes.push(args); return true;
         case "read_text_file": return executionReviewFinalMarkdown;
         case "path_stat": return { path: args.path, absolute: args.path, exists: true, kind: "file" };
-        case "list_dir": return query.has("workspaceAudit") && args.path?.endsWith("desktop-client")
-          ? ["说明.md", "接口.md", "工作区网页.html"].map(name => ({name, path: `${args.path}/${name}`, kind: "file", size: 10})) : [];
+        case "list_dir":
+        case "list_dir_for_index": {
+          const entries = [];
+          const audit = query.has("workspaceAudit");
+          if (audit && args.path?.endsWith("/nested")) {
+            if ((window as any).workspaceAuditUnreadableChild) throw new Error("读取目录失败：权限不足");
+            entries.push({name: "补充.md", path: `${args.path}/补充.md`, kind: "file", size: 10});
+          }
+          if (audit && args.path?.endsWith("desktop-client")) {
+            if ((window as any).workspaceAuditUnreadable) throw new Error("读取目录失败：权限不足（目录 401）");
+            entries.push(...["说明.md", "接口.md", "工作区网页.html"].map(name => ({name, path: `${args.path}/${name}`, kind: "file", size: 10})));
+            entries.push({name: "nested", path: `${args.path}/nested`, kind: "directory", size: 0});
+          }
+          return command === "list_dir" ? entries : { entries, truncated: false, unreadable: false };
+        }
         case "workspace_git_status": {
           if ((window as any).workspaceAuditHoldGit) {
             return new Promise((_, reject) => pendingWorkspaceGit.set(args.requestId, reject));
@@ -837,6 +850,9 @@ Object.assign(window, {
           return {status:"success"};
         }
         case "tasks_list":
+          if (query.has("persistentBackgroundTask")) {
+            return [{ id: "preview-service", source: "task", description: "本地预览服务", status: "running", sessionId: args.sessionId }];
+          }
           if (query.has("tasksInitialFailure")) {
             if (!workspaceTaskListAttempted) {
               workspaceTaskListAttempted = true;
