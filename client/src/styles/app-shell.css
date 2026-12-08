@@ -454,11 +454,12 @@ body.vscode-dark #sidebar-task-filter-menu {
 .sidebar__node {
   min-height: 32px;
   height: auto;
-  padding-block: 4px;
   border-radius: var(--echo-radius-control);
   color: var(--sidebar-text);
   transition: background-color 140ms ease, color 140ms ease;
 }
+
+.sidebar__node { padding-block: 4px; }
 
 .sidebar__conv:hover,
 .sidebar__node:hover {
@@ -466,7 +467,6 @@ body.vscode-dark #sidebar-task-filter-menu {
   color: var(--echo-text-strong);
 }
 
-.sidebar__conv-select { min-height: 24px; }
 .sidebar__list-section--tasks :is(.sidebar__conv-select, .sidebar__conv-action) {
   /* Keep the surrounding task row visible when the inner control receives focus. */
   scroll-margin-block: 4px;
@@ -488,11 +488,7 @@ body.vscode-dark #sidebar-task-filter-menu {
 @media (prefers-reduced-motion: reduce) {
   .sidebar__nav-item,
   .sidebar__conv,
-  .sidebar__conv-time,
   .sidebar__conv-action,
-  .sidebar__conv-pin,
-  .sidebar__conv-status,
-  .sidebar__approval-status,
   .sidebar__node,
   .sidebar__node-action { transition: none; }
 }
@@ -501,18 +497,11 @@ body.vscode-dark #sidebar-task-filter-menu {
 .sidebar__conv--selected .sidebar__conv-time,
 .sidebar__conv:hover .sidebar__conv-time { color: inherit; }
 
-.sidebar__conv--selecting {
-  padding: 0;
-}
+.sidebar__conv--selecting { padding-inline-end: 0; }
 
 .sidebar__conv--selecting .sidebar__conv-select {
   position: relative;
-  gap: 8px;
-  box-sizing: border-box;
-  min-height: 32px;
-  /* The batch checkbox takes its own room from the title. */
-  min-width: calc(4em + var(--sidebar__conv-marker-space) + 24px);
-  padding: 4px 12px;
+  padding-inline-end: 12px;
 }
 
 .sidebar__conv--selected,

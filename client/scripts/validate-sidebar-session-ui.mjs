@@ -228,6 +228,75 @@ async function verifyBatchTaskActions() {
   console.log(`Sidebar batch actions passed in narrow light/dark layouts: row entry, selection, fixed controls, cancelled deletion, archive and delete. Screenshots: ${output}`);
 }
 
+async function verifyRowHitTargets() {
+  const desktop = await browser.newPage({ viewport: { width: 1024, height: 800 } });
+  try {
+    await desktop.goto(`${base}&sessionTimes=1`);
+    const waiting = desktop.locator('[data-session-id="sidebar-task-1"]');
+    const completed = desktop.locator('[data-session-id="sidebar-task-0"]');
+    const badge = waiting.getByRole("img", { name: "等待审批" });
+    await badge.waitFor();
+    const badgeBox = await badge.boundingBox();
+    const badgePoint = { x: badgeBox.x + badgeBox.width - 3, y: badgeBox.y + badgeBox.height / 2 };
+    await desktop.mouse.move(900, 0);
+    await desktop.mouse.click(badgePoint.x, badgePoint.y);
+    await waiting.locator('.sidebar__conv-select[aria-current="page"]').waitFor();
+    assert.equal(await desktop.getByRole("menu").count(), 0, "a fast click on the badge must open the session");
+
+    const action = completed.locator(".sidebar__conv-action");
+    await desktop.mouse.move(900, 0);
+    assert.equal(await action.evaluate(button => getComputedStyle(button).opacity), "1", "the distinct menu target must be visible before hovering");
+    await action.click();
+    await desktop.getByRole("menuitem", { name: "批量操作", exact: true }).click();
+    const bar = desktop.getByRole("group", { name: "批量任务操作" });
+    await bar.waitFor();
+    const checkbox = completed.getByRole("checkbox");
+    assert.ok(await checkbox.isChecked());
+    const timeBox = await completed.locator("time").boundingBox();
+    await desktop.mouse.click(timeBox.x + timeBox.width / 2, timeBox.y + timeBox.height / 2);
+    await bar.getByText("已选 0 项", { exact: true }).waitFor();
+    assert.equal(await checkbox.isChecked(), false, "the timestamp must belong to the checkbox's click area");
+    await waiting.hover();
+    assert.equal(await badge.evaluate(element => getComputedStyle(element).opacity), "1", "hover must preserve the reason a waiting task is unavailable");
+    assert.ok(await waiting.getByRole("checkbox").isDisabled());
+    assert.equal(await waiting.locator(".sidebar__conv-action").count(), 0);
+  } finally {
+    await desktop.close();
+  }
+
+  const touch = await browser.newPage({ viewport: { width: 1024, height: 800 }, hasTouch: true, isMobile: true });
+  try {
+    await touch.goto(`${base}&sessionTimes=1&theme=dark`);
+    await touch.locator(".sidebar").evaluate(sidebar => sidebar.style.setProperty("--app-sidebar-width", "240px"));
+    await touch.evaluate(() => { document.documentElement.style.fontSize = `${16 * 18 / 13}px`; });
+    await touch.getByRole("button", { name: "展开产品设计对话" }).tap();
+    const row = touch.locator('[data-session-id="sidebar-project-session"]');
+    await row.getByRole("img", { name: "等待回答" }).tap();
+    const active = row.locator('.sidebar__conv-select[aria-current="page"]');
+    await active.waitFor();
+    await touch.evaluate(async () => {
+      const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
+      useSessionsStore.getState().upsert({
+        sessionId: "sidebar-project-session", status: "failed",
+        updatedAt: new Date(Date.now() - (22 * 60 + 30) * 60_000).toISOString(),
+      });
+    });
+    const time = row.locator("time");
+    await row.getByText("22小时前", { exact: true }).waitFor();
+    await touch.evaluate(() => document.fonts.ready);
+    assert.ok(await time.evaluate(element => {
+      const heading = element.previousElementSibling.getBoundingClientRect();
+      return element.getBoundingClientRect().top >= heading.bottom && element.scrollWidth <= element.clientWidth + 1;
+    }), "the full timestamp must wrap below the title at the narrow touch width");
+    await row.locator(".sidebar__conv-action").tap();
+    await touch.getByRole("menu").waitFor();
+    assert.ok(await active.isVisible(), "opening the touch menu must leave the selected task in place");
+  } finally {
+    await touch.close();
+  }
+  console.log("Sidebar row hit targets passed for fast pointer clicks, batch selection, and narrow touch layouts.");
+}
+
 async function verifySessionLayout() {
   for (const theme of ["light", "dark"]) for (const width of [220, 240, 248, 264, 360, 400]) for (const fontSize of [11, 13, 18]) {
     const page = await browser.newPage({ viewport: { width: 1024, height: 1000 } });
@@ -253,14 +322,16 @@ async function verifySessionLayout() {
         const r = element.getBoundingClientRect();
         return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
       };
-      const time = row.querySelector("time"), title = row.querySelector(".sidebar__conv-title"), heading = row.querySelector(".sidebar__conv-heading"), action = row.querySelector(".sidebar__conv-action"), status = row.querySelector(".sidebar__conv-status"), badge = row.querySelector(".sidebar__approval-status"), trailing = row.querySelector(".sidebar__conv-trailing"), pin = row.querySelector(".sidebar__conv-pin");
+      const time = row.querySelector("time"), title = row.querySelector(".sidebar__conv-title"), heading = row.querySelector(".sidebar__conv-heading"), action = row.querySelector(".sidebar__conv-action"), status = row.querySelector(".sidebar__conv-status"), badge = row.querySelector(".sidebar__approval-status"), select = row.querySelector(".sidebar__conv-select"), pin = row.querySelector(".sidebar__conv-pin");
+      const metadata = time ?? badge;
       return {
-        id: row.dataset.sessionId, row: box(row), time: box(time), title: box(title), heading: box(heading), action: box(action), status: box(status), badge: box(badge), trailing: box(trailing), pin: box(pin),
+        id: row.dataset.sessionId, row: box(row), time: box(time), title: box(title), heading: box(heading), action: box(action), status: box(status), badge: box(badge), select: box(select), pin: box(pin),
         timeVisible: time && getComputedStyle(time).visibility, timeWeight: time && getComputedStyle(time).fontWeight,
         titleWeight: getComputedStyle(title).fontWeight, titleSize: Number.parseFloat(getComputedStyle(title).fontSize),
         statusVisible: status && getComputedStyle(status).visibility, statusText: status?.textContent,
         statusColor: status && getComputedStyle(status).color, statusName: status?.getAttribute("aria-label"),
         badgeText: badge?.textContent, badgeName: badge?.getAttribute("aria-label"),
+        metadataFits: metadata ? metadata.scrollWidth <= metadata.clientWidth + 1 : true,
         truncated: title.scrollWidth > title.clientWidth,
       };
     }));
@@ -278,24 +349,25 @@ async function verifySessionLayout() {
         assert.ok(part.left >= item.row.left && part.right <= item.row.right && part.top >= item.row.top && part.bottom <= item.row.bottom,
           `content must stay inside the row (${item.id}/${name})`);
       }
-      const headingParts = [item.title, item.status, item.pin].filter(Boolean);
+      const headingParts = [item.title, item.pin, item.status].filter(Boolean);
       for (let index = 0; index < headingParts.length; index++) {
         assert.ok(Math.abs(center(headingParts[index]) - center(item.heading)) < 0.75, `${item.id}: title, marker and pin must stay on the same line`);
         if (index) assert.ok(headingParts[index].left >= headingParts[index - 1].right + 1, "title, marker and pin must not overlap");
       }
       assert.ok(Math.abs(center(item.action) - center(item.row)) < 0.75, "menu buttons must stay centered in the row");
-      // The trailing slot owns the right edge of the row in every state.
-      assert.ok(Math.abs(item.trailing.right - (item.row.right - 12)) < 0.5, "the trailing slot must sit on the content edge");
-      assert.ok(Math.abs(item.action.right - item.trailing.right) < 0.5, "the action must own the trailing slot");
+      assert.ok(Math.abs(item.action.right - (item.row.right - 12)) < 0.5, "the action must sit on the content edge");
+      assert.ok(item.select.right <= item.action.left, "the session and menu buttons must have separate hit targets");
       const meta = item.time ?? item.badge;
       if (meta) {
-        assert.ok(Math.abs(meta.right - item.trailing.right) < 0.5, "the trailing content must align with the content edge");
+        assert.ok(Math.abs(meta.right - (item.select.right - 6)) < 0.5, "metadata must align with the edge of the session button");
+        assert.ok(item.metadataFits, `all metadata must fit (${item.id} at ${width}px/${fontSize}px)`);
+        if (meta.top < item.heading.bottom) {
+          assert.ok(Math.abs(center(meta) - center(item.heading)) < 0.75 && meta.left >= item.heading.right + 1, "inline metadata must sit beside the title and markers");
+        }
       }
       if (item.time) {
         assert.equal(item.timeVisible, "visible");
         assert.equal(item.timeWeight, "400");
-        assert.ok(item.time.top < item.heading.bottom, `${item.id} at ${width}px/${fontSize}px: timestamps must stay on the title line`);
-        assert.ok(Math.abs(center(item.time) - center(item.heading)) < 0.75 && item.time.left >= item.heading.right + 1, "single-line timestamps must sit beside the title metadata");
       }
       if (item.badge) {
         assert.ok(WAITING_MARKERS[item.badgeName], "waiting badges must keep their full wording");
@@ -325,8 +397,6 @@ async function verifySessionLayout() {
     await page.locator(".sidebar").screenshot({ path: join(output, `sidebar-${suffix}.png`) });
 
     await working.locator(".sidebar__conv-status").hover();
-    // The status marker steps aside for the title, so its wording arrives
-    // through the row hint instead of a second bubble.
     const statusHint = await page.getByRole("tooltip").filter({ hasText: "运行中" }).textContent();
     assert.ok(statusHint.includes("北京今天天气怎么样"), "the row hint must name the task");
     await page.mouse.move(900, 0);
@@ -337,31 +407,16 @@ async function verifySessionLayout() {
     await page.evaluate(() => document.activeElement?.blur());
 
     await active.hover();
-    await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-session-id="sidebar-task-0"] .sidebar__conv-action')).opacity === "1");
     const selectedBackground = await active.evaluate(element => getComputedStyle(element).backgroundColor);
-    // Hovering hands the timestamp slot and the marker column to the title,
-    // while the row height and the action keep their place.
-    const hovered = (await geometry()).find(item => item.id === "sidebar-task-0");
-    const resting = before.find(item => item.id === "sidebar-task-0");
-    assert.ok(hovered.title.width > resting.title.width, "hover must give the timestamp slot to the title");
-    assert.equal(hovered.title.left, resting.title.left, "hover must keep the title anchored");
-    assert.equal(hovered.action.right, resting.action.right, "hover must keep the action in place");
-    assert.equal(hovered.row.height, resting.row.height, "hover must not change the row height");
+    assert.deepEqual(await geometry(), before, "hover must keep titles, timestamps, badges and menus in place");
     await page.mouse.move(900, 0);
-    await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-session-id="sidebar-task-0"] .sidebar__conv-action')).opacity === "0");
-    await page.waitForTimeout(250);
     assert.equal(await active.evaluate(element => getComputedStyle(element).backgroundColor), selectedBackground, "selected background must stay consistent on hover");
-    assert.deepEqual(await geometry(), before, "leaving the row must restore the resting layout");
     await working.locator(".sidebar__conv-select").focus();
     await page.keyboard.press("Tab");
     assert.equal(await working.locator(".sidebar__conv-action").evaluate(element => element === document.activeElement), true, "Tab must reach the adjacent menu button");
-    await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-session-id="sidebar-task-2"] .sidebar__conv-action')).opacity === "1");
     await page.keyboard.press("Enter");
     await page.getByRole("menu").waitFor();
-    assert.equal(await working.locator("time").evaluate(element => element.getBoundingClientRect().width), 0,
-      "the focused row must hand its timestamp slot to the title");
-    assert.equal(await working.locator(".sidebar__conv-status").evaluate(element => element.getBoundingClientRect().width), 0,
-      "the focused row must let the status marker step aside");
+    assert.deepEqual(await geometry(), before, "opening the keyboard menu must preserve the row layout");
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => document.querySelector('[data-session-id="sidebar-task-2"] .sidebar__conv-action') === document.activeElement);
 
@@ -369,6 +424,13 @@ async function verifySessionLayout() {
     assert.notEqual(await pulse.evaluate(element => getComputedStyle(element).animationName), "none");
     await page.emulateMedia({ reducedMotion: "reduce" });
     assert.equal(await pulse.evaluate(element => getComputedStyle(element).animationName), "none", "reduced motion must disable the running pulse");
+    await working.locator(".sidebar__conv-select").focus();
+    assert.deepEqual(await geometry(), before, "reduced-motion focus must leave timestamps and markers in place");
+    const delays = await working.locator("time, .sidebar__conv-status, .sidebar__conv-action").evaluateAll(elements =>
+      elements.flatMap(element => getComputedStyle(element).transitionDelay.split(",").map(Number.parseFloat)));
+    assert.ok(delays.every(delay => delay === 0), "reduced-motion focus must leave no pending transitions");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => document.activeElement?.blur());
     await page.evaluate(async () => {
       const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
       useSessionsStore.getState().upsert({ sessionId: "sidebar-task-2", status: "failed" });
@@ -383,14 +445,14 @@ async function verifySessionLayout() {
     const resized = (await geometry()).find(item => item.id === "sidebar-project-session");
     assert.ok(resized.title.width >= 4 * resized.titleSize, "resizing must immediately preserve project title readability");
     const resizedTask = (await geometry()).find(item => item.id === "sidebar-task-2");
-    assert.ok(resizedTask.time && Math.abs(resizedTask.time.right - resizedTask.action.right) < 0.5,
-      "resizing must keep the action in the timestamp slot");
+    assert.ok(resizedTask.time && resizedTask.time.right < resizedTask.action.left && resizedTask.metadataFits,
+      "resizing must keep the full timestamp clear of the menu");
     await resizeSidebar(width);
     assert.deepEqual((await geometry()).find(item => item.id === "sidebar-project-session"), project, "resizing back must restore the original layout");
     assert.deepEqual(errors, []);
     await page.close();
   }
-  console.log(`Sidebar session UI passed: single-line adaptive rows, waiting badges in the trailing slot, quiet status dots, accessible tooltips, live updates, timestamps, long titles, pinned project sessions, resizing, keyboard menus and reduced motion at 220/240/248/264/360/400px, 11/13/18px fonts in light/dark themes. Screenshots: ${output}`);
+  console.log(`Sidebar session UI passed: stable menu and metadata placement, accessible tooltips, live updates, wrapping timestamps, long titles, pinned project sessions, resizing, keyboard menus and reduced motion at 220/240/248/264/360/400px, 11/13/18px fonts in light/dark themes. Screenshots: ${output}`);
 }
 
 try {
@@ -398,6 +460,7 @@ try {
   await verifyBatchTaskActions();
   if (!process.argv.includes("--batch-only")) {
     await verifySessionMenuFocus();
+    await verifyRowHitTargets();
     await verifySessionLayout();
   }
 } finally {

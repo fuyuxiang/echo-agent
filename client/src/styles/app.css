@@ -6864,14 +6864,13 @@ button.diff__path {
   cursor: not-allowed;
 }
 .sidebar__conv {
+  --sidebar-conv-indent: 12px;
   position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
   width: 100%;
   min-height: 36px;
-  height: auto;
-  padding: 4px 12px;
+  padding-inline-end: 12px;
   box-sizing: border-box;
   border: none;
   border-radius: 8px;
@@ -6880,12 +6879,7 @@ button.diff__path {
   font-size: var(--echo-ui-text-size);
   color: var(--echo-text-strong);
   text-align: left;
-  /* Space the title keeps for itself plus the markers that follow it. A
-   * waiting task shows its badge in the trailing slot, so it needs less
-   * marker room next to the title. */
-  --sidebar__conv-marker-space: 32px;
 }
-.sidebar__conv--waiting { --sidebar__conv-marker-space: 20px; }
 .sidebar__conv:hover {
   background: color-mix(in srgb, var(--echo-palette-black-100) 5%, transparent);
 }
@@ -6895,13 +6889,12 @@ button.diff__path {
 .sidebar__conv-select {
   display: flex;
   align-items: center;
-  justify-content: center;
-  /* The title keeps three characters and an ellipsis even with the pin and
-   * the status marker present, so the row never collapses below that. */
-  flex: 1 1 calc(4em + var(--sidebar__conv-marker-space));
-  min-width: calc(4em + var(--sidebar__conv-marker-space));
-  min-height: 28px;
-  padding: 0;
+  align-self: stretch;
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding-block: 4px;
+  padding-inline: var(--sidebar-conv-indent) 6px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -6934,15 +6927,16 @@ button.diff__path {
 .sidebar__conv-heading {
   display: flex;
   align-items: center;
-  gap: 0;
-  /* Keep three title characters and an ellipsis, even with both the pin and
-   * status present. The trailing slot gives way instead of wrapping. */
-  flex: 1 1 calc(4em + var(--sidebar__conv-marker-space));
+  /* Wrap the metadata if sharing a line would leave fewer than three
+   * title characters and an ellipsis beside the row's markers. */
+  flex: 1 1 min(100%, calc(4em + var(--sidebar-conv-pin-space, 0px) + var(--sidebar-conv-status-space, 0px)));
   min-width: 0;
 }
+.sidebar__conv-heading:has(.sidebar__conv-pin) { --sidebar-conv-pin-space: calc(var(--echo-icon-size-sm) + 6px); }
+.sidebar__conv-heading:has(.sidebar__conv-status) { --sidebar-conv-status-space: 12px; }
 .sidebar__conv-title {
   flex: 1;
-  min-width: 4em;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6952,30 +6946,26 @@ button.diff__path {
 .sidebar__conv--active .sidebar__conv-title {
   font-weight: 500;
 }
-/* Trailing slot: the timestamp and the session action share the right edge of
- * every row. The action always owns the last 24px, the timestamp sits flush
- * against it and yields to the action while the row is hovered. */
-.sidebar__conv-trailing {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex: 0 1 auto;
-  min-width: 24px;
-  min-height: 24px;
+.sidebar__conv-time,
+.sidebar__approval-status {
+  flex: none;
+  margin-inline-start: auto;
+  white-space: nowrap;
 }
 .sidebar__conv-time {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 8em;
-  overflow: hidden;
-  text-overflow: ellipsis;
   color: var(--echo-text-tertiary);
   font-size: var(--echo-caption-size);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  transition: opacity 120ms ease, max-width 0s 120ms;
+}
+.sidebar__approval-status {
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: var(--echo-brand-soft);
+  color: var(--echo-color-text-brand-default);
+  font-size: var(--echo-caption-compact-size);
+  font-weight: 600;
+  line-height: 1.4;
 }
 .sidebar__conv-action {
   display: inline-flex;
@@ -6994,49 +6984,24 @@ button.diff__path {
   pointer-events: none;
   transition: opacity 140ms ease 40ms, background-color 140ms ease;
 }
-.sidebar__conv-trailing .sidebar__conv-action {
-  position: absolute;
-  inset-inline-end: 0;
-  top: 50%;
-  translate: 0 -50%;
-  /* The action replaces the timestamp in place, so it paints above it. */
-  z-index: 1;
+.sidebar__conv > .sidebar__conv-action {
+  color: var(--sidebar-muted);
+  opacity: 1;
+  pointer-events: auto;
+  transition: none;
 }
-.sidebar__conv:hover .sidebar__conv-action,
-.sidebar__conv:focus-within .sidebar__conv-action,
 .group-sidebar__row:is(:hover, :focus-within) > .sidebar__conv-action,
 .sidebar__conv-action[aria-expanded="true"] {
   opacity: 1;
   pointer-events: auto;
 }
-@media (hover: hover) {
-  /* Hovering a row hands its trailing slot and its marker column to the
-   * title: the timestamp (or the waiting badge) and the status markers step
-   * aside, so the title can reach the action button. The state stays on
-   * screen at rest and reappears in the row hint. */
-  .sidebar__conv:is(:hover, :focus-within) :is(.sidebar__conv-time, .sidebar__approval-status),
-  .sidebar__conv-trailing:has(.sidebar__conv-action[aria-expanded="true"]) :is(.sidebar__conv-time, .sidebar__approval-status) {
-    max-width: 0;
-    opacity: 0;
-    transition: opacity 120ms ease, max-width 0s 120ms;
-  }
-  .sidebar__conv:is(:hover, :focus-within) :is(.sidebar__conv-pin, .sidebar__conv-status) {
-    max-width: 0;
-    margin-inline-start: 0;
-    opacity: 0;
-    overflow: hidden;
-    transition: opacity 120ms ease, max-width 0s 120ms, margin-inline-start 0s 120ms;
-  }
-}
-.sidebar__conv-action:hover {
+.sidebar__conv-action:hover,
+.sidebar__conv > .sidebar__conv-action:is(:hover, :focus-visible, [aria-expanded="true"]) {
   background: var(--ui-surface-raised, var(--echo-bg-primary));
   color: var(--echo-text-strong);
 }
 @media (hover: none) and (pointer: coarse) {
-  /* Without hover the action cannot take the timestamp's place, so it keeps
-   * its own slot and the timestamp stays readable. */
   .sidebar__conv-action { opacity: 1; pointer-events: auto; }
-  .sidebar__conv-trailing .sidebar__conv-action { position: static; translate: none; }
 }
 .sidebar__footer {
   display: flex;
@@ -7727,11 +7692,8 @@ button.diff__path {
 }
 .sidebar__conv-pin {
   flex: none;
-  max-width: 14px;
   margin-inline-start: 6px;
-  overflow: hidden;
   color: var(--echo-brand);
-  transition: opacity 120ms ease, max-width 0s 120ms, margin-inline-start 0s 120ms;
 }
 
 /* ========================================================================
@@ -7773,7 +7735,7 @@ button.diff__path {
   margin-top: 2px;
 }
 .sidebar__children .sidebar__conv {
-  padding-left: 32px;
+  --sidebar-conv-indent: 32px;
 }
 .sidebar__conv-status {
   display: inline-flex;
@@ -7782,11 +7744,8 @@ button.diff__path {
   flex: none;
   width: 6px;
   height: 16px;
-  max-width: 6px;
   margin-inline-start: 6px;
-  overflow: hidden;
   color: var(--echo-text-tertiary);
-  transition: opacity 120ms ease, max-width 0s 120ms, margin-inline-start 0s 120ms;
 }
 .sidebar__conv-status-dot {
   flex: none;

@@ -161,8 +161,10 @@ describe("Sidebar", () => {
     expect(bar.getByRole("button", { name: "永久删除" })).toBeDisabled();
     expect(bar.getByRole("button", { name: "移入项目" })).toBeDisabled();
 
-    await userEvent.click(screen.getByText("本周待整理"));
+    await userEvent.click(second.closest("label")!.querySelector("time")!);
     expect(second).toBeChecked();
+    await userEvent.click(screen.getByText("待回答", { exact: true }));
+    expect(asking).not.toBeChecked();
     expect(onSelect).not.toHaveBeenCalled();
     fireEvent.click(bar.getByRole("button", { name: "退出批量操作" }));
     expect(screen.queryByRole("group", { name: "批量任务操作" })).not.toBeInTheDocument();
@@ -599,6 +601,7 @@ describe("Sidebar", () => {
     const { container } = render(<Sidebar {...base} />);
     expect(container.querySelectorAll("time")).toHaveLength(1);
     expect(screen.getByText("刚刚")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "损坏日期" })).toHaveAttribute("data-tip", "损坏日期");
   });
 
   it("等待用户的状态显示紧凑标记，其他活动状态保持简洁圆点", () => {
@@ -618,12 +621,12 @@ describe("Sidebar", () => {
 
     for (const [status, label] of statuses) {
       const button = screen.getByRole("button", { name: `会话 ${status} · ${label}` });
-      const indicator = screen.getByRole("img", { name: label });
-      expect(indicator).toHaveAttribute("title", label);
+      const indicator = within(button).getByRole("img", { name: label });
       expect(indicator.textContent).toBe(WAITING_MARKERS[status] ?? "");
       expect(button).toHaveTextContent(`会话 ${status}`);
       expect(button).not.toHaveTextContent(label);
       expect(button).toHaveAttribute("title", `会话 ${status} · ${label}`);
+      expect(button).toHaveAttribute("data-tip", `会话 ${status}\n${label}`);
     }
     for (const title of ["普通历史", "状态未知"]) {
       expect(within(screen.getByRole("button", { name: title })).queryByRole("img")).toBeNull();
@@ -643,17 +646,17 @@ describe("Sidebar", () => {
     for (const [status, label] of [["awaiting_permission", "等待审批"], ["failed", "失败"], ["completed", ""]] as const) {
       act(() => useSessionsStore.getState().upsert({ ...session, status }));
       expect(button).toHaveAttribute("aria-current", "page");
-      const row = button.closest<HTMLElement>(".sidebar__conv");
       if (status === "awaiting_permission") {
-        // The waiting state owns the trailing slot and shows its compact badge.
-        expect(row?.querySelector("time")).toBeNull();
-        expect(screen.getByRole("img", { name: "等待审批" })).toHaveAttribute("title", "等待审批");
+        expect(button.querySelector("time")).toBeNull();
+        onSelect.mockClear();
+        fireEvent.click(within(button).getByRole("img", { name: "等待审批" }));
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith("live", "/workspace");
       } else {
-        expect(row?.querySelector("time")).toHaveAttribute("datetime", useSessionsStore.getState().independent[0].updatedAt);
+        expect(button.querySelector("time")).toHaveAttribute("datetime", useSessionsStore.getState().independent[0].updatedAt);
       }
       expect(button).toHaveAttribute("title", [session.title, label].filter(Boolean).join(" · "));
-      if (label) expect(within(row!).getByRole("img", { name: label })).toBeInTheDocument();
-      else expect(within(row!).queryByRole("img")).toBeNull();
+      if (label) expect(within(button).getByRole("img", { name: label })).toBeInTheDocument();
+      else expect(within(button).queryByRole("img")).toBeNull();
       expect(button).not.toHaveTextContent("运行中");
     }
   });
@@ -869,11 +872,9 @@ describe("Sidebar", () => {
     expect(screen.queryByText("项目对话")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "展开客户项目对话" }));
     expect(screen.getByText("项目对话")).toBeInTheDocument();
-    expect(screen.getByText("项目对话").closest("button")?.closest(".sidebar__conv")?.querySelector("time"))
-      .toBeNull();
-    expect(screen.getByRole("button", { name: /项目对话 · 等待回答/ })).not.toHaveTextContent("等待回答");
-    expect(screen.getByRole("img", { name: "等待回答" })).toHaveAttribute("title", "等待回答");
-    expect(screen.getByRole("img", { name: "等待回答" })).toHaveTextContent("待回答");
+    const session = screen.getByRole("button", { name: /项目对话 · 等待回答/ });
+    expect(session.querySelector("time")).toBeNull();
+    expect(within(session).getByRole("img", { name: "等待回答" })).toHaveTextContent("待回答");
     expect(screen.getByRole("button", { name: /^\u4efb\u52a1/ })).toHaveTextContent("任务 (0)");
     act(() => useSessionsStore.getState().upsert({ sessionId: "project-session", title: "已重命名的项目对话" }));
     expect(screen.getByText("已重命名的项目对话", { exact: true })).toBeVisible();

@@ -54,8 +54,8 @@ import { Button, IconButton } from "./Button";
 import { SidebarAccount } from "./SidebarAccount";
 
 /** Compact, locale-friendly relative time for the sidebar row tail. */
-function relativeTime(iso: string, now: number): string {
-  const t = new Date(iso).getTime();
+function relativeTime(date: Date, now: number): string {
+  const t = date.getTime();
   if (Number.isNaN(t)) return "";
   const sec = Math.max(0, Math.floor((now - t) / 1000));
   if (sec < 60) return "刚刚";
@@ -66,8 +66,7 @@ function relativeTime(iso: string, now: number): string {
   const day = Math.floor(hr / 24);
   if (day === 1) return "昨天";
   if (day < 7) return `${day}天前`;
-  const d = new Date(t);
-  return `${d.getMonth() + 1}月${d.getDate()}日`;
+  return `${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
 /** One shared clock keeps visible timestamps current, including after sleep. */
@@ -119,7 +118,6 @@ function SessionStatusIndicator({ status }: { status?: SessionStatus }) {
       className={`sidebar__conv-status sidebar__conv-status--${meta.className}`}
       role="img"
       aria-label={meta.label}
-      title={meta.label}
     >
       <span className="sidebar__conv-status-dot" aria-hidden="true" />
     </span>
@@ -1026,7 +1024,8 @@ export function Sidebar({
   // A task row becomes a checkbox label in batch mode, so picking a task
   // anywhere on the row leaves the current conversation open.
   const renderConv = (s: SessionSummary, projectId?: string) => {
-    const updated = s.updatedAt ? relativeTime(s.updatedAt, now) : "";
+    const updateDate = s.updatedAt ? new Date(s.updatedAt) : undefined;
+    const updated = updateDate ? relativeTime(updateDate, now) : "";
     const sessionTitle = s.title || "未命名会话";
     const continuation = s.continuation
       ? `接续自 ${allSessions.find(row => row.sessionId === s.continuation?.parentSessionId)?.title || s.continuation.parentTitle}`
@@ -1036,7 +1035,7 @@ export function Sidebar({
     // A task that waits on the user outranks the timestamp: it takes the
     // trailing slot and shows its compact badge there.
     const waiting = isWaitingForUser(s.status);
-    const absoluteTime = s.updatedAt ? new Date(s.updatedAt).toLocaleString("zh-CN", { hour12: false }) : "";
+    const absoluteTime = updated && updateDate ? updateDate.toLocaleString("zh-CN", { hour12: false }) : "";
     const rowHint = [sessionTitle, continuation, statusLabel, absoluteTime ? `最后更新：${absoluteTime}` : ""].filter(Boolean).join("\n");
     const active = !activeNav && s.sessionId === currentSessionId;
     const selecting = batchMode && !projectId;
@@ -1059,6 +1058,9 @@ export function Sidebar({
             {s.pinned && <PinFilledIcon size="sm" className="sidebar__conv-pin" />}
             {!waiting && <SessionStatusIndicator status={s.status} />}
           </span>
+          {waiting
+            ? <span className="sidebar__approval-status" role="img" aria-label={statusLabel}>{waitingMarker(s.status)}</span>
+            : updated && s.updatedAt && <time className="sidebar__conv-time" dateTime={s.updatedAt}>{updated}</time>}
         </span>
       </span>
     );
@@ -1070,7 +1072,6 @@ export function Sidebar({
         className={
           "sidebar__conv" +
           (!selecting && active ? " sidebar__conv--active" : "") +
-          (waiting ? " sidebar__conv--waiting" : "") +
           (selecting ? " sidebar__conv--selecting" : "") +
           (checked ? " sidebar__conv--selected" : "") +
           (s.pinned ? " sidebar__conv--pinned" : "")
@@ -1080,7 +1081,7 @@ export function Sidebar({
           if (isSessionMenuShortcut(event)) openSessionMenu(event, s, projectId);
         }}
       >
-        {selecting ? <label className="sidebar__conv-select" title={description}>{rowContent}</label> : <button
+        {selecting ? <label className="sidebar__conv-select" title={description} data-tip={rowHint}>{rowContent}</label> : <button
           type="button"
           onClick={() => onSelect(s.sessionId, s.cwd)}
           title={description}
@@ -1091,29 +1092,17 @@ export function Sidebar({
         >
           {rowContent}
         </button>}
-        <span className="sidebar__conv-trailing">
-          {/* A state that waits on the user outranks the timestamp: both live
-           * in the same trailing slot and the action takes that slot on hover. */}
-          {waiting
-            ? <span className="sidebar__approval-status" role="img" aria-label={statusLabel}
-              title={statusLabel}>{waitingMarker(s.status)}</span>
-            : updated && s.updatedAt && (
-              /* The absolute time lives in the row hint; a second bubble on the
-               * timestamp itself would repeat it while the row is hovered. */
-              <time className="sidebar__conv-time" dateTime={s.updatedAt}>{updated}</time>
-            )}
-          {!selecting && <button
-            type="button"
-            className="sidebar__conv-action"
-            aria-label={`${s.title || "未命名会话"}的会话操作`}
-            aria-haspopup="menu"
-            aria-expanded={contextMenu?.sessionId === s.sessionId}
-            data-tip="会话操作"
-            onClick={(event) => openSessionMenu(event, s, projectId)}
-          >
-            <MoreDotsIcon size="sm" />
-          </button>}
-        </span>
+        {!selecting && <button
+          type="button"
+          className="sidebar__conv-action"
+          aria-label={`${sessionTitle}的会话操作`}
+          aria-haspopup="menu"
+          aria-expanded={contextMenu?.sessionId === s.sessionId}
+          data-tip="会话操作"
+          onClick={(event) => openSessionMenu(event, s, projectId)}
+        >
+          <MoreDotsIcon size="sm" />
+        </button>}
       </div>
     );
   };
