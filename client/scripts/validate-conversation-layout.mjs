@@ -92,16 +92,20 @@ export async function validateConversationLayout(page, output) {
       await page.locator(".sidebar__conv").first().hover();
       await page.waitForFunction(() => getComputedStyle(document.querySelector(".sidebar__conv-action")).opacity === "1");
       const hovered = (await rows())[0];
-      assert.deepEqual(hovered, before[0], "hover must keep session title and metadata positions stationary");
+      // Hovering hands the timestamp slot and the marker column to the title.
+      assert.equal(hovered.title.left, before[0].title.left, "hover must keep the title anchored");
+      assert.ok(hovered.title.right > before[0].title.right, "hover must give the timestamp slot to the title");
       assert.equal(await page.locator(".sidebar__conv").first().locator(".sidebar__conv-action").evaluate(element => getComputedStyle(element).opacity), "1", "hover must reveal the session action");
-      assert.equal(await page.locator(".sidebar__conv").first().locator(".sidebar__conv-status").evaluate(element => getComputedStyle(element).visibility), "visible", "hover must keep the status dot visible beside the action");
+      await page.waitForFunction(() => getComputedStyle(document.querySelector(".sidebar__conv-status")).opacity === "0");
+      assert.equal(await page.locator(".sidebar__conv").first().locator(".sidebar__conv-status").evaluate(element => getComputedStyle(element).opacity), "0", "hover must let the status marker step aside for the title");
       await page.mouse.move(width - 10, 10);
       const first = page.locator(".sidebar__conv").first();
       await first.locator(".sidebar__conv-select").focus();
-      assert.equal(await first.locator(".sidebar__conv-status").evaluate(element => getComputedStyle(element).visibility), "visible", "selection focus must keep the status visible");
+      await page.waitForFunction(() => getComputedStyle(document.querySelector(".sidebar__conv-status")).opacity === "0");
+      assert.equal(await first.locator(".sidebar__conv-status").evaluate(element => getComputedStyle(element).opacity), "0", "selection focus must let the status marker step aside");
       await page.keyboard.press("Tab");
       await page.waitForFunction(() => getComputedStyle(document.querySelector(".sidebar__conv-action")).opacity === "1");
-      assert.equal(await first.locator(".sidebar__conv-status").evaluate(element => getComputedStyle(element).visibility), "visible", "keyboard action focus must keep the status dot visible");
+      assert.equal(await first.locator(".sidebar__conv-status").evaluate(element => getComputedStyle(element).opacity), "0", "keyboard action focus must let the status marker step aside");
       await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
       await page.waitForFunction(() => getComputedStyle(document.querySelector(".sidebar__conv-action")).opacity === "0");
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "chat layout overflows horizontally");

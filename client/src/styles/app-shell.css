@@ -488,6 +488,11 @@ body.vscode-dark #sidebar-task-filter-menu {
 @media (prefers-reduced-motion: reduce) {
   .sidebar__nav-item,
   .sidebar__conv,
+  .sidebar__conv-time,
+  .sidebar__conv-action,
+  .sidebar__conv-pin,
+  .sidebar__conv-status,
+  .sidebar__approval-status,
   .sidebar__node,
   .sidebar__node-action { transition: none; }
 }
@@ -505,6 +510,8 @@ body.vscode-dark #sidebar-task-filter-menu {
   gap: 8px;
   box-sizing: border-box;
   min-height: 32px;
+  /* The batch checkbox takes its own room from the title. */
+  min-width: calc(4em + var(--sidebar__conv-marker-space) + 24px);
   padding: 4px 12px;
 }
 

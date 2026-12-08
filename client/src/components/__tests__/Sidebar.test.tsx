@@ -47,6 +47,13 @@ const base = {
   activeNav: "新建任务",
 };
 
+/** Compact markers the sidebar shows for the states that wait on the user. */
+const WAITING_MARKERS: Partial<Record<SessionStatus, string>> = {
+  awaiting_permission: "待审批",
+  awaiting_answer: "待回答",
+  awaiting_approval: "待批准",
+};
+
 function WindowShell({ page, onNewTask = () => {} }: { page: string; onNewTask?: () => void }) {
   const layout = useAppSidebarLayout();
   return <SidebarLayoutContext.Provider value={layout.context}>
@@ -570,7 +577,10 @@ describe("Sidebar", () => {
     const time = container.querySelector("time");
     expect(time).toHaveTextContent("5分钟前");
     expect(time).toHaveAttribute("datetime", "2026-10-18T10:00:00Z");
-    expect(time).toHaveAttribute("title", expect.stringContaining("最后更新："));
+    expect(time).not.toHaveAttribute("data-tip");
+    // The row carries the full title and the absolute time on separate lines.
+    const hint = container.querySelector(".sidebar__conv-select")?.getAttribute("data-tip") ?? "";
+    expect(hint.split("\n")).toEqual(["数字会话标识", expect.stringContaining("最后更新：")]);
     act(() => vi.advanceTimersByTime(60_000));
     expect(time).toHaveTextContent("6分钟前");
     vi.setSystemTime(new Date("2026-10-18T11:05:00Z"));
@@ -591,7 +601,7 @@ describe("Sidebar", () => {
     expect(screen.getByText("刚刚")).toBeInTheDocument();
   });
 
-  it("等待审批显示文字标记，其他活动状态保持简洁圆点", () => {
+  it("等待用户的状态显示紧凑标记，其他活动状态保持简洁圆点", () => {
     const statuses: [SessionStatus, string][] = [
       ["working", "运行中"], ["planning", "规划中"], ["pending", "未开始"],
       ["awaiting_permission", "等待审批"], ["awaiting_answer", "等待回答"],
@@ -608,11 +618,11 @@ describe("Sidebar", () => {
 
     for (const [status, label] of statuses) {
       const button = screen.getByRole("button", { name: `会话 ${status} · ${label}` });
-      const indicator = within(button).getByRole("img", { name: label });
+      const indicator = screen.getByRole("img", { name: label });
       expect(indicator).toHaveAttribute("title", label);
-      expect(indicator.textContent).toBe(status === "awaiting_permission" ? "等待审批" : "");
+      expect(indicator.textContent).toBe(WAITING_MARKERS[status] ?? "");
       expect(button).toHaveTextContent(`会话 ${status}`);
-      if (status !== "awaiting_permission") expect(button).not.toHaveTextContent(label);
+      expect(button).not.toHaveTextContent(label);
       expect(button).toHaveAttribute("title", `会话 ${status} · ${label}`);
     }
     for (const title of ["普通历史", "状态未知"]) {
@@ -633,15 +643,17 @@ describe("Sidebar", () => {
     for (const [status, label] of [["awaiting_permission", "等待审批"], ["failed", "失败"], ["completed", ""]] as const) {
       act(() => useSessionsStore.getState().upsert({ ...session, status }));
       expect(button).toHaveAttribute("aria-current", "page");
+      const row = button.closest<HTMLElement>(".sidebar__conv");
       if (status === "awaiting_permission") {
-        expect(button.querySelector("time")).toBeNull();
-        expect(within(button).getByRole("img", { name: "等待审批" })).toHaveAttribute("title", expect.stringContaining("等待审批 ·"));
+        // The waiting state owns the trailing slot and shows its compact badge.
+        expect(row?.querySelector("time")).toBeNull();
+        expect(screen.getByRole("img", { name: "等待审批" })).toHaveAttribute("title", "等待审批");
       } else {
-        expect(button.querySelector("time")).toHaveAttribute("datetime", useSessionsStore.getState().independent[0].updatedAt);
+        expect(row?.querySelector("time")).toHaveAttribute("datetime", useSessionsStore.getState().independent[0].updatedAt);
       }
       expect(button).toHaveAttribute("title", [session.title, label].filter(Boolean).join(" · "));
-      if (label) expect(within(button).getByRole("img", { name: label })).toBeInTheDocument();
-      else expect(within(button).queryByRole("img")).toBeNull();
+      if (label) expect(within(row!).getByRole("img", { name: label })).toBeInTheDocument();
+      else expect(within(row!).queryByRole("img")).toBeNull();
       expect(button).not.toHaveTextContent("运行中");
     }
   });
@@ -857,10 +869,11 @@ describe("Sidebar", () => {
     expect(screen.queryByText("项目对话")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "展开客户项目对话" }));
     expect(screen.getByText("项目对话")).toBeInTheDocument();
-    expect(screen.getByText("项目对话").closest("button")?.querySelector("time"))
-      .toHaveAttribute("datetime", "2026-09-05T00:00:00.000Z");
+    expect(screen.getByText("项目对话").closest("button")?.closest(".sidebar__conv")?.querySelector("time"))
+      .toBeNull();
     expect(screen.getByRole("button", { name: /项目对话 · 等待回答/ })).not.toHaveTextContent("等待回答");
     expect(screen.getByRole("img", { name: "等待回答" })).toHaveAttribute("title", "等待回答");
+    expect(screen.getByRole("img", { name: "等待回答" })).toHaveTextContent("待回答");
     expect(screen.getByRole("button", { name: /^\u4efb\u52a1/ })).toHaveTextContent("任务 (0)");
     act(() => useSessionsStore.getState().upsert({ sessionId: "project-session", title: "已重命名的项目对话" }));
     expect(screen.getByText("已重命名的项目对话", { exact: true })).toBeVisible();

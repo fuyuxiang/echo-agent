@@ -104,7 +104,9 @@
 .permission-options button:hover { background: var(--echo-bg-hover); }
 .permission-options button small { display: block; margin-top: 3px; color: var(--echo-text-weak); font-size: var(--echo-caption-compact-size); line-height: 1.4; }
 .permission-options button.permission-options__elevated { color: var(--echo-color-text-warning-default); }
-.sidebar__approval-status { display: inline-flex; align-items: center; flex: none; padding: 2px 5px; border-radius: 5px; background: var(--echo-brand-soft); color: var(--echo-color-text-brand-default); font-size: var(--echo-caption-compact-size); line-height: 1.4; white-space: nowrap; }
+/* A state that waits on the user is a label, not running text: it stays a
+ * step below the timestamp in size and wins in weight and fill instead. */
+.sidebar__approval-status { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 8em; overflow: hidden; text-overflow: ellipsis; padding: 2px 5px; border-radius: 5px; background: var(--echo-brand-soft); color: var(--echo-color-text-brand-default); font-size: var(--echo-caption-compact-size); font-weight: 600; line-height: 1.4; white-space: nowrap; transition: opacity 120ms ease, max-width 0s 120ms; }
 @media (max-height: 640px) {
   .perm-inline { max-height: 42vh; padding: 10px 12px; }
 }
