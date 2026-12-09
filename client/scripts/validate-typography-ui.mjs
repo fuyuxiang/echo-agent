@@ -4,8 +4,7 @@ import { createUiReviewServer, reviewChromium } from "./ui-review-runtime.mjs";
 const pages = [
   ["home", {}, [[".home__title", [32, 24]]]],
   ["conversation", {}, [[".main-topbar__title", 18], [".msg__bubble", 15], [".msg--assistant .markdown-body p", 15]]],
-  ["projects", {}, [[".management-toolbar__title", 18], [".project-template-intro", 14], [".resource-template__title", 14],
-    [".resource-template__description", 13], [".project-template-use", 12]]],
+  ["projects", {}, [[".management-toolbar__title", 18], [".project-management__hint", 14]]],
   ["project-detail", {}, [[".project-surface-heading h1", 18], [".project-surface-heading p", 12]]],
   ["management-schedules", {}, [[".management-toolbar__title", 18], [".atm-task-card__title", 14],
     [".atm-task-card__prompt", 13], [".atm-task-card__details", 12]]],

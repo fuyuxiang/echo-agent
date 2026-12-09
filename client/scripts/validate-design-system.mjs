@@ -174,21 +174,6 @@ try {
         throw error;
       }
       if(await page.locator(".capability-search input").count()) await checkSearch(page);
-      if(spec === "page:项目") {
-        // A wide sidebar reduces available content independently of the window.
-        const container = page.locator(".project-management");
-        await container.evaluate(e => e.style.width = "calc(100% - 360px)");
-        const bounds = await container.evaluate(e => {
-          const area = e.getBoundingClientRect();
-          return [...e.querySelectorAll(".project-templates button.template-card")].map(child => {
-            const box = child.getBoundingClientRect();
-            return {visible:box.width > 0 && box.height > 0, inside:box.left >= area.left && box.right <= area.right};
-          });
-        });
-        assert.ok(bounds.length > 0, "Project creation templates are missing");
-        assert.ok(bounds.every(box => box.visible && box.inside), "Project creation templates overflow a narrow content area");
-        await container.evaluate(e => e.style.removeProperty("width"));
-      }
       if(surface==="automation-edit") {
         await page.getByRole("button", { name: "高级设置", exact: true }).click();
         const toggles=await page.locator(".echo-switch--checked").evaluateAll(elements=>elements.map(e=>({track:getComputedStyle(e).backgroundColor,thumb:getComputedStyle(e.querySelector(".echo-switch-thumb")).backgroundColor})));

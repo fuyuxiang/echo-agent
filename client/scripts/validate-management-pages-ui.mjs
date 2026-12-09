@@ -43,12 +43,12 @@ function useReviewPlatform() {
 }
 
 async function assertProjectAlignment(page) {
-  const elements = page.locator(".project-management .management-toolbar__title, .template-grid");
+  const elements = page.locator(".project-management .management-toolbar__title, .project-management__hint");
   const positions = await elements.evaluateAll(nodes => nodes.map(node => ({
     className: node.className,
     left: node.getBoundingClientRect().left,
   })));
-  assert.equal(positions.length, 2, "The template heading and template grid must be visible");
+  assert.equal(positions.length, 2, "The project heading and navigation hint must be visible");
   assert(positions.every(({ left }) => Math.abs(left - positions[0].left) < 1),
     `Project content edges must align: ${JSON.stringify(positions)}`);
 }
@@ -219,7 +219,7 @@ try {
         `${surface} ${width}: horizontal overflow`,
       );
       if (surface === "projects") {
-        await page.locator(".template-grid").waitFor();
+        await page.locator(".project-management__hint").waitFor();
         await assertProjectAlignment(page);
       }
       layouts.push({ surface, width, theme, font, platform, collapsed, ...geometry });
@@ -252,7 +252,7 @@ try {
       await navigationPage.getByRole("heading", { name: "项目", exact: true }).waitFor();
       await assertProjectAlignment(navigationPage);
       assert.equal(await navigationPage.getByText(/^\d+\s*个模板$/).count(), 0);
-      assert.equal(await navigationPage.locator(".template-grid > button").count(), 6);
+      assert.equal(await navigationPage.locator(".template-grid > button").count(), 0);
       assert.equal(await navigationPage.getByRole("textbox", { name: "搜索项目", exact: true }).count(), 0);
       assert.equal(await navigationPage.getByRole("button", { name: /^(列表视图|卡片视图)$/ }).count(), 0);
       await openProject(navigationPage, "collection-project-0");

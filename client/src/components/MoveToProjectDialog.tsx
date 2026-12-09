@@ -100,7 +100,7 @@ export function MoveToProjectDialog({
             <div className="project-move-dialog__empty">
               <p>{projects.length ? "没有匹配的项目" : "还没有项目"}</p>
               {!projects.length && onCreateProject && (
-                <button type="button" className="app-dialog__button app-dialog__button--cancel" onClick={onCreateProject}>前往项目页创建</button>
+                <button type="button" className="app-dialog__button app-dialog__button--cancel" onClick={onCreateProject}>新建项目</button>
               )}
             </div>
           )}

@@ -65,22 +65,27 @@ window.__echoNativeProjectReview = async scope => {
     if (workspace.querySelector('.project-conversation-shell')) await click(() => workspace, '工作台');
   };
   const openProjectsList = async () => {
-    const nav = await wait(() => {
-      const primary = document.querySelector('.sidebar__nav-item[aria-label="项目"]');
-      if (visible(primary)) return primary;
-      const more = document.querySelector('.sidebar__more-wrap button[aria-haspopup="menu"]');
-      if (visible(more) && more.getAttribute('aria-expanded') === 'false') more.click();
-      return [...document.querySelectorAll('#sidebar-more-menu [role="menuitem"]')]
-        .find(item => visible(item) && item.querySelector('.sidebar__more-item-label')?.textContent === '项目');
-    }, 'Project navigation');
-    nav.click();
+    document.querySelector('.window-sidebar-toggle[aria-expanded="false"]')?.click();
+    const heading = await wait(() => {
+      const control = document.getElementById('sidebar-projects-heading');
+      return visible(control) && control;
+    }, 'Sidebar project list');
+    if (heading.getAttribute('aria-expanded') === 'false') heading.click();
   };
   const openProject = async () => {
     const crumb = document.querySelector('.session-header__project-name');
     if (visible(crumb)) { crumb.click(); await openWorkbench(); return; }
     if (document.querySelector('.project-workspace')) { await openWorkbench(); return; }
     await openProjectsList();
-    (await wait(() => document.querySelector(`[aria-label="打开项目 ${CSS.escape(report.expected.name)}"]`), 'Owned project card')).click();
+    const projectDiscussion = await wait(() => {
+      const row = [...document.querySelectorAll('#sidebar-project-list [data-catalog-project]')]
+        .find(item => item.querySelector('.sidebar__node-name')?.textContent?.trim() === report.expected.name);
+      const toggle = row?.querySelector('.sidebar__node-open');
+      if (visible(toggle) && toggle.getAttribute('aria-expanded') === 'false') toggle.click();
+      const discussion = row?.querySelector('.sidebar__project-discussion');
+      return visible(discussion) && discussion;
+    }, 'Owned project discussion');
+    projectDiscussion.click();
     await openWorkbench();
   };
   const showContext = async () => { const b = document.querySelector('[aria-label="展开项目上下文"]'); if (visible(b)) b.click(); };
@@ -205,7 +210,7 @@ window.__echoNativeProjectReview = async scope => {
       const e = report.expected;
       await wait(() => document.querySelector('.echo-composer textarea'), 'Real desktop shell');
       await openProjectsList();
-      await click(() => document, '新建项目');
+      (await wait(() => document.querySelector('#app-sidebar button[aria-label="新建项目"]'), 'sidebar create project')).click();
       const d = await wait(() => dialog('新建项目'), 'Create project dialog');
       await stage('native-folder-selection', async () => {
         await call('write_text_file', { path: 'project-workspace-picker-ready.json', workspaceRoot: scope.cwd, content: JSON.stringify({ nonce: scope.nonce, cwd: scope.cwd }) });

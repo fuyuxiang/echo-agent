@@ -3,31 +3,35 @@ window.__echoProjectReviewerUi = (() => {
   const workspace = () => document.querySelector('.project-workspace');
   const snapshot = (ctx, state) => ctx.team('snapshot', { projectId: state.remoteProjectId });
   const timeline = (ctx, state) => ctx.team('conversation', { projectId: state.remoteProjectId });
-  const card = (ctx, state) => {
-    const item = [...document.querySelectorAll('.project-card2__main')]
-      .find(el => el.getAttribute('aria-label') === `打开项目 ${state.projectName}`);
-    return ctx.visible(item) ? item : undefined;
+  const projectRow = (ctx, state) => {
+    const row = [...document.querySelectorAll('#sidebar-project-list [data-catalog-project]')]
+      .find(item => item.querySelector('.sidebar__node-name')?.textContent?.trim() === state.projectName);
+    return ctx.visible(row) ? row : undefined;
   };
   const messageRow = id => document.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
   const namedElement = (ctx, selector, label, root = document) => [...root.querySelectorAll(selector)]
     .find(el => ctx.visible(el) && el.textContent.trim() === label);
 
   async function openProjects(ctx) {
-    const nav = await ctx.wait(() => {
-      const primary = document.querySelector('.sidebar__nav-item[aria-label="项目"]');
-      if (ctx.visible(primary)) return primary;
-      const more = document.querySelector('.sidebar__more-wrap button[aria-haspopup="menu"]');
-      if (ctx.visible(more) && more.getAttribute('aria-expanded') === 'false') more.click();
-      return [...document.querySelectorAll('#sidebar-more-menu [role="menuitem"]')]
-        .find(item => ctx.visible(item) && item.querySelector('.sidebar__more-item-label')?.textContent === '项目');
-    }, 'Second account project navigation');
-    nav.click();
+    document.querySelector('.window-sidebar-toggle[aria-expanded="false"]')?.click();
+    const heading = await ctx.wait(() => {
+      const control = document.getElementById('sidebar-projects-heading');
+      return ctx.visible(control) && control;
+    }, 'Second account project list');
+    if (heading.getAttribute('aria-expanded') === 'false') heading.click();
   }
 
   async function openDiscussion(ctx, state) {
-    (await ctx.wait(() => card(ctx, state), 'Second account can open the invited shared project')).click();
+    const discussion = await ctx.wait(() => {
+      const row = projectRow(ctx, state);
+      const toggle = row?.querySelector('.sidebar__node-open');
+      if (ctx.visible(toggle) && toggle.getAttribute('aria-expanded') === 'false') toggle.click();
+      const control = row?.querySelector('.sidebar__project-discussion');
+      return ctx.visible(control) && control;
+    }, 'Second account can open the invited shared project');
+    discussion.click();
     await ctx.wait(() => {
-      const heading = workspace()?.querySelector('.project-conversation-heading h1');
+      const heading = workspace()?.querySelector('.project-surface-heading h1');
       return ctx.visible(heading) && heading.textContent === state.projectName;
     }, 'Second account entered the shared project discussion');
   }
@@ -35,9 +39,9 @@ window.__echoProjectReviewerUi = (() => {
   async function openProject(ctx, state, { verifyUnread = true } = {}) {
     await openProjects(ctx);
     const badge = verifyUnread ? await ctx.wait(() => {
-      const unread = card(ctx, state)?.querySelector('.project-unread-badge');
-      return ctx.visible(unread) && unread.title;
-    }, 'Unread reminder on the invited project card') : null;
+      const unread = projectRow(ctx, state)?.querySelector('.project-unread-badge');
+      return ctx.visible(unread) && unread.getAttribute('aria-label');
+    }, 'Unread reminder on the invited project row') : null;
     await openDiscussion(ctx, state);
     const project = await snapshot(ctx, state);
     const member = project.members.find(row => row.userId === ctx.scope.expectedUserId);
@@ -56,9 +60,9 @@ window.__echoProjectReviewerUi = (() => {
     }, 'Opening the focused discussion acknowledged its unread messages', 25000);
     await ctx.click(workspace, '项目');
     await ctx.wait(() => {
-      const item = card(ctx, state);
+      const item = projectRow(ctx, state);
       return item && !item.querySelector('.project-unread-badge');
-    }, 'The project card cleared its unread badge after the read receipt', 20000);
+    }, 'The project row cleared its unread badge after the read receipt', 20000);
     await openDiscussion(ctx, state);
     return {
       projectId: project.id, reviewerUserId: member.userId, role: member.role,

@@ -1774,7 +1774,13 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     showToast(`${label} 即将上线`);
   };
 
-  const handleOpenProject = (projectId: string | null, focusDraft = false, tab: ProjectTab = focusDraft ? "overview" : "conversation") => {
+  const showProjectList = () => {
+    sidebarLayout.context.expandSidebar();
+    sessionsStore.getState().setProjectsOpen(true);
+    requestAnimationFrame(() => document.getElementById("sidebar-projects-heading")?.focus());
+  };
+  const handleOpenProjects = () => navigate("项目", showProjectList);
+  const handleOpenProject = (projectId: string, focusDraft = false, tab: ProjectTab = focusDraft ? "overview" : "conversation") => {
     navigate("项目", () => useProjectsStore.getState().setActiveProjectId(projectId, focusDraft, tab));
   };
 
@@ -3051,7 +3057,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         return true;
       }
       case "projects":
-        handleNavigate("项目");
+        handleOpenProjects();
         return true;
       case "agents":
         handleNavigate("专家·技能·连接器");
@@ -3608,6 +3614,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     projectModels: models,
     projectDefaultModelId: newSessionModelId,
     onProjectNavigate: handleProjectNavigation,
+    onShowProjectList: showProjectList,
     onProjectViewChange: setProjectView,
     onOpenProjectWorkItemSession: (projectId: string, sessionId: string, cwd?: string) =>
       handleSelectSession(sessionId, cwd, false, false, { kind: "project-work-item", projectId }),
@@ -3745,7 +3752,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   title={viewingAssistant ? currentAssistant?.name || "我的助理" : currentTitle}
                   projectBreadcrumb={currentProject ? {
                     name: currentProject.name,
-                    onOpenProjects: () => handleOpenProject(null),
+                    onOpenProjects: handleOpenProjects,
                     onOpenProject: () => handleOpenProject(currentProject.id, false,
                       projectWorkItemSource?.projectId === currentProject.id && projectWorkItemSource.sessionId === currentSessionId
                         ? "task" : "overview"),

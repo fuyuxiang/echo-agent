@@ -387,14 +387,14 @@ function MoreDropdown({
   items,
   onCustomize,
   automationStatus,
-  projectUnread,
+  onCreateProject,
 }: {
   onNavigate: (label: string) => void;
   activeNav: string;
   items: SidebarMenuId[];
   onCustomize: (returnFocus: HTMLButtonElement | null) => void;
   automationStatus?: string;
-  projectUnread: number;
+  onCreateProject?: () => void;
 }) {
   const layout = useContext(SidebarLayoutContext);
   const modalOpen = useModalPresence();
@@ -486,7 +486,6 @@ function MoreDropdown({
   const subtitle = activeLabel ?? (items.length > 0 && items.every(id => id === "knowledge" || id === "automation") ? "知识与工具" : undefined);
   const isActive = activeNav === "更多" || activeItem !== undefined;
   const moreAutomationStatus = items.includes("automation") ? automationStatus : undefined;
-  const moreProjectUnread = items.includes("projects") ? projectUnread : 0;
 
   return (
     <div
@@ -510,7 +509,7 @@ function MoreDropdown({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? "sidebar-more-menu" : undefined}
-        aria-description={moreProjectUnread ? `${moreProjectUnread} 条项目未读消息` : moreAutomationStatus ? automationResultLabels[moreAutomationStatus] : activeLabel}
+        aria-description={moreAutomationStatus ? automationResultLabels[moreAutomationStatus] : activeLabel}
         onClick={openMenu}
         onKeyDown={(event) => {
           if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
@@ -526,7 +525,6 @@ function MoreDropdown({
         <span>更多</span>
         {subtitle && <span className="sidebar__nav-sub">{subtitle}</span>}
         {moreAutomationStatus && <AutomationNavStatus status={moreAutomationStatus} />}
-        {moreProjectUnread > 0 && <span className="project-unread-badge" aria-hidden="true">{moreProjectUnread > 99 ? "99+" : moreProjectUnread}</span>}
       </button>
       {open && (
         <div
@@ -552,17 +550,21 @@ function MoreDropdown({
                 }
                 role="menuitem"
                 aria-current={id === activeItem ? "page" : undefined}
-                aria-description={id === "projects" && projectUnread ? `${projectUnread} 条项目未读消息` : id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
+                aria-description={id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
                 onClick={() => { closeMenu(); onNavigate(route); }}
               >
                 <span className="sidebar__more-item-icon"><Icon size="md" /></span>
                 <span className="sidebar__more-item-label">{label}</span>
                 {id === "automation" && automationStatus && <AutomationNavStatus status={automationStatus} />}
-                {id === "projects" && projectUnread > 0 && <span className="project-unread-badge" aria-hidden="true">{projectUnread > 99 ? "99+" : projectUnread}</span>}
               </button>
             );
           })}
-          {items.length > 0 && <div className="sidebar__more-divider" role="separator" />}
+          {onCreateProject && <button type="button" className="sidebar__more-item" role="menuitem"
+            onClick={() => { closeMenu(); triggerRef.current?.focus(); onCreateProject(); }}>
+            <span className="sidebar__more-item-icon"><AddIcon size="md" /></span>
+            <span className="sidebar__more-item-label">新建项目</span>
+          </button>}
+          {(items.length > 0 || onCreateProject) && <div className="sidebar__more-divider" role="separator" />}
           <button type="button" className="sidebar__more-item" role="menuitem"
             onClick={() => { closeMenu(); onCustomize(triggerRef.current); }}>
             <span className="sidebar__more-item-icon"><Settings2 size={18} strokeWidth={1.75} aria-hidden="true" /></span>
@@ -1359,23 +1361,21 @@ export function Sidebar({
           <EchoNewTaskIcon size={18} />
           <span>新建任务</span>
         </button>
-        {onOpenAssistant && <button type="button"
+        {onOpenAssistant && <button id="sidebar-assistant-entry" type="button"
           className={"sidebar__nav-item" + (activeNav === "我的助理" ? " sidebar__nav-item--active" : "")}
-          aria-label="我的助理" aria-current={activeNav === "我的助理" ? "page" : undefined}
-          data-tip={sidebarLayout?.collapsed ? "我的助理" : undefined} onClick={onOpenAssistant}>
-          <AssistantNavIcon size={18} aria-hidden="true" /><span>我的助理</span>
+          aria-label="Echo" aria-current={activeNav === "我的助理" ? "page" : undefined}
+          data-tip={sidebarLayout?.collapsed ? "Echo" : undefined} onClick={onOpenAssistant}>
+          <AssistantNavIcon size={18} aria-hidden="true" /><span>Echo</span>
         </button>}
         {menuLayout.primary.map(id => {
           const { label, route, icon: Icon } = SIDEBAR_MENU_ITEMS[id];
           const isActive = isSidebarMenuItemActive(id, activeNav);
-          // The project entry marks the section location when a detail is open.
-          const current = id === "projects" && projectView ? "location" : "page";
           return (
             <button
               key={id}
               aria-label={label}
-              aria-description={id === "projects" && projectUnread ? `${projectUnread} 条项目未读消息` : id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
-              aria-current={isActive ? current : undefined}
+              aria-description={id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
+              aria-current={isActive ? "page" : undefined}
               data-tip={sidebarLayout?.collapsed ? label : undefined}
               title={!sidebarLayout?.collapsed && id === "capabilities" ? "管理专家、技能与连接器" : undefined}
               className={
@@ -1387,11 +1387,11 @@ export function Sidebar({
               <Icon size={18} />
               <span>{label}</span>
               {id === "automation" && automationStatus && <AutomationNavStatus status={automationStatus} />}
-              {id === "projects" && projectUnread > 0 && <span className="project-unread-badge" aria-hidden="true">{projectUnread > 99 ? "99+" : projectUnread}</span>}
             </button>
           );
         })}
-        <MoreDropdown onNavigate={navigateMenu} activeNav={activeNav} items={menuLayout.more} automationStatus={automationStatus} projectUnread={projectUnread}
+        <MoreDropdown onNavigate={navigateMenu} activeNav={activeNav} items={menuLayout.more} automationStatus={automationStatus}
+          onCreateProject={compact && onProjectAction ? () => onProjectAction({ kind: "create" }) : undefined}
           onCustomize={returnFocus => { menuReturnFocus.current = returnFocus; setCustomizingMenu(true); }} />
       </nav>
       {customizingMenu && <SidebarMenuCustomizer layout={menuLayout} returnFocus={menuReturnFocus.current}
@@ -1420,9 +1420,11 @@ export function Sidebar({
         {!batchMode && (projectCount > 0 || sharedCatalog.enabled || onProjectAction) && <div className="sidebar__list-section sidebar__list-section--projects">
         <div className="sidebar__section-head">
         <button
+          id="sidebar-projects-heading"
           type="button"
           className="sidebar__section-label"
           aria-label="项目列表"
+          aria-description={projectUnread > 0 ? `${projectUnread} 条项目未读消息` : undefined}
           aria-expanded={projectsOpen}
           aria-controls="sidebar-project-list"
           onClick={() => {
@@ -1430,12 +1432,13 @@ export function Sidebar({
             setProjectsOpen(!projectsOpen);
           }}
         >
-          <span>{SIDEBAR_MENU_ITEMS.projects.label}</span>
+          <span>项目</span>
           <ChevronDownIcon
             size="sm"
             aria-hidden="true"
             className={"sidebar__chevron" + (projectsOpen ? "" : " sidebar__chevron--collapsed")}
           />
+          {projectUnread > 0 && <span className="project-unread-badge" aria-hidden="true">{projectUnread > 99 ? "99+" : projectUnread}</span>}
         </button>
         {projectsOpen && <SidebarCatalogMore section="projects" catalog={catalog} inHeading />}
         {(projectCount > 0 || projectScope !== "all") && <ActionMenu
@@ -1471,7 +1474,8 @@ export function Sidebar({
               ));
               const selected = activeNav === "项目" && projectView?.projectId === proj.id;
               const sharedId = sharedCatalog.enabled ? sharedProjectId(proj, sharedCatalog.account) : undefined;
-              const canRename = !sharedId || sharedCatalog.projects.find(project => project.id === sharedId)?.role === "admin";
+              const sharedProject = sharedId ? sharedCatalog.projects.find(project => project.id === sharedId) : undefined;
+              const canRename = !sharedId || sharedProject?.role === "admin";
               const isSharedRecord = Boolean(sharedId || proj.sharedProjects && Object.keys(proj.sharedProjects).length);
               const projectDirectory = proj.cwd;
               return (
@@ -1491,6 +1495,9 @@ export function Sidebar({
                       <ProjectIcon size={18} strokeWidth={1.75} aria-hidden="true" />
                       <span className="sidebar__node-name">{proj.name}</span>
                     </button>
+                    {!!sharedProject?.unreadCount && <span className="project-unread-badge" aria-label={`${sharedProject.unreadCount} 条未读消息`}>
+                      {sharedProject.unreadCount > 99 ? "99+" : sharedProject.unreadCount}
+                    </span>}
                     {onProjectAction && <ActionMenu
                       label={`${proj.name} 项目操作`} menuLabel={`${proj.name} 项目菜单`}
                       trigger={<MoreDotsIcon size="sm" />}
@@ -1717,7 +1724,7 @@ export function Sidebar({
           projects={projects}
           returnFocus={moveDialog.returnFocus}
           onMove={moveToProject}
-          onCreateProject={() => { setMoveDialog(null); onNavigate("项目"); }}
+          onCreateProject={onProjectAction ? () => { setMoveDialog(null); onProjectAction({ kind: "create" }); } : undefined}
           onClose={() => setMoveDialog(null)}
         />
       )}

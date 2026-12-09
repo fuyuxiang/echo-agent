@@ -221,7 +221,7 @@ export function SettingsPanel({
   const requestClose = () => confirmLeave(onClose);
   const modalRef = useModalFocus<HTMLDivElement>(open, requestClose, undefined, () => {
     if (assistantSetup) return document.querySelector<HTMLElement>(".chatview .echo-composer__input")
-      ?? document.querySelector<HTMLElement>('.sidebar__nav-item[aria-label="我的助理"]');
+      ?? document.getElementById("sidebar-assistant-entry");
     return initialTarget ? document.querySelector<HTMLElement>(`[data-settings-return-focus="${initialTarget}"]`) : null;
   });
   const archivedCount = useSessionsStore((state) => state.independent

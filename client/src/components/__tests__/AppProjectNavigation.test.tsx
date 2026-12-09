@@ -16,7 +16,7 @@ vi.mock("@/components/HomePage", () => ({HomePage: () => <div>首页</div>}));
 vi.mock("@/components/PlaceholderPage", () => ({PlaceholderPage: (props: ComponentProps<typeof import("@/components/PlaceholderPage").PlaceholderPage>) =>
   <ProjectsPanel cwd="/workspace" models={[{ id: "model-a", label: "Model A" }]} defaultModelId="model-a"
     onNavigate={props.onProjectNavigate} onStartProject={props.onStartProject} onStartProjectConversation={props.onStartProjectConversation}
-    onViewChange={props.onProjectViewChange}
+    onViewChange={props.onProjectViewChange} onShowProjectList={props.onShowProjectList}
     onOpenSession={props.onOpenSession} onOpenProjectWorkItemSession={props.onOpenProjectWorkItemSession}
     onToast={props.onToast} />}));
 vi.mock("@/components/TasksPanel", () => ({ TasksPanel: () => null }));
@@ -24,6 +24,7 @@ vi.mock("@/components/SecondarySidebar", () => ({ SecondarySidebar: () => null }
 vi.mock("@/components/TopbarActions", () => ({ TopbarActions: () => null }));
 vi.mock("@/components/FolderTrustDialog", () => ({ FolderTrustDialog: () => null }));
 vi.mock("@/components/Sidebar", () => ({Sidebar: (props: ComponentProps<typeof import("@/components/Sidebar").Sidebar>) => <aside>
+  <button id="sidebar-projects-heading">项目列表</button>
   <output data-testid="sidebar-project-view">{props.projectView ? `${props.projectView.projectId}:${props.projectView.tab}` : "无项目"}</output>
   <button onClick={() => props.onOpenProjectDraft?.("project-no-cwd")}>新建项目对话</button>
   <button onClick={() => props.onOpenProjectDraft?.("project-b")}>新建 B 对话</button>
@@ -338,7 +339,7 @@ it("权限变化时刷新预览并保留草稿，用户确认后才按新权限�
   expect(client.agentNewSession).toHaveBeenLastCalledWith(expect.any(String), "model-a", undefined, "always-approve", undefined, "project-no-cwd");
 });
 
-it("创建对话期间通过项目面包屑返回模板入口，迟到结果只注册原项目", async () => {
+it("创建对话期间返回项目列表，迟到结果只注册原项目", async () => {
   await start();
   fireEvent.click(screen.getByRole("button", { name: "查看项目" }));
   act(() => useProjectsStore.getState().setActiveProjectId("project-no-cwd", false, "conversation"));
@@ -350,6 +351,7 @@ it("创建对话期间通过项目面包屑返回模板入口，迟到结果只�
   await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledOnce());
   fireEvent.click(screen.getByRole("button", { name: "返回项目列表" }));
   expect(screen.getByRole("heading", { name: "项目" })).toBeVisible();
+  await waitFor(() => expect(screen.getByRole("button", { name: "项目列表" })).toHaveFocus());
   await act(async () => { finish("breadcrumb-late-task"); });
   expect(useSessionsStore.getState().currentSessionId).toBeNull();
   expect(screen.getByRole("heading", { name: "项目" })).toBeVisible();
@@ -388,6 +390,7 @@ it("项目会话保留返回路径，所有入口返回统一任务", async () =
   const activityPath = await screen.findByRole("navigation", { name: "项目会话路径" });
   fireEvent.click(within(activityPath).getByRole("button", { name: "项目" }));
   expect(await screen.findByRole("heading", { name: "项目" })).toBeVisible();
+  await waitFor(() => expect(screen.getByRole("button", { name: "项目列表" })).toHaveFocus());
 });
 
 it("未进入全局历史首屏的项目任务可以直接验收", async () => {

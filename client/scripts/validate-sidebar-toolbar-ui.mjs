@@ -69,10 +69,15 @@ async function checkNavigationHierarchy(browser) {
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     try {
+      if (theme === "dark") await page.addInitScript(() => localStorage.setItem("echoagent.sidebar-menu.v1", JSON.stringify({
+        primary: ["organization", "meetings", "capabilities"], more: ["knowledge", "automation"],
+      })));
       await page.goto(`${base}?surface=expert-entry&extensionState=populated&theme=${theme}`, { waitUntil: "networkidle" });
       const nav = page.getByRole("navigation", { name: "主导航", exact: true });
       const newTask = nav.getByRole("button", { name: "新建任务", exact: true });
       await newTask.waitFor();
+      assert.deepEqual(await nav.getByRole("button").evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label"))),
+        ["新建任务", "专家·技能·连接器", "会议纪要", "更多"]);
       await page.evaluate(font => { document.documentElement.style.fontSize = `${16 * font / 13}px`; }, font);
       await page.mouse.move(width - 8, height - 8);
       assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 0, "Task creation is an action, including on the home page");
@@ -140,20 +145,19 @@ async function checkNavigationHierarchy(browser) {
       await page.mouse.move(width - 8, height - 8);
       await inspectNavigationPaint(more, "--echo-control-selected-bg", "--echo-control-selected-fg");
       await inspectNavigationPaint(newTask, null, "--sidebar-text");
-      const projects = nav.getByRole("button", { name: "项目", exact: true });
-      await projects.click();
-      await page.getByRole("heading", { name: "项目", exact: true }).waitFor();
-      assert.equal(await projects.getAttribute("aria-current"), "page");
-      assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 1, "Projects is the selected main navigation entry on the project list");
-      await page.mouse.move(width - 8, height - 8);
-      await inspectNavigationPaint(projects, "--echo-control-selected-bg", "--echo-control-selected-fg");
+      assert.equal(await nav.getByRole("button", { name: "项目", exact: true }).count(), 0);
+      await more.press("ArrowDown");
+      await menu.getByRole("menuitem", { name: "组织", exact: true }).press("Enter");
+      await page.getByRole("heading", { name: "组织", exact: true }).waitFor();
+      assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 1);
+      assert.equal(await more.getAttribute("aria-description"), "组织");
       await newTask.focus(); await page.keyboard.press("Enter");
       await page.getByText("今天想完成什么？", { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => window.workbenchNewTask), true, "Neutral new-task action must remain keyboard-operable");
       assert.equal(await nav.locator(".sidebar__nav-item--active").count(), 0);
       await inspectNavigationPaint(newTask, null, "--sidebar-text");
       assert.deepEqual(errors, []);
-      hierarchyEvidence.push({ width, height, font, theme, neutral, selected, focus, primary: "default/hover/pressed", flows: ["create expert dialog", "More stays neutral until navigation", "projects", "keyboard new task"] });
+      hierarchyEvidence.push({ width, height, font, theme, neutral, selected, focus, primary: "default/hover/pressed", flows: ["create expert dialog", "More stays neutral until navigation", "keyboard new task"] });
     } finally { await page.close(); }
   }
 }
@@ -232,6 +236,17 @@ try {
       await created.getByRole("button", { name: /项目操作$/ }).press("ArrowDown");
       await menu.getByRole("menuitem", { name: "打开工作文件夹" }).click();
       assert.equal(await projects.evaluate(() => window.openedWorkspacePaths.at(-1)), `/review/EchoAgent/Projects/${createdId}`);
+      await projects.getByRole("button", { name: "收起侧边栏", exact: true }).click();
+      const moreNavigation = sidebar.getByRole("button", { name: "更多", exact: true });
+      await moreNavigation.press("ArrowDown");
+      await sidebar.getByRole("menuitem", { name: "新建项目", exact: true }).click();
+      const name = creation.getByRole("textbox", { name: "项目名称" });
+      await name.waitFor();
+      assert.equal(await name.evaluate(element => document.activeElement === element), true);
+      assert.equal(await creation.getByRole("combobox", { name: /项目指令模板/ }).count(), 0);
+      await projects.keyboard.press("Escape");
+      await creation.waitFor({ state: "hidden" });
+      await projects.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "更多");
       await projects.close();
     }
   }

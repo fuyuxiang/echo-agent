@@ -172,7 +172,10 @@ try {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     try {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=projects&theme=${theme}`);
-      await page.getByRole('button', { name: '空白模板', exact: true }).click();
+      await page.evaluate(async () => {
+        const { useProjectsStore } = await import("/src/stores/projects-store.ts");
+        useProjectsStore.getState().setPanelRequest({ kind: "create" });
+      });
       const creation = page.getByRole('dialog', { name: '新建项目', exact: true });
       await creation.getByRole('textbox', { name: '项目名称', exact: true }).fill('EchoPilot 产品迭代');
       await creation.getByRole('button', { name: '创建项目', exact: true }).click();
@@ -220,7 +223,7 @@ try {
       await page.screenshot({ path: join(output, `${width}-${theme}-empty-details.png`), fullPage: true });
       await page.keyboard.press('Escape');
       await details.waitFor({ state: 'hidden' });
-      console.log(`PASS ${width}px ${theme}: blank template → empty discussion; mention/attachment access; centered local Noto text; details`);
+      console.log(`PASS ${width}px ${theme}: create project → empty discussion; mention/attachment access; centered local Noto text; details`);
     } catch (error) {
       await page.screenshot({ path: join(output, `${width}-${theme}-empty-failure.png`), fullPage: true });
       throw error;

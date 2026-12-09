@@ -81,7 +81,7 @@ try {
       }
     }
     for (const form of ["project", "expert", "model"]) {
-      const surface = form === "project" ? "page&label=项目" : form === "expert" ? "capabilities" : "model";
+      const surface = form === "project" ? "home&projectActions=1" : form === "expert" ? "capabilities" : "model";
       await page.goto(`http://127.0.0.1:1439/__ui-review?surface=${surface}&theme=${theme}`);
       await page.getByRole("button", { name: form === "project" ? "新建项目" : form === "expert" ? "创建专家" : baseline ? "添加模型连接" : "添加模型", exact: true }).first().click();
       const shell = form === "model" ? ".model-connection-editor" : ".create-colleague-dialog";
@@ -95,18 +95,6 @@ try {
       }
       if (form !== "model") await page.locator(`${shell} textarea`).first().fill("项目约束、结果要求与操作说明。".repeat(45));
       await inspect(`form-${form}-${width}-${theme}`, shell, header, footer, body);
-      if (form === "project") {
-        await page.locator(".proj-tpl-select__btn").click();
-        await page.locator(".proj-tpl-select__menu").waitFor();
-        await page.screenshot({ path: join(output, `project-template-menu-${width}-${theme}.png`) });
-        if (!baseline) {
-          const box = await page.locator(".proj-tpl-select__menu").boundingBox();
-          assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height, "project template menu clips viewport");
-          await page.keyboard.press("Escape");
-          await page.locator(".proj-tpl-select__menu").waitFor({ state: "hidden" });
-          assert.ok(await page.locator(shell).isVisible(), "template Escape closed the project editor");
-        }
-      }
       if (!baseline) {
         await page.locator(body).evaluate(el => { el.scrollTop = el.scrollHeight; });
         await inspect(`form-${form}-scrolled-${width}-${theme}`, shell, header, footer, body);

@@ -55,25 +55,21 @@
 .project-view-tabs__question { align-self: center; margin-left: auto; }
 .project-view-tabs__item:focus-visible { outline: 2px solid var(--echo-focus-ring); outline-offset: -3px; }
 
-/* The approved project entry is one fixed set of template choices. */
-.project-template-page { background: var(--echo-surface-content); }
-.project-management .project-template-page .capability-page__inner { width: 100%; max-width: none; padding: 16px var(--echo-page-gutter) 32px; }
-.project-template-intro { margin: 0 0 20px; font-size: var(--echo-body-size); line-height: 1.6; color: var(--echo-text-medium); }
-.project-templates > .template-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; }
-.project-templates .resource-template { display: grid; grid-template-columns: 32px minmax(0, 1fr); grid-template-rows: minmax(32px, auto) auto 1fr; column-gap: 12px; row-gap: 12px; min-height: 160px; padding: 20px; border-radius: 8px; }
-.project-templates .resource-template__body { display: contents; }
-.project-templates .resource-template__heading { grid-column: 2; grid-row: 1; }
-.project-templates .resource-icon { grid-column: 1; grid-row: 1; width: 32px; height: 32px; color: var(--echo-text-medium); }
-.project-templates .resource-icon > svg { width: 16px; height: 16px; }
-.project-templates .resource-template__title { font-weight: 500; }
-.project-templates .resource-template__description { display: block; grid-column: 1 / -1; grid-row: 2; }
-.project-templates .resource-template__metadata { grid-column: 1 / -1; grid-row: 3; align-self: end; justify-content: flex-end; padding-top: 12px; }
-.project-template-use { display: inline-flex; align-items: center; gap: 8px; font-size: var(--echo-caption-size); color: var(--echo-text-strong); line-height: 1.6; }
-.project-templates .resource-template:focus-visible { outline-color: var(--echo-text-medium); }
+.project-management__content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px var(--echo-page-gutter) 32px;
+  background: var(--echo-surface-content);
+}
+.project-management__hint {
+  margin: 0;
+  font-size: var(--echo-body-size);
+  line-height: 1.6;
+  color: var(--echo-text-medium);
+}
 
 @media (max-width: 600px) {
-  .project-templates > .template-grid { gap: 16px 12px; }
-  .project-templates .resource-template { padding: 16px 12px; column-gap: 8px; }
   .project-surface-heading { padding-inline: 16px; }
   .project-view-tabs { padding-inline: 16px; }
 }

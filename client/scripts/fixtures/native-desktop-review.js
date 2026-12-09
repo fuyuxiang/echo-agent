@@ -355,16 +355,14 @@ void (async () => {
           });
           await chooseModel(targetModelId);
         }
-        const projectNav = await waitFor(() => [...document.querySelectorAll('.sidebar__nav-item')].find((item) => item.textContent?.trim() === '项目'));
-        projectNav.click();
-        const createProject = await waitFor(() => [...document.querySelectorAll('.project-templates button')]
-          .find((item) => item.getClientRects().length > 0 && !item.disabled
-            && item.querySelector('.resource-template__title')?.textContent === '空白模板'));
+        document.querySelector('.window-sidebar-toggle[aria-expanded="false"]')?.click();
+        const createProject = await waitFor(() => document.querySelector('#app-sidebar button[aria-label="新建项目"]'));
         createProject.click();
         const projectInput = await waitFor(() => document.querySelector('#create-project-name'));
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(projectInput, projectName);
         projectInput.dispatchEvent(new Event('input', { bubbles: true }));
         const projectModel = await waitFor(() => document.querySelector('#create-project-model'));
+        projectModel.closest('details').open = true;
         Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(projectModel, targetModelId);
         projectModel.dispatchEvent(new Event('change', { bubbles: true }));
         await delay(150);

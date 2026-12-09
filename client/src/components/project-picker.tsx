@@ -1,5 +1,5 @@
 /**
- * 项目「连接器 / Agent / Skill」拾取器 + 模板选项 + 配置行。
+ * 项目连接器、专家和技能的配置行与拾取器。
  * 候选数据直接来自当前 EchoAgent 运行时，不展示尚未安装或未启用的占位集成。
  */
 import { useEffect, useRef, useState } from "react";
@@ -43,83 +43,6 @@ export function useProjectPickerOptions(cwd?: string): {
 
   if (!result || result.cwd !== cwd) return { options: EMPTY_OPTIONS, loading: true, error: null };
   return { options: result.options, loading: false, error: result.error };
-}
-
-export interface ProjectTemplate {
-  id: string;
-  title: string;
-  desc: string;
-  instructions: string;
-  connectors: RefItem[];
-  experts: RefItem[];
-  skills: RefItem[];
-}
-
-/** 模板选项（自定义空白 + 5 业务模板，文案取自目标截图）。 */
-export const TEMPLATE_OPTIONS: ProjectTemplate[] = [
-  {
-    id: "custom",
-    title: "自定义",
-    desc: "空白项目",
-    instructions: "",
-    connectors: [],
-    experts: [],
-    skills: [],
-  },
-  {
-    id: "product-requirements",
-    title: "产品需求全流程",
-    desc: "从需求规划、PRD 到研发测试验收",
-    instructions:
-      "你是一名产品负责人助理。请覆盖需求收集、PRD 撰写、研发排期与测试验收全流程，输出结构化文档与待办清单。",
-    connectors: [],
-    experts: [],
-    skills: [],
-  },
-  {
-    id: "market-research",
-    title: "市场调研与竞品分析",
-    desc: "深度调研、竞品拆解、报告评审",
-    instructions:
-      "你是一名市场研究分析师。请进行深度调研与竞品拆解，并产出结构清晰、可评审的调研报告。",
-    connectors: [],
-    experts: [],
-    skills: [],
-  },
-  {
-    id: "team-knowledge-base",
-    title: "团队知识库",
-    desc: "持续沉淀 SOP、经验和 FAQ",
-    instructions:
-      "你是一名知识管理助理。请帮助沉淀 SOP、经验与 FAQ，维护并结构化团队知识库。",
-    connectors: [],
-    experts: [],
-    skills: [],
-  },
-  {
-    id: "project-delivery",
-    title: "项目交付",
-    desc: "管理客户需求、计划、风险和周报",
-    instructions:
-      "你是一名项目交付经理。请管理客户需求、计划、风险与周报，推动项目按期高质量交付。",
-    connectors: [],
-    experts: [],
-    skills: [],
-  },
-  {
-    id: "bug-tracking-qa",
-    title: "Bug 跟踪/测试验收",
-    desc: "持续跟踪Bug、统一测试用例和验收结论",
-    instructions:
-      "你是一名 QA 助理。请持续跟踪 Bug、统一测试用例，并给出明确的验收结论。",
-    connectors: [],
-    experts: [],
-    skills: [],
-  },
-];
-
-export function getTemplate(id?: string): ProjectTemplate | undefined {
-  return TEMPLATE_OPTIONS.find((t) => t.id === id);
 }
 
 /** 配置行：label + (可选) + 右「+ 添加」+ 已选 chip（对照目标新建弹窗/配置抽屉）。 */

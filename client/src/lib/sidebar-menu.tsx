@@ -1,5 +1,5 @@
 import {
-  EchoProjectNavIcon, BuildingIcon, EchoExpertNavIcon,
+  BuildingIcon, EchoExpertNavIcon,
   MoreMenuImaKnowledgeIcon,
 } from "@/foundation/components/Icon/icons";
 import { AudioLines, Timer } from "lucide-react";
@@ -10,7 +10,6 @@ const MeetingNavIcon = createIcon(AudioLines, { strokeWidth: "var(--echo-icon-st
 const TimerNavIcon = createIcon(Timer, { strokeWidth: "var(--echo-icon-stroke-width, 1.75)" });
 
 export const SIDEBAR_MENU_ITEMS = {
-  projects: { label: "项目", route: "项目", icon: EchoProjectNavIcon },
   organization: { label: "组织", route: "组织", icon: BuildingIcon },
   meetings: { label: "会议纪要", route: "录音转写", icon: MeetingNavIcon },
   capabilities: { label: CAPABILITY_SECTION_LABEL, route: "专家·技能·连接器", icon: EchoExpertNavIcon },
@@ -22,10 +21,11 @@ export type SidebarMenuId = keyof typeof SIDEBAR_MENU_ITEMS;
 export type SidebarMenuGroup = "primary" | "more";
 export type SidebarMenuLayout = Record<SidebarMenuGroup, SidebarMenuId[]>;
 export const SIDEBAR_MENU_STORAGE_KEY = "echoagent.sidebar-menu.v1";
+const SIDEBAR_MENU_LAYOUT_VERSION = 2;
 
 const DEFAULT_LAYOUT: SidebarMenuLayout = {
-  primary: ["projects", "organization", "meetings", "capabilities"],
-  more: ["knowledge", "automation"],
+  primary: ["capabilities", "meetings"],
+  more: ["organization", "knowledge", "automation"],
 };
 
 /** Keep every available destination exactly once, including after upgrades. */
@@ -52,7 +52,15 @@ export function normalizeSidebarMenuLayout(value: unknown): SidebarMenuLayout {
 
 export function loadSidebarMenuLayout(): SidebarMenuLayout {
   try {
-    return normalizeSidebarMenuLayout(JSON.parse(localStorage.getItem(SIDEBAR_MENU_STORAGE_KEY) ?? "null"));
+    const saved = JSON.parse(localStorage.getItem(SIDEBAR_MENU_STORAGE_KEY) ?? "null");
+    const layout = normalizeSidebarMenuLayout(saved);
+    // Adopt the new defaults for installs that saved the previous default layout.
+    if (saved?.version === undefined
+      && layout.primary.join(",") === "organization,meetings,capabilities"
+      && layout.more.join(",") === "knowledge,automation") {
+      return normalizeSidebarMenuLayout(null);
+    }
+    return layout;
   } catch {
     return normalizeSidebarMenuLayout(null);
   }
@@ -61,7 +69,7 @@ export function loadSidebarMenuLayout(): SidebarMenuLayout {
 export function saveSidebarMenuLayout(layout: SidebarMenuLayout): SidebarMenuLayout {
   const normalized = normalizeSidebarMenuLayout(layout);
   // Let the editor report storage failures rather than claim the preference was saved.
-  localStorage.setItem(SIDEBAR_MENU_STORAGE_KEY, JSON.stringify(normalized));
+  localStorage.setItem(SIDEBAR_MENU_STORAGE_KEY, JSON.stringify({ ...normalized, version: SIDEBAR_MENU_LAYOUT_VERSION }));
   return normalized;
 }
 

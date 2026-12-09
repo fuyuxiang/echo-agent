@@ -464,13 +464,13 @@ window.__echoNativeCoreReview = async function ({ home, nonce } = {}) {
         return { sessionId: e.sessionId, archived: true, restored: true, viaSettingsUi: true };
       });
       await stage('core-project-move-switch-ui', async () => {
-        (await wait(() => [...document.querySelectorAll('.sidebar__nav-item')].find((el) => el.textContent.trim() === '项目'), 'project navigation')).click();
-        (await wait(() => [...document.querySelectorAll('.project-templates button')]
-          .find((el) => visible(el) && !el.disabled && el.querySelector('.resource-template__title')?.textContent === '空白模板'),
-        'blank project template')).click();
+        document.querySelector('.window-sidebar-toggle[aria-expanded="false"]')?.click();
+        (await wait(() => document.querySelector('#app-sidebar button[aria-label="新建项目"]'), 'sidebar create project')).click();
         const name = `隔离核心项目${[...nonce.slice(0, 8)].map(char => '零一二三四五六七八九甲乙丙丁戊己'[parseInt(char, 16)]).join('')}`;
         set(await wait(() => document.querySelector('#create-project-name'), 'project name'), name);
-        set(await wait(() => document.querySelector('#create-project-model'), 'project default model'), scope.modelId);
+        const model = await wait(() => document.querySelector('#create-project-model'), 'project default model');
+        model.closest('details').open = true;
+        set(model, scope.modelId);
         await delay(150);
         (await wait(() => button(document.querySelector('[role="dialog"][aria-label="新建项目"]'), '创建项目'), 'project create confirm')).click();
         const project = await wait(async () => (await call('projects_load')).find((item) => item.name === name), 'real saved project');

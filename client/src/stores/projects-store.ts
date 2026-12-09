@@ -129,7 +129,6 @@ export interface ProjectMeta {
   activity?: LocalProjectActivity[];
   automationIds?: string[];
   cwd?: string;
-  templateId?: string;
   instructions?: string;
   /** Preferred model for new project conversations, plans and tasks. */
   defaultModelId?: string;
@@ -224,7 +223,6 @@ function normalize(x: unknown): ProjectMeta | null {
     activity: Array.isArray(o.activity) ? o.activity : [],
     automationIds: Array.isArray(o.automationIds) ? o.automationIds.filter(id => typeof id === "string") : [],
     cwd: o.cwd,
-    templateId: o.templateId,
     instructions: o.instructions,
     defaultModelId: typeof o.defaultModelId === "string" && !isRemovedModelId(o.defaultModelId) ? o.defaultModelId : undefined,
     createdAt: o.createdAt ?? new Date().toISOString(),
@@ -346,7 +344,6 @@ interface ProjectsState {
     name: string;
     description?: string;
     cwd?: string;
-    templateId?: string;
     instructions?: string;
     defaultModelId?: string;
     connectors?: RefItem[];
@@ -361,7 +358,7 @@ interface ProjectsState {
   remove: (id: string) => Promise<void>;
   updateConfig: (
     id: string,
-    patch: Partial<Pick<ProjectMeta, "name" | "description" | "cwd" | "templateId" | "instructions" | "defaultModelId" | "connectors" | "experts" | "skills" | "automationIds">>,
+    patch: Partial<Pick<ProjectMeta, "name" | "description" | "cwd" | "instructions" | "defaultModelId" | "connectors" | "experts" | "skills" | "automationIds">>,
   ) => void;
   recordActivity: (id: string, entry: Omit<LocalProjectActivity, "id" | "createdAt"> & { id?: string }) => void;
   saveDecision: (id: string, decision: Pick<LocalProjectDecision, "content" | "rationale" | "sourceMessageId">, decisionId?: string) => void;
@@ -453,7 +450,6 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
         name: p.name,
         description: p.description,
         cwd: p.cwd || undefined,
-        templateId: p.templateId || undefined,
         instructions: p.instructions || undefined,
         defaultModelId: p.defaultModelId || undefined,
         createdAt: new Date().toISOString(),

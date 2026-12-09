@@ -204,7 +204,6 @@
   position: relative;
 }
 
-.app__body--collapsed > .sidebar .sidebar__nav-item > .project-unread-badge,
 .app__body--collapsed > .sidebar .sidebar__nav-item > .sidebar__automation-status {
   display: inline-flex;
   position: absolute;

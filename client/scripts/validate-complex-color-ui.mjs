@@ -16,7 +16,7 @@ const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 const evidence = [], manual = [];
 const projectHeader = [
   { className: "management-toolbar__title", text: "项目" },
-  { className: "resource-template__title", text: "空白模板" },
+  { className: "project-management__hint", text: "从侧边栏打开或新建项目。" },
 ];
 const headerClasses = ["capability-page__title", "capability-page__description",
   ...projectHeader.map(({ className }) => className)];
@@ -49,7 +49,7 @@ try {
       await page.evaluate(font=>document.documentElement.style.fontSize=`${16*font/13}px`,font);
       if (surface === "projects") {
         await page.getByRole("heading", { name: "项目", exact: true }).waitFor();
-        await page.locator(".resource-template").filter({ hasText: "空白模板" }).waitFor();
+        await page.locator(".project-management__hint").waitFor();
       }
       if (surface === "color-system") {
         await page.getByRole("textbox",{name:"交付说明",exact:true}).fill("修改后的交付说明");

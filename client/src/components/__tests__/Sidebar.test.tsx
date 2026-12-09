@@ -277,13 +277,17 @@ describe("Sidebar", () => {
   });
 
   it("按工作流顺序渲染导航项", () => {
-    const { container } = render(<Sidebar {...base} />);
+    const onOpenAssistant = vi.fn();
+    const { container } = render(<Sidebar {...base} activeNav="我的助理" onOpenAssistant={onOpenAssistant} />);
     const nav = container.querySelector(".sidebar__nav");
     expect(nav).not.toBeNull();
     expect(within(nav as HTMLElement).getAllByRole("button").map((button) => button.textContent?.trim())).toEqual([
-      "新建任务", "项目", "组织", "会议纪要", "专家·技能·连接器", "更多知识与工具",
+      "新建任务", "Echo", "专家·技能·连接器", "会议纪要", "更多",
     ]);
-    expect(screen.queryByText("助理")).not.toBeInTheDocument();
+    const assistant = screen.getByRole("button", { name: "Echo" });
+    expect(assistant).toHaveAttribute("aria-current", "page");
+    fireEvent.click(assistant);
+    expect(onOpenAssistant).toHaveBeenCalledOnce();
   });
 
   it.each(["collapsed", "resizing"] as const)("侧栏 %s 时关闭更多浮层并阻止重新展开", async (state) => {
@@ -300,28 +304,28 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("menu", { name: "更多功能" })).not.toBeInTheDocument();
   });
 
-  it("主导航进入项目总览时显示选中状态", () => {
-    const onNavigate = vi.fn();
-    const { rerender } = render(<Sidebar {...base} onNavigate={onNavigate} />);
-    const entry = screen.getByRole("button", { name: "项目" });
-    expect(entry).not.toHaveAttribute("aria-current");
-
-    fireEvent.click(entry);
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("项目");
-    rerender(<Sidebar {...base} activeNav="项目" onNavigate={onNavigate} />);
-
-    expect(entry).toHaveClass("sidebar__nav-item--active");
-    expect(entry).toHaveAttribute("aria-current", "page");
+  it("项目分组的新建按钮直接请求创建，主导航不再列出项目", () => {
+    const onProjectAction = vi.fn();
+    render(<Sidebar {...base} onProjectAction={onProjectAction} />);
+    expect(within(screen.getByRole("navigation", { name: "主导航" })).queryByRole("button", { name: "项目" })).toBeNull();
+    expect(screen.getByRole("button", { name: "项目列表" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "新建项目" }));
+    expect(onProjectAction).toHaveBeenCalledExactlyOnceWith({ kind: "create" });
   });
 
-  it("组织可从主导航进入并显示选中状态", () => {
+  it("组织可从更多进入并显示选中状态", () => {
     const onNavigate = vi.fn();
-    render(<Sidebar {...base} activeNav="组织" onNavigate={onNavigate} />);
-    const entry = screen.getByRole("button", { name: "组织" });
-    expect(entry).toHaveClass("sidebar__nav-item--active");
-    expect(screen.getByRole("button", { name: /更多/ })).not.toHaveClass("sidebar__nav-item--active");
-    fireEvent.click(entry);
+    const { rerender } = render(<Sidebar {...base} onNavigate={onNavigate} />);
+    expect(screen.queryByRole("button", { name: "组织" })).toBeNull();
+    const more = screen.getByRole("button", { name: "更多" });
+    expect(more).not.toHaveClass("sidebar__nav-item--active");
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "组织" }));
     expect(onNavigate).toHaveBeenCalledWith("组织");
+    rerender(<Sidebar {...base} activeNav="组织" onNavigate={onNavigate} />);
+    expect(more).toHaveClass("sidebar__nav-item--active");
+    fireEvent.click(more);
+    expect(screen.getByRole("menuitem", { name: "组织" })).toHaveAttribute("aria-current", "page");
   });
 
   it("会议纪要沿用录音转写入口并显示实际页面选中状态", () => {
@@ -406,15 +410,15 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("menu", { name: "更多功能" })).not.toBeInTheDocument();
     expect(within(dialog).getByText("新建任务").closest("div")).not.toHaveAttribute("draggable");
     expect(within(dialog).queryByRole("button", { name: /^(上移|下移|将)/ })).not.toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "拖动项目" })).toHaveAttribute("draggable", "false");
+    expect(within(dialog).getByRole("button", { name: "拖动组织" })).toHaveAttribute("draggable", "false");
     moveMenuEntry(dialog, "知识库", "ArrowLeft");
     moveMenuEntry(dialog, "知识库", "ArrowUp");
-    moveMenuEntry(dialog, "组织", "ArrowRight");
-    expect(within(dialog).getByRole("button", { name: "拖动组织" })).toHaveFocus();
+    moveMenuEntry(dialog, "会议纪要", "ArrowRight");
+    expect(within(dialog).getByRole("button", { name: "拖动会议纪要" })).toHaveFocus();
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(within(container.querySelector(".sidebar__nav") as HTMLElement).getAllByRole("button").map(el => el.textContent)).toEqual([
-      "新建任务", "项目", "会议纪要", "知识库", "专家·技能·连接器", "更多",
+      "新建任务", "专家·技能·连接器", "知识库", "更多",
     ]);
     fireEvent.click(screen.getByRole("button", { name: "知识库" }));
     expect(onNavigate).toHaveBeenCalledWith("知识库");
@@ -434,12 +438,12 @@ describe("Sidebar", () => {
     const primary = within(dialog).getByRole("list", { name: "一级菜单入口" });
     await dragMenuEntry(dialog, "知识库", 82);
     expect(Array.from(primary.querySelectorAll("[data-menu-id]")).map(el => el.getAttribute("data-menu-id"))).toEqual([
-      "knowledge", "projects", "organization", "meetings", "capabilities",
+      "knowledge", "capabilities", "meetings",
     ]);
-    await dragMenuEntry(dialog, "知识库", 247);
+    await dragMenuEntry(dialog, "知识库", 187);
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
     expect(JSON.parse(localStorage.getItem(SIDEBAR_MENU_STORAGE_KEY)!).primary).toEqual([
-      "projects", "organization", "knowledge", "meetings", "capabilities",
+      "capabilities", "knowledge", "meetings",
     ]);
   });
 
@@ -447,7 +451,7 @@ describe("Sidebar", () => {
     render(<Sidebar {...base} />);
     const dialog = openMenuCustomizer();
     measureMenu(dialog);
-    const handle = within(dialog).getByRole("button", { name: "拖动项目" });
+    const handle = within(dialog).getByRole("button", { name: "拖动专家·技能·连接器" });
     menuPointer(handle, "pointerdown", 105);
     menuPointer(window, "pointermove", 300);
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
@@ -458,7 +462,7 @@ describe("Sidebar", () => {
     else menuPointer(reason === "lostpointercapture" ? handle : window, reason, 300);
     expect(document.querySelector(".sidebar-menu-customizer__preview")).not.toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "自定义菜单栏" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("list", { name: "一级菜单入口" }).querySelector("[data-menu-id]")).toHaveAttribute("data-menu-id", "projects");
+    expect(within(dialog).getByRole("list", { name: "一级菜单入口" }).querySelector("[data-menu-id]")).toHaveAttribute("data-menu-id", "capabilities");
     expect(localStorage.getItem(SIDEBAR_MENU_STORAGE_KEY)).toBeNull();
   });
 
@@ -466,11 +470,11 @@ describe("Sidebar", () => {
     render(<Sidebar {...base} />);
     const dialog = openMenuCustomizer();
     measureMenu(dialog);
-    menuPointer(within(dialog).getByRole("button", { name: "拖动项目" }), "pointerdown", 105, 460, 1, 0);
+    menuPointer(within(dialog).getByRole("button", { name: "拖动专家·技能·连接器" }), "pointerdown", 105, 460, 1, 0);
     menuPointer(window, "pointermove", 204, 460, 1, 0);
     menuPointer(window, "pointerup", 204, 460, 1, 0);
     expect([...within(dialog).getByRole("list", { name: "一级菜单入口" }).querySelectorAll<HTMLElement>("[data-menu-id]")].map(row => row.dataset.menuId)).toEqual([
-      "organization", "projects", "meetings", "capabilities",
+      "meetings", "capabilities",
     ]);
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   });
@@ -478,11 +482,11 @@ describe("Sidebar", () => {
   it("取消或 Escape 放弃草稿并将焦点还给更多按钮", async () => {
     render(<Sidebar {...base} />);
     let dialog = openMenuCustomizer();
-    moveMenuEntry(dialog, "项目", "ArrowRight");
+    moveMenuEntry(dialog, "会议纪要", "ArrowRight");
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
-    expect(screen.getByRole("button", { name: "项目" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "会议纪要" })).toBeInTheDocument();
     dialog = openMenuCustomizer();
-    moveMenuEntry(dialog, "项目", "ArrowRight");
+    moveMenuEntry(dialog, "会议纪要", "ArrowRight");
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /更多/ })).toHaveFocus();
@@ -493,7 +497,7 @@ describe("Sidebar", () => {
     const onNavigate = vi.fn();
     const { rerender } = render(<Sidebar {...base} onNavigate={onNavigate} />);
     let dialog = openMenuCustomizer();
-    for (const label of ["知识库", "定时任务"]) moveMenuEntry(dialog, label, "ArrowLeft");
+    for (const label of ["组织", "知识库", "定时任务"]) moveMenuEntry(dialog, label, "ArrowLeft");
     expect(within(dialog).getByText("将入口拖到这里")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
     fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
@@ -507,23 +511,23 @@ describe("Sidebar", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "恢复默认" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
     expect(screen.queryByRole("button", { name: "定时任务" })).not.toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem(SIDEBAR_MENU_STORAGE_KEY)!).more).toEqual(["knowledge", "automation"]);
+    expect(JSON.parse(localStorage.getItem(SIDEBAR_MENU_STORAGE_KEY)!).more).toEqual(["organization", "knowledge", "automation"]);
   });
 
   it("保存失败时保留草稿并提示重试，不应用未保存的菜单", () => {
     render(<Sidebar {...base} />);
     const dialog = openMenuCustomizer();
-    moveMenuEntry(dialog, "项目", "ArrowRight");
+    moveMenuEntry(dialog, "会议纪要", "ArrowRight");
     const failSave = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
     try {
       fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
       expect(within(dialog).getByRole("alert")).toHaveTextContent("菜单设置保存失败");
-      expect(screen.getByRole("button", { name: "项目" })).toBeInTheDocument();
-      expect(within(within(dialog).getByRole("list", { name: "更多入口" })).getByRole("button", { name: "拖动项目" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "会议纪要" })).toBeInTheDocument();
+      expect(within(within(dialog).getByRole("list", { name: "更多入口" })).getByRole("button", { name: "拖动会议纪要" })).toBeInTheDocument();
     } finally { failSave.mockRestore(); }
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "项目" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "会议纪要" })).not.toBeInTheDocument();
   });
 
   it("渲染会话列表并可选中", () => {
@@ -555,7 +559,7 @@ describe("Sidebar", () => {
     rerender(<Sidebar {...base} activeNav="组织" onSelect={onSelect} />);
     expect(continuation).not.toHaveAttribute("aria-current");
     expect(continuation.closest(".sidebar__conv")).not.toHaveClass("sidebar__conv--active");
-    expect(screen.getByRole("button", { name: "组织" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "更多" })).toHaveClass("sidebar__nav-item--active");
   });
 
   it("不把隐藏子代理会话当作顶层任务", () => {
@@ -847,7 +851,7 @@ describe("Sidebar", () => {
     expect(screen.getByText("升级前任务")).toBeInTheDocument();
     expect(screen.queryByText("demo")).toBeNull();
     expect(screen.queryByRole("button", { name: "项目列表" })).toBeNull();
-    expect(screen.getByRole("button", { name: "项目" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "项目" })).not.toBeInTheDocument();
   });
 
   it("项目会话只在其真实项目下展示", () => {
@@ -894,14 +898,14 @@ describe("Sidebar", () => {
     fireEvent.click(sharedProject);
     fireEvent.click(screen.getByRole("button", { name: "讨论会话" }));
     expect(onOpenProject).toHaveBeenCalledExactlyOnceWith("shared:remote-1");
-    expect(screen.getByRole("button", { name: "项目列表" })).toHaveTextContent(/^项目$/);
+    expect(screen.getByRole("button", { name: "项目列表" })).toHaveAttribute("aria-description", "3 条项目未读消息");
     act(() => useProjectsStore.setState({ projects: [{
       id: "local-1", name: "组织协作项目", createdAt: "2026-12-04T00:00:00.000Z",
       connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [], conversations: [],
       sharedProjects: { "test-account": "remote-1" },
     }] }));
     expect(screen.getAllByRole("button", { name: "组织协作项目" })).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "项目列表" })).toHaveTextContent(/^项目$/);
+    expect(screen.getByRole("button", { name: "项目列表" })).toHaveTextContent("项目3");
   });
 
   it("进入新项目讨论时自动展开对应项目，标记项目栏目和当前讨论", () => {
@@ -914,7 +918,7 @@ describe("Sidebar", () => {
     expect(screen.getByRole("button", { name: "新建项目" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "讨论会话" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("button", { name: "新建项目" }).closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
-    expect(screen.getByRole("button", { name: "项目" })).toHaveAttribute("aria-current", "location");
+    expect(screen.getByRole("button", { name: "项目列表" })).toHaveAttribute("aria-expanded", "true");
   });
 
   it("项目名称展开列表，讨论会话沿用项目入口并按实际页面显示选中", () => {
@@ -934,7 +938,6 @@ describe("Sidebar", () => {
     ] });
     const props = { ...base, activeNav: "项目", onOpenProject, onOpenProjectDraft, onSelect };
     const { rerender } = render(<Sidebar {...props} />);
-    const projectsEntry = screen.getByRole("button", { name: "项目" });
     const project = screen.getByRole("button", { name: "客户项目" });
     expect(project).toHaveAttribute("aria-expanded", "true");
     expect(within(project.closest(".sidebar__node")!).queryByRole("button", { name: /(?:收起|展开)客户项目对话/ })).toBeNull();
@@ -953,8 +956,6 @@ describe("Sidebar", () => {
 
     rerender(<Sidebar {...props} projectView={{ projectId: "project-1", tab: "conversation" }} />);
     expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
-    expect(projectsEntry).toHaveAttribute("aria-current", "location");
-    expect(projectsEntry).toHaveClass("sidebar__nav-item--active");
     expect(discussion).toHaveAttribute("aria-current", "page");
     expect(discussion).toHaveClass("sidebar__project-discussion--active");
     expect(screen.getByRole("button", { name: "其他项目" }).closest(".sidebar__node"))
@@ -967,8 +968,6 @@ describe("Sidebar", () => {
     expect(discussion).not.toHaveAttribute("aria-current");
     rerender(<Sidebar {...props} activeNav="" projectView={{ projectId: "project-1", tab: "conversation" }} />);
     expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
-    expect(projectsEntry).not.toHaveAttribute("aria-current");
-    expect(projectsEntry).not.toHaveClass("sidebar__nav-item--active");
     expect(discussion).not.toHaveAttribute("aria-current");
     expect(conversation).toHaveAttribute("aria-current", "page");
     fireEvent.click(conversation);
@@ -1015,14 +1014,14 @@ describe("Sidebar", () => {
     });
   });
 
-  it("没有项目时从移入弹窗前往项目页创建", () => {
+  it("没有项目时从移入弹窗直接新建项目", () => {
     useSessionsStore.getState().setIndependent([{ sessionId: "s1", title: "待整理", cwd: "/workspace" }]);
-    const onNavigate = vi.fn();
-    render(<Sidebar {...base} onNavigate={onNavigate} />);
+    const onProjectAction = vi.fn();
+    render(<Sidebar {...base} onProjectAction={onProjectAction} />);
     fireEvent.click(screen.getByRole("button", { name: "待整理的会话操作" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "移入项目…" }));
-    fireEvent.click(screen.getByRole("button", { name: "前往项目页创建" }));
-    expect(onNavigate).toHaveBeenCalledWith("项目");
+    fireEvent.click(within(screen.getByRole("dialog", { name: "移入项目" })).getByRole("button", { name: "新建项目" }));
+    expect(onProjectAction).toHaveBeenCalledExactlyOnceWith({ kind: "create" });
     expect(screen.queryByRole("dialog", { name: "移入项目" })).toBeNull();
   });
 
@@ -1128,12 +1127,12 @@ describe("Sidebar", () => {
     expect(within(menu).getByRole("menuitem", { name: "定时任务" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "自定义菜单栏" })).toBeInTheDocument();
     expect(within(menu).getAllByRole("menuitem").map(item => item.textContent)).toEqual([
-      "知识库", "定时任务", "自定义菜单栏",
+      "组织", "知识库", "定时任务", "自定义菜单栏",
     ]);
     for (const settingsEntry of ["我的文件", "个人记忆", "用量统计", "通知渠道", "云存储", "已归档"]) {
       expect(within(menu).queryByText(settingsEntry)).not.toBeInTheDocument();
     }
-    for (const removed of ["组织", "灵感", "网页预览", "策略设置", "发现"]) {
+    for (const removed of ["灵感", "网页预览", "策略设置", "发现"]) {
       expect(within(menu).queryByText(removed)).not.toBeInTheDocument();
     }
   });
@@ -1264,7 +1263,7 @@ describe("Sidebar", () => {
       more: ["automation", "knowledge"],
     }));
     expect(loadSidebarMenuLayout()).toEqual({
-      primary: ["organization", "projects", "capabilities", "meetings"],
+      primary: ["organization", "capabilities", "meetings"],
       more: ["automation", "knowledge"],
     });
   });

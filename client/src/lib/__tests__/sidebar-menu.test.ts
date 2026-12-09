@@ -13,8 +13,8 @@ describe("sidebar menu preferences", () => {
       more: ["projects", "automation"],
     });
     expect(result).toEqual({
-      primary: ["automation", "organization", "meetings", "capabilities"],
-      more: ["projects", "knowledge"],
+      primary: ["automation", "capabilities", "meetings"],
+      more: ["organization", "knowledge"],
     });
     expect(normalizeSidebarMenuLayout({ primary: "projects" })).toEqual(normalizeSidebarMenuLayout(null));
   });
@@ -24,14 +24,27 @@ describe("sidebar menu preferences", () => {
     expect(loadSidebarMenuLayout()).toEqual(normalizeSidebarMenuLayout(null));
   });
 
+  it("updates the previous saved defaults while keeping deliberate customizations", () => {
+    const previousDefault = { primary: ["organization", "meetings", "capabilities"], more: ["knowledge", "automation"] } as const;
+    localStorage.setItem(SIDEBAR_MENU_STORAGE_KEY, JSON.stringify(previousDefault));
+    expect(loadSidebarMenuLayout()).toEqual(normalizeSidebarMenuLayout(null));
+
+    const customized = { ...previousDefault, more: ["automation", "knowledge"] };
+    localStorage.setItem(SIDEBAR_MENU_STORAGE_KEY, JSON.stringify(customized));
+    expect(loadSidebarMenuLayout()).toEqual(customized);
+
+    const saved = saveSidebarMenuLayout(normalizeSidebarMenuLayout(previousDefault));
+    expect(loadSidebarMenuLayout()).toEqual(saved);
+  });
+
   it("moves between groups and respects before/after insertion boundaries", () => {
     const initial = normalizeSidebarMenuLayout(null);
     const moved = moveSidebarMenuItem(initial, "knowledge", "primary", 0);
-    const reordered = moveSidebarMenuItem(moved, "knowledge", "primary", 3);
-    expect(reordered.primary).toEqual(["projects", "organization", "knowledge", "meetings", "capabilities"]);
-    expect(reordered.more).toEqual(["automation"]);
-    expect(initial.primary).toHaveLength(4);
-    expect(moveSidebarMenuItem(reordered, "knowledge", "primary", 2)).toEqual(reordered);
+    const reordered = moveSidebarMenuItem(moved, "knowledge", "primary", 2);
+    expect(reordered.primary).toEqual(["capabilities", "knowledge", "meetings"]);
+    expect(reordered.more).toEqual(["organization", "automation"]);
+    expect(initial.primary).toHaveLength(2);
+    expect(moveSidebarMenuItem(reordered, "knowledge", "primary", 1)).toEqual(reordered);
   });
 
   it("persists ordering and permits either group to be empty", () => {
@@ -43,7 +56,7 @@ describe("sidebar menu preferences", () => {
     for (const id of [...layout.primary]) layout = moveSidebarMenuItem(layout, id, "more");
     saveSidebarMenuLayout(layout);
     expect(loadSidebarMenuLayout().primary).toEqual([]);
-    expect(loadSidebarMenuLayout().more).toHaveLength(6);
+    expect(loadSidebarMenuLayout().more).toHaveLength(5);
   });
 
   it("recognizes aliases independently of the entry's placement", () => {

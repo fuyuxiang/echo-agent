@@ -4,15 +4,7 @@ import { captureTeamProjectOperation, projectCollaborationCapabilities, projectC
 import { loadTeamProjectSnapshot, type CheckedProjectSnapshot } from "@/lib/use-project-workspace";
 import { recordSharedProjectDeletion, sharedProjectId, useSharedProjectCatalog } from "@/lib/project-sharing";
 import { modelChoiceLabel } from "@/lib/model-presentation";
-import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
 import { ManagementToolbar } from "./PageToolbar";
-/**
- * 项目面板 — 模板创建入口与项目详情。
- *
- *  - 项目目录与已有项目操作沿用侧栏及项目页头。
- *  - 从模板创建：业务模板卡片与 CreateProjectDialog。
- *  - 内部 openId 切换创建入口 / ProjectDetailView（无需改 App 路由）。
- */
 import {
   useCallback,
   useEffect,
@@ -21,13 +13,10 @@ import {
 } from "react";
 import { MoreDotsIcon } from "@/foundation/components/Icon/icons";
 import { ActionMenu } from "./ActionMenu";
-import { TemplateCard } from "./TemplateCard";
 import { flushProjectPersistence, useProjectsStore, type ProjectMeta, type ProjectTab, type RefItem } from "@/stores/projects-store";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { ArrowRight, BookOpen, FolderOpen, Plus } from "lucide-react";
+import { FolderOpen } from "lucide-react";
 import {
-  TEMPLATE_OPTIONS,
-  getTemplate,
   ConfigRow,
   RefPickerDialog,
   useProjectPickerOptions,
@@ -55,6 +44,7 @@ interface ProjectsPanelProps {
   onStartProject?: (project: ProjectMeta, expectedPermissionMode: PermissionMode) => void | Promise<void>;
   /** Internal project navigation supersedes pending task-opening requests. */
   onNavigate?: () => void;
+  onShowProjectList?: () => void;
   /** Report the visible surface for navigation highlighting only. */
   onViewChange?: (view: ProjectViewSelection | null) => void;
   /** Start a new conversation within a project (creates a real EchoAgent session). */
@@ -82,6 +72,7 @@ export function ProjectsPanel({
   onToast,
   onStartProject,
   onNavigate,
+  onShowProjectList,
   onViewChange,
   onStartProjectConversation,
   workspaces,
@@ -111,14 +102,14 @@ export function ProjectsPanel({
   const setActiveProjectId = useProjectsStore((s) => s.setActiveProjectId);
   const panelRequest = useProjectsStore((s) => s.panelRequest);
   const sharedCatalog = useSharedProjectCatalog();
-  const [create, setCreate] = useState<CreatePreset | null>(null);
+  const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [checkedSnapshot, setCheckedSnapshot] = useState<CheckedProjectSnapshot>();
   const [sharedAttempt, setSharedAttempt] = useState<{ id: string; boundary: number; focusDraft: boolean; opening: boolean; error?: string }>();
   const [initialTab, setInitialTab] = useState<ProjectTab>("conversation");
   const [navigationRequest, setNavigationRequest] = useState(0);
   const [draftFocusRequest, setDraftFocusRequest] = useState(0);
-  const createTemplatesRef = useRef<HTMLDivElement>(null);
+  const projectListHintRef = useRef<HTMLParagraphElement>(null);
   const picker = useProjectPickerOptions(openId ? projects.find(project => project.id === openId)?.cwd : cwd);
   const { requestInput, requestConfirmation, dialog } = useAppDialog(`${sharedCatalog.boundary}:${openId ?? ""}`);
   const navigationRevision = useRef(0);
@@ -138,9 +129,9 @@ export function ProjectsPanel({
 
   useEffect(() => () => { ++navigationRevision.current; }, []);
 
-  const showCreateProject = (preset: CreatePreset) => {
-    cancelSharedOpen();
-    setCreate(preset);
+  const showProjectList = () => {
+    if (onShowProjectList) onShowProjectList();
+    else window.requestAnimationFrame(() => projectListHintRef.current?.focus());
   };
 
   // Auto-open a project when navigated from the sidebar.
@@ -266,7 +257,9 @@ export function ProjectsPanel({
       action: async () => {
         await remove(project.id);
         if (sharedRecord) onToast?.("已移除本机记录。组织端的共享项目仍可访问。");
-        window.requestAnimationFrame(() => createTemplatesRef.current?.querySelector<HTMLButtonElement>("button")?.focus());
+        window.requestAnimationFrame(() => {
+          if (!returnFocus?.isConnected) showProjectList();
+        });
       },
     });
   };
@@ -319,7 +312,9 @@ export function ProjectsPanel({
         } catch (error) {
           onToast?.(`共享项目已删除。本机关联保存失败，请返回项目入口重试保存：${projectCollaborationError(error)}`);
         }
-        window.requestAnimationFrame(() => { if (!returnFocus?.isConnected) createTemplatesRef.current?.querySelector<HTMLButtonElement>("button")?.focus(); });
+        window.requestAnimationFrame(() => {
+          if (!returnFocus?.isConnected) showProjectList();
+        });
       },
     });
   };
@@ -329,7 +324,8 @@ export function ProjectsPanel({
     if (!panelRequest || store.panelRequest !== panelRequest) return;
     store.setPanelRequest(null);
     if (panelRequest.kind === "create") {
-      showCreateProject({});
+      cancelSharedOpen();
+      setCreating(true);
       return;
     }
     const project = projects.find(item => item.id === panelRequest.projectId);
@@ -345,12 +341,11 @@ export function ProjectsPanel({
     }
   }, [panelRequest]);
 
-  const createDialog = create && <CreateProjectDialog
-    preset={create}
+  const createDialog = creating && <CreateProjectDialog
     pickerStartDirectory={cwd}
-    onCancel={() => setCreate(null)}
+    onCancel={() => setCreating(false)}
     onConfirm={(saved) => {
-      setCreate(null);
+      setCreating(false);
       navigateProject(saved.id);
     }}
     picker={picker}
@@ -385,7 +380,7 @@ export function ProjectsPanel({
           navigationRequest={navigationRequest}
           draftFocusRequest={draftFocusRequest}
           workspaces={workspaces}
-          onBack={() => navigateProject(null)}
+          onBack={() => { navigateProject(null); showProjectList(); }}
           onViewChange={onViewChange}
           onToast={onToast}
           onStartConversation={onStartProjectConversation}
@@ -412,10 +407,9 @@ export function ProjectsPanel({
 
   return (
     <>
-      <section className="management-workspace project-management" aria-label={SIDEBAR_MENU_ITEMS.projects.label}>
-      <ManagementToolbar title={SIDEBAR_MENU_ITEMS.projects.label} />
-      <div className="capability-page project-template-page">
-        <div className="capability-page__inner capability-page__content">
+      <section className="management-workspace project-management" aria-label="项目">
+        <ManagementToolbar title="项目" />
+        <div className="project-management__content">
           {persistError && <div className="project-persist-alert" role="alert">
             <span>项目已保存在本机缓存，但项目文件保存失败，请重试：{persistError}</span>
             <button type="button" onClick={() => void retryPersist().catch(() => {})} disabled={persisting}>{persisting ? "正在保存…" : "重试保存"}</button>
@@ -425,20 +419,8 @@ export function ProjectsPanel({
             onRetry={() => void openSharedProject(sharedAttempt.id, sharedAttempt.focusDraft)} onOpenOrganization={onOpenOrganization} />
             : sharedCatalog.error && <ProjectConnectionNotice error={sharedCatalog.error} loading={sharedCatalog.loading}
               partialResults={sharedCatalog.projects.length > 0} onRetry={() => void sharedCatalog.reload()} onOpenOrganization={onOpenOrganization} />}
-          <div className="project-section project-templates">
-            <p className="project-template-intro">从空白开始，或选择适合目标的项目模板。</p>
-            <div className="template-grid" ref={createTemplatesRef}>
-              {TEMPLATE_OPTIONS.map(template => <TemplateCard key={template.id}
-                icon={template.id === "custom" ? <Plus size={16} /> : template.id === "team-knowledge-base" ? <BookOpen size={16} /> : <FolderOpen size={16} />}
-                title={template.id === "custom" ? "空白模板" : template.title}
-                description={template.id === "custom" ? "不使用预设，从空白项目开始。" : template.desc}
-                metadata={<span className="project-template-use">使用模板<ArrowRight size={14} aria-hidden="true" /></span>}
-                onSelect={() => showCreateProject(template.id === "custom" ? {} : { templateId: template.id })} />)}
-            </div>
-          </div>
+          <p className="project-management__hint" ref={projectListHintRef} tabIndex={-1}>从侧边栏打开或新建项目。</p>
         </div>
-      </div>
-
       </section>
       {createDialog}
       {dialog}
@@ -475,13 +457,10 @@ function ProjectActions({ name, onEnter, onStart, onRename, onDelete, onDeleteSh
 }
 
 // ============================================================
-// Create Project Dialog (对齐目标截图)
+// Create Project Dialog
 // ============================================================
 
-interface CreatePreset { templateId?: string }
-
 function CreateProjectDialog({
-  preset,
   pickerStartDirectory,
   onCancel,
   onConfirm,
@@ -490,7 +469,6 @@ function CreateProjectDialog({
   defaultModelId,
   onOpenModelSettings,
 }: {
-  preset: CreatePreset;
   pickerStartDirectory?: string;
   onCancel: () => void;
   onConfirm: (saved: ProjectMeta) => void;
@@ -500,7 +478,6 @@ function CreateProjectDialog({
   onOpenModelSettings?: () => void;
 }) {
   const add = useProjectsStore((s) => s.add);
-  const initial = preset.templateId ? getTemplate(preset.templateId) : undefined;
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [directory, setDirectory] = useState<string>();
@@ -508,32 +485,19 @@ function CreateProjectDialog({
   const [error, setError] = useState("");
   const projectId = useRef<string>();
   const pendingProject = useRef<string>();
-  const { requestConfirmation, dialog: templateDialog } = useAppDialog("create-project-template");
-  const [templateId, setTemplateId] = useState<string | undefined>(initial?.id);
-  const [instructions, setInstructions] = useState(initial?.instructions ?? "");
-  const [connectors, setConnectors] = useState<RefItem[]>(initial?.connectors ?? []);
-  const [experts, setExperts] = useState<RefItem[]>(initial?.experts ?? []);
-  const [skills, setSkills] = useState<RefItem[]>(initial?.skills ?? []);
+  const [instructions, setInstructions] = useState("");
+  const [connectors, setConnectors] = useState<RefItem[]>([]);
+  const [experts, setExperts] = useState<RefItem[]>([]);
+  const [skills, setSkills] = useState<RefItem[]>([]);
   const [modelId, setModelId] = useState<string>();
   const [pickerFor, setPickerFor] = useState<null | "connectors" | "experts" | "skills">(null);
-  const initialDraft = useRef(JSON.stringify({ instructions, templateId, connectors, experts, skills }));
-  const initialModelId = useRef(modelId);
   const { requestClose, closeDialog } = useUnsavedClose({
-    dirty: Boolean(name || description || directory) || modelId !== initialModelId.current
-      || JSON.stringify({ instructions, templateId, connectors, experts, skills }) !== initialDraft.current,
+    dirty: Boolean(name || description || directory || instructions || modelId || connectors.length || experts.length || skills.length),
     busy,
     onClose: onCancel,
   });
   const cancel = requestClose;
   const dialogRef = useModalFocus<HTMLDivElement>(true, cancel);
-
-  const applyTemplate = (id: string) => {
-    const t = getTemplate(id);
-    const apply = () => { setTemplateId(id); setInstructions(t?.instructions ?? ""); setConnectors(t?.connectors ?? []); setExperts(t?.experts ?? []); setSkills(t?.skills ?? []); };
-    const previous = getTemplate(templateId);
-    if (instructions !== (previous?.instructions ?? "") || connectors.length || experts.length || skills.length) requestConfirmation({ title: "替换现有项目配置？", description: "模板将替换当前指令及能力选择，项目名称、说明和目录保留。", confirmLabel: "使用模板替换", action: apply });
-    else apply();
-  };
 
   const setPicked = (k: typeof pickerFor, items: RefItem[]) => {
     if (k === "connectors") setConnectors(items);
@@ -548,7 +512,7 @@ function CreateProjectDialog({
     try {
       const id = projectId.current ??= `proj_${crypto.randomUUID()}`;
       const projectCwd = directory ?? await projectsPrepareWorkspace(id);
-      const config = { name: name.trim(), description: description.trim(), cwd: projectCwd, templateId, instructions: instructions.trim() || undefined, defaultModelId: modelId, connectors, experts, skills };
+      const config = { name: name.trim(), description: description.trim(), cwd: projectCwd, instructions: instructions.trim() || undefined, defaultModelId: modelId, connectors, experts, skills };
       if (pendingProject.current) useProjectsStore.getState().updateConfig(pendingProject.current, config);
       else pendingProject.current = add({ ...config, id }).id;
       await flushProjectPersistence();
@@ -595,12 +559,9 @@ function CreateProjectDialog({
           </div>
           <div className="create-colleague-field"><label className="create-colleague-label" htmlFor="create-project-description">项目说明 <span className="proj-optional">（可选）</span></label><textarea id="create-project-description" className="create-colleague-textarea" rows={2} style={{ minHeight: 72 }} value={description} maxLength={12000} onChange={e => setDescription(e.target.value)} placeholder="这个项目要解决什么问题、交付什么结果？" /></div>
           <div className="create-colleague-field"><span className="create-colleague-label">工作目录</span><div className="project-settings-choice"><span>{directory ? displayPath(directory) : "自动创建项目专属目录"}</span><button type="button" className="pd-btn" disabled={busy} onClick={async () => { setBusy(true); try { const selected = await filesystemPickDirectory(directory ?? pickerStartDirectory); if (selected) setDirectory(selected); } catch (e) { setError(String(e)); } finally { setBusy(false); } }}><FolderOpen size={14} />选择文件夹</button>{directory && <button type="button" className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => setDirectory(undefined)}>自动分配</button>}</div></div>
-          <details open={!!initial?.id}><summary>项目指令与模板 <span className="proj-optional">· 可稍后设置</span></summary>
+          <details><summary>项目指令 <span className="proj-optional">· 可稍后设置</span></summary>
           <div className="create-colleague-field">
-            <div className="proj-field-head">
-              <label className="create-colleague-label" htmlFor="create-project-instructions">指令</label>
-              <Select className="create-colleague-input" aria-label="选择项目指令模板" value={templateId ?? "custom"} onChange={e => applyTemplate(e.target.value)}>{TEMPLATE_OPTIONS.map(t => <option value={t.id} key={t.id}>{t.title}</option>)}</Select>
-            </div>
+            <label className="create-colleague-label" htmlFor="create-project-instructions">指令</label>
             <textarea id="create-project-instructions" className="create-colleague-textarea" value={instructions} onChange={e => setInstructions(e.target.value)} rows={4} placeholder="长期适用的背景、工作规范和输出要求" />
           </div></details>
           <details><summary>执行偏好 <span className="proj-optional">· 模型、专家、技能、连接器</span></summary>
@@ -644,7 +605,6 @@ function CreateProjectDialog({
       </div>
 
       {closeDialog}
-      {templateDialog}
       {pickerFor && (
         <RefPickerDialog
           title={pickerFor === "connectors" ? "连接器" : pickerFor === "experts" ? "专家" : "技能"}

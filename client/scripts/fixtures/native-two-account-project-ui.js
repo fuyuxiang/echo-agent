@@ -142,17 +142,12 @@ window.__echoTwoAccountProjectUi = async scope => {
   }
 
   async function openProjects() {
-    if ([...document.querySelectorAll('[aria-label]')].some(element => visible(element)
-      && element.getAttribute('aria-label') === `打开项目 ${state.projectName}`)) return;
-    const match = await wait(() => {
-      const primary = document.querySelector('.sidebar__nav-item[aria-label="项目"]');
-      if (visible(primary)) return primary;
-      const more = document.querySelector('.sidebar__more-wrap button[aria-haspopup="menu"]');
-      if (visible(more) && more.getAttribute('aria-expanded') === 'false') more.click();
-      return [...document.querySelectorAll('#sidebar-more-menu [role="menuitem"]')]
-        .find(item => visible(item) && text(item.querySelector('.sidebar__more-item-label')) === '项目');
-    }, 'Sidebar opens Projects');
-    match.click();
+    document.querySelector('.window-sidebar-toggle[aria-expanded="false"]')?.click();
+    const heading = await wait(() => {
+      const control = document.getElementById('sidebar-projects-heading');
+      return visible(control) && control;
+    }, 'Sidebar project list');
+    if (heading.getAttribute('aria-expanded') === 'false') heading.click();
   }
 
   async function openProject() {
@@ -161,8 +156,15 @@ window.__echoTwoAccountProjectUi = async scope => {
     if (visible(crumb) && text(crumb).includes(state.projectName)) crumb.click();
     else {
       await openProjects();
-      (await wait(() => [...document.querySelectorAll('.project-card2__main')].find(item => visible(item)
-        && item.getAttribute('aria-label') === `打开项目 ${state.projectName}`), 'Owned project card')).click();
+      const projectDiscussion = await wait(() => {
+        const row = [...document.querySelectorAll('#sidebar-project-list [data-catalog-project]')]
+          .find(item => item.querySelector('.sidebar__node-name')?.textContent?.trim() === state.projectName);
+        const toggle = row?.querySelector('.sidebar__node-open');
+        if (visible(toggle) && toggle.getAttribute('aria-expanded') === 'false') toggle.click();
+        const discussion = row?.querySelector('.sidebar__project-discussion');
+        return visible(discussion) && discussion;
+      }, 'Owned project discussion');
+      projectDiscussion.click();
     }
     await wait(() => visible(workspace()) && [...workspace().querySelectorAll('h1')].some(title => text(title) === state.projectName), 'Selected exact project workspace');
   }
@@ -183,7 +185,7 @@ window.__echoTwoAccountProjectUi = async scope => {
     let local = await localProject();
     if (!local) {
       await openProjects();
-      await click(() => document, '新建项目');
+      (await wait(() => document.querySelector('#app-sidebar button[aria-label="新建项目"]'), 'sidebar create project')).click();
       const form = await wait(() => dialog('新建项目'), 'Native create project dialog');
       await write('project-workspace-picker-ready.json', { nonce: scope.nonce, cwd: scope.cwd });
       await click(() => form, '选择文件夹');
