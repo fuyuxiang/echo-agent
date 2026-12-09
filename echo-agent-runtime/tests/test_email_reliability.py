@@ -18,6 +18,7 @@ Reviewed issues this pins:
 
 from __future__ import annotations
 
+import email
 import json
 import smtplib
 from pathlib import Path
@@ -149,6 +150,76 @@ def _conn_with(responses: dict[str, list]) -> MagicMock:
     conn.logout.return_value = (b"BYE", [b""])
     conn.login.return_value = (b"OK", [b""])
     return conn
+
+
+@pytest.mark.asyncio
+async def test_reply_uses_the_inbound_email_subject_and_message_id(tmp_path):
+    ch = _channel(tmp_path)
+    first = _raw_email().replace(
+        b"Subject: test\r\n",
+        b"Subject: first\r\nMessage-ID: <first@example.com>\r\nReferences: <original@example.com>\r\n",
+    )
+    later = _raw_email().replace(
+        b"Subject: test\r\n", b"Subject: later\r\nMessage-ID: <later@example.com>\r\n",
+    )
+    conn = _conn_with({"SEARCH": [_make_uid_response(b"1", b"2")], "FETCH": [
+        _make_fetch_response(b"1", first), _make_fetch_response(b"2", later),
+    ]})
+    with patch("echo_agent.channels.email.imaplib.IMAP4_SSL", return_value=conn), patch.object(
+        ch.bus, "publish_inbound", wraps=ch.bus.publish_inbound,
+    ) as publish:
+        await ch._process_fetched(ch._fetch_imap())
+    inbound = publish.await_args_list[0].args[0]
+
+    smtp_conn = MagicMock()
+    smtp_conn.__enter__.return_value = smtp_conn
+    with patch("echo_agent.channels.email.smtplib.SMTP_SSL", return_value=smtp_conn):
+        reply = OutboundEvent.text_reply(channel="email", chat_id=inbound.chat_id, text="answer")
+        reply.metadata = dict(inbound.metadata)
+        result = await ch.send(reply)
+
+    assert result.success
+    sent = smtp_conn.send_message.call_args.args[0]
+    assert sent["Subject"] == "Re: first"
+    assert sent["In-Reply-To"] == "<first@example.com>"
+    assert sent["References"] == "<original@example.com> <first@example.com>"
+    assert sent["Auto-Submitted"] == "auto-replied"
+
+
+@pytest.mark.asyncio
+async def test_automatic_responses_are_consumed_without_agent_admission(tmp_path):
+    ch = _channel(tmp_path)
+    raw = _raw_email().replace(b"Subject: test\r\n", b"Subject: test\r\nAuto-Submitted: auto-replied\r\n")
+    conn = _conn_with({"SEARCH": [_make_uid_response(b"1")], "FETCH": [_make_fetch_response(b"1", raw)]})
+    with patch("echo_agent.channels.email.imaplib.IMAP4_SSL", return_value=conn):
+        batch = ch._fetch_imap()
+    assert len(batch) == 1 and not batch[0].publish
+    await ch._process_fetched(batch)
+    assert ch._last_seen_uid == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_from,accepted", [(["alice@example.com"], True), (["*"], False), ([], False)])
+async def test_generated_email_requires_an_explicit_sender_and_does_not_trigger_an_auto_reply(
+    tmp_path, allow_from, accepted,
+):
+    ch = _channel(tmp_path)
+    ch.config.allow_from = allow_from
+    raw = _raw_email().replace(
+        b"Subject: test\r\n", b"Subject: test\r\nAuto-Submitted: auto-generated\r\n",
+    )
+    conn = _conn_with({"SEARCH": [_make_uid_response(b"1")], "FETCH": [_make_fetch_response(b"1", raw)]})
+    with patch("echo_agent.channels.email.imaplib.IMAP4_SSL", return_value=conn):
+        await ch._process_fetched(ch._fetch_imap())
+    assert ch._last_seen_uid == 1
+    assert ch.bus.pending_inbound == int(accepted)
+    if accepted:
+        inbound = ch.bus._inbound_queue.get_nowait()
+        reply = OutboundEvent.text_reply("email", inbound.chat_id, "answer", metadata=inbound.metadata)
+        with patch.object(ch, "_send_smtp") as smtp:
+            outcome = await ch.send(reply)
+        assert outcome.success and outcome.skipped
+        smtp.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -386,6 +457,29 @@ async def test_mailbox_account_change_does_not_reuse_another_accounts_watermark(
     # The constructor must compare against the actual account configuration.
     other = EmailChannel(config, MessageBus())
     assert other._last_seen_uid == 0
+
+
+def test_incoming_email_uses_body_even_if_a_text_attachment_comes_first():
+    from email.message import EmailMessage
+
+    message = EmailMessage()
+    message.make_mixed()
+    message.add_attachment("Attached notes", filename="notes.txt")
+    body = EmailMessage()
+    body.set_content("Can you summarize yesterday's meeting?")
+    message.attach(body)
+    assert EmailChannel._extract_body(email.message_from_bytes(message.as_bytes())) == (
+        "Can you summarize yesterday's meeting?"
+    )
+
+
+def test_incoming_email_prefers_plain_text_alternative_after_html():
+    from email.message import EmailMessage
+
+    message = EmailMessage()
+    message.set_content("<p>HTML variant</p>", subtype="html")
+    message.add_alternative("Plain variant")
+    assert EmailChannel._extract_body(email.message_from_bytes(message.as_bytes())) == "Plain variant"
 
 
 # ── helper ──────────────────────────────────────────────────────────────────

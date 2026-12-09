@@ -2,7 +2,7 @@
   "status": { "unknown": "Unknown" },
   "metrics": {
     "activeSessions": "Active sessions",
-    "channelsOnline": "Channels online",
+    "channelsRunning": "Running channels",
     "cliClients": "CLI clients",
     "memoryCount": "Memory entries",
     "runningTasks": "Running tasks"

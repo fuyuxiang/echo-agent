@@ -235,6 +235,35 @@ async def test_channel_lifecycle_activates_only_its_saved_configuration(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_channel_start_failure_preserves_saved_settings_as_pending(tmp_path):
+    from echo_agent.bus.queue import MessageBus
+    from echo_agent.channels.manager import ChannelManager
+    from echo_agent.gateway.api.channels import ChannelsAPI
+
+    api, runtime, server = config_api(tmp_path)
+    server._require_api_token = lambda *args, **kwargs: None
+    manager = ChannelManager(runtime.channels, MessageBus())
+    server.channel_manager = manager
+    channels = ChannelsAPI(server)
+
+    assert (await api.update_config(Request({"channels.weixin.enabled": True}))).status == 200
+    # Weixin refuses to allocate a session when credentials are missing.
+    result = await channels.lifecycle(Request(match_info={"name": "weixin", "action": "start"}))
+    assert result.status == 502
+    failure = json.loads(result.body)
+    assert failure["error_code"] == "weixin_login_required"
+    assert "account_id" in failure["error"]
+    assert manager.get_channel("weixin") is None
+    listed = json.loads((await channels.list_channels(Request())).body)
+    weixin = next(item for item in listed["channels"] if item["name"] == "weixin")
+    assert weixin["enabled"] is True
+    assert weixin["running"] is False
+    assert weixin["runtime_enabled"] is False
+    assert weixin["restart_required"] is True
+    assert weixin["startup_error"] == {"code": failure["error_code"], "message": failure["error"]}
+
+
+@pytest.mark.asyncio
 async def test_readiness_distinguishes_live_ui_from_runtime_and_persistent_dependencies(tmp_path):
     import aiohttp
     from echo_agent.bus.queue import MessageBus

@@ -1,12 +1,16 @@
 """CheckpointManager — turn-deduped snapshotting over a ShadowGitStore."""
 from __future__ import annotations
 
+import asyncio
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
 from echo_agent.checkpoint.store import ShadowGitStore
+
+_RECENT_CHECKPOINT_TURNS = 1024
 
 
 def snapshot_exclude(config: Any, workspace: Path) -> tuple[str, ...]:
@@ -59,22 +63,26 @@ class CheckpointManager:
         self._max_file_size_mb = max_file_size_mb
         self._enabled = enabled
         self._turn_id: str = ""
-        # Whether the current turn has already produced a checkpoint. Reset on
-        # every turn change so the dedup set can't grow unbounded and a reused
-        # turn_id is never wrongly deduped against a past turn.
-        self._checkpointed_this_turn = False
+        self._checkpointed_turns: OrderedDict[str, None] = OrderedDict()
+        self._store_lock = asyncio.Lock()
 
     def new_turn(self, turn_id: str) -> None:
-        if turn_id and turn_id != self._turn_id:
-            self._turn_id = turn_id
-            self._checkpointed_this_turn = False
+        self._turn_id = turn_id
 
     async def ensure_checkpoint(self, reason: str) -> str | None:
         if not self._enabled:
             return None
-        if self._checkpointed_this_turn:
-            return None
+        # The hook sets the trace ID immediately before calling. Capture it
+        # before waiting for the shared Git index so interleaved turns keep
+        # their own deduplication state throughout the async snapshot.
         key = self._turn_id or "no-turn"
+        async with self._store_lock:
+            if key in self._checkpointed_turns:
+                self._checkpointed_turns.move_to_end(key)
+                return None
+            return await self._snapshot(key, reason)
+
+    async def _snapshot(self, key: str, reason: str) -> str | None:
         try:
             await self._store.ensure_initialized()
             sha = await self._store.take_snapshot(
@@ -87,7 +95,9 @@ class CheckpointManager:
             return None
         # Snapshot completed (sha may be None when nothing changed): the turn is
         # covered either way, so mark it before any cleanup.
-        self._checkpointed_this_turn = True
+        self._checkpointed_turns[key] = None
+        if len(self._checkpointed_turns) > _RECENT_CHECKPOINT_TURNS:
+            self._checkpointed_turns.popitem(last=False)
         if sha is None:
             return None
         # Cleanup's prune re-roots the kept commits, rewriting their SHAs
@@ -121,18 +131,23 @@ class CheckpointManager:
         store on disk before a read-only operation, so they don't have to reach
         into the private ``_store``.
         """
-        await self._store.ensure_initialized()
+        async with self._store_lock:
+            await self._store.ensure_initialized()
 
     async def list_snapshots(self) -> list[dict]:
         if not self._enabled:
             return []
-        return await self._store.list_snapshots(self._workspace)
+        async with self._store_lock:
+            return await self._store.list_snapshots(self._workspace)
 
     async def show(self, sha: str) -> str:
-        return await self._store.show_snapshot(self._workspace, sha)
+        async with self._store_lock:
+            return await self._store.show_snapshot(self._workspace, sha)
 
     async def restore(self, sha: str) -> list[str]:
-        return await self._store.restore(self._workspace, sha)
+        async with self._store_lock:
+            return await self._store.restore(self._workspace, sha)
 
     async def prune_now(self) -> int:
-        return await self._store.prune(self._workspace, self._max_snapshots)
+        async with self._store_lock:
+            return await self._store.prune(self._workspace, self._max_snapshots)

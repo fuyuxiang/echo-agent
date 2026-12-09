@@ -39,12 +39,14 @@ channels:
 
 Messages in channels use thread replies (`thread_ts`). The agent responds in the same thread.
 
+Runtime acknowledges Socket Mode messages after admission. Slack can redeliver after its three-second acknowledgement window, and Runtime deduplicates using the source message identity.
+
 ## Reconnection
 
 Reconnection uses a fixed backoff ladder, not exponential backoff. After each failure it waits **2 → 5 → 10 → 30 → 60 seconds** in turn, then stays at 60 rather than growing further:
 
 - A successful connection resets the ladder immediately, so transient flapping does not accumulate into minute-long waits.
-- Rate limiting takes a separate path: the channel waits 300 seconds before retrying, independent of the ladder above.
+- Socket Mode connection requests respect Slack's `Retry-After` header, with a 300-second fallback when the header is unavailable or invalid.
 - Reconnection continues for as long as the channel runs; there is no maximum retry count.
 
 ## Common Issues
@@ -52,4 +54,4 @@ Reconnection uses a fixed backoff ladder, not exponential backoff. After each fa
 **Not receiving messages?**
 - Ensure Socket Mode is enabled
 - Check App Token starts with `xapp-`
-- Verify event subscriptions include `message.im` and `app_mention`
+- Verify the bot subscribes to the relevant `message.im`, `message.channels`, `message.groups`, or `message.mpim` events.

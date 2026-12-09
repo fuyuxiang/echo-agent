@@ -69,7 +69,7 @@ VALID_TASK_TRANSITIONS = {
 
 !!! warning "State Transition Rules"
     - Any transition not listed above raises a `ValueError` — TaskManager rejects the operation.
-    - When the Agent calls `task complete`, the tool internally performs the two-step `RUNNING → REVIEW → SUCCESS` transition automatically; no manual REVIEW step is needed.
+    - When the Agent calls `task complete`, a single write commits the result and `SUCCESS` state. Manual board review still uses `REVIEW`.
     - `FAILED → QUEUED` is the only retry path. Each retry increments `retry_count`; once `max_retries` is exceeded, retry is no longer allowed.
 
 ---

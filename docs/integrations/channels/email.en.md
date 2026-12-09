@@ -93,8 +93,8 @@ The channel uses IMAP UIDs as watermarks to track processed emails. The watermar
 
 1. IMAP poll fetches emails with UID > current watermark
 2. HTML body is automatically converted to plain text (preserving readable structure)
-3. Reply threading is tracked via Subject line (`Re:` prefix matching)
-4. After the agent generates a reply, it is sent via SMTP with the `In-Reply-To` header set automatically
+3. Runtime records the subject and thread references. Mail marked `Auto-Submitted: auto-replied` only advances the UID watermark. Mail marked `auto-generated` can start a turn if its sender is listed explicitly in `allow_from`. The channel skips automatic email replies to those messages.
+4. The SMTP reply uses the original subject and preserves the thread references. When the parent has a valid `Message-ID`, `In-Reply-To` points to it. Automatic replies carry `Auto-Submitted: auto-replied`.
 
 ## FAQ
 

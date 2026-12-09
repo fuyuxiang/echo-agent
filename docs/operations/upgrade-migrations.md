@@ -60,4 +60,4 @@ SQLite 表结构迁移由 `echo_agent/storage/sqlite.py` 在数据库连接初�
 7. **评测与轨迹。** baseline/candidate在技能快照、独立会话/SQLite/临时文件工作区运行；无法隔离的外部工具/必需插件是inconclusive，不是效果提升。只有门禁通过才晋升在线技能。新版默认轨迹工具args/result/error仅存摘要哈希，但旧版已保存的明文预览不会自动删除；由管理员停服务备份后按真实敏感数据处理历史 `evolution_trajectories`，不要把含旧预览的数据库公开。
 8. **恢复与回退。** 会话SQLite写故障产生的较新原子fallback在恢复时回迁，成功保存后清理；凭据失败保存不改变内存授权值。文件checkpoint仍不包含数据库/会话/记忆，也不能撤销已发消息或shell外部作用。回退前先留存当前数据副本，安装旧代码及匹配依赖并恢复对应完整备份，特别是scheduler、OAuth和技能目录；不要让旧进程在新执行run仍活跃时接管。
 
-重启后检查 `/api/v1/health`、`/api/v1/ready`（自定义API前缀相应替换），验证一个真实工具任务、历史查询与产物投递。ready只验证本地运行条件，不代替真实模型测试。可复现包/进程测试见[评审证据](../reviews/server-review-and-remediation.md)，已验证与环境阻塞明确分列。
+重启后检查 `/api/v1/health`、`/api/v1/ready`（自定义 API 前缀相应替换），再验证一个真实模型工具任务、历史查询与产物投递。就绪接口验证本地运行条件。服务进程的启动与停止检查见[部署指南](deployment.md)。

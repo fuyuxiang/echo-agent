@@ -63,6 +63,41 @@ async def test_task_tool_cancellation_settles_owning_workflow(state):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["tool", "runtime"])
+async def test_automatic_task_completion_does_not_strand_review_on_write_failure(state, monkeypatch, entry):
+    from echo_agent.agent.tools.task import TaskTool
+
+    storage, manager, _ = state
+    task = await manager.create("finish in one write")
+    await manager.transition(task.id, TaskStatus.QUEUED)
+    await manager.claim_queued(task.id, "event", owner_id="runtime", attempt_id="attempt", lease_ttl_ms=10000)
+    cas_store = storage.cas_store_task
+
+    async def fail_success(task_id, data, expected_version):
+        if data["status"] == "success":
+            raise OSError("test disk failure")
+        return await cas_store(task_id, data, expected_version)
+
+    async def complete():
+        if entry == "tool":
+            return await TaskTool(manager).execute({"action": "complete", "task_id": task.id, "result": "done"})
+        return await manager.mark_terminal(task.id, TaskStatus.SUCCESS, result="done", expected_attempt_id="attempt")
+
+    monkeypatch.setattr(storage, "cas_store_task", fail_success)
+    with pytest.raises(OSError, match="test disk failure"):
+        await complete()
+    unchanged = await manager.get(task.id)
+    assert unchanged.status == TaskStatus.RUNNING
+    assert unchanged.attempt_id == "attempt"
+    assert unchanged.lease_until_ms
+    monkeypatch.setattr(storage, "cas_store_task", cas_store)
+    await complete()
+    finished = await manager.get(task.id)
+    assert finished.status == TaskStatus.SUCCESS
+    assert finished.result == "done"
+
+
+@pytest.mark.asyncio
 async def test_paused_workflow_does_not_dispatch_dependents(state):
     _, manager, engine = state
     wf = await engine.create("pause", [{"id": "a"}, {"id": "b", "depends_on": ["a"]}])

@@ -67,6 +67,34 @@ async def test_webhook_rejects_malformed_input_before_bus_admission(body):
 
 
 @pytest.mark.asyncio
+async def test_webhook_stop_releases_an_accepted_http_waiter():
+    from aiohttp import ClientSession
+
+    bus = MessageBus()
+    config = ChannelsConfig(cli={"enabled": False}, webhook={"enabled": True, "host": "127.0.0.1", "port": 0})
+    manager = ChannelManager(config, bus)
+    channel = await manager.start_channel("webhook")
+    port = channel._runner.addresses[0][1]
+    try:
+        async with ClientSession() as client:
+            async def post():
+                async with client.post(f"http://127.0.0.1:{port}/webhook", json={"text": "local", "wait": True}) as reply:
+                    return reply.status, await reply.json()
+
+            async with asyncio.TaskGroup() as group:
+                call = group.create_task(post())
+                inbound = await asyncio.wait_for(bus._inbound_queue.get(), timeout=2)
+                await asyncio.wait_for(manager.stop_channel("webhook"), timeout=2)
+            status, payload = call.result()
+        assert status == 503
+        assert payload["status"] == "response_unavailable"
+        assert payload["event_id"] == inbound.event_id
+        assert not channel._pending_responses
+    finally:
+        await manager.stop_all()
+
+
+@pytest.mark.asyncio
 async def test_cancelled_channel_start_cleans_partial_resources(monkeypatch):
     config = ChannelsConfig()
     config.cron.enabled = True

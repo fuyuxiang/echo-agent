@@ -29,7 +29,7 @@ class SendFileTool(Tool):
         "type": "object",
         "properties": {
             "channel": {"type": "string", "description": "Target channel name (e.g. weixin)."},
-            "chat_id": {"type": "string", "description": "Target chat ID."},
+            "chat_id": {"type": "string", "description": "Target chat ID. Use group:<ID> for an explicit WhatsApp group target."},
             "file_path": {"type": "string", "description": "Local path to the file to send."},
             "attachment_id": {"type": "string", "description": "Saved original attachment ID in the current conversation; use instead of file_path."},
             "caption": {"type": "string", "description": "Optional text sent before the file."},

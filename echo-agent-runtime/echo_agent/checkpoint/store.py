@@ -252,7 +252,7 @@ class ShadowGitStore:
             _, out, _ = await self._run_git(
                 ["ls-tree", "-r", "--name-only", "-z", sha], workspace=ws
             )
-            return [("A", n) for n in out.split("\x00") if n.strip()]
+            return [("A", n) for n in out.split("\x00") if n]
         # --name-status -z emits flat NUL-separated fields: status, path,
         # status, path, ... We don't pass -M/-C, so a rename surfaces as a
         # D+A pair of single-path entries rather than one two-path R entry;
@@ -292,30 +292,78 @@ class ShadowGitStore:
     async def restore(self, workspace: Path, sha: str) -> list[str]:
         ws = Path(workspace).expanduser().resolve()
         await self._assert_owned(ws, sha)
-        # pre-rollback snapshot so the rollback itself is undoable
-        await self.take_snapshot(ws, f"before restore {sha[:10]}")
         changes = await self._diff_status(ws, sha)
-        # Split by change kind: files present in sha's tree (A/M/T, and any
-        # defensive R/C) are checked back out; files DELETED in sha are absent
-        # from its tree, so restoring "to sha's state" means removing them from
-        # the work tree. A plain `checkout sha -- <deleted>` would fail with
-        # "pathspec did not match" and abort the whole restore (the P0 bug).
-        restore_paths = [name for status, name in changes if status != "D"]
-        delete_paths = [name for status, name in changes if status == "D"]
-        if restore_paths:
-            await self._run_git(["checkout", sha, "--", *restore_paths], workspace=ws)
-        for name in delete_paths:
-            fp = ws / name
-            try:
-                if fp.is_file() or fp.is_symlink():
-                    fp.unlink()
-            except OSError:
-                # Best-effort: a path we can't remove shouldn't abort the whole
-                # rollback of the files that did restore cleanly.
+        for _, name in changes:
+            target = Path(name)
+            parent = ws / target.parent
+            if target.is_absolute() or ".." in target.parts or parent.resolve() != parent:
+                raise ValueError(f"Cannot restore '{name}' through a redirected workspace directory")
+
+        restore_paths = [Path(name) for status, name in changes if status != "D"]
+        remove_paths = [Path(name) for status, name in changes if status == "D"]
+        removed_files = set(remove_paths)
+        target_files = set(restore_paths)
+        target_directories = {parent for path in restore_paths for parent in path.parents}
+        removed_directories = {parent for path in removed_files for parent in path.parents}
+        # git checkout can recursively remove a directory it replaces with a file.
+        # Check the children first and only remove entries recorded by this diff.
+        replaced_directories: list[Path] = []
+        replaced_children: list[Path] = []
+        for path in restore_paths:
+            current = ws / path
+            if current.is_symlink() or not current.is_dir():
                 continue
+            replaced_directories.append(current)
+            for child in current.rglob("*"):
+                relative = child.relative_to(ws)
+                if not child.is_symlink() and child.is_dir():
+                    if relative in removed_directories:
+                        replaced_directories.append(child)
+                        continue
+                elif relative in removed_files:
+                    replaced_children.append(child)
+                    continue
+                raise ValueError(f"Cannot restore '{path}' without removing unrelated path '{relative}'")
+
+        # Snapshot the current files before making any edits so recovery can be undone.
+        await self.take_snapshot(ws, f"before restore {sha[:10]}")
+        for child in replaced_children:
+            self._unlink_restored_path(child, sha)
+        for directory in sorted(replaced_directories, key=lambda path: len(path.parts), reverse=True):
+            try:
+                if directory.parent.resolve() != directory.parent:
+                    raise ValueError(f"Cannot replace '{directory}' through a redirected workspace directory")
+                directory.rmdir()
+            except OSError as exc:
+                raise ValueError(
+                    f"Checkpoint {sha[:10]} may be partially restored. Could not replace '{directory}': {exc}"
+                ) from exc
+        if restore_paths:
+            await self._run_git(
+                ["checkout", sha, "--", *(path.as_posix() for path in restore_paths)], workspace=ws,
+                extra_env={"GIT_LITERAL_PATHSPECS": "1"},
+            )
+        for path in remove_paths:
+            # Tree transitions were handled above. The old file can now be a
+            # required directory, or a restored file can occupy its parent.
+            if path not in target_directories and target_files.isdisjoint(path.parents):
+                self._unlink_restored_path(ws / path, sha)
         # Return every path the restore touched (both re-created and removed) so
         # callers/CLI can report an accurate changed-file count.
         return [name for _, name in changes]
+
+    @staticmethod
+    def _unlink_restored_path(path: Path, sha: str) -> None:
+        try:
+            if path.parent.resolve() != path.parent:
+                raise ValueError(f"Cannot remove '{path}' through a redirected workspace directory")
+            path.unlink(missing_ok=True)
+        except NotADirectoryError:
+            pass  # An ancestor is already a file, so this entry is absent.
+        except OSError as exc:
+            raise ValueError(
+                f"Checkpoint {sha[:10]} may be partially restored. Could not remove '{path}': {exc}"
+            ) from exc
 
     async def prune(self, workspace: Path, max_snapshots: int) -> int:
         """Keep only the newest max_snapshots commits, dropping older ones.

@@ -15,11 +15,12 @@ from loguru import logger
 
 from echo_agent.bus.events import OutboundEvent
 from echo_agent.bus.queue import MessageBus
-from echo_agent.channels.base import BaseChannel, SendResult
+from echo_agent.channels.base import BaseChannel, ChannelStartupError, SendResult
 from echo_agent.utils.text import split_encoded_message
 from echo_agent.config.schema import FeishuChannelConfig
 
-_API_BASE = "https://open.feishu.cn/open-apis"
+_FEISHU_API = "https://open.feishu.cn/open-apis"
+_LARK_API = "https://open.larksuite.com/open-apis"
 
 
 class FeishuChannel(BaseChannel):
@@ -27,6 +28,7 @@ class FeishuChannel(BaseChannel):
 
     def __init__(self, config: FeishuChannelConfig, bus: MessageBus):
         super().__init__(config, bus)
+        self._api_base = _LARK_API if config.api_region == "lark" else _FEISHU_API
         self._app_id = config.app_id
         self._app_secret = config.app_secret
         self._verification_token = config.verification_token
@@ -61,7 +63,10 @@ class FeishuChannel(BaseChannel):
 
     async def start(self) -> None:
         if not self._verification_token and not self._encryption_key:
-            raise ValueError("Feishu requires verification_token or encryption_key for authenticated callbacks")
+            raise ChannelStartupError(
+                "feishu_callback_credentials_required",
+                "Set the Feishu/Lark verification_token or encryption_key, then start the channel again.",
+            )
         self._session = aiohttp.ClientSession()
         await self._refresh_tenant_token()
         app = web.Application()
@@ -91,7 +96,7 @@ class FeishuChannel(BaseChannel):
         await self._ensure_tenant_token()
         chat_id = event.chat_id
         receive_id_type = event.metadata.get("receive_id_type", "chat_id")
-        url = f"{_API_BASE}/im/v1/messages?receive_id_type={receive_id_type}"
+        url = f"{self._api_base}/im/v1/messages?receive_id_type={receive_id_type}"
         def encoded_size(part):
             return len(json.dumps(json.dumps({"text": part}, ensure_ascii=False)).encode())
 
@@ -100,7 +105,7 @@ class FeishuChannel(BaseChannel):
             payload = {"receive_id": chat_id, "msg_type": "text",
                        "content": json.dumps({"text": part}, ensure_ascii=False)}
             if event.reply_to_id:
-                part_url = f"{_API_BASE}/im/v1/messages/{event.reply_to_id}/reply"
+                part_url = f"{self._api_base}/im/v1/messages/{event.reply_to_id}/reply"
                 payload.pop("receive_id")
             headers = {"Authorization": f"Bearer {self._tenant_token}"}
             try:
@@ -274,7 +279,7 @@ class FeishuChannel(BaseChannel):
         async def fetch() -> bytes:
             await self._ensure_tenant_token()
             url = (
-                f"{_API_BASE}/im/v1/messages/{msg_id}"
+                f"{self._api_base}/im/v1/messages/{msg_id}"
                 f"/resources/{image_key}?type=image"
             )
             headers = {"Authorization": f"Bearer {self._tenant_token}"}
@@ -316,7 +321,7 @@ class FeishuChannel(BaseChannel):
     async def _refresh_tenant_token(self) -> None:
         if not self._session:
             return
-        url = f"{_API_BASE}/auth/v3/tenant_access_token/internal"
+        url = f"{self._api_base}/auth/v3/tenant_access_token/internal"
         payload = {"app_id": self._app_id, "app_secret": self._app_secret}
         try:
             async with self._session.post(url, json=payload) as resp:

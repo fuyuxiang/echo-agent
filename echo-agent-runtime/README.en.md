@@ -8,7 +8,7 @@ A standalone Python Agent Runtime containing the CLI, Gateway, Dashboard, bundle
 
 Requires Python 3.11+. Building the Dashboard also requires Node.js 22/24 and pnpm, pinned in `web/package.json`. Configure a model service and any external tools required by your selected skills.
 
-File-write checkpoints require Git 2.25+ for NUL-delimited path lists that exclude runtime data and oversized files before staging. Check the deployed version with `git --version`.
+File-write checkpoints require Git 2.25+ for NUL-delimited path lists that exclude runtime data and oversized files before staging. Check the deployed version with `git --version`. Restore uses literal file paths and reports errors if it only partially restores a checkpoint.
 
 Enter `echo-agent-runtime/` if you downloaded the whole repository. If you downloaded only this directory, run these commands directly inside it:
 
@@ -69,9 +69,13 @@ Container templates: [deploy/README.en.md](deploy/README.en.md).
 
 After starting the Gateway, send your first message at `/playground` or from `echo-agent cli`. If the model is unavailable, run `echo-agent setup doctor` to check the configuration and service.
 
+The Dashboard Channels page shows saved enablement, adapter running state and known delivery problems. A failed start preserves the saved settings so you can correct them and retry. An attachment-only HTTP submission returns 422 when all downloads fail.
+
 Create a task on the Dashboard board, open its details, and choose **Start (hand to Agent)**. When slots open, the dispatcher selects candidates by descending numeric priority and then by creation time, oldest first. It claims the selected tasks concurrently, so their actual start order may vary. Edit a queued task's title or description to update the instructions the dispatcher reads when it claims the task.
 
 From the task details, choose **View session and runs** to see the current tool, waiting state, and result. When the session shows **Waiting for more information**, choose **Open task to answer**. Once submitted, the task is queued to continue in the same session. Canceling a running task requests a stop for its current turn. Check the effects of any external actions that already ran. In Cron run history, you can review generated results and their delivery status.
+
+After you start a workflow, the Runtime dispatches ready steps automatically. A successful task commits its result and completion state in one write.
 
 ## Build and validate
 

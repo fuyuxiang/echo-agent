@@ -69,7 +69,7 @@ VALID_TASK_TRANSITIONS = {
 
 !!! warning "状态转换规则"
     - 不在上表中的转换会抛出 `ValueError`，TaskManager 会拒绝该操作。
-    - Agent 调用 `task complete` 时，工具内部自动补 `RUNNING → REVIEW → SUCCESS` 两步转换，无需手动经过 REVIEW。
+    - Agent 调用 `task complete` 时，结果与 `SUCCESS` 在同一次写入提交。看板手动审核仍使用 `REVIEW`。
     - `FAILED → QUEUED` 是唯一的重试路径，每次重试 `retry_count` 递增，超过 `max_retries` 后不再允许。
 
 ---

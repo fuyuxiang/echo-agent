@@ -34,6 +34,7 @@ channels:
 | `token` | Yes | Bot Token obtained from @BotFather |
 | `allow_from` | No | Allowlist of user/group IDs; empty means unrestricted |
 | `proxy` | No | SOCKS5 or HTTP proxy address |
+| `allow_webhook_migration` | No | Authorize removal of the active webhook to switch to polling, defaults to `false` |
 | `group_policy` | No | Group response strategy, defaults to `mention` |
 | `reactions_enabled` | No | Enable reaction replies, defaults to `true` |
 | `data_dir` | No | Offset file storage directory, defaults to `./data/telegram` |
@@ -64,10 +65,11 @@ To obtain user IDs for `allow_from`:
 
 This channel uses **Long-polling** mode. No Webhook configuration is needed.
 
-On startup, the bot automatically calls `deleteWebhook` to clear any existing Webhook settings, ensuring `getUpdates` works correctly.
+At startup, the bot calls `getWebhookInfo`. If a webhook is active, Runtime keeps the existing callback and reports how to resolve the conflict. Temporary lookup or migration failures retry automatically.
 
-!!! note "Switching from Webhook to polling"
-    If the same bot token previously had a Webhook set by another framework, the first startup may take up to a minute before polling takes over — Telegram's Webhook revocation is not instant. During that window `getUpdates` may return nothing; wait it out rather than restarting repeatedly.
+### Migrate from a webhook to polling
+
+After you are ready for the previous service to stop receiving updates, set `allow_webhook_migration: true` under `channels.telegram` and start the channel. You can also remove the callback from the previous service. When Runtime performs the migration, it preserves pending Telegram updates and polls the current queue. After verifying the new channel can send and receive, return the setting to `false` to protect any webhook configured in the future.
 
 ---
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -14,7 +15,7 @@ from loguru import logger
 
 from echo_agent.bus.events import InboundEvent, OutboundEvent
 from echo_agent.bus.queue import MessageBus
-from echo_agent.channels.base import BaseChannel, SendResult
+from echo_agent.channels.base import BaseChannel, ChannelStartupError, SendResult
 from echo_agent.bus.delivery import DeliveryResult, DeliveryStage
 from echo_agent.channels.cli import CLIChannel
 from echo_agent.channels.cron import CronChannel
@@ -82,6 +83,17 @@ def _emoji(channel_name: str, kind: str) -> str:
     return _EMOJI_MAP.get(kind, {}).get(channel_name, "")
 
 
+def describe_channel_failure(error: Exception, action: str) -> tuple[str, str]:
+    """Return only operator-safe text. Adapter exceptions may contain secrets."""
+    if isinstance(error, ChannelStartupError):
+        return error.code, str(error)
+    if isinstance(error, TimeoutError):
+        return "lifecycle_timeout", "The channel did not respond in time. Check its connectivity and retry."
+    if isinstance(error, OSError) and error.errno == errno.EADDRINUSE:
+        return "address_in_use", "The listening address is already in use. Change the channel port or stop the other listener."
+    return "lifecycle_failed", f"Channel {action} failed. Check the channel settings and service log."
+
+
 class ChannelManager:
     """Manages the lifecycle of all enabled channel adapters."""
 
@@ -91,6 +103,7 @@ class ChannelManager:
         self._media_cache_root = media_cache_root
         self.bus = bus
         self._channels: dict[str, BaseChannel] = {}
+        self._startup_failures: dict[str, tuple[str, str]] = {}
         self._send_progress = config.send_progress
         self._send_tool_hints = config.send_tool_hints
         # Heartbeat verbosity tier. ChannelsConfig does not carry the heartbeat
@@ -153,6 +166,9 @@ class ChannelManager:
         capability flags are static and readable before start_all().
         """
         return self._channels.get(name)
+
+    def startup_failure(self, name: str) -> tuple[str, str] | None:
+        return self._startup_failures.get(name)
 
     async def _on_inbound_lifecycle(self, event: InboundEvent) -> None:
         channel = self._channels.get(event.channel)
@@ -359,7 +375,7 @@ class ChannelManager:
 
         channel = self._channels.get(event.channel)
         has_content = any(b.text or b.url for b in event.content)
-        if not has_content:
+        if not has_content and event.channel != "webhook":
             event.metadata["_drop"] = True
             return
         if not channel:
@@ -431,6 +447,12 @@ class ChannelManager:
         send_event.delivery_origin = event.delivery_origin
         send_event.message_kind = event.message_kind
         send_event.metadata = self._public_metadata(event.metadata)
+        if event.channel == "webhook":
+            # This in-process HTTP adapter resolves the waiting request using
+            # the trusted terminal frame, before the durable turn is updated.
+            for field in ("_turn_status", "_error", "_error_reason", "_http_status", "_tool_delivery"):
+                if field in event.metadata:
+                    send_event.metadata[field] = event.metadata[field]
         try:
             result = await channel.send(send_event)
         except Exception as e:
@@ -766,17 +788,22 @@ class ChannelManager:
                 finally:
                     self.bus.unsubscribe_outbound(name, existing.send)
                     self._channels.pop(name, None)
-            channel = self._build_channel(name)
+            channel = None
             try:
+                channel = self._build_channel(name)
                 await asyncio.wait_for(channel.start(), timeout=_CHANNEL_START_TIMEOUT)
-            except (Exception, asyncio.CancelledError):
-                try:
-                    await asyncio.wait_for(channel.stop(), timeout=_CHANNEL_STOP_TIMEOUT)
-                except Exception as cleanup_error:
-                    logger.debug("Channel {} cleanup after failed start also failed: {}", name, cleanup_error)
-                finally:
-                    self.bus.unsubscribe_outbound(name, channel.send)
+            except (Exception, asyncio.CancelledError) as error:
+                if isinstance(error, Exception):
+                    self._startup_failures[name] = describe_channel_failure(error, "start")
+                if channel is not None:
+                    try:
+                        await asyncio.wait_for(channel.stop(), timeout=_CHANNEL_STOP_TIMEOUT)
+                    except Exception as cleanup_error:
+                        logger.debug("Channel {} cleanup after failed start also failed ({})", name, type(cleanup_error).__name__)
+                    finally:
+                        self.bus.unsubscribe_outbound(name, channel.send)
                 raise
+            self._startup_failures.pop(name, None)
             self._channels[name] = channel
         logger.info("Channel {} {}", name, "started" if channel.is_running else "inactive")
         await self._emit_lifecycle(name, "started")
@@ -785,6 +812,7 @@ class ChannelManager:
     async def stop_channel(self, name: str) -> bool:
         """Stop one adapter without affecting the rest of the runtime."""
         async with self._lifecycle_lock:
+            self._startup_failures.pop(name, None)
             channel = self._channels.get(name)
             if channel is None:
                 return False
@@ -810,8 +838,9 @@ class ChannelManager:
                 continue
             try:
                 await self.start_channel(name)
-            except Exception as e:
-                logger.error("Failed to start channel {}: {}", name, e)
+            except Exception as error:
+                code, message = describe_channel_failure(error, "start")
+                logger.error("Channel {} startup failed ({}, {}): {}", name, code, type(error).__name__, message)
         if self._cleanup_task is None or self._cleanup_task.done():
             self._cleanup_task = asyncio.create_task(self._ttl_cleanup_loop())
 

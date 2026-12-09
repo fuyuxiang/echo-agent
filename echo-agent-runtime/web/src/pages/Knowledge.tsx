@@ -7,13 +7,14 @@ import { useIsAdmin } from "../stores/capabilities";
 import { Loadable } from "../components/Loadable";
 import { useConfirm } from "../components/ConfirmDialog";
 import { Upload, Trash2, RefreshCw, X } from "lucide-react";
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 interface Document {
   path: string;
   size: number;
   modified: number;
+  index_state?: "indexed" | "pending" | "unsupported" | "no_searchable_text" | "parser_unavailable" | "parse_failed";
 }
 
 // Mirrors KnowledgeIndex.status(). The page previously declared
@@ -25,6 +26,13 @@ interface KnowledgeStatus {
   chunks: number;
   stale: boolean;
   last_rebuild: string | null;
+  unindexed_documents?: number;
+  semantic?: {
+    status: "disabled" | "unavailable" | "indexing" | "degraded" | "ready";
+    reason?: "provider_unavailable";
+    indexed_chunks: number;
+    total_chunks: number;
+  };
 }
 
 interface KnowledgeJob {
@@ -34,6 +42,7 @@ interface KnowledgeJob {
   progress: number;
   error: string;
   created_at: string;
+  result?: { unindexed_documents?: number } | null;
 }
 
 export function Knowledge() {
@@ -55,6 +64,27 @@ export function Knowledge() {
     [jobsData],
   );
   const latestJob = Array.isArray(jobsData?.jobs) ? jobsData.jobs[0] : null;
+  const unindexedDocuments = status?.unindexed_documents ?? latestJob?.result?.unindexed_documents ?? 0;
+  const semantic = status?.semantic;
+  const activeJobId = activeJob?.id;
+  const wasIndexing = useRef(false);
+
+  useEffect(() => {
+    if (!activeJobId && semantic?.status !== "indexing") return;
+    const timer = window.setInterval(() => {
+      void refetchStatus();
+      if (activeJobId) void refetchJobs();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [activeJobId, semantic?.status, refetchJobs, refetchStatus]);
+
+  useEffect(() => {
+    if (wasIndexing.current && !activeJobId) {
+      void refetch();
+      void refetchStatus();
+    }
+    wasIndexing.current = !!activeJobId;
+  }, [activeJobId, refetch, refetchStatus]);
 
   useWsSubscribe(
     ["knowledge"],
@@ -175,6 +205,21 @@ export function Knowledge() {
         </div>
       )}
 
+      {!activeJob && unindexedDocuments > 0 && (
+        <div className="bg-amber-50 text-amber-700 rounded-lg p-3 text-sm" role="status">
+          {t("indexSkippedDocuments", { count: unindexedDocuments })}
+        </div>
+      )}
+
+      {semantic && ["indexing", "degraded", "unavailable"].includes(semantic.status) && (
+        <div className={semantic.status === "indexing" ? "bg-blue-50 text-blue-800 rounded-lg p-3 text-sm" : "bg-amber-50 text-amber-800 rounded-lg p-3 text-sm"} role="status">
+          {t(semantic.reason === "provider_unavailable" ? "semantic.providerUnavailable" : `semantic.${semantic.status}`, {
+            indexed: semantic.indexed_chunks,
+            total: semantic.total_chunks,
+          })}
+        </div>
+      )}
+
       {!canWrite && (
         <div className="bg-amber-50 text-amber-700 rounded-lg px-4 py-2 text-sm">
           {t("common:adminOnly")}
@@ -195,6 +240,9 @@ export function Knowledge() {
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-medium break-all">{doc.path}</div>
                   <div className="text-xs text-gray-400">{(doc.size / 1024).toFixed(1)} KB</div>
+                  {doc.index_state && doc.index_state !== "indexed" && (
+                    <div className="text-xs text-amber-800">{t(`documentIndex.${doc.index_state}`)}</div>
+                  )}
                 </div>
                 <button
                   onClick={() => deleteDoc(doc.path)}

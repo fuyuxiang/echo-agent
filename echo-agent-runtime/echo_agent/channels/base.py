@@ -46,6 +46,18 @@ class DeliveryRejected(RuntimeError):
     """A request was explicitly refused and can safely be retried."""
 
 
+class ChannelStartupError(ValueError):
+    """Actionable startup failure with a safe, static message for operators.
+
+    Use a fixed code and message without configuration values, credentials,
+    upstream response bodies, or exception details.
+    """
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 class DeliveryRecoverySummary(TypedDict):
     """Public recovery status: nonnegative counts and a Unix timestamp in ms.
 

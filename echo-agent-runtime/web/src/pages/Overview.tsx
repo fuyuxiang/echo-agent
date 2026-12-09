@@ -22,6 +22,9 @@ interface ChannelItem {
   name: string;
   enabled: boolean;
   running: boolean;
+  delivery_health?: string;
+  receive_health?: { status: "normal" | "recovering" | "connecting" | "blocked" };
+  startup_error?: { code: string };
 }
 
 const STATUS_ICON: Record<string, React.ReactNode> = {
@@ -35,7 +38,7 @@ const STATUS_ICON: Record<string, React.ReactNode> = {
 const POLL_INTERVAL_MS = 30_000;
 
 export function Overview() {
-  const { t } = useTranslation(["overview", "common"]);
+  const { t } = useTranslation(["overview", "common", "channels"]);
   const { data: health, error: healthErr, refetch: refetchHealth } = useApi<HealthData>("/health");
   const { data: channels, error: channelsErr, refetch: refetchChannels } = useApi<{ channels: ChannelItem[] }>("/channels");
   const { data: tasks, error: tasksErr, refetch: refetchTasks } = useApi<TasksData>("/tasks?board_id=default");
@@ -71,7 +74,7 @@ export function Overview() {
     statusCounts[task.status] = (statusCounts[task.status] || 0) + 1;
   });
 
-  const onlineChannels = channels?.channels?.filter((c) => c.running).length ?? 0;
+  const runningChannels = channels?.channels?.filter((c) => c.running).length ?? 0;
 
   return (
     <div className="space-y-6">
@@ -89,7 +92,7 @@ export function Overview() {
       {/* 5 张卡此前硬编码 grid-cols-5,窄屏(笔记本分屏、平板)直接横向溢出。 */}
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4">
         <MetricCard icon={<Activity size={18} />} label={t("metrics.activeSessions")} value={healthErr ? "-" : (health?.active_sessions ?? 0)} />
-        <MetricCard icon={<Radio size={18} />} label={t("metrics.channelsOnline")} value={channelsErr ? "-" : onlineChannels} />
+        <MetricCard icon={<Radio size={18} />} label={t("metrics.channelsRunning")} value={channelsErr ? "-" : runningChannels} />
         <MetricCard icon={<Plug size={18} />} label={t("metrics.cliClients")} value={healthErr ? "-" : (health?.ws_clients ?? 0)} />
         <MetricCard icon={<Brain size={18} />} label={t("metrics.memoryCount")} value={memoryErr ? "-" : (memory?.total ?? 0)} />
         <MetricCard icon={<Coins size={18} />} label={t("metrics.runningTasks")} value={tasksErr ? "-" : (statusCounts["running"] ?? 0)} />
@@ -109,13 +112,20 @@ export function Overview() {
         <section>
           <h2 className="font-semibold mb-2">{t("channelStatus")}</h2>
           <div className="space-y-1">
-            {channels?.channels?.map((ch) => (
-              <div key={ch.name} className="flex items-center gap-2 text-sm">
-                <span className={`w-2 h-2 rounded-full ${ch.running ? "bg-green-500" : "bg-gray-300"}`} />
-                <span>{ch.name}</span>
-                <span className="text-gray-400">{ch.running ? t("common:online") : t("common:offline")}</span>
-              </div>
-            ))}
+            {channels?.channels?.map((ch) => {
+              const deliveryBlocked = ch.running && ch.delivery_health && ch.delivery_health !== "ready";
+              const recovering = ch.running && ch.receive_health?.status === "recovering";
+              const connecting = ch.running && ch.receive_health?.status === "connecting";
+              const attention = deliveryBlocked || recovering || connecting || ch.receive_health?.status === "blocked" || (!ch.running && ch.startup_error);
+              const label = deliveryBlocked ? "deliveryPending" : recovering ? "receiveRecovering" : connecting ? "connecting" : ch.running ? "running" : "stopped";
+              return (
+                <div key={ch.name} className="flex items-center gap-2 text-sm">
+                  <span className={`w-2 h-2 rounded-full ${attention ? "bg-yellow-400" : ch.running ? "bg-green-500" : "bg-gray-300"}`} />
+                  <span>{ch.name}</span>
+                  <span className="text-gray-500">{t(`channels:${label}`)}</span>
+                </div>
+              );
+            })}
           </div>
         </section>
       </div>

@@ -93,8 +93,8 @@ channels:
 
 1. IMAP 轮询获取 UID > 水位线的新邮件
 2. HTML 正文自动转换为纯文本（保留可读结构）
-3. 通过 Subject 追踪回复线程（`Re:` 前缀匹配）
-4. Agent 生成回复后，通过 SMTP 发送，自动设置 `In-Reply-To` 头
+3. 记录原邮件主题和线程引用。标记为 `Auto-Submitted: auto-replied` 的邮件只推进 UID 水位线。`auto-generated` 邮件需要在 `allow_from` 中逐个列出发件人，可触发 Agent 执行，系统会跳过对此类来信的自动邮件回复。
+4. Agent 通过 SMTP 回复时，使用原邮件主题和线程引用。有有效 `Message-ID` 时，`In-Reply-To` 指向原邮件。自动回复标记为 `Auto-Submitted: auto-replied`。
 
 ## 常见问题
 

@@ -79,15 +79,18 @@ def extract_text(path: Path) -> str | None:
     Missing parser library or any parse error is logged at warning level and
     yields None so the caller skips the file without aborting the rebuild.
     """
-    suffix = path.suffix.lower()
-    reader = _RICH.get(suffix)
+    text, _ = extract_text_with_status(path)
+    return text
+
+
+def extract_text_with_status(path: Path) -> tuple[str | None, str]:
+    """Provide a safe reason code for files an administrator can repair."""
+    reader = _RICH.get(path.suffix.lower(), _read_plain)
     try:
-        if reader is not None:
-            return reader(path)
-        return _read_plain(path)
+        return reader(path), ""
     except ImportError as e:
         logger.warning("Parser library missing for {} ({}); skipping", path, e)
-        return None
+        return None, "parser_unavailable"
     except Exception as e:
         logger.warning("Failed to extract text from {}: {}", path, e)
-        return None
+        return None, "parse_failed"

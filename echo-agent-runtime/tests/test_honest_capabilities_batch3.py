@@ -231,15 +231,14 @@ def test_inference_orphans_removed():
     assert "max_output_tokens" not in InferenceConstraints.__dataclass_fields__
 
 
-def test_workflow_tool_describes_orchestration_only():
+def test_workflow_tool_describes_dispatcher_owned_execution():
     from echo_agent.agent.tools.workflow import WorkflowTool
     desc = WorkflowTool.description.lower()
     assert "orchestrat" in desc
-    # 必须诚实声明引擎不自动执行 step 工具——执行者是 agent 自己,
-    # 且要写清驱动协议(task start → 执行 → task complete 自动 advance)。
-    assert "only orchestrates" in desc
-    assert "you execute" in desc or "you are the executor" in desc
-    assert "task complete" in desc
+    assert "runtime dispatches each ready step to a dedicated agent task" in desc
+    assert "dispatcher own step execution" in desc
+    assert "reconcile state if automatic progression was interrupted" in desc
+    assert "run that tool yourself" not in desc
 
 
 def test_sandbox_runtime_typed_checks_removed():

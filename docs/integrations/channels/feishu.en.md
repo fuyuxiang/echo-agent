@@ -12,6 +12,7 @@ The Feishu channel connects via Event Subscription webhook and REST API for send
 channels:
   feishu:
     enabled: true
+    apiRegion: feishu  # feishu | lark
     appId: "cli_xxx"
     appSecret: "your-app-secret"
     verificationToken: "your-verification-token"
@@ -22,6 +23,8 @@ channels:
     groupPolicy: mention  # mention | all
     botOpenId: "ou_xxx"
 ```
+
+Use `apiRegion: feishu` for mainland China Feishu (`open.feishu.cn`) and `apiRegion: lark` for global Lark (`open.larksuite.com`). The setting applies to token refresh, sending, replies, and media downloads.
 
 ## Capabilities
 
@@ -35,7 +38,7 @@ channels:
 
 ## Setup
 
-1. Create app at [Feishu Open Platform](https://open.feishu.cn/)
+1. Create an app on the platform for your tenant. [Feishu Open Platform](https://open.feishu.cn/) · [Lark Developer](https://open.larksuite.com/)
 2. Get App ID and App Secret
 3. Configure Event Subscription URL: `https://your-domain:8083/feishu`
 4. Get Verification Token and Encryption Key from event subscription settings

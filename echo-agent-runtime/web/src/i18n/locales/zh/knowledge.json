@@ -18,6 +18,20 @@
   "jobQueued": "任务已进入后台队列",
   "jobRunning": "正在{{action}}知识库…",
   "jobFailed": "最近一次处理失败：{{error}}",
+  "indexSkippedDocuments": "有 {{count}} 个文件没有可供检索的文本。请检查文件内容与格式依赖。",
+  "documentIndex": {
+    "pending": "等待索引当前版本",
+    "unsupported": "此格式未启用索引",
+    "no_searchable_text": "未提取到文本。扫描件可先进行文字识别。",
+    "parser_unavailable": "缺少此格式的解析依赖。安装后重建索引。",
+    "parse_failed": "无法读取文件。请检查文件是否损坏或受密码保护。"
+  },
+  "semantic": {
+    "indexing": "正在生成语义索引（{{indexed}} / {{total}} 个片段）。已索引文档可通过关键词检索。",
+    "degraded": "语义索引只覆盖 {{indexed}} / {{total}} 个片段。关键词检索仍可用，修复嵌入服务后可重建索引。",
+    "providerUnavailable": "嵌入服务暂不可用。关键词检索仍可用，服务恢复后可重建索引。",
+    "unavailable": "当前环境缺少向量索引依赖。关键词检索仍可用。"
+  },
   "jobCancelled": "已取消后台任务",
   "cancelFailed": "取消失败",
   "cancelJob": "取消当前任务",

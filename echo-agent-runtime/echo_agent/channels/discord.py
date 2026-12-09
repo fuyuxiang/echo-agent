@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import time
 from typing import Any
 
 import aiohttp
 from loguru import logger
+from yarl import URL
 
 from echo_agent.bus.events import OutboundEvent
 from echo_agent.bus.queue import MessageBus
@@ -16,10 +18,12 @@ from echo_agent.channels.base import BaseChannel, SendResult
 from echo_agent.config.schema import DiscordChannelConfig
 from echo_agent.utils.text import split_message
 
-_GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
+_GATEWAY_QUERY = {"v": "10", "encoding": "json"}
+_GATEWAY_URL = str(URL("wss://gateway.discord.gg").with_query(_GATEWAY_QUERY))
 _API_BASE = "https://discord.com/api/v10"
 _MAX_TEXT = 2000
-_INTENTS = (1 << 0) | (1 << 9) | (1 << 15)  # GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT
+_INTENTS = (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15)  # GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT
+_RESUMABLE_CLOSE = 4000  # Normal close codes 1000 and 1001 invalidate the Discord session.
 _RECONNECT_BACKOFFS = [2, 5, 10, 30, 60]
 _RATE_LIMIT_BACKOFF = 300
 
@@ -58,14 +62,11 @@ class DiscordChannel(BaseChannel):
     async def stop(self) -> None:
         self._running = False
         owned_tasks = list(self._typing_tasks.values())
-        if self._heartbeat_task:
-            owned_tasks.append(self._heartbeat_task)
         for task in owned_tasks:
             task.cancel()
         if owned_tasks:
             await asyncio.gather(*owned_tasks, return_exceptions=True)
         self._typing_tasks.clear()
-        self._heartbeat_task = None
         if self._ws_task:
             self._ws_task.cancel()
             try:
@@ -74,8 +75,10 @@ class DiscordChannel(BaseChannel):
                 # stop() requested the websocket-loop cancellation and merely
                 # reaps its expected terminal state here.
                 pass
+        await self._stop_heartbeat()
         if self._ws and not self._ws.closed:
             await self._ws.close()
+        self._reset_gateway_session()
         if self._session:
             await self._session.close()
 
@@ -87,17 +90,13 @@ class DiscordChannel(BaseChannel):
         async def send_part(index, chunk):
             payload: dict[str, Any] = {"content": chunk}
             if event.reply_to_id:
-                payload["message_reference"] = {"message_id": event.reply_to_id}
-            send_result = await self._post_message(url, payload)
-            if (
-                not send_result.success
-                and "message_reference" in payload
-                and any(code in send_result.error for code in ("50035", "10008"))
-            ):
-                logger.debug("Discord reply anchor gone, resending without it: {}", send_result.error)
-                payload.pop("message_reference", None)
-                send_result = await self._post_message(url, payload)
-            return send_result
+                payload["message_reference"] = {"message_id": event.reply_to_id, "fail_if_not_exists": False}
+            result = await self._post_message(url, payload)
+            if ("message_reference" in payload and not result.delivery_unknown
+                    and result.error_code in {"50035", "10008"}):
+                logger.debug("Discord rejected the reply reference ({}); sending without it", result.error_code)
+                return await self._post_message(url, {"content": chunk})
+            return result
         return await self.send_parts(event, split_message(text, _MAX_TEXT, preserve_whitespace=True), send_part)
 
     async def _post_message(self, url: str, payload: dict[str, Any]) -> SendResult:
@@ -106,7 +105,16 @@ class DiscordChannel(BaseChannel):
                 if resp.status >= 400:
                     body = await resp.text()
                     logger.warning("Discord send failed ({}): {}", resp.status, body[:200])
-                    return SendResult(success=False, error=body[:200], delivery_unknown=resp.status >= 500)
+                    error_code = ""
+                    if resp.status in {400, 404} and "message_reference" in payload:
+                        try:
+                            rejected = await resp.json()
+                        except (aiohttp.ContentTypeError, ValueError):
+                            rejected = None
+                        if isinstance(rejected, dict):
+                            error_code = str(rejected.get("code", ""))
+                    return SendResult(success=False, error=body[:200], error_code=error_code,
+                                      delivery_unknown=resp.status >= 500)
                 data = await resp.json()
                 if not data.get("id"):
                     return SendResult(success=False, error="Discord send receipt missing", delivery_unknown=True)
@@ -256,14 +264,16 @@ class DiscordChannel(BaseChannel):
             return
         url = self._resume_url or _GATEWAY_URL
         try:
-            self._ws = await self._session.ws_connect(url)
-        except Exception:
-            if url != _GATEWAY_URL:
+            ws = self._ws = await self._session.ws_connect(url)
+        except aiohttp.WSServerHandshakeError as exc:
+            if url != _GATEWAY_URL and exc.status in {404, 410}:
+                # A retired endpoint can require a fresh address without
+                # invalidating the session or its last accepted sequence.
                 self._resume_url = ""
             raise
 
         try:
-            async for msg in self._ws:
+            async for msg in ws:
                 if msg.type == aiohttp.WSMsgType.TEXT:
                     # Admission is serial so the resume cursor stays ordered;
                     # bound it below the heartbeat interval if local egress stalls.
@@ -271,16 +281,31 @@ class DiscordChannel(BaseChannel):
                 elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                     break
         finally:
-            if not self._ws.closed:
-                await self._ws.close()
+            await self._stop_heartbeat()
+            if not ws.closed:
+                await ws.close(code=_RESUMABLE_CLOSE if self._running else 1000)
 
-        close_code = self._ws.close_code if self._ws else None
+        close_code = ws.close_code
         if close_code == 4008:
             logger.warning("Discord rate-limited (4008), backing off {}s", _RATE_LIMIT_BACKOFF)
             self._rate_limited_until = time.time() + _RATE_LIMIT_BACKOFF
-        elif close_code == 4014:
-            logger.error("Discord: disallowed intents (4014), cannot reconnect")
+        elif close_code in (4007, 4009):
+            self._reset_gateway_session()
+        elif close_code in (4004, 4010, 4011, 4012, 4013, 4014):
+            logger.error("Discord: unrecoverable gateway close code {}, cannot reconnect", close_code)
             self._running = False
+
+    def _reset_gateway_session(self) -> None:
+        self._session_id = ""
+        self._resume_url = ""
+        self._seq = None
+
+    async def _stop_heartbeat(self) -> None:
+        task = self._heartbeat_task
+        if task:
+            self._heartbeat_task = None
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def _handle_ws_message(self, data: dict[str, Any]) -> None:
         op = data.get("op")
@@ -290,8 +315,8 @@ class DiscordChannel(BaseChannel):
 
         if op == 10:  # HELLO
             self._heartbeat_interval = d.get("heartbeat_interval", 41250) / 1000
-            if self._heartbeat_task:
-                self._heartbeat_task.cancel()
+            await self._stop_heartbeat()
+            self._heartbeat_ack_received = True
             self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
             if self._session_id:
                 await self._send_ws({"op": 6, "d": {
@@ -305,7 +330,8 @@ class DiscordChannel(BaseChannel):
         elif op == 0:  # DISPATCH
             if t == "READY":
                 self._session_id = d.get("session_id", "")
-                self._resume_url = d.get("resume_gateway_url", "")
+                resume_url = d.get("resume_gateway_url")
+                self._resume_url = str(URL(resume_url).update_query(_GATEWAY_QUERY)) if resume_url else ""
                 user = d.get("user", {})
                 self._bot_id = str(user.get("id", ""))
                 logger.info("Discord ready as {}", user.get("username", ""))
@@ -314,18 +340,21 @@ class DiscordChannel(BaseChannel):
                     # Resume from the last accepted event, rather than
                     # acknowledging a message rejected by local backpressure.
                     if self._ws and not self._ws.closed:
-                        await self._ws.close()
+                        await self._ws.close(code=_RESUMABLE_CLOSE)
                     return
+        elif op == 1:  # Server requested an immediate HEARTBEAT.
+            await self._send_heartbeat()
         elif op == 7:  # RECONNECT
             if self._ws and not self._ws.closed:
-                await self._ws.close()
+                await self._ws.close(code=_RESUMABLE_CLOSE)
         elif op == 9:  # INVALID SESSION
-            self._session_id = ""
+            if d is not True:
+                self._reset_gateway_session()
             if self._ws and not self._ws.closed:
-                await self._ws.close()
+                await self._ws.close(code=_RESUMABLE_CLOSE)
         elif op == 11:  # HEARTBEAT ACK
             self._heartbeat_ack_received = True
-        if seq is not None:
+        if op == 0 and seq is not None:
             self._seq = seq
 
     async def _on_message(self, d: dict[str, Any]) -> bool:
@@ -397,19 +426,23 @@ class DiscordChannel(BaseChannel):
 
     async def _heartbeat_loop(self) -> None:
         try:
+            await asyncio.sleep(self._heartbeat_interval * random.random())
             while self._running and self._ws and not self._ws.closed:
                 if not self._heartbeat_ack_received:
                     logger.warning("Discord: heartbeat ACK not received, reconnecting")
                     if self._ws and not self._ws.closed:
-                        await self._ws.close()
+                        await self._ws.close(code=_RESUMABLE_CLOSE)
                     break
-                self._heartbeat_ack_received = False
-                await self._send_ws({"op": 1, "d": self._seq})
+                await self._send_heartbeat()
                 await asyncio.sleep(self._heartbeat_interval)
         except asyncio.CancelledError:
             # Websocket teardown cancels the private heartbeat loop; the parent
             # reconnect/stop path owns any resulting connection transition.
             pass
+
+    async def _send_heartbeat(self) -> None:
+        self._heartbeat_ack_received = False
+        await self._send_ws({"op": 1, "d": self._seq})
 
     async def _send_ws(self, data: dict[str, Any]) -> None:
         if self._ws and not self._ws.closed:

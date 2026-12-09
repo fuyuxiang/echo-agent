@@ -7,11 +7,13 @@ Orchestrates pipeline stages: context building, inference, and response finaliza
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from loguru import logger
 
@@ -94,7 +96,15 @@ def _embed_model_identity(provider: Any, emb_model: str | None) -> str:
         if nxt is None or nxt is inner:
             break
         inner = nxt
-    return f"{type(inner).__name__.lower()}:{emb_model or 'default'}"
+    model_id = f"{type(inner).__name__.lower()}:{emb_model or 'default'}"
+    endpoint = getattr(inner, "embedding_endpoint", None) or getattr(inner, "api_base", None)
+    if not isinstance(endpoint, str) or not endpoint:
+        return model_id
+    url = urlsplit(endpoint)
+    # The authority and deployment path identify the vector space. Never
+    # persist user info, query parameters, or the endpoint itself.
+    deployment = f"{url.scheme.lower()}://{url.netloc.rsplit('@', 1)[-1].lower()}{url.path.rstrip('/')}"
+    return f"{model_id}:{hashlib.sha256(deployment.encode()).hexdigest()}"
 
 
 class _ProviderEmbedFn:
@@ -105,6 +115,10 @@ class _ProviderEmbedFn:
     def __init__(self, provider: Any, model: str | None):
         self._provider = provider
         self._model = model
+        self._consecutive_failures = 0
+        self.tripped = False
+
+    def retry(self) -> None:
         self._consecutive_failures = 0
         self.tripped = False
 
@@ -124,8 +138,8 @@ class _ProviderEmbedFn:
             self.tripped = True
             logger.warning(
                 "Provider embedding failed {} times consecutively; embedding backfill "
-                "paused. Fix the endpoint or set memory.embedding_backend=local and "
-                "restart. Vector search degrades to keyword-only until then.",
+                "paused. Fix the endpoint and rebuild the knowledge index to retry, "
+                "or switch to memory.embedding_backend=local and restart.",
                 _EMBED_CIRCUIT_THRESHOLD,
             )
         return []
@@ -1346,6 +1360,8 @@ class AgentLoop:
                 self._embed_fn,
                 self._resolved_vector_dimensions(),
                 embed_timeout=self.config.memory.embed_timeout_seconds,
+                model_id=self._embed_model_id,
+                retry_embeddings=self._embed_fn.retry if isinstance(self._embed_fn, _ProviderEmbedFn) else None,
             )
         if self.knowledge is not None and self.knowledge.needs_vector_backfill():
             self._spawn_background(self.knowledge.rebuild_async())

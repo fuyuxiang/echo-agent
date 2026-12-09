@@ -15,7 +15,7 @@ from loguru import logger
 
 from echo_agent.bus.events import OutboundEvent
 from echo_agent.bus.queue import MessageBus
-from echo_agent.channels.base import BaseChannel, SendResult, DeliveryRejected
+from echo_agent.channels.base import BaseChannel, ChannelStartupError, DeliveryRejected, SendResult
 from echo_agent.config.schema import TelegramChannelConfig
 from echo_agent.utils.text import split_message, split_encoded_message
 from echo_agent.bus.events import PollRequest
@@ -38,6 +38,10 @@ _TG_HTML_ESCAPE = {"<": "&lt;", ">": "&gt;", "&": "&amp;"}
 def _escape_html(text: str) -> str:
     return _TG_HTML_UNSAFE_RE.sub(lambda m: _TG_HTML_ESCAPE[m.group(0)], text)
 _RECONNECT_BACKOFFS = [2, 5, 10, 30, 60]
+
+
+class _TelegramRateLimited(DeliveryRejected):
+    """Telegram refused a request and supplied a polling retry window."""
 
 
 def _offset_path(data_dir: Path, bot_id: str) -> Path:
@@ -63,7 +67,7 @@ def _load_offset(data_dir: Path, bot_id: str) -> int:
         return 0
 
 
-def _save_offset(data_dir: Path, bot_id: str, offset: int) -> None:
+def _save_offset(data_dir: Path, bot_id: str, offset: int) -> bool:
     """Persist the offset atomically: write to a temp file then ``os.replace``
     so a crash mid-write leaves the previous good file intact rather than a
     truncated one."""
@@ -72,8 +76,10 @@ def _save_offset(data_dir: Path, bot_id: str, offset: int) -> None:
     try:
         tmp.write_text(json.dumps({"offset": offset}), encoding="utf-8")
         os.replace(tmp, path)
+        return True
     except OSError as e:
         logger.warning("telegram: failed to save offset: {}", e)
+        return False
 
 
 class TelegramChannel(BaseChannel):
@@ -91,38 +97,110 @@ class TelegramChannel(BaseChannel):
         self._group_policy = config.group_policy
         self._bot_id: str = ""
         self._bot_username: str = ""
+        self._receive_status = "connecting"
+        self._startup_error_code = ""
         data_dir = config.data_dir or os.path.expanduser("~/.echo-agent/data/telegram")
         self._data_dir = Path(data_dir)
 
     async def start(self) -> None:
+        self._receive_status = "connecting"
+        self._startup_error_code = ""
         connector = None
         if self.config.proxy:
             from aiohttp_socks import ProxyConnector
             connector = ProxyConnector.from_url(self.config.proxy)
         self._session = aiohttp.ClientSession(connector=connector)
-        me = await self._api("getMe")
-        if me:
-            self._bot_id = str(me.get("id", ""))
-            self._bot_username = me.get("username", "")
-            logger.info("Telegram bot: @{}", self._bot_username)
-        # Restore the persisted long-poll offset so a restart does not re-pull
-        # (and re-answer) updates the previous process already acknowledged. The
-        # offset file is keyed by bot_id, so if getMe failed (network hiccup) we
-        # have no key: skip persistence for this process and start from 0 —
-        # Telegram will re-deliver the last unacked window, favouring re-answer
-        # over silent loss.
-        if self._bot_id:
-            try:
-                self._data_dir.mkdir(parents=True, exist_ok=True)
-            except OSError as e:
-                logger.warning("telegram: cannot create offset dir {}: {}", self._data_dir, e)
-            self._offset = _load_offset(self._data_dir, self._bot_id)
-        else:
-            logger.warning("telegram: getMe failed, offset persistence disabled this run")
+        try:
+            ready = await self._prepare_polling()
+        except (Exception, asyncio.CancelledError):
+            session = self._session
+            self._session = None
+            await session.close()
+            raise
         self._running = True
         self.bus.subscribe_outbound(self.name, self.send)
-        self._poll_task = asyncio.create_task(self._poll_loop())
+        self._poll_task = asyncio.create_task(self._poll_loop() if ready else self._retry_polling_start())
         logger.info("Telegram channel started")
+
+    async def _prepare_polling(self) -> bool:
+        webhook = await self._polling_start_request("getWebhookInfo")
+        if not isinstance(webhook, dict) or not isinstance(webhook.get("url"), str):
+            return False
+        if webhook["url"] and not self.config.allow_webhook_migration:
+            raise ChannelStartupError(
+                "telegram_webhook_conflict",
+                "Telegram has an active webhook. Remove it at the source or authorize migration in Settings.",
+            )
+
+        me = await self._polling_start_request("getMe")
+        if not isinstance(me, dict) or type(me.get("id")) is not int or me["id"] <= 0:
+            return False
+        bot_id = str(me["id"])
+        try:
+            self._data_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            logger.warning("telegram: cannot create offset dir {}: {}", self._data_dir, e)
+        if webhook["url"]:
+            # Persist the offset reset before the mode change. If the request
+            # applies but times out, the next successful probe sees no webhook.
+            if not _save_offset(self._data_dir, bot_id, 0):
+                raise ChannelStartupError(
+                    "telegram_migration_offset_unavailable",
+                    "Telegram webhook migration requires a writable offset directory.",
+                )
+            removed = await self._polling_start_request("deleteWebhook", json={"drop_pending_updates": False})
+            if removed is not True:
+                return False
+            logger.info("Telegram switched from webhook delivery to polling and retained pending updates")
+
+        self._bot_id = bot_id
+        self._bot_username = me.get("username", "")
+        logger.info("Telegram bot: @{}", self._bot_username)
+        self._offset = _load_offset(self._data_dir, bot_id)
+        self._receive_status = "normal"
+        return True
+
+    def receive_health(self) -> dict[str, str]:
+        return {"status": self._receive_status, "error_code": self._startup_error_code}
+
+    async def _polling_start_request(self, method: str, **kwargs: Any) -> Any:
+        try:
+            return await self._api(method, timeout=aiohttp.ClientTimeout(total=5), _raise_delivery=True, **kwargs)
+        except _TelegramRateLimited:
+            # The Bot API handler recorded the retry window already.
+            return None
+        except DeliveryRejected:
+            raise ChannelStartupError(
+                "telegram_startup_rejected",
+                "Telegram refused the polling setup. Check the bot token and webhook configuration.",
+            ) from None
+        except RuntimeError:
+            # A transport or upstream error is eligible for a fresh preflight.
+            # Re-reading webhook state also resolves an uncertain deletion.
+            pass
+        return None
+
+    async def _retry_polling_start(self) -> None:
+        backoff_idx = 0
+        while self._running:
+            delay = max(_RECONNECT_BACKOFFS[backoff_idx], self._rate_limited_until - time.time())
+            logger.info("Telegram polling setup will retry in {:.0f}s", delay)
+            await asyncio.sleep(delay)
+            try:
+                if await self._prepare_polling():
+                    await self._poll_loop()
+                    return
+            except ChannelStartupError as exc:
+                logger.error("{}", exc)
+                self._receive_status = "blocked"
+                self._startup_error_code = exc.code
+                self._running = False
+                self.bus.unsubscribe_outbound(self.name, self.send)
+                if self._session:
+                    await self._session.close()
+                    self._session = None
+                return
+            backoff_idx = min(backoff_idx + 1, len(_RECONNECT_BACKOFFS) - 1)
 
     async def stop(self) -> None:
         self._running = False
@@ -425,14 +503,17 @@ class TelegramChannel(BaseChannel):
             async with self._session.post(url, **kwargs) as resp:
                 data = await resp.json()
                 if not data.get("ok"):
-                    if data.get("error_code") == 429:
-                        retry_after = data.get("parameters", {}).get("retry_after", 300)
+                    rate_limited = resp.status == 429 or data.get("error_code") == 429
+                    if rate_limited:
+                        retry_after = max(1, int(data.get("parameters", {}).get("retry_after", 300)))
                         self._rate_limited_until = time.time() + retry_after
                         logger.warning("Telegram rate-limited, retry_after={}s", retry_after)
                     else:
                         logger.warning("Telegram API {}: {}", method, data.get("description", ""))
                     if _raise_delivery:
                         error = str(data.get("description", "Telegram request refused"))
+                        if rate_limited:
+                            raise _TelegramRateLimited(error)
                         if resp.status >= 500 or int(data.get("error_code") or 0) >= 500:
                             raise RuntimeError(error)
                         raise DeliveryRejected(error)

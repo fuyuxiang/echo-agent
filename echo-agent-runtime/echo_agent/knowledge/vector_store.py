@@ -9,6 +9,8 @@ are unavailable.
 
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 
 from loguru import logger
@@ -24,11 +26,13 @@ except ImportError:
 
 
 class KnowledgeVectorStore:
-    def __init__(self, sidecar_path: Path, dimensions: int = 1536):
+    def __init__(self, sidecar_path: Path, dimensions: int = 1536, *, model_id: str = ""):
         self._sidecar = Path(sidecar_path)
         self._dim = dimensions
+        self._model_id = model_id
         self._index = None
         self._chunk_ids: list[str] = []
+        self._index_hashes: dict[str, str] = {}
         # id → content_hash that each persisted vector was computed from. Lets
         # callers detect when a chunk's text changed (so its sidecar vector is
         # stale) even when the chunk id is unchanged.
@@ -42,27 +46,37 @@ class KnowledgeVectorStore:
         """id → content_hash for the currently loaded sidecar vectors."""
         return dict(self._content_hashes)
 
+    def matches_content(self, chunk_id: str, content_hash: str) -> bool:
+        return bool(content_hash and self._index_hashes.get(chunk_id) == content_hash)
+
+    def accepts_embedding(self, vector: list[float]) -> bool:
+        try:
+            array = np.asarray(vector, dtype=np.float32)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return array.shape == (self._dim,) and bool(np.isfinite(array).all())
+
     def load(self) -> dict[str, list[float]]:
+        self._content_hashes = {}
         if not _HAS_FAISS or not self._sidecar.exists():
-            self._content_hashes = {}
             return {}
         try:
-            data = np.load(self._sidecar, allow_pickle=False)
-            vectors = data["vectors"]
-            chunk_ids = [str(c) for c in data["chunk_ids"]]
-            if vectors.shape[1] != self._dim or vectors.shape[0] != len(chunk_ids):
-                logger.warning("Knowledge sidecar shape mismatch; discarding {}", self._sidecar)
-                self._content_hashes = {}
-                return {}
-            # content_hashes is optional for back-compat with pre-existing
-            # sidecars; a missing/short array just yields no known hashes, so
-            # every chunk is treated as needing backfill (safe, not stale).
-            hashes = [str(h) for h in data["content_hashes"]] if "content_hashes" in data else []
-            if len(hashes) == len(chunk_ids):
-                self._content_hashes = {cid: hashes[i] for i, cid in enumerate(chunk_ids)}
-            else:
-                self._content_hashes = {}
-            return {cid: vectors[i].tolist() for i, cid in enumerate(chunk_ids)}
+            with np.load(self._sidecar, allow_pickle=False) as data:
+                stored_model = str(data["model_id"].item()) if "model_id" in data else ""
+                if self._model_id and self._model_id != stored_model:
+                    logger.info("Knowledge embedding model changed or was unspecified; backfill required")
+                    return {}
+                vectors = data["vectors"]
+                chunk_ids = [str(c) for c in data["chunk_ids"]]
+                if vectors.shape != (len(chunk_ids), self._dim):
+                    logger.warning("Knowledge sidecar shape mismatch; discarding {}", self._sidecar)
+                    return {}
+                hashes = [str(h) for h in data["content_hashes"]] if "content_hashes" in data else []
+                loaded = {cid: row.tolist() for cid, row in zip(chunk_ids, vectors)
+                          if np.isfinite(row).all()}
+                if len(hashes) == len(chunk_ids):
+                    self._content_hashes = {cid: h for cid, h in zip(chunk_ids, hashes) if cid in loaded}
+                return loaded
         except Exception as e:
             logger.warning("Failed to load knowledge sidecar {}: {}", self._sidecar, e)
             self._content_hashes = {}
@@ -72,18 +86,23 @@ class KnowledgeVectorStore:
         if not _HAS_FAISS or not ordered:
             self._index = None
             self._chunk_ids = []
+            self._index_hashes = {}
             return
         matrix = np.array([v for _, v in ordered], dtype=np.float32)
         if matrix.shape[1] != self._dim:
             logger.warning("Knowledge vector dim mismatch {} vs {}", matrix.shape[1], self._dim)
             self._index = None
             self._chunk_ids = []
+            self._index_hashes = {}
             return
         faiss.normalize_L2(matrix)
         index = faiss.IndexFlatIP(self._dim)
         index.add(matrix)
-        self._index = index
-        self._chunk_ids = [cid for cid, _ in ordered]
+        # Hold the hashes associated with this exact in-memory index. Loading
+        # or saving the sidecar can change its hashes even if build() fails.
+        chunk_ids = [cid for cid, _ in ordered]
+        index_hashes = {cid: self._content_hashes[cid] for cid in chunk_ids if cid in self._content_hashes}
+        self._index, self._chunk_ids, self._index_hashes = index, chunk_ids, index_hashes
 
     def save(self, ordered: list[tuple[str, list[float]]],
              content_hashes: dict[str, str] | None = None) -> None:
@@ -101,16 +120,24 @@ class KnowledgeVectorStore:
         chunk_ids = np.array(ids, dtype=str)
         hashes = content_hashes or {}
         hash_arr = np.array([hashes.get(cid, "") for cid in ids], dtype=str)
-        np.savez(self._sidecar, vectors=matrix, chunk_ids=chunk_ids,
-                 content_hashes=hash_arr, dim=np.array([self._dim]))
+        fd, tmp_path = tempfile.mkstemp(prefix=f".{self._sidecar.name}.", suffix=".tmp", dir=self._sidecar.parent)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                np.savez(handle, vectors=matrix, chunk_ids=chunk_ids, content_hashes=hash_arr,
+                         dim=np.array([self._dim]), model_id=np.array(self._model_id))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, self._sidecar)
+        finally:
+            Path(tmp_path).unlink(missing_ok=True)
         self._content_hashes = {cid: hashes.get(cid, "") for cid in ids}
 
     def search(self, query_vec: list[float], limit: int) -> list[tuple[str, float]]:
         if not _HAS_FAISS or self._index is None or self._index.ntotal == 0:
             return []
-        arr = np.array(query_vec, dtype=np.float32).reshape(1, -1)
-        if arr.shape[1] != self._dim:
+        if not self.accepts_embedding(query_vec) or limit <= 0:
             return []
+        arr = np.array(query_vec, dtype=np.float32).reshape(1, -1)
         faiss.normalize_L2(arr)
         k = min(limit, self._index.ntotal)
         scores, indices = self._index.search(arr, k)

@@ -105,16 +105,12 @@ class TaskTool(Tool):
                 return ToolResult(output=f"Task {task.id} queued for execution by the dispatcher")
 
             if action == "complete":
-                # 状态机不允许 RUNNING→SUCCESS 直达(须经 REVIEW)。agent 视角的
-                # "complete"就是"做完了",自动补上 REVIEW 过渡——否则 complete
-                # 对 RUNNING 任务必然抛 Invalid transition,驱动闭环卡死。
+                # Commit automatic completion in one write so a storage
+                # failure cannot leave work in a manual review state.
                 execution = ({"expected_inbound_event_id": ctx.inbound_event_id}
                              if ctx and ctx.inbound_event_id and ctx.session_key.startswith("task:") else {})
-                task = await self._mgr.get(params["task_id"])
-                if task is not None and task.status == TaskStatus.RUNNING:
-                    await self._mgr.transition(params["task_id"], TaskStatus.REVIEW, **execution)
                 task = await self._mgr.transition(params["task_id"], TaskStatus.SUCCESS,
-                                                  result=params.get("result", ""), **execution)
+                                                  result=params.get("result", ""), complete_running=True, **execution)
                 await self._advance_workflow(task)
                 return ToolResult(output=f"Task {task.id} completed")
 

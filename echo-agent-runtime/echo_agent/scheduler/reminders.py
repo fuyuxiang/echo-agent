@@ -14,6 +14,7 @@ from echo_agent.scheduler.service import JobStatus
 def reminder_delivery_allowed(job, run) -> bool:
     """A completed schedule can still await delivery; a cancelled intent cannot."""
     return bool(job and run and job.enabled and job.status not in {JobStatus.PAUSED, JobStatus.CANCELLED}
+                and run.get("submission_status") != "not_submitted"
                 and not run.get("delivery_cancelled")
                 and run.get("reminder_payload", job.payload) == job.payload
                 and run.get("scheduled_at_ms", job.at_ms) == job.at_ms)
@@ -78,9 +79,10 @@ async def deliver_reminder(bus, job, *, recovery: bool = False) -> str:
     if missing or payload.get("await_attachment"):
         blocks[0][0].text += ("\n\n当前渠道不支持原始附件投递，本次先发送提醒正文。" if not files_supported else
                              "\n\n附件尚未关联或原文件不可用，本次先发送提醒正文。")
+    route = {"conversation_type": source.metadata["conversation_type"]} if "conversation_type" in source.metadata else {}
     events = [OutboundEvent(channel=source.channel, chat_id=source.chat_id, content=content,
                 delivery_origin=source, metadata={"scheduled_part": index, "scheduled_parts": len(blocks),
-                    "reminder_delivery": True, "_inbound_event_id": source.event_id, "_tool_delivery": True})
+                    "reminder_delivery": True, "_inbound_event_id": source.event_id, "_tool_delivery": True, **route})
               for index, content in enumerate(blocks)]
     # Persist ALL intents before the first network operation. Unsent remaining
     # files can recover after a crash even if the text already has its receipt.

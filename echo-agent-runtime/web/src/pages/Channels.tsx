@@ -9,6 +9,7 @@ import { RefreshCw, Power, RotateCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { DeliveryRecovery } from "../components/DeliveryRecovery";
 import { dateTime } from "../lib/datetime";
+import { Link } from "react-router";
 
 interface Channel {
   name: string;
@@ -21,6 +22,8 @@ interface Channel {
   group_policy?: string;
   delivery_health?: string;
   delivery_recovery?: { pending_conversations: number; retry_at_ms: number; retry_attempts: number };
+  receive_health?: { status: "normal" | "recovering" | "connecting" | "blocked"; pending_room_count?: number; error_code?: string };
+  startup_error?: { code: string; message: string };
 }
 
 export function Channels() {
@@ -39,12 +42,12 @@ export function Channels() {
 
   const lifecycle = async (channel: Channel, action: "start" | "stop" | "restart") => {
     setInflight(`${channel.name}:${action}`);
-    const ok = await runMutation(
+    await runMutation(
       () => apiFetch(`/channels/${channel.name}/${action}`, { method: "POST" }),
       { success: t(`actionSuccess.${action}`), error: t(`actionFailed.${action}`) },
     );
     setInflight(null);
-    if (ok) refetch();
+    void refetch();
   };
 
   const toggleEnabled = async (channel: Channel) => {
@@ -68,8 +71,6 @@ export function Channels() {
 
   return (
     <div className="space-y-3">
-      {/* running 状态会随通道重连/掉线变化,但后端没有 channels 频道推送,页面此前
-          只在挂载时取一次 —— 一个已经掉线的通道会一直显示“在线”。 */}
       <div className="flex justify-between items-center">
         <h1 className="text-lg font-bold">{t("title")}</h1>
         <button
@@ -92,9 +93,17 @@ export function Channels() {
           <div className="space-y-2">
             {d.channels.map((ch) => {
               const deliveryBlocked = ch.running && !!ch.delivery_health && ch.delivery_health !== "ready";
+              const recovering = ch.running && ch.receive_health?.status === "recovering";
+              const connecting = ch.running && ch.receive_health?.status === "connecting";
+              const receiveBlocked = ch.receive_health?.status === "blocked";
+              const startupError = ch.startup_error ?? (receiveBlocked ? {
+                code: ch.receive_health?.error_code ?? "lifecycle_failed", message: t("startupError.lifecycle_failed"),
+              } : null);
+              const attention = deliveryBlocked || recovering || connecting || !!startupError;
+              const state = deliveryBlocked ? "deliveryPending" : recovering ? "receiveRecovering" : connecting ? "connecting" : ch.running ? "running" : "stopped";
               return (
                 <div key={ch.name} className="bg-white border rounded-lg p-4 flex items-center gap-4">
-                  <span aria-hidden="true" className={`w-3 h-3 shrink-0 rounded-full ${deliveryBlocked ? "bg-yellow-400" : ch.running ? "bg-green-500" : ch.enabled ? "bg-yellow-400" : "bg-gray-300"}`} />
+                  <span aria-hidden="true" className={`w-3 h-3 shrink-0 rounded-full ${attention ? "bg-yellow-400" : ch.running ? "bg-green-500" : ch.enabled ? "bg-yellow-400" : "bg-gray-300"}`} />
                   <div className="flex-1">
                     <div className="font-medium text-sm">{ch.name}</div>
                     {ch.restart_required && <div className="text-xs text-amber-700">{t("savedPending")}</div>}
@@ -102,6 +111,14 @@ export function Channels() {
                     {ch.running && ch.delivery_health && <p className={`text-xs mt-1 ${ch.delivery_health === "ready" ? "text-gray-500" : "text-amber-700"}`}>
                       {t(`deliveryHealth.${ch.delivery_health}`, { defaultValue: t("deliveryPending") })}
                       {ch.delivery_health === "cooling_down" && ch.delivery_recovery?.retry_at_ms ? ` · ${t("delivery.retryAt", { time: dateTime(ch.delivery_recovery.retry_at_ms) })}` : ""}
+                    </p>}
+                    {recovering && <p className="text-xs mt-1 text-amber-800">
+                      {t("recoveringRooms", { count: ch.receive_health?.pending_room_count ?? 0 })}
+                    </p>}
+                    {connecting && <p className="text-xs mt-1 text-amber-800">{t("connectingHint")}</p>}
+                    {startupError && !ch.running && <p className="text-xs mt-1 text-amber-800">
+                      {t(`startupError.${startupError.code}`, { defaultValue: startupError.message })}
+                      {canWrite && <> <Link className="underline" to="/config">{t("openConfig")}</Link></>}
                     </p>}
                     <div className="text-xs text-gray-500 flex gap-3">
                       <span>{ch.enabled ? t("common:enabled") : t("common:disabled")}</span>
@@ -111,8 +128,8 @@ export function Channels() {
                       )}
                     </div>
                   </div>
-                  <span role="status" className={`text-xs px-2 py-0.5 rounded ${deliveryBlocked ? "bg-yellow-100 text-yellow-700" : ch.running ? "bg-green-100 text-green-700" : ch.enabled ? "bg-yellow-100 text-yellow-700" : "bg-gray-100 text-gray-500"}`}>
-                    {deliveryBlocked ? t("deliveryPending") : ch.running ? t("common:online") : ch.enabled ? t("notConnected") : t("common:offline")}
+                  <span role="status" className={`text-xs px-2 py-0.5 rounded ${attention || (!ch.running && ch.enabled) ? "bg-yellow-100 text-yellow-700" : ch.running ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-500"}`}>
+                    {t(state)}
                   </span>
                   <div className="flex items-center gap-1">
                     {ch.running && <button onClick={() => lifecycle(ch, "stop")}

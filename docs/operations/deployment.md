@@ -151,7 +151,7 @@ curl --fail-with-body http://127.0.0.1:58123/api/v1/message \
 
 前台通过 SIGTERM 正常关闭后，再按[后台服务](background-service.md)安装用户级 systemd 服务。服务进程的环境变量与SSH shell不同，应给服务用户配置受保护的环境文件或服务环境；配置文件继续使用明确绝对路径。重复工作区 Runtime 或端口冲突退出非零。停止/启用失败不会再打印假成功。
 
-服务进程与浏览器流程已在 macOS 隔离环境验证，Linux 包安装与进程检查由 CI 覆盖。Docker 配置作为部署示例提供，尚不具有对应容器环境的完整验收记录。验证范围见[服务端评审](../reviews/server-review-and-remediation.md)。
+服务进程与浏览器流程已在 macOS 隔离环境验证，Linux 包安装与进程检查由 CI 覆盖。Docker 配置作为部署示例提供，上线前请在目标容器环境验证启动、就绪和正常停止。
 
 ## 技能执行与联网能力验收 { #skills-runtime-verification }
 

@@ -42,10 +42,7 @@ channels:
 2. 点击 **New Application**，输入应用名称。
 3. 进入左侧 **Bot** 页面，点击 **Add Bot**。
 4. 点击 **Reset Token** 获取 Bot Token。
-5. 在 Bot 设置页面，启用以下 **Privileged Gateway Intents**：
-   - `GUILDS`
-   - `GUILD_MESSAGES`
-   - `MESSAGE_CONTENT`（必须，否则无法读取消息内容）
+5. 在 Bot 设置页面，启用 **Message Content Intent**。通道在连接时订阅 `GUILDS`、`GUILD_MESSAGES` 和 `DIRECT_MESSAGES`。
 
 !!! warning
     `MESSAGE_CONTENT` Intent 是特权 Intent。Bot 加入超过 100 个服务器时，需要向 Discord 申请验证。小规模使用直接在 Portal 开启即可。
@@ -83,9 +80,9 @@ Bot 启动时通过 Gateway 建立 WebSocket 连接，接收事件推送。连�
 1. 发送 `IDENTIFY` 携带 Token 和 Intents。
 2. 接收 `READY` 事件，获取 `session_id` 和 `resume_gateway_url`。
 3. 按 `heartbeat_interval` 定时发送心跳。
-4. 断线后使用 `RESUME` 恢复，避免消息丢失。
+4. 会话仍可恢复时，通过 `RESUME` 继续接收消息。Runtime 从上一个已接纳的事件序号恢复，以便 Discord 重投尚未接纳的消息。
 
-收到 `INVALID SESSION`（op 9）时，通道清空已保存的 `session_id` 并关闭连接；由于 `session_id` 已失效，重连时自动走 `IDENTIFY` 而非 `RESUME`。`RECONNECT`（op 7）则保留 `session_id`，重连后继续用 `RESUME` 恢复。
+收到 `RECONNECT`（op 7）或标记为可恢复的 `INVALID SESSION`（op 9）时，通道保留会话 ID 并尝试 `RESUME`。连接恢复地址时遇到临时故障，下一次尝试仍使用保存的会话和序号。Discord 明确判定会话或序号失效时，通道会重新发送 `IDENTIFY`。
 
 ---
 

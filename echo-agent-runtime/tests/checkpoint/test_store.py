@@ -171,6 +171,83 @@ async def test_restore_handles_unicode_filename(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_restore_handles_brackets_in_filename(tmp_path: Path):
+    store = ShadowGitStore(tmp_path / "store")
+    await store.ensure_initialized()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    draft = ws / "提交稿 [1].md"
+    other = ws / "提交稿 1.md"
+    other.write_text("original")
+    draft.write_text("first draft")
+    await store.take_snapshot(ws, "initial files")
+    draft.write_text("second draft")
+    snapshot = await store.take_snapshot(ws, "second draft")
+    draft.write_text("changes since snapshot")
+    other.write_text("unrelated progress")
+
+    assert await store.restore(ws, snapshot) == [draft.name]
+    assert draft.read_text() == "second draft"
+    assert other.read_text() == "unrelated progress"
+
+
+@pytest.mark.asyncio
+async def test_restore_file_and_directory_transitions(tmp_path: Path):
+    store = ShadowGitStore(tmp_path / "store")
+    await store.ensure_initialized()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    draft = ws / "draft"
+    draft.write_text("file on disk")
+    await store.take_snapshot(ws, "file")
+
+    draft.unlink()
+    child = draft / "notes" / "chapter.md"
+    child.parent.mkdir(parents=True)
+    child.write_text("notes at snapshot")
+    directory_snapshot = await store.take_snapshot(ws, "directory")
+
+    child.unlink()
+    child.parent.rmdir()
+    draft.rmdir()
+    draft.write_text("updated file")
+    file_snapshot = await store.take_snapshot(ws, "file again")
+    assert set(await store.restore(ws, directory_snapshot)) == {"draft", "draft/notes/chapter.md"}
+    assert child.read_text() == "notes at snapshot"
+    assert set(await store.restore(ws, file_snapshot)) == {"draft", "draft/notes/chapter.md"}
+    assert draft.read_text() == "updated file"
+    assert set(await store.restore(ws, file_snapshot)) == {"draft", "draft/notes/chapter.md"}
+    assert draft.read_text() == "updated file"
+
+
+@pytest.mark.asyncio
+async def test_restore_does_not_remove_unrelated_files_in_replaced_directory(tmp_path: Path):
+    store = ShadowGitStore(tmp_path / "store")
+    await store.ensure_initialized()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    draft = ws / "draft"
+    draft.mkdir()
+    original = draft / "chapter.md"
+    original.write_text("original chapter")
+    await store.take_snapshot(ws, "directory")
+    original.unlink()
+    draft.rmdir()
+    draft.write_text("new draft")
+    file_snapshot = await store.take_snapshot(ws, "file")
+
+    draft.unlink()
+    draft.mkdir()
+    original.write_text("updated chapter")
+    unrelated = draft / "reference.md"
+    unrelated.write_text("keep unrelated notes")
+    with pytest.raises(ValueError, match=r"unrelated path 'draft/reference.md'"):
+        await store.restore(ws, file_snapshot)
+    assert original.read_text() == "updated chapter"
+    assert unrelated.read_text() == "keep unrelated notes"
+
+
+@pytest.mark.asyncio
 async def test_prune_keeps_only_max_snapshots(tmp_path: Path):
     store = ShadowGitStore(tmp_path / "store")
     await store.ensure_initialized()
@@ -232,6 +309,32 @@ async def test_restore_with_deleted_file(tmp_path: Path):
     # db.wal was deleted in s2 -> restore removes it from the work tree
     assert not (ws / "db.wal").exists()
     assert set(restored) == {"a.txt", "db.wal"}
+
+
+@pytest.mark.asyncio
+async def test_restore_reports_failed_file_removal(tmp_path: Path, monkeypatch):
+    store = ShadowGitStore(tmp_path / "store")
+    await store.ensure_initialized()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    draft = ws / "draft.md"
+    draft.write_text("initial draft")
+    await store.take_snapshot(ws, "before deletion")
+    draft.unlink()
+    snapshot = await store.take_snapshot(ws, "deleted draft")
+    draft.write_text("later draft")
+
+    unlink = Path.unlink
+
+    def blocked_unlink(path, *args, **kwargs):
+        if path == draft:
+            raise PermissionError("test removal denied")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", blocked_unlink)
+    with pytest.raises(ValueError, match=r"draft\.md.*test removal denied"):
+        await store.restore(ws, snapshot)
+    assert draft.read_text() == "later draft"
 
 
 @pytest.mark.asyncio

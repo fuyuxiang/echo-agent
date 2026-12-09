@@ -91,11 +91,17 @@ async def test_slow_subscriber_does_not_block_healthy_clients(monkeypatch):
         def __init__(self, *, slow=False):
             self.slow = slow
             self.messages = []
+            self.closed = False
+            self.close_code = None
 
         async def send_str(self, message):
             if self.slow:
                 await asyncio.sleep(10)
             self.messages.append(message)
+
+        async def close(self, *, code, drain):
+            self.closed = True
+            self.close_code = code
 
     monkeypatch.setattr(ws_dashboard, "_BROADCAST_SEND_TIMEOUT_SECONDS", 0.02)
     hub = DashboardWebSocket(MagicMock())
@@ -112,6 +118,7 @@ async def test_slow_subscriber_does_not_block_healthy_clients(monkeypatch):
     assert len(fast_socket.messages) == 1
     assert "fast" in hub._clients
     assert "slow" not in hub._clients
+    assert slow_socket.close_code == aiohttp.WSCloseCode.TRY_AGAIN_LATER
 
 
 @pytest.mark.asyncio

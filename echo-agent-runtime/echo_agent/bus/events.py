@@ -305,6 +305,18 @@ class OutboundEvent:
         if inbound_event_id:
             self.metadata["_inbound_event_id"] = inbound_event_id
             self.metadata["_tool_delivery"] = True
+        if self.channel == "whatsapp":
+            from echo_agent.channels.targets import whatsapp_target
+
+            chat_id, explicit_group = whatsapp_target(self.chat_id)
+            same_group = (
+                getattr(ctx, "channel", None) == self.channel
+                and getattr(ctx, "chat_id", None) == chat_id
+                and getattr(ctx, "is_group", False)
+            )
+            if explicit_group or same_group:
+                self.chat_id = chat_id
+                self.metadata["conversation_type"] = "group"
         return self
 
     @classmethod

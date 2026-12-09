@@ -76,6 +76,20 @@ async def test_list_documents_returns_nested_relative_paths(client_factory):
 
 
 @pytest.mark.asyncio
+async def test_upload_staging_files_are_private_to_the_upload(client_factory, index):
+    staging = index.docs_dir / ".upload-in-progress"
+    staging.mkdir()
+    (staging / "draft.md").write_text("uncommitted kumquat", encoding="utf-8")
+    assert index.rebuild()["documents"] == 2
+    assert not index.search("kumquat")
+    async with client_factory() as client:
+        result = await (await client.get("/api/v1/knowledge/documents")).json()
+        assert all(document["index_state"] == "indexed" for document in result["documents"])
+        assert len(result["documents"]) == 2
+        response = await client.delete("/api/v1/knowledge/documents/.upload-in-progress/draft.md")
+        assert response.status == 400
+    assert (staging / "draft.md").exists()
+@pytest.mark.asyncio
 async def test_delete_nested_document(client_factory, index):
     """The path the list endpoint hands out must be deletable as-is.
 

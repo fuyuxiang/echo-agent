@@ -83,4 +83,4 @@ The Gemini extra now uses `google-genai>=2.32,<3`, verified with the real SDK an
 
 FastEmbed is the bundled `0.9.0+echo.1` compatibility copy, with source/hash/license recorded in its VENDOR.md; the existing Pillow 13 compatibility patch is preserved. PyMuPDF is temporarily `<2` after reproducing the 2.0 release metadata mismatch. cryptography is a core dependency for default credential encryption; regex supplies bounded matching.
 
-MCP supports the implemented legacy revisions 2024-11-05, 2025-03-26, and 2025-06-18; the stateless 2026-07-28 model is not implemented. A2A remains an inbound legacy tasks/send/get/cancel subset, without a claim of A2A 1.x conformance. See the [server review](../reviews/server-review-and-remediation.md) for evidence and upgrade decisions.
+MCP supports the implemented legacy revisions 2024-11-05, 2025-03-26, and 2025-06-18; the stateless 2026-07-28 model is not implemented. A2A remains an inbound legacy tasks/send/get/cancel subset, without a claim of A2A 1.x conformance. For rollback and validation steps, see [Upgrade and migrations](../operations/upgrade-migrations.en.md).

@@ -468,6 +468,7 @@ class AppRuntime:
         self._gateway: Any = None
         self._started = False
         self._closed = False
+        self._lifecycle_lock = asyncio.Lock()
         self._stop_task: asyncio.Task | None = None
         self._instance_lock: Any = getattr(ctx, "instance_lock", None)
 
@@ -483,9 +484,16 @@ class AppRuntime:
         The workspace single-instance lock is acquired in ``bootstrap`` (before
         SQLite is opened), not here — this runtime only owns releasing it on
         ``stop()`` via ``ctx.instance_lock``."""
+        async with self._lifecycle_lock:
+            if self._stop_task is not None or self._closed:
+                raise RuntimeError("Runtime is stopping or closed")
+            if self._started:
+                return True
+            self._started = await self._start_components()
+            return self._started
+
+    async def _start_components(self) -> bool:
         ctx = self._ctx
-        self._instance_lock = ctx.instance_lock
-        self._started = True
         await ctx.bus.start()
         await ctx.agent.start()
         await ctx.channels.start_all()
@@ -571,6 +579,10 @@ class AppRuntime:
             raise deferred
 
     async def _stop_components(self) -> None:
+        async with self._lifecycle_lock:
+            await self._close_components()
+
+    async def _close_components(self) -> None:
         if self._closed:
             return
         self._closed = True

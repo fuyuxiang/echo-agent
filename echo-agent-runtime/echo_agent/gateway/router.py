@@ -16,7 +16,18 @@ class DeliveryRouter:
     def __init__(self, bus: MessageBus):
         self._bus = bus
         self._rules: list[tuple[Callable[[OutboundEvent], bool], str, str]] = []
-        bus.subscribe_outbound_global(self._on_outbound)
+        self._subscribed = False
+        self.subscribe()
+
+    def subscribe(self) -> None:
+        if not self._subscribed:
+            self._bus.subscribe_outbound_global(self._on_outbound)
+            self._subscribed = True
+
+    def unsubscribe(self) -> None:
+        if self._subscribed:
+            self._bus.unsubscribe_outbound_global(self._on_outbound)
+            self._subscribed = False
 
     def add_rule(
         self,

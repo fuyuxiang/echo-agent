@@ -81,6 +81,17 @@ def test_model_identity_defaults_model_name():
     assert _embed_model_identity(_Concrete(), None) == "_concrete:default"
 
 
+def test_model_identity_tracks_deployment_without_storing_credentials():
+    provider = _Concrete()
+    provider.embedding_endpoint = "https://user:secret@EMBED.example/v1/tenant-a/?api_key=old"
+    first = _embed_model_identity(provider, "embedding-alias")
+    provider.embedding_endpoint = "https://embed.example/v1/tenant-a?api_key=new"
+    assert _embed_model_identity(_Wrapper(provider), "embedding-alias") == first
+    provider.embedding_endpoint = "https://embed.example/v1/tenant-b"
+    assert _embed_model_identity(provider, "embedding-alias") != first
+    assert "secret" not in first and "embed.example" not in first
+
+
 def test_model_identity_handles_self_cycle():
     # _inner 指向自身时不应死循环。
     obj = _Concrete()

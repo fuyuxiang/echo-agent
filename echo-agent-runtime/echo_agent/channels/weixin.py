@@ -25,7 +25,7 @@ from loguru import logger
 
 from echo_agent.bus.events import ContentType, OutboundEvent
 from echo_agent.bus.queue import MessageBus
-from echo_agent.channels.base import BaseChannel, DeliveryRecoverySummary, SendResult
+from echo_agent.channels.base import BaseChannel, ChannelStartupError, DeliveryRecoverySummary, SendResult
 from echo_agent.channels.weixin_recovery import WeixinDeliveryRecovery
 from echo_agent.config.schema import WeixinChannelConfig
 from echo_agent.media.silk import encode_to_silk
@@ -607,8 +607,10 @@ class WeixinChannel(BaseChannel):
 
     async def start(self) -> None:
         if not self._token or not self._account_id:
-            logger.error("weixin: account_id and token are required")
-            return
+            raise ChannelStartupError(
+                "weixin_login_required",
+                "Complete Weixin QR login or set account_id and token, then start the channel again.",
+            )
         self._poll_session = aiohttp.ClientSession(trust_env=True)
         self._send_session = aiohttp.ClientSession(trust_env=True)
         self._token_store.restore(self._account_id)

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from aiohttp import web
 from loguru import logger
+
+from echo_agent.channels.manager import describe_channel_failure
 
 if TYPE_CHECKING:
     from echo_agent.gateway.server import GatewayServer
@@ -12,6 +15,7 @@ if TYPE_CHECKING:
 class ChannelsAPI:
     def __init__(self, server: GatewayServer):
         self._server = server
+        self._lifecycle_locks: dict[str, asyncio.Lock] = {}
 
     def _guard(self, request: web.Request, action: str) -> web.Response | None:
         return self._server._require_api_token(request, action=action)
@@ -42,6 +46,27 @@ class ChannelsAPI:
                 # Do not echo adapter errors, which may contain credentials.
                 logger.warning("Could not read {} for channel {}", method, name)
         return status
+
+    @staticmethod
+    def _receive_status(adapter, name: str) -> dict:
+        try:
+            report = getattr(adapter, "receive_health", None)
+            value = report() if callable(report) else None
+            if isinstance(value, dict):
+                status = value.get("status")
+                count = value.get("pending_room_count")
+                if status in ("normal", "recovering") and type(count) is int and 0 <= count <= 2**53 - 1:
+                    return {"receive_health": {"status": status, "pending_room_count": count}}
+                if name == "telegram" and status in ("normal", "connecting", "blocked"):
+                    data = {"status": status}
+                    code = value.get("error_code")
+                    if code in ("telegram_webhook_conflict", "telegram_startup_rejected",
+                                "telegram_migration_offset_unavailable"):
+                        data["error_code"] = code
+                    return {"receive_health": data}
+        except Exception:
+            logger.warning("Could not read receive health for channel {}", name)
+        return {}
 
     async def list_channels(self, request: web.Request) -> web.Response:
         guard = self._guard(request, "channels_list")
@@ -100,7 +125,12 @@ class ChannelsAPI:
             }
             adapter = manager.get_channel(name)
             entry.update(self._delivery_status(adapter, name))
+            entry.update(self._receive_status(adapter, name))
             if enabled:
+                startup_failure = getattr(manager, "startup_failure", None)
+                failure = startup_failure(name) if callable(startup_failure) else None
+                if isinstance(failure, tuple):
+                    entry["startup_error"] = {"code": failure[0], "message": failure[1]}
                 allow_from = getattr(ch_cfg, "allow_from", None)
                 if isinstance(allow_from, (list, tuple)) and allow_from:
                     entry["allow_from_count"] = len(allow_from)
@@ -131,35 +161,40 @@ class ChannelsAPI:
                 status=409,
             )
         manager = self._server.channel_manager
-        if getattr(manager.config, name, None) is None:
+        channel_config = getattr(manager.config, name, None)
+        if not isinstance(getattr(channel_config, "enabled", None), bool):
             return web.json_response({"error": f"unknown channel '{name}'"}, status=404)
-        try:
-            # Start/restart/stop is the explicit live activation boundary. A
-            # generic config save must not silently reconfigure other runtime
-            # modules, but the channel page promises immediate lifecycle control.
-            from echo_agent.config.schema import Config
-            from echo_agent.gateway.api.config import ConfigAPI
 
-            config = getattr(self._server._agent_loop, "config", None)
-            if isinstance(config, Config) and action != "stop":
-                try:
-                    saved, _ = ConfigAPI(self._server)._saved_config(config)
-                except (OSError, ValueError):
-                    return web.json_response(
-                        {"error": "saved configuration is invalid; correct it before changing channel lifecycle"}, status=409,
-                    )
-                updated = getattr(saved.channels, name)
-                existing = manager.get_channel(name)
-                if (action == "start" and existing is not None and existing.is_running
-                        and getattr(manager.config, name) != updated):
-                    return web.json_response(
-                        {"error": "channel is running with different settings; restart it to apply the saved configuration"},
-                        status=409,
-                    )
-                setattr(manager.config, name, updated)
-            if action == "start":
-                channel = await manager.start_channel(name)
-            elif action == "stop":
+        async with self._lifecycle_locks.setdefault(name, asyncio.Lock()):
+            return await self._apply_lifecycle(name, action)
+
+    async def _apply_lifecycle(self, name: str, action: str) -> web.Response:
+        from echo_agent.config.schema import Config
+        from echo_agent.gateway.api.config import ConfigAPI
+
+        manager = self._server.channel_manager
+        config = getattr(self._server._agent_loop, "config", None)
+        previous = getattr(manager.config, name)
+        updated = previous
+        if isinstance(config, Config) and action != "stop":
+            try:
+                saved, _ = ConfigAPI(self._server)._saved_config(config)
+            except (OSError, ValueError):
+                return web.json_response(
+                    {"error": "saved configuration is invalid; correct it before changing channel lifecycle"}, status=409,
+                )
+            updated = getattr(saved.channels, name)
+            existing = manager.get_channel(name)
+            if action == "start" and existing is not None and existing.is_running and previous != updated:
+                return web.json_response(
+                    {"error": "channel is running with different settings; restart it to apply the saved configuration"},
+                    status=409,
+                )
+        if action != "stop" and not updated.enabled:
+            return web.json_response({"error": f"channel '{name}' is disabled"}, status=409)
+
+        try:
+            if action == "stop":
                 await manager.stop_channel(name)
                 channel = manager.get_channel(name)
                 # Stopping never depends on valid replacement settings. When
@@ -174,15 +209,26 @@ class ChannelsAPI:
                         pass
                     else:
                         getattr(manager.config, name).enabled = getattr(saved.channels, name).enabled
-            elif action == "restart":
-                channel = await manager.restart_channel(name)
             else:
-                return web.json_response({"error": "unknown lifecycle action"}, status=404)
-        except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=409)
+                setattr(manager.config, name, updated)
+                try:
+                    if action == "restart":
+                        channel = await manager.restart_channel(name)
+                    else:
+                        channel = await manager.start_channel(name)
+                    if not channel.is_running:
+                        await manager.stop_channel(name)
+                        raise RuntimeError("adapter did not start")
+                except BaseException:
+                    active = manager.get_channel(name)
+                    if active is None or not active.is_running:
+                        setattr(manager.config, name, previous)
+                    raise
         except Exception as exc:
+            code, message = describe_channel_failure(exc, action)
+            logger.warning("Channel {} {} failed ({}, {}): {}", name, action, code, type(exc).__name__, message)
             return web.json_response(
-                {"error": f"channel {action} failed: {exc}"},
+                {"error": message, "error_code": code},
                 status=502,
             )
         return web.json_response(

@@ -123,6 +123,7 @@ def build_worker_tool_executor(
             # turn's context rather than a blank one.
             channel=parent_ctx.channel if parent_ctx else "",
             chat_id=parent_ctx.chat_id if parent_ctx else "",
+            is_group=parent_ctx.is_group if parent_ctx else False,
             unattended=bool(parent_ctx.unattended) if parent_ctx else False,
             cron_authorized=bool(parent_ctx.cron_authorized) if parent_ctx else False,
             # Preserve the originating user turn through worker isolation.

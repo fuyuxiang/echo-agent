@@ -81,11 +81,15 @@ curl -X POST http://127.0.0.1:58123/api/v1/message \
   -d '{"platform":"api","user_id":"u1","chat_id":"c1","text":"生成周报"}'
 ```
 
+也可用 `media_urls` 提交附件。如果没有正文，且所有附件均未能下载，接口返回 422，不执行回合。附件恢复可访问后，可用同一个幂等键重试。
+
 错误响应通常为 `{"error": "..."}`，实际字段和状态码由具体端点决定。`GET {api_prefix}/health`（默认 `/api/v1/health`）根据健康状态返回 200 或 503。
 
 `GET {api_prefix}/ready` 无需令牌，只有 Gateway、消息总线、Agent、SQLite 连接、非 Stub 模型配置及必需 Runtime 依赖均已就绪时返回 200；否则为 503，`checks` 给出各项结果。`provider_remote_verified: false` 表示未进行远程调用探活；200 不保证模型凭据、配额或上游网络可用。没有模型时可继续打开配置界面，`/health` 的存活状态不代表能完成真实任务。
 
-`GET /config` 返回脱敏后的保存配置，`_meta.running` 是运行值，`_meta.pending_paths` 与 `_meta.restart_required` 描述两者差异。`PATCH /config` 仅原子保存经过校验的非敏感叶字段，不原地更改 Runtime；嵌套对象按叶合并并递归校验。通道的显式 start/stop/restart 会加载该通道的保存配置。配置加载仍遵循环境变量优先级。
+`GET /config` 返回脱敏后的保存配置，`_meta.running` 是运行值，`_meta.pending_paths` 与 `_meta.restart_required` 描述两者差异。`PATCH /config` 仅原子保存经过校验的非敏感叶字段，不原地更改 Runtime；嵌套对象按叶合并并递归校验。`start` 和 `restart` 会尝试应用该通道的保存配置，启动失败返回 502。保存的更改仍可用于下次尝试。`stop` 可在保存配置损坏时执行。通道的 `running` 表示适配器运行状态。配置加载仍遵循环境变量优先级。
+
+通道操作的 502 响应包含脱敏的 `error` 和稳定的 `error_code`。`GET /channels` 可显示最近一次启动失败的 `startup_error`，以及支持该能力的适配器通过 `receive_health` 提供的连接或补收进度。
 
 `POST /cron/{id}/trigger` 对不存在任务返回 404；暂停、禁用、终态、已有执行、并发容量已满或执行锁冲突返回可诊断的 409，避免把尚在执行误报成任务不存在。
 

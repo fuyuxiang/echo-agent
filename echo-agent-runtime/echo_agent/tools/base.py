@@ -102,6 +102,7 @@ class ToolExecutionContext:
     # Per-turn progress state. Tools may record a milestone; the heartbeat alone
     # decides whether and how to send it to the user.
     activity: Any = None
+    is_group: bool = False
 
 
 def build_idempotency_key(trace_id: str, tool_name: str, index: int, params: Mapping[str, Any]) -> str:

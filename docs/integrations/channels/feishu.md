@@ -18,6 +18,7 @@
 channels:
   feishu:
     enabled: true
+    api_region: feishu           # feishu | lark
     app_id: "cli_a1b2c3d4e5f6g7h8"
     app_secret: "your-app-secret-here"
     verification_token: "your-verification-token"
@@ -31,6 +32,7 @@ channels:
 
 | 字段 | 必填 | 默认值 | 说明 |
 |------|------|--------|------|
+| `api_region` | 否 | `feishu` | 中国版飞书使用 `feishu`（`open.feishu.cn`），国际版 Lark 使用 `lark`（`open.larksuite.com`） |
 | `app_id` | 是 | — | 应用 App ID |
 | `app_secret` | 是 | — | 应用 App Secret |
 | `verification_token` | 是 | — | 事件订阅验证 Token |
@@ -208,7 +210,7 @@ POST https://open.feishu.cn/open-apis/im/v1/messages/{message_id}/reply
     1. 确认服务已启动且回调端口可被公网访问
     2. 检查响应格式是否正确（需返回 JSON 格式的 challenge 值）
     3. 确认 Content-Type 为 `application/json`
-    4. 检查是否配置了 `encryption_key` 但未实现解密逻辑
+    4. 检查 `encryption_key` 是否与事件订阅设置一致，并确认反向代理完整转发签名头与原始请求体
 
 !!! question "Q: 收不到事件推送？"
     1. 确认已添加 `im.message.receive_v1` 事件订阅

@@ -14,6 +14,7 @@ from loguru import logger
 from echo_agent.bus.idempotency import (
     BoundedIdempotencyStore,
     CachedResponse,
+    IdempotencyEntry,
     IDEMPOTENCY_FINGERPRINT_METADATA,
     IDEMPOTENCY_NAMESPACE_METADATA,
     canonical_operation_fingerprint,
@@ -41,16 +42,20 @@ class WebhookChannel(BaseChannel):
         super().__init__(config, bus)
         self._app: web.Application | None = None
         self._runner: web.AppRunner | None = None
+        self._stopping = asyncio.Event()
         self._pending_responses: dict[str, asyncio.Future[CachedResponse]] = {}
+        self._duplicate_waiters: dict[str, int] = {}
         self._idempotency = BoundedIdempotencyStore(
             max_entries=2048, ttl_seconds=3600.0,
         )
 
     async def start(self) -> None:
+        self._stopping.clear()
         self._app = web.Application()
         self._app.router.add_post(self.config.path, self._handle_webhook)
         self._app.router.add_get("/health", self._handle_health)
-        self._runner = web.AppRunner(self._app)
+        self._app.on_shutdown.append(self._close_waiters)
+        self._runner = web.AppRunner(self._app, shutdown_timeout=4)
         await self._runner.setup()
         site = web.TCPSite(self._runner, self.config.host, self.config.port)
         await site.start()
@@ -60,32 +65,77 @@ class WebhookChannel(BaseChannel):
 
     async def stop(self) -> None:
         self._running = False
+        self._stopping.set()
         if self._runner:
             await self._runner.cleanup()
+            self._runner = None
+
+    async def _close_waiters(self, _app: web.Application) -> None:
+        self._stopping.set()
+        for event_id, future in self._pending_responses.items():
+            if not future.done():
+                future.set_result(self._stopped_response(event_id))
+
+    @staticmethod
+    def _stopped_response(event_id: str) -> CachedResponse:
+        return CachedResponse(
+            status=503, payload={"status": "response_unavailable", "event_id": event_id,
+                                 "error": "webhook listener stopped before a final reply"},
+        )
+
+    async def _wait_for_duplicate(self, entry: IdempotencyEntry, wait: bool) -> CachedResponse:
+        future = entry.future if wait else entry.admission_future
+        if future is None:
+            return CachedResponse(status=409, payload={"error": "outcome unavailable"})
+        stopping = asyncio.create_task(self._stopping.wait())
+        event_id = entry.event_id
+        if wait:
+            self._duplicate_waiters[event_id] = self._duplicate_waiters.get(event_id, 0) + 1
+        try:
+            done, _ = await asyncio.wait({future, stopping}, timeout=120, return_when=asyncio.FIRST_COMPLETED)
+            if future in done:
+                return future.result()
+            if stopping in done:
+                return self._stopped_response(event_id)
+            raise asyncio.TimeoutError
+        finally:
+            stopping.cancel()
+            if wait:
+                remaining = self._duplicate_waiters[event_id] - 1
+                if remaining:
+                    self._duplicate_waiters[event_id] = remaining
+                else:
+                    del self._duplicate_waiters[event_id]
 
     async def send(self, event: OutboundEvent) -> SendResult | None:
+        if event.channel != self.name:
+            return SendResult(success=False, error="Event belongs to another channel")
+        if event.message_kind == "approval_prompt":
+            return SendResult(success=False, error="Webhook cannot deliver an interactive approval prompt")
+        if event.metadata.get("_tool_delivery"):
+            return SendResult(success=False, error="Webhook cannot deliver an independent tool message")
         if not self.should_deliver(event):
             return SendResult(success=True, skipped=True)
-        is_terminal = event.is_final or event.message_kind == "final"
-        if not is_terminal:
-            # Heartbeats and approval prompts are delivered, but they do not
-            # end the synchronous HTTP request. Only the turn's final frame may
-            # consume its waiter and finalize the cached idempotency response.
-            return SendResult(success=True)
+        if not event.is_final:
+            return SendResult(success=True, skipped=True)
         correlation_id = str(event.metadata.get("_inbound_event_id") or event.reply_to_id or "")
         final_response = self._final_response(
             correlation_id, event.text, event.metadata,
         )
         future = self._pending_responses.pop(correlation_id, None)
-        if future and not future.done():
+        if future is not None and not future.done():
             future.set_result(final_response)
+        else:
+            future = None
+        delivered_to_duplicate = False
         if correlation_id:
-            await self._idempotency.complete_event(
+            completed = await self._idempotency.complete_event(
                 correlation_id,
                 status=final_response.status,
                 payload=final_response.payload,
             )
-        return SendResult(success=True)
+            delivered_to_duplicate = completed and bool(self._duplicate_waiters.get(correlation_id))
+        return SendResult(success=True, skipped=future is None and not delivered_to_duplicate)
 
     @staticmethod
     def _final_response(
@@ -263,14 +313,7 @@ class WebhookChannel(BaseChannel):
                 # Do not acknowledge a racing duplicate speculatively: the first
                 # handler may still fail its capacity check or inbound publish.
                 try:
-                    waiter = (
-                        self._idempotency.wait(claim.entry, timeout=120)
-                        if wait
-                        else self._idempotency.wait_admitted(
-                            claim.entry, timeout=120,
-                        )
-                    )
-                    cached = await waiter
+                    cached = await self._wait_for_duplicate(claim.entry, wait)
                     return web.json_response(cached.payload, status=cached.status)
                 except asyncio.TimeoutError:
                     return web.json_response(
@@ -399,6 +442,14 @@ class WebhookChannel(BaseChannel):
         publish_outcome_unknown = False
         pending_event_id = ""
         try:
+            if self._stopping.is_set():
+                stopped = self._stopped_response(event.event_id)
+                if durable_claimed:
+                    await self._release_durable_claim(event.event_id)
+                    durable_claimed = False
+                if claim is not None and claim.entry is not None:
+                    await self._idempotency.abort(claim.entry, status=stopped.status, payload=stopped.payload)
+                return web.json_response(stopped.payload, status=stopped.status)
             future: asyncio.Future[CachedResponse] | None = None
             if wait:
                 if len(self._pending_responses) >= self.config.max_pending:
@@ -468,9 +519,10 @@ class WebhookChannel(BaseChannel):
                         status=504,
                     )
                 if claim is not None and claim.entry is not None:
-                    await self._idempotency.complete(
-                        claim.entry, status=result.status, payload=result.payload,
-                    )
+                    if result.payload.get("status") == "response_unavailable":
+                        await self._idempotency.abort(claim.entry, status=result.status, payload=result.payload)
+                    else:
+                        await self._idempotency.complete(claim.entry, status=result.status, payload=result.payload)
                 return web.json_response(result.payload, status=result.status)
 
             return web.json_response(admission_payload)

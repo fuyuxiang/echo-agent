@@ -56,8 +56,7 @@ describe("Overview 页", () => {
     expect(metric("活跃会话")).toBe("4");
     expect(metric("CLI 客户端")).toBe("2");
     expect(metric("记忆条数")).toBe("42");
-    // 通道在线数由 running 统计,两个通道里只有一个在线。
-    expect(metric("通道在线")).toBe("1");
+    expect(metric("运行中通道")).toBe("1");
     expect(metric("运行中任务")).toBe("2");
   });
 

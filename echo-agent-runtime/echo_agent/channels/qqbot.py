@@ -160,10 +160,6 @@ class QQBotChannel(BaseChannel):
 
     async def stop(self) -> None:
         self._running = False
-        if self._heartbeat_task:
-            self._heartbeat_task.cancel()
-            await asyncio.gather(self._heartbeat_task, return_exceptions=True)
-            self._heartbeat_task = None
         if self._ws_task:
             self._ws_task.cancel()
             try:
@@ -172,6 +168,7 @@ class QQBotChannel(BaseChannel):
                 # stop() requested this websocket-loop cancellation and reaps it
                 # before closing the shared HTTP session.
                 pass
+        await self._stop_heartbeat()
         if self._msg_tasks:
             tasks = list(self._msg_tasks)
             for task in tasks:
@@ -613,6 +610,7 @@ class QQBotChannel(BaseChannel):
                 elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                     break
         finally:
+            await self._stop_heartbeat()
             if not self._ws.closed:
                 await self._ws.close()
 
@@ -640,9 +638,8 @@ class QQBotChannel(BaseChannel):
 
         if op == 10:  # HELLO
             self._heartbeat_interval = d.get("heartbeat_interval", 41250) / 1000 * 0.8
-            if self._heartbeat_task:
-                self._heartbeat_task.cancel()
-            self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
+            await self._stop_heartbeat()
+            self._heartbeat_ack_received = True
             if self._session_id and self._seq is not None:
                 await self._send_ws({"op": 6, "d": {
                     "token": f"QQBot {self._access_token}",
@@ -656,13 +653,12 @@ class QQBotChannel(BaseChannel):
                     "shard": [0, 1],
                     "properties": {"$os": "linux", "$browser": "echo-agent", "$device": "echo-agent"},
                 }})
+            self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         elif op == 0:  # DISPATCH
             if t == "READY":
                 self._session_id = d.get("session_id", "")
-                self._heartbeat_ack_received = True
                 logger.info("QQBot ready, session={}", self._session_id)
             elif t == "RESUMED":
-                self._heartbeat_ack_received = True
                 logger.info("QQBot session resumed")
             elif t in ("AT_MESSAGE_CREATE", "MESSAGE_CREATE", "GUILD_AT_MESSAGE_CREATE"):
                 if await self._on_channel_message(d) is False:
@@ -689,7 +685,9 @@ class QQBotChannel(BaseChannel):
             self._seq = None
             if self._ws and not self._ws.closed:
                 await self._ws.close()
-        elif op == 11:  # HEARTBEAT ACK
+        elif op == 1:  # Acknowledge a heartbeat sent by the server.
+            await self._send_ws({"op": 11})
+        elif op == 11:  # Acknowledge our outstanding heartbeat.
             self._heartbeat_ack_received = True
         if isinstance(s, int) and (self._seq is None or s > self._seq):
             self._seq = s
@@ -776,6 +774,12 @@ class QQBotChannel(BaseChannel):
         )
 
     # ── Heartbeat ────────────────────────────────────────────────────────────
+
+    async def _stop_heartbeat(self) -> None:
+        task, self._heartbeat_task = self._heartbeat_task, None
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def _heartbeat_loop(self) -> None:
         try:

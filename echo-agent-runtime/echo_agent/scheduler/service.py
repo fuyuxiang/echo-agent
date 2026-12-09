@@ -46,6 +46,7 @@ _EVENT_QUEUE_MAX = 256
 # connection can block a send until the OS buffer drains, which without a bound
 # would park the drain task indefinitely and stall every later event behind it.
 _EVENT_SEND_TIMEOUT = 5.0
+_IN_FLIGHT_RUN_STATUSES = {"queued", "dispatching", "running"}
 
 
 class TriggerKind(str, Enum):
@@ -60,6 +61,19 @@ class JobStatus(str, Enum):
     PAUSED = "paused"
     CANCELLED = "cancelled"
     COMPLETED = "completed"
+
+
+@dataclass
+class _DispatchAdmission:
+    is_current: Callable[[], bool]
+    guarded: bool = False
+    submitted: bool = False
+
+    def claim(self) -> bool:
+        if not self.is_current():
+            return False
+        self.submitted = True
+        return True
 
 
 @dataclass
@@ -94,6 +108,10 @@ class ScheduledJob:
     # jobs stored before this field existed read back as None by design, so an
     # upgrade downgrades them rather than grandfathering them in.
     authorization: JobAuthorization | None = None
+    # Active dispatches compare this in memory after saving their checkpoint.
+    # No dispatch coroutine survives a process restart.
+    _schedule_revision: int = field(default=0, init=False, repr=False, compare=False)
+    _admission: _DispatchAdmission | None = field(default=None, init=False, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -149,6 +167,18 @@ class ScheduledJob:
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def _may_have_submitted(job: ScheduledJob, run: dict[str, Any]) -> bool:
+    if run.get("submission_status") == "not_submitted":
+        return False
+    if run.get("status") in _IN_FLIGHT_RUN_STATUSES or run.get("execution_status") or run.get("deliveries"):
+        return True
+    # Older reminder outboxes did not persist whether dispatch entered the handler.
+    # Recover their original identity unless cancellation shows it cannot recover.
+    return (job.payload.get("delivery_mode") == "reminder" and not run.get("delivery_cancelled")
+            and run.get("status") in {"interrupted", "error", "completed", "incomplete",
+                                      "delivery_pending", "delivery_recovered"})
 
 
 def _compute_next_run(job: ScheduledJob, now_ms: int) -> int | None:
@@ -421,26 +451,30 @@ class Scheduler:
         self._concurrency_sem = asyncio.Semaphore(self._max_concurrent)
         now = _now_ms()
         for job in self._jobs.values():
+            once_may_have_run = job.trigger == TriggerKind.ONCE and any(
+                (run.get("scheduled_at_ms") == job.at_ms
+                 or ("scheduled_at_ms" not in run and job.active_run_id and run.get("run_id") == job.active_run_id))
+                and _may_have_submitted(job, run)
+                for run in job.run_history
+            )
             # Enqueued work is in-memory bus state, not a durable executable
             # queue. After a process restart its side effects are unknown: mark
             # that occurrence interrupted and never silently replay it.
             for run in job.run_history:
-                if run.get("status") in {"queued", "dispatching", "running"}:
+                if run.get("status") in _IN_FLIGHT_RUN_STATUSES:
                     run.update(status="interrupted", error="Runtime restarted before run completion; inspect side effects before retrying",
                                completed_ts=now)
             if job.run_history and job.run_history[-1].get("status") == "interrupted":
                 job.last_status = "interrupted"
                 job.last_error = job.run_history[-1]["error"]
             job.active_run_id = ""
-            if not (job.enabled and job.status == JobStatus.ACTIVE):
-                continue
-            if (job.trigger == TriggerKind.ONCE and job.payload.get("delivery_mode") == "reminder"
-                    and any(run.get("scheduled_at_ms") == job.at_ms for run in job.run_history)):
-                # The durable reminder outbox resumes the ORIGINAL execution.
-                # Scheduling a second run here would create fresh delivery IDs
-                # and resend already-confirmed text/files after an abrupt kill.
+            if once_may_have_run and job.status == JobStatus.ACTIVE:
+                # The dispatch checkpoint can survive when the write that
+                # consumes the schedule does not. Submission is now uncertain.
                 job.status = JobStatus.COMPLETED
                 job.next_run_ms = None
+                continue
+            if not (job.enabled and job.status == JobStatus.ACTIVE):
                 continue
             if job.trigger == TriggerKind.ONCE and job.at_ms and job.at_ms <= now:
                 # Due during downtime — fire on the first tick instead of
@@ -569,6 +603,8 @@ class Scheduler:
 
         reschedule = False
         previous_content = (deepcopy(job.payload), job.trigger, job.at_ms, job.cron_expr, job.timezone)
+        was_enabled = job.enabled
+        previous_authorization = job.authorization
         if job.active_run_id and (payload is not None or cron_expr is not None or trigger is not None or at_ms is not None):
             raise ValueError("Cannot update a running scheduled task")
         for field_name, value in (("trigger", trigger), ("at_ms", at_ms), ("timezone", timezone),
@@ -600,6 +636,8 @@ class Scheduler:
         # Pausing or editing must also cancel an older pending delivery. Resuming
         # schedules future occurrences; it never resurrects cancelled outbox work.
         content_changed = previous_content != (job.payload, job.trigger, job.at_ms, job.cron_expr, job.timezone)
+        if reschedule or content_changed or job.enabled != was_enabled or job.authorization != previous_authorization:
+            job._schedule_revision += 1
         if not job.enabled or content_changed:
             for run in job.run_history:
                 if (run.get("reminder_payload") is not None
@@ -776,16 +814,18 @@ class Scheduler:
         try:
             if sem is not None:
                 async with sem:
-                    await self._execute_job(job)
+                    await self._execute_job(job, scheduled=True)
             else:
-                await self._execute_job(job)
+                await self._execute_job(job, scheduled=True)
         except Exception as e:
             logger.error("Tick dispatch for job {} crashed: {}", job.id, e)
         finally:
             self._inflight_jobs.discard(job.id)
 
-    async def _execute_job(self, job: ScheduledJob) -> bool:
-        if job.active_run_id:
+    async def _execute_job(self, job: ScheduledJob, *, scheduled: bool = False) -> bool:
+        if self._jobs.get(job.id) is not job or not job.enabled or job.status != JobStatus.ACTIVE or job.active_run_id:
+            return False
+        if scheduled and (not job.next_run_ms or _now_ms() < job.next_run_ms):
             return False
         # The enqueue handler returns before AgentLoop finishes. Count durable
         # active runs as well as the short dispatch semaphore, or a batch of
@@ -804,6 +844,8 @@ class Scheduler:
     async def _run_job(self, job: ScheduledJob) -> bool:
         if job.active_run_id:
             return False
+        registered_job = self._jobs.get(job.id)
+        schedule_revision = job._schedule_revision
         run_id = uuid.uuid4().hex
         job.active_run_id = run_id
         job.last_run_ms = _now_ms()
@@ -812,62 +854,84 @@ class Scheduler:
         job.last_error = ""
         run = {"run_id": run_id, "ts": job.last_run_ms, "status": "dispatching", "error": "",
                "run_count": job.run_count, "completed_ts": None}
+        if job.trigger == TriggerKind.ONCE or job.payload.get("delivery_mode") == "reminder":
+            run["scheduled_at_ms"] = job.at_ms
         if job.payload.get("delivery_mode") == "reminder":
             run["reminder_payload"] = deepcopy(job.payload)
-            run["scheduled_at_ms"] = job.at_ms
         job.run_history.append(run)
         if len(job.run_history) > 100:
             del job.run_history[:-100]
-        published = False
+        initial_status = job.status
+
+        def is_current() -> bool:
+            return (self._jobs.get(job.id) is registered_job and job.enabled
+                    and job.status == initial_status and job._schedule_revision == schedule_revision
+                    and job.active_run_id == run_id and run["status"] == "dispatching")
+
+        admission = _DispatchAdmission(is_current)
+        handler_started = consume_without_handler = False
         try:
             snapshot = replace(job, payload=deepcopy(job.payload), run_history=[], run_id=run_id)
+            snapshot._admission = admission
             # Persistence is part of dispatch, including its error/cancel path.
             # No callback can run before its execution identity is durable.
             await self._save_async()
-            if self._on_job:
+            if not is_current():
+                if run["status"] == "dispatching":
+                    run.update(status="skipped", error="Schedule was stopped or changed before submission")
+            elif self._on_job:
                 # The handler returns what actually happened. For bus-dispatched
                 # jobs this is "queued" — the event was accepted into the bus but
                 # the agent runs (and any delivery) asynchronously afterwards.
                 # Recording "success" here would be a false signal: it would only
                 # ever mean "enqueued", masking downstream execution/delivery
                 # failures. Honour the handler's own status instead.
-                published = True
+                handler_started = True
                 status = await self._on_job(snapshot)
                 if run["status"] == "dispatching":
                     run["status"] = status or "queued"
+                    if status == "skipped" and admission.guarded:
+                        run["error"] = "Schedule was stopped or changed before submission"
             else:
+                consume_without_handler = True
                 run["status"] = "skipped"
         except asyncio.CancelledError:
             if run["status"] == "dispatching":
-                run.update(status="interrupted", error=(
-                    "Dispatch interrupted; inspect side effects before retrying" if published
-                    else "Dispatch interrupted before publication; no work was submitted"
-                ))
+                run["status"] = "interrupted"
+                run["error"] = ("Dispatch interrupted; inspect side effects before retrying"
+                                if handler_started and (not admission.guarded or admission.submitted)
+                                else "Dispatch interrupted before publication; no work was submitted")
             raise
         except Exception as e:
             if run["status"] == "dispatching":
                 run.update(status="error", error=str(e))
             logger.error("Job {} failed: {}", job.id, e)
         finally:
-            if run["status"] not in {"queued", "dispatching", "running"}:
+            # A custom handler or reminder outbox can have acted after it starts.
+            # Native bus admission provides a precise result even on cancellation.
+            may_have_submitted = handler_started and (not admission.guarded or admission.submitted)
+            if not may_have_submitted:
+                run["submission_status"] = "not_submitted"
+            if run["status"] not in _IN_FLIGHT_RUN_STATUSES:
                 run["completed_ts"] = run["completed_ts"] or _now_ms()
                 if job.active_run_id == run_id:
                     job.active_run_id = ""
             job.last_status = run["status"]
             job.last_error = run["error"]
-            if published or run["status"] == "skipped":
+            if may_have_submitted or consume_without_handler:
                 # Once a handler may have submitted work, never replay a
                 # one-shot automatically, even when dispatch was cancelled.
                 if job.delete_after_run or job.trigger == TriggerKind.ONCE:
                     job.status = JobStatus.COMPLETED
+                    job.next_run_ms = None
                 else:
                     job.next_run_ms = _compute_next_run(job, _now_ms())
                     if job.next_run_ms is None:
                         job.status = JobStatus.COMPLETED
             elif run["status"] in {"error", "interrupted"}:
-                # No callback ran: keep an unfired one-shot retryable and back
-                # off persistence failures instead of retrying every tick.
-                job.next_run_ms = (_now_ms() + 5000 if job.trigger == TriggerKind.ONCE
+                # No work was submitted. Keep one-shots retryable and back off
+                # instead of repeatedly hitting the same failure on every tick.
+                job.next_run_ms = (max(job.next_run_ms or 0, _now_ms() + 5000) if job.trigger == TriggerKind.ONCE
                                    else _compute_next_run(job, _now_ms()))
             # Clear the in-memory slot even if persistence is still unavailable.
             # A dispatch error must retain its original diagnostic, rather than
@@ -877,7 +941,7 @@ class Scheduler:
             except OSError as error:
                 logger.error("Could not persist outcome for job {}: {}", job.id, error)
             await self._emit("cron_run", job)
-        return run["status"] not in {"error", "interrupted", "skipped"}
+        return run["status"] not in {"error", "interrupted", "skipped", "delivery_cancelled"}
 
     def _warn_unauthorized_jobs(self) -> None:
         """Name the jobs whose privileged work will be refused at fire time.

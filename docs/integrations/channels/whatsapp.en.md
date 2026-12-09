@@ -35,6 +35,10 @@ channels:
 | Realtime | ✅ |
 | Group chat | ✅ |
 
+Group chat requires Meta Cloud API Groups support on the business number. Group messages and replies use the group ID, while the sender allowlist checks the participant's number. By default, `group_policy: mention` requires `@` followed by the bot's full number, optionally with a leading `+`. A participant can answer their pending clarification in the same group or use an approval command without mentioning the bot. Set `group_policy: all` to accept all group messages from allowed senders. Each channel instance uses one `phoneNumberId`.
+
+Messages and scheduled tasks that target the current group keep its group route. For an explicit primary or backup target in another group, use `group:<group ID>`. Use a phone number for an individual recipient.
+
 ## Setup
 
 1. Create an app at [Meta for Developers](https://developers.facebook.com/)

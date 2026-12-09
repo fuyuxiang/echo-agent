@@ -99,10 +99,9 @@ The bot will automatically accept invitations (auto-join) when it starts.
 
 ### Sync Checkpoint Persistence
 
-The channel uses the `since` token from the Matrix `/sync` response as a checkpoint. This token is persisted to disk, ensuring:
+The channel persists the `next_batch` token returned by Matrix `/sync` and uses it to resume after a restart. Pending history is saved with the sync checkpoint. Incoming messages continue in other rooms when a backfill fails. The room being recovered continues in message order. The Dashboard shows the number of rooms being recovered.
 
-- Sync resumes from the last position after process restart, with no missed messages
-- No duplicate processing of already-seen events
+When the bot accepts an invitation, it starts processing messages after its own join event. History recovery can retrieve events the homeserver still retains and the bot has permission to view.
 
 ### Room Allowlist Isolation
 

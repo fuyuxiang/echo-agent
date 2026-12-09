@@ -47,6 +47,6 @@ headers = {"X-Signature": signature}
 
 ## 响应
 
-`wait: false` 时，消息成功入队返回 HTTP 200 和 `{"status":"accepted","event_id":"..."}`。`wait: true` 时，连接等待最终回复，成功返回 HTTP 200 和 `{"response":"...","event_id":"..."}`；等待超过 120 秒返回 504。处理失败时响应包含 `status`、`error`、`response`、`event_id`，HTTP 状态由回合结果决定。此通道不提供流式响应或异步回调；如需查看已接受消息的回合状态，可查询 Gateway 的 `GET /api/v1/turns/{event_id}`（需管理权限）。
+`wait: false` 时，消息成功入队返回 HTTP 200 和 `{"status":"accepted","event_id":"..."}`。`wait: true` 时，连接等待最终回复，成功返回 HTTP 200 和 `{"response":"...","event_id":"..."}`。等待超过 120 秒返回 504。监听器先停止时，已接纳请求返回 503 和 `response_unavailable`。回合未完成或处理失败时，响应包含 `status`、`error`、`response`、`event_id`。此通道仅通过当前请求提供最终回复，交互式审批和工具独立投递会报告投递失败。查询已接纳回合的状态，使用 Gateway 的 `GET /api/v1/turns/{event_id}`（需管理权限）。
 
 `max_pending` 只限制同步等待回复的请求数；达到上限时返回 503。入站队列拒绝消息时也返回 503。可用 `Idempotency-Key` 或 `X-Idempotency-Key` 请求头（也可用请求体 `idempotency_key`）安全重试；相同键配不同内容返回 409。详见[Gateway API 的幂等重试](../../reference/gateway-api.md#idempotent-retries)。

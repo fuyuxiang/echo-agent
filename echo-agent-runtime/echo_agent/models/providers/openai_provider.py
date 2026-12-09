@@ -48,6 +48,11 @@ class OpenAIProvider(LLMProvider):
             kwargs["default_headers"] = self._extra_headers
         return AsyncOpenAI(**kwargs)
 
+    @property
+    def embedding_endpoint(self) -> str:
+        """The resolved endpoint, including the SDK's environment default."""
+        return str(self._client.base_url)
+
     async def chat(
         self,
         messages: list[dict[str, Any]],

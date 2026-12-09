@@ -183,18 +183,19 @@ class WeComChannel(BaseChannel):
     async def _refresh_token(self) -> None:
         if not self._session:
             return
-        url = f"{_API_BASE}/gettoken?corpid={self._corp_id}&corpsecret={self._secret}"
+        url = f"{_API_BASE}/gettoken"
         try:
-            async with self._session.get(url) as resp:
+            async with self._session.get(url, params={"corpid": self._corp_id, "corpsecret": self._secret}) as resp:
                 data = await resp.json()
                 if data.get("errcode") == 0:
                     self._access_token = data.get("access_token", "")
                     self._token_expires = time.time() + data.get("expires_in", 7200) - 300
                     logger.info("WeCom access token refreshed")
                 else:
-                    logger.error("WeCom token error: {} {}", data.get("errcode"), data.get("errmsg"))
+                    code = data.get("errcode")
+                    logger.error("WeCom token endpoint rejected the request (code {})", code if isinstance(code, int) else "unknown")
         except Exception as e:
-            logger.error("WeCom token refresh failed: {}", e)
+            logger.error("WeCom token refresh failed ({})", type(e).__name__)
 
     async def _ensure_token(self) -> None:
         if time.time() >= self._token_expires:

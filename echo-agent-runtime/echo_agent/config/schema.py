@@ -50,6 +50,14 @@ class TelegramChannelConfig(_Base):
             "desc_en": "Proxy URL used to reach the Telegram API",
         },
     )
+    allow_webhook_migration: bool = Field(
+        default=False,
+        json_schema_extra={
+            "status": "effective", "ref": "channels/telegram.py:_prepare_polling",
+            "desc_zh": "明确授权 Runtime 删除此机器人现有的 Webhook 并切换到轮询",
+            "desc_en": "Explicitly authorize Runtime to remove the bot's active webhook and switch to polling",
+        },
+    )
     group_policy: Literal["open", "mention"] = Field(
         default="mention",
         json_schema_extra={
@@ -308,7 +316,7 @@ class WhatsAppChannelConfig(_Base):
             "desc_en": "Allowlist of user IDs permitted to interact (empty = all)",
         },
     )
-    group_policy: str = Field(
+    group_policy: Literal["all", "mention"] = Field(
         default="mention",
         json_schema_extra={
             "status": "effective", "ref": "channels/whatsapp.py",
@@ -483,6 +491,14 @@ class FeishuChannelConfig(_Base):
             "status": "effective", "ref": "channels/manager.py:362",
             "desc_zh": "是否启用飞书通道",
             "desc_en": "Enable the Feishu channel",
+        },
+    )
+    api_region: Literal["feishu", "lark"] = Field(
+        default="feishu",
+        json_schema_extra={
+            "status": "effective", "ref": "channels/feishu.py",
+            "desc_zh": "API 区域：feishu 使用中国版飞书，lark 使用国际版 Lark",
+            "desc_en": "API region: feishu uses mainland China Feishu, lark uses global Lark",
         },
     )
     app_id: str = Field(

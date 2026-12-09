@@ -41,3 +41,25 @@ def test_dimension_mismatch_sidecar_discarded(tmp_path: Path):
     # 期望维度变了 → load 应丢弃 sidecar 返回空
     other = KnowledgeVectorStore(sidecar, dimensions=4)
     assert other.load() == {}
+
+
+def test_failed_sidecar_write_preserves_previous_vectors(tmp_path: Path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("faiss")
+    sidecar = tmp_path / "idx.json.vectors.npz"
+    store = KnowledgeVectorStore(sidecar, dimensions=3)
+    store.save([("c0", [1.0, 0.0, 0.0])])
+    previous = sidecar.read_bytes()
+
+    def fail_save(destination, **arrays):
+        if hasattr(destination, "write"):
+            destination.write(b"partial file")
+        else:
+            Path(destination).write_bytes(b"partial file")
+        raise OSError("disk write failed")
+
+    monkeypatch.setattr(np, "savez", fail_save)
+    with pytest.raises(OSError, match="disk write failed"):
+        store.save([("c0", [0.0, 1.0, 0.0])])
+    assert sidecar.read_bytes() == previous
+    assert list(tmp_path.iterdir()) == [sidecar]

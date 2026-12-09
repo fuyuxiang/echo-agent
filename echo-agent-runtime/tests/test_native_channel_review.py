@@ -6,6 +6,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import ValidationError
 
 from echo_agent.bus.events import OutboundEvent
 from echo_agent.bus.queue import MessageBus
@@ -61,6 +62,67 @@ class _Response:
 
     async def text(self):
         return json.dumps(self.payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options,host", [({}, "open.feishu.cn"), ({"apiRegion": "lark"}, "open.larksuite.com")])
+async def test_feishu_region_controls_token_and_message_endpoints(options, host):
+    config = FeishuChannelConfig.model_validate(options)
+    channel = FeishuChannel(config, MessageBus())
+    channel._session = MagicMock()
+    channel._session.post.side_effect = [
+        _Response(200, {"code": 0, "tenant_access_token": "test-token", "expire": 3600}),
+        _Response(200, {"code": 0, "data": {"message_id": "new"}}),
+        _Response(200, {"code": 0, "data": {"message_id": "reply"}}),
+    ]
+
+    assert (await channel.send(OutboundEvent.text_reply("feishu", "oc_room", "original"))).success
+    assert (await channel.send(OutboundEvent.text_reply("feishu", "oc_room", "answer", reply_to_id="om_anchor"))).success
+
+    assert [call.args[0] for call in channel._session.post.call_args_list] == [
+        f"https://{host}/open-apis/auth/v3/tenant_access_token/internal",
+        f"https://{host}/open-apis/im/v1/messages?receive_id_type=chat_id",
+        f"https://{host}/open-apis/im/v1/messages/om_anchor/reply",
+    ]
+
+
+def test_feishu_region_rejects_unknown_endpoints():
+    with pytest.raises(ValidationError, match="apiRegion"):
+        FeishuChannelConfig.model_validate({"apiRegion": "unknown"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy,text,allowed", [
+    ("all", "hello", True),
+    ("mention", "hello", False),
+    ("mention", "@+15550100 hello", True),
+])
+async def test_whatsapp_cloud_group_sender_and_reply_target_are_distinct(policy, text, allowed):
+    bus = MessageBus()
+    channel = WhatsAppChannel(WhatsAppChannelConfig(phone_number_id="business-1", group_policy=policy), bus)
+    value = {"metadata": {"phone_number_id": "business-1", "display_phone_number": "+1 555-0100"}}
+    accepted = await channel._process_message({
+        "from": "15550101", "group_id": "graph-group-id", "id": "wamid.test", "type": "text",
+        "text": {"body": text},
+    }, value, [])
+    assert accepted
+    assert bus.pending_inbound == int(allowed)
+    if not allowed:
+        return
+
+    inbound = bus._inbound_queue.get_nowait()
+    assert inbound.is_group
+    assert inbound.sender_id == "15550101"
+    assert inbound.chat_id == "graph-group-id"
+    channel._session = MagicMock()
+    channel._session.post.return_value = _Response(200, {"messages": [{"id": "wamid.receipt"}]})
+    reply = OutboundEvent.text_reply("whatsapp", inbound.chat_id, "answer")
+    reply.metadata = dict(inbound.metadata)
+    assert (await channel.send(reply)).success
+    request = channel._session.post.call_args
+    assert request.args[0].endswith("/business-1/messages")
+    assert request.kwargs["json"]["to"] == "graph-group-id"
+    assert request.kwargs["json"]["recipient_type"] == "group"
 
 
 @pytest.mark.asyncio

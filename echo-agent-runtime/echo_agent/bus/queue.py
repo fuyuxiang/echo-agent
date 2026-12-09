@@ -21,6 +21,33 @@ InboundRejectionHandler = Callable[[InboundEvent, str], Awaitable[None]]
 OutboundHandler = Callable[[OutboundEvent], Awaitable["SendResult | DeliveryResult | None"]]
 
 
+class _InboundQueue(asyncio.Queue[InboundEvent]):
+    """Allow a producer to revalidate a pending submission when a slot opens."""
+
+    def __init__(self, maxsize: int):
+        super().__init__(maxsize)
+        self._space_available = asyncio.Event()
+
+    def put_nowait(self, item: InboundEvent) -> None:
+        super().put_nowait(item)
+        if self.full():
+            self._space_available.clear()
+
+    def get_nowait(self) -> InboundEvent:
+        item = super().get_nowait()
+        self._space_available.set()
+        return item
+
+    async def put_if(self, item: InboundEvent, admit: Callable[[], bool]) -> bool:
+        while self.full():
+            await self._space_available.wait()
+        # No suspension between the producer's final check and accepting the event.
+        if not admit():
+            return False
+        self.put_nowait(item)
+        return True
+
+
 class MessageBus:
     """Central event bus that decouples channels from the agent loop.
 
@@ -29,7 +56,7 @@ class MessageBus:
     """
 
     def __init__(self, max_queue_size: int = 1000, max_concurrency: int = 50):
-        self._inbound_queue: asyncio.Queue[InboundEvent] = asyncio.Queue(maxsize=max_queue_size)
+        self._inbound_queue = _InboundQueue(max_queue_size)
         # Trusted control events use a separate ingress lane.  A single FIFO
         # cannot provide a real escape hatch: once its dispatcher is waiting for
         # normal-work capacity, a cancel queued behind that work can no longer be
@@ -184,7 +211,7 @@ class MessageBus:
             raise RuntimeError("durable idempotency storage is unavailable")
         await store.sync_idempotency_from_turn(row)
 
-    async def publish_inbound(self, event: InboundEvent) -> bool:
+    async def publish_inbound(self, event: InboundEvent, *, admit: Callable[[], bool] | None = None) -> bool:
         async with self._admission_lock:
             if not self._accepting:
                 admitted = False
@@ -203,7 +230,16 @@ class MessageBus:
                 # Never make an interrupt compete for space with the work it is
                 # intended to stop.  ``is_control`` is a trusted typed field set
                 # by internal gateway/channel code, not copied from metadata.
+                if admit is not None:
+                    if self._control_queue.full():
+                        raise asyncio.QueueFull
+                    if not admit():
+                        return False
                 self._control_queue.put_nowait(event)
+            elif admit is not None:
+                async with asyncio.timeout(5.0):
+                    queued = await self._inbound_queue.put_if(event, admit)
+                    return queued
             else:
                 await asyncio.wait_for(self._inbound_queue.put(event), timeout=5.0)
             queued = True

@@ -25,6 +25,11 @@ curl --fail-with-body -H "X-Echo-Agent-Token: $ECHO_ADMIN_TOKEN" \
 
 后台响应表示索引任务已接收。观察 job 状态、进度与错误，直到成功；不能把上传 HTTP 成功当作全部文件已解析并可检索。`GET /knowledge/status` 可检查文档、分块、是否陈旧及上次重建时间。失败时保留原文并按 job 错误定位格式/依赖/embedding 问题，再重建。
 
+更换嵌入模型或服务部署后，后台会重新生成受影响的向量。工作区首次升级时，旧版未记录部署身份的服务端向量会补建一次。关键词检索在补建期间可用。
+重建结果的 `documents` 是扫描文件数，`indexed_documents` 是包含文本片段的文件数，`unindexed_documents` 是未生成文本片段的文件数。知识库页面会在每个未索引文件旁显示原因，也可通过 `GET /knowledge/documents` 的 `index_state` 查看。解析依赖修复或替换源文件后，重建索引即可重试。
+
+后台重建结果和 `GET /knowledge/status` 的 `semantic` 返回向量覆盖量和状态。向量部分失败时，页面会提示覆盖率和关键词降级；嵌入服务恢复后可直接重建。
+
 ## 实际工具入口
 
 ```json

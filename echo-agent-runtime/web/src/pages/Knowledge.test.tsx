@@ -15,11 +15,12 @@ const DOCS = {
 
 const STATUS = { documents: 2, chunks: 17, stale: true, last_rebuild: null };
 
-function mockApi(admin: boolean) {
+function mockApi(admin: boolean, jobs: object[] = [], status: object = STATUS, documents: object = DOCS) {
   return vi.spyOn(api, "apiFetch").mockImplementation(async (path: string) => {
     if (path === "/capabilities") return { admin } as never;
-    if (path === "/knowledge/documents") return DOCS as never;
-    if (path === "/knowledge/status") return STATUS as never;
+    if (path === "/knowledge/documents") return documents as never;
+    if (path === "/knowledge/status") return status as never;
+    if (path === "/knowledge/jobs?limit=10") return { jobs } as never;
     return {} as never;
   });
 }
@@ -61,6 +62,28 @@ describe("Knowledge 页", () => {
     expect(await screen.findByText(/已索引 2 篇 · 17 个片段/)).toBeInTheDocument();
     expect(screen.getByText(/最后重建: 从未/)).toBeInTheDocument();
     expect(screen.getByText(/索引已过期/)).toBeInTheDocument();
+  });
+
+  it("reports files without searchable text when the index rebuild completes", async () => {
+    mockApi(true, [{ id: "import-1", action: "upload", status: "completed", result: {
+      documents: 4, indexed_documents: 2, unindexed_documents: 2,
+    } }]);
+    renderKnowledge();
+
+    expect(await screen.findByText(/有 2 个文件没有可供检索的文本/)).toBeInTheDocument();
+  });
+
+  it("shows semantic degradation and the affected file without job history", async () => {
+    mockApi(true, [], {
+      ...STATUS, unindexed_documents: 1,
+      semantic: { status: "degraded", indexed_chunks: 0, total_chunks: 17 },
+    }, {
+      documents: [{ path: "scan.pdf", size: 4096, modified: 0, index_state: "no_searchable_text" }],
+    });
+    renderKnowledge();
+    expect(await screen.findByText(/语义索引只覆盖 0 \/ 17 个片段/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /重建索引/ })).toBeEnabled();
+    expect(await screen.findByText(/扫描件可先进行文字识别/)).toBeInTheDocument();
   });
 
   it("非 admin 令牌下禁用上传、删除与重建", async () => {

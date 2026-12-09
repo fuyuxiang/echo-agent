@@ -81,11 +81,15 @@ curl -X POST http://127.0.0.1:58123/api/v1/message \
   -d '{"platform":"api","user_id":"u1","chat_id":"c1","text":"build the report"}'
 ```
 
+Use `media_urls` to send attachments. If a request has no text and every download fails, the API returns 422 before starting a turn. Retry with the same idempotency key once the media is available.
+
 Error responses generally use `{"error": "..."}`; exact fields and status codes depend on the endpoint. `GET {api_prefix}/health` (default `/api/v1/health`) returns 200 or 503 according to health status.
 
 `GET {api_prefix}/ready` requires no token. It returns 200 only when Gateway, bus, Agent, SQLite connection, a non-Stub provider configuration and required runtime dependencies are locally ready; otherwise it returns 503 with individual `checks`. `provider_remote_verified: false` means no remote probe was performed: 200 does not verify model credentials, quota or upstream networking. A missing model can leave the configuration UI available while readiness remains false.
 
-`GET /config` returns redacted saved values, with active values under `_meta.running` and differences under `_meta.pending_paths`/`_meta.restart_required`. `PATCH /config` validates non-secret leaf fields and saves atomically without mutating the constructed Runtime. Nested patches merge and validate leaves. Explicit channel start/stop/restart loads that channel's saved settings. Environment-variable precedence still applies when reloading.
+`GET /config` returns redacted saved values, with active values under `_meta.running` and differences under `_meta.pending_paths`/`_meta.restart_required`. `PATCH /config` validates non-secret leaf fields and saves atomically without changing the running Runtime. Nested patches merge and validate leaves. A channel `start` or `restart` attempts to apply its saved settings. Startup failure returns 502 and preserves the saved values for the next attempt. `stop` remains available if the saved config is invalid. `running` describes the adapter's process state. Environment-variable precedence still applies when reloading.
+
+Channel lifecycle errors with HTTP 502 include a safe `error` message and a stable `error_code`. `GET /channels` can show the most recent `startup_error`, and adapters that report connection or backfill progress expose it through `receive_health`.
 
 `POST /cron/{id}/trigger` returns 404 for an absent job and actionable 409 conflicts for disabled/paused/terminal jobs, active runs, full execution capacity or run-lock conflicts.
 

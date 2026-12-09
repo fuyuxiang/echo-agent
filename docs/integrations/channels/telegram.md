@@ -34,6 +34,7 @@ channels:
 | `token` | 是 | Bot Token，从 @BotFather 获取 |
 | `allow_from` | 否 | 白名单用户/群组 ID，为空则不限制 |
 | `proxy` | 否 | SOCKS5 或 HTTP 代理地址 |
+| `allow_webhook_migration` | 否 | 授权移除现有 Webhook 并切换到轮询，默认 `false` |
 | `group_policy` | 否 | 群组响应策略，默认 `mention` |
 | `reactions_enabled` | 否 | 是否启用 reaction 回复，默认 `true` |
 | `data_dir` | 否 | offset 文件存放目录，默认 `./data/telegram` |
@@ -64,10 +65,11 @@ channels:
 
 本通道使用 **Long-polling** 模式，无需配置 Webhook。
 
-Bot 启动时会自动调用 `deleteWebhook` 清除可能存在的旧 Webhook 设置，确保 `getUpdates` 正常工作。
+Bot 启动时先调用 `getWebhookInfo`。如果存在活动 Webhook，默认保留原有回调并提示处理方式。查询或迁移遇到临时故障时，Runtime 会自动重试。
 
-!!! note "从 Webhook 切换到 polling"
-    如果同一个 Bot Token 此前被其他框架设置过 Webhook，首次启动可能需要等待最多 1 分钟才能切换到 polling 模式——Telegram 侧的 Webhook 撤销存在延迟。这段时间内 `getUpdates` 可能暂时收不到消息，等待即可，无需反复重启。
+### 从 Webhook 迁移到轮询
+
+确认旧服务可停止接收事件后，在 `channels.telegram` 中设置 `allow_webhook_migration: true` 并启动通道，也可以在旧服务侧手动解除回调。Runtime 发起迁移时会保留 Telegram 待处理更新，并从当前待处理队列开始轮询。验证新通道收发正常后，将 `allow_webhook_migration` 恢复为 `false`，以免日后启动时移除新配置的回调。
 
 ---
 

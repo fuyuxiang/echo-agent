@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from echo_agent.gateway.jobs import AsyncJobRegistry
+from echo_agent.knowledge.index import UPLOAD_STAGING_PREFIX, is_upload_staging_path
 
 _MAX_UPLOAD_FILE_BYTES = 50 * 1024 * 1024
 _MAX_UPLOAD_BATCH_BYTES = 200 * 1024 * 1024
@@ -30,13 +32,13 @@ def _safe_relative_dest(docs_dir: Path, relpath: str) -> Path | None:
     if "\x00" in normalized:
         return None
     candidate = Path(normalized)
-    if candidate.is_absolute() or ".." in candidate.parts:
+    if candidate.is_absolute() or ".." in candidate.parts or is_upload_staging_path(candidate):
         return None
     base = docs_dir.resolve()
     target = (docs_dir / candidate).resolve()
     if not (str(target) == str(base) or str(target).startswith(str(base) + os.sep)):
         return None
-    if target == base:
+    if target == base or is_upload_staging_path(target.relative_to(base)):
         return None
     return target
 
@@ -54,8 +56,6 @@ class KnowledgeAPI:
         self._jobs: AsyncJobRegistry = registry
         lock = getattr(server, "_knowledge_job_lock", None)
         if lock is None:
-            import asyncio
-
             lock = asyncio.Lock()
             server._knowledge_job_lock = lock
         self._job_lock = lock
@@ -73,14 +73,14 @@ class KnowledgeAPI:
     def _background(request: web.Request) -> bool:
         return request.query.get("background", "").lower() in {"1", "true", "yes"}
 
-    async def _serialized_rebuild(self, index) -> dict[str, Any]:
+    async def _serialized_rebuild(self, index, *, after_current: bool = False) -> dict[str, Any]:
         async with self._job_lock:
-            return await index.rebuild_async()
+            return await index.rebuild_async(after_current=after_current)
 
     def _start_rebuild(self, index, action: str, **metadata: Any) -> dict[str, Any]:
         return self._jobs.start(
             action,
-            lambda: self._serialized_rebuild(index),
+            lambda: self._serialized_rebuild(index, after_current=action in ("upload", "delete")),
             metadata=metadata,
         )
 
@@ -92,7 +92,7 @@ class KnowledgeAPI:
         index = self._index()
         if index is None:
             return web.json_response({"error": "knowledge index not configured"}, status=404)
-        return web.json_response(index.status())
+        return web.json_response(await asyncio.to_thread(index.status))
 
     async def rebuild(self, request: web.Request) -> web.Response:
         # A rebuild re-reads every document and recomputes embeddings — expensive,
@@ -127,7 +127,7 @@ class KnowledgeAPI:
         if reader is None:
             return web.json_response({"error": "multipart form required"}, status=400)
 
-        docs_dir = Path(index.status().get("docs_dir", ""))
+        docs_dir = index.docs_dir
         if not docs_dir.exists():
             docs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -140,7 +140,7 @@ class KnowledgeAPI:
         # No user-visible document is mutated until every part has passed path,
         # type, and size validation. TemporaryDirectory also guarantees cleanup
         # on malformed multipart streams and client disconnects.
-        with tempfile.TemporaryDirectory(prefix=".upload-", dir=docs_dir) as temp_name:
+        with tempfile.TemporaryDirectory(prefix=UPLOAD_STAGING_PREFIX, dir=docs_dir) as temp_name:
             staging_dir = Path(temp_name)
             staged: dict[str, Path] = {}
             while True:
@@ -219,7 +219,7 @@ class KnowledgeAPI:
                 resp["rejected"] = rejected
             return web.json_response(resp, status=202)
 
-        result = await self._serialized_rebuild(index)
+        result = await self._serialized_rebuild(index, after_current=True)
         resp: dict = {"uploaded": uploaded, "index": result}
         if rejected:
             resp["rejected"] = rejected
@@ -234,24 +234,7 @@ class KnowledgeAPI:
         if index is None:
             return web.json_response({"error": "knowledge index not configured"}, status=404)
 
-        status = index.status()
-        docs_dir = Path(status.get("docs_dir", ""))
-        if not docs_dir.exists():
-            return web.json_response({"documents": []})
-
-        documents = []
-        for f in sorted(docs_dir.rglob("*")):
-            if f.is_file() and not f.name.startswith("."):
-                stat = f.stat()
-                documents.append(
-                    {
-                        "path": str(f.relative_to(docs_dir)),
-                        "size": stat.st_size,
-                        "modified": stat.st_mtime,
-                    }
-                )
-
-        return web.json_response({"documents": documents})
+        return web.json_response({"documents": await asyncio.to_thread(index.list_documents)})
 
     async def delete_document(self, request: web.Request) -> web.Response:
         guard = self._admin_guard(request, "knowledge_delete")
@@ -263,9 +246,7 @@ class KnowledgeAPI:
             return web.json_response({"error": "knowledge index not configured"}, status=404)
 
         rel_path = request.match_info["path"]
-        status = index.status()
-        docs_dir = Path(status.get("docs_dir", ""))
-        target = _safe_relative_dest(docs_dir, rel_path)
+        target = _safe_relative_dest(index.docs_dir, rel_path)
 
         if target is None:
             return web.json_response({"error": "invalid path"}, status=400)
@@ -277,7 +258,7 @@ class KnowledgeAPI:
         if self._background(request):
             job = self._start_rebuild(index, "delete", document=rel_path)
             return web.json_response({"status": "accepted", "job": job}, status=202)
-        result = await self._serialized_rebuild(index)
+        result = await self._serialized_rebuild(index, after_current=True)
         return web.json_response({"status": "deleted", "index": result})
 
     async def list_jobs(self, request: web.Request) -> web.Response:

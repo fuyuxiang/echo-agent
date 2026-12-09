@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 from echo_agent.bus.events import ContentBlock, ContentType, EventType, InboundEvent
+from echo_agent.channels.targets import whatsapp_target
 from echo_agent.scheduler.authorization import verify as verify_authorization
 
 
@@ -52,6 +53,11 @@ def report_backup_receipt(run: dict) -> dict:
 
 
 def report_backup_route(channel: str, recipient: str) -> tuple[str, dict[str, str]]:
+    if channel == "whatsapp":
+        chat_id, is_group = whatsapp_target(recipient)
+        if not chat_id:
+            raise ValueError("WhatsApp group delivery needs group:<ID>")
+        return chat_id, {"conversation_type": "group"} if is_group else {}
     if channel == "qqbot":
         # Bare IDs were accepted previously and keep the group's default route.
         kind, separator, chat_id = recipient.partition(":")
@@ -78,6 +84,9 @@ def inbound_event_from_job(job: Any) -> InboundEvent:
 
     source_session_key = str(payload.get("source_session_key") or payload.get("session_key") or "").strip()
     target_channel, target_chat_id = scheduled_delivery_target(payload)
+    route = {}
+    if target_channel == "whatsapp" and target_chat_id:
+        target_chat_id, route = report_backup_route(target_channel, target_chat_id)
 
     session_key_override = source_session_key or None
     if not target_channel or not target_chat_id:
@@ -124,6 +133,7 @@ def inbound_event_from_job(job: Any) -> InboundEvent:
             "deliver_chat_id": target_chat_id,
             "fallback_channel": fallback_channel,
             "fallback_chat_id": fallback_chat_id,
+            **route,
         },
     )
 
@@ -137,12 +147,27 @@ def build_scheduled_job_handler(bus: Any, *, inspection_runner: Any = None) -> C
         if payload.get("delivery_mode") == "reminder":
             from echo_agent.scheduler.reminders import deliver_reminder
             return await deliver_reminder(bus, job)
+        admission = getattr(job, "_admission", None)
+        if admission is not None:
+            admission.guarded = True
         event = inbound_event_from_job(job)
         outputs = getattr(bus, "scheduled_outputs", None)
-        if outputs is not None:
-            outputs.register(event)
-        accepted = await bus.publish_inbound(event)
+
+        def admit() -> bool:
+            if admission is not None and not admission.claim():
+                return False
+            if outputs is not None:
+                outputs.register(event)
+            return True
+
+        if admission is None:
+            admit()
+            accepted = await bus.publish_inbound(event)
+        else:
+            accepted = await bus.publish_inbound(event, admit=admit)
         if not accepted:
+            if admission is not None and not admission.is_current():
+                return "skipped"
             raise RuntimeError(
                 f"Scheduled job {job.id} was rejected by the bus (queue full or shutting down)"
             )

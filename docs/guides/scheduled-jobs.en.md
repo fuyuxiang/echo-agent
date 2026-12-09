@@ -130,7 +130,9 @@ Scheduled CRON events use the same Runtime. When a source session or delivery ta
 
 Each occurrence persists a unique `run_id` before enqueueing. `queued` means admission only; `completed` means the turn finished and delivery handling succeeded, with remote confirmation depending on the channel's receipt capability. Unfinished turns are `incomplete`; delivery failures are `error`. The latest 100 occurrences are retained, and late writebacks can only update their own occurrence.
 
-The same job cannot overlap itself, including manual triggers. On restart, prior queued/executing occurrences become `interrupted` and are not blindly replayed. Inspect prior effects before manually retrying. Recurring schedules are recalculated from now rather than replaying every missed occurrence.
+The same job cannot overlap itself, including manual triggers. Pausing or deleting a job prevents pending dispatches from entering the Agent queue, including runs waiting for queue capacity. A run already in the queue may still execute.
+
+On restart, prior dispatching, queued, or executing occurrences become `interrupted`. If a one-time occurrence may already have been submitted, the scheduler closes that schedule and keeps its interrupted record. Inspect the result and any external effects before scheduling another occurrence. Fixed reminders with a recoverable delivery record resume under their original run ID. Cancelling an early trigger before submission leaves a resumed one-time reminder eligible at its scheduled time. Recurring schedules are recalculated from the current time.
 
 ### Delivery recovery and report history
 

@@ -92,7 +92,9 @@ class TaskManager:
             return None
         return TaskRecord.from_dict(data)
 
-    async def transition(self, task_id: str, new_status: TaskStatus, **kwargs: Any) -> TaskRecord:
+    async def transition(
+        self, task_id: str, new_status: TaskStatus, *, complete_running: bool = False, **kwargs: Any,
+    ) -> TaskRecord:
         for _ in range(3):
             task = await self.get(task_id)
             if not task:
@@ -108,7 +110,8 @@ class TaskManager:
                 return await self.retry(task_id, expected_attempt_id=expected_attempt,
                                         expected_inbound_event_id=expected_event)
             allowed = VALID_TASK_TRANSITIONS.get(task.status, set())
-            if new_status not in allowed:
+            automatic_completion = complete_running and task.status == TaskStatus.RUNNING and new_status == TaskStatus.SUCCESS
+            if new_status not in allowed and not automatic_completion:
                 raise ValueError(f"Invalid transition: {task.status.value} → {new_status.value}")
             expected_version = task.version
             task.status = new_status
@@ -406,18 +409,16 @@ class TaskManager:
         """Idempotently drive a dispatched task to a terminal state after its turn
         finishes. If the agent already completed it via the task tool (now in a
         terminal state), this is a no-op — the writeback must not resurrect or
-        double-transition. RUNNING→SUCCESS needs the intermediate REVIEW hop that
-        the state machine enforces (mirrors TaskTool.complete)."""
+        double-transition. Automatic completion commits the result and terminal
+        state together (mirrors TaskTool.complete)."""
         task = await self.get(task_id)
         if not task or task.status in TERMINAL_TASK_STATUSES:
             return task
         if expected_attempt_id and task.attempt_id != expected_attempt_id:
             return task
         try:
-            if status == TaskStatus.SUCCESS and task.status == TaskStatus.RUNNING:
-                await self.transition(task_id, TaskStatus.REVIEW, expected_attempt_id=expected_attempt_id)
             return await self.transition(task_id, status, result=result, error=error,
-                                         expected_attempt_id=expected_attempt_id)
+                                         expected_attempt_id=expected_attempt_id, complete_running=True)
         except ValueError as e:
             logger.debug("Task {} terminal writeback skipped: {}", task_id, e)
             return await self.get(task_id)

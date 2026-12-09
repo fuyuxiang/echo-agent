@@ -164,13 +164,18 @@ class CronAPI:
         return self._server._agent_loop.scheduler
 
     def _validate_delivery(self, payload: dict, *, previous: dict | None = None) -> str:
+        primary, primary_chat_id = scheduled_delivery_target(payload)
+        if primary == "whatsapp" and primary_chat_id:
+            try:
+                report_backup_route(primary, primary_chat_id)
+            except ValueError as exc:
+                return str(exc)
         fallback_channel, fallback_chat_id = report_fallback_target(payload)
         if fallback_channel or fallback_chat_id:
             if not fallback_channel or not fallback_chat_id:
                 return "A report fallback needs both a channel and a chat ID"
             if payload.get("delivery_mode") == "reminder":
                 return "Report fallback is available for agent jobs"
-            primary, primary_chat_id = scheduled_delivery_target(payload)
             if not primary or not primary_chat_id or primary == "cron":
                 return "Set the primary delivery channel and recipient before adding a report backup"
             if fallback_channel == primary:

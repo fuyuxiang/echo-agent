@@ -83,4 +83,4 @@ Gemini extra 现使用 `google-genai>=2.32,<3`（2026-10-21 发布的 2.32.0 已
 
 FastEmbed 是随包提供的 `0.9.0+echo.1` 兼容副本，不再是 `fastembed>=0.6` 的浮动安装。Pillow 13 范围、来源/hash、许可与补丁见 `echo_agent/_vendor/fastembed/VENDOR.md`。PyMuPDF 2.0 的发行元数据错误已在干净 all 安装复现，暂限定 `<2`。cryptography 是默认凭据加密所需核心依赖；regex 是带执行期限的搜索所需核心依赖。
 
-MCP 明确支持 2024-11-05、2025-03-26、2025-06-18，未实现 2026-07-28 的无会话/逐请求协商模型。A2A 目前是入站 legacy `tasks/send/get/cancel` 子集，不宣称 A2A 1.x 完整一致性。具体升级依据、替代方案、回滚和实测边界见[服务端评审](../reviews/server-review-and-remediation.md)。
+MCP 明确支持 2024-11-05、2025-03-26、2025-06-18，未实现 2026-07-28 的无会话/逐请求协商模型。A2A 目前是入站 legacy `tasks/send/get/cancel` 子集，不宣称 A2A 1.x 完整一致性。回滚与验收步骤见[升级与迁移](../operations/upgrade-migrations.md)。

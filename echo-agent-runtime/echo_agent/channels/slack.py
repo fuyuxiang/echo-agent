@@ -20,6 +20,7 @@ from echo_agent.config.schema import SlackChannelConfig
 _API_BASE = "https://slack.com/api"
 _RECONNECT_BACKOFFS = [2, 5, 10, 30, 60]
 _RATE_LIMIT_BACKOFF = 300
+_UNCERTAIN_ERRORS = {"fatal_error", "internal_error", "request_timeout", "service_unavailable"}
 
 
 class SlackChannel(BaseChannel):
@@ -85,7 +86,7 @@ class SlackChannel(BaseChannel):
                 return SendResult(success=True, message_id=str(result.get("ts", "")))
             error = str(result.get("error", "Slack chat.postMessage failed")) if result else "Slack chat.postMessage failed"
             return SendResult(success=False, error=error,
-                              delivery_unknown=result is None or error in {"internal_error", "request_timeout"})
+                              delivery_unknown=result is None or error in _UNCERTAIN_ERRORS)
         async def before_send(index, part):
             if index > 0:
                 await asyncio.sleep(1)
@@ -116,7 +117,7 @@ class SlackChannel(BaseChannel):
             return SendResult(success=True, message_id=str(result.get("ts") or message_id))
         error = str(result.get("error", "Slack chat.update failed")) if result else "Slack chat.update failed"
         return SendResult(success=False, message_id=message_id, error=error,
-                          delivery_unknown=result is None or error in {"internal_error", "request_timeout"})
+                          delivery_unknown=result is None or error in _UNCERTAIN_ERRORS)
 
     async def send_typing(self, chat_id: str, metadata: dict[str, Any] | None = None) -> None:
         thread_ts = (metadata or {}).get("thread_ts")
@@ -226,18 +227,21 @@ class SlackChannel(BaseChannel):
             return
         ws_url = await self._get_ws_url()
         if not ws_url:
-            logger.error("Failed to get Slack Socket Mode URL")
-            return
+            raise RuntimeError("Failed to get Slack Socket Mode URL")
 
-        self._ws = await self._session.ws_connect(ws_url, heartbeat=30, receive_timeout=120)
+        ws = self._ws = await self._session.ws_connect(ws_url, heartbeat=30, receive_timeout=120)
         logger.info("Slack Socket Mode connected")
 
-        async for msg in self._ws:
-            if msg.type == aiohttp.WSMsgType.TEXT:
-                data = json.loads(msg.data)
-                await self._handle_ws_event(data)
-            elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                break
+        try:
+            async for msg in ws:
+                if msg.type == aiohttp.WSMsgType.TEXT:
+                    data = json.loads(msg.data)
+                    await self._handle_ws_event(data)
+                elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                    break
+        finally:
+            if not ws.closed:
+                await ws.close()
 
     async def _handle_ws_event(self, data: dict[str, Any]) -> None:
         envelope_id = data.get("envelope_id")
@@ -264,7 +268,7 @@ class SlackChannel(BaseChannel):
             return True
 
         sender_id = event.get("user", "")
-        if not self.is_allowed(sender_id):
+        if not sender_id or sender_id == self._bot_id or not self.is_allowed(sender_id):
             return True
         channel_id = event.get("channel", "")
         channel_type = event.get("channel_type", "")
@@ -328,7 +332,7 @@ class SlackChannel(BaseChannel):
         if result and result.get("ok"):
             return result.get("url")
         if result and result.get("error") == "ratelimited":
-            retry_after = int(result.get("headers", {}).get("Retry-After", _RATE_LIMIT_BACKOFF))
+            retry_after = result.get("retry_after", _RATE_LIMIT_BACKOFF)
             self._rate_limited_until = time.time() + retry_after
             logger.warning("Slack rate-limited, backing off {}s", retry_after)
         return None
@@ -339,13 +343,29 @@ class SlackChannel(BaseChannel):
         url = f"{_API_BASE}/{method}"
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         try:
-            if json_body:
+            request_kwargs = {}
+            if json_body is not None:
                 headers["Content-Type"] = "application/json; charset=utf-8"
-                async with self._session.post(url, json=json_body, headers=headers) as resp:
-                    return await resp.json()
-            else:
-                async with self._session.post(url, headers=headers) as resp:
-                    return await resp.json()
+                request_kwargs["json"] = json_body
+            async with self._session.post(url, headers=headers, **request_kwargs) as resp:
+                if resp.status == 429:
+                    try:
+                        retry_after = max(0, int(resp.headers.get("Retry-After", _RATE_LIMIT_BACKOFF)))
+                    except ValueError:
+                        retry_after = _RATE_LIMIT_BACKOFF
+                    return {"ok": False, "error": "ratelimited", "retry_after": retry_after}
+                if resp.status >= 500:
+                    logger.warning("Slack API {} returned HTTP {}", method, resp.status)
+                    return None
+                if resp.status >= 400:
+                    try:
+                        result = await resp.json()
+                    except (aiohttp.ContentTypeError, ValueError):
+                        result = None
+                    error = result.get("error") if isinstance(result, dict) else None
+                    return {"ok": False, "error": error or f"Slack HTTP {resp.status}"}
+                result = await resp.json()
+                return result if isinstance(result, dict) else None
         except Exception as e:
-            logger.error("Slack API {} failed: {}", method, e)
+            logger.error("Slack API {} failed ({})", method, type(e).__name__)
             return None

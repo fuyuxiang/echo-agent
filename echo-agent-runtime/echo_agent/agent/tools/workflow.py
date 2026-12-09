@@ -13,12 +13,9 @@ class WorkflowTool(Tool):
     name = "workflow"
     description = (
         "Orchestrate multi-step workflows with DAG-based step dependencies. "
-        "This engine ONLY orchestrates step state and dependency resolution — "
-        "YOU execute the steps: after 'start', queued step tasks appear in the "
-        "task tool carrying tool_name/tool_params in metadata. For each one: "
-        "task start → run that tool yourself → task complete (this auto-advances "
-        "the workflow and queues the next steps). Use 'advance' only to re-sync "
-        "state manually. "
+        "After 'start', the Runtime dispatches each ready step to a dedicated Agent task. "
+        "Let the dispatcher own step execution. Use 'status' to inspect progress, "
+        "and 'advance' to reconcile state if automatic progression was interrupted. "
         "Actions: create, start, status, advance, pause, resume, cancel, list."
     )
     parameters = {
@@ -27,7 +24,7 @@ class WorkflowTool(Tool):
             "action": {
                 "type": "string",
                 "enum": ["create", "start", "status", "advance", "pause", "resume", "cancel", "list"],
-                "description": "Action to perform. 'advance' must be driven externally to progress steps.",
+                "description": "Action to perform. 'advance' reconciles workflow state on demand.",
             },
             "workflow_id": {"type": "string", "description": "Workflow ID"},
             "name": {"type": "string", "description": "Workflow name (for create)"},

@@ -25,6 +25,11 @@ curl --fail-with-body -H "X-Echo-Agent-Token: $ECHO_ADMIN_TOKEN" \
 
 A background response acknowledges an indexing job, not complete parsing. Inspect status, progress and errors until success. `GET /knowledge/status` reports document/chunk counts, staleness and last rebuild. Retain the source on failure, resolve the reported parser/dependency/embedding error and rebuild.
 
+After you change the embedding model or service deployment, the Runtime rebuilds the affected vectors in the background. Provider vectors without a recorded deployment identity are rebuilt once on upgrade. Keyword search remains available during backfill.
+In a rebuild result, `documents` counts files scanned, `indexed_documents` counts files with text chunks, and `unindexed_documents` counts files that yielded no text chunks. The Dashboard shows the reason next to each unindexed file. API callers can read `index_state` in `GET /knowledge/documents`. Rebuild after you install the parser dependency or replace the source file.
+
+The background rebuild result and `GET /knowledge/status` include semantic status and vector coverage in `semantic`. If vector generation is incomplete, the Dashboard shows the coverage and keyword fallback. Rebuild after the embedding service recovers.
+
 ## Actual tools
 
 `knowledge_search` accepts:

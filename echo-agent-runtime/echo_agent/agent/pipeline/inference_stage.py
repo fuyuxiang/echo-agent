@@ -1475,6 +1475,9 @@ class InferenceStage:
                 approval_source=approval_check.approval_source,
                 channel=event.channel,
                 chat_id=event.chat_id,
+                is_group=event.is_group or (
+                    event.channel == "whatsapp" and event.metadata.get("conversation_type") == "group"
+                ),
                 reply_to_id=event.reply_to_id or "",
                 inbound_event_id=event.event_id,
                 artifact_intent_id=ctx.artifact_intent_id,

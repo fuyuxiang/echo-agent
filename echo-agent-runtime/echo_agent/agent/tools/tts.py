@@ -28,7 +28,7 @@ class TTSTool(Tool):
             "backend": {"type": "string", "enum": ["edge", "openai"], "description": "TTS backend to use."},
             "deliver": {"type": "boolean", "description": "If true, automatically send the generated audio file to the chat after synthesis. Defaults to false."},
             "deliver_channel": {"type": "string", "description": "Target channel for delivery. Defaults to the current chat's channel."},
-            "deliver_chat_id": {"type": "string", "description": "Target chat id for delivery. Defaults to the current chat."},
+            "deliver_chat_id": {"type": "string", "description": "Target chat ID. Defaults to the current chat. Use group:<ID> for an explicit WhatsApp group target."},
             "caption": {"type": "string", "description": "Optional text sent before the audio when deliver=true."},
         },
         "required": ["text"],

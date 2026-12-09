@@ -28,6 +28,12 @@ _FUSION_BASE = 0.5
 #: On-disk index format. v3 adds the file manifest that makes deletions and
 #: renames detectable; a v2 index still loads but is rebuilt once to gain one.
 _INDEX_FORMAT = "echo-agent-knowledge-v3"
+_DOCUMENT_FAILURES = {"no_searchable_text", "parser_unavailable", "parse_failed"}
+UPLOAD_STAGING_PREFIX = ".upload-"
+
+
+def is_upload_staging_path(relative_path: Path) -> bool:
+    return bool(relative_path.parts and relative_path.parts[0].startswith(UPLOAD_STAGING_PREFIX))
 
 
 class _KnowledgeRebuildCancelled(Exception):
@@ -125,13 +131,15 @@ class KnowledgeIndex:
         # is what makes deletions and renames visible to _is_stale; see
         # _build_manifest for why an mtime comparison alone cannot see them.
         self._manifest: dict[str, list[float]] = {}
+        self._document_failures: dict[str, str] = {}
         self._loaded = False
         self._lock = threading.Lock()
         self._needs_rebuild = False
         self._embed_fn: Callable[[str], Awaitable[list[float]]] | None = None
         self._vector_store: Any = None
         self._embed_timeout: float = 1.5
-        self._chunk_vectors: dict[str, list[float]] = {}
+        self._retry_embeddings: Callable[[], None] | None = None
+        self._last_embedding_failed = False
         # Single-flight guard for ``rebuild_async``. The body of rebuild_async
         # crosses ``await`` points (executor + per-chunk embedding), so the
         # plain ``threading.Lock`` from earlier only protected the synchronous
@@ -175,7 +183,8 @@ class KnowledgeIndex:
             return []
         return sorted(
             path for path in self.docs_dir.rglob("*")
-            if path.is_file() and path.suffix.lower() in self.allowed_extensions
+            if not is_upload_staging_path(path.relative_to(self.docs_dir))
+            and path.is_file() and path.suffix.lower() in self.allowed_extensions
         )
 
     def _manifest_key(self, path: Path) -> str:
@@ -216,21 +225,32 @@ class KnowledgeIndex:
                 self._chunks,
                 self._df,
                 self._manifest,
+                self._document_failures,
                 self._loaded,
                 self._needs_rebuild,
             )
             try:
                 self.docs_dir.mkdir(parents=True, exist_ok=True)
                 files = self._scan_docs()
+                manifest = self._build_manifest(files)
                 _raise_if_cancelled()
                 self._chunks = []
                 self._df = Counter()
+                self._document_failures = {}
                 for path in files:
                     _raise_if_cancelled()
                     self._index_file(path)
                 _raise_if_cancelled()
                 self._recompute_stats()
-                self._manifest = self._build_manifest(files)
+                self._manifest = manifest
+                indexed_documents = len({chunk["path"] for chunk in self._chunks})
+                summary = {
+                    "documents": len(files),
+                    "indexed_documents": indexed_documents,
+                    "unindexed_documents": len(files) - indexed_documents,
+                    "chunks": len(self._chunks),
+                    "index_path": str(self.index_path),
+                }
                 _raise_if_cancelled()
                 # No cancellation check follows the atomic replace: once the
                 # durable commit starts, completing truthfully is safer than
@@ -243,17 +263,19 @@ class KnowledgeIndex:
                     self._chunks,
                     self._df,
                     self._manifest,
+                    self._document_failures,
                     self._loaded,
                     self._needs_rebuild,
                 ) = snapshot
                 raise
-        summary = {"documents": len(files), "chunks": len(self._chunks), "index_path": str(self.index_path)}
-        logger.info("Knowledge index rebuilt: {} documents, {} chunks", summary["documents"], summary["chunks"])
+        logger.info("Knowledge index rebuilt: {} of {} documents indexed, {} chunks",
+                    indexed_documents, summary["documents"], summary["chunks"])
         return summary
 
     def load(self) -> None:
         with self._lock:
             self._needs_rebuild = False
+            self._document_failures = {}
             if not self.index_path.exists():
                 self._chunks = []
                 self._df = Counter()
@@ -300,6 +322,12 @@ class KnowledgeIndex:
                 return
             self._chunks = chunks
             self._manifest = raw_manifest if isinstance(raw_manifest, dict) else {}
+            failures = data.get("document_failures")
+            if isinstance(failures, dict):
+                self._document_failures = {
+                    path: reason for path, reason in failures.items()
+                    if path in self._manifest and isinstance(reason, str) and reason in _DOCUMENT_FAILURES
+                }
             if data.get("format") != _INDEX_FORMAT or any(
                 "content_hash" not in c for c in self._chunks
             ):
@@ -337,52 +365,62 @@ class KnowledgeIndex:
 
     def attach_embedding(
         self, embed_fn: Callable[[str], Awaitable[list[float]]],
-        dimensions: int, *, embed_timeout: float = 1.5,
+        dimensions: int, *, embed_timeout: float = 1.5, model_id: str = "",
+        retry_embeddings: Callable[[], None] | None = None,
     ) -> None:
         """Wire an async embedding fn + sidecar vector store. Returns immediately;
         does NOT compute embeddings (that happens in rebuild_async, backgrounded)."""
         from echo_agent.knowledge.vector_store import KnowledgeVectorStore
         self._embed_fn = embed_fn
+        self._retry_embeddings = retry_embeddings
+        self._last_embedding_failed = False
         self._embed_timeout = max(0.1, float(embed_timeout))
         sidecar = self.index_path.with_name(self.index_path.name + ".vectors.npz")
-        self._vector_store = KnowledgeVectorStore(sidecar, dimensions=dimensions)
+        self._vector_store = KnowledgeVectorStore(sidecar, dimensions=dimensions, model_id=model_id)
         self._ensure_loaded()
-        self._chunk_vectors = self._vector_store.load()
-        ordered = [(c["id"], self._chunk_vectors[c["id"]])
-                   for c in self._chunks if c["id"] in self._chunk_vectors]
+        vectors = self._vector_store.load()
+        hashes = self._vector_store.content_hashes()
+        ordered = [(c["id"], vectors[c["id"]]) for c in self._chunks if c["id"] in vectors
+                   and c.get("content_hash") and hashes.get(c["id"]) == c["content_hash"]]
         self._vector_store.build(ordered)
 
     def needs_vector_backfill(self) -> bool:
         if not self._vector_store or not self._vector_store.available or not self._embed_fn:
             return False
         self._ensure_loaded()
-        # 陈旧判定靠 sidecar 自记录的 content_hash:重启启动期 ensure_ready 已先把
-        # 文本索引 rebuild 成新内容(chunk id 不变但 content_hash 变),仅比对 id 命中
-        # 会漏判,导致语义检索一直吃旧向量。故 id 缺失或 hash 不一致都需补建。
-        sidecar_hashes = self._vector_store.content_hashes()
-        for c in self._chunks:
-            cid = c["id"]
-            if cid not in self._chunk_vectors:
-                return True
-            if sidecar_hashes.get(cid) != c.get("content_hash"):
-                return True
-        return False
+        return any(not self._vector_store.matches_content(c["id"], c.get("content_hash", ""))
+                   for c in self._chunks)
 
-    async def rebuild_async(self) -> dict[str, Any]:
+    async def rebuild_async(self, *, after_current: bool = False) -> dict[str, Any]:
         # Single-flight: if a rebuild is already running, return its result
         # when it completes rather than starting a parallel one. Two
         # concurrent rebuilds racing on the vector sidecar was the data-
         # integrity bug this protects (reviewer P2).
-        if self._rebuild_future is not None and not self._rebuild_future.done():
+        current = self._rebuild_future
+        if current is not None and not current.done():
             # A joined caller owns only its wait, not the shared rebuild. Its
             # disconnect/cancellation must not cancel the Future all other
             # callers (including the owner) are using.
-            return await asyncio.shield(self._rebuild_future)
+            if not after_current:
+                return await asyncio.shield(current)
+            # The running rebuild may have taken its corpus snapshot before an
+            # upload or deletion became visible. Wait, then start or join one
+            # that observed the new filesystem state.
+            try:
+                await asyncio.shield(current)
+            except asyncio.CancelledError:
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    raise
+            except Exception:
+                logger.debug("Earlier knowledge rebuild failed before the requested corpus update")
+            return await self.rebuild_async()
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._rebuild_future = future
         try:
             result = await self._run_rebuild(loop)
+            result = {**result, "semantic": self._semantic_status(self._chunks, indexing=False)}
         except BaseException as exc:
             future.set_exception(exc)
             # The owner re-raises directly instead of awaiting ``future``.
@@ -413,26 +451,45 @@ class KnowledgeIndex:
             sidecar_hashes = self._vector_store.content_hashes()
             # 1) 重建文本索引(同步内核,executor 防阻塞事件循环)
             summary = await self._run_sync_rebuild(loop)
+            embedding_was_unavailable = self._embedding_unavailable()
+            if self._retry_embeddings:
+                self._retry_embeddings()
             # 2) 仅对 id 命中且 sidecar 记录的 hash 与当前 chunk hash 一致的复用,余者重算
             new_vectors: dict[str, list[float]] = {}
+            attempted_embedding = False
+            obtained_embedding = False
             for chunk in self._chunks:
                 cid = chunk["id"]
                 reuse = old_vectors.get(cid)
                 if reuse is not None and sidecar_hashes.get(cid) == chunk["content_hash"]:
                     new_vectors[cid] = reuse
                     continue
+                attempted_embedding = True
                 try:
                     emb = await asyncio.wait_for(self._embed_fn(chunk["text"]), self._embed_timeout)
                 except Exception as e:
                     logger.warning("knowledge embed failed for {}: {}", cid, e)
                     continue
-                if emb:
+                if emb and self._vector_store.accepts_embedding(emb):
                     new_vectors[cid] = emb
+                    obtained_embedding = True
+                elif emb:
+                    logger.warning("Knowledge embedding has invalid dimensions or values for {}", cid)
+            if embedding_was_unavailable and not attempted_embedding and self._chunks:
+                # An unchanged corpus can reuse every cached vector while the
+                # query service remains down. Verify recovery with actual work.
+                attempted_embedding = True
+                try:
+                    probe = await asyncio.wait_for(self._embed_fn(self._chunks[0]["text"]), self._embed_timeout)
+                    obtained_embedding = self._vector_store.accepts_embedding(probe)
+                except Exception:
+                    logger.debug("Knowledge embedding service is still unavailable")
+            if attempted_embedding:
+                self._last_embedding_failed = embedding_was_unavailable and not obtained_embedding
             ordered = [(c["id"], new_vectors[c["id"]]) for c in self._chunks if c["id"] in new_vectors]
             new_hashes = {c["id"]: c["content_hash"] for c in self._chunks if c["id"] in new_vectors}
-            self._vector_store.build(ordered)
             self._vector_store.save(ordered, new_hashes)
-            self._chunk_vectors = new_vectors
+            self._vector_store.build(ordered)
             logger.info("knowledge vectors backfilled: {} chunks", len(ordered))
             return summary
 
@@ -488,16 +545,21 @@ class KnowledgeIndex:
             chunks_snapshot = list(self._chunks)
             df_snapshot = Counter(self._df)
         kw = self._keyword_scores(query, chunks_snapshot, df_snapshot, user_id=user_id, channel=channel)
+        by_id = {c["id"]: c for c in chunks_snapshot}
         vec: dict[str, float] = {}
-        if self._vector_store and self._vector_store.available and self._embed_fn:
+        store = self._vector_store
+        if store and store.available and self._embed_fn and chunks_snapshot:
             try:
                 q_emb = await asyncio.wait_for(self._embed_fn(query), self._embed_timeout)
-                if q_emb:
-                    for cid, score in self._vector_store.search(q_emb, limit * 3):
-                        vec[cid] = score
+                self._last_embedding_failed = not store.accepts_embedding(q_emb)
+                if not self._last_embedding_failed:
+                    for cid, score in store.search(q_emb, limit * 3):
+                        chunk = by_id.get(cid)
+                        if chunk and store.matches_content(cid, chunk.get("content_hash", "")):
+                            vec[cid] = score
             except Exception:
+                self._last_embedding_failed = True
                 logger.debug("knowledge query embed failed; keyword-only")
-        by_id = {c["id"]: c for c in chunks_snapshot}
         allowed_vec = {cid: s for cid, s in vec.items()
                        if cid in by_id and self._allowed_for_user(by_id[cid].get("metadata", {}), user_id, channel=channel)}
         fused = self._fuse(query, kw, allowed_vec)
@@ -602,15 +664,74 @@ class KnowledgeIndex:
 
     def status(self) -> dict[str, Any]:
         self._ensure_loaded()
+        with self._lock:
+            chunks = self._chunks
+            indexed = {chunk["path"] for chunk in chunks}
+            unindexed = len(self._manifest.keys() - indexed)
         return {
             "docs_dir": str(self.docs_dir),
             "index_path": str(self.index_path),
-            "documents": self.doc_count,
-            "chunks": self.chunk_count,
+            "documents": len(indexed),
+            "unindexed_documents": unindexed,
+            "chunks": len(chunks),
             "allowed_extensions": sorted(self.allowed_extensions),
             "stale": self._is_stale(),
             "last_rebuild": self._last_rebuild_iso(),
+            "semantic": self._semantic_status(
+                chunks, indexing=self._rebuild_future is not None and not self._rebuild_future.done(),
+            ),
         }
+
+    def _semantic_status(self, chunks: list[dict[str, Any]], *, indexing: bool) -> dict[str, Any]:
+        store = self._vector_store
+        indexed = 0
+        if self._embed_fn is None:
+            status = "disabled"
+        elif store is None or not store.available:
+            status = "unavailable"
+        else:
+            indexed = sum(store.matches_content(chunk["id"], chunk.get("content_hash", "")) for chunk in chunks)
+            if chunks and self._embedding_unavailable():
+                return {"status": "degraded", "reason": "provider_unavailable", "indexed_chunks": indexed,
+                        "total_chunks": len(chunks)}
+            if indexed == len(chunks):
+                status = "ready"
+            else:
+                status = "indexing" if indexing else "degraded"
+        return {"status": status, "indexed_chunks": indexed, "total_chunks": len(chunks)}
+
+    def _embedding_unavailable(self) -> bool:
+        return self._last_embedding_failed or getattr(self._embed_fn, "tripped", False) is True
+
+    def list_documents(self) -> list[dict[str, Any]]:
+        self._ensure_loaded()
+        with self._lock:
+            manifest = self._manifest
+            indexed = {chunk["path"] for chunk in self._chunks}
+            failures = self._document_failures
+        documents = []
+        for path in sorted(self.docs_dir.rglob("*")):
+            relative = path.relative_to(self.docs_dir)
+            if is_upload_staging_path(relative) or path.name.startswith(".") or not path.is_file():
+                continue
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                continue  # Concurrent deletion after the directory scan.
+            key = self._manifest_key(path)
+            if path.suffix.lower() not in self.allowed_extensions:
+                state = "unsupported"
+            elif manifest.get(key) != [stat.st_mtime, float(stat.st_size)]:
+                state = "pending"
+            elif key in indexed:
+                state = "indexed"
+            else:
+                state = failures.get(key, "no_searchable_text")
+            documents.append({
+                "path": str(relative), "size": stat.st_size,
+                "modified": stat.st_mtime, "index_state": state,
+            })
+        return documents
 
     def _last_rebuild_iso(self) -> str | None:
         """When the index file was last written, as a local-time ISO string.
@@ -649,7 +770,7 @@ class KnowledgeIndex:
             return True
         for key, (mtime, size) in current.items():
             prev = recorded.get(key) or []
-            if len(prev) < 2 or mtime > prev[0] or size != prev[1]:
+            if len(prev) < 2 or mtime != prev[0] or size != prev[1]:
                 return True
         return False
 
@@ -687,15 +808,20 @@ class KnowledgeIndex:
         return False
 
     def _index_file(self, path: Path) -> None:
-        from echo_agent.knowledge.extractors import extract_text
+        from echo_agent.knowledge.extractors import extract_text_with_status
 
-        raw = extract_text(path)
+        raw, failure = extract_text_with_status(path)
+        rel_path = self._manifest_key(path)
         if raw is None:
+            self._document_failures[rel_path] = failure
             return
         metadata, body = _extract_frontmatter(raw)
-        rel_path = str(path.relative_to(self.workspace)) if path.is_relative_to(self.workspace) else str(path)
+        chunks = self._chunk_text(body)
+        if not chunks:
+            self._document_failures[rel_path] = "no_searchable_text"
+            return
         title = self._title_for(path, body)
-        for idx, text in enumerate(self._chunk_text(body)):
+        for idx, text in enumerate(chunks):
             terms = Counter(_tokenize(text))
             self._chunks.append({
                 "id": f"{rel_path}#{idx}",
@@ -779,6 +905,7 @@ class KnowledgeIndex:
             "generated_at": datetime.now().isoformat(),
             "docs_dir": str(self.docs_dir),
             "manifest": self._manifest,
+            "document_failures": self._document_failures,
             "chunks": self._chunks,
         }
         tmp = self.index_path.with_name(f".{self.index_path.name}.tmp")

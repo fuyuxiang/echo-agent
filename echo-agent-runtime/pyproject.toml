@@ -38,6 +38,7 @@ dependencies = [
     "pyyaml>=6.0",
     "loguru>=0.7.2,<0.8",
     "aiohttp>=3.9",
+    "aiohttp-socks>=0.9",
     "aiosqlite>=0.20",
     "croniter>=1.4",
     "numpy>=1.24",

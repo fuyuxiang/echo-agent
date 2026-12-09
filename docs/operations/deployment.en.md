@@ -95,7 +95,7 @@ The authenticated `/playground` discovers custom HTTP/WS paths from `/meta`. Das
 
 For persistent output use artifact_create/append/finalize/deliver and their IDs/validation results. HTTP/WS without attachment transport can receive numbered text chunks; synchronous HTTP returns tool deliveries in `reply.tool_deliveries` and the final answer in `reply.text`. Business completion, artifact persistence, send acceptance, and remote acknowledgement remain distinct facts.
 
-Send SIGTERM and verify shutdown before switching to systemd. Give the service its own protected model environment: a service does not inherit an SSH shell's environment. Duplicate Runtime/port conflicts exit nonzero; service-control failures propagate instead of reporting success. Service and browser workflows were validated in an isolated macOS environment. Linux package and process checks run in CI. The Docker configuration is a deployment example without a corresponding complete container acceptance record. See the [review evidence](../reviews/server-review-and-remediation.md).
+Send SIGTERM and verify shutdown before switching to systemd. Give the service its own protected model environment: a service does not inherit an SSH shell's environment. Duplicate Runtime/port conflicts exit nonzero; service-control failures propagate instead of reporting success. Service and browser workflows were validated in an isolated macOS environment. Linux package and process checks run in CI. Before deploying the Docker example, verify startup, readiness, and shutdown in the target container environment.
 
 ## Validate skill execution and web access
 

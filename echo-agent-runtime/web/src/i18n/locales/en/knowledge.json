@@ -18,6 +18,20 @@
   "jobQueued": "Background job queued",
   "jobRunning": "{{action}} knowledge base…",
   "jobFailed": "Latest operation failed: {{error}}",
+  "indexSkippedDocuments": "{{count}} file(s) had no searchable text. Check file contents and format dependencies.",
+  "documentIndex": {
+    "pending": "Current version is waiting to be indexed",
+    "unsupported": "Indexing is disabled for this format",
+    "no_searchable_text": "No text found. Run text recognition first for scanned files.",
+    "parser_unavailable": "This format needs a parser dependency. Install it and rebuild the index.",
+    "parse_failed": "Unable to read this file. Check for corruption or password protection."
+  },
+  "semantic": {
+    "indexing": "Building the semantic index ({{indexed}} of {{total}} chunks). Keyword search is available.",
+    "degraded": "Semantic search covers {{indexed}} of {{total}} chunks. Keyword search is available. Check the embedding service and rebuild the index.",
+    "providerUnavailable": "The embedding service is unavailable. Keyword search is available. Rebuild the index after the service recovers.",
+    "unavailable": "The vector index dependency is unavailable. Keyword search is available."
+  },
   "jobCancelled": "Background job cancelled",
   "cancelFailed": "Cancel failed",
   "cancelJob": "Cancel current job",

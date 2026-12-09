@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import smtplib
+import ssl
 from dataclasses import dataclass
 from pathlib import Path
 from email.header import decode_header
@@ -21,6 +22,9 @@ from echo_agent.bus.queue import MessageBus
 from echo_agent.channels.base import BaseChannel, SendResult
 from echo_agent.config.schema import EmailChannelConfig
 from echo_agent.utils.text import html_to_text
+
+_MAIL_TIMEOUT = 30
+_MESSAGE_ID = re.compile(r"<[^<>\s@]+@[^<>\s@]+>")
 
 
 @dataclass(frozen=True)
@@ -39,6 +43,9 @@ class _FetchedEmail:
     body: str = ""
     publish: bool = False
     mailbox_epoch: str = "legacy"
+    message_id: str = ""
+    references: str = ""
+    automatic: bool = False
 
 
 class EmailChannel(BaseChannel):
@@ -57,7 +64,6 @@ class EmailChannel(BaseChannel):
             config.imap_host.lower(), config.imap_port, config.username, "INBOX",
         ]).encode()).hexdigest()
         self._state_path = self._resolve_state_path()
-        self._subject_map: dict[str, str] = {}
         self._load_state()
 
     def _resolve_state_path(self) -> Path:
@@ -116,11 +122,17 @@ class EmailChannel(BaseChannel):
     async def send(self, event: OutboundEvent) -> SendResult | None:
         if not self.should_deliver(event):
             return SendResult(success=True, skipped=True)
+        if event.metadata.get("email_auto_generated") is True:
+            # An allowlisted automation can submit work, but replying to its
+            # generated mail may start a loop with the originating system.
+            return SendResult(success=True, skipped=True)
         text = event.text or ""
         if not text:
             return SendResult(success=False, error="no text")
         to_addr = event.chat_id
-        subject = self._subject_map.get(to_addr, "Re: Echo Agent")
+        subject = str(event.metadata.get("subject") or "Re: Echo Agent")
+        message_id = event.metadata.get("email_message_id")
+        references = event.metadata.get("email_references", "")
         loop = asyncio.get_running_loop()
         # Let the SMTP failure surface to the bus: ``run_in_executor`` would
         # swallow the exception into a Future, so re-raise inside the executor
@@ -128,7 +140,7 @@ class EmailChannel(BaseChannel):
         # code logged and returned, which made every SMTP failure look like
         # success and marked the cron/task complete.
         try:
-            await loop.run_in_executor(None, self._send_smtp, to_addr, subject, text)
+            await loop.run_in_executor(None, self._send_smtp, to_addr, subject, text, message_id, references)
         except (smtplib.SMTPServerDisconnected, TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError) as exc:
             # SMTP may have accepted DATA before the client lost its reply.
             return SendResult(success=False, error=type(exc).__name__, delivery_unknown=True)
@@ -136,23 +148,43 @@ class EmailChannel(BaseChannel):
             return SendResult(success=False, error=str(e))
         return SendResult(success=True)
 
-    def _send_smtp(self, to_addr: str, subject: str, body: str) -> None:
+    def _send_smtp(
+        self, to_addr: str, subject: str, body: str, message_id: str | None = None, references: str = "",
+    ) -> None:
         # No try/except: callers (send) depend on the exception to surface the
         # failure. Logging-only previously turned every SMTP failure into a
         # silent "success".
         msg = email.mime.text.MIMEText(body, "plain", "utf-8")
         msg["From"] = self.config.username
         msg["To"] = to_addr
-        msg["Subject"] = f"Re: {subject}" if not subject.startswith("Re:") else subject
+        subject = " ".join(subject.splitlines())
+        msg["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
+        msg["Auto-Submitted"] = "auto-replied" if message_id is not None else "auto-generated"
+        chain = _MESSAGE_ID.findall(references) if isinstance(references, str) else []
+        if isinstance(message_id, str) and _MESSAGE_ID.fullmatch(message_id):
+            msg["In-Reply-To"] = message_id
+            chain.append(message_id)
+        if chain:
+            msg["References"] = " ".join(chain)
+        tls_context = ssl.create_default_context()
+        smtp_args = (self.config.smtp_host, self.config.smtp_port)
         if self.config.use_ssl:
-            with smtplib.SMTP_SSL(self.config.smtp_host, self.config.smtp_port) as smtp:
-                smtp.login(self.config.username, self.config.password)
-                smtp.send_message(msg)
+            connection = smtplib.SMTP_SSL(*smtp_args, timeout=_MAIL_TIMEOUT, context=tls_context)
         else:
-            with smtplib.SMTP(self.config.smtp_host, self.config.smtp_port) as smtp:
-                smtp.starttls()
+            connection = smtplib.SMTP(*smtp_args, timeout=_MAIL_TIMEOUT)
+        accepted = False
+        try:
+            with connection as smtp:
+                if not self.config.use_ssl:
+                    smtp.starttls(context=tls_context)
                 smtp.login(self.config.username, self.config.password)
                 smtp.send_message(msg)
+                accepted = True
+        except Exception as exc:
+            if not accepted:
+                raise
+            # A later QUIT failure cannot undo the successful SMTP receipt.
+            logger.debug("SMTP cleanup after mail acceptance failed ({})", type(exc).__name__)
 
     async def _poll_loop(self) -> None:
         loop = asyncio.get_running_loop()
@@ -176,12 +208,13 @@ class EmailChannel(BaseChannel):
         """
         for message in messages:
             if message.publish:
-                self._subject_map[message.from_addr] = message.subject
                 accepted = await self._handle_message(
                     sender_id=message.from_addr,
                     chat_id=message.from_addr,
                     text=message.body,
-                    metadata={"subject": message.subject, "uid": str(message.uid)},
+                    metadata={"subject": message.subject, "uid": str(message.uid),
+                              "email_message_id": message.message_id, "email_references": message.references,
+                              "email_auto_generated": message.automatic},
                     event_id=self._native_event_id(message.from_addr,
                         f"{self._mailbox_key}:{message.mailbox_epoch}:{message.uid}"),
                 )
@@ -224,9 +257,10 @@ class EmailChannel(BaseChannel):
         watermark = self._last_seen_uid
         try:
             if self.config.use_ssl:
-                conn = imaplib.IMAP4_SSL(self.config.imap_host, self.config.imap_port)
+                conn = imaplib.IMAP4_SSL(self.config.imap_host, self.config.imap_port,
+                                        ssl_context=ssl.create_default_context(), timeout=_MAIL_TIMEOUT)
             else:
-                conn = imaplib.IMAP4(self.config.imap_host, self.config.imap_port)
+                conn = imaplib.IMAP4(self.config.imap_host, self.config.imap_port, timeout=_MAIL_TIMEOUT)
             conn.login(self.config.username, self.config.password)
             status, _ = conn.select("INBOX", readonly=True)
             if status not in ("OK", b"OK"):
@@ -272,7 +306,11 @@ class EmailChannel(BaseChannel):
                 try:
                     msg = email.message_from_bytes(raw)
                     from_addr = self._parse_address(msg.get("From", ""))
-                    if not self.is_allowed(from_addr):
+                    auto_submitted = str(msg.get("Auto-Submitted", "no")).split(";", 1)[0].strip().lower()
+                    authorized_automation = auto_submitted == "auto-generated" and from_addr in self.config.allow_from
+                    if (not from_addr or from_addr.casefold() == self.config.username.casefold()
+                            or not self.is_allowed(from_addr)
+                            or auto_submitted != "no" and not authorized_automation):
                         results.append(_FetchedEmail(uid=uid))
                         continue
                     subject = self._decode_header(msg.get("Subject", ""))
@@ -284,6 +322,9 @@ class EmailChannel(BaseChannel):
                         body=body,
                         publish=bool(body),
                         mailbox_epoch=str(self._uid_validity) if self._uid_validity is not None else "legacy",
+                        message_id=self._message_id(msg),
+                        references=self._message_references(msg),
+                        automatic=authorized_automation,
                     ))
                 except Exception as e:
                     # MIME parsing is deterministic for a given raw message. A
@@ -319,26 +360,39 @@ class EmailChannel(BaseChannel):
         return " ".join(decoded)
 
     @staticmethod
-    def _extract_body(msg: email.message.Message) -> str:
-        if msg.is_multipart():
-            for part in msg.walk():
-                ct = part.get_content_type()
-                if ct == "text/plain":
-                    payload = part.get_payload(decode=True)
-                    if payload:
-                        charset = part.get_content_charset() or "utf-8"
-                        return payload.decode(charset, errors="replace").strip()
-                elif ct == "text/html":
-                    payload = part.get_payload(decode=True)
-                    if payload:
-                        charset = part.get_content_charset() or "utf-8"
-                        return html_to_text(payload.decode(charset, errors="replace"))
-        else:
-            payload = msg.get_payload(decode=True)
-            if payload:
-                charset = msg.get_content_charset() or "utf-8"
-                text = payload.decode(charset, errors="replace").strip()
-                if msg.get_content_type() == "text/html":
-                    return html_to_text(text)
-                return text
-        return ""
+    def _message_id(msg: email.message.Message) -> str:
+        ids = _MESSAGE_ID.findall(str(msg.get("Message-ID", "")))
+        return ids[0] if len(ids) == 1 else ""
+
+    @staticmethod
+    def _message_references(msg: email.message.Message) -> str:
+        references = _MESSAGE_ID.findall(str(msg.get("References", "")))
+        if references:
+            return " ".join(references)
+        parents = _MESSAGE_ID.findall(str(msg.get("In-Reply-To", "")))
+        return parents[0] if len(parents) == 1 else ""
+
+    @staticmethod
+    def _extract_body(msg: email.message.Message, *, allow_html: bool = True) -> str:
+        if msg.get_content_disposition() == "attachment":
+            return ""
+        if msg.get_content_maintype() == "multipart" and msg.is_multipart():
+            parts = msg.get_payload()
+            preferences = (False, True) if allow_html and msg.get_content_subtype() == "alternative" else (allow_html,)
+            for accept_html in preferences:
+                for part in parts:
+                    body = EmailChannel._extract_body(part, allow_html=accept_html)
+                    if body:
+                        return body
+            return ""
+        content_type = msg.get_content_type()
+        if content_type != "text/plain" and not (content_type == "text/html" and allow_html):
+            return ""
+        payload = msg.get_payload(decode=True)
+        if not payload:
+            return ""
+        try:
+            text = payload.decode(msg.get_content_charset() or "utf-8", errors="replace").strip()
+        except LookupError:
+            text = payload.decode("utf-8", errors="replace").strip()
+        return html_to_text(text) if content_type == "text/html" else text

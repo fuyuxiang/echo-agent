@@ -211,9 +211,106 @@ async def test_backfill_detects_content_change_across_restart(tmp_path):
 
     # 旧 sidecar 向量对应的是 fox,当前内容是 dog → 必须判定需要补建
     assert idx2.needs_vector_backfill() is True
+    assert await idx2.search_async("fox", limit=1) == []
     await idx2.rebuild_async()
     # 补建后,语义检索应召回新内容(dog),而非旧的 fox
     res = await idx2.search_async("dog", limit=1)
     assert res and "dog" in res[0].text.lower()
+
+
+@pytest.mark.asyncio
+async def test_same_dimension_model_change_invalidates_sidecar(tmp_path):
+    pytest.importorskip("faiss")
+    old_index = _mk_index(tmp_path)
+    old_index.attach_embedding(_fake_embed, dimensions=3, model_id="model-a")
+    await old_index.rebuild_async()
+    assert not old_index.needs_vector_backfill()
+
+    async def new_embed(text):
+        return list(reversed(await _fake_embed(text)))
+
+    new_index = KnowledgeIndex(workspace=tmp_path, docs_dir="docs", index_path="idx.json")
+    new_index.attach_embedding(new_embed, dimensions=3, model_id="model-b")
+    assert new_index.needs_vector_backfill()
+    await new_index.rebuild_async()
+    assert not new_index.needs_vector_backfill()
+    results = await new_index.search_async("fox", limit=1)
+    assert results[0].title == "Alpha"
+
+
+@pytest.mark.asyncio
+async def test_wrong_dimension_document_does_not_prevent_healthy_backfill(tmp_path):
+    pytest.importorskip("faiss")
+    index = _mk_index(tmp_path)
+
+    async def partial_embed(text):
+        if text.startswith("# Beta"):
+            return [1.0, 2.0]
+        return await _fake_embed(text)
+
+    index.attach_embedding(partial_embed, dimensions=3)
+    summary = await index.rebuild_async()
+    assert summary["documents"] == 2
+    assert summary["semantic"] == {"status": "degraded", "indexed_chunks": 1, "total_chunks": 2}
+    assert index.status()["semantic"] == summary["semantic"]
+    assert index.needs_vector_backfill()
+    assert (await index.search_async("fox", limit=1))[0].title == "Alpha"
+    assert index.search("lazy", limit=1)[0].title == "Beta"
+
+
+@pytest.mark.asyncio
+async def test_rebuild_retries_tripped_provider_after_it_recovers(tmp_path):
+    pytest.importorskip("faiss")
+    from echo_agent.agent.loop import _ProviderEmbedFn
+
+    class EmbedProvider:
+        available = False
+
+        async def embed(self, text, *, model=None):
+            return await _fake_embed(text) if self.available else None
+
+    provider = EmbedProvider()
+    embed = _ProviderEmbedFn(provider, "test")
+    index = _mk_index(tmp_path)
+    index.rebuild()
+    index.attach_embedding(embed, dimensions=3, retry_embeddings=embed.retry)
+    for _ in range(3):
+        await embed("fox")
+    assert index.status()["semantic"]["reason"] == "provider_unavailable"
+    provider.available = True
+    summary = await index.rebuild_async()
+    assert summary["semantic"] == {"status": "ready", "indexed_chunks": 2, "total_chunks": 2}
+    provider.available = False
+    await index.search_async("fox")
+    summary = await index.rebuild_async()
+    assert summary["semantic"]["reason"] == "provider_unavailable"
+    assert summary["semantic"]["indexed_chunks"] == 2
+    provider.available = True
+    assert (await index.rebuild_async())["semantic"]["status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_failed_index_build_does_not_pair_old_vectors_with_new_content(tmp_path, monkeypatch):
+    pytest.importorskip("faiss")
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    draft = docs / "a.md"
+    draft.write_text("quick fox", encoding="utf-8")
+    index = KnowledgeIndex(workspace=tmp_path, docs_dir="docs", index_path="idx.json")
+    index.attach_embedding(_fake_embed, dimensions=3)
+    await index.rebuild_async()
+    draft.write_text("lazy dog", encoding="utf-8")
+
+    def fail_build(_ordered):
+        raise RuntimeError("test index build failure")
+
+    with monkeypatch.context() as injected:
+        injected.setattr(index._vector_store, "build", fail_build)
+        with pytest.raises(RuntimeError, match="test index build failure"):
+            await index.rebuild_async()
+    assert await index.search_async("fox", limit=1) == []
+    assert index.needs_vector_backfill()
+    await index.rebuild_async()
+    assert not index.needs_vector_backfill()
 
 

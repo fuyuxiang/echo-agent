@@ -244,6 +244,61 @@ async def test_webhook_retry_publishes_one_event_and_replays_ack() -> None:
 
 
 @pytest.mark.asyncio
+async def test_webhook_shutdown_releases_duplicate_after_original_waiter_left() -> None:
+    channel, publish = _webhook()
+    body = {"sender_id": "sender", "chat_id": "chat", "text": "work", "wait": True}
+    headers = {"Idempotency-Key": "pending-on-shutdown"}
+    event_id = deterministic_event_id("webhook", "sender\0chat", "pending-on-shutdown")
+    claim = await channel._idempotency.claim(
+        namespace="webhook", scope="sender\0chat", key="pending-on-shutdown", event_id=event_id,
+        fingerprint=canonical_operation_fingerprint({
+            "sender_id": "sender", "chat_id": "chat", "text": "work", "metadata": {},
+        }),
+    )
+    await channel._idempotency.mark_admitted(claim.entry, status=200, payload={
+        "status": "accepted", "event_id": event_id,
+    })
+    duplicate = asyncio.create_task(channel._handle_webhook(_Request(body, headers=headers)))
+    await asyncio.sleep(0)
+    assert not duplicate.done()
+
+    await channel._close_waiters(None)
+    response = await asyncio.wait_for(duplicate, timeout=1)
+    assert response.status == 503
+    assert _response_json(response)["status"] == "response_unavailable"
+    assert _response_json(response)["event_id"] == event_id
+    publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_webhook_stop_during_durable_claim_releases_without_admitting() -> None:
+    channel, publish = _webhook()
+    entered = asyncio.Event()
+    proceed = asyncio.Event()
+    claim_fn = channel.bus.claim_durable_idempotency
+
+    async def delayed_claim(*args, **kwargs):
+        entered.set()
+        await proceed.wait()
+        return await claim_fn(*args, **kwargs)
+
+    channel.bus.claim_durable_idempotency = delayed_claim
+    body = {"text": "work", "wait": True}
+    request = asyncio.create_task(channel._handle_webhook(_Request(body, headers={"Idempotency-Key": "delayed"})))
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    await channel._close_waiters(None)
+    proceed.set()
+    response = await asyncio.wait_for(request, timeout=1)
+
+    assert response.status == 503
+    event_id = _response_json(response)["event_id"]
+    assert _response_json(response)["status"] == "response_unavailable"
+    publish.assert_not_awaited()
+    assert not channel._pending_responses
+    assert event_id not in claim_fn.__self__.records
+
+
+@pytest.mark.asyncio
 async def test_webhook_fingerprint_uses_operation_not_json_or_key_transport() -> None:
     channel, publish = _webhook()
     first = await channel._handle_webhook(_Request({
@@ -501,7 +556,8 @@ async def test_webhook_heartbeat_does_not_finish_waiter_or_cache() -> None:
 
 
 @pytest.mark.asyncio
-async def test_webhook_final_outcome_sets_truthful_wait_and_cache_status() -> None:
+@pytest.mark.parametrize("through_channel_manager", [False, True])
+async def test_webhook_final_outcome_sets_truthful_wait_and_cache_status(through_channel_manager) -> None:
     channel, _publish = _webhook()
     claim = await channel._idempotency.claim(
         namespace="webhook",
@@ -525,7 +581,23 @@ async def test_webhook_final_outcome_sets_truthful_wait_and_cache_status() -> No
     # test cannot drift from the outcome contract it is meant to pin.
     stamp_turn_outcome(final.metadata, "incomplete", error="budget_halted")
 
-    await channel.send(final)
+    if through_channel_manager:
+        from echo_agent.bus.queue import MessageBus
+        from echo_agent.channels.manager import ChannelManager
+        from echo_agent.config.schema import ChannelsConfig
+
+        bus = MessageBus()
+        manager = ChannelManager(ChannelsConfig(), bus)
+        manager._channels["webhook"] = channel
+        side_delivery = OutboundEvent.text_reply("webhook", "chat", "side delivery")
+        side_delivery.metadata.update(_inbound_event_id="event-incomplete", _tool_delivery=True)
+        receipt = await bus.publish_outbound(side_delivery)
+        assert not receipt.ok
+        assert not waiter.done()
+        assert claim.entry.response is None
+        await bus.publish_outbound(final)
+    else:
+        await channel.send(final)
 
     result = waiter.result()
     # The answer exists, so the caller gets 200 with the status in the body;
@@ -537,6 +609,17 @@ async def test_webhook_final_outcome_sets_truthful_wait_and_cache_status() -> No
     cached = await channel._idempotency.wait(claim.entry)
     assert cached.status == 200
     assert cached.payload == result.payload
+
+
+@pytest.mark.asyncio
+async def test_webhook_does_not_report_an_unobservable_approval_as_delivered() -> None:
+    channel, _publish = _webhook()
+    prompt = OutboundEvent.text_reply(
+        channel="webhook", chat_id="chat", text="Please approve the pending action",
+        is_final=False, message_kind="approval_prompt",
+    )
+    result = await channel.send(prompt)
+    assert result is not None and not result.success
 
 
 def _gateway(tmp_path, *, api_tokens=()):

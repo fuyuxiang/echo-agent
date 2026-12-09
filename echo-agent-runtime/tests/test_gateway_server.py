@@ -276,6 +276,38 @@ async def test_handle_message_infers_image_from_cached_extension(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["", " \n "])
+async def test_media_only_message_rejects_failed_download_and_allows_retry(tmp_path: Path, text: str) -> None:
+    from echo_agent.agent.turn_run_store import TurnRunStore
+    from echo_agent.storage.sqlite import SQLiteBackend
+
+    gw, bus = _make_gateway()
+    cache_file = tmp_path / "receipt.png"
+    cache_file.touch()
+    gw.media_cache.download = AsyncMock(side_effect=[None, cache_file])
+    bus.publish_inbound = AsyncMock(return_value=True)
+    request = _JsonRequest({"user_id": "caller", "text": text, "media_urls": ["https://cdn.example.com/receipt.png"]})
+    request.headers = {"Idempotency-Key": "download-retry"}
+    storage = SQLiteBackend(tmp_path / "gateway.db")
+    await storage.initialize()
+    bus.set_turn_run_store(TurnRunStore(storage))
+    try:
+        failed = await gw._handle_message(request)
+        assert failed.status == 422
+        assert json.loads(failed.body) == {"error": "no attached media could be downloaded"}
+        bus.publish_inbound.assert_not_awaited()
+        gw.session_manager.get_or_create.assert_not_awaited()
+
+        retry = await gw._handle_message(request)
+        assert retry.status == 200
+        bus.publish_inbound.assert_awaited_once()
+        event = bus.publish_inbound.await_args.args[0]
+        assert [(block.type, block.url) for block in event.content] == [(ContentType.IMAGE, str(cache_file))]
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
 async def test_handle_outbound_non_gateway_channel_ignored() -> None:
     gw, _ = _make_gateway()
 

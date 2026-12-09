@@ -15,7 +15,7 @@ class MessageTool(Tool):
         "type": "object",
         "properties": {
             "channel": {"type": "string", "description": "Target channel name."},
-            "chat_id": {"type": "string", "description": "Target chat ID."},
+            "chat_id": {"type": "string", "description": "Target chat ID. Use group:<ID> for an explicit WhatsApp group target."},
             "text": {"type": "string", "description": "Message text."},
         },
         "required": ["channel", "chat_id", "text"],

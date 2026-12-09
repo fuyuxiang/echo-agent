@@ -12,6 +12,7 @@ from typing import Any, TYPE_CHECKING
 
 import aiohttp
 from aiohttp import web, WSMsgType
+from loguru import logger
 
 from echo_agent.gateway import ws_common
 
@@ -68,7 +69,7 @@ class DashboardWebSocket:
         ws = web.WebSocketResponse(heartbeat=hb if hb and hb > 0 else None)
         try:
             await ws.prepare(request)
-        except Exception:
+        except BaseException:
             # The reservation above is only released once we know the
             # upgrade actually landed. If it failed, give the slot back so a
             # misbehaving client does not silently shrink the cap for the
@@ -229,7 +230,7 @@ class DashboardWebSocket:
             if ch in client.subscriptions and (ch != "sessions" or client.is_admin)
         ]
 
-        async def _send(cid: str, client: _DashboardClient) -> tuple[str, bool]:
+        async def _send(cid: str, client: _DashboardClient) -> None:
             try:
                 # Read tokens can refresh aggregate memory counts, but must not
                 # receive cross-principal entry identifiers or scope metadata.
@@ -240,16 +241,23 @@ class DashboardWebSocket:
                     client.ws.send_str(frame),
                     timeout=_BROADCAST_SEND_TIMEOUT_SECONDS,
                 )
-                return cid, True
             except Exception:
-                # A slow or broken browser must not hold up the mutation that
-                # produced this event, nor delay delivery to healthy clients.
-                return cid, False
+                # Removing a subscriber alone leaves the browser on an open
+                # socket that will never deliver another event. Disconnect it
+                # so the normal reconnect path restores its subscriptions.
+                client.subscriptions.clear()
+                try:
+                    await asyncio.wait_for(
+                        client.ws.close(code=aiohttp.WSCloseCode.TRY_AGAIN_LATER, drain=False),
+                        timeout=_BROADCAST_SEND_TIMEOUT_SECONDS,
+                    )
+                except Exception as exc:
+                    logger.debug("Could not close stalled Dashboard socket ({})", type(exc).__name__)
+                finally:
+                    if client.ws.closed:
+                        self._clients.pop(cid, None)
 
-        results = await asyncio.gather(*(_send(cid, client) for cid, client in subscribers))
-        for cid, delivered in results:
-            if not delivered:
-                self._clients.pop(cid, None)
+        await asyncio.gather(*(_send(cid, client) for cid, client in subscribers))
 
     async def close_all(self) -> None:
         """Close every dashboard socket, for gateway shutdown.
@@ -265,18 +273,16 @@ class DashboardWebSocket:
         only ``_clients`` left a peer hanging mid-handshake to occupy the
         handler for the same length of time, so we sweep both stores.
         """
-        for store in (self._clients, self._pending):
-            for client in list(store.values()):
-                try:
-                    await client.ws.close(
-                        code=aiohttp.WSCloseCode.GOING_AWAY,
-                        message=b"shutdown",
-                    )
-                except Exception:
-                    # A socket already gone is exactly what we wanted; never let one
-                    # failure strand the rest or abort shutdown.
-                    pass
-            store.clear()
+        clients = [*self._clients.values(), *self._pending.values()]
+        await asyncio.gather(
+            *(
+                client.ws.close(code=aiohttp.WSCloseCode.GOING_AWAY, message=b"shutdown", drain=False)
+                for client in clients
+            ),
+            return_exceptions=True,
+        )
+        self._clients.clear()
+        self._pending.clear()
 
 
 class _DashboardClient:

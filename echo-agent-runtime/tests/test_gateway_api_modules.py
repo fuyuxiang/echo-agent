@@ -406,8 +406,10 @@ class TestKnowledgeAPI:
 
     @pytest.mark.asyncio
     async def test_list_documents_no_dir(self, tmp_path):
-        api, index, _ = self._make()
-        index.status.return_value = {"docs_dir": str(tmp_path / "missing")}
+        from echo_agent.knowledge import KnowledgeIndex
+
+        index = KnowledgeIndex(workspace=tmp_path, docs_dir="missing", index_path="index.json")
+        api, _, _ = self._make(index=index)
         resp = await api.list_documents(_Request())
         assert resp.status == 200
         data = await _payload(resp)
@@ -415,15 +417,20 @@ class TestKnowledgeAPI:
 
     @pytest.mark.asyncio
     async def test_list_documents_success(self, tmp_path):
-        api, index, _ = self._make()
-        (tmp_path / "doc.txt").write_text("hello")
-        (tmp_path / ".hidden").write_text("x")
-        index.status.return_value = {"docs_dir": str(tmp_path)}
+        from echo_agent.knowledge import KnowledgeIndex
+
+        index = KnowledgeIndex(workspace=tmp_path, docs_dir="docs", index_path="index.json")
+        index.docs_dir.mkdir()
+        (index.docs_dir / "doc.txt").write_text("hello")
+        (index.docs_dir / ".hidden").write_text("x")
+        index.rebuild()
+        api, _, _ = self._make(index=index)
         resp = await api.list_documents(_Request())
         data = await _payload(resp)
         names = [d["path"] for d in data["documents"]]
         assert "doc.txt" in names
         assert ".hidden" not in names
+        assert data["documents"][0]["index_state"] == "indexed"
 
     @pytest.mark.asyncio
     async def test_delete_document_not_configured(self):
@@ -434,7 +441,7 @@ class TestKnowledgeAPI:
     @pytest.mark.asyncio
     async def test_delete_document_invalid_path(self, tmp_path):
         api, index, _ = self._make()
-        index.status.return_value = {"docs_dir": str(tmp_path)}
+        index.docs_dir = tmp_path
         resp = await api.delete_document(
             _Request(match_info={"path": "../../etc/passwd"})
         )
@@ -445,7 +452,7 @@ class TestKnowledgeAPI:
     @pytest.mark.asyncio
     async def test_delete_document_not_found(self, tmp_path):
         api, index, _ = self._make()
-        index.status.return_value = {"docs_dir": str(tmp_path)}
+        index.docs_dir = tmp_path
         resp = await api.delete_document(_Request(match_info={"path": "ghost.txt"}))
         assert resp.status == 404
 
@@ -454,13 +461,14 @@ class TestKnowledgeAPI:
         api, index, _ = self._make()
         target = tmp_path / "doc.txt"
         target.write_text("x")
-        index.status.return_value = {"docs_dir": str(tmp_path)}
+        index.docs_dir = tmp_path
         index.rebuild_async.return_value = {"indexed": 0}
         resp = await api.delete_document(_Request(match_info={"path": "doc.txt"}))
         assert resp.status == 200
         data = await _payload(resp)
         assert data["status"] == "deleted"
         assert not target.exists()
+        index.rebuild_async.assert_awaited_once_with(after_current=True)
 
     @pytest.mark.asyncio
     async def test_upload_not_configured(self):
@@ -479,7 +487,7 @@ class TestKnowledgeAPI:
     @pytest.mark.asyncio
     async def test_upload_no_files(self, tmp_path):
         api, index, _ = self._make()
-        index.status.return_value = {"docs_dir": str(tmp_path)}
+        index.docs_dir = tmp_path
         reader = _MultipartReader([])
         resp = await api.upload(_Request(multipart=reader))
         assert resp.status == 400
@@ -490,7 +498,7 @@ class TestKnowledgeAPI:
     async def test_upload_success(self, tmp_path):
         api, index, _ = self._make()
         docs_dir = tmp_path / "docs"
-        index.status.return_value = {"docs_dir": str(docs_dir)}
+        index.docs_dir = docs_dir
         index.rebuild_async.return_value = {"indexed": 1}
         part = _Part(name="file", filename="note.txt", chunks=[b"hello ", b"world"])
         reader = _MultipartReader([part])
@@ -500,12 +508,13 @@ class TestKnowledgeAPI:
         assert data["uploaded"] == ["note.txt"]
         assert data["index"]["indexed"] == 1
         assert (docs_dir / "note.txt").read_bytes() == b"hello world"
+        index.rebuild_async.assert_awaited_once_with(after_current=True)
 
     @pytest.mark.asyncio
     async def test_upload_invalid_later_part_does_not_commit_earlier_file(self, tmp_path):
         api, index, _ = self._make()
         docs_dir = tmp_path / "docs"
-        index.status.return_value = {"docs_dir": str(docs_dir)}
+        index.docs_dir = docs_dir
         index.allowed_extensions = [".md"]
         reader = _MultipartReader(
             [
@@ -525,7 +534,7 @@ class TestKnowledgeAPI:
         monkeypatch.setattr(knowledge_module, "_MAX_UPLOAD_FILE_BYTES", 4)
         api, index, _ = self._make()
         docs_dir = tmp_path / "docs"
-        index.status.return_value = {"docs_dir": str(docs_dir)}
+        index.docs_dir = docs_dir
         reader = _MultipartReader(
             [_Part(name="file", filename="large.md", chunks=[b"123", b"456"])]
         )

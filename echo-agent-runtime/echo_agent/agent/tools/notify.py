@@ -17,7 +17,7 @@ class NotifyTool(Tool):
         "properties": {
             "message": {"type": "string", "description": "Notification message text."},
             "channel": {"type": "string", "description": "Target channel (e.g., 'cli', 'telegram', 'webhook'). Defaults to 'cli'."},
-            "chat_id": {"type": "string", "description": "Target chat ID. Defaults to 'default'."},
+            "chat_id": {"type": "string", "description": "Target chat ID. Defaults to 'default'. Use group:<ID> for an explicit WhatsApp group target."},
         },
         "required": ["message"],
     }

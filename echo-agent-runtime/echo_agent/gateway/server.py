@@ -12,7 +12,9 @@ Provides a unified API layer above the channel system for:
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
+import os
 import time
 from collections.abc import Coroutine
 from dataclasses import dataclass
@@ -124,8 +126,8 @@ class GatewayServer:
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
         self._ws_clients: dict[ConnectionKey, web.WebSocketResponse] = {}
+        self._interactive_sockets: set[web.WebSocketResponse] = set()
         self._delivery_scopes = GatewayDeliveryScopes()
-        self._bus.subscribe_inbound(self._remember_delivery_scope)
         self._pending_http: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._MAX_PENDING_HTTP = 500
         # Tool-originated outbound events inherit ``is_final=True``, but they
@@ -149,7 +151,10 @@ class GatewayServer:
             ttl_seconds=3600.0,
         )
         self._running = False
+        self._stopped = False
+        self._lifecycle_lock = asyncio.Lock()
         self._actual_port: int | None = None
+        self._owns_runtime_endpoint = False
         self._unsubscribe_log_events: Any = None
         self._log_event_task: asyncio.Task[None] | None = None
 
@@ -176,7 +181,8 @@ class GatewayServer:
         self.session_policy = SessionResetPolicy(config.session_policy)
         self.health = GatewayHealthProvider(self)
         self._dashboard_ws = DashboardWebSocket(self)
-        self._bus.subscribe_outbound_global(self._handle_outbound)
+        self._bus_subscribed = False
+        self._subscribe_bus()
 
         for name, plat_cfg in config.platforms.items():
             if plat_cfg.rate_limit_rpm:
@@ -372,9 +378,41 @@ class GatewayServer:
     # ── Lifecycle ────────────────────────────────────────────────────────────
 
     async def start(self) -> None:
-        self._check_bind_safety()
+        from echo_agent.storage.sqlite import _settle_cleanup
+
+        async with self._lifecycle_lock:
+            if self._running:
+                return
+            self._stopped = False
+            try:
+                self._check_bind_safety()
+                self._subscribe_bus()
+                await self._start_listener()
+            except BaseException:
+                try:
+                    await _settle_cleanup(self._stop_listener())
+                except Exception as cleanup_error:
+                    logger.warning("Failed to clean up gateway startup: {}", cleanup_error)
+                raise
+
+    def _subscribe_bus(self) -> None:
+        if not self._bus_subscribed:
+            self._bus.subscribe_inbound(self._remember_delivery_scope)
+            self._bus.subscribe_outbound_global(self._handle_outbound)
+            self.delivery_router.subscribe()
+            self._bus_subscribed = True
+
+    def _unsubscribe_bus(self) -> None:
+        if self._bus_subscribed:
+            self._bus.unsubscribe_inbound(self._remember_delivery_scope)
+            self._bus.unsubscribe_outbound_global(self._handle_outbound)
+            self.delivery_router.unsubscribe()
+            self._bus_subscribed = False
+
+    async def _start_listener(self) -> None:
         self._app = web.Application()
         self._setup_routes()
+        self._app.on_shutdown.append(self._drain_connections)
 
         self._runner = web.AppRunner(self._app)
         await self._runner.setup()
@@ -411,6 +449,8 @@ class GatewayServer:
 
         def _on_log(entry: dict[str, Any]) -> None:
             def _publish() -> None:
+                if not self._running:
+                    return
                 # Logs can arrive much faster than the browser can refetch the
                 # buffer. The event is only an invalidation signal, so coalesce
                 # a burst into the single notification already in flight.
@@ -431,23 +471,18 @@ class GatewayServer:
         # discover the real port even when gateway.port=0 (ephemeral) — until
         # now it only surfaced on stdout, unreadable to anything not parsing the
         # log. Best-effort: a write failure must not abort a healthy bind.
-        import os as _os
-
-        from echo_agent.cli.workspace import clear_runtime_endpoint, write_runtime_endpoint
+        from echo_agent.cli.workspace import write_runtime_endpoint
 
         try:
             write_runtime_endpoint(
                 self._workspace,
                 host=self._config.host,
                 port=actual_port,
-                pid=_os.getpid(),
+                pid=os.getpid(),
                 ws_path=self._config.ws_path,
             )
-            # atexit backstop: if the process exits without a clean stop()
-            # (unhandled exception, os._exit), still drop the stale endpoint.
-            import atexit
-
-            atexit.register(clear_runtime_endpoint, self._workspace)
+            self._owns_runtime_endpoint = True
+            atexit.register(self._clear_runtime_endpoint)
         except Exception as e:
             logger.warning("Failed to write gateway runtime endpoint: {}", e)
 
@@ -485,7 +520,34 @@ class GatewayServer:
         )
 
     async def stop(self) -> None:
+        from echo_agent.storage.sqlite import _settle_cleanup
+
+        async with self._lifecycle_lock:
+            if self._stopped:
+                return
+            deferred = await _settle_cleanup(self._stop_listener())
+            if deferred is not None:
+                raise deferred
+
+    async def _stop_listener(self) -> None:
+        was_running = self._running
         self._running = False
+        try:
+            await self._drain_listener(was_running)
+        finally:
+            try:
+                if self._runner is not None:
+                    await self._runner.cleanup()
+            finally:
+                self._unsubscribe_bus()
+                self._app = self._runner = self._site = None
+                self._actual_port = None
+                self._clear_runtime_endpoint()
+                self._stopped = True
+        await self.media_cache.cleanup()
+        logger.info("Gateway stopped")
+
+    async def _drain_listener(self, was_running: bool) -> None:
         if self._unsubscribe_log_events is not None:
             self._unsubscribe_log_events()
             self._unsubscribe_log_events = None
@@ -494,41 +556,49 @@ class GatewayServer:
                 self._log_event_task.cancel()
             await asyncio.gather(self._log_event_task, return_exceptions=True)
             self._log_event_task = None
-        await self.hooks.emit("gateway_stop")
+        if was_running:
+            await self.hooks.emit("gateway_stop")
 
+        if self._runner is None:
+            await self._drain_connections(None)
+
+    async def _drain_connections(self, _app: web.Application | None) -> None:
+        # aiohttp runs this after it stops accepting connections and before it
+        # waits for existing handlers. Include interactive sockets still waiting
+        # for auth and older sockets that are no longer a delivery target.
         for future in self._pending_http.values():
             if not future.done():
                 future.cancel()
         self._pending_http.clear()
         self._clear_all_http_tool_deliveries()
 
-        for ws_id, ws in list(self._ws_clients.items()):
-            await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY, message=b"shutdown")
-        self._ws_clients.clear()
-        self._delivery_scopes.clear()
-
         jobs = getattr(self, "_knowledge_jobs", None)
         if jobs is not None:
             await jobs.close()
 
-        # Dashboard sockets live in their own registry. Leaving them open meant
-        # runner.cleanup() below waited on live handlers — an open browser tab
-        # could stall shutdown for aiohttp's shutdown timeout.
-        await self._dashboard_ws.close_all()
+        results = await asyncio.gather(
+            *(
+                ws.close(code=aiohttp.WSCloseCode.GOING_AWAY, message=b"shutdown", drain=False)
+                for ws in tuple(self._interactive_sockets)
+            ),
+            self._dashboard_ws.close_all(),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                logger.debug("Error closing gateway WebSocket: {}", result)
+        self._ws_clients.clear()
+        self._interactive_sockets.clear()
+        self._delivery_scopes.clear()
 
-        if self._site:
-            await self._site.stop()
-        if self._runner:
-            await self._runner.cleanup()
-
-        # Remove the runtime-endpoint file so a later `service status` doesn't
-        # report a stale port for a gateway that has since exited.
+    def _clear_runtime_endpoint(self) -> None:
+        if not self._owns_runtime_endpoint:
+            return
         from echo_agent.cli.workspace import clear_runtime_endpoint
 
         clear_runtime_endpoint(self._workspace)
-
-        await self.media_cache.cleanup()
-        logger.info("Gateway stopped")
+        self._owns_runtime_endpoint = False
+        atexit.unregister(self._clear_runtime_endpoint)
 
     # ── Route setup ──────────────────────────────────────────────────────────
 
@@ -1320,7 +1390,7 @@ class GatewayServer:
         except (TypeError, ValueError, OverflowError):
             return web.json_response({"error": "timeout_seconds must be an integer"}, status=400)
 
-        if not text and not media_urls:
+        if not text.strip() and not media_urls:
             return web.json_response({"error": "text or media_urls required"}, status=400)
 
         # Bound the fan-out before any network work. Each URL becomes a guarded
@@ -1515,7 +1585,7 @@ class GatewayServer:
 
     async def _http_message_content(self, message: _HttpMessage) -> list[ContentBlock]:
         platform, text, media_urls = message.platform, message.text, message.media_urls
-        content_blocks = [ContentBlock(type=ContentType.TEXT, text=text)]
+        content_blocks = [ContentBlock(type=ContentType.TEXT, text=text)] if text.strip() else []
         if media_urls:
             paths = await asyncio.gather(
                 *(self.media_cache.download(url, platform) for url in media_urls),
@@ -1562,6 +1632,20 @@ class GatewayServer:
                     )
                 return web.json_response({"error": "rate limited"}, status=429)
 
+            content_blocks = await self._http_message_content(message)
+            if not content_blocks:
+                payload = {"error": "no attached media could be downloaded"}
+                if durable_claimed:
+                    from echo_agent.storage.sqlite import _settle_cleanup
+
+                    deferred = await _settle_cleanup(self._release_durable_claim(event_id))
+                    durable_claimed = False
+                    if deferred is not None:
+                        raise deferred
+                if claim is not None and claim.entry is not None:
+                    await self._message_idempotency.abort(claim.entry, status=422, payload=payload)
+                return web.json_response(payload, status=422)
+
             session, _ = await self._reset_session_if_needed(session_key)
             tokens = set_session_vars(
                 platform=platform,
@@ -1570,7 +1654,6 @@ class GatewayServer:
                 session_key=session_key,
             )
 
-            content_blocks = await self._http_message_content(message)
             event = InboundEvent(
                 channel=f"gateway:{platform}",
                 sender_id=user_id,
@@ -2096,6 +2179,7 @@ class GatewayServer:
         hb = self._config.ws_heartbeat_seconds
         websocket = web.WebSocketResponse(heartbeat=hb if hb and hb > 0 else None)
         await websocket.prepare(request)
+        self._interactive_sockets.add(websocket)
 
         delivery_key = None
         platform = "ws"
@@ -2428,6 +2512,7 @@ class GatewayServer:
         except Exception as e:
             logger.error("WebSocket error: {}", e)
         finally:
+            self._interactive_sockets.discard(websocket)
             await self._finish_ws_session(
                 websocket, delivery_key, platform=platform, user_id=user_id,
                 chat_id=chat_id, session_key=session_key,

@@ -55,7 +55,6 @@ def _attach_vector_store(index: KnowledgeIndex):
     index._embed_fn = placeholder
     index._embed_timeout = 2.0
     index._vector_store = store
-    index._chunk_vectors = {}
 
 
 # ── coalescing ──────────────────────────────────────────────────────────────
@@ -123,6 +122,33 @@ async def test_concurrent_rebuilds_with_embed_take_one_pass(tmp_path):
         f"got {embed_calls} (concurrent rebuilds were not coalesced)"
     )
     assert a == b
+
+
+@pytest.mark.asyncio
+async def test_mutation_rebuild_observes_corpus_after_running_backfill(tmp_path):
+    pytest.importorskip("faiss")
+    index = _make_index(tmp_path)
+    backfilling = asyncio.Event()
+    release = asyncio.Event()
+
+    async def embed(_text):
+        backfilling.set()
+        await release.wait()
+        return [1.0, 0.5, 0.25]
+
+    index.attach_embedding(embed, dimensions=3)
+    async with asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(index.rebuild_async())
+        await asyncio.wait_for(backfilling.wait(), 2)
+        (index.docs_dir / "new.md").write_text("kumquat procedure", encoding="utf-8")
+        mutation = tasks.create_task(index.rebuild_async(after_current=True))
+        await asyncio.sleep(0)
+        release.set()
+
+    assert first.result()["documents"] == 5
+    assert mutation.result()["documents"] == 6
+    assert index.search("kumquat")[0].path == "docs/new.md"
+    assert index.status()["stale"] is False
 
 
 # ── sequential correctness still holds ────────────────────────────────────────

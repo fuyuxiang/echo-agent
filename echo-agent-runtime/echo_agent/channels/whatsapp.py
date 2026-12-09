@@ -13,9 +13,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import time
 import asyncio
 import mimetypes
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +27,8 @@ from loguru import logger
 
 from echo_agent.bus.events import OutboundEvent
 from echo_agent.bus.queue import MessageBus
-from echo_agent.channels.base import BaseChannel, SendResult, DeliveryRejected
+from echo_agent.channels.base import BaseChannel, ChannelStartupError, SendResult, DeliveryRejected
+from echo_agent.channels.targets import whatsapp_target
 from echo_agent.config.schema import WhatsAppChannelConfig
 from echo_agent.utils.text import split_message
 
@@ -50,13 +53,14 @@ class WhatsAppChannel(BaseChannel):
         self._group_policy = getattr(config, "group_policy", "mention")
         self._session: aiohttp.ClientSession | None = None
         self._runner: web.AppRunner | None = None
-        self._seen_message_ids: dict[str, float] = {}
-        # Bot's own phone number for group mention detection
-        self._bot_phone: str = ""
+        self._seen_message_ids: OrderedDict[str, float] = OrderedDict()
 
     async def start(self) -> None:
         if not self._app_secret or not self._verify_token:
-            raise ValueError("WhatsApp requires app_secret and verify_token for authenticated callbacks")
+            raise ChannelStartupError(
+                "whatsapp_callback_credentials_required",
+                "WhatsApp requires app_secret and verify_token for authenticated callbacks",
+            )
         self._session = aiohttp.ClientSession(headers={
             "Authorization": f"Bearer {self._access_token}",
         })
@@ -93,6 +97,12 @@ class WhatsAppChannel(BaseChannel):
             return SendResult(success=False, error="no session")
 
         url = f"{_GRAPH_API}/{self._phone_id}/messages"
+        recipient, explicit_group = whatsapp_target(event.chat_id)
+        if not recipient:
+            return SendResult(success=False, error="WhatsApp recipient is missing")
+        route = {"messaging_product": "whatsapp", "to": recipient}
+        if explicit_group or event.metadata.get("conversation_type") == "group":
+            route["recipient_type"] = "group"
 
         payloads = []
         uploads = {}
@@ -100,7 +110,7 @@ class WhatsAppChannel(BaseChannel):
             media_type = block.type.value if block.type.value in ("image", "audio", "video", "file") else "image"
             wa_type = "document" if media_type == "file" else media_type
             if block.url.startswith(("https://", "http://")):
-                payloads.append({"messaging_product": "whatsapp", "to": event.chat_id, "type": wa_type,
+                payloads.append({**route, "type": wa_type,
                                  wa_type: {"link": block.url}})
             else:
                 try:
@@ -124,7 +134,7 @@ class WhatsAppChannel(BaseChannel):
                                  "digest": hashlib.sha256(data).hexdigest(), "type": wa_type})
 
         if text:
-            payloads.extend({"messaging_product": "whatsapp", "to": event.chat_id, "type": "text",
+            payloads.extend({**route, "type": "text",
                              "text": {"body": chunk}}
                             for chunk in split_message(text, 4000, preserve_whitespace=True))
 
@@ -147,7 +157,7 @@ class WhatsAppChannel(BaseChannel):
                     # upload can safely release the pending message checkpoint.
                     raise DeliveryRejected(self.safe_delivery_error(exc)) from exc
                 wa_type = payload["type"]
-                payload = {"messaging_product": "whatsapp", "to": event.chat_id, "type": wa_type,
+                payload = {**route, "type": wa_type,
                            wa_type: {"id": media_id}}
             return await self._post_payload(url, payload)
         return await self.send_parts(event, [json.dumps(payload, sort_keys=True) for payload in payloads], send_part)
@@ -222,9 +232,9 @@ class WhatsAppChannel(BaseChannel):
         for entry in data.get("entry", []):
             for change in entry.get("changes", []):
                 value = change.get("value", {})
-                # Extract metadata for group detection
-                metadata = value.get("metadata", {})
-                self._bot_phone = metadata.get("phone_number", self._bot_phone)
+                phone_id = (value.get("metadata") or {}).get("phone_number_id")
+                if phone_id and self._phone_id and str(phone_id) != self._phone_id:
+                    continue  # An app subscription may cover multiple business numbers.
 
                 contacts = value.get("contacts", [])
                 for msg in value.get("messages", []):
@@ -258,61 +268,47 @@ class WhatsAppChannel(BaseChannel):
             logger.debug("WhatsApp replay detected: {}", msg_id)
             return True
 
-        sender = msg.get("from", "")
+        sender = str(msg.get("from") or "")
         msg_type = msg.get("type", "")
 
         # Sender allowlist check
-        if not self.is_allowed(sender):
+        if not sender or not self.is_allowed(sender):
             logger.debug("WhatsApp message from non-allowed sender: {}", sender)
             return True
 
-        # Group detection
-        is_group = msg.get("from", "").startswith("group:")
-        chat_id = sender
-        if is_group:
-            # For group messages, chat_id should be the group ID
-            chat_id = msg.get("chat_id", sender)
+        group_id = str(msg.get("group_id") or "")
+        chat_id = group_id or sender
 
-        text = ""
+        if msg_type not in {"text", "image", "document", "audio", "video"}:
+            return True
+        payload = msg.get(msg_type) or {}
+        text = payload.get("body" if msg_type == "text" else "caption") or ""
+        if group_id and self._group_policy != "all":
+            bot_phone = re.sub(r"\D", "", str((value.get("metadata") or {}).get("display_phone_number") or ""))
+            mentioned = bot_phone and re.search(rf"(?<!\w)@\+?{bot_phone}(?!\d)", text)
+            words = text.split(maxsplit=1)
+            approval_reply = msg_type == "text" and words and words[0].lower() in {"/approve", "/deny", "/approvals"}
+            if not mentioned and not approval_reply and not await self.is_clarification_reply(sender, group_id):
+                return True
+
         media: list[dict[str, str]] = []
+        if msg_type != "text":
+            media_id = payload.get("id")
+            filename = payload.get("filename", "") if msg_type == "document" else ""
+            mime_type = payload.get("mime_type", "")
+            if media_id:
+                local_path = await self._download_whatsapp_media(
+                    media_id, filename=filename, mime_type=mime_type,
+                )
+                if local_path:
+                    media.append({
+                        "type": "file" if msg_type == "document" else msg_type,
+                        "url": local_path, "mime_type": mime_type,
+                    })
+                    if filename:
+                        media[0]["name"] = filename
 
-        if msg_type == "text":
-            text = msg.get("text", {}).get("body", "")
-        elif msg_type == "image":
-            img = msg.get("image", {})
-            text = img.get("caption", "")
-            media_id = img.get("id", "")
-            if media_id:
-                local_path = await self._download_whatsapp_media(media_id, mime_type=img.get("mime_type", ""))
-                if local_path:
-                    media.append({"type": "image", "url": local_path, "mime_type": img.get("mime_type", "")})
-        elif msg_type == "document":
-            doc = msg.get("document", {})
-            text = doc.get("caption", "")
-            media_id = doc.get("id", "")
-            if media_id:
-                local_path = await self._download_whatsapp_media(media_id,
-                    filename=doc.get("filename", ""), mime_type=doc.get("mime_type", ""))
-                if local_path:
-                    media.append({"type": "file", "url": local_path,
-                                  "name": doc.get("filename", ""), "mime_type": doc.get("mime_type", "")})
-        elif msg_type == "audio":
-            audio = msg.get("audio", {})
-            media_id = audio.get("id", "")
-            if media_id:
-                local_path = await self._download_whatsapp_media(media_id, mime_type=audio.get("mime_type", ""))
-                if local_path:
-                    media.append({"type": "audio", "url": local_path, "mime_type": audio.get("mime_type", "")})
-        elif msg_type == "video":
-            video = msg.get("video", {})
-            text = video.get("caption", "")
-            media_id = video.get("id", "")
-            if media_id:
-                local_path = await self._download_whatsapp_media(media_id, mime_type=video.get("mime_type", ""))
-                if local_path:
-                    media.append({"type": "video", "url": local_path, "mime_type": video.get("mime_type", "")})
-
-        if msg_type in {"image", "document", "audio", "video"} and not media:
+        if msg_type != "text" and not media:
             text = "\n".join(part for part in (
                 text, "[附件未读取：下载失败或链接无效。请重新上传或提供文字内容。]",
             ) if part)
@@ -320,40 +316,29 @@ class WhatsAppChannel(BaseChannel):
         if not text and not media:
             return True
 
-        # Group mention policy
-        if is_group and self._group_policy == "mention":
-            # Check if bot is mentioned (WhatsApp uses @phone_number format)
-            if f"@{self._bot_phone}" not in text:
-                return True
+        metadata = {"message_type": msg_type, "message_id": msg_id}
+        if group_id:
+            metadata["conversation_type"] = "group"
 
         inbound = await self._handle_message(
             sender_id=sender,
             chat_id=chat_id,
             text=text,
             media=media if media else None,
-            metadata={"message_type": msg_type, "message_id": msg_id},
-            is_group=is_group,
+            metadata=metadata,
+            is_group=bool(group_id),
             event_id=self._native_event_id(chat_id, msg_id),
         )
-        if inbound is None and msg_id:
-            self._seen_message_ids.pop(msg_id, None)
+        if inbound is not None and msg_id:
+            self._seen_message_ids[msg_id] = time.monotonic()
+            self._seen_message_ids.move_to_end(msg_id)
+            if len(self._seen_message_ids) > _MAX_SEEN_IDS:
+                self._seen_message_ids.popitem(last=False)
         return inbound is not None
 
     def _is_replay(self, message_id: str) -> bool:
-        """Check if message ID was already processed (replay protection)."""
-        now = time.time()
-        if len(self._seen_message_ids) > _MAX_SEEN_IDS:
-            cutoff = now - _REPLAY_WINDOW_SECONDS
-            self._seen_message_ids = {
-                mid: ts for mid, ts in self._seen_message_ids.items()
-                if ts > cutoff
-            }
-
-        if message_id in self._seen_message_ids:
-            return True
-
-        self._seen_message_ids[message_id] = now
-        return False
+        seen_at = self._seen_message_ids.get(message_id)
+        return seen_at is not None and time.monotonic() - seen_at < _REPLAY_WINDOW_SECONDS
 
     async def _download_whatsapp_media(self, media_id: str, *, filename: str = "", mime_type: str = "") -> str | None:
         """Download a WhatsApp media file via the two-step Graph API flow."""

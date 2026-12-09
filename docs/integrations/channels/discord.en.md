@@ -42,10 +42,7 @@ channels:
 2. Click **New Application** and enter an application name.
 3. Navigate to the **Bot** section in the left sidebar, click **Add Bot**.
 4. Click **Reset Token** to obtain the Bot Token.
-5. On the Bot settings page, enable the following **Privileged Gateway Intents**:
-   - `GUILDS`
-   - `GUILD_MESSAGES`
-   - `MESSAGE_CONTENT` (required to read message content)
+5. On the Bot settings page, enable the **Message Content Intent**. The channel subscribes to `GUILDS`, `GUILD_MESSAGES`, and `DIRECT_MESSAGES` when it connects.
 
 !!! warning
     `MESSAGE_CONTENT` is a Privileged Intent. For bots in more than 100 servers, you must apply for verification with Discord. For small-scale use, simply enable it in the Portal.
@@ -83,9 +80,9 @@ On startup, the bot establishes a WebSocket connection to the Gateway and receiv
 1. Send `IDENTIFY` with the Token and Intents bitmask.
 2. Receive the `READY` event containing `session_id` and `resume_gateway_url`.
 3. Send heartbeats at the interval specified by `heartbeat_interval`.
-4. On disconnection, use `RESUME` to restore the session without message loss.
+4. Use `RESUME` after a resumable disconnect. Runtime resumes from the last admitted event so Discord can redeliver events awaiting admission.
 
-On `INVALID SESSION` (op 9) the channel clears the stored `session_id` and closes the connection; with no valid `session_id`, the reconnect necessarily goes through `IDENTIFY` rather than `RESUME`. `RECONNECT` (op 7) keeps the `session_id`, so that path resumes with `RESUME`.
+On `RECONNECT` (op 7) or a resumable `INVALID SESSION` (op 9), the channel keeps the session ID and attempts `RESUME`. The channel keeps the saved session and sequence across temporary connection failures. If Discord reports that the session or sequence is invalid, the channel reconnects with `IDENTIFY`.
 
 ---
 

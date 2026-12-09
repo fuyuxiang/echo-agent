@@ -19,6 +19,7 @@ import json
 import time
 
 from echo_agent.agent.approval_gate import APPROVAL_SOURCE_HUMAN
+from echo_agent.channels.targets import WHATSAPP_GROUP_PREFIX, whatsapp_target
 from echo_agent.tools import Tool, ToolExecutionContext, ToolResult
 from echo_agent.scheduler.authorization import consent_facts
 from echo_agent.scheduler.authorization import grant as grant_authorization
@@ -69,7 +70,7 @@ class CronjobTool(Tool):
             "await_attachment": {"type": "boolean", "description": "The user requested a file which has not been associated yet; auto-bind one unique file within 10 minutes."},
             "job_id": {"type": "string", "description": "Job ID (for delete/trigger/authorize/revoke)."},
             "target_channel": {"type": "string", "description": "Optional delivery channel. Defaults to the current chat."},
-            "target_chat_id": {"type": "string", "description": "Optional delivery chat id. Defaults to the current chat."},
+            "target_chat_id": {"type": "string", "description": "Optional delivery chat ID. Defaults to the current chat. Use group:<ID> for an explicit WhatsApp group target."},
         },
         "required": ["action"],
     }
@@ -176,7 +177,10 @@ class CronjobTool(Tool):
             if not (schedule or params.get("at")) or not command:
                 return ToolResult(success=False, error="Both 'schedule' (or 'at') and 'command' (or 'delivery_text') are required for create")
             source_session_key = ctx.session_key if ctx else ""
-            default_channel, default_chat_id = target_from_session_key(source_session_key)
+            if ctx and ctx.channel and ctx.chat_id:
+                default_channel, default_chat_id = ctx.channel, ctx.chat_id
+            else:
+                default_channel, default_chat_id = target_from_session_key(source_session_key)
             target_channel = params.get("target_channel", "") or default_channel
             target_chat_id = params.get("target_chat_id", "") or default_chat_id
             payload = {
@@ -306,6 +310,12 @@ class CronjobTool(Tool):
         for key, field in (("target_channel", "deliver_channel"), ("target_chat_id", "deliver_chat_id")):
             if key in params:
                 payload[field] = str(params[key]).strip()
+        if payload.get("deliver_channel") == "whatsapp":
+            chat_id, is_group = whatsapp_target(str(payload.get("deliver_chat_id") or ""))
+            if is_group and not chat_id:
+                raise ValueError("WhatsApp group delivery needs group:<ID>")
+            if ctx and ctx.channel == "whatsapp" and ctx.chat_id == chat_id and getattr(ctx, "is_group", False):
+                payload["deliver_chat_id"] = WHATSAPP_GROUP_PREFIX + chat_id
         if "delivery_text" in params:
             text = str(params["delivery_text"]).strip()
             if not text:

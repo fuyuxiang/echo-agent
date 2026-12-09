@@ -105,6 +105,44 @@ async def test_partial_start_rollback_uses_the_same_drain_first_teardown():
     ]
 
 
+@pytest.mark.asyncio
+async def test_runtime_stop_waits_for_start_before_closing_resources():
+    starting = asyncio.Event()
+    release = asyncio.Event()
+    order = []
+    bus = MessageBus()
+
+    async def start_agent() -> None:
+        starting.set()
+        await release.wait()
+        order.append("agent-started")
+
+    async def no_op() -> None:
+        pass
+
+    async def close() -> None:
+        order.append("storage-closed")
+
+    runtime = AppRuntime(SimpleNamespace(
+        instance_lock=None, bus=bus, agent=SimpleNamespace(start=start_agent, stop=no_op),
+        channels=SimpleNamespace(active_channels=["cron"], start_all=no_op, stop_all=no_op),
+        config=SimpleNamespace(gateway=SimpleNamespace(enabled=False)),
+        health=SimpleNamespace(start=no_op, stop=no_op), storage=SimpleNamespace(close=close),
+        scheduler=None, task_dispatcher=None,
+    ))
+    start = asyncio.create_task(runtime.start())
+    await asyncio.wait_for(starting.wait(), 2)
+    stops = [asyncio.create_task(runtime.stop()) for _ in range(2)]
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    release.set()
+    assert await start
+    await asyncio.gather(*stops)
+    assert order == ["agent-started", "storage-closed"]
+    with pytest.raises(RuntimeError, match="stopping or closed"):
+        await runtime.start()
+
+
 class _DrainChannel(BaseChannel):
     name = "test"
 
