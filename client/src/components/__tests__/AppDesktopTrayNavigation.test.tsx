@@ -71,6 +71,7 @@ beforeEach(() => {
   vi.mocked(client.agentAuthStatus).mockResolvedValue(auth);
   vi.mocked(client.providersList).mockResolvedValue({ providers: [], models: [{ modelId: 'model-a', name: '模型 A', providerId: 'p' }] } as never);
   vi.mocked(client.agentListAllSessions).mockResolvedValue([{ sessionId: 'source', title: '源会话', cwd: '/workspace', currentModelId: 'model-a' }] as never);
+  vi.mocked(client.agentRecoverSession).mockReset().mockResolvedValue({ modelId: 'model-a' });
   vi.mocked(invoke).mockImplementation(async command =>
     ['notification_take_pending_opens', 'pending_external_operations'].includes(command) ? [] : null);
 });
@@ -125,17 +126,29 @@ describe('catalog search navigation', () => {
 
   it('keeps the actual search open after a native load failure and retries the selected task', async () => {
     await start();
-    act(() => useSessionsStore.getState().upsert({sessionId:'retry-target',title:'另一个任务',cwd:'/workspace',currentModelId:'model-a'}));
-    vi.mocked(client.agentRecoverSession).mockRejectedValueOnce(new Error('读取会话失败'));
-    fireEvent.click(screen.getByRole('button',{name:'打开搜索'}));
-    fireEvent.click(await screen.findByRole('button',{name:'另一个任务 /workspace'}));
-    const search=screen.getByRole('dialog',{name:'搜索会话'});
-    expect(await within(search).findByRole('alert')).toHaveTextContent('读取会话失败');
+    const targetId = 'retry-target';
+    act(() => useSessionsStore.getState().upsert({ sessionId: targetId, title: '另一个任务', cwd: '/workspace', currentModelId: 'model-a' }));
+    let rejectLoad!: (error: Error) => void;
+    const firstLoad = new Promise<never>((_, reject) => { rejectLoad = reject; });
+    let targetAttempts = 0;
+    const recoverSession = vi.mocked(client.agentRecoverSession);
+    recoverSession.mockImplementation(async sessionId => {
+      if (sessionId === targetId && ++targetAttempts === 1) return firstLoad;
+      return { modelId: 'model-a' };
+    });
+    fireEvent.click(screen.getByRole('button', { name: '打开搜索' }));
+    const search = await screen.findByRole('dialog', { name: '搜索会话' });
+    fireEvent.click(within(search).getByRole('button', { name: '另一个任务 /workspace' }));
+    await waitFor(() => expect(recoverSession).toHaveBeenCalledWith(targetId, '/workspace'));
+    expect(within(search).getByRole('status')).toHaveTextContent('正在打开');
+    await act(async () => { rejectLoad(new Error('读取会话失败')); });
+    expect(within(search).getByRole('alert')).toHaveTextContent('读取会话失败');
     expect(search).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button',{name:'重试打开'}));
-    await waitFor(()=>expect(screen.queryByRole('dialog',{name:'搜索会话'})).toBeNull());
-    expect(client.agentRecoverSession).toHaveBeenLastCalledWith('retry-target','/workspace');
-    expect(useSessionsStore.getState().currentSessionId).toBe('retry-target');
+    fireEvent.click(within(search).getByRole('button', { name: '重试打开' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '搜索会话' })).toBeNull());
+    expect(recoverSession).toHaveBeenLastCalledWith(targetId, '/workspace');
+    expect(targetAttempts).toBe(2);
+    expect(useSessionsStore.getState().currentSessionId).toBe(targetId);
     expect(useSessionStore.getState().error).toBeNull();
   });
 

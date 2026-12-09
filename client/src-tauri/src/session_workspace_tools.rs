@@ -769,9 +769,10 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let cwd = fixture.path().canonicalize().unwrap();
         let mut terminal = start_terminal(cwd.clone(), 90, 27, "/bin/sh".into()).unwrap();
+        // Keep the marker on its own line even when the interactive prompt shares the output line.
         terminal
             .input
-            .send(b"pwd\rprintf 'workspace-terminal-check\\n'\rexit 7\r".to_vec())
+            .send(b"pwd\rprintf '\\nworkspace-terminal-check\\n'\rexit 7\r".to_vec())
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
         loop {
@@ -794,7 +795,8 @@ mod tests {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "terminal did not finish: {screen}"
+                "terminal output or exit missing (exit code {:?}): {screen}",
+                snapshot.exit_code
             );
             std::thread::sleep(std::time::Duration::from_millis(30));
         }

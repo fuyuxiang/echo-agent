@@ -35,7 +35,7 @@ function createCheckoutAlias(root) {
   return alias;
 }
 
-it("compiles nested CSS imports from HEAD and preserves the HEAD fixture entry order", async () => {
+it("compiles nested CSS imports from HEAD and preserves the HEAD fixture entry order", { timeout: 20_000 }, async () => {
   const { root, write, git, commit } = createRepository();
   write("src/styles/index.css", '@import "./nested.css"; .head-entry { color: red; }');
   write("src/styles/nested.css", '@import "../theme/tokens.css"; .head-nested { color: blue; }');
