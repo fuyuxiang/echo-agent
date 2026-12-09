@@ -217,7 +217,7 @@ cargo clean --manifest-path src-tauri/Cargo.toml --target-dir src-tauri/target/x
 
 原生验收使用包含前端资源的可执行文件和隔离数据目录。启动、重启与模型配置见 [原生应用与真实模型](docs/testing.md#原生应用与真实模型)，真实文件和界面结果核验见 [电脑操作实机验收](docs/testing.md#电脑操作实机验收)。
 
-原生验收工具默认将报告写入系统临时目录。可通过各入口的 `NATIVE_*_REVIEW_OUTPUT` 环境变量指定保留位置，通用桌面和会议界面验收使用 `UI_REVIEW_OUTPUT`。WebDAV 验收需在独立 Python 环境安装 `WsgiDAV` 和 `cheroot`，再用 `WEBDAV_REVIEW_PYTHON` 指定该环境的 Python。需要显式设置依赖路径时使用 `WEBDAV_REVIEW_PYTHONPATH`。Office 内容独立核验脚本 `validate-native-office-content.py` 另需 `python-docx`、`openpyxl`、`python-pptx` 和 `pypdf`。报告、截图、安装包和用户运行数据保存在项目源码之外。
+原生验收工具默认将报告写入系统临时目录。可通过各入口的 `NATIVE_*_REVIEW_OUTPUT` 环境变量指定保留位置，通用桌面和会议界面验收使用 `UI_REVIEW_OUTPUT`。WebDAV 验收需在独立 Python 环境安装 `WsgiDAV` 和 `cheroot`，再用 `WEBDAV_REVIEW_PYTHON` 指定该环境的 Python。需要显式设置依赖路径时使用 `WEBDAV_REVIEW_PYTHONPATH`。Office 内容独立核验脚本 `validate-native-office-content.py` 另需 `python-docx`、`openpyxl`、`python-pptx` 和 `PyMuPDF`。报告、截图、安装包和用户运行数据保存在项目源码之外。
 
 图表验收默认使用根开发依赖中的 Playwright，也可通过 `PLAYWRIGHT_MODULE` 指向独立安装的 Playwright `index.mjs`。浏览器工具仅用于开发验证。验收使用随机本地端口和实际生产 SVG 图片，检查文字与节点边界、长圆形标签、显式换行、Markdown 多行、树连接、图表类型切换后的配置隔离，以及预览、源码、复制、下载和失败恢复。可用 `CHROME_BIN` 指定 Chromium 可执行文件、`UI_REVIEW_OUTPUT` 指定截图与几何数据目录；macOS 需要 Xcode Command Line Tools，原生 WKWebView 也会检查这些标签边界及配置隔离。CI 在 Windows、macOS 和 Linux 上运行该检查。
 

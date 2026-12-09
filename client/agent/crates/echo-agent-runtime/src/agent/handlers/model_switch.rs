@@ -32,7 +32,7 @@ pub(crate) async fn apply(
         .session_handle_waiting_for_load(&session_id)
         .await
         .ok_or_else(|| acp::Error::invalid_params().data("unknown session id"))?;
-    let model = agent.resolve_model_id(&model_id)?;
+    let (catalog_id, model) = agent.resolve_catalog_model(&model_id)?;
     let use_concise = model.info().use_concise;
     let session_default = handle
         .session_default_agent_profile
@@ -142,8 +142,10 @@ pub(crate) async fn apply(
             }
         }
     }
-    let mut model_sampling =
-        agent.prepare_sampling_config_for_model(&model, handle.origin_client.clone());
+    let mut model_sampling = config::bind_sampler_catalog_id(
+        agent.prepare_sampling_config_for_model(&model, handle.origin_client.clone()),
+        catalog_id.0.as_ref(),
+    );
     agent.models_manager.apply_supported_effort(
         &mut model_sampling,
         effort_override,

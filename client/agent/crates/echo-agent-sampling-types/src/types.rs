@@ -1144,11 +1144,39 @@ impl ApiBackend {
     }
 }
 
+/// Canonical catalog identity bound to the configured provider route. The
+/// provider's wire model name can be shared by several different catalog entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelIdentity {
+    catalog_id: String,
+    model: String,
+    base_url: String,
+}
+
+impl ModelIdentity {
+    pub fn new(catalog_id: String, model: String, base_url: String) -> Self {
+        Self {
+            catalog_id,
+            model,
+            base_url,
+        }
+    }
+
+    pub fn catalog_id_for(&self, model: &str, base_url: &str) -> Option<&str> {
+        (model == self.model && base_url == self.base_url && !self.catalog_id.is_empty())
+            .then_some(self.catalog_id.as_str())
+    }
+}
+
 /// Sampling client configuration (API key excluded — that stays in the client).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SamplingConfig {
     pub base_url: String,
     pub model: String,
+    /// Resolved in the current process. It must never be restored from a wire
+    /// payload or a serialized sampling configuration.
+    #[serde(skip)]
+    pub model_identity: Option<ModelIdentity>,
     pub max_completion_tokens: Option<u32>,
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,

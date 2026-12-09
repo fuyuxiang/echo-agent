@@ -561,6 +561,7 @@ export function AutomationPanel({
       const options = filterModelsByRuntimeCatalog(
         flattenModels(catalog),
         auth.runtimeModels,
+        auth.modelPolicyRestricted,
       );
       setModels(options);
       setModelRuntimeError(

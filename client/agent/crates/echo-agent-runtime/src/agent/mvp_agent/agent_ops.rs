@@ -2032,6 +2032,13 @@ impl MvpAgent {
         &self,
         requested: &acp::ModelId,
     ) -> Result<ModelEntry, acp::Error> {
+        self.resolve_catalog_model(requested).map(|(_, entry)| entry)
+    }
+
+    pub(crate) fn resolve_catalog_model(
+        &self,
+        requested: &acp::ModelId,
+    ) -> Result<(acp::ModelId, ModelEntry), acp::Error> {
         let requested_str = requested.0.as_ref();
         let models = self.models_manager.models();
         let Some(catalog_key) = resolve_catalog_key(&models, requested) else {
@@ -2056,7 +2063,7 @@ impl MvpAgent {
             requested_str,
             entry.info.model
         );
-        Ok(entry.clone())
+        Ok((catalog_key, entry.clone()))
     }
     pub(crate) fn prepare_sampling_config_for_model(
         &self,
@@ -2157,8 +2164,9 @@ impl MvpAgent {
         model_id: &acp::ModelId,
         origin_client: Option<crate::http::OriginClientInfo>,
     ) -> SamplingConfig {
-        if let Ok(model) = self.resolve_model_id(model_id) {
-            self.prepare_sampling_config_for_model(&model, origin_client.clone())
+        if let Ok((catalog_id, model)) = self.resolve_catalog_model(model_id) {
+            let config = self.prepare_sampling_config_for_model(&model, origin_client);
+            crate::agent::config::bind_sampler_catalog_id(config, catalog_id.0.as_ref())
         } else {
             let mut c = self.sampling_config.borrow().clone();
             c.origin_client = origin_client;
@@ -2173,15 +2181,18 @@ impl MvpAgent {
     /// session defaults.
     fn apply_agent_model_override(
         &self,
-        pinned_model: Option<&(acp::ModelId, ModelEntry)>,
+        pinned_model: Option<&(acp::ModelId, acp::ModelId, ModelEntry)>,
         default_model_id: acp::ModelId,
         default_sampling: SamplingConfig,
         origin_client: Option<crate::http::OriginClientInfo>,
     ) -> (acp::ModelId, SamplingConfig) {
-        let Some((id, model)) = pinned_model else {
+        let Some((id, catalog_id, model)) = pinned_model else {
             return (default_model_id, default_sampling);
         };
-        let new_config = self.prepare_sampling_config_for_model(model, origin_client);
+        let new_config = crate::agent::config::bind_sampler_catalog_id(
+            self.prepare_sampling_config_for_model(model, origin_client),
+            catalog_id.0.as_ref(),
+        );
         tracing::info!(
             model = %id.0,
             "agent profile model override applied to parent session"
@@ -4569,13 +4580,11 @@ impl MvpAgent {
                 _ => session_memory_config = None,
             }
         }
-        let pinned_model: Option<(acp::ModelId, ModelEntry)> = match &agent_definition
-            .model
-        {
+        let pinned_model = match &agent_definition.model {
             echo_agent_core::config::ModelOverride::Override(id) => {
                 let mid = acp::ModelId::new(Arc::from(id.as_str()));
-                match self.resolve_model_id(&mid) {
-                    Ok(entry) => Some((mid, entry)),
+                match self.resolve_catalog_model(&mid) {
+                    Ok((catalog_id, entry)) => Some((mid, catalog_id, entry)),
                     Err(_) => {
                         tracing::warn!(
                             agent = %agent_definition.name,
@@ -4590,7 +4599,7 @@ impl MvpAgent {
         };
         if let Some(template) = inherited_harness_template(
             &agent_definition.user_message_template,
-            pinned_model.as_ref().map(|(_, e)| e.info().agent_type.as_str()),
+            pinned_model.as_ref().map(|(_, _, e)| e.info().agent_type.as_str()),
             cwd.as_path(),
         ) {
             tracing::info!(

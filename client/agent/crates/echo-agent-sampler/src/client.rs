@@ -36,8 +36,7 @@ use crate::events::{SamplingErrorInfo, SamplingErrorKind};
 use crate::stream::chat_completions::ChatChoiceState;
 use echo_agent_auth::bearer_suffix;
 
-// Re-export ApiBackend from the shared types crate for downstream callers.
-pub use echo_agent_sampling_types::ApiBackend;
+pub use echo_agent_sampling_types::{ApiBackend, ModelIdentity};
 
 /// Process-level fallback for the `x-echo-agent-client-identifier` header.
 const DEFAULT_CLIENT_IDENTIFIER: &str = "echo-agent-shell";
@@ -47,6 +46,23 @@ const AGENT_PRODUCT: &str = "echo-agent-shell";
 const ANTHROPIC_DEFAULT_MAX_TOKENS: u32 = 128_000;
 const ENFORCE_SECURE_PROVIDER_URLS_ENV: &str = "ECHO_AGENT_ENFORCE_SECURE_PROVIDER_URLS";
 const ALLOW_INSECURE_LOOPBACK_HTTP_ENV: &str = "ECHO_AGENT_ALLOW_INSECURE_LOOPBACK_HTTP";
+
+type ModelDispatchGuard = fn(Option<&str>) -> std::result::Result<(), &'static str>;
+static MODEL_DISPATCH_GUARD: std::sync::OnceLock<ModelDispatchGuard> = std::sync::OnceLock::new();
+
+/// Install the embedding host's live policy before any sampling work starts.
+/// The callback receives a catalog identity only for a verified request route.
+pub fn install_model_dispatch_guard(guard: ModelDispatchGuard) {
+    let _ = MODEL_DISPATCH_GUARD.set(guard);
+}
+
+/// Check a catalog identity without dispatching a model request.
+pub fn check_model_dispatch_guard(model_id: Option<&str>) -> std::result::Result<(), &'static str> {
+    match MODEL_DISPATCH_GUARD.get() {
+        Some(guard) => guard(model_id),
+        None => Ok(()),
+    }
+}
 
 /// URLs explicitly approved by the desktop's personal-connection settings.
 /// The allowlist is replaced after each config write, so approval for one
@@ -478,6 +494,7 @@ pub struct SamplingClient {
     http: reqwest::Client,
     default_headers: HeaderMap,
     base_url: String,
+    model_identity: Option<ModelIdentity>,
     defaults: ClientDefaults,
     /// Optional 401-attribution hook. The shell wires this to emit a
     /// structured event at every UNAUTHORIZED arm so 401s can be
@@ -854,6 +871,7 @@ impl SamplingClient {
             http,
             default_headers: headers,
             base_url: config.base_url,
+            model_identity: config.model_identity,
             defaults,
             attribution_callback: config.attribution_callback,
             bearer_resolver: config.bearer_resolver,
@@ -913,6 +931,28 @@ impl SamplingClient {
             builder: self.http.post(url).headers(headers),
             sent_bearer,
         }
+    }
+
+    async fn dispatch(
+        &self,
+        request: reqwest::Request,
+        model: &str,
+        streaming: bool,
+    ) -> Result<reqwest::Response> {
+        let identity = self
+            .model_identity
+            .as_ref()
+            .and_then(|identity| identity.catalog_id_for(model, &self.base_url));
+        // This is the admission point for every attempt. Check the actual
+        // payload model just before dispatch, even for a reused client.
+        check_model_dispatch_guard(identity).map_err(SamplingError::InvalidConfiguration)?;
+        self.http.execute(request).await.map_err(|error| {
+            tracing::debug!(%error, "HTTP request failed");
+            if streaming {
+                record_stream_request_failure(&error);
+            }
+            error.into()
+        })
     }
 
     /// Tail fragment of the credential in `headers` — `x-api-key`
@@ -1118,11 +1158,9 @@ impl SamplingClient {
         } = self.post(self.endpoint("chat/completions"));
         let http_request = echo_agent_headers.apply(builder).json(&payload);
 
-        let response = http_request.send().await.map_err(|e| {
-            // Log at debug level; errors are surfaced to the caller.
-            tracing::debug!("HTTP request failed: {}", e);
-            e
-        })?;
+        let response = self
+            .dispatch(http_request.build()?, &model_id, false)
+            .await?;
 
         self.handle_response(response, sent_bearer.as_deref()).await
     }
@@ -1195,11 +1233,7 @@ impl SamplingClient {
         );
         Self::log_request_headers(&built_request, "chat/completions");
 
-        let response = self.http.execute(built_request).await.map_err(|e| {
-            tracing::debug!("HTTP request failed: {}", e);
-            record_stream_request_failure(&e);
-            e
-        })?;
+        let response = self.dispatch(built_request, &model_id, true).await?;
 
         let status = response.status();
         let span = tracing::Span::current();
@@ -1422,10 +1456,9 @@ impl SamplingClient {
         } = self.post(self.endpoint("responses"));
         let http_request = echo_agent_headers.apply(builder).json(&request_body);
 
-        let response = http_request.send().await.map_err(|e| {
-            tracing::debug!("HTTP request failed: {}", e);
-            e
-        })?;
+        let response = self
+            .dispatch(http_request.build()?, &model_id, false)
+            .await?;
 
         let status = response.status();
         let model_metadata = extract_model_metadata(response.headers());
@@ -1583,11 +1616,7 @@ impl SamplingClient {
         );
         Self::log_request_headers(&built_request, "responses");
 
-        let response = self.http.execute(built_request).await.map_err(|e| {
-            tracing::debug!("HTTP request failed: {}", e);
-            record_stream_request_failure(&e);
-            e
-        })?;
+        let response = self.dispatch(built_request, &model_id, true).await?;
 
         let status = response.status();
         let span = tracing::Span::current();
@@ -1773,10 +1802,9 @@ impl SamplingClient {
         } = self.post(self.endpoint("messages"));
         let http_request = echo_agent_headers.apply(builder).json(&request.inner);
 
-        let response = http_request.send().await.map_err(|e| {
-            tracing::debug!("HTTP request failed: {}", e);
-            e
-        })?;
+        let response = self
+            .dispatch(http_request.build()?, &model_id, false)
+            .await?;
 
         let status = response.status();
         let model_metadata = extract_model_metadata(response.headers());
@@ -1902,11 +1930,7 @@ impl SamplingClient {
         );
         Self::log_request_headers(&built_request, "messages");
 
-        let response = self.http.execute(built_request).await.map_err(|e| {
-            tracing::debug!("HTTP request failed: {}", e);
-            record_stream_request_failure(&e);
-            e
-        })?;
+        let response = self.dispatch(built_request, &model_id, true).await?;
 
         let status = response.status();
         let span = tracing::Span::current();
@@ -2404,6 +2428,7 @@ mod tests {
             api_key: Some("test-key".to_string()),
             base_url: "https://example.test".to_string(),
             model: "test-model".to_string(),
+            model_identity: None,
             max_completion_tokens: None,
             temperature: None,
             top_p: None,
@@ -2445,8 +2470,12 @@ mod tests {
                 base_url: base_url.to_owned(),
                 api_backend: echo_agent_sampling_types::ApiBackend::Messages,
                 ..minimal_config()
-            }).unwrap();
-            assert_eq!(client.endpoint("messages"), "https://api.minimax.cn/anthropic/v1/messages");
+            })
+            .unwrap();
+            assert_eq!(
+                client.endpoint("messages"),
+                "https://api.minimax.cn/anthropic/v1/messages"
+            );
         }
         assert_eq!(
             normalize_messages_base_url("https://gateway.example.test/anthropic"),
@@ -2456,7 +2485,9 @@ mod tests {
 
     #[test]
     fn disabled_model_tools_are_omitted_from_the_wire() {
-        use echo_agent_sampling_types::conversation::{ConversationToolChoice, HostedTool, ToolSpec};
+        use echo_agent_sampling_types::conversation::{
+            ConversationToolChoice, HostedTool, ToolSpec,
+        };
         let request = ConversationRequest {
             tools: vec![ToolSpec {
                 name: "test_tool".into(),

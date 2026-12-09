@@ -4,6 +4,7 @@
 //! consumes a Layer 2 stream from the matching backend transform.
 //! Cancellation is cooperative via `CancellationToken`.
 
+use std::future::Future;
 use std::pin::pin;
 use std::sync::{
     Arc, Mutex,
@@ -37,7 +38,7 @@ use crate::types::RequestId;
 
 use super::chat_recovery::PublishedChatOutput;
 
-/// Default per-chunk idle timeout when neither config nor caller
+/// Default stream setup and per-chunk idle timeout when neither config nor caller
 /// supplies one. Matches the shell's session-level default
 /// (5 minutes -- long enough for cold-start reasoning, short enough
 /// to detect dead streams before the user gives up).
@@ -340,13 +341,8 @@ pub(crate) async fn run_request_task(
                     handle_cancellation(&event_tx, &request_id, &mut completion_tx);
                     return request_id;
                 }
-                // These backends send deltas before the message is committed.
                 // ACP cannot retract visible output if a failed stream is retried.
-                let failure_retry_budget = if matches!(
-                    client.api_backend(),
-                    ApiBackend::ChatCompletions | ApiBackend::Messages
-                ) && output_observed.load(Ordering::Relaxed)
-                {
+                let failure_retry_budget = if output_observed.load(Ordering::Relaxed) {
                     0
                 } else {
                     effective_max_retries
@@ -595,6 +591,26 @@ async fn sleep_or_cancel(duration: Duration, cancel_token: &CancellationToken) -
     }
 }
 
+/// Cover the wait for response headers and any error body read during setup.
+/// The stream driver handles cancellation and idle time once the stream opens.
+async fn open_model_stream<T>(
+    open: impl Future<Output = SamplingResult<T>>,
+    idle_timeout: Duration,
+    cancel_token: &CancellationToken,
+) -> Result<T, AttemptOutcome> {
+    tokio::select! {
+        biased;
+        _ = cancel_token.cancelled() => Err(AttemptOutcome::Cancelled),
+        result = tokio::time::timeout(idle_timeout, open) => match result {
+            Ok(Ok(stream)) => Ok(stream),
+            Ok(Err(error)) => Err(AttemptOutcome::InitFailed { error }),
+            Err(_) => Err(AttemptOutcome::InitFailed {
+                error: SamplingError::IdleTimeout { elapsed_secs: idle_timeout.as_secs() },
+            }),
+        },
+    }
+}
+
 /// Run a single attempt: build the raw stream, drive it through the
 /// matching L2 transform, and forward all non-terminal events to
 /// `event_tx`. Captures the rich `SamplingError` from the underlying
@@ -617,9 +633,15 @@ async fn run_one_attempt(
 ) -> AttemptOutcome {
     match client.api_backend() {
         ApiBackend::ChatCompletions => {
-            let (raw, metadata) = match client.conversation_stream(request).await {
+            let (raw, metadata) = match open_model_stream(
+                client.conversation_stream(request),
+                idle_timeout,
+                cancel_token,
+            )
+            .await
+            {
                 Ok(pair) => pair,
-                Err(e) => return AttemptOutcome::InitFailed { error: e },
+                Err(outcome) => return outcome,
             };
             let (teed, captured) = tee_errors(raw);
             let l2 = stream_chat_completions(teed, metadata, request_id.clone(), idle_timeout)
@@ -637,11 +659,16 @@ async fn run_one_attempt(
             .await
         }
         ApiBackend::Responses => {
-            let (raw, metadata, doom_loop) =
-                match client.conversation_stream_responses(request).await {
-                    Ok(parts) => parts,
-                    Err(e) => return AttemptOutcome::InitFailed { error: e },
-                };
+            let (raw, metadata, doom_loop) = match open_model_stream(
+                client.conversation_stream_responses(request),
+                idle_timeout,
+                cancel_token,
+            )
+            .await
+            {
+                Ok(parts) => parts,
+                Err(outcome) => return outcome,
+            };
             if doom_check.is_none()
                 && let Some(collector) = &doom_loop
             {
@@ -677,9 +704,15 @@ async fn run_one_attempt(
             .await
         }
         ApiBackend::Messages => {
-            let (raw, metadata) = match client.conversation_stream_messages(request).await {
+            let (raw, metadata) = match open_model_stream(
+                client.conversation_stream_messages(request),
+                idle_timeout,
+                cancel_token,
+            )
+            .await
+            {
                 Ok(pair) => pair,
-                Err(e) => return AttemptOutcome::InitFailed { error: e },
+                Err(outcome) => return outcome,
             };
             let (teed, captured) = tee_errors(raw);
             let l2 = stream_messages(teed, metadata, request_id.clone(), idle_timeout);

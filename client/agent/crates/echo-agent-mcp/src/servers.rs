@@ -35,7 +35,7 @@ use crate::oauth_config::McpOAuthConfig;
 
 use echo_agent_tools::types::{
     output::{
-        MCPOutput, MCPOutputDetails, ORGANIZATION_KNOWLEDGE_ACCOUNT_META,
+        MCPOutput, ORGANIZATION_KNOWLEDGE_ACCOUNT_META,
         ORGANIZATION_KNOWLEDGE_ACCOUNT_TOOLS, ToolOutput,
     },
     tool::{ToolKind, ToolNamespace},
@@ -1646,6 +1646,14 @@ impl echo_agent_tool_runtime::Tool for McpErasedTool {
         };
 
         let is_error = call_result.is_error.unwrap_or(false);
+        let with_structured_fallback = |text: String| {
+            if text.trim().is_empty()
+                && let Some(structured) = &call_result.structured_content
+            {
+                return structured.to_string();
+            }
+            text
+        };
         let mut output = if is_error {
             let error_msg = call_result
                 .content
@@ -1656,7 +1664,11 @@ impl echo_agent_tool_runtime::Tool for McpErasedTool {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            ToolOutput::MCP(MCPOutput::errored(tool.clone(), server.clone(), error_msg))
+            ToolOutput::MCP(MCPOutput::errored(
+                tool.clone(),
+                server.clone(),
+                with_structured_fallback(error_msg),
+            ))
         } else {
             let expose_base64 = client.expose_image_base64();
             let parts: Vec<String> = call_result
@@ -1684,7 +1696,7 @@ impl echo_agent_tool_runtime::Tool for McpErasedTool {
                     _ => None,
                 })
                 .collect();
-            let text = parts.join("\n");
+            let text = with_structured_fallback(parts.join("\n"));
             let mut output = MCPOutput::okay_output(tool.clone(), server.clone(), text);
             if server == "echoagent_organization_memory"
                 && ORGANIZATION_KNOWLEDGE_ACCOUNT_TOOLS.contains(&tool.as_str())
@@ -1718,17 +1730,6 @@ impl echo_agent_tool_runtime::Tool for McpErasedTool {
 
         let success = !is_error;
         let duration_ms = mcp_call_start.elapsed().as_millis() as u64;
-        let error_text = if is_error {
-            match &output {
-                ToolOutput::MCP(mcp) => match mcp.output() {
-                    MCPOutputDetails::Error(e) => Some(e.clone()),
-                    _ => None,
-                },
-                _ => None,
-            }
-        } else {
-            None
-        };
         event_writer.emit(echo_agent_session_events::Event::McpToolCallCompleted {
             server_name: server.clone(),
             tool_name: tool.clone(),
@@ -1736,7 +1737,9 @@ impl echo_agent_tool_runtime::Tool for McpErasedTool {
             duration_ms,
             success,
             is_timeout,
-            error: error_text,
+            // Connector result payloads belong to the tool output. A failed
+            // result can carry private rows or a large structured response.
+            error: is_error.then(|| "mcp_tool_reported_error".into()),
             reconnect_attempted,
             auth_retry_attempted,
         });

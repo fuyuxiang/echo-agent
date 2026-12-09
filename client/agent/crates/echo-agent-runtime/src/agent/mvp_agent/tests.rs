@@ -4490,6 +4490,42 @@ fn named_cancel_reports_stale_only_for_opted_in_desktop_callers() {
 }
 
 #[test]
+fn unavailable_model_rejects_desktop_prompt_before_dispatch() {
+    use acp::Agent as _;
+    run_local_for_bridge_test(|| async {
+        let agent = build_minimal_agent_for_tests();
+        let sid = acp::SessionId::new("model-unavailable-desktop-session");
+        let (handle, _tx, mut commands) = make_live_session_handle(&sid, None);
+        agent.insert_resident(&sid, handle);
+        agent
+            .session_registry
+            .set_unavailable_model(&sid, acp::ModelId::new("unavailable-test-model"));
+
+        for client_type in [ClientType::Desktop, ClientType::Generic] {
+            *agent.client_type.borrow_mut() = client_type;
+            let result = agent
+                .prompt(acp::PromptRequest::new(
+                    sid.clone(),
+                    vec![acp::ContentBlock::from("fixture prompt")],
+                ))
+                .await;
+            if matches!(client_type, ClientType::Desktop) {
+                let error = result.expect_err("desktop must reject a prompt that was not sent");
+                assert_eq!(error.code, acp::Error::invalid_params().code);
+                assert_eq!(
+                    error.data,
+                    Some(serde_json::json!("当前对话的模型暂不可用，消息尚未发送"))
+                );
+            } else {
+                assert_eq!(result.unwrap().stop_reason, acp::StopReason::EndTurn);
+            }
+            assert!(commands.try_recv().is_err());
+            assert_eq!(agent.session_turn_number(&sid), None);
+        }
+    });
+}
+
+#[test]
 fn invalid_prompt_metadata_does_not_touch_the_session_turn() {
     use acp::Agent as _;
     run_local_for_bridge_test(|| async {

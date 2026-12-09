@@ -87,6 +87,8 @@ export interface AuthStatus {
   synchronized: boolean;
   /** Model ids in the last Runtime-acknowledged configuration. */
   runtimeModels: string[];
+  /** When a whitelist applies, an empty catalog is authoritative. */
+  modelPolicyRestricted?: boolean;
   /** Concrete configured model used by automatic model selection. */
   defaultModelId?: string;
   lastRuntimeError?: string;
@@ -1010,18 +1012,19 @@ export interface ModelOptionRow {
 export function filterModelsByRuntimeCatalog(
   options: ModelOptionRow[],
   runtimeModels: string[],
+  modelPolicyRestricted = false,
 ): ModelOptionRow[] {
   // Upstream-branded ids never belong in the picker, including on the
   // mismatch fallback below — they come from the embedded Runtime's bundled
   // catalog, not from a connection the user configured, so selecting one
   // cannot succeed. See `model-branding`.
   const selectable = options.filter((option) => !isUpstreamBrandedModelId(option.id) && !isRemovedModelId(option.id));
-  if (runtimeModels.length === 0) return selectable;
+  if (!modelPolicyRestricted && runtimeModels.length === 0) return selectable;
   const catalog = new Set(runtimeModels);
   const allowed = selectable.filter((option) => catalog.has(option.id));
   // Never hand back an empty picker on an unexpected id mismatch — a visible
   // list that errors on send beats a list with nothing in it.
-  return allowed.length > 0 ? allowed : selectable;
+  return modelPolicyRestricted || allowed.length > 0 ? allowed : selectable;
 }
 
 /** Flatten a ProviderListModel into per-model rows (id + label + provider). */
@@ -1121,6 +1124,11 @@ export async function providersTestModelConnection(
   modelId: string,
 ): Promise<void> {
   await invoke<void>("providers_test_model_connection", { provider, modelId });
+}
+
+/** Test the saved connection of a canonical catalog model. */
+export async function providersTestSavedModelConnection(modelId: string): Promise<void> {
+  await invoke<void>("providers_test_saved_model_connection", { modelId });
 }
 
 // ---------- skills (echo.agent/skills/*) ----------

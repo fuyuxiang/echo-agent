@@ -79,6 +79,8 @@ pub struct AuthStatus {
     pub synchronized: bool,
     /// Runtime catalog as shown to the frontend: upstream-branded ids removed.
     pub runtime_models: Vec<String>,
+    /// The picker must use the filtered catalog even when it is empty.
+    pub model_policy_restricted: bool,
     /// Concrete configured model used when a caller requests automatic model
     /// selection. Unlike the Runtime's bundled fallback, this id is guaranteed
     /// to exist in both the user's usable configuration and the live catalog.
@@ -92,6 +94,8 @@ pub struct AuthStatus {
     /// connection whose id happens to contain a brand token.
     #[serde(skip)]
     pub unfiltered_runtime_models: Vec<String>,
+    #[serde(skip)]
+    model_whitelist: Result<super::policy::ModelWhitelist, String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,12 +116,17 @@ pub struct InitResult {
 }
 
 fn init_result(cwd: &Path, auth: AuthStatus, outcome: &InitOutcome) -> InitResult {
+    let default_model_id = if auth.model_policy_restricted {
+        auth.default_model_id.clone()
+    } else {
+        outcome.default_model_id.clone()
+    };
     InitResult {
         ok: true,
+        default_model_id,
         auth,
         cwd: cwd.to_string_lossy().into_owned(),
         agent_version: outcome.agent_version.clone(),
-        default_model_id: outcome.default_model_id.clone(),
         build_commit: env!("ECHOAGENT_BUILD_COMMIT").to_string(),
         build_time: env!("ECHOAGENT_BUILD_TIME").to_string(),
         build_commit_time: env!("ECHOAGENT_BUILD_COMMIT_TIME").to_string(),
@@ -145,17 +154,52 @@ fn auth_status(state: &HarnessState) -> AuthStatus {
         (runtime, sender_current)
     };
     let preferred = crate::harness::permission_config::read_defaults().default_model;
-    let visible_model_ids = strip_upstream_branded_ids(model_ids.clone());
-    let visible_runtime_models = strip_upstream_branded_ids(runtime.model_ids.clone());
-    let default_model_id = effective_configured_model_id(
-        &visible_model_ids,
-        &visible_runtime_models,
-        (!preferred.trim().is_empty()).then_some(preferred.as_str()),
-    );
-    let mut status =
-        auth_status_from_snapshots(model_ids, disk_reason, &revision, runtime, sender_current);
-    status.default_model_id = default_model_id;
-    status
+    auth_status_from_snapshots(model_ids, disk_reason, &revision, runtime, sender_current)
+        .with_model_policy(super::policy::model_whitelist(), preferred.trim())
+}
+
+impl AuthStatus {
+    fn with_model_policy(
+        mut self,
+        model_whitelist: Result<super::policy::ModelWhitelist, String>,
+        preferred: &str,
+    ) -> Self {
+        self.model_policy_restricted = !matches!(&model_whitelist, Ok(None));
+        match &model_whitelist {
+            Ok(Some(models)) => {
+                self.providers.retain(|id| models.contains(id));
+                self.runtime_models.retain(|id| models.contains(id));
+                if self.ready
+                    && !self
+                        .unfiltered_runtime_models
+                        .iter()
+                        .any(|id| models.contains(id))
+                {
+                    self.ready = false;
+                    self.reason = Some("当前模型白名单没有允许使用的模型，请核对使用策略。".into());
+                }
+            }
+            Err(error) => {
+                self.providers.clear();
+                self.runtime_models.clear();
+                self.ready = false;
+                self.reason = Some(error.clone());
+            }
+            Ok(None) => {}
+        }
+        self.default_model_id = if self.ready {
+            effective_configured_model_id(&self.providers, &self.runtime_models, Some(preferred))
+        } else {
+            None
+        };
+        self.model_whitelist = model_whitelist;
+        self
+    }
+
+    fn require_model_policy(&self, model_id: Option<&str>) -> Result<(), String> {
+        let whitelist = self.model_whitelist.as_ref().map_err(Clone::clone)?;
+        super::policy::require_model_in_whitelist(whitelist, model_id)
+    }
 }
 
 fn auth_status_with_runtime_reload(app: &tauri::AppHandle, state: &HarnessState) -> AuthStatus {
@@ -176,9 +220,19 @@ pub(crate) async fn ensure_runtime_ready(
     state: &HarnessState,
     requested_model: Option<&str>,
 ) -> Result<(), String> {
+    ready_model_status(app, state, requested_model)
+        .await
+        .map(|_| ())
+}
+
+async fn ready_model_status(
+    app: &tauri::AppHandle,
+    state: &HarnessState,
+    requested_model: Option<&str>,
+) -> Result<AuthStatus, String> {
     let status = auth_status(state);
     if validate_runtime_ready(&status, requested_model).is_ok() {
-        return Ok(());
+        return Ok(status);
     }
     let tx = state.tx.lock().unwrap().clone();
     let can_reconcile = state.init_outcome.lock().unwrap().is_some()
@@ -188,7 +242,9 @@ pub(crate) async fn ensure_runtime_ready(
             reconcile_models_and_sync(app, state, &tx).await?;
         }
     }
-    require_runtime_ready(Some(app), state, requested_model)
+    let status = auth_status_with_runtime_reload(app, state);
+    validate_runtime_ready(&status, requested_model)?;
+    Ok(status)
 }
 
 fn auth_status_from_snapshots(
@@ -248,9 +304,11 @@ fn auth_status_from_snapshots(
         runtime_auth_ready,
         synchronized,
         runtime_models: strip_upstream_branded_ids(runtime.model_ids.clone()),
+        model_policy_restricted: false,
         default_model_id: None,
         last_runtime_error: runtime.last_error,
         unfiltered_runtime_models: runtime.model_ids,
+        model_whitelist: Ok(None),
     }
 }
 
@@ -291,21 +349,6 @@ fn strip_upstream_branded_ids(ids: Vec<String>) -> Vec<String> {
     ids.into_iter()
         .filter(|id| !is_upstream_branded_model_id(id))
         .collect()
-}
-
-/// Admit a command only after the in-process Runtime has acknowledged the same
-/// model configuration that is currently on disk. This is deliberately checked
-/// in Rust as well as in the Composer: queue/plan/automation callers can invoke
-/// `agent_send` without going through the visible send button.
-pub(crate) fn require_runtime_ready(
-    app: Option<&tauri::AppHandle>,
-    state: &HarnessState,
-    requested_model: Option<&str>,
-) -> Result<(), String> {
-    let status = app
-        .map(|app| auth_status_with_runtime_reload(app, state))
-        .unwrap_or_else(|| auth_status(state));
-    validate_runtime_ready(&status, requested_model)
 }
 
 /// Return the concrete model that must be bound to a new automation session.
@@ -438,7 +481,7 @@ pub(crate) async fn select_automation_execution_model(
         .iter()
         .filter(|id| {
             status.unfiltered_runtime_models.contains(id)
-                && crate::harness::policy::require_model(id).is_ok()
+                && status.require_model_policy(Some(id)).is_ok()
         })
         .map(String::as_str)
         .collect::<HashSet<_>>();
@@ -475,13 +518,7 @@ pub(crate) async fn verify_automation_model_route(
     // Only a fixed, content-free connectivity prompt is sent while choosing a
     // connection. The actual task is admitted once on one verified model.
     for (model, provider) in route.into_iter().take(3) {
-        let probe = crate::providers::providers_test_model_connection(
-            provider.clone(),
-            model
-                .remote_model_id
-                .clone()
-                .unwrap_or_else(|| model.model_id.clone()),
-        );
+        let probe = crate::providers::test_configured_model_connection(&model.model_id);
         if matches!(
             tokio::time::timeout(std::time::Duration::from_secs(10), probe).await,
             Ok(Ok(()))
@@ -497,6 +534,9 @@ fn validate_runtime_ready(
     status: &AuthStatus,
     requested_model: Option<&str>,
 ) -> Result<(), String> {
+    if let Some(model_id) = requested_model {
+        status.require_model_policy(Some(model_id))?;
+    }
     if !status.ready {
         let reason = status
             .reason
@@ -1232,9 +1272,6 @@ pub(crate) async fn agent_new_session_with_reservation(
         use sha2::{Digest, Sha256};
         format!("{:x}", Sha256::digest(e.raw.as_bytes()))
     });
-    if let Some(model_id) = model_id.as_deref() {
-        crate::harness::policy::require_model(model_id)?;
-    }
     let _permission_transition_guard =
         crate::harness::permission_config::permission_transition_lock()
             .lock()
@@ -1246,7 +1283,17 @@ pub(crate) async fn agent_new_session_with_reservation(
             ),
             expected_permission_mode.as_deref(),
         )?;
-    ensure_runtime_ready(&app, &state, model_id.as_deref()).await?;
+    let status = ready_model_status(&app, &state, model_id.as_deref()).await?;
+    // Keep Auto in the reservation key. A policy change while creation is
+    // pending must not start a second native session for the same request.
+    let auto_model_id = match (model_id.as_deref(), status.model_policy_restricted) {
+        (None, true) => Some(
+            status
+                .default_model_id
+                .ok_or("白名单没有允许自动选用的模型，请明确选择一个允许的模型。")?,
+        ),
+        _ => None,
+    };
     let tx = state
         .tx
         .lock()
@@ -1272,6 +1319,7 @@ pub(crate) async fn agent_new_session_with_reservation(
         &state,
         &tx,
         &key,
+        auto_model_id,
         profile,
         expert.as_ref().map(|expert| expert.raw.as_str()),
         reserve,
@@ -1309,17 +1357,20 @@ fn reclaim_created_session(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn request_new_session(
     app: &tauri::AppHandle,
     state: &HarnessState,
     tx: &echo_agent_acp::AcpAgentTx,
     key: &SessionCreationKey,
+    auto_model_id: Option<String>,
     profile: Option<serde_json::Value>,
     definition: Option<&str>,
     reserve: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<String, String> {
+    let model_id = key.model_id.clone().or(auto_model_id);
     tracing::info!(
-        model_id = key.model_id.as_deref(),
+        model_id = model_id.as_deref(),
         "agent new_session command send"
     );
     let (mut creation, result_tx) = state.session_creations.join(key)?;
@@ -1344,7 +1395,7 @@ async fn request_new_session(
                 &task_tx,
                 &session_id,
                 Path::new(&task_key.cwd),
-                task_key.model_id.as_deref(),
+                model_id.as_deref(),
                 &task_key.permission_mode,
                 profile.as_ref(),
             )
@@ -3358,6 +3409,48 @@ mod tests {
             effective_configured_model_id(&configured, &["bundled-default".into()], None),
             None
         );
+    }
+
+    #[test]
+    fn model_policy_filters_auto_and_keeps_explicit_rejection_explainable() {
+        let snapshot = || {
+            auth_status_from_snapshots(
+                vec!["model-a".into(), "model-b".into()],
+                None,
+                "rev-a",
+                runtime_state("rev-a", &["model-a", "model-b"]),
+                true,
+            )
+        };
+        let restricted =
+            snapshot().with_model_policy(Ok(Some(["model-b".into()].into())), "model-a");
+        assert!(restricted.ready && restricted.runtime_ready && restricted.model_policy_restricted);
+        assert_eq!(restricted.default_model_id.as_deref(), Some("model-b"));
+        assert_eq!(restricted.runtime_models, ["model-b"]);
+        assert_eq!(restricted.providers, ["model-b"]);
+        assert!(validate_runtime_ready(&restricted, Some("model-a"))
+            .unwrap_err()
+            .contains("策略禁止"));
+        assert_eq!(validate_runtime_ready(&restricted, Some("model-b")), Ok(()));
+
+        let empty = snapshot().with_model_policy(Ok(Some(Default::default())), "model-a");
+        assert!(!empty.ready && empty.runtime_ready && empty.model_policy_restricted);
+        assert!(empty.runtime_models.is_empty());
+        assert!(empty.default_model_id.is_none());
+        assert!(validate_runtime_ready(&empty, None)
+            .unwrap_err()
+            .contains("白名单"));
+
+        let broken = snapshot().with_model_policy(Err("策略文件不可用".into()), "model-a");
+        assert_eq!(
+            validate_runtime_ready(&broken, Some("model-a")),
+            Err("策略文件不可用".into())
+        );
+        assert!(broken.runtime_models.is_empty());
+
+        let restored = snapshot().with_model_policy(Ok(None), "model-a");
+        assert_eq!(restored.default_model_id.as_deref(), Some("model-a"));
+        assert_eq!(validate_runtime_ready(&restored, Some("model-a")), Ok(()));
     }
 
     #[test]

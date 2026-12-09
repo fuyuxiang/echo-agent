@@ -57,13 +57,13 @@ try {
     assert.match(success, /([0-9]+\.[0-9]) 秒/);
     assert.ok(Number(success.match(/([0-9]+\.[0-9]) 秒/)[1]) >= 1.1);
     assert.doesNotMatch(await row.textContent(), /429/);
-    for (const [connection, name, providerId, modelId] of [["研发团队", "团队模型", "test-org", "team-a"]]) {
+    for (const [connection, name, modelId] of [["研发团队", "团队模型", "test-org/a"]]) {
       const team = page.getByRole("region", { name: connection, exact: true });
       await team.locator(".provider-card__model").first().hover();
       await team.getByRole("button", { name: `测试模型 ${name}`, exact: true }).click();
       await team.getByRole("status").filter({ hasText: /[0-9]+\.[0-9] 秒/ }).waitFor();
       assert.equal(await team.getByRole("button", { name: `编辑模型 ${name}`, exact: true }).count(), 0);
-      assert.ok(await page.evaluate(({providerId,modelId}) => window.modelTestCalls.some(call => call.providerId === providerId && call.modelId === modelId), {providerId,modelId}));
+      assert.ok(await page.evaluate(id => window.modelTestCalls.includes(id), modelId));
     }
     assert.match(await row.getByRole("status").textContent(), /[0-9]+\.[0-9] 秒/);
     const layout = await page.locator(".model-connections").evaluate(root => ({
@@ -72,7 +72,7 @@ try {
       actionsFit: [...root.querySelectorAll("button")].every(el => el.scrollWidth <= el.clientWidth + 1),
     }));
     assert.ok(layout.fits && layout.pageFits && layout.actionsFit, JSON.stringify({ width, theme, layout }));
-    assert.equal(await page.evaluate(() => window.modelTestCalls.filter(call => call.modelId === "personal-b").length), 2);
+    assert.equal(await page.evaluate(() => window.modelTestCalls.filter(id => id === "test-personal/b").length), 2);
     await row.scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(output, `success-${width}-${theme}.png`) });
     assert.deepEqual(errors, []);

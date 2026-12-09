@@ -608,42 +608,16 @@ impl SessionActor {
     /// Fired by the client after a turn completes. Builds a compact text-only
     /// transcript of the recent conversation (see
     /// [`prompt_suggest::build_transcript`]) and makes one tool-free model
-    /// call. The model is resolved by
-    /// [`prompt_suggest::effective_suggest_model`]: env
-    /// (`ECHO_AGENT_PROMPT_SUGGESTIONS_MODEL`) > `[models] prompt_suggestion`
-    /// (config.toml) > remote `prompt_suggestion_model` (remote settings) >
-    /// (config.toml) > remote `prompt_suggestion_model` (remote settings) >
-    /// [`prompt_suggest::DEFAULT_SUGGEST_MODEL`] (`echo-agent-build-0.1`). Every
-    /// tier except env is catalog-guarded against this shell's own model
-    /// catalog — when the effective model is not sampleable here (e.g.
-    /// `echo-agent-build-0.1` for OAuth users) the request is **skipped
-    /// entirely** instead of fired doomed. The session model is never used:
-    /// a per-turn background call must stay on the small model.
-    /// Temperature, max_output_tokens, and
-    /// reasoning_effort are left unset — mirrors [`Self::handle_recap`]: the
-    /// proxy may inject provider defaults, a small token cap silently empties
-    /// a reasoning model's response, and some models (e.g. `echo-agent-build`)
-    /// reject an explicit `reasoningEffort` with a 400. Output is filtered
-    /// through [`prompt_suggest::sanitize_suggestion`]; any failure returns
-    /// through [`prompt_suggest::sanitize_suggestion`]; any failure returns
-    /// `None`.
+    /// call to the selected prediction model. The desktop uses the resolved
+    /// catalog route; CLI callers can select a routing slug on their session
+    /// proxy. Output is filtered through `sanitize_suggestion`, and any
+    /// failure returns `None`.
     pub(super) async fn handle_suggest_prompt(
         &self,
-        model_override: Option<&str>,
+        mut model: String,
+        catalog_sampling: Option<Box<echo_agent_sampler::SamplerConfig>>,
     ) -> Option<String> {
         use crate::session::helpers::prompt_suggest;
-
-        let pin = self.models_manager.prompt_suggest_model_pin();
-        let Some(model) = prompt_suggest::effective_suggest_model(&pin, model_override, |m| {
-            self.models_manager.model_in_catalog(m)
-        }) else {
-            tracing::debug!(
-                pin = ?pin,
-                client_hint = ?model_override,
-                "prompt suggest: effective model not in catalog; skipping request"
-            );
-            return None;
-        };
 
         let conversation = self.chat_state_handle.get_conversation().await;
         let Some(transcript) = prompt_suggest::build_transcript(&conversation) else {
@@ -654,7 +628,18 @@ impl SessionActor {
             return None;
         };
 
-        let sampling_client = match self.prepare_chat_completion(false).await {
+        let client = if let Some(mut config) = catalog_sampling {
+            model.clone_from(&config.model);
+            config.client_identifier.clone_from(&self.client_identifier);
+            config
+                .attribution_callback
+                .clone_from(&self.attribution_callback);
+            echo_agent_sampler::SamplingClient::new(*config)
+                .map_err(|error| self.to_acp_error(error))
+        } else {
+            self.prepare_chat_completion(false).await
+        };
+        let sampling_client = match client {
             Ok(c) => c,
             Err(e) => {
                 tracing::debug!(error = %e, "prompt suggest: sampling client unavailable");

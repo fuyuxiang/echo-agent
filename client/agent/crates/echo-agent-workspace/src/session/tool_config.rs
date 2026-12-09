@@ -443,6 +443,7 @@ impl SessionContextFactory for WorkspaceSessionContextFactory {
                                 api_key: token,
                                 base_url: url.clone(),
                                 model: default_web_search_model(),
+                                catalog_model_id: None,
                                 extra_headers: headers,
                                 alpha_test_key: None,
                                 allowed_domains: None,

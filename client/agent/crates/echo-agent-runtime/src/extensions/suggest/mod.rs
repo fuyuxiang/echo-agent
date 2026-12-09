@@ -5,10 +5,13 @@ mod path_provider;
 mod shell_token;
 
 use agent_client_protocol as acp;
+use echo_agent_workspace::permission::ClientType;
 use serde::{Deserialize, Serialize};
 
 use super::{ExtResult, parse_params, to_raw_response};
 use crate::agent::MvpAgent;
+use crate::agent::config::{bind_sampler_catalog_id, find_unambiguous_model_with_catalog_id};
+use crate::session::helpers::prompt_suggest;
 
 pub(crate) use file_provider::FilePathProvider;
 pub(crate) use history_provider::HistoryProvider;
@@ -220,41 +223,48 @@ const SUGGEST_PROMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 
 async fn handle_suggest_prompt(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
     let req: SuggestPromptRequest = parse_params(args)?;
-    let generation = req.generation;
-
-    let suggestion = match find_session(agent, req.session_id.as_deref()) {
-        Some(handle) => {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let cmd = crate::session::commands::SessionCommand::SuggestPrompt {
-                model_override: req.model,
-                respond_to: tx,
-            };
-            if handle.cmd_tx.send(cmd).is_err() {
-                tracing::debug!("suggestPrompt: session command channel closed");
+    let suggestion = async {
+        let handle = find_session(agent, req.session_id.as_deref())?;
+        let pin = agent.models_manager.prompt_suggest_model_pin();
+        let model = prompt_suggest::effective_suggest_model(&pin, req.model.as_deref(), |model| {
+            agent.models_manager.model_in_catalog(model)
+        })?;
+        let catalog_sampling = if matches!(agent.client_type(), ClientType::Desktop) {
+            let models = agent.models_manager.models();
+            let (catalog_id, entry) = find_unambiguous_model_with_catalog_id(&models, &model)?;
+            let sampling =
+                agent.prepare_sampling_config_for_model(entry, handle.origin_client.clone());
+            Some(Box::new(bind_sampler_catalog_id(sampling, catalog_id)))
+        } else {
+            None
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let command = crate::session::commands::SessionCommand::SuggestPrompt {
+            model,
+            catalog_sampling,
+            respond_to: tx,
+        };
+        if handle.cmd_tx.send(command).is_err() {
+            tracing::debug!("suggestPrompt: session command channel closed");
+            return None;
+        }
+        match tokio::time::timeout(SUGGEST_PROMPT_TIMEOUT, rx).await {
+            Ok(Ok(suggestion)) => suggestion,
+            Ok(Err(_)) => {
+                tracing::debug!("suggestPrompt: responder dropped");
                 None
-            } else {
-                match tokio::time::timeout(SUGGEST_PROMPT_TIMEOUT, rx).await {
-                    Ok(Ok(suggestion)) => suggestion,
-                    Ok(Err(_)) => {
-                        tracing::debug!("suggestPrompt: responder dropped");
-                        None
-                    }
-                    Err(_) => {
-                        tracing::debug!("suggestPrompt: timed out");
-                        None
-                    }
-                }
+            }
+            Err(_) => {
+                tracing::debug!("suggestPrompt: timed out");
+                None
             }
         }
-        None => {
-            tracing::debug!(session_id = ?req.session_id, "suggestPrompt: session not found");
-            None
-        }
-    };
+    }
+    .await;
 
     to_raw_response(&SuggestPromptResponse {
         suggestion,
-        generation,
+        generation: req.generation,
     })
 }
 

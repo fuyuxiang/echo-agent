@@ -434,6 +434,7 @@ mod tests {
         let _ = ChatStateCommand::IncrementPromptIndex;
         let _ = ChatStateCommand::UpdateSamplingConfig {
             config: SamplingConfig {
+                model_identity: None,
                 base_url: String::new(),
                 model: String::new(),
                 max_completion_tokens: None,

@@ -174,6 +174,7 @@ mod tests {
         let snapshot = ChatStateSnapshot {
             conversation: vec![],
             sampling_config: SamplingConfig {
+                model_identity: None,
                 base_url: "https://api.example.com".to_string(),
                 model: "test-model".to_string(),
                 max_completion_tokens: None,
@@ -220,6 +221,7 @@ mod tests {
                 ConversationItem::assistant("Hi there!"),
             ],
             sampling_config: SamplingConfig {
+                model_identity: None,
                 base_url: "https://api.example.com".to_string(),
                 model: "echo-agent-3".to_string(),
                 max_completion_tokens: Some(4096),

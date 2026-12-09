@@ -2,6 +2,15 @@
 mod paths {
     pub(crate) fn harden_private_dir(_: &std::path::Path) -> Result<(), String> { Ok(()) }
     pub(crate) fn harden_private_file(_: &std::path::Path) -> Result<(), String> { Ok(()) }
+    pub(crate) fn write_private_file(path: &std::path::Path, body: &[u8]) -> Result<(), String> {
+        use std::io::Write;
+        let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap())
+            .map_err(|error| error.to_string())?;
+        temporary.write_all(body).map_err(|error| error.to_string())?;
+        temporary.as_file().sync_all().map_err(|error| error.to_string())?;
+        temporary.persist(path).map_err(|error| error.to_string())?;
+        Ok(())
+    }
 }
 mod shell_fs {
     pub(crate) fn open_regular_file_no_follow(path: &std::path::Path) -> Result<std::fs::File, String> {

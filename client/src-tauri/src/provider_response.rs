@@ -27,7 +27,7 @@ pub(crate) fn inference_probe_payload(backend: &str, model_id: &str) -> Value {
     }
 }
 
-pub(crate) fn error_detail(body: &[u8], key: &str, truncated: bool, limit: usize) -> String {
+pub(crate) fn error_detail(body: &[u8], secrets: &[&str], truncated: bool, limit: usize) -> String {
     // Never reflect unstructured/truncated upstream bodies into the webview.
     // Parsing first also decodes JSON-escaped credentials before redaction.
     if truncated {
@@ -44,9 +44,9 @@ pub(crate) fn error_detail(body: &[u8], key: &str, truncated: bool, limit: usize
         .and_then(Value::as_str)
         .unwrap_or_default();
     let mut message = message.to_string();
-    if !key.is_empty() {
-        message = message.replace(key, "[REDACTED]");
-        if let Ok(escaped) = serde_json::to_string(key) {
+    for secret in secrets.iter().copied().filter(|secret| !secret.is_empty()) {
+        message = message.replace(secret, "[REDACTED]");
+        if let Ok(escaped) = serde_json::to_string(secret) {
             message = message.replace(&escaped[1..escaped.len() - 1], "[REDACTED]");
         }
     }
@@ -103,7 +103,11 @@ fn completed_reasoning_probe(json: &Value) -> bool {
             })
 }
 
-pub(crate) fn validate_inference(body: &[u8], backend: &str, key: &str) -> Result<(), String> {
+pub(crate) fn validate_inference(
+    body: &[u8],
+    backend: &str,
+    secrets: &[&str],
+) -> Result<(), String> {
     let json: Value = serde_json::from_slice(body)
         .map_err(|_| "模型接口未返回有效 JSON 推理响应，请检查 Base URL 和接口协议".to_string())?;
     if json.get("error").is_some_and(|error| !error.is_null())
@@ -116,7 +120,7 @@ pub(crate) fn validate_inference(body: &[u8], backend: &str, key: &str) -> Resul
             Some("failed" | "cancelled")
         )
     {
-        let detail = error_detail(body, key, false, 300);
+        let detail = error_detail(body, secrets, false, 300);
         return Err(if detail.is_empty() {
             "模型接口返回错误响应".into()
         } else {
@@ -173,7 +177,7 @@ mod tests {
             r#"{"base_resp":{"status_code":1004,"status_msg":"bad key"}}"#,
         ] {
             assert!(
-                validate_inference(body.as_bytes(), "chat_completions", "").is_err(),
+                validate_inference(body.as_bytes(), "chat_completions", &[]).is_err(),
                 "{body}"
             );
         }
@@ -199,7 +203,7 @@ mod tests {
                 json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}),
             ),
         ] {
-            assert!(validate_inference(&serde_json::to_vec(&body).unwrap(), backend, "").is_ok());
+            assert!(validate_inference(&serde_json::to_vec(&body).unwrap(), backend, &[]).is_ok());
         }
     }
 
@@ -208,13 +212,13 @@ mod tests {
         assert!(validate_inference(
             br#"{"choices":[{"message":{"content":"OK"}}]}"#,
             "messages",
-            ""
+            &[]
         )
         .is_err());
         assert!(validate_inference(
             br#"{"status":"failed","output_text":"partial"}"#,
             "responses",
-            ""
+            &[]
         )
         .is_err());
     }
@@ -232,9 +236,9 @@ mod tests {
     #[test]
     fn a_reasoning_only_budget_exhaustion_proves_real_inference() {
         let body = serde_json::to_vec(&reasoning_only_response()).unwrap();
-        assert!(validate_inference(&body, "responses", "").is_ok());
-        assert!(validate_inference(&body, "chat_completions", "").is_err());
-        assert!(validate_inference(&body, "messages", "").is_err());
+        assert!(validate_inference(&body, "responses", &[]).is_ok());
+        assert!(validate_inference(&body, "chat_completions", &[]).is_err());
+        assert!(validate_inference(&body, "messages", &[]).is_err());
     }
 
     #[test]
@@ -256,7 +260,7 @@ mod tests {
             let mut response = reasoning_only_response();
             *response.pointer_mut(pointer).unwrap() = replacement;
             assert!(
-                validate_inference(&serde_json::to_vec(&response).unwrap(), "responses", "")
+                validate_inference(&serde_json::to_vec(&response).unwrap(), "responses", &[])
                     .is_err(),
                 "{pointer}"
             );
@@ -287,15 +291,15 @@ mod tests {
                 &json!({"error":{"message":format!("{} rejected {key}", "x".repeat(195))}}),
             )
             .unwrap();
-            let detail = error_detail(&body, key, false, 220);
+            let detail = error_detail(&body, &[key], false, 220);
             assert!(!detail.contains(key));
             assert!(detail.contains("[REDACTED]"));
-            let error = validate_inference(&body, "chat_completions", key).unwrap_err();
+            let error = validate_inference(&body, "chat_completions", &[key]).unwrap_err();
             assert!(!error.contains(key));
         }
         let escaped = br#"{"error":{"message":"bad \u0073\u0065\u0063\u0072\u0065\u0074"}}"#;
         assert_eq!(
-            error_detail(escaped, "secret", false, 300),
+            error_detail(escaped, &["secret"], false, 300),
             "bad [REDACTED]"
         );
     }
@@ -306,7 +310,7 @@ mod tests {
             (b"<html>secret</html>".as_slice(), false),
             (br#"{"error":{"message":"secret"}}"#.as_slice(), true),
         ] {
-            assert!(error_detail(body, "secret", truncated, 300).is_empty());
+            assert!(error_detail(body, &["secret"], truncated, 300).is_empty());
         }
     }
 }

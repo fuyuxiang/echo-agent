@@ -39,6 +39,7 @@ async fn persist_ack_waits_for_disk_flush_before_success() {
                 cwd: cwd.as_str().to_string(),
             };
             let sampling_client = crate::sampling::Client::new(echo_agent_sampler::SamplerConfig {
+                model_identity: None,
                 api_key: Some("test-key".to_string()),
                 base_url: "http://localhost".to_string(),
                 model: "test".to_string(),
@@ -91,6 +92,7 @@ async fn persist_ack_waits_for_disk_flush_before_success() {
             let chat_state_handle = echo_agent_chat_state::ChatStateActor::spawn(
                 vec![],
                 echo_agent_sampling_types::SamplingConfig {
+                    model_identity: None,
                     base_url: "http://localhost".to_string(),
                     model: "test".to_string(),
                     max_completion_tokens: None,
@@ -378,6 +380,7 @@ async fn first_turn_memory_injection_persists_to_chat_history() {
                 cwd: session_dir.path().to_string_lossy().to_string(),
             };
             let sampling_client = crate::sampling::Client::new(echo_agent_sampler::SamplerConfig {
+                model_identity: None,
                     api_key: Some("test-key".to_string()),
                     base_url: "http://localhost".to_string(),
                     model: "test-model".to_string(),
@@ -433,6 +436,7 @@ async fn first_turn_memory_injection_persists_to_chat_history() {
                         ConversationItem::user("<user_info>OS Version: macos</user_info>"),
                     ],
                 echo_agent_sampling_types::SamplingConfig {
+                    model_identity: None,
                     base_url: "http://localhost".to_string(),
                     model: "test".to_string(),
                     max_completion_tokens: None,
@@ -517,6 +521,7 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
             let tool_context =
                 ToolContext::new(cwd.clone(), None, None, fs, terminal, hunk_tracker_handle);
             let sampling_client = crate::sampling::Client::new(echo_agent_sampler::SamplerConfig {
+                model_identity: None,
                 api_key: Some("test-key".to_string()),
                 base_url: "http://localhost".to_string(),
                 model: "test-model".to_string(),
@@ -574,6 +579,7 @@ async fn first_turn_memory_injection_disabled_does_not_persist_to_chat_history()
             let chat_state_handle = echo_agent_chat_state::ChatStateActor::spawn(
                 initial_conversation.clone(),
                 echo_agent_sampling_types::SamplingConfig {
+                    model_identity: None,
                     base_url: "http://localhost".to_string(),
                     model: "test".to_string(),
                     max_completion_tokens: None,
@@ -2385,6 +2391,7 @@ async fn cancel_propagates_to_sampler_handle_so_no_further_emission() {
                 let _ = axum::serve(listener, app).await;
             });
             let cfg = echo_agent_sampler::SamplerConfig {
+                model_identity: None,
                 api_key: Some("test-key".to_string()),
                 base_url: format!("http://{addr}/v1"),
                 model: "test-model".to_string(),

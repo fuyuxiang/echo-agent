@@ -391,7 +391,7 @@ impl BrowserController {
             });
         }
         if self.extension.as_ref().is_some_and(|c| !c.live()) {
-            return Err("browser_extension_disconnected".into());
+            return Err(super::browser_bridge::NOT_CONNECTED.into());
         }
         if self
             .child
@@ -488,8 +488,13 @@ impl BrowserController {
         if let Some(error_text) = result.get("errorText").and_then(Value::as_str) {
             return Err(format!("浏览器导航失败：{error_text}"));
         }
-        self.wait_for_ready(Duration::from_secs(20)).await?;
-        let current = self.enforce_current_url_policy().await?;
+        self.wait_for_ready(Duration::from_secs(20))
+            .await
+            .map_err(super::browser_bridge::after_dispatch)?;
+        let current = self
+            .enforce_current_url_policy()
+            .await
+            .map_err(super::browser_bridge::after_dispatch)?;
         Ok(json!({ "url": current, "targetId": self.target_id }))
     }
 
@@ -1138,12 +1143,12 @@ impl BrowserController {
             // A pressed button can move and still cover the release point.
             if let Err(error) = self.verify_interaction(approval, false, point, false).await {
                 self.release_pointer_outside(approval, button).await;
-                return Err(error);
+                return Err(super::browser_bridge::after_dispatch(error));
             }
             let release = json!({ "type": "mouseReleased", "x": x+approval.offset.0, "y": y+approval.offset.1, "button": button, "clickCount": click_count.clamp(1, 3) });
             if let Err(error) = self.call_page_at(target_id, "Input.dispatchMouseEvent", release).await {
                 self.release_pointer_outside(approval, button).await;
-                return Err(error);
+                return Err(super::browser_bridge::after_dispatch(error));
             }
             Ok(())
         }.await;
@@ -1261,7 +1266,7 @@ impl BrowserController {
         }
         let readback = self.evaluate(&format!(
             "(() => {{ const editableText={EDITABLE_TEXT_JS}; const e=globalThis.__echoQueryAll('[data-echo-ref='+CSS.escape({reference})+']')[0]; if(!e||e.type==='password') return null; return {{value:e.isContentEditable?editableText(e):e.value,valid:typeof e.checkValidity==='function'?e.checkValidity():true}}; }})()"
-        ), true).await?;
+        ), true).await.map_err(super::browser_bridge::after_dispatch)?;
         if readback.is_null() {
             return Err("输入后目标控件已变化，请重新获取页面快照检查结果，避免重复填写".into());
         }
@@ -1344,7 +1349,7 @@ impl BrowserController {
             .call_page("Runtime.releaseObject", json!({"objectId":object}))
             .await;
         selected?;
-        let actual = self.evaluate(&format!("(()=>{{const nodes=globalThis.__echoQueryAll('[data-echo-ref='+CSS.escape({reference})+']');return nodes.length===1?Array.from(nodes[0].files||[]).map(f=>f.name):null;}})()"), true).await?;
+        let actual = self.evaluate(&format!("(()=>{{const nodes=globalThis.__echoQueryAll('[data-echo-ref='+CSS.escape({reference})+']');return nodes.length===1?Array.from(nodes[0].files||[]).map(f=>f.name):null;}})()"), true).await.map_err(super::browser_bridge::after_dispatch)?;
         let expected: Vec<_> = canonical_paths
             .iter()
             .map(|p| {
@@ -1474,7 +1479,7 @@ impl BrowserController {
                 let _ = self
                     .call_page_at(target_id, "Input.dispatchKeyEvent", up)
                     .await;
-                return Err(error);
+                return Err(super::browser_bridge::after_dispatch(error));
             }
             Ok(())
         }
@@ -1542,11 +1547,11 @@ impl BrowserController {
         .await;
         if let Err(error) = movement {
             self.release_pointer_outside(approval, "left").await;
-            return Err(error);
+            return Err(super::browser_bridge::after_dispatch(error));
         }
         if let Err(error) = self.verify_interaction(approval, true, None, false).await {
             self.release_pointer_outside(approval, "left").await;
-            return Err(error);
+            return Err(super::browser_bridge::after_dispatch(error));
         }
         let release_event = json!({ "type": "mouseReleased", "x": to_x, "y": to_y, "button": "left", "clickCount": 1 });
         if let Err(error) = self
@@ -1554,7 +1559,7 @@ impl BrowserController {
             .await
         {
             self.release_pointer_outside(approval, "left").await;
-            return Err(error);
+            return Err(super::browser_bridge::after_dispatch(error));
         }
         Ok(json!({ "dragged": true, "from": [from_x, from_y], "to": [to_x, to_y] }))
     }

@@ -14,6 +14,8 @@ vi.mock("../ThemeProvider", () => ({ ThemeProvider: ({ children }: { children: R
 vi.mock("../TitleBar", () => ({ TitleBar: () => null }));
 vi.mock("../HomePage", () => ({ HomePage: (props: ComponentProps<typeof import("../HomePage").HomePage>) => <div>首页
   <span data-testid="new-task-cwd">{props.cwd}</span>
+  <span data-testid="new-task-model" data-ready={props.apiReady}>{props.modelId}</span>
+  {props.models?.map(model => <button key={model.id} onClick={() => props.onModelChange?.(model.id)}>选择 {model.label}</button>)}
   <button onClick={() => props.onSelectWorkspace?.("/workspace/B")}>新任务选择 B</button>
   <button onClick={() => props.onSelectWorkspace?.("/workspace/C")}>新任务选择 C</button>
   <button onClick={() => props.onSelectWorkspace?.("")}>恢复默认目录</button>
@@ -77,6 +79,39 @@ beforeEach(() => {
 async function start() { render(<App />); await screen.findByText("首页"); await waitFor(()=>expect(client.providersList).toHaveBeenCalled()); await act(async()=>{}); }
 
 describe("expert task persistent binding admission", () => {
+  it("首页手选模型被策略禁用后，要重新选模才能创建任务", async () => {
+    const initialAuth = { ...auth, providers: ["model-a", "model-b"], runtimeModels: ["model-a", "model-b"] };
+    vi.mocked(client.agentAuthStatus).mockResolvedValue(initialAuth);
+    vi.mocked(client.providersList).mockResolvedValue({ providers: [], models: [
+      { modelId: "model-a", name: "Model A", providerId: "p" },
+      { modelId: "model-b", name: "Model B", providerId: "p" },
+    ] } as never);
+    await start();
+
+    fireEvent.click(screen.getByRole("button", { name: "选择 Model A" }));
+    expect(screen.getByTestId("new-task-model")).toHaveTextContent("model-a");
+    vi.mocked(client.agentAuthStatus).mockResolvedValue({
+      ...initialAuth, providers: ["model-b"], runtimeModels: ["model-b"], defaultModelId: "model-b", modelPolicyRestricted: true,
+    });
+    const [handlers] = vi.mocked(client.subscribeAgentEvents).mock.calls[0];
+    await act(async () => handlers.onModelsUpdate?.(null));
+    expect(screen.queryByRole("button", { name: "选择 Model A" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("new-task-model")).toHaveAttribute("data-ready", "false");
+
+    const send = screen.getByRole("button", { name: "发送专家任务" });
+    await act(async () => { fireEvent.click(send); });
+    expect(client.agentPrepareTaskWorkspace).not.toHaveBeenCalled();
+    expect(client.agentNewSession).not.toHaveBeenCalled();
+    expect(client.agentSend).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "选择 Model B" }));
+    expect(screen.getByTestId("new-task-model")).toHaveAttribute("data-ready", "true");
+    fireEvent.click(send);
+    await screen.findByText("已进入会话");
+    expect(client.agentNewSession).toHaveBeenCalledExactlyOnceWith(expect.any(String), "model-b", "ask");
+    expect(client.agentSend).toHaveBeenCalledTimes(1);
+  });
+
   it("先展示首页提交的内容，宿主确认后只发送一次", async () => {
     let finishWorkspace!: (cwd: string) => void;
     vi.mocked(client.agentPrepareTaskWorkspace).mockImplementationOnce(() => new Promise(resolve => { finishWorkspace = resolve; }));

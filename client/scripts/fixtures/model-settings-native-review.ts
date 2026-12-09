@@ -24,7 +24,7 @@ export function modelSettingsNativeReview(query: URLSearchParams) {
   const calls = { saves: 0, defaults: 0, reloads: 0, discoveries: 0, syncs: 0, logins: 0, tests: [] as string[] };
   Object.assign(window, { modelSettingsReviewCalls: calls });
   let reads = 0;
-  const commands = new Set(["providers_list", "agents_defaults_get", "agents_defaults_save", "agent_auth_status", "providers_save_connection", "providers_fetch_models_for_provider", "providers_test_connection", "providers_test_model_connection", "internal_reload", "org_session", "org_sync_model_config"]);
+  const commands = new Set(["providers_list", "agents_defaults_get", "agents_defaults_save", "agent_auth_status", "providers_save_connection", "providers_fetch_models_for_provider", "providers_test_connection", "providers_test_model_connection", "providers_test_saved_model_connection", "internal_reload", "org_session", "org_sync_model_config"]);
   return { calls, commands, invoke: async (command: string, args: any) => {
     switch (command) {
       case "providers_list": if (query.has("modelReadError") && reads++ === 0) throw new Error("隔离验证：配置暂不可读"); return structuredClone(catalog);
@@ -49,6 +49,7 @@ export function modelSettingsNativeReview(query: URLSearchParams) {
       }
       case "providers_fetch_models_for_provider":
       case "providers_test_connection": calls.discoveries++; if (query.has("modelDiscoveryError")) throw new Error("404 /models"); return [{ id: "main-model" }, { id: "backup-model" }, { id: "new-model" }];
+      case "providers_test_saved_model_connection":
       case "providers_test_model_connection": calls.tests.push(args.modelId); await new Promise(resolve => setTimeout(resolve, 120)); if (args.modelId === "failed-model") throw new Error("模型访问被拒绝，请检查模型 ID 和密钥权限"); return;
       case "org_session": return { loggedIn: account === "mixed" || account === "org-empty", serverUrl: account === "personal" || account === "none" ? undefined : "https://organization.review.invalid", requiresReauthentication: account === "expired", bootstrap: { scopes: account === "mixed" || account === "org-empty" ? [{ id: "review-org", kind: "org", name: "验证组织" }] : [] } };
       case "org_sync_model_config": calls.syncs++; if (query.has("modelSyncError")) throw new Error("组织服务暂时不可连接"); return { configured: account === "mixed", syncedAt: Date.now() };

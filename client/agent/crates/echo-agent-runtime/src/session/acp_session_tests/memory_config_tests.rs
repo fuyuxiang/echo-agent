@@ -112,6 +112,7 @@ async fn create_test_actor_with_memory(
     let chat_state_handle = echo_agent_chat_state::ChatStateActor::spawn(
         vec![],
         echo_agent_sampling_types::SamplingConfig {
+            model_identity: None,
             base_url: "http://localhost".to_string(),
             model: "test".to_string(),
             max_completion_tokens: None,

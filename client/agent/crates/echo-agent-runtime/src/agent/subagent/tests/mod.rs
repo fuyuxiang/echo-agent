@@ -1858,6 +1858,7 @@ fn normalize_forked_context_empty_parent() {
 fn test_sampling_config(model_slug: &str) -> echo_agent_sampling_types::SamplingConfig {
     use std::num::NonZeroU64;
     echo_agent_sampling_types::SamplingConfig {
+        model_identity: None,
         base_url: "https://api.test/v1".to_string(),
         model: model_slug.to_string(),
         max_completion_tokens: None,

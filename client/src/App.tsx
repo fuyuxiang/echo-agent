@@ -437,7 +437,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
 
   const [currentModelId, setCurrentModelId] = useState<string | undefined>(undefined);
   const newSessionModelOverrideRef = useRef<string | undefined>(undefined);
-  const recommendedModelIdRef = useRef<string | undefined>(undefined);
+  const modelRecommendationRef = useRef<{ id?: string; policyRestricted?: boolean }>({});
   const [models, setModels] = useState<ModelOption[]>([]);
   const [modelCatalogLoading, setModelCatalogLoading] = useState(true);
   const [modelCatalogError, setModelCatalogError] = useState<string | null>(null);
@@ -751,14 +751,17 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const options = filterModelsByRuntimeCatalog(
         flattenModels(list),
         auth.runtimeModels,
+        auth.modelPolicyRestricted,
       );
       setModels(options);
       modelsRef.current = options;
       const recommendedModelId = preferredDefaultId ?? auth.defaultModelId;
-      if (recommendedModelIdRef.current !== recommendedModelId) {
+      const previousRecommendation = modelRecommendationRef.current;
+      if (previousRecommendation.id !== recommendedModelId
+        && !previousRecommendation.policyRestricted && !auth.modelPolicyRestricted) {
         newSessionModelOverrideRef.current = undefined;
-        recommendedModelIdRef.current = recommendedModelId;
       }
+      modelRecommendationRef.current = { id: recommendedModelId, policyRestricted: auth.modelPolicyRestricted };
 
       // Never fall back an active session to a different model in the UI. The
       // backend session keeps its persisted model until set_model succeeds.
@@ -772,6 +775,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         }
         const explicitChoice = newSessionModelOverrideRef.current;
         if (explicitChoice && !isConfiguredModelId(options, explicitChoice)) {
+          if (auth.modelPolicyRestricted) return undefined;
           newSessionModelOverrideRef.current = undefined;
         }
         return resolveConfiguredModelId(
@@ -1552,7 +1556,12 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const assistantScope = currentAssistant?.scope;
   const assistantSendBlocked = !!(assistantScope?.historyOnly || scopeError || (assistantWorkspaceCandidate && !currentAssistant));
   const streaming = sessionStore((s) => s.streaming);
-  const newSessionModelId = resolveConfiguredModelId(models, currentModelId);
+  const newSessionPolicyBlocksModel = Boolean(init?.auth.modelPolicyRestricted
+    && newSessionModelOverrideRef.current
+    && !isConfiguredModelId(models, newSessionModelOverrideRef.current));
+  const newSessionModelId = newSessionPolicyBlocksModel
+    ? undefined
+    : resolveConfiguredModelId(models, currentModelId);
   const activeSessionModelId = resolveSessionModelId(models, currentEntry?.currentModelId);
   const currentRestore = sessionRestore?.sessionId === currentSessionId ? sessionRestore : null;
   const sessionRestoreError = currentRestore?.error;
@@ -1672,6 +1681,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       return undefined;
     }
     if (newSessionModelId) return newSessionModelId;
+    if (newSessionPolicyBlocksModel) {
+      showToast("所选模型当前不可用，请选择策略允许的模型。", 5000);
+      return undefined;
+    }
     showToast("请先在「设置 → 模型」配置模型");
     openSettings("model");
     return undefined;
@@ -3807,13 +3820,15 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   streaming={streaming}
                   apiReady={init.auth.ready && modelConfigured}
                   modelLoading={modelCatalogLoading && models.length === 0}
-                  setupHint={init.auth.reason}
+                  setupHint={newSessionPolicyBlocksModel && init.auth.ready
+                    ? "所选模型当前不可用，请选择策略允许的模型。"
+                    : init.auth.reason}
                   creatingSession={creatingSession}
                   pendingTask={pendingHomeTask?.selection === selectionGenerationRef.current ? pendingHomeTask : undefined}
                   sendError={homeSendError}
                   onOpenSettings={() => openSettings("model")}
                   onPlaceholder={handlePlaceholder}
-                  modelId={currentModelId}
+                  modelId={newSessionPolicyBlocksModel ? undefined : currentModelId}
                   models={models}
                   onModelChange={handleModelChange}
                   cwd={automaticWorkspace ? undefined : newSessionTargetCwd}

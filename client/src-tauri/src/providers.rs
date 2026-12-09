@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::State;
@@ -696,6 +697,18 @@ pub(crate) struct OrganizationModelConfig {
 // Read path (with lazy grouping of legacy per-model entries).
 // ---------------------------------------------------------------------------
 
+fn provider_api_key_env_names(table: &Map<String, Value>) -> Vec<&str> {
+    match table.get("env_key") {
+        Some(Value::String(name)) if !name.is_empty() => vec![name.as_str()],
+        Some(Value::Array(names)) => names
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn resolved_provider_api_key(table: &Map<String, Value>) -> Option<String> {
     table
         .get("api_key")
@@ -704,18 +717,14 @@ fn resolved_provider_api_key(table: &Map<String, Value>) -> Option<String> {
         .filter(|key| !key.is_empty())
         .map(String::from)
         .or_else(|| {
-            let env_keys = table.get("env_key")?;
-            let names = match env_keys {
-                Value::String(name) => vec![name.as_str()],
-                Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
-                _ => Vec::new(),
-            };
-            names.into_iter().find_map(|name| {
-                std::env::var(name)
-                    .ok()
-                    .map(|value| value.trim().to_string())
-                    .filter(|value| !value.is_empty())
-            })
+            provider_api_key_env_names(table)
+                .into_iter()
+                .find_map(|name| {
+                    std::env::var(name)
+                        .ok()
+                        .map(|value| value.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                })
         })
 }
 
@@ -854,6 +863,7 @@ fn read_reasoning_effort(value: &Value) -> Option<ReasoningEffort> {
 pub(crate) struct ConfiguredModelAccess {
     pub api_key: String,
     pub endpoint: String,
+    pub catalog_model_id: Option<String>,
     pub remote_model_id: String,
     pub api_backend: String,
     pub auth_scheme: String,
@@ -869,6 +879,9 @@ fn configured_model_access_from_config(
     config: &Value,
     model_id: &str,
 ) -> Result<ConfiguredModelAccess, String> {
+    if is_removed_model_id(model_id) {
+        return Err("原模型已移除，请选择可用模型".into());
+    }
     let model = config
         .get("model")
         .and_then(Value::as_table)
@@ -887,8 +900,30 @@ fn configured_model_access_from_config(
         } else {
             Map::new()
         };
-    // Model overrides have the same precedence as the runtime catalog.
-    connection.extend(model.clone());
+    // As in the Runtime, a model can supply its own credential or replace
+    // the whole set of routing headers/query parameters from the connection.
+    let has_own_api_key = model
+        .get("api_key")
+        .and_then(Value::as_str)
+        .is_some_and(|key| !key.trim().is_empty());
+    let has_own_env_key = !provider_api_key_env_names(model).is_empty();
+    if has_own_api_key || has_own_env_key || model.get("auth_provider").is_some() {
+        connection.remove("api_key");
+        connection.remove("env_key");
+    }
+    for (key, value) in model {
+        if matches!(
+            key.as_str(),
+            "extra_headers" | "env_http_headers" | "query_params"
+        ) && value.as_table().is_some_and(Map::is_empty)
+        {
+            continue;
+        }
+        if (key == "api_key" && !has_own_api_key) || (key == "env_key" && !has_own_env_key) {
+            continue;
+        }
+        connection.insert(key.clone(), value.clone());
+    }
     if connection.get(MANAGED_BY_KEY).and_then(Value::as_str) == Some(MANAGED_BY_ORGANIZATION) {
         let lease = connection
             .get(LEASE_UNTIL_KEY)
@@ -902,12 +937,17 @@ fn configured_model_access_from_config(
         .get("base_url")
         .and_then(Value::as_str)
         .ok_or("模型未配置 Base URL")?;
-    let explicit_http = connection.get(MANAGED_BY_KEY).is_none()
-        && connection
-            .get(ALLOW_INSECURE_HTTP_KEY)
-            .and_then(Value::as_bool)
-            == Some(true);
-    validate_provider_base_url_with_options(base, insecure_loopback_http_enabled(), explicit_http)?;
+    let parsed = validate_provider_base_url_with_options(base, false, true)?;
+    if parsed.scheme() == "http" {
+        let approved_http = approved_insecure_http_urls(config).iter().any(|url| {
+            url::Url::parse(url.trim()).is_ok_and(|approved| {
+                approved.as_str().trim_end_matches('/') == parsed.as_str().trim_end_matches('/')
+            })
+        });
+        if !approved_http {
+            validate_provider_base_url(base)?;
+        }
+    }
     let backend = connection
         .get("api_backend")
         .and_then(Value::as_str)
@@ -927,23 +967,23 @@ fn configured_model_access_from_config(
     if remote_model_id.is_empty() {
         return Err("模型 ID 为空".into());
     }
-    let extra_headers = connection
-        .get("extra_headers")
-        .and_then(Value::as_table)
-        .map(|headers| {
-            headers
-                .iter()
-                .filter_map(|(name, value)| {
-                    value
-                        .as_str()
-                        .map(|value| (name.clone(), value.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut extra_headers = model_connection_pairs(&connection, "extra_headers");
+    for (name, variable) in model_connection_pairs(&connection, "env_http_headers") {
+        if let Ok(value) = std::env::var(variable) {
+            let value = value.trim();
+            if !value.is_empty()
+                && HeaderName::try_from(name.as_str()).is_ok()
+                && HeaderValue::try_from(value).is_ok()
+            {
+                extra_headers.push((name, value.to_owned()));
+            }
+        }
+    }
+    let query_params = model_connection_pairs(&connection, "query_params");
     Ok(ConfiguredModelAccess {
         api_key,
-        endpoint: inference_endpoint(base, backend)?,
+        endpoint: inference_endpoint_with_query(base, backend, &query_params)?,
+        catalog_model_id: Some(model_id.into()),
         remote_model_id: remote_model_id.into(),
         api_backend: backend.into(),
         auth_scheme: auth.into(),
@@ -951,23 +991,39 @@ fn configured_model_access_from_config(
     })
 }
 
+fn model_connection_pairs(connection: &Map<String, Value>, key: &str) -> Vec<(String, String)> {
+    connection
+        .get(key)
+        .and_then(Value::as_table)
+        .into_iter()
+        .flat_map(|values| values.iter())
+        .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+        .collect()
+}
+
 impl ConfiguredModelAccess {
     pub(crate) fn authorize(
         &self,
-        mut builder: reqwest::RequestBuilder,
-    ) -> reqwest::RequestBuilder {
+        builder: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder, String> {
+        let header_value = |value: &str| {
+            HeaderValue::try_from(value).map_err(|_| "模型认证或额外请求头配置无效".to_string())
+        };
+        let mut headers = HeaderMap::new();
+        if !self.api_key.is_empty() && self.auth_scheme == "x_api_key" {
+            headers.insert("x-api-key", header_value(&self.api_key)?);
+            headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+        } else if !self.api_key.is_empty() {
+            headers.insert(
+                reqwest::header::AUTHORIZATION,
+                header_value(&format!("Bearer {}", self.api_key))?,
+            );
+        }
         for (name, value) in &self.extra_headers {
-            builder = builder.header(name, value);
+            let name = HeaderName::try_from(name.as_str()).map_err(|_| "模型额外请求头名称无效")?;
+            headers.insert(name, header_value(value)?);
         }
-        if self.api_key.is_empty() {
-            builder
-        } else if self.auth_scheme == "x_api_key" {
-            builder
-                .header("x-api-key", &self.api_key)
-                .header("anthropic-version", "2023-06-01")
-        } else {
-            builder.bearer_auth(&self.api_key)
-        }
+        Ok(builder.headers(headers))
     }
 
     pub(crate) fn response_text(&self, value: &serde_json::Value) -> Option<String> {
@@ -2219,10 +2275,13 @@ pub(crate) fn usable_model_ids() -> (Vec<String>, Option<String>) {
         else {
             continue;
         };
-        let endpoint_valid = provider
-            .base_url
-            .as_deref()
-            .is_some_and(|base_url| validate_provider_base_url(base_url).is_ok());
+        let endpoint_valid = provider.base_url.as_deref().is_some_and(|base_url| {
+            validate_personal_provider_base_url(
+                base_url,
+                provider.source != "legacy" && provider.allow_insecure_http,
+            )
+            .is_ok()
+        });
         let model_valid = !model
             .remote_model_id
             .as_deref()
@@ -2827,77 +2886,156 @@ pub async fn providers_test_model_connection(
     let auth_scheme = table.get("auth_scheme").and_then(Value::as_str);
     let allow_insecure_http = table.get(MANAGED_BY_KEY).is_none()
         && table.get(ALLOW_INSECURE_HTTP_KEY).and_then(Value::as_bool) == Some(true);
-    test_model_inference(
-        &provider_kind,
-        &api_key,
-        &base_url,
-        api_backend,
+    let base = resolve_fetch_base_url(&provider_kind, &base_url, allow_insecure_http)?;
+    let auth_scheme = auth_scheme
+        .map(str::trim)
+        .filter(|scheme| !scheme.is_empty())
+        .map(str::to_string)
+        .or_else(|| preset(&provider_kind).map(|provider| provider.auth_scheme.to_string()))
+        .unwrap_or_else(|| "bearer".into());
+    validate_auth_scheme(&auth_scheme)?;
+    let mut access = ConfiguredModelAccess {
+        api_key: api_key.trim().into(),
+        endpoint: inference_endpoint(&base, api_backend)?,
+        catalog_model_id: None,
+        remote_model_id: model_id.into(),
+        api_backend: api_backend.into(),
         auth_scheme,
-        model_id,
-        allow_insecure_http,
-    )
-    .await
+        extra_headers: Vec::new(),
+    };
+    access.catalog_model_id = probe_catalog_identity(&config, provider.id.trim(), &access);
+    test_model_inference(&access).await
+}
+
+/// Inference probes can be supplied as unsaved provider drafts. A wire model
+/// ID by itself is insufficient to authorize one under an active policy.
+fn probe_catalog_identity(
+    config: &Value,
+    provider_id: &str,
+    probe: &ConfiguredModelAccess,
+) -> Option<String> {
+    if provider_id.is_empty() {
+        return None;
+    }
+    let models = config.get("model")?.as_table()?;
+    let legacy_members = if config
+        .get("model_providers")
+        .and_then(|providers| providers.get(provider_id))
+        .is_none()
+    {
+        legacy_provider_details(config, provider_id).map(|(_, members)| members)
+    } else {
+        None
+    };
+    let mut matches = models.iter().filter(|(id, entry)| {
+        let belongs_to_provider = entry.get("model_provider").and_then(Value::as_str)
+            == Some(provider_id)
+            || legacy_members.as_ref().is_some_and(|members| {
+                members
+                    .iter()
+                    .any(|member| member.model_id.as_str() == id.as_str())
+            });
+        if !belongs_to_provider
+            || entry
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or(id.as_str())
+                .trim()
+                != probe.remote_model_id
+        {
+            return false;
+        }
+        configured_model_access_from_config(config, id).is_ok_and(|saved| {
+            saved.endpoint == probe.endpoint
+                && saved.api_key == probe.api_key
+                && saved.api_backend == probe.api_backend
+                && saved.auth_scheme == probe.auth_scheme
+                && saved.extra_headers == probe.extra_headers
+        })
+    });
+    let (id, _) = matches.next()?;
+    matches.next().is_none().then(|| id.clone())
+}
+
+pub(crate) async fn test_configured_model_connection(model_id: &str) -> Result<(), String> {
+    let access = configured_model_access(model_id)?;
+    test_model_inference(&access).await
+}
+
+/// Test a saved model by its catalog key, including its model-level overrides.
+#[tauri::command]
+pub async fn providers_test_saved_model_connection(model_id: String) -> Result<(), String> {
+    let model_id = model_id.trim();
+    if model_id.is_empty() {
+        return Err("请填写 Model ID".into());
+    }
+    test_configured_model_connection(model_id).await
 }
 
 fn inference_endpoint(base: &str, api_backend: &str) -> Result<String, String> {
+    inference_endpoint_with_query(base, api_backend, &[])
+}
+
+fn inference_endpoint_with_query(
+    base: &str,
+    api_backend: &str,
+    query_params: &[(String, String)],
+) -> Result<String, String> {
     validate_api_backend(api_backend)?;
     let path = match api_backend {
         "responses" => "responses",
         "messages" => "messages",
         _ => "chat/completions",
     };
+    let mut url = url::Url::parse(base.trim()).map_err(|_| "Base URL 格式不正确")?;
+    let retained = url
+        .query_pairs()
+        .filter(|(key, _)| {
+            !query_params
+                .iter()
+                .any(|(override_key, _)| override_key == key.as_ref())
+        })
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect::<Vec<_>>();
+    url.set_query(None);
     let base = if api_backend == "messages" {
-        echo_agent_sampler::client::normalize_messages_base_url(base)
+        echo_agent_sampler::client::normalize_messages_base_url(url.as_str())
     } else {
-        std::borrow::Cow::Borrowed(base.trim().trim_end_matches('/'))
+        std::borrow::Cow::Borrowed(url.as_str().trim_end_matches('/'))
     };
-    if base.ends_with(path) {
-        Ok(base.to_string())
+    let endpoint = if url
+        .path()
+        .trim_end_matches('/')
+        .ends_with(&format!("/{path}"))
+    {
+        base.into_owned()
     } else {
-        Ok(format!("{base}/{path}"))
+        format!("{base}/{path}")
+    };
+    let mut url = url::Url::parse(&endpoint).map_err(|_| "模型请求地址格式不正确")?;
+    if !retained.is_empty() || !query_params.is_empty() {
+        url.query_pairs_mut()
+            .extend_pairs(retained.iter().chain(query_params));
     }
+    Ok(url.into())
 }
 
-async fn test_model_inference(
-    provider_kind: &str,
-    api_key: &str,
-    base_url: &Option<String>,
-    api_backend: &str,
-    explicit_auth_scheme: Option<&str>,
-    model_id: &str,
-    allow_insecure_http: bool,
-) -> Result<(), String> {
-    let key = api_key.trim();
-    let base = resolve_fetch_base_url(provider_kind, base_url, allow_insecure_http)?;
+async fn test_model_inference(access: &ConfiguredModelAccess) -> Result<(), String> {
+    let key = access.api_key.as_str();
     if key.is_empty() {
         return Err("请先填写 API Key".into());
     }
-    let url = inference_endpoint(&base, api_backend)?;
-    let auth_scheme = explicit_auth_scheme
-        .map(str::trim)
-        .filter(|scheme| !scheme.is_empty())
-        .map(str::to_string)
-        .or_else(|| preset(provider_kind).map(|provider| provider.auth_scheme.to_string()))
-        .unwrap_or_else(|| "bearer".into());
-    validate_auth_scheme(&auth_scheme)?;
-
-    let payload = crate::provider_response::inference_probe_payload(api_backend, model_id);
-
+    let api_backend = &access.api_backend;
+    let payload =
+        crate::provider_response::inference_probe_payload(api_backend, &access.remote_model_id);
     let client = provider_http_client(std::time::Duration::from_secs(30))?;
-    let mut request = client.post(&url).json(&payload);
-    if !key.is_empty() {
-        request = match auth_scheme.as_str() {
-            "x_api_key" => request
-                .header("x-api-key", key)
-                .header("anthropic-version", "2023-06-01"),
-            _ => request.header("Authorization", format!("Bearer {key}")),
-        };
-    }
-
+    let request = access.authorize(client.post(&access.endpoint).json(&payload))?;
+    crate::harness::policy::require_model_identity(access.catalog_model_id.as_deref())?;
     let response = request
         .send()
         .await
         .map_err(|error| {
+            let error = error.without_url();
             if error.is_connect() {
                 format!("无法连接模型服务。请检查 Base URL、端口和网络；HTTPS 地址还需确认服务已启用 TLS。详情：{error}")
             } else if error.is_timeout() {
@@ -2907,19 +3045,32 @@ async fn test_model_inference(
             }
         })?;
     let status = response.status();
+    let query_values: Vec<String> = response
+        .url()
+        .query_pairs()
+        .filter_map(|(_, value)| (!value.is_empty()).then(|| value.into_owned()))
+        .collect();
+    let mut secrets = vec![key];
+    for (_, value) in &access.extra_headers {
+        secrets.push(value);
+        if let Some((_, token)) = value.split_once(' ') {
+            secrets.push(token);
+        }
+    }
+    secrets.extend(query_values.iter().map(String::as_str));
     if status.is_success() {
         let (body, truncated) =
             provider_response_bytes(response, MAX_INFERENCE_PROBE_BYTES).await?;
         if truncated {
             return Err("模型测试响应超过 1MB 限制".into());
         }
-        return crate::provider_response::validate_inference(&body, api_backend, key);
+        return crate::provider_response::validate_inference(&body, api_backend, &secrets);
     }
 
     let (body, truncated) = provider_response_bytes(response, MAX_PROVIDER_ERROR_BYTES)
         .await
         .unwrap_or_default();
-    let snippet = crate::provider_response::error_detail(&body, key, truncated, 300);
+    let snippet = crate::provider_response::error_detail(&body, &secrets, truncated, 300);
     Err(if snippet.trim().is_empty() {
         format!("模型接口返回 {status}")
     } else {
@@ -2969,7 +3120,7 @@ async fn fetch_models(
         let (body, truncated) = provider_response_bytes(resp, MAX_PROVIDER_ERROR_BYTES)
             .await
             .unwrap_or_default();
-        let snippet = crate::provider_response::error_detail(&body, key, truncated, 200);
+        let snippet = crate::provider_response::error_detail(&body, &[key], truncated, 200);
         return Err(format!("API 返回 {status}：{snippet}"));
     }
 
@@ -3023,6 +3174,42 @@ fn parse_fetched_models(json: &serde_json::Value) -> Result<Vec<FetchedModel>, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_probe_identity_requires_one_exact_saved_route() {
+        let config: Value = r#"
+            [model_providers.alpha]
+            base_url = "https://alpha.example/v1"
+            api_key = "fixture-key"
+            [model_providers.beta]
+            base_url = "https://beta.example/v1"
+            api_key = "fixture-key"
+            [model."catalog/alpha"]
+            model = "shared-wire-model"
+            model_provider = "alpha"
+            [model."catalog/beta"]
+            model = "shared-wire-model"
+            model_provider = "beta"
+        "#
+        .parse()
+        .unwrap();
+        let mut draft = configured_model_access_from_config(&config, "catalog/alpha").unwrap();
+        draft.catalog_model_id = None;
+        assert_eq!(
+            probe_catalog_identity(&config, "alpha", &draft).as_deref(),
+            Some("catalog/alpha")
+        );
+        assert_eq!(probe_catalog_identity(&config, "beta", &draft), None);
+        assert_eq!(probe_catalog_identity(&config, "", &draft), None);
+
+        let mut ambiguous = config.clone();
+        let models = ambiguous.get_mut("model").unwrap().as_table_mut().unwrap();
+        models.insert("catalog/duplicate".into(), models["catalog/alpha"].clone());
+        assert_eq!(probe_catalog_identity(&ambiguous, "alpha", &draft), None);
+
+        draft.api_key = "different-fixture-key".into();
+        assert_eq!(probe_catalog_identity(&config, "alpha", &draft), None);
+    }
 
     #[test]
     fn catalog_capabilities_require_explicit_declarations() {
@@ -3376,6 +3563,7 @@ base_url = "https://example.com"
         let config: Value = r#"
             [model_providers.personal]
             base_url = "http://approved.example:60100/v1"
+            api_key = "synthetic-key"
             echoagent_allow_insecure_http = true
             echoagent_source = "personal"
             [model_providers.other]
@@ -3392,6 +3580,12 @@ base_url = "https://example.com"
             base_url = "http://builtin.example/v1"
             echoagent_allow_insecure_http = true
             echoagent_managed_by = "builtin"
+            [model."personal/approved"]
+            model_provider = "personal"
+            env_key = []
+            [model."personal/override"]
+            model_provider = "personal"
+            base_url = "http://unapproved.example/v1"
         "#
         .parse()
         .unwrap();
@@ -3399,6 +3593,8 @@ base_url = "https://example.com"
         assert_eq!(approved.len(), 2);
         assert!(approved.contains(&"http://approved.example:60100/v1".to_string()));
         assert!(approved.contains(&"http://managed.example/v1".to_string()));
+        assert!(configured_model_access_from_config(&config, "personal/approved").is_ok());
+        assert!(configured_model_access_from_config(&config, "personal/override").is_err());
     }
 
     #[test]
@@ -3556,7 +3752,11 @@ extra_headers = { X-Token = "old-model-token" }
     #[tokio::test]
     #[ignore = "requires an isolated ECHO_AGENT_HOME and two loopback provider endpoints"]
     async fn unsaved_provider_probes_never_send_an_inherited_key_to_another_origin() {
-        use axum::{extract::State as AxumState, http::HeaderMap, Json};
+        use axum::{
+            extract::State as AxumState,
+            http::{HeaderMap, Uri},
+            Json,
+        };
         use serde_json::json;
         use std::sync::Arc;
 
@@ -3565,10 +3765,14 @@ extra_headers = { X-Token = "old-model-token" }
             let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
             let headers = Arc::new(Mutex::new(Vec::new()));
             let router = axum::Router::new().fallback(
-                |AxumState(observed): AxumState<Arc<Mutex<Vec<String>>>>, headers: HeaderMap| async move {
+                |AxumState(observed): AxumState<Arc<Mutex<Vec<String>>>>, headers: HeaderMap, uri: Uri| async move {
                     let key = headers.get("authorization").or_else(|| headers.get("x-api-key"))
                         .and_then(|value| value.to_str().ok()).unwrap_or_default();
-                    observed.lock().unwrap().push(key.to_owned());
+                    let record = match headers.get("x-gateway-route") {
+                        Some(route) => format!("{key} | {route:?} | {uri} | {}", headers.get_all("authorization").iter().count()),
+                        None => key.to_owned(),
+                    };
+                    observed.lock().unwrap().push(record);
                     Json(json!({"data":[{"id":"fixture"}],"choices":[{"message":{"content":"ok"}}]}))
                 }
             ).with_state(headers.clone());
@@ -3639,6 +3843,50 @@ extra_headers = { X-Token = "old-model-token" }
         assert_eq!(
             *seen_b.lock().unwrap(),
             ["synthetic-new-key", "synthetic-new-key"]
+        );
+
+        let saved_model: Value = r#"
+            model = "fixture"
+            model_provider = "audit-origin"
+            [extra_headers]
+            Authorization = "Bearer saved-routing-key"
+            X-Gateway-Route = "isolated"
+            [query_params]
+            deployment = "test route"
+        "#
+        .parse()
+        .unwrap();
+        update_config(|root| {
+            let catalog = ensure_table(root, "model")?;
+            catalog.insert("audit-origin/allowed".into(), saved_model.clone());
+            catalog.insert("audit-origin/blocked".into(), saved_model);
+            Ok(())
+        })
+        .unwrap();
+        let policy_path = crate::paths::redirected_data_home()
+            .unwrap()
+            .join("echoagent-policy.json");
+        crate::paths::write_private_file(
+            &policy_path,
+            br#"{"rules":[{"type":"model-whitelist","value":["audit-origin/allowed"]}]}"#,
+        )
+        .unwrap();
+        providers_test_saved_model_connection("audit-origin/allowed".into())
+            .await
+            .unwrap();
+        assert!(
+            providers_test_saved_model_connection("audit-origin/blocked".into())
+                .await
+                .unwrap_err()
+                .contains("策略禁止")
+        );
+        assert_eq!(
+            *seen_a.lock().unwrap(),
+            [
+                "Bearer synthetic-old-key",
+                "Bearer synthetic-old-key",
+                "Bearer saved-routing-key | \"isolated\" | /v1/chat/completions?deployment=test+route | 1",
+            ]
         );
         server_a.abort();
         server_b.abort();

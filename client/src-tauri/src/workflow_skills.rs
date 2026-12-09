@@ -1918,6 +1918,7 @@ mod tests {
         let access = crate::providers::ConfiguredModelAccess {
             api_key: String::new(),
             endpoint,
+            catalog_model_id: Some("test/fixture".into()),
             remote_model_id: "fixture".into(),
             api_backend: "chat_completions".into(),
             auth_scheme: "bearer".into(),

@@ -17,6 +17,9 @@ pub enum WebSearchConfig {
         api_key: String,
         base_url: String,
         model: String,
+        /// Catalog identity verified against the resolved model and base URL.
+        #[serde(skip)]
+        catalog_model_id: Option<String>,
         #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
         extra_headers: IndexMap<String, String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,6 +64,7 @@ impl WebSearchConfig {
                 api_key: "***REDACTED***".to_string(),
                 base_url: base_url.clone(),
                 model: model.clone(),
+                catalog_model_id: None,
                 extra_headers: extra_headers.clone(),
                 alpha_test_key: None,
                 allowed_domains: allowed_domains.clone(),
@@ -86,6 +90,7 @@ mod tests {
             api_key: "test-key".to_string(),
             base_url: "https://api.echo-agent.invalid/v1".to_string(),
             model: "test-web-search-model".to_string(),
+            catalog_model_id: None,
             extra_headers: IndexMap::new(),
             alpha_test_key: None,
             allowed_domains: None,
@@ -102,6 +107,7 @@ mod tests {
             api_key: "secret-key-12345".to_string(),
             base_url: "https://api.echo-agent.invalid/v1".to_string(),
             model: "test-web-search-model".to_string(),
+            catalog_model_id: None,
             extra_headers: headers,
             alpha_test_key: Some("alpha-secret".to_string()),
             allowed_domains: Some(vec!["docs.echo-agent.invalid".to_string()]),
@@ -113,6 +119,7 @@ mod tests {
                 api_key,
                 base_url,
                 model,
+                catalog_model_id,
                 extra_headers,
                 alpha_test_key,
                 allowed_domains,
@@ -121,6 +128,7 @@ mod tests {
                 assert_eq!(api_key, "***REDACTED***");
                 assert_eq!(base_url, "https://api.echo-agent.invalid/v1");
                 assert_eq!(model, "test-web-search-model");
+                assert!(catalog_model_id.is_none());
                 assert_eq!(extra_headers.get("X-Custom").unwrap(), "value");
                 assert!(alpha_test_key.is_none());
                 // Domain filters survive redaction (not secrets).
@@ -140,14 +148,22 @@ mod tests {
             api_key: "key".to_string(),
             base_url: "https://api.echo-agent.invalid/v1".to_string(),
             model: "test-web-search-model".to_string(),
+            catalog_model_id: Some("org/search".into()),
             extra_headers: IndexMap::new(),
             alpha_test_key: None,
             allowed_domains: None,
             excluded_domains: None,
         };
         let json = serde_json::to_string(&config).unwrap();
+        assert!(!json.contains("catalog_model_id"));
         let parsed: WebSearchConfig = serde_json::from_str(&json).unwrap();
-        assert!(parsed.is_enabled());
+        assert!(matches!(
+            parsed,
+            WebSearchConfig::Enabled {
+                catalog_model_id: None,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -156,9 +172,16 @@ mod tests {
             "status": "enabled",
             "api_key": "echo-agent-abc123",
             "base_url": "https://api.echo-agent.invalid/v1",
-            "model": "test-web-search-model"
+            "model": "test-web-search-model",
+            "catalog_model_id": "forged/catalog-id"
         }"#;
         let config: WebSearchConfig = serde_json::from_str(json).unwrap();
-        assert!(config.is_enabled());
+        assert!(matches!(
+            config,
+            WebSearchConfig::Enabled {
+                catalog_model_id: None,
+                ..
+            }
+        ));
     }
 }

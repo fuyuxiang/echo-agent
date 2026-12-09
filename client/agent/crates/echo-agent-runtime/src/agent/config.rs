@@ -3823,9 +3823,31 @@ pub(crate) fn find_model_by_id<'a>(
     models: &'a IndexMap<String, ModelEntry>,
     model_id: &str,
 ) -> Option<&'a ModelEntry> {
+    find_model_with_catalog_id(models, model_id).map(|(_, entry)| entry)
+}
+
+pub(crate) fn find_model_with_catalog_id<'a>(
+    models: &'a IndexMap<String, ModelEntry>,
+    model_id: &str,
+) -> Option<(&'a str, &'a ModelEntry)> {
     models
-        .get(model_id)
-        .or_else(|| models.values().find(|m| m.model == model_id))
+        .get_key_value(model_id)
+        .or_else(|| models.iter().find(|(_, entry)| entry.model == model_id))
+        .map(|(id, entry)| (id.as_str(), entry))
+}
+
+/// Exact catalog keys win. A bare provider model name identifies a route
+/// only when no other catalog entry uses that name.
+pub(crate) fn find_unambiguous_model_with_catalog_id<'a>(
+    models: &'a IndexMap<String, ModelEntry>,
+    model_id: &str,
+) -> Option<(&'a str, &'a ModelEntry)> {
+    if let Some((id, entry)) = models.get_key_value(model_id) {
+        return Some((id, entry));
+    }
+    let mut matches = models.iter().filter(|(_, entry)| entry.model == model_id);
+    let (id, entry) = matches.next()?;
+    matches.next().is_none().then_some((id.as_str(), entry))
 }
 /// Whether the EFFECTIVE Auto-mode classifier model supports reasoning effort:
 /// the model actually routed to (`aux_model` when the aux sampler resolved) else
@@ -5143,8 +5165,8 @@ pub(crate) fn resolve_aux_model_sampling_config(
     alpha_test_key: Option<String>,
     client_version: Option<String>,
 ) -> Option<SamplerConfig> {
-    let catalog_entry = find_model_by_id(models, model_id).cloned();
-    if let Some(entry) = &catalog_entry {
+    let catalog_entry = find_model_with_catalog_id(models, model_id);
+    if let Some((catalog_id, entry)) = catalog_entry {
         let credentials = resolve_credentials_enforced(entry, session_key, disable_api_key_auth);
         let sampler = sampling_config_for_model(
             entry,
@@ -5154,6 +5176,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
             None,
             None,
         );
+        let sampler = bind_sampler_catalog_id(sampler, catalog_id);
         if sampler.api_key.is_some() {
             return Some(sampler);
         }
@@ -5176,7 +5199,7 @@ pub(crate) fn resolve_aux_model_sampling_config(
                 id: None,
                 model_family: None,
                 model: catalog_entry
-                    .map(|e| e.info.model)
+                    .map(|(_, entry)| entry.info.model.clone())
                     .unwrap_or_else(|| model_id.to_owned()),
                 base_url: endpoints.resolve_inference_base_url(),
                 name: None,
@@ -5341,6 +5364,7 @@ pub(crate) fn sampling_config_for_model(
     SamplerConfig {
         api_key: credentials.api_key,
         model: model_name,
+        model_identity: None,
         base_url: credentials.base_url,
         max_completion_tokens,
         temperature,
@@ -5372,6 +5396,17 @@ pub(crate) fn sampling_config_for_model(
         header_injector: None,
     }
 }
+
+/// Bind the chosen catalog key to the provider route produced from that entry.
+pub(crate) fn bind_sampler_catalog_id(mut config: SamplerConfig, id: &str) -> SamplerConfig {
+    config.model_identity = Some(echo_agent_sampler::ModelIdentity::new(
+        id.to_owned(),
+        config.model.clone(),
+        config.base_url.clone(),
+    ));
+    config
+}
+
 /// Fold URL-derived headers into `extra_headers`.
 ///
 /// The sampler crate is intentionally URL-agnostic: it does not inspect
@@ -5474,8 +5509,11 @@ pub(crate) fn resolve_web_search_sampling_config(
     client_version: Option<String>,
     endpoints: &EndpointsConfig,
 ) -> Option<SamplerConfig> {
-    let resolved = if let Some(entry) = find_model_by_id(models, model_id).cloned() {
-        let credentials = resolve_credentials_enforced(&entry, session_key, disable_api_key_auth);
+    let verified = find_unambiguous_model_with_catalog_id(models, model_id);
+    let resolved = if let Some((_, entry)) =
+        verified.or_else(|| find_model_with_catalog_id(models, model_id))
+    {
+        let credentials = resolve_credentials_enforced(entry, session_key, disable_api_key_auth);
         if credentials.api_key.is_none() && entry.effective_auth_provider().is_some() {
             tracing::warn!(
                 web_search_model = %model_id,
@@ -5483,14 +5521,20 @@ pub(crate) fn resolve_web_search_sampling_config(
             );
             return None;
         }
-        Some(sampling_config_for_model(
-            &entry,
+        let sampler = sampling_config_for_model(
+            entry,
             credentials,
             alpha_test_key,
             client_version,
             None,
             None,
-        ))
+        );
+        // Keep the legacy choice when no policy restricts the request. An
+        // ambiguous upstream name cannot authorize that choice at dispatch.
+        Some(match verified {
+            Some((catalog_id, _)) => bind_sampler_catalog_id(sampler, catalog_id),
+            None => sampler,
+        })
     } else if model_id == crate::models::default_web_search_model() {
         Some(resolve_hidden_default_web_search_sampling_config(
             model_id,

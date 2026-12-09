@@ -359,14 +359,17 @@ impl MvpAgent {
         let resolved_custom_model = build_custom_model_id
             .as_deref()
             .and_then(|custom_model| match self
-                .resolve_model_id(&acp::ModelId::new(custom_model))
+                .resolve_catalog_model(&acp::ModelId::new(custom_model))
             {
-                Ok(model) if model.info.user_selectable => {
+                Ok((catalog_id, model)) if model.info.user_selectable => {
                     model_agent_type = Some(model.info().agent_type.clone());
                     let origin_client = self
                         .origin_client_info_from_meta(arguments.meta.as_ref());
                     session_sampling_override = Some(
-                        self.prepare_sampling_config_for_model(&model, origin_client),
+                        config::bind_sampler_catalog_id(
+                            self.prepare_sampling_config_for_model(&model, origin_client),
+                            catalog_id.0.as_ref(),
+                        ),
                     );
                     Some(custom_model)
                 }

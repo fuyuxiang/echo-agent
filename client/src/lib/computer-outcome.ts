@@ -15,8 +15,12 @@ export function computerOutcome(tool: ToolCallView): ComputerOutcome | null {
   const name = (typeof input?.tool_name === "string" ? input.tool_name : undefined) ?? tool.toolName ?? tool.title;
   if (!/^(?:echoagent-automation__)?(?:computer_|browser_|automation_complete)/.test(name)) return null;
   const action = /(?:computer_(?:click|click_control|move|scroll|drag|type|key|activate_window|key_window|file_dialog|open_app|invoke|set_value)|browser_(?:click|type|key|upload|select|drag|navigate|scroll|hover|tabs))$/.test(name);
+  const browserAction = action && /^(?:echoagent-automation__)?browser_/.test(name);
   for (const block of tool.content) {
     if (block.type !== "text") continue;
+    if (tool.status === "failed" && browserAction && /browser_extension_(?:busy|not_dispatched):/.test(block.text)) {
+      return { label: "未发送", verified: false, unknown: false, pendingVerification: false, status: "not_dispatched" };
+    }
     const unknownTransport = tool.status === "failed" && action && /native_timeout|native_failure|helper_(?:disconnected|invalid_response)|browser_extension_(?:timeout|disconnected)|cancelled|canceled|result_unknown|outcome unknown|result unknown|结果未知|浏览器.*超时/i.test(block.text);
     const unknownOutcome: ComputerOutcome = { label: "结果待核验", verified: false, unknown: true, pendingVerification: true, status: "result_unknown" };
     let value: Record<string, unknown>;

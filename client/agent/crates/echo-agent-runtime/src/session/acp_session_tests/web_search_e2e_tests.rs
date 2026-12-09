@@ -1,17 +1,44 @@
-use axum::{Json, Router, extract::State, routing::post};
+use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
 use echo_agent_tools::computer::local::{LocalFs, LocalTerminalBackend};
 use echo_agent_tools::computer::types::{AsyncFileSystem, TerminalBackend};
+use echo_agent_tools::implementations::web_search::{
+    WebSearchConfig,
+    client::{WebSearchClient, install_model_dispatch_guard},
+};
 use echo_agent_tools::notification::ToolNotificationHandle;
 use echo_agent_tools::registry::types::{SessionContext, ToolConfig, ToolServerConfig};
 use serde_json::{Value, json};
 
 #[tokio::test]
 async fn web_search_uses_model_override_from_config_end_to_end() {
+    // The fixture runs on a current-thread executor. Restrict this test's
+    // dispatch policy to that thread so it doesn't change unrelated tests.
+    thread_local! {
+        static RESTRICT_MODELS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    install_model_dispatch_guard(|catalog_id| {
+        if !RESTRICT_MODELS.get() || catalog_id == Some("organization/search") {
+            Ok(())
+        } else {
+            Err("web search requires the allowed catalog identity")
+        }
+    });
+    struct RestrictModels;
+    impl Drop for RestrictModels {
+        fn drop(&mut self) {
+            RESTRICT_MODELS.set(false);
+        }
+    }
+    RESTRICT_MODELS.set(true);
+    let _guard = RestrictModels;
+
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     async fn handle_request(
         State(tx): State<tokio::sync::mpsc::UnboundedSender<Value>>,
+        headers: HeaderMap,
         Json(body): Json<Value>,
     ) -> Json<Value> {
+        assert_eq!(headers["authorization"], "Bearer enterprise-key");
         let _ = tx.send(body);
         Json(json!({
             "id": "resp_test",
@@ -44,12 +71,19 @@ async fn web_search_uses_model_override_from_config_end_to_end() {
     let raw_config: toml::Value = toml::from_str(&format!(
         r#"
             [models]
-            web_search = "enterprise-search"
+            web_search = "organization/search"
 
-            [model.enterprise-search]
+            [model."organization/search"]
             model = "enterprise-search"
             base_url = "http://{addr}"
             api_key = "enterprise-key"
+            context_window = 256000
+            api_backend = "responses"
+
+            [model."organization/search-alias"]
+            model = "enterprise-search"
+            base_url = "https://different.example.invalid"
+            api_key = "different-key"
             context_window = 256000
             api_backend = "responses"
             "#,
@@ -59,16 +93,38 @@ async fn web_search_uses_model_override_from_config_end_to_end() {
         crate::config::ModelOverrideConfig::resolve(None, None, &raw_config, None).web_search;
     let agent_cfg = crate::agent::config::Config::new_from_toml_cfg(&raw_config).unwrap();
     let models = crate::agent::config::resolve_model_list(&agent_cfg, None);
-    let entry = models.get(web_search_model.as_str()).unwrap();
-    let resolved = crate::agent::config::sampling_config_for_model(
-        entry,
-        crate::agent::config::resolve_credentials(entry, None),
-        None,
-        None,
-        None,
-        None,
-    );
-    let web_search_sampling = crate::tools::config::web_search_sampling_config(resolved);
+    let resolve_search = |id| {
+        let sampling = crate::agent::config::resolve_web_search_sampling_config(
+            id,
+            &models,
+            None,
+            false,
+            None,
+            None,
+            &agent_cfg.endpoints,
+        )
+        .unwrap();
+        let catalog_model_id = sampling
+            .model_identity
+            .as_ref()
+            .and_then(|identity| identity.catalog_id_for(&sampling.model, &sampling.base_url))
+            .map(str::to_owned);
+        WebSearchConfig::Enabled {
+            api_key: sampling.api_key.unwrap(),
+            base_url: sampling.base_url,
+            model: sampling.model,
+            catalog_model_id,
+            extra_headers: sampling.extra_headers,
+            alpha_test_key: None,
+            allowed_domains: None,
+            excluded_domains: None,
+        }
+    };
+    let web_search_config = resolve_search(&web_search_model);
+    assert!(matches!(
+        &web_search_config,
+        WebSearchConfig::Enabled { catalog_model_id: Some(id), .. } if id == "organization/search"
+    ));
 
     let builder = crate::tools::bridge::ToolBridge::get_builder();
     let config = ToolServerConfig {
@@ -99,20 +155,7 @@ async fn web_search_uses_model_override_from_config_end_to_end() {
         skills: vec![],
         state_path: std::env::temp_dir().join("echo-agent-web-search-e2e/state.json"),
         memory_backend: None,
-        web_search_config:
-            echo_agent_tools::implementations::web_search::WebSearchConfig::Enabled {
-                api_key: web_search_sampling.api_key.clone().unwrap(),
-                base_url: web_search_sampling.base_url.clone(),
-                model: web_search_sampling.model.clone(),
-                extra_headers: web_search_sampling.extra_headers.clone(),
-                // The optional extra access key is no longer carried on
-                // `SamplerConfig`. The shell-level value flows in via
-                // `Credentials` at session-spawn time; in this self-contained
-                // test fixture there's no extra access key in scope.
-                alpha_test_key: None,
-                allowed_domains: None,
-                excluded_domains: None,
-            },
+        web_search_config,
         web_fetch_config: Default::default(),
         lsp: None,
         image_gen_config: Default::default(),
@@ -145,8 +188,24 @@ async fn web_search_uses_model_override_from_config_end_to_end() {
     let request = rx.recv().await.expect("mock server should receive request");
     assert_eq!(
         request.get("model").and_then(|v| v.as_str()),
-        Some(web_search_model.as_str())
+        Some("enterprise-search")
     );
+
+    let ambiguous = resolve_search("enterprise-search");
+    assert!(matches!(
+        &ambiguous,
+        WebSearchConfig::Enabled { catalog_model_id: None, base_url, .. }
+            if base_url == &format!("http://{addr}")
+    ));
+    let client = WebSearchClient::new(&ambiguous, None).unwrap();
+    let error = client.search("must not be sent", None).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("web search requires the allowed catalog identity"),
+        "{error}"
+    );
+    assert!(rx.try_recv().is_err());
 
     server.abort();
 }

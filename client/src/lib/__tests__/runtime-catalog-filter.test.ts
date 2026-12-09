@@ -27,6 +27,12 @@ describe("filterModelsByRuntimeCatalog", () => {
     expect(filterModelsByRuntimeCatalog(options, ["unrelated"])).toEqual(options);
   });
 
+  it("白名单生效时只展示批准模型，空白名单不回退到磁盘列表", () => {
+    expect(filterModelsByRuntimeCatalog(options, ["model-a"], true)).toEqual([row("model-a")]);
+    expect(filterModelsByRuntimeCatalog(options, [], true)).toEqual([]);
+    expect(filterModelsByRuntimeCatalog(options, ["unrelated"], true)).toEqual([]);
+  });
+
   it("保留磁盘列表的顺序", () => {
     const three = [row("m1"), row("m2"), row("m3")];
     expect(filterModelsByRuntimeCatalog(three, ["m3", "m1"])).toEqual([row("m1"), row("m3")]);

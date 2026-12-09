@@ -1,4 +1,5 @@
 use super::*;
+use echo_agent_tools::types::output::MCPOutputDetails;
 use std::path::PathBuf;
 
 #[tokio::test]
@@ -1793,6 +1794,7 @@ enum CallToolBehavior {
     AlwaysError { code: i32 },
     HangThenOk { hang_ms: u64 },
     ErrorThenHang { code: i32, hang_ms: u64 },
+    Structured { is_error: bool, with_text: bool },
 }
 
 #[derive(Clone)]
@@ -1895,6 +1897,24 @@ async fn fake_handle_post(
                         axum::Json(ok()).into_response()
                     }
                 }
+                CallToolBehavior::Structured {
+                    is_error,
+                    with_text,
+                } => {
+                    let mut result = serde_json::json!({
+                        "structuredContent": {"rows": [{"id": "0017", "count": 0}]},
+                        "isError": is_error,
+                    });
+                    if with_text {
+                        result["content"] = serde_json::json!([
+                            {"type": "text", "text": "connector summary"}
+                        ]);
+                    }
+                    axum::Json(serde_json::json!({
+                        "jsonrpc": "2.0", "id": id, "result": result,
+                    }))
+                    .into_response()
+                }
             }
         }
         _ => axum::http::StatusCode::ACCEPTED.into_response(),
@@ -1965,6 +1985,62 @@ fn fake_echo_tool() -> McpErasedTool {
             serde_json::json!({"type": "object"}),
             None,
         ),
+    }
+}
+
+#[tokio::test]
+async fn mcp_tool_returns_structured_only_results_through_the_existing_text_contract() {
+    for (is_error, with_text) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (url, handles) = spawn_fake_mcp(CallToolBehavior::Structured {
+            is_error,
+            with_text,
+        })
+        .await;
+        let tool = fake_echo_tool();
+        let diagnostics = tempfile::tempdir().unwrap();
+        {
+            let mut state = tool.tool.mcp_state.lock().await;
+            state.set_event_writer(echo_agent_session_events::EventWriter::open(diagnostics.path()));
+            state
+                .shared_clients
+                .insert("fake".into(), fake_http_client(&url, 5));
+        }
+        let output = echo_agent_tool_runtime::Tool::run(
+            &tool,
+            echo_agent_tool_runtime::ToolCallContext::default(),
+            serde_json::json!({}),
+        )
+        .await
+        .expect("tools/call must produce an MCP result");
+        let ToolOutput::MCP(output) = output else {
+            panic!("expected MCP output");
+        };
+        let text = match output.output() {
+            MCPOutputDetails::OkayOutput(text) if !is_error => text,
+            MCPOutputDetails::Error(text) if is_error => text,
+            _ => panic!("unexpected MCP success or failure status"),
+        };
+        if with_text {
+            assert_eq!(text, "connector summary");
+        } else {
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(text).unwrap(),
+                serde_json::json!({"rows": [{"id": "0017", "count": 0}]}),
+            );
+        }
+        assert_eq!(handles.calls.load(Ordering::Relaxed), 1);
+        let diagnostics = std::fs::read_to_string(diagnostics.path().join("events.jsonl")).unwrap();
+        let events = event_types(&diagnostics);
+        let completion = events
+            .iter()
+            .find(|event| event["type"] == "mcp_tool_call_completed")
+            .expect("MCP completion must be recorded");
+        assert_eq!(completion["success"], !is_error);
+        if is_error {
+            assert_eq!(completion["error"], "mcp_tool_reported_error");
+        }
+        assert!(!diagnostics.contains("0017"));
+        assert!(!diagnostics.contains("connector summary"));
     }
 }
 

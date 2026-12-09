@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { providersTestModelConnection, type ModelEntry, type ModelProviderEntry, type ProviderListModel } from "./agent-client";
+import { providersTestSavedModelConnection, type ModelEntry, type ProviderListModel } from "./agent-client";
 
 type ModelTestResult = { status: "testing" } | {
   status: "success" | "error";
@@ -31,7 +31,7 @@ export function useModelConnectionTests(catalog: ProviderListModel) {
     return () => window.clearTimeout(timer);
   }, [results]);
 
-  const test = async (provider: ModelProviderEntry, model: ModelEntry) => {
+  const test = async (model: ModelEntry) => {
     const id = model.modelId;
     if (pending.current.has(id)) return;
     pending.current.add(id);
@@ -40,7 +40,7 @@ export function useModelConnectionTests(catalog: ProviderListModel) {
     const started = performance.now();
     let error: string | undefined;
     try {
-      await providersTestModelConnection({ ...provider, apiKey: undefined }, model.remoteModelId || id);
+      await providersTestSavedModelConnection(id);
     } catch (cause) {
       error = String(cause).replace(/^Error:\s*/, "") || "请求未完成，请重试。";
     }

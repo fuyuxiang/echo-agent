@@ -50,6 +50,7 @@ impl SessionActor {
             .update_sampling_config(echo_agent_sampling_types::SamplingConfig {
                 base_url: sampling_config.base_url.clone(),
                 model: sampling_config.model.clone(),
+                model_identity: sampling_config.model_identity.clone(),
                 max_completion_tokens: sampling_config.max_completion_tokens,
                 temperature: sampling_config.temperature,
                 top_p: sampling_config.top_p,

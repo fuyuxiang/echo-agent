@@ -755,6 +755,7 @@ async fn read_parent_sampling_config(
                 api_key: creds.api_key,
                 base_url: cfg.base_url,
                 model: cfg.model.clone(),
+                model_identity: cfg.model_identity,
                 max_completion_tokens: cfg.max_completion_tokens,
                 temperature: cfg.temperature,
                 top_p: cfg.top_p,
@@ -868,7 +869,8 @@ fn resolve_model_override_to_config(
     model_id: &str,
     ctx: &SubagentSpawnContext,
 ) -> Option<(echo_agent_sampler::SamplerConfig, acp::ModelId)> {
-    let entry = crate::agent::config::find_model_by_id(&ctx.available_models, model_id).cloned()?;
+    let (policy_catalog_id, entry) =
+        crate::agent::config::find_model_with_catalog_id(&ctx.available_models, model_id)?;
     let canonical_model_id = if ctx.available_models.contains_key(model_id) {
         acp::ModelId::new(model_id)
     } else {
@@ -876,17 +878,18 @@ fn resolve_model_override_to_config(
     };
     let session_key = ctx.auth.as_ref().map(|a| a.key.as_str());
     let has_session_key = session_key.is_some();
-    let mut credentials = resolve_credentials(&entry, session_key);
-    credentials.auth_type = subagent_auth_type(Some(&entry), &ctx.auth_method_id);
+    let mut credentials = resolve_credentials(entry, session_key);
+    credentials.auth_type = subagent_auth_type(Some(entry), &ctx.auth_method_id);
     let resolved_auth_type = credentials.auth_type;
     let mut config = sampling_config_for_model(
-        &entry,
+        entry,
         credentials,
         ctx.alpha_test_key.clone(),
         ctx.sampling_config.client_version.clone(),
         ctx.sampling_config.deployment_id.clone(),
         ctx.sampling_config.user_id.clone(),
     );
+    config = crate::agent::config::bind_sampler_catalog_id(config, policy_catalog_id);
     config.bearer_resolver = if !ctx.would_strip_fallback_key(config.api_key.as_deref())
         && resolved_auth_type == echo_agent_chat_state::AuthType::SessionToken
     {

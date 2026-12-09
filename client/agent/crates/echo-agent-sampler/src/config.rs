@@ -50,6 +50,8 @@ pub struct SamplerConfig {
     pub api_key: Option<String>,
     pub base_url: String,
     pub model: String,
+    #[serde(skip)]
+    pub model_identity: Option<echo_agent_sampling_types::ModelIdentity>,
     pub max_completion_tokens: Option<u32>,
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
@@ -146,6 +148,7 @@ impl Default for SamplerConfig {
             api_key: None,
             base_url: String::new(),
             model: String::new(),
+            model_identity: None,
             max_completion_tokens: None,
             temperature: None,
             top_p: None,

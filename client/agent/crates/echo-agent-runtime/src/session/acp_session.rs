@@ -682,6 +682,12 @@ pub(crate) struct ModelAuthMemo {
     pub(crate) facts: crate::agent::config::ModelAuthFacts,
     pub(crate) provider: Option<crate::auth::AuthProviderRef>,
 }
+/// One sampler request's stream-ordering barrier.
+pub(crate) struct TurnStreamDrain {
+    pub(crate) request_id: echo_agent_sampler::RequestId,
+    pub(crate) completed: tokio::sync::oneshot::Sender<()>,
+}
+
 /// Phase 3: Post-flight handling after dispatch (inline in execute_tool_calls for now).
 pub(crate) struct SessionActor {
     pub(crate) session_info: SessionInfo,
@@ -1176,9 +1182,9 @@ pub(crate) struct SessionActor {
     /// To keep all of a turn's `eventId`s in stream order, `run_turn_via_sampler`
     /// installs a sender here before submitting and awaits the receiver after the
     /// response arrives; the drainer fires it the moment it processes the
-    /// terminal `SamplingEvent::Completed` (every text/thought chunk has been
-    /// `send_update`d by then). `None` between turns.
-    pub(crate) turn_stream_drained: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    /// matching terminal `SamplingEvent::Completed` (every text/thought chunk
+    /// has been `send_update`d by then). `None` between turns.
+    pub(crate) turn_stream_drained: parking_lot::Mutex<Option<TurnStreamDrain>>,
     /// A server-confirmed image strip awaiting proof that the stripped retry
     /// helped: URLs buffered by request id on `ImagesStripped`, persisted to
     /// stored history only when that request's `Completed` arrives, dropped

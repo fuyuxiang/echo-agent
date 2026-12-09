@@ -1017,6 +1017,9 @@ impl acp::Agent for MvpAgent {
             if edits_history {
                 return Err(acp::Error::invalid_params().data("当前没有允许使用的模型，编辑稿尚未发送"));
             }
+            if matches!(self.client_type(), ClientType::Desktop) {
+                return Err(acp::Error::invalid_params().data("当前没有允许使用的模型，消息尚未发送"));
+            }
             return Ok(acp::PromptResponse::new(acp::StopReason::EndTurn));
         }
         let latched_model = self
@@ -1093,11 +1096,29 @@ impl acp::Agent for MvpAgent {
                 if edits_history {
                     return Err(acp::Error::invalid_params().data("当前对话的模型暂不可用，编辑稿尚未发送"));
                 }
+                if matches!(self.client_type(), ClientType::Desktop) {
+                    return Err(acp::Error::invalid_params().data("当前对话的模型暂不可用，消息尚未发送"));
+                }
                 return Ok(acp::PromptResponse::new(acp::StopReason::EndTurn));
             }
         }
         let dispatch_lock = self.dispatch_lock(&arguments.session_id);
         let dispatch_guard = dispatch_lock.lock().await;
+        if matches!(self.client_type(), ClientType::Desktop) {
+            // Read the resident key again after model restoration or a concurrent switch.
+            let current = self.resident_handle(&arguments.session_id);
+            let model_id = current
+                .as_ref()
+                .map(|session| session.model_id.0.as_ref())
+                .filter(|model_id| !model_id.is_empty());
+            if let Err(reason) = echo_agent_sampler::check_model_dispatch_guard(model_id) {
+                let message = match model_id {
+                    Some(model_id) => format!("{reason}。当前对话模型为“{model_id}”，消息尚未发送。"),
+                    None => format!("{reason}。消息尚未发送。"),
+                };
+                return Err(acp::Error::invalid_params().data(message));
+            }
+        }
         let meta_prompt_mode = arguments
             .meta
             .as_ref()

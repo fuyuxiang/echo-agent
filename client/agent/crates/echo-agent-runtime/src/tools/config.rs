@@ -211,6 +211,7 @@ impl ShellToolsetConfig {
     /// Optionally layers sampling credentials onto the web search config.
     pub fn new(base: Option<Self>, sampling_config: Option<SamplerConfig>) -> Self {
         let default_base = SamplerConfig {
+            model_identity: None,
             api_key: None,
             base_url: "https://api.echo-agent.invalid/v1".to_string(),
             model: String::new(),

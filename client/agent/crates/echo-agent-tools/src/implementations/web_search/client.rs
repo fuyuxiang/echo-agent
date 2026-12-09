@@ -3,6 +3,16 @@ use crate::attribution::{SharedAttributionCallback, ToolConsumer};
 use crate::types::SharedApiKeyProvider;
 use async_openai::types::responses as rs;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use std::sync::OnceLock;
+
+type ModelDispatchGuard = fn(Option<&str>) -> Result<(), &'static str>;
+static MODEL_DISPATCH_GUARD: OnceLock<ModelDispatchGuard> = OnceLock::new();
+
+/// Install the embedding host's live policy for model-backed web search.
+pub fn install_model_dispatch_guard(guard: ModelDispatchGuard) {
+    let _ = MODEL_DISPATCH_GUARD.set(guard);
+}
+
 /// A minimal, purpose-built HTTP client for calling the Responses API
 /// with web search capability.
 #[derive(Clone)]
@@ -10,6 +20,7 @@ pub struct WebSearchClient {
     http: reqwest::Client,
     base_url: String,
     model: String,
+    catalog_model_id: Option<String>,
     /// Authoritative domain allowlist from `[toolset.web_search] allowed_domains`.
     /// When set it governs the search and the model's per-call `allowed_domains`
     /// is ignored (see [`Self::resolve_filters`]). Mutually exclusive with
@@ -37,6 +48,7 @@ impl WebSearchClient {
             api_key,
             base_url,
             model,
+            catalog_model_id,
             extra_headers,
             alpha_test_key,
             allowed_domains,
@@ -78,7 +90,20 @@ impl WebSearchClient {
         let key = crate::util::shared_http::cache_key("web_search", &headers);
         let http = crate::util::shared_http::cached_client(key, || {
             echo_agent_extra_ca::build_reqwest_client(|builder| {
-                builder.default_headers(headers.clone())
+                let default_redirect = reqwest::redirect::Policy::default();
+                builder.default_headers(headers.clone()).redirect(
+                    reqwest::redirect::Policy::custom(move |attempt| {
+                        if MODEL_DISPATCH_GUARD
+                            .get()
+                            .is_some_and(|guard| guard(None).is_err())
+                        {
+                            // An implicit redirect has no resolved catalog route.
+                            attempt.stop()
+                        } else {
+                            default_redirect.redirect(attempt)
+                        }
+                    }),
+                )
             })
         })
         .map_err(|e| {
@@ -91,6 +116,7 @@ impl WebSearchClient {
             http,
             base_url: base_url.clone(),
             model: model.clone(),
+            catalog_model_id: catalog_model_id.clone(),
             default_allowed_domains: allowed_domains.clone(),
             default_excluded_domains: excluded_domains.clone(),
             api_key_provider,
@@ -199,6 +225,35 @@ impl WebSearchClient {
             sent_bearer,
         );
     }
+    async fn send(
+        &self,
+        body: &serde_json::Value,
+        sent_bearer: Option<&str>,
+    ) -> Result<reqwest::Response, echo_agent_tool_runtime::ToolError> {
+        let error = |message: String| {
+            echo_agent_tool_runtime::ToolError::execution(
+                echo_agent_tool_protocol::ToolId::new("web_search").expect("valid"),
+                message,
+            )
+        };
+        let url = format!("{}/responses", self.base_url.trim_end_matches('/'));
+        let mut request = self.http.post(&url).json(body);
+        if let Some(key) = sent_bearer {
+            request = request.header(AUTHORIZATION, format!("Bearer {key}"));
+        }
+        let request = request
+            .build()
+            .map_err(|e| error(format!("HTTP request failed: {e}")))?;
+        if let Some(guard) = MODEL_DISPATCH_GUARD.get() {
+            // The model and base URL are fixed by the resolved client config.
+            // Recheck for every request, including those on a resident client.
+            guard(self.catalog_model_id.as_deref()).map_err(|message| error(message.to_owned()))?;
+        }
+        self.http
+            .execute(request)
+            .await
+            .map_err(|e| error(format!("HTTP request failed: {e}")))
+    }
     /// Perform a web search query using the Responses API.
     ///
     /// Returns `(content, citations)` where content is the assistant's text
@@ -210,18 +265,8 @@ impl WebSearchClient {
     ) -> Result<(String, Vec<String>), echo_agent_tool_runtime::ToolError> {
         let (allowed, excluded) = self.resolve_filters(allowed_domains);
         let request = self.build_request_json(query, allowed, excluded)?;
-        let url = format!("{}/responses", self.base_url.trim_end_matches('/'));
         let sent_bearer = self.current_bearer().await;
-        let mut req = self.http.post(&url).json(&request);
-        if let Some(ref key) = sent_bearer {
-            req = req.header(AUTHORIZATION, format!("Bearer {key}"));
-        }
-        let response = req.send().await.map_err(|e| {
-            echo_agent_tool_runtime::ToolError::execution(
-                echo_agent_tool_protocol::ToolId::new("web_search").expect("valid"),
-                format!("HTTP request failed: {e}"),
-            )
-        })?;
+        let response = self.send(&request, sent_bearer.as_deref()).await?;
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             self.record_401_attribution(sent_bearer.as_deref());
@@ -279,18 +324,8 @@ impl WebSearchClient {
     ) -> Result<(String, Vec<(String, String)>), echo_agent_tool_runtime::ToolError> {
         let (allowed, excluded) = self.resolve_filters(allowed_domains);
         let request = self.build_request_json(query, allowed, excluded)?;
-        let url = format!("{}/responses", self.base_url.trim_end_matches('/'));
         let sent_bearer = self.current_bearer().await;
-        let mut req = self.http.post(&url).json(&request);
-        if let Some(ref key) = sent_bearer {
-            req = req.header(AUTHORIZATION, format!("Bearer {key}"));
-        }
-        let response = req.send().await.map_err(|e| {
-            echo_agent_tool_runtime::ToolError::execution(
-                echo_agent_tool_protocol::ToolId::new("web_search").expect("valid"),
-                format!("HTTP request failed: {e}"),
-            )
-        })?;
+        let response = self.send(&request, sent_bearer.as_deref()).await?;
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             self.record_401_attribution(sent_bearer.as_deref());
@@ -412,6 +447,7 @@ mod tests {
             api_key: "test-key".to_string(),
             base_url: "https://api.echo-agent.invalid/v1".to_string(),
             model: "test-model".to_string(),
+            catalog_model_id: None,
             extra_headers: IndexMap::new(),
             alpha_test_key: None,
             allowed_domains: allowed,
@@ -492,6 +528,7 @@ mod tests {
             api_key: "test-key".to_string(),
             base_url: "https://api.echo-agent.invalid/v1".to_string(),
             model: "custom-enterprise-model".to_string(),
+            catalog_model_id: None,
             extra_headers: IndexMap::new(),
             alpha_test_key: None,
             allowed_domains: None,
@@ -524,6 +561,7 @@ mod tests {
             api_key: "ignored".to_string(),
             base_url: "https://api.echo-agent.invalid/v1".to_string(),
             model: "test-model".to_string(),
+            catalog_model_id: None,
             extra_headers: IndexMap::new(),
             alpha_test_key: None,
             allowed_domains: None,
@@ -550,6 +588,7 @@ mod tests {
             api_key: "test-key".to_string(),
             base_url: "https://api.echo-agent.invalid/v1".to_string(),
             model: "test-model".to_string(),
+            catalog_model_id: None,
             extra_headers: IndexMap::new(),
             alpha_test_key: None,
             allowed_domains: None,
@@ -805,6 +844,7 @@ mod tests {
             api_key: "static-key-from-config".to_string(),
             base_url: server.uri(),
             model: "test-model".to_string(),
+            catalog_model_id: None,
             extra_headers: IndexMap::new(),
             alpha_test_key: None,
             allowed_domains: None,
@@ -857,6 +897,7 @@ mod tests {
             api_key: "stale-static-key".to_string(),
             base_url: server.uri(),
             model: "test-model".to_string(),
+            catalog_model_id: None,
             extra_headers: IndexMap::new(),
             alpha_test_key: None,
             allowed_domains: None,

@@ -62,11 +62,9 @@ pub(crate) async fn complete_text_with_usage(
             "stream": false,
         }),
     };
-    let response = access
-        .authorize(client.post(&access.endpoint).json(&body))
-        .send()
-        .await
-        .map_err(|_| "无法连接所选模型")?;
+    let request = access.authorize(client.post(&access.endpoint).json(&body))?;
+    crate::harness::policy::require_model_identity(access.catalog_model_id.as_deref())?;
+    let response = request.send().await.map_err(|_| "无法连接所选模型")?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("所选模型返回 HTTP {status}"));

@@ -23,21 +23,22 @@ async function verifyHomeMentions(page, input, width, theme) {
     const entry = (parent, name, kind = "file") => ({
       name, kind, path: `${parent}/${name}`, size: 0, modifiedAt: 0, isLarge: false, isBinary: false,
     });
+    const listing = (entries) => ({ entries, truncated: false, unreadable: false });
     let releaseRoot;
     let releaseNested;
     const rootReady = new Promise((resolve) => { releaseRoot = resolve; });
     const nestedReady = new Promise((resolve) => { releaseNested = resolve; });
     transport.invoke = async (command, args = {}) => {
-      if (command !== "list_dir") return original(command, args);
+      if (command !== "list_dir_for_index") return original(command, args);
       if (args.path === workspace) {
         await rootReady;
-        return [entry(workspace, folder, "directory"), ...rootFiles.map((name) => entry(workspace, name))];
+        return listing([entry(workspace, folder, "directory"), ...rootFiles.map((name) => entry(workspace, name))]);
       }
       if (args.path === `${workspace}/${folder}`) {
         await nestedReady;
-        return nestedFiles.map((name) => entry(args.path, name));
+        return listing(nestedFiles.map((name) => entry(args.path, name)));
       }
-      return [];
+      return listing([]);
     };
     return { releaseRoot, releaseNested };
   });

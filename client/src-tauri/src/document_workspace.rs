@@ -217,28 +217,199 @@ pub(super) fn recovered_draft_at(
 fn reconcile_original(
     home: &Path,
     mut value: EditableDocument,
+    path: &Path,
     hash: &str,
     size: u64,
+    cleanup_allowed: bool,
 ) -> Result<EditableDocument, String> {
-    if let Some((revision, pending_hash, pending_size)) = value.pending_export.take() {
-        if hash == pending_hash {
-            value.file_sha256 = pending_hash;
-            value.byte_size = pending_size;
-            value.exported_revision = revision;
-        }
-        document_store::write(home, &value)?;
+    document_store::reconcile_export(home, &mut value, path, hash, size)?;
+    if cleanup_allowed {
+        finish_revision_cleanup(home, &value, path, hash, size);
     }
-    value.external_change = hash != value.file_sha256 || size != value.byte_size;
     Ok(value)
 }
 
-fn load(session: &str, path: &Path) -> Result<Option<EditableDocument>, String> {
+/// The artifact authorization route may have verified the staged publication
+/// before the editor ever opens. Reconcile only its exact sealed file.
+pub(super) async fn reconcile_pending_word_artifact(
+    app: &AppHandle,
+    session: &str,
+    path: &Path,
+    receipt: &DocumentExportReceipt,
+) -> Result<(), String> {
+    let home = crate::paths::echo_agent_home_dir();
+    let lock = document_lock(path)?;
+    let _guard = lock.lock().await;
+    let Some(value) = read_record_at(&home, session, path)? else {
+        return Ok(());
+    };
+    if !value
+        .pending_export
+        .as_ref()
+        .is_some_and(|(_, hash, size)| *hash == receipt.sha256 && *size == receipt.byte_size)
+        && (value.file_sha256 != receipt.sha256 || value.byte_size != receipt.byte_size)
+    {
+        return Ok(());
+    }
+    let (hash, size) = file_hash(path)?;
+    if hash != receipt.sha256 || size != receipt.byte_size {
+        return Err("导出文件已变化，原成果记录已保留".into());
+    }
+    if !document_store::verify_pending_revision_receipt(&home, &value, path, &hash, size)? {
+        return Err("Word 文件保存结果待核对，原成果记录已保留".into());
+    }
+    let cleanup_allowed = has_revision_write_grant(app, path) || session_root(app, session).is_ok();
+    if let Err(error) = reconcile_original(&home, value, path, &hash, size, cleanup_allowed) {
+        tracing::warn!(%error, "durable Word output opened; draft reconciliation remains pending");
+        return Ok(());
+    }
+    if let Err(error) =
+        crate::session_artifacts::promote_reconciled_word_export(&home, session, receipt)
+    {
+        tracing::warn!(%error, "verified Word receipt could not be promoted");
+    }
+    Ok(())
+}
+
+fn finish_revision_cleanup(
+    home: &Path,
+    value: &EditableDocument,
+    path: &Path,
+    hash: &str,
+    size: u64,
+) {
+    if let Err(error) = document_store::finish_revision_recovery(home, value, path, (hash, size)) {
+        tracing::warn!(%error, "retained Word publication journal for later verification");
+    }
+}
+
+fn has_revision_write_grant(app: &AppHandle, path: &Path) -> bool {
+    path.parent().is_some_and(|parent| {
+        app.state::<crate::shell_fs::FilesystemAccess>()
+            .require_workspace(&parent.to_string_lossy())
+            .is_ok_and(|current| dunce::simplified(&current) == dunce::simplified(parent))
+    })
+}
+
+fn reconcile_open_original(
+    access: &crate::shell_fs::FilesystemAccess,
+    home: &Path,
+    value: EditableDocument,
+    path: &Path,
+    (hash, size): (&str, u64),
+) -> Result<EditableDocument, String> {
+    // The owning task already resolved this file. Check the exact grant again
+    // under the document lock. The store only removes its own journal files
+    // after verifying their fingerprints and the current original.
+    let cleanup_allowed = access
+        .require_authorized_file(path)
+        .is_ok_and(|authorized| authorized == path);
+    reconcile_original(home, value, path, hash, size, cleanup_allowed)
+}
+
+/// Restore a missing original only for the owner of the durable edit record
+/// and with a current grant to the physical parent directory. A saved receipt
+/// or a historical workspace alone has no authority to recreate a path.
+pub(super) async fn recover_word_original(
+    app: &AppHandle,
+    session: &str,
+    requested: &Path,
+    receipt_hash: Option<&str>,
+) -> Result<(), String> {
+    if !requested.is_absolute()
+        || !requested
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
+        || !matches!(
+            std::fs::symlink_metadata(requested),
+            Err(ref error) if error.kind() == ErrorKind::NotFound
+        )
+    {
+        return Ok(());
+    }
+    let live_root = session_root(app, session).ok();
+    // An explicit click with the prior verified ledger identity can undo
+    // this exact file's interrupted move while its owner task is live. This
+    // is also how a manually published artifact outside the task root opens.
+    // The old receipt alone cannot reopen a write grant for a closed task.
+    let may_roll_back = |path: &Path| {
+        has_revision_write_grant(app, path)
+            || (receipt_hash.is_some()
+                && live_root.as_ref().is_some_and(|bound| {
+                    session_root(app, session).is_ok_and(|current| current == *bound)
+                }))
+    };
+    if !may_roll_back(requested) {
+        return Ok(());
+    }
+    let root = match &live_root {
+        Some(root) => Cow::Borrowed(root.as_path()),
+        None => Cow::Owned(crate::harness::commands::trusted_session_history_cwd(
+            &app.state::<crate::harness::state::HarnessState>(),
+            session,
+            None,
+        )?),
+    };
+    let home = crate::paths::echo_agent_home_dir();
+    let Some(path) = canonical_missing_path(requested)? else {
+        return Ok(());
+    };
+    if dunce::simplified(&path) != dunce::simplified(requested)
+        || !recovery_scope_contains(&home, session, &root, &path)?
+    {
+        return Ok(());
+    }
+    let lock = document_lock(&path)?;
+    let _guard = lock.lock().await;
+    if canonical_missing_path(requested)?.as_ref() != Some(&path) || !may_roll_back(&path) {
+        return Ok(());
+    }
+    let Some(value) = read_record_at(&home, session, &path)? else {
+        return Ok(());
+    };
+    if receipt_hash.is_some_and(|hash| hash != value.file_sha256) {
+        return Ok(());
+    }
+    let restored = document_store::restore_interrupted_revision(&home, &value, &path, || {
+        if !may_roll_back(&path)
+            || path
+                .parent()
+                .and_then(|parent| parent.canonicalize().ok())
+                .as_deref()
+                != path.parent()
+        {
+            return Err("原 Word 文件的保存位置或授权已变化，备份已保留".into());
+        }
+        crate::legacy_workspace::ensure_workspace_available(&path)
+    })
+    .inspect_err(|error| {
+        // Preview can intentionally fall back to the durable draft on
+        // errors. Retain the exact backup location in native diagnostics.
+        tracing::warn!(%error, "Word original was not recovered automatically");
+    })?;
+    if restored {
+        let (hash, size) = file_hash(&path)?;
+        if let Err(error) = reconcile_original(&home, value, &path, &hash, size, true) {
+            tracing::warn!(%error, "Word original restored; draft reconciliation remains pending");
+        }
+    }
+    Ok(())
+}
+
+fn load(app: &AppHandle, session: &str, path: &Path) -> Result<Option<EditableDocument>, String> {
     let home = crate::paths::echo_agent_home_dir();
     let Some(value) = read_record_at(&home, session, path)? else {
         return Ok(None);
     };
     let (hash, size) = file_hash(path)?;
-    reconcile_original(&home, value, &hash, size).map(Some)
+    reconcile_open_original(
+        &app.state::<crate::shell_fs::FilesystemAccess>(),
+        &home,
+        value,
+        path,
+        (&hash, size),
+    )
+    .map(Some)
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -249,7 +420,37 @@ pub struct OpenDocument {
     pub byte_size: u64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub source_missing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_backup_path: Option<String>,
 }
+
+fn open_missing_draft_at(
+    home: &Path,
+    session: &str,
+    root: &Path,
+    missing: &Path,
+) -> Result<OpenDocument, String> {
+    let document = recovered_draft_at(home, session, root, missing)?;
+    let original_backup_path = document.as_ref().and_then(|draft| {
+        document_store::retained_revision_backup(home, draft, missing)
+            .inspect_err(|error| tracing::warn!(%error, "cannot locate retained Word backup"))
+            .ok()
+            .flatten()
+            .map(|path| dunce::simplified(&path).to_string_lossy().into_owned())
+    });
+    Ok(OpenDocument {
+        path: document
+            .as_ref()
+            .map(|record| record.path.clone())
+            .unwrap_or_else(|| missing.to_string_lossy().into_owned()),
+        document,
+        file_sha256: String::new(),
+        byte_size: 0,
+        source_missing: true,
+        original_backup_path,
+    })
+}
+
 fn notify(app: &AppHandle, document: &EditableDocument) {
     let _=app.emit("document-workspace-changed",serde_json::json!({"sessionId":document.session_id,"path":document.path,"revision":document.revision}));
 }
@@ -326,6 +527,13 @@ async fn open_document(
             )?),
         };
         let requested = recovery_request_path(&history_root, Path::new(path))?;
+        let recovery_error = if mode == DocumentOpenMode::AllowRecovery {
+            recover_word_original(app, session, &requested, None)
+                .await
+                .err()
+        } else {
+            None
+        };
         let missing = if recovery_scope_contains(&home, session, &history_root, &requested)? {
             canonical_missing_path(&requested)?
         } else {
@@ -337,21 +545,18 @@ async fn open_document(
             // Recheck after acquiring the lock. A restored/recreated original
             // follows the ordinary file authorization path.
             if canonical_missing_path(&requested)?.as_ref() == Some(&missing) {
-                let record = recovered_draft_at(&home, session, &history_root, &missing)?;
-                if mode == DocumentOpenMode::MissingOnly && record.is_none() {
-                    return Err("原文件不存在，也没有可恢复的编辑稿".into());
+                let opened = open_missing_draft_at(&home, session, &history_root, &missing)?;
+                if opened.document.is_none()
+                    && (mode == DocumentOpenMode::MissingOnly || recovery_error.is_some())
+                {
+                    return Err(recovery_error
+                        .unwrap_or_else(|| "原文件不存在，也没有可恢复的编辑稿".into()));
                 }
-                return Ok(OpenDocument {
-                    path: record
-                        .as_ref()
-                        .map(|record| record.path.clone())
-                        .unwrap_or_else(|| missing.to_string_lossy().into_owned()),
-                    document: record,
-                    file_sha256: String::new(),
-                    byte_size: 0,
-                    source_missing: true,
-                });
+                return Ok(opened);
             }
+        }
+        if let Some(error) = recovery_error {
+            return Err(error);
         }
     }
     if mode == DocumentOpenMode::MissingOnly {
@@ -363,7 +568,15 @@ async fn open_document(
     let _guard = lock.lock().await;
     let (file_sha256, byte_size) = file_hash(&path)?;
     let document = read_record_at(&home, session, &path)?
-        .map(|value| reconcile_original(&home, value, &file_sha256, byte_size))
+        .map(|value| {
+            reconcile_open_original(
+                &app.state::<crate::shell_fs::FilesystemAccess>(),
+                &home,
+                value,
+                &path,
+                (&file_sha256, byte_size),
+            )
+        })
         .transpose()?;
     Ok(OpenDocument {
         document,
@@ -371,6 +584,7 @@ async fn open_document(
         file_sha256,
         byte_size,
         source_missing: false,
+        original_backup_path: None,
     })
 }
 
@@ -392,7 +606,7 @@ pub(crate) async fn save_for_session(
     let path = resolve(app, session, path)?;
     let lock = document_lock(&path)?;
     let _guard = lock.lock().await;
-    let mut value = load(session, &path)?.ok_or("该文档尚未转换为可编辑稿")?;
+    let mut value = load(app, session, &path)?.ok_or("该文档尚未转换为可编辑稿")?;
     document_store::revise(&mut value, expected_revision, document, actor)?;
     document_store::write(&crate::paths::echo_agent_home_dir(), &value)?;
     notify(app, &value);
@@ -401,13 +615,13 @@ pub(crate) async fn save_for_session(
 pub(crate) async fn publish_for_session(
     app: &AppHandle,
     session: &str,
-    path: &str,
+    requested_path: &str,
     expected_revision: u64,
 ) -> Result<EditableDocument, String> {
-    let path = resolve(app, session, path)?;
+    let path = resolve(app, session, requested_path)?;
     let lock = document_lock(&path)?;
     let _guard = lock.lock().await;
-    let mut value = load(session, &path)?.ok_or("找不到文档编辑稿")?;
+    let mut value = load(app, session, &path)?.ok_or("找不到文档编辑稿")?;
     if value.revision != expected_revision {
         return Err("DOCUMENT_CONFLICT:文档已有新修改，请保存最新内容后再更新 Word".into());
     }
@@ -419,6 +633,8 @@ pub(crate) async fn publish_for_session(
     if value.exported_revision == value.revision {
         return Ok(value);
     }
+    let home = crate::paths::echo_agent_home_dir();
+    document_store::ensure_revision_ready(&home, &value, &path)?;
     crate::legacy_workspace::ensure_workspace_available(&path)?;
     let request = DocumentExportRequest {
         title: value.title.clone(),
@@ -436,11 +652,15 @@ pub(crate) async fn publish_for_session(
     let output = temp.path().join("revision.docx");
     crate::document_export::generate(app, &request, &output).await?;
     let (byte_size, sha256) = crate::document_export::validate_output(&output, "docx")?;
+    if resolve(app, session, requested_path)? != path {
+        return Err("Word 文件所在位置已变化，编辑稿已保留".into());
+    }
+    crate::legacy_workspace::ensure_workspace_available(&path)?;
     if file_hash(&path)?.0 != value.file_sha256 {
         return Err("DOCUMENT_EXTERNAL_CHANGE:生成期间原文件发生变化，未覆盖，编辑稿已保留".into());
     }
     value.pending_export = Some((value.revision, sha256.clone(), byte_size));
-    document_store::write(&crate::paths::echo_agent_home_dir(), &value)?;
+    document_store::write(&home, &value)?;
     let receipt = DocumentExportReceipt {
         path: dunce::simplified(&path).to_string_lossy().into_owned(),
         format: "docx".into(),
@@ -449,13 +669,25 @@ pub(crate) async fn publish_for_session(
         editable_source_warning: None,
     };
     crate::session_artifacts::stage(session, receipt.clone(), &value.title)?;
-    crate::document_store::install_revision(&output, &path, &value.file_sha256)?;
+    if let Err(error) = document_store::install_revision(&home, &value, &output, &path) {
+        if !document_store::confirm_installed_revision(&home, &value, &path)? {
+            return Err(error);
+        }
+    }
     value.pending_export = None;
     value.file_sha256 = sha256;
     value.byte_size = byte_size;
     value.exported_revision = value.revision;
-    document_store::write(&crate::paths::echo_agent_home_dir(), &value)?;
-    crate::session_artifacts::record(session, receipt, &value.title)?;
+    if let Err(error) = document_store::write(&home, &value) {
+        tracing::warn!(%error, "Word publication committed; draft will reconcile on reopen");
+    } else {
+        finish_revision_cleanup(&home, &value, &path, &value.file_sha256, value.byte_size);
+        if let Err(error) =
+            crate::session_artifacts::promote_reconciled_word_export(&home, session, &receipt)
+        {
+            tracing::warn!(%error, "Word publication committed; staged receipt will verify on reopen");
+        }
+    }
     notify(app, &value);
     Ok(value)
 }
@@ -546,7 +778,8 @@ async fn import_for_session(
     )
     .await?;
     let destination = resolve_original(app, session, &root, Path::new(&receipt.path))?;
-    let value = load(session, &destination)?.ok_or("已生成副本，但无法恢复编辑稿，请重新打开")?;
+    let value =
+        load(app, session, &destination)?.ok_or("已生成副本，但无法恢复编辑稿，请重新打开")?;
     notify(app, &value);
     Ok(value)
 }
@@ -621,7 +854,7 @@ pub async fn document_workspace_restore(
     let resolved = resolve(&app, &session_id, &path)?;
     let lock = document_lock(&resolved)?;
     let _guard = lock.lock().await;
-    let mut value = load(&session_id, &resolved)?.ok_or("找不到编辑稿")?;
+    let mut value = load(&app, &session_id, &resolved)?.ok_or("找不到编辑稿")?;
     let previous = value
         .history
         .iter()
@@ -683,7 +916,63 @@ mod source_preview_tests {
     use super::*;
 
     #[test]
-    fn recovered_draft_uses_the_same_session_and_canonical_missing_path() {
+    fn a_file_grant_for_an_external_export_clears_a_pre_move_journal() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let home = root.join("profile");
+        let workspace = root.join("workspace");
+        let export_dir = root.join("external export");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::create_dir(&export_dir).unwrap();
+        let path = export_dir.join("Report.docx");
+        let sibling = export_dir.join("Unrelated.docx");
+        let source = root.join("revision.docx");
+        std::fs::write(&path, b"original").unwrap();
+        std::fs::write(&sibling, b"unrelated").unwrap();
+        std::fs::write(&source, b"new revision").unwrap();
+        let (hash, size) = file_hash(&path).unwrap();
+        let (pending_hash, pending_size) = file_hash(&source).unwrap();
+        let record = EditableDocument {
+            id: document_store::identity("owner", &path),
+            session_id: "owner".into(),
+            path: path.to_string_lossy().into_owned(),
+            title: "Report".into(),
+            revision: 2,
+            exported_revision: 1,
+            file_sha256: hash.clone(),
+            byte_size: size,
+            document: serde_json::json!({"type":"doc","content":[{"type":"paragraph"}]}),
+            saved_at: 1,
+            actor: "手动编辑".into(),
+            history: Vec::new(),
+            pending_export: Some((2, pending_hash, pending_size)),
+            external_change: false,
+        };
+        document_store::write(&home, &record).unwrap();
+        document_store::leave_pre_move_revision(&home, &record, &source, &path);
+
+        let access = crate::shell_fs::FilesystemAccess::default();
+        access
+            .authorize_workspace(&workspace.to_string_lossy())
+            .unwrap();
+        let fingerprint = (hash.as_str(), size);
+        let record = reconcile_open_original(&access, &home, record, &path, fingerprint).unwrap();
+        assert!(document_store::ensure_revision_ready(&home, &record, &path).is_err());
+
+        access.authorize_file(&path).unwrap();
+        let record = reconcile_open_original(&access, &home, record, &path, fingerprint).unwrap();
+        assert!(document_store::ensure_revision_ready(&home, &record, &path).is_ok());
+        assert!(access
+            .require_workspace(&export_dir.to_string_lossy())
+            .is_err());
+        assert!(access.require_authorized_file(&sibling).is_err());
+        assert_eq!(record.exported_revision, 1);
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(std::fs::read(&sibling).unwrap(), b"unrelated");
+    }
+
+    #[test]
+    fn recovered_draft_and_backup_use_the_same_session_and_canonical_missing_path() {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let home = root.join("profile");
@@ -745,6 +1034,28 @@ mod source_preview_tests {
         std::fs::write(&path, b"existing").unwrap();
         assert_eq!(canonical_missing_path(&path).unwrap(), None);
         assert!(recovery_request_path(&workspace, Path::new("../foreign.docx")).is_err());
+
+        let source = root.join("revision.docx");
+        std::fs::write(&source, b"new revision").unwrap();
+        let mut pending = recovered;
+        (pending.file_sha256, pending.byte_size) = file_hash(&path).unwrap();
+        let (hash, size) = file_hash(&source).unwrap();
+        pending.pending_export = Some((pending.revision, hash, size));
+        document_store::write(&home, &pending).unwrap();
+        document_store::install_revision(&home, &pending, &source, &path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let missing = canonical_missing_path(&path).unwrap().unwrap();
+
+        let opened = open_missing_draft_at(&home, "owner", &workspace, &missing).unwrap();
+        let payload = serde_json::to_value(opened).unwrap();
+        let backup_path = payload["originalBackupPath"].as_str().unwrap();
+        assert_eq!(std::fs::read(backup_path).unwrap(), b"existing");
+        assert!(payload["sourceMissing"].as_bool().unwrap());
+        let other = open_missing_draft_at(&home, "another-session", &workspace, &missing).unwrap();
+        assert!(other.document.is_none());
+        let payload = serde_json::to_value(other).unwrap();
+        assert!(payload.get("originalBackupPath").is_none());
+        assert!(!path.exists());
     }
 
     #[cfg(windows)]

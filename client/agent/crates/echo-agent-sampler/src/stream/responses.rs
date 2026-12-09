@@ -91,8 +91,69 @@ pub(crate) fn responses_event_has_meaningful_content(event: &rs::ResponseStreamE
 }
 
 pub(crate) fn responses_event_may_have_output(event: &rs::ResponseStreamEvent) -> bool {
-    !matches!(event, rs::ResponseStreamEvent::ResponseError(_))
-        && responses_event_has_meaningful_content(event)
+    use rs::ResponseStreamEvent;
+
+    // Empty envelopes are common before the first delta. Keep the broader
+    // liveness classifier separate from the evidence that prevents a retry.
+    match event {
+        ResponseStreamEvent::ResponseOutputItemAdded(rs::ResponseOutputItemAddedEvent {
+            item,
+            ..
+        })
+        | ResponseStreamEvent::ResponseOutputItemDone(rs::ResponseOutputItemDoneEvent {
+            item,
+            ..
+        }) => match item {
+            rs::OutputItem::Message(message) => {
+                message.content.iter().any(|content| match content {
+                    rs::OutputMessageContent::OutputText(text) => {
+                        !text.text.is_empty() || !text.annotations.is_empty()
+                    }
+                    rs::OutputMessageContent::Refusal(refusal) => !refusal.refusal.is_empty(),
+                })
+            }
+            rs::OutputItem::Reasoning(reasoning) => {
+                reasoning.summary.iter().any(|part| {
+                    let rs::SummaryPart::SummaryText(text) = part;
+                    !text.text.is_empty()
+                }) || reasoning
+                    .content
+                    .as_ref()
+                    .is_some_and(|content| content.iter().any(|part| !part.text.is_empty()))
+                    || reasoning
+                        .encrypted_content
+                        .as_ref()
+                        .is_some_and(|text| !text.is_empty())
+            }
+            // Includes tool items that can represent provider-side work.
+            _ => true,
+        },
+        ResponseStreamEvent::ResponseContentPartAdded(rs::ResponseContentPartAddedEvent {
+            part,
+            ..
+        })
+        | ResponseStreamEvent::ResponseContentPartDone(rs::ResponseContentPartDoneEvent {
+            part,
+            ..
+        }) => match part {
+            rs::OutputContent::OutputText(text) => {
+                !text.text.is_empty() || !text.annotations.is_empty()
+            }
+            rs::OutputContent::Refusal(refusal) => !refusal.refusal.is_empty(),
+            rs::OutputContent::ReasoningText(text) => !text.text.is_empty(),
+        },
+        ResponseStreamEvent::ResponseReasoningSummaryPartAdded(
+            rs::ResponseReasoningSummaryPartAddedEvent { part, .. },
+        )
+        | ResponseStreamEvent::ResponseReasoningSummaryPartDone(
+            rs::ResponseReasoningSummaryPartDoneEvent { part, .. },
+        ) => {
+            let rs::SummaryPart::SummaryText(text) = part;
+            !text.text.is_empty()
+        }
+        ResponseStreamEvent::ResponseError(_) => false,
+        _ => responses_event_has_meaningful_content(event),
+    }
 }
 
 /// Copy everything the Doom-loop capture needs out of a frame.

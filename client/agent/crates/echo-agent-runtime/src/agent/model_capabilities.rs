@@ -119,6 +119,7 @@ mod tests {
             efforts: vec![ReasoningEffort::Low, ReasoningEffort::High],
         };
         let mut sampling = SamplingConfig {
+            model_identity: None,
             base_url: previous.base_url.clone(),
             model: previous.model.clone(),
             max_completion_tokens: None,

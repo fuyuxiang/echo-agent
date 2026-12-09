@@ -439,6 +439,46 @@ fn resolve_aux_model_honors_echo_agent_build_override() {
     assert_eq!(resolved.base_url, "https://vendor.example/v1");
     assert_eq!(resolved.api_key.as_deref(), Some("vendor-key"));
 }
+
+#[test]
+fn auxiliary_model_identity_uses_the_selected_catalog_entry_and_route() {
+    let mut catalog = IndexMap::new();
+    let wire = "provider-model";
+    for (key, url) in [
+        ("first/model", "https://first.example/v1"),
+        ("second/model", "https://second.example/v1"),
+    ] {
+        catalog.insert(
+            key.to_owned(),
+            test_model_entry(wire, url, Some("test-key"), None, None),
+        );
+    }
+
+    for (request, expected, url) in [
+        ("second/model", "second/model", "https://second.example/v1"),
+        (wire, "first/model", "https://first.example/v1"),
+    ] {
+        let sampler = resolve_aux_model_sampling_config(
+            request,
+            &catalog,
+            &EndpointsConfig::default(),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(sampler.model, wire);
+        assert_eq!(sampler.base_url, url);
+        let identity = sampler.model_identity.expect("chosen catalog route");
+        assert_eq!(identity.catalog_id_for(wire, url), Some(expected));
+        assert_eq!(
+            identity.catalog_id_for(wire, "https://unrelated.example/v1"),
+            None
+        );
+    }
+}
+
 /// Cold cache falls back to the session model, never the EchoAgent proxy;
 /// warm cache serves the provider token at the provider endpoint.
 #[tokio::test]

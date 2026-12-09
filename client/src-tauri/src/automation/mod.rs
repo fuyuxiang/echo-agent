@@ -3142,7 +3142,7 @@ async fn browser_tool(
     let (approval_plan, upload_paths) = browser_preflight(&session, &action_token, async {
     let launched = {
         let mut guard = session.browser.lock().await;
-        if session.extension_requested.load(Ordering::SeqCst) && browser_bridge::connected(session_id).is_none(){return Err("browser_extension_disconnected: reconnect the task's selected browser before continuing".into());}
+        if session.extension_requested.load(Ordering::SeqCst) && browser_bridge::connected(session_id).is_none(){return Err(browser_bridge::NOT_CONNECTED.into());}
         let needs_launch = match guard.as_mut() {
             None => true,
             Some(browser) => match browser.status().await {
@@ -3395,6 +3395,21 @@ async fn browser_tool(
         .await
         .as_ref()
         .is_some_and(BrowserController::is_native);
+    let browser_mutation = matches!(
+        name,
+        "browser_navigate"
+            | "browser_click"
+            | "browser_type"
+            | "browser_upload"
+            | "browser_select"
+            | "browser_key"
+            | "browser_drag"
+            | "browser_hover"
+            | "browser_scroll"
+    ) || name == "browser_tabs"
+        && args["action"]
+            .as_str()
+            .is_some_and(|action| action != "list");
     let operation = async {
         let mut guard = session.browser.lock().await;
         if action_token.is_cancelled() {
@@ -3520,7 +3535,16 @@ async fn browser_tool(
             _ => return Err(format!("unknown browser tool: {name}")),
         };
         if browser.has_current_tab() {
-            browser.enforce_current_url_policy().await?;
+            browser
+                .enforce_current_url_policy()
+                .await
+                .map_err(|error| {
+                    if browser_mutation {
+                        browser_bridge::after_dispatch(error)
+                    } else {
+                        error
+                    }
+                })?;
         }
         drop(guard);
         manager.emit_status(session_id).await;
@@ -3536,7 +3560,11 @@ async fn browser_tool(
     } else {
         tokio::select! {
             biased;
-            _ = action_token.cancelled() => Err("自动化已暂停，正在执行的浏览器操作已取消".into()),
+            _ = action_token.cancelled() => Err(if browser_mutation {
+                "result_unknown: 自动化已暂停。请先核对页面状态，再决定是否继续。"
+            } else {
+                "自动化已暂停，浏览器观察已取消。"
+            }.into()),
             result = operation => result,
         }
     }

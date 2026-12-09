@@ -84,6 +84,7 @@ mod tests {
             api_key: None,
             base_url: "https://example.test".into(),
             model: "test-model".into(),
+            model_identity: None,
             max_completion_tokens: None,
             temperature: None,
             top_p: None,

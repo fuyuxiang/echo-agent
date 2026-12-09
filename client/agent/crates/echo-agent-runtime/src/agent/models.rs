@@ -1037,16 +1037,16 @@ impl ModelsManager {
         let current_model_id = self.current_model_id();
         let all_models = self.models();
         let fallback;
-        let current_model = match all_models
-            .get(current_model_id.0.as_ref())
-            .or_else(|| all_models.values().next())
+        let (catalog_id, current_model) = match all_models
+            .get_key_value(current_model_id.0.as_ref())
+            .or_else(|| all_models.first())
         {
-            Some(m) => m,
+            Some((id, entry)) => (Some(id.as_str()), entry),
             None => {
                 tracing::warn!("no models available in catalog; defaulting to bundled model");
                 let default_id = crate::models::default_model().to_string();
                 fallback = ModelEntry::fallback(&default_id, &config.endpoints);
-                &fallback
+                (None, &fallback)
             }
         };
 
@@ -1054,7 +1054,7 @@ impl ModelsManager {
         let credentials =
             resolve_credentials(current_model, session_auth.as_ref().map(|a| a.key.as_str()));
 
-        sampling_config_for_model(
+        let sampling = sampling_config_for_model(
             current_model,
             credentials,
             config.endpoints.alpha_test_key.clone(),
@@ -1063,7 +1063,11 @@ impl ModelsManager {
                 config.endpoints.deployment_key.as_deref(),
             ),
             None,
-        )
+        );
+        match catalog_id {
+            Some(id) => config::bind_sampler_catalog_id(sampling, id),
+            None => sampling,
+        }
     }
 
     /// Disk-cache origin key for this manager's current endpoints/auth shape

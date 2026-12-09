@@ -1151,34 +1151,16 @@ async fn handle_client_message(
         AcpClientMessage::SessionNotification(b) => {
             let update = serialize_session_update(&b.request.update);
             let sid = b.request.session_id.0.as_ref().to_string();
-            crate::project_output::observe(
-                &sid,
-                &update,
-                b.request
-                    .meta
-                    .as_ref()
-                    .and_then(|m| serde_json::to_value(m).ok())
-                    .as_ref(),
-            );
-            crate::groups::observe(
-                &sid,
-                &update,
-                b.request
-                    .meta
-                    .as_ref()
-                    .and_then(|m| serde_json::to_value(m).ok())
-                    .as_ref(),
-            );
-            tracing::debug!(session_id = %sid, update = %update, "agent://update");
+            let meta = b.request.meta.map(Value::Object);
+            crate::project_output::observe(&sid, &update, meta.as_ref());
+            crate::groups::observe(&sid, &update, meta.as_ref());
+            let kind = update.get("sessionUpdate").and_then(Value::as_str);
+            tracing::debug!(session_id = %sid, kind, "agent://update");
             let _ = app.emit(
                 "agent://update",
                 UpdateEvent {
                     session_id: Some(sid),
-                    meta: b
-                        .request
-                        .meta
-                        .as_ref()
-                        .and_then(|meta| serde_json::to_value(meta).ok()),
+                    meta,
                     update,
                 },
             );
@@ -2039,7 +2021,6 @@ pub(crate) async fn handle_prompt_complete(app: &AppHandle, mut complete: Comple
         tracing::info!(
             session_id = %session_id,
             stop_reason = %stop_reason,
-            detail,
             "turn ended abnormally — emitting agent://turn-error"
         );
         let _ = app.emit(
@@ -2240,7 +2221,7 @@ async fn handle_session_notification(app: &AppHandle, params: &Value) {
                 crate::session_title::clean_auto_title(raw_title)
             };
             if let Some(title) = title {
-                tracing::info!(session_id, title, "emitting agent://summary");
+                tracing::info!(session_id, is_manual, "emitting agent://summary");
                 let _ = app.emit(
                     "agent://summary",
                     SummaryEvent {

@@ -717,8 +717,8 @@ async fn completed_event_clears_slot_keeps_prior_uncommitted_segments() {
 }
 /// Regression: the sampler-event drainer must release the per-turn
 /// stream-drain barrier when (and only when) it processes the terminal
-/// `Completed` event. `run_turn_via_sampler` awaits this barrier before the
-/// turn loop emits the canonical client `ToolCall`s, so every streamed
+/// `Completed` event for the same request. `run_turn_via_sampler` awaits this
+/// barrier before the turn loop emits the canonical client `ToolCall`s, so every streamed
 /// text/thought chunk's global `eventId` is allocated before the tool call's.
 /// Without it the tool call's `send_update` (run on the turn-loop task) could
 /// interleave between two still-draining text chunks (run on the drainer task)
@@ -737,9 +737,35 @@ async fn completed_event_releases_stream_drain_barrier() {
                 .current_prompt_id
                 .lock()
                 .expect("current_prompt_id mutex poisoned") = Some("prompt-barrier".to_string());
-            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-            *actor.turn_stream_drained.lock() = Some(tx);
             let req = RequestId::random();
+            let (completed, rx) = tokio::sync::oneshot::channel();
+            *actor.turn_stream_drained.lock() = Some(TurnStreamDrain {
+                request_id: req.clone(),
+                completed,
+            });
+            let completion = |request_id| SamplingEvent::Completed {
+                request_id,
+                response: Box::new(ConversationResponse {
+                    items: vec![ConversationItem::assistant("blocks".to_string())],
+                    usage: None,
+                    stop_reason: None,
+                    cost_usd_ticks: None,
+                    message_chunks_emitted: 1,
+                    doom_loop_signals: Vec::new(),
+                    stop_message: None,
+                    message_id: None,
+                    raw_stop_reason: None,
+                    stop_sequence: None,
+                }),
+                metrics: InferenceLatencyStats::default(),
+            };
+            actor
+                .handle_sampling_event(completion(RequestId::from("previous-request")))
+                .await;
+            assert!(
+                actor.turn_stream_drained.lock().is_some(),
+                "a late completion for a cancelled request must leave the current barrier pending"
+            );
             actor
                 .handle_sampling_event(SamplingEvent::StreamStarted {
                     request_id: req.clone(),
@@ -758,24 +784,7 @@ async fn completed_event_releases_stream_drain_barrier() {
                 actor.turn_stream_drained.lock().is_some(),
                 "a mid-stream text chunk must NOT release the stream-drain barrier"
             );
-            actor
-                .handle_sampling_event(SamplingEvent::Completed {
-                    request_id: req,
-                    response: Box::new(ConversationResponse {
-                        items: vec![ConversationItem::assistant("blocks".to_string())],
-                        usage: None,
-                        stop_reason: None,
-                        cost_usd_ticks: None,
-                        message_chunks_emitted: 1,
-                        doom_loop_signals: Vec::new(),
-                        stop_message: None,
-                        message_id: None,
-                        raw_stop_reason: None,
-                        stop_sequence: None,
-                    }),
-                    metrics: InferenceLatencyStats::default(),
-                })
-                .await;
+            actor.handle_sampling_event(completion(req)).await;
             assert!(
                 actor.turn_stream_drained.lock().is_none(),
                 "Completed must take the stream-drain barrier sender"

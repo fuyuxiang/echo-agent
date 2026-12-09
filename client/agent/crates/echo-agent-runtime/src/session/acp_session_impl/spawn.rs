@@ -482,10 +482,16 @@ pub(crate) async fn spawn_session_actor(
         echo_agent_tools::implementations::WebSearchConfig::Disabled
     } else if let Some(cfg) = web_search_sampling_config {
         if let Some(api_key) = cfg.api_key {
+            let catalog_model_id = cfg
+                .model_identity
+                .as_ref()
+                .and_then(|identity| identity.catalog_id_for(&cfg.model, &cfg.base_url))
+                .map(str::to_owned);
             echo_agent_tools::implementations::WebSearchConfig::Enabled {
                 api_key,
                 base_url: cfg.base_url,
                 model: cfg.model,
+                catalog_model_id,
                 extra_headers: cfg.extra_headers,
                 alpha_test_key: credentials.alpha_test_key.clone(),
                 allowed_domains: web_search_domains
@@ -537,6 +543,7 @@ pub(crate) async fn spawn_session_actor(
     let chat_state_sampling_config = echo_agent_sampling_types::SamplingConfig {
         base_url: sampling_config.base_url.clone(),
         model: sampling_config.model.clone(),
+        model_identity: sampling_config.model_identity.clone(),
         max_completion_tokens: sampling_config.max_completion_tokens,
         temperature: sampling_config.temperature,
         top_p: sampling_config.top_p,

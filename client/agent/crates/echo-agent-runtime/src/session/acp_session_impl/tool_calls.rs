@@ -3020,8 +3020,12 @@ impl SessionActor {
                 response,
                 metrics,
             } => {
-                if let Some(tx) = self.turn_stream_drained.lock().take() {
-                    let _ = tx.send(());
+                if let Some(drain) = self
+                    .turn_stream_drained
+                    .lock()
+                    .take_if(|pending| pending.request_id == request_id)
+                {
+                    let _ = drain.completed.send(());
                 }
                 let session = Arc::clone(self);
                 let rid = request_id.clone();

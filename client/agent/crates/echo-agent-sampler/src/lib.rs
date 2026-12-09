@@ -39,7 +39,8 @@ pub use attribution::{
     Auth401AttributionCallback, BEARER_SUFFIX_LEN, SamplingConsumer, SharedAttributionCallback,
 };
 pub use client::{
-    ApiBackend, SamplingClient, replace_approved_insecure_http_urls, user_agent_string_for,
+    ApiBackend, ModelIdentity, SamplingClient, check_model_dispatch_guard,
+    install_model_dispatch_guard, replace_approved_insecure_http_urls, user_agent_string_for,
 };
 pub use config::{
     AuthScheme, BearerResolver, HeaderInjector, OriginClientInfo, RetryPolicy, SamplerConfig,

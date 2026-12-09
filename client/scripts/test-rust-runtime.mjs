@@ -163,10 +163,15 @@ assert(skillTrackerList.stdout.includes(`${skillTrackerTest}: test`));
 const skillTrackerStatus = await runNativeTestProcess(toolsProgram, ['--exact', skillTrackerTest], toolsOptions);
 if (skillTrackerStatus !== 0) status = skillTrackerStatus;
 const samplerWorkspace = realpathSync(join(root, 'agent/crates/echo-agent-sampler'));
-const samplerProgram = buildHarness('echo-agent-sampler', samplerWorkspace, 'chat_stream_termination');
-console.log('Running Chat Completions, Messages and Responses stream contracts');
-const samplerStatus = await runNativeTestProcess(samplerProgram, ['--test-threads=1'], {
-  cwd: samplerWorkspace, env: groupEnvironment('sampler-stream'),
-});
-if (samplerStatus !== 0) status = samplerStatus;
+for (const [target, description] of [
+  ['chat_stream_termination', 'Chat Completions, Messages and Responses stream contracts'],
+  ['model_dispatch_policy', 'live model dispatch policy'],
+]) {
+  const program = buildHarness('echo-agent-sampler', samplerWorkspace, target);
+  console.log(`Running ${description}`);
+  const result = await runNativeTestProcess(program, ['--test-threads=1'], {
+    cwd: samplerWorkspace, env: groupEnvironment(target),
+  });
+  if (result !== 0) status = result;
+}
 process.exitCode = status;

@@ -1931,6 +1931,7 @@ model = "configured-chat"
         let access = crate::providers::ConfiguredModelAccess {
             api_key: String::new(),
             endpoint: "https://organization.example/v1/responses".into(),
+            catalog_model_id: Some("personal/model".into()),
             remote_model_id: "model".into(),
             api_backend: "responses".into(),
             auth_scheme: "bearer".into(),

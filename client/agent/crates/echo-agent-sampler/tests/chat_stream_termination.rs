@@ -445,6 +445,135 @@ async fn messages_truncation_after_visible_output_fails_without_retry() {
 }
 
 #[tokio::test]
+async fn interrupted_responses_retry_only_before_visible_output() {
+    const PATH: &str = "/v1/responses";
+    for (visible, first_frame_count) in [(true, 2), (false, 1)] {
+        let server = MockInferenceServer::start().await.unwrap();
+        let mut draft = sse::responses_api_script_exact("draft", MODEL);
+        // Keep response.created, optionally one text delta, and no terminal frame.
+        draft.truncate(first_frame_count);
+        server.enqueue_response(PATH, ScriptedResponse::sse(draft));
+        server.enqueue_response(
+            PATH,
+            ScriptedResponse::sse(sse::responses_api_script_exact("verified", MODEL)),
+        );
+        let config = SamplerConfig {
+            api_backend: ApiBackend::Responses,
+            ..config(server.url())
+        };
+        let run = Run {
+            events: collect_backend_events(config, false).await,
+            requests: server.requests().len(),
+        };
+        let streamed: String = run
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                SamplingEvent::ChannelToken { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        if visible {
+            assert_eq!(run.requests, 1);
+            assert_eq!(streamed, "draft");
+            assert!(matches!(run.terminal(), SamplingEvent::Failed { .. }));
+        } else {
+            assert_eq!(run.requests, 2);
+            assert_eq!(streamed, "verified");
+            assert!(
+                matches!(run.terminal(), SamplingEvent::Completed { metrics, .. }
+                if metrics.attempts == 2)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn interrupted_responses_retries_empty_envelopes_but_not_hosted_work() {
+    const PATH: &str = "/v1/responses";
+    for hosted_work in [false, true] {
+        let server = MockInferenceServer::start().await.unwrap();
+        let mut frames = sse::responses_api_script_exact("first attempt", MODEL);
+        frames.truncate(1);
+        let item = |kind, sequence_number, status| {
+            json!({
+                "type": kind,
+                "sequence_number": sequence_number,
+                "output_index": 0,
+                "item": {
+                    "type": "message",
+                    "id": "msg_before_delta",
+                    "role": "assistant",
+                    "status": status,
+                    "content": []
+                }
+            })
+        };
+        let part = |kind, sequence_number| {
+            json!({
+                "type": kind,
+                "sequence_number": sequence_number,
+                "item_id": "msg_before_delta",
+                "output_index": 0,
+                "content_index": 0,
+                "part": { "type": "output_text", "text": "", "annotations": [] }
+            })
+        };
+        frames.extend(
+            [
+                item("response.output_item.added", 1, "in_progress"),
+                part("response.content_part.added", 2),
+                part("response.content_part.done", 3),
+                item("response.output_item.done", 4, "completed"),
+            ]
+            .map(|event| SseEvent::data(event.to_string())),
+        );
+        if hosted_work {
+            // Searching is intentionally not emitted as a user-visible event,
+            // but it proves the provider has started the hosted action.
+            frames.push(SseEvent::data(
+                json!({
+                    "type": "response.web_search_call.searching",
+                    "sequence_number": 5,
+                    "output_index": 1,
+                    "item_id": "search_in_progress"
+                })
+                .to_string(),
+            ));
+        }
+        server.enqueue_response(PATH, ScriptedResponse::sse(frames));
+        server.enqueue_response(
+            PATH,
+            ScriptedResponse::sse(sse::responses_api_script_exact("verified", MODEL)),
+        );
+        let events = collect_backend_events(
+            SamplerConfig {
+                api_backend: ApiBackend::Responses,
+                ..config(server.url())
+            },
+            false,
+        )
+        .await;
+        let run = Run {
+            events,
+            requests: server.requests().len(),
+        };
+
+        if hosted_work {
+            assert_eq!(run.requests, 1);
+            assert!(matches!(run.terminal(), SamplingEvent::Failed { .. }));
+        } else {
+            assert_eq!(run.requests, 2);
+            assert!(matches!(
+                run.terminal(),
+                SamplingEvent::Completed { response, metrics, .. }
+                    if response.assistant_text() == "verified" && metrics.attempts == 2
+            ));
+        }
+    }
+}
+
+#[tokio::test]
 async fn responses_truncation_after_a_tool_call_fails_without_dispatchable_output() {
     let mut frames = sse::responses_api_reasoning_then_tool_call_events(
         "",
@@ -674,4 +803,97 @@ async fn collected_truncation_keeps_its_non_retryable_type() {
     assert!(matches!(error, SamplingError::MaxTokensTruncation));
     assert!(!error.is_retryable());
     assert_eq!(server.requests().len(), 1);
+}
+
+async fn stall_before_headers(
+    path: &str,
+) -> (
+    String,
+    Arc<tokio::sync::Notify>,
+    tokio::task::JoinHandle<()>,
+) {
+    let received = Arc::new(tokio::sync::Notify::new());
+    let server_received = received.clone();
+    let app = Router::new().route(
+        path,
+        post(move || async move {
+            server_received.notify_one();
+            std::future::pending::<Response>().await
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base_url, received, server)
+}
+
+#[tokio::test]
+async fn cancellation_stops_a_model_request_waiting_for_headers() {
+    for (api_backend, path) in [
+        (ApiBackend::ChatCompletions, PATH),
+        (ApiBackend::Responses, "/v1/responses"),
+        (ApiBackend::Messages, "/v1/messages"),
+    ] {
+        let (base_url, received, server) = stall_before_headers(path).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let config = SamplerConfig {
+            api_backend,
+            idle_timeout_secs: Some(30),
+            ..config(base_url)
+        };
+        let actor = SamplerActor::spawn(config, RetryPolicy::default(), tx);
+        let id = RequestId::from("waiting-for-headers");
+        let pending = {
+            let actor = actor.clone();
+            let id = id.clone();
+            tokio::spawn(async move { actor.submit_and_collect(id, request()).await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), received.notified())
+            .await
+            .expect("the model server must receive the request before cancellation");
+        actor.cancel(id.clone());
+
+        let result = tokio::time::timeout(Duration::from_secs(3), pending).await;
+        server.abort();
+        let error = result
+            .expect("cancellation must settle while the server is still waiting")
+            .unwrap()
+            .expect_err("the cancelled request must not return a model response");
+        assert!(error.to_string().contains("request cancelled"));
+        assert!(
+            matches!(rx.try_recv(), Ok(SamplingEvent::Failed { request_id, error })
+            if request_id == id && error.message == "request cancelled")
+        );
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn model_request_without_headers_obeys_the_idle_deadline() {
+    let (base_url, received, server) = stall_before_headers(PATH).await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let config = SamplerConfig {
+        idle_timeout_secs: Some(1),
+        ..config(base_url)
+    };
+    let actor = SamplerActor::spawn(config, RetryPolicy::default(), tx);
+    let id = RequestId::from("headers-idle-deadline");
+    let result = tokio::time::timeout(
+        Duration::from_secs(4),
+        actor.submit_and_collect(id.clone(), request()),
+    )
+    .await;
+    server.abort();
+    tokio::time::timeout(Duration::from_secs(1), received.notified())
+        .await
+        .expect("the server must receive the model request");
+    assert!(matches!(
+        result.expect("the configured idle deadline must stop the request"),
+        Err(SamplingError::IdleTimeout { elapsed_secs: 1 })
+    ));
+    assert!(
+        matches!(rx.try_recv(), Ok(SamplingEvent::Failed { request_id, error })
+        if request_id == id && error.kind == SamplingErrorKind::IdleTimeout)
+    );
+    assert!(rx.try_recv().is_err(), "idle timeout must not retry");
 }

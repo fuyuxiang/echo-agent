@@ -480,53 +480,92 @@ fn parse_propfind(
     let base_prefix = format!("{}/", base_path.trim_end_matches('/'));
     let requested = normalize_path(requested_path)?;
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
+    let mut open_elements = 0_usize;
     let mut current: Option<DavResponse> = None;
-    let mut field = String::new();
+    let mut value = None::<String>;
     let mut out = Vec::new();
+    let invalid_xml = |error| format!("WebDAV PROPFIND XML 无效：{error}");
     loop {
-        match reader.read_event() {
-            Ok(Event::Start(event)) => {
-                let name =
-                    String::from_utf8_lossy(event.local_name().as_ref()).to_ascii_lowercase();
-                if name == "response" {
+        match reader.read_event().map_err(invalid_xml)? {
+            Event::Start(event) => {
+                open_elements += 1;
+                let local_name = event.local_name();
+                let name = local_name.as_ref();
+                if name.eq_ignore_ascii_case(b"response") {
                     current = Some(DavResponse::default());
                 }
-                field = name;
+                if current.is_some() {
+                    value = [
+                        b"href".as_slice(),
+                        b"displayname",
+                        b"getcontentlength",
+                        b"getlastmodified",
+                        b"getcontenttype",
+                    ]
+                    .iter()
+                    .any(|field| name.eq_ignore_ascii_case(field))
+                    .then(String::new);
+                }
             }
-            Ok(Event::Empty(event)) => {
-                let name =
-                    String::from_utf8_lossy(event.local_name().as_ref()).to_ascii_lowercase();
-                if name == "collection" {
+            Event::Empty(event) => {
+                if event
+                    .local_name()
+                    .as_ref()
+                    .eq_ignore_ascii_case(b"collection")
+                {
                     if let Some(item) = &mut current {
                         item.is_dir = true;
                     }
                 }
             }
-            Ok(Event::Text(text)) => {
-                let value = text.decode().map(|v| v.into_owned()).unwrap_or_default();
-                if let Some(item) = &mut current {
-                    match field.as_str() {
-                        "href" => item.href = value,
-                        "displayname" => item.display_name = value,
-                        "getcontentlength" => item.size = value.parse().ok(),
-                        "getlastmodified" => {
-                            item.modified_at = chrono::DateTime::parse_from_rfc2822(&value)
-                                .ok()
-                                .map(|v| v.timestamp_millis())
-                        }
-                        "getcontenttype" => item.mime_type = (!value.is_empty()).then_some(value),
-                        _ => {}
+            Event::Text(text) => {
+                if let Some(value) = &mut value {
+                    value.push_str(&text.decode().map_err(|_| "WebDAV 文本编码无效")?);
+                }
+            }
+            Event::CData(text) => {
+                if let Some(value) = &mut value {
+                    value.push_str(&text.decode().map_err(|_| "WebDAV 文本编码无效")?);
+                }
+            }
+            Event::GeneralRef(reference) => {
+                if let Some(value) = &mut value {
+                    // The stream emits references separately from the surrounding text.
+                    // Resolve only the standard XML references, without expanding DTDs.
+                    if let Some(character) = reference.resolve_char_ref().map_err(invalid_xml)? {
+                        value.push(character);
+                    } else {
+                        let name = reference.decode().map_err(|_| "WebDAV 文本编码无效")?;
+                        let resolved = quick_xml::escape::resolve_xml_entity(&name)
+                            .ok_or("WebDAV PROPFIND XML 包含未知实体")?;
+                        value.push_str(resolved);
                     }
                 }
             }
-            Ok(Event::End(event)) => {
+            Event::End(event) => {
+                open_elements -= 1;
                 let name =
                     String::from_utf8_lossy(event.local_name().as_ref()).to_ascii_lowercase();
+                if let (Some(item), Some(value)) = (&mut current, value.take()) {
+                    let value = value.trim();
+                    match name.as_str() {
+                        "href" => item.href = value.into(),
+                        "displayname" => item.display_name = value.into(),
+                        "getcontentlength" => item.size = value.parse().ok(),
+                        "getlastmodified" => {
+                            item.modified_at = chrono::DateTime::parse_from_rfc2822(value)
+                                .ok()
+                                .map(|date| date.timestamp_millis());
+                        }
+                        "getcontenttype" => {
+                            item.mime_type = (!value.is_empty()).then(|| value.into());
+                        }
+                        _ => {}
+                    }
+                }
                 if name == "response" {
                     if let Some(item) = current.take() {
                         let Ok(href_path) = normalize_path(&decode_href_path(&item.href)) else {
-                            field.clear();
                             continue;
                         };
                         let relative = if base_path == "/" {
@@ -539,11 +578,9 @@ fn parse_propfind(
                             // A DAV response must not inject entries outside the configured
                             // collection. Besides confusing the UI, accepting one would turn
                             // a later click into an operation on a different server-side path.
-                            field.clear();
                             continue;
                         };
                         let Ok(path) = normalize_path(relative) else {
-                            field.clear();
                             continue;
                         };
                         if path != requested {
@@ -585,10 +622,11 @@ fn parse_propfind(
                         }
                     }
                 }
-                field.clear();
             }
-            Ok(Event::Eof) => break,
-            Err(error) => return Err(format!("WebDAV PROPFIND XML 无效：{error}")),
+            Event::Eof if open_elements != 0 => {
+                return Err("WebDAV PROPFIND XML 意外结束".into());
+            }
+            Event::Eof => break,
             _ => {}
         }
     }
@@ -914,6 +952,22 @@ fn validate_download_destination(destination: &std::path::Path) -> Result<PathBu
     }
 }
 
+fn download_stage(destination: &Path) -> Result<tempfile::NamedTempFile, String> {
+    let parent = destination.parent().ok_or("下载目标的父目录不存在")?;
+    // A valid destination may already use every byte of its filename limit.
+    // Owning the temporary path also cleans up whenever the transfer is dropped.
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".echoagent-download-").suffix(".part");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    builder
+        .tempfile_in(parent)
+        .map_err(|error| format!("创建下载文件失败：{error}"))
+}
+
 #[tauri::command]
 pub async fn storage_download_file(
     app: AppHandle,
@@ -948,59 +1002,41 @@ pub async fn storage_download_file(
         return Err("下载文件超过 512MB 限制".into());
     }
 
-    let file_name = destination
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("download");
-    let temp = destination.with_file_name(format!(
-        ".{file_name}.echoagent-{}.part",
-        uuid::Uuid::now_v7()
-    ));
-    let result = async {
-        let mut output = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .await
-            .map_err(|e| format!("创建下载文件失败：{e}"))?;
-        let mut stream = response.bytes_stream();
-        let mut written = 0_u64;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| format!("接收下载数据失败：{e}"))?;
-            if written.saturating_add(chunk.len() as u64) > MAX_DOWNLOAD_BYTES {
-                return Err("下载文件超过 512MB 限制".into());
-            }
-            output
-                .write_all(&chunk)
-                .await
-                .map_err(|e| format!("写入下载文件失败：{e}"))?;
-            written += chunk.len() as u64;
+    let (file, mut stage) = download_stage(&destination)?.into_parts();
+    let mut output = tokio::fs::File::from_std(file);
+    let mut stream = response.bytes_stream();
+    let mut written = 0_u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("接收下载数据失败：{e}"))?;
+        if written.saturating_add(chunk.len() as u64) > MAX_DOWNLOAD_BYTES {
+            return Err("下载文件超过 512MB 限制".into());
         }
         output
-            .flush()
+            .write_all(&chunk)
             .await
-            .map_err(|e| format!("刷新下载文件失败：{e}"))?;
-        output
-            .sync_all()
-            .await
-            .map_err(|e| format!("同步下载文件失败：{e}"))?;
-        drop(output);
-        // Re-check immediately before replacing an existing path. In
-        // particular, never rename a symlink out of the way and replace the
-        // pathname as if the user had selected a regular file.
-        let revalidated = validate_download_destination(&requested_destination)?;
-        if revalidated != destination {
-            return Err("下载目录在传输期间发生变化，已取消写入".into());
-        }
-        crate::paths::replace_file_atomically(&temp, &destination)
-            .map_err(|error| format!("保存下载文件失败：{error}"))?;
-        Ok::<u64, String>(written)
+            .map_err(|e| format!("写入下载文件失败：{e}"))?;
+        written += chunk.len() as u64;
     }
-    .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&temp).await;
+    output
+        .flush()
+        .await
+        .map_err(|e| format!("刷新下载文件失败：{e}"))?;
+    output
+        .sync_all()
+        .await
+        .map_err(|e| format!("同步下载文件失败：{e}"))?;
+    drop(output);
+    // Re-check immediately before replacing an existing path. In
+    // particular, never rename a symlink out of the way and replace the
+    // pathname as if the user had selected a regular file.
+    let revalidated = validate_download_destination(&requested_destination)?;
+    if revalidated != destination {
+        return Err("下载目录在传输期间发生变化，已取消写入".into());
     }
-    result
+    crate::paths::replace_file_atomically(&stage, &destination)
+        .map_err(|error| format!("保存下载文件失败：{error}"))?;
+    stage.disable_cleanup(true);
+    Ok(written)
 }
 
 #[tauri::command]
@@ -1073,6 +1109,51 @@ mod tests {
         assert_eq!(entries[0].path, "/a b.txt");
         assert_eq!(entries[0].size, Some(12));
     }
+
+    #[test]
+    fn reads_complete_propfind_text_across_xml_references() {
+        let config = test_provider("team");
+        let xml = r#"<d:multistatus xmlns:d="DAV:">
+  <d:response>
+    <d:href>/team/R&amp;D%20%E7%A0%94%E7%A9%B6.txt</d:href>
+    <d:propstat><d:prop>
+      <d:displayname>R &amp; D &#30740;<![CDATA[究.txt]]></d:displayname>
+      <d:getcontentlength>1&#x32;</d:getcontentlength>
+    </d:prop></d:propstat>
+  </d:response>
+</d:multistatus>"#;
+        let entries = parse_propfind(xml, &config, "/").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "/R&D 研究.txt");
+        assert_eq!(entries[0].name, "R & D 研究.txt");
+        assert_eq!(entries[0].size, Some(12));
+    }
+
+    #[test]
+    fn rejects_an_incomplete_propfind_instead_of_returning_a_partial_listing() {
+        let config = test_provider("team");
+        let xml = r#"<d:multistatus xmlns:d="DAV:"><d:response>
+  <d:href>/team/report.txt</d:href>
+</d:response>"#;
+        assert!(parse_propfind(xml, &config, "/").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn download_stage_handles_max_length_filename_and_removes_abandoned_part() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("d".repeat(255));
+        std::fs::write(&destination, b"original").unwrap();
+        let (file, stage) = download_stage(&destination).unwrap().into_parts();
+        let part = stage.to_path_buf();
+        assert_eq!(part.parent(), Some(directory.path()));
+        assert!(part.exists());
+        drop(file);
+        drop(stage);
+        assert!(!part.exists());
+        assert_eq!(std::fs::read(destination).unwrap(), b"original");
+    }
+
     #[test]
     fn normalizes_safe_paths_and_rejects_traversal() {
         assert_eq!(normalize_path("/a//./b").unwrap(), "/a/b");

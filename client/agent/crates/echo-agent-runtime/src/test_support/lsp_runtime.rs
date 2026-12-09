@@ -27,6 +27,7 @@ pub(crate) fn ctx_with_toggle(toggle: HashMap<String, bool>) -> SubagentSpawnCon
         parent_max_turns: None,
         client_hooks: Default::default(),
         sampling_config: echo_agent_sampler::SamplerConfig {
+            model_identity: None,
             api_key: None,
             base_url: String::new(),
             model: String::new(),

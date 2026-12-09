@@ -61,6 +61,7 @@ import {
   automationsSave,
   automationsSnapshot,
   desktopPreferencesGet,
+  filterModelsByRuntimeCatalog,
   mcpList,
   notificationList,
   notificationMarkRead,
@@ -778,6 +779,48 @@ describe("AutomationPanel（截图 1/3 空态）", () => {
 
     await waitFor(() => expect(automationsSave).toHaveBeenCalledTimes(1));
     expect(vi.mocked(automationsSave).mock.calls[0][0].modelId).toBeUndefined();
+  });
+
+  it("策略目录更新时刷新 Auto 的候选和可执行状态，保留自动选择与草稿", async () => {
+    const baseStatus = { ready: true, providers: ["model-a", "model-b"], runtimeReady: true,
+      synchronized: true, runtimeModels: ["model-a", "model-b"], defaultModelId: "model-a" };
+    vi.mocked(providersList).mockResolvedValue({ providers: [], models: [
+      { id: "model-a", label: "模型 A" }, { id: "model-b", label: "模型 B" },
+    ] } as never);
+    vi.mocked(agentAuthStatus).mockResolvedValue(baseStatus);
+    const onToast = vi.fn();
+    render(<AutomationPanel onToast={onToast} />);
+    fireEvent.click(await screen.findByRole("button", { name: "新建定时任务" }));
+    openAdvanced();
+    await screen.findByRole("button", { name: /选择定时任务模型：模型 A/ });
+    fireEvent.change(screen.getByRole("textbox", { name: "名称" }), { target: { value: "白名单自动任务" } });
+    fireEvent.change(document.querySelector(".atm-prompt-textarea")!, { target: { value: "执行任务" } });
+
+    vi.mocked(filterModelsByRuntimeCatalog).mockImplementationOnce((options, ids, restricted) => {
+      expect(restricted).toBe(true);
+      return options.filter(option => ids.includes(option.id));
+    });
+    vi.mocked(agentAuthStatus).mockResolvedValue({ ...baseStatus, modelPolicyRestricted: true,
+      providers: ["model-b"], runtimeModels: ["model-b"], defaultModelId: "model-b" });
+    fireEvent(window, new Event("echo:model-catalog-changed"));
+    await screen.findByRole("button", { name: /选择定时任务模型：模型 B/ });
+
+    const reason = "当前模型白名单没有允许使用的模型，请核对使用策略。";
+    vi.mocked(filterModelsByRuntimeCatalog).mockReturnValueOnce([]);
+    vi.mocked(agentAuthStatus).mockResolvedValue({ ...baseStatus, ready: false, providers: [],
+      runtimeModels: [], defaultModelId: undefined, modelPolicyRestricted: true, reason });
+    fireEvent(window, new Event("echo:model-catalog-changed"));
+    await waitFor(() => expect(filterModelsByRuntimeCatalog).toHaveBeenLastCalledWith(expect.any(Array), [], true));
+    fireEvent.click(screen.getByRole("button", { name: /创建任务|保存修改/ }));
+    expect(onToast).toHaveBeenCalledWith(reason);
+    expect(automationsSave).not.toHaveBeenCalled();
+
+    vi.mocked(agentAuthStatus).mockResolvedValue(baseStatus);
+    fireEvent(window, new Event("echo:model-catalog-changed"));
+    await screen.findByRole("button", { name: /选择定时任务模型：模型 A/ });
+    expect(screen.getByRole("button", { name: "自动选择模型" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("textbox", { name: "名称" })).toHaveValue("白名单自动任务");
+    expect(useAutomationEditorStore.getState().draft?.modelId).toBeUndefined();
   });
 
   it("Auto 没有可用默认模型时阻止保存并给出可操作提示", async () => {

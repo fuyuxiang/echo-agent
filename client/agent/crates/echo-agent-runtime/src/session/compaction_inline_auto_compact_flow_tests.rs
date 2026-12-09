@@ -53,6 +53,7 @@ async fn create_test_actor(
     let chat_state_handle = echo_agent_chat_state::ChatStateActor::spawn(
         vec![],
         echo_agent_sampling_types::SamplingConfig {
+            model_identity: None,
             base_url: "http://localhost".to_string(),
             model: "test".to_string(),
             max_completion_tokens: None,
@@ -795,41 +796,64 @@ async fn model_switch_preserves_catalog_identity_separately_from_wire_model() {
             let (persistence_tx, mut persistence_rx) = mpsc::unbounded_channel();
             let actor =
                 Arc::new(create_test_actor(10_000, 200_000, 85, gateway_tx, persistence_tx).await);
-            let catalog_id = acp::ModelId::new("organization/shared-upstream-model");
-            let actual = actor
-                .handle_set_session_model(
-                    catalog_id.clone(),
-                    switch_target_config("shared-upstream-model", "https://org.example/v1".into()),
-                    false,
-                    false,
-                    false,
-                    true,
-                    85,
-                )
-                .await
-                .unwrap();
-            assert_eq!(actual, catalog_id);
-            assert_eq!(
-                actor
-                    .chat_state_handle
-                    .get_sampling_config()
+            let wire_model = "shared-upstream-model";
+            for (catalog, endpoint) in [
+                (
+                    "organization/shared-upstream-model",
+                    "https://org.example/v1",
+                ),
+                (
+                    "personal/shared-upstream-model",
+                    "https://personal.example/v1",
+                ),
+            ] {
+                let catalog_id = acp::ModelId::new(catalog);
+                let config = crate::agent::config::bind_sampler_catalog_id(
+                    switch_target_config(wire_model, endpoint.into()),
+                    catalog,
+                );
+                let actual = actor
+                    .handle_set_session_model(
+                        catalog_id.clone(),
+                        config,
+                        false,
+                        false,
+                        false,
+                        true,
+                        85,
+                    )
                     .await
-                    .unwrap()
-                    .model,
-                "shared-upstream-model"
-            );
-            let persisted =
-                std::iter::from_fn(|| persistence_rx.try_recv().ok()).find_map(|message| {
-                    match message {
-                        PersistenceMsg::CurrentModel { model_id, .. } => Some(model_id),
-                        _ => None,
-                    }
-                });
-            assert_eq!(
-                persisted,
-                Some(catalog_id),
-                "restart must resolve the same configured provider"
-            );
+                    .unwrap();
+                assert_eq!(actual, catalog_id);
+
+                let outbound = actor.reconstruct_full_config().await;
+                assert_eq!(outbound.model, wire_model);
+                assert_eq!(outbound.base_url, endpoint);
+                let identity = outbound.model_identity.expect("resolved catalog identity");
+                assert_eq!(identity.catalog_id_for(wire_model, endpoint), Some(catalog));
+                assert_eq!(identity.catalog_id_for(catalog, endpoint), None);
+
+                let live_config = actor.chat_state_handle.get_sampling_config().await.unwrap();
+                let mut serialized = serde_json::to_value(&live_config).unwrap();
+                assert!(serialized.get("model_identity").is_none());
+                serialized["model_identity"] = serde_json::json!({ "catalog_id": catalog });
+                let restored: echo_agent_sampling_types::SamplingConfig =
+                    serde_json::from_value(serialized).unwrap();
+                assert!(restored.model_identity.is_none());
+
+                let persisted =
+                    std::iter::from_fn(|| persistence_rx.try_recv().ok()).find_map(|message| {
+                        match message {
+                            PersistenceMsg::CurrentModel { model_id, .. } => Some(model_id),
+                            _ => None,
+                        }
+                    });
+                assert_eq!(
+                    persisted,
+                    Some(catalog_id),
+                    "restart must resolve the same configured provider"
+                );
+            }
         })
         .await;
 }

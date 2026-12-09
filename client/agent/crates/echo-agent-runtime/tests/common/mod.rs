@@ -323,6 +323,7 @@ pub fn test_sampler_config(
     // Shell `Client` is `echo_agent_sampler::SamplingClient`, which takes a
     // `SamplerConfig` directly. Construct one inline here.
     SamplerConfig {
+        model_identity: None,
         api_key: Some("test-api-key".to_string()),
         base_url: base_url.to_string(),
         model: "test-model".to_string(),

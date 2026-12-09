@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   providersSaveModel: vi.fn(),
   providersTestConnection: vi.fn(),
   providersTestModelConnection: vi.fn(),
+  providersTestSavedModelConnection: vi.fn(),
   openExternalUrl: vi.fn(),
   orgSession: vi.fn(),
   orgSyncModelConfig: vi.fn(),
@@ -96,7 +97,7 @@ describe("ModelConnectionsPanel", () => {
       { modelId: "local/b", remoteModelId: "remote-b", name: "模型 B", providerId: provider.id, managed: provider.managed },
     ] });
     let rejectTest!: (error: Error) => void;
-    mocks.providersTestModelConnection.mockImplementationOnce(() => new Promise((_, reject) => { rejectTest = reject; }))
+    mocks.providersTestSavedModelConnection.mockImplementationOnce(() => new Promise((_, reject) => { rejectTest = reject; }))
       .mockResolvedValueOnce(undefined);
     render(<ModelConnectionsPanel />);
     await waitForModelList();
@@ -106,7 +107,8 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(button);
     expect(button).toBeDisabled();
     expect(screen.getByRole("button", { name: "测试模型 模型 A" })).toBeEnabled();
-    expect(mocks.providersTestModelConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: provider.id, apiKey: undefined }), "remote-b");
+    expect(mocks.providersTestSavedModelConnection).toHaveBeenCalledExactlyOnceWith("local/b");
+    expect(mocks.providersTestModelConnection).not.toHaveBeenCalled();
     await act(async () => { rejectTest(new Error("模型接口返回 429：请稍后重试")); });
     const row = button.closest("li")!;
     const badge = within(row).getByRole("status");
@@ -120,6 +122,25 @@ describe("ModelConnectionsPanel", () => {
     expect(within(row).queryByText(/429/)).not.toBeInTheDocument();
     expect(mocks.agentsDefaultsSave).not.toHaveBeenCalled();
     expect(mocks.providersSaveConnection).not.toHaveBeenCalled();
+  });
+
+  it("加载时按白名单过滤默认模型选项，保留已保存的原模型与其连接设置", async () => {
+    mocks.providersList.mockResolvedValue({ providers: [importProvider], models: [
+      { modelId: "local/a", name: "模型 A", providerId: importProvider.id },
+      { modelId: "local/b", name: "模型 B", providerId: importProvider.id },
+      { modelId: "local/c", name: "模型 C", providerId: importProvider.id },
+    ] });
+    mocks.agentsDefaultsGet.mockResolvedValue({ ...defaults, defaultModel: "local/a" });
+    mocks.agentAuthStatus.mockResolvedValue({ ready: true, runtimeModels: ["local/b"], defaultModelId: "local/b", modelPolicyRestricted: true });
+    render(<ModelConnectionsPanel />);
+    await waitForModelList();
+    const select = screen.getByRole("combobox", { name: "应用默认模型" });
+    expect(within(select).getByRole("option", { name: "模型 A（当前不可选）" })).toBeDisabled();
+    expect(within(select).getByRole("option", { name: "模型 B" })).toBeEnabled();
+    expect(within(select).queryByRole("option", { name: "模型 C" })).not.toBeInTheDocument();
+    expect(select).toHaveValue("local/a");
+    expect(screen.getByRole("button", { name: "编辑模型 模型 A" })).toBeInTheDocument();
+    expect(mocks.agentsDefaultsSave).not.toHaveBeenCalled();
   });
 
   it("管理入口定位指定连接和模型，跨连接同名模型不会混淆", async () => {
@@ -784,7 +805,7 @@ describe("ModelConnectionsPanel", () => {
 
   it("模型测试失败保留已保存的连接，不修改默认配置", async () => {
     mocks.providersList.mockResolvedValue({ providers: [importProvider], models: [{ modelId: "p/model", remoteModelId: "special-model", providerId: importProvider.id }] });
-    mocks.providersTestModelConnection.mockRejectedValue(new Error("自定义网关需要额外参数"));
+    mocks.providersTestSavedModelConnection.mockRejectedValue(new Error("自定义网关需要额外参数"));
     render(<ModelConnectionsPanel />);
     await waitForModelList();
     fireEvent.click(screen.getByRole("button", { name: "测试模型 special-model" }));
@@ -943,7 +964,7 @@ describe("ModelConnectionsPanel", () => {
     mocks.orgSession.mockResolvedValue({ loggedIn: true, serverUrl: "https://first-org.test" });
     mocks.providersList.mockResolvedValue({ providers: [{ ...importProvider, id: "first-org", source: "organization", managed: true }], models: [{ modelId: "first/model", remoteModelId: "first-model", providerId: "first-org" }] });
     let finishOldTest!: () => void;
-    mocks.providersTestModelConnection.mockImplementationOnce(() => new Promise<void>(resolve => { finishOldTest = resolve; }));
+    mocks.providersTestSavedModelConnection.mockImplementationOnce(() => new Promise<void>(resolve => { finishOldTest = resolve; }));
     render(<ModelConnectionsPanel />);
     await waitForModelList();
     fireEvent.click(screen.getByRole("button", { name: "测试模型 first-model" }));

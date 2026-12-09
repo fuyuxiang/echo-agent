@@ -1061,6 +1061,10 @@ pub(super) async fn run_session(
                                 // the agent-level default (e.g. "echo-agent-4.5").
                                 // set_primary_model also adds to models_used.
                                 session.signals_handle().set_primary_model(&model_name);
+                                if cfg.model != model_name {
+                                    // A routing-slug override is not a catalog selection.
+                                    cfg.model_identity = None;
+                                }
                                 cfg.model = model_name.clone();
                                 session.live_model_capabilities.replace(None);
                                 cfg.extra_headers.extend(extra_headers);
@@ -2343,10 +2347,10 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(result);
                             });
                         }
-                        SessionCommand::SuggestPrompt { model_override, respond_to } => {
+                        SessionCommand::SuggestPrompt { model, catalog_sampling, respond_to } => {
                             let s = session.clone();
                             tokio::task::spawn_local(async move {
-                                let result = s.handle_suggest_prompt(model_override.as_deref()).await;
+                                let result = s.handle_suggest_prompt(model, catalog_sampling).await;
                                 let _ = respond_to.send(result);
                             });
                         }

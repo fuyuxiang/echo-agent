@@ -99,6 +99,24 @@ pub struct AgentHandle {
     pub thread: Option<std::thread::JoinHandle<Result<()>>>,
 }
 
+async fn stop_gateway_before_flushing(
+    mut task: tokio::task::JoinHandle<()>,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            // Close inbound ACP admission even when a host operation still
+            // holds a cloned sender. Already dispatched handlers and reverse
+            // messages can continue while the session actors save and exit.
+            task.abort();
+            let _ = task.await;
+            Ok(())
+        }
+        result = &mut task => Err(anyhow!("ACP gateway exited unexpectedly: {result:?}")),
+    }
+}
+
 /// Accept only an absolute http(s) URL, mirroring `providers::usable_model_ids`.
 fn usable_base_url(value: &str) -> Option<String> {
     let trimmed = value.trim();
@@ -144,6 +162,7 @@ fn legacy_model_base_urls(cfg: &AgentConfig) -> Vec<&str> {
 /// an empty `RemoteSettings` so bootstrap treats remote config as already
 /// supplied and never opens the network path.
 pub fn spawn_agent_runtime() -> Result<AgentHandle> {
+    super::policy::install_model_dispatch_guard();
     crate::mcp::install_desktop_dispatch_guard();
     crate::sessions::clear_removed_models_before_runtime()
         .map_err(|error| anyhow!("migrate saved task models: {error}"))?;
@@ -308,22 +327,15 @@ pub fn spawn_agent_runtime() -> Result<AgentHandle> {
                 // including MCP authorization headers and private user messages.
                 let gw_rx = AcpGatewayReceiver::new(acp_agent.rx, agent_rc);
                 let gateway_task = tokio::task::spawn_local(gw_rx.run());
-                tokio::pin!(gateway_task);
-                tokio::task::yield_now().await;
 
                 // The gateway is the actual ACP event loop. Supervising it is
                 // essential: if it exits because the embedded agent panics or
                 // its channel closes, waiting only for the cancellation token
                 // would leave the desktop with a permanently dead sender that
                 // still appears initialized.
-                let (outcome, gateway_finished) = tokio::select! {
-                    _ = cancel_for_thread.cancelled() => (Ok(()), false),
-                    result = &mut gateway_task => {
-                        (Err(anyhow!("ACP gateway exited unexpectedly: {result:?}")), true)
-                    }
-                };
-                if gateway_finished {
-                    let _ = gateway_failure_tx.send(outcome.as_ref().err().map(ToString::to_string));
+                let outcome = stop_gateway_before_flushing(gateway_task, &cancel_for_thread).await;
+                if let Err(error) = &outcome {
+                    let _ = gateway_failure_tx.send(Some(error.to_string()));
                 }
                 // A gateway failure also needs a durable session barrier;
                 // its LocalSet can still contain healthy persistence actors.
@@ -338,10 +350,6 @@ pub fn spawn_agent_runtime() -> Result<AgentHandle> {
                             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                         }
                     }
-                }
-                if !gateway_finished {
-                    gateway_task.as_mut().abort();
-                    let _ = gateway_task.await;
                 }
                 *failure_for_thread.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                 let _ = shutdown_complete_tx.send(true);
@@ -1462,6 +1470,35 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn retirement_closes_the_gateway_before_waiting_for_dispatched_work() {
+        let cancel = CancellationToken::new();
+        let (host, mut inbound) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let stale_sender = host.clone();
+        let (started, dispatched) = tokio::sync::oneshot::channel();
+        let (release, persistence) = tokio::sync::oneshot::channel();
+        let gateway = tokio::spawn(async move {
+            inbound
+                .recv()
+                .await
+                .expect("request submitted before retirement");
+            let handler = tokio::spawn(async move { persistence.await });
+            started.send(handler).unwrap();
+            while inbound.recv().await.is_some() {}
+        });
+
+        host.send(()).unwrap();
+        let handler = dispatched.await.unwrap();
+        cancel.cancel();
+        stop_gateway_before_flushing(gateway, &cancel)
+            .await
+            .unwrap();
+        assert!(stale_sender.send(()).is_err());
+        assert!(!handler.is_finished());
+        release.send(()).unwrap();
+        handler.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn desktop_creation_requires_the_prepared_session_identity_in_the_ack() {
         let id = uuid::Uuid::now_v7().to_string();
         let other = uuid::Uuid::now_v7().to_string();
@@ -2443,6 +2480,226 @@ mod tests {
                 }
             }
         })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires isolated data and a synthetic loopback model; run pnpm test:runtime-smoke"]
+    async fn resident_runtime_enforces_model_policy_at_dispatch() {
+        use axum::{
+            extract::State, http::HeaderMap, response::Redirect, routing::post, Json, Router,
+        };
+        use echo_agent_tools::implementations::web_search::{
+            client::WebSearchClient, WebSearchConfig,
+        };
+        use serde_json::Value;
+
+        const BLOCKED_PROMPT: &str = "blocked-model-policy-fixture";
+        const BLOCKED_SEARCH: &str = "blocked-model-policy-search";
+        const PREDICTOR_ID: &str = "review/predict";
+        const PREDICTION: &str = "核对生成结果";
+        assert_eq!(
+            std::env::var("ECHO_AGENT_REVIEW_ISOLATED").as_deref(),
+            Ok("1")
+        );
+        let home = crate::paths::redirected_data_home().expect("isolated data home");
+        let config_path = home.join("config.toml");
+        let config = std::fs::read_to_string(&config_path).unwrap();
+        assert!(config.contains("synthetic-no-model-calls"));
+        assert!(config.contains("https://127.0.0.1:9/v1"));
+
+        async fn reply(
+            State(requests): State<Arc<Mutex<Vec<Value>>>>,
+            Json(body): Json<Value>,
+        ) -> impl axum::response::IntoResponse {
+            requests.lock().unwrap().push(body);
+            (
+                [("content-type", "text/event-stream")],
+                concat!(
+                    "data: {\"id\":\"policy-fixture\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"allowed model fixture\"},\"finish_reason\":null}]}\n\n",
+                    "data: {\"id\":\"policy-fixture\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                ),
+            )
+        }
+
+        async fn search(
+            State(requests): State<Arc<Mutex<Vec<Value>>>>,
+            Json(body): Json<Value>,
+        ) -> Redirect {
+            requests.lock().unwrap().push(body);
+            Redirect::temporary("/v1/chat/completions")
+        }
+
+        async fn predict(
+            State(requests): State<Arc<Mutex<Vec<Value>>>>,
+            headers: HeaderMap,
+            Json(body): Json<Value>,
+        ) -> impl axum::response::IntoResponse {
+            assert_eq!(headers["x-api-key"], "synthetic-prediction-key");
+            assert!(!headers.contains_key("authorization"));
+            assert_eq!(body["model"], "small-predictor");
+            assert!(body.to_string().contains("allowed-model-policy-fixture"));
+            requests.lock().unwrap().push(body);
+            (
+                [("content-type", "text/event-stream")],
+                concat!(
+                    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"pred_fixture\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"small-predictor\",\"stop_reason\":null,\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n",
+                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"核对生成结果\"}}\n\n",
+                    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
+                    "data: {\"type\":\"message_stop\"}\n\n"
+                ),
+            )
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let base_url = format!("http://{address}/v1");
+        let mut config = config.replace("https://127.0.0.1:9/v1", &base_url);
+        config.push_str(&format!(
+            r#"
+[model_providers.prediction]
+provider_kind = "custom"
+base_url = "http://{address}/prediction/v1"
+api_key = "synthetic-prediction-key"
+api_backend = "messages"
+auth_scheme = "x_api_key"
+[model."{PREDICTOR_ID}"]
+model = "small-predictor"
+model_provider = "prediction"
+max_completion_tokens = 1024
+"#
+        ));
+        crate::paths::write_private_file(&config_path, config.as_bytes()).unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/v1/chat/completions", post(reply))
+            .route("/v1/responses", post(search))
+            .route("/prediction/v1/messages", post(predict))
+            .with_state(Arc::clone(&requests));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let policy = home.join("echoagent-policy.json");
+        let save_whitelist = |models: &[&str]| {
+            let policy_body = serde_json::json!({
+                "rules": [{ "type": "model-whitelist", "value": models }]
+            });
+            crate::paths::write_private_file(&policy, policy_body.to_string().as_bytes()).unwrap();
+        };
+        save_whitelist(&["review/mock", PREDICTOR_ID]);
+
+        let workspace = tempfile::tempdir().unwrap();
+        let handle = tokio::task::spawn_blocking(spawn_agent_runtime)
+            .await
+            .unwrap()
+            .unwrap();
+        let receiver = receive_no_model_notifications(handle.rx);
+        let init = initialize(&handle.tx).await.unwrap();
+        assert_eq!(init.default_model_id.as_deref(), Some("review/mock"));
+        let session_id = new_session_with_options(&handle.tx, workspace.path(), None, None, None)
+            .await
+            .unwrap();
+        let send = |text| {
+            let request =
+                prepare_mode_prompt(&session_id, text, &[], None, None, false, Some("ask"))
+                    .unwrap();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(25),
+                enqueue_prepared_prompt(&handle.tx, request).unwrap(),
+            )
+        };
+        let allowed = send("allowed-model-policy-fixture").await.unwrap().unwrap();
+        assert_eq!(allowed.stop_reason, acp::StopReason::EndTurn);
+        assert!(requests.lock().unwrap().iter().any(|body| {
+            body["model"] == "mock" && body.to_string().contains("allowed-model-policy-fixture")
+        }));
+        let suggestion = suggest_prompt(&handle.tx, &session_id, 7, Some(PREDICTOR_ID))
+            .await
+            .unwrap();
+        assert_eq!(suggestion.generation, 7);
+        assert_eq!(suggestion.suggestion.as_deref(), Some(PREDICTION));
+        save_whitelist(&["review/mock"]);
+        let blocked_suggestion = suggest_prompt(&handle.tx, &session_id, 8, Some(PREDICTOR_ID))
+            .await
+            .unwrap();
+        assert_eq!(blocked_suggestion.generation, 8);
+        assert!(blocked_suggestion.suggestion.is_none());
+        assert_eq!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|body| body["model"] == "small-predictor")
+                .count(),
+            1,
+        );
+        let web_search = WebSearchClient::new(
+            &WebSearchConfig::Enabled {
+                api_key: "synthetic-no-model-calls".into(),
+                base_url,
+                model: "mock".into(),
+                catalog_model_id: Some("review/mock".into()),
+                extra_headers: Default::default(),
+                alpha_test_key: None,
+                allowed_domains: None,
+                excluded_domains: None,
+            },
+            None,
+        )
+        .unwrap();
+        let redirect = web_search
+            .search("allowed-model-policy-search", None)
+            .await
+            .unwrap_err();
+        assert!(redirect.to_string().contains("307"), "{redirect}");
+        assert_eq!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|body| {
+                    body["model"] == "mock" && body["input"] == "allowed-model-policy-search"
+                })
+                .count(),
+            1,
+            "web search must reach only its resolved route"
+        );
+
+        save_whitelist(&[]);
+        let error = send(BLOCKED_PROMPT).await.unwrap().unwrap_err();
+        assert!(
+            error.to_string().contains("模型请求未通过当前使用策略")
+                && error.to_string().contains("消息尚未发送"),
+            "{error:#}"
+        );
+        let search_error = web_search
+            .search_with_titles(BLOCKED_SEARCH, None)
+            .await
+            .unwrap_err();
+        assert!(
+            search_error
+                .to_string()
+                .contains("模型请求未通过当前使用策略"),
+            "{search_error}"
+        );
+        assert!(requests.lock().unwrap().iter().all(|body| {
+            let body = body.to_string();
+            !body.contains(BLOCKED_PROMPT) && !body.contains(BLOCKED_SEARCH)
+        }));
+        save_whitelist(&["review/mock"]);
+        let restored = send("same-resident-model-restored").await.unwrap().unwrap();
+        assert_eq!(restored.stop_reason, acp::StopReason::EndTurn);
+        assert!(requests.lock().unwrap().iter().any(|body| {
+            body["model"] == "mock" && body.to_string().contains("same-resident-model-restored")
+        }));
+
+        handle.cancel.cancel();
+        tokio::task::spawn_blocking(move || handle.thread.unwrap().join().unwrap().unwrap())
+            .await
+            .unwrap();
+        receiver.abort();
+        server.abort();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

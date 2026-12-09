@@ -552,6 +552,7 @@ mod tests {
                 api_key: "test-key".to_string(),
                 base_url: "https://api.echo-agent.invalid/v1".to_string(),
                 model: "echo-agent-4".to_string(),
+                catalog_model_id: None,
                 extra_headers: Default::default(),
                 alpha_test_key: None,
                 allowed_domains: None,

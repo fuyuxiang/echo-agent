@@ -1,6 +1,6 @@
 //! Authoritative local policy store and backend enforcement gates.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -159,18 +159,73 @@ fn value(rule_type: &str) -> Result<Option<Value>, String> {
 }
 
 pub fn require_model(model_id: &str) -> Result<(), String> {
-    let Some(models) = value("model-whitelist")?.and_then(|v| v.as_array().cloned()) else {
+    require_model_identity(Some(model_id))
+}
+
+pub(crate) fn require_model_identity(model_id: Option<&str>) -> Result<(), String> {
+    require_model_identity_at(&policy_path(), model_id)
+}
+
+pub(crate) type ModelWhitelist = Option<BTreeSet<String>>;
+
+pub(crate) fn model_whitelist() -> Result<ModelWhitelist, String> {
+    model_whitelist_at(&policy_path())
+}
+
+fn model_whitelist_at(path: &Path) -> Result<ModelWhitelist, String> {
+    Ok(model_whitelist_from(&read_policy_at(path)?))
+}
+
+fn model_whitelist_from(policy: &PolicySet) -> ModelWhitelist {
+    let value = policy
+        .rules
+        .iter()
+        .find(|rule| rule.rule_type == "model-whitelist")?;
+    Some(
+        value
+            .value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+fn require_model_identity_at(path: &Path, model_id: Option<&str>) -> Result<(), String> {
+    require_model_in_whitelist(&model_whitelist_at(path)?, model_id)
+}
+
+pub(crate) fn require_model_in_whitelist(
+    whitelist: &ModelWhitelist,
+    model_id: Option<&str>,
+) -> Result<(), String> {
+    let Some(models) = whitelist else {
         return Ok(());
     };
-    if model_allowed(&models, model_id) {
+    let model_id = model_id.ok_or("当前模型的目录身份无法核对，策略拒绝发送请求")?;
+    if models.contains(model_id) {
         Ok(())
     } else {
-        Err(format!("策略禁止使用模型 {model_id}"))
+        Err(format!(
+            "使用策略禁止使用模型“{model_id}”，请选择允许的模型后重试。"
+        ))
     }
 }
 
-fn model_allowed(models: &[Value], model_id: &str) -> bool {
-    models.iter().any(|value| value.as_str() == Some(model_id))
+pub(super) fn install_model_dispatch_guard() {
+    echo_agent_sampler::install_model_dispatch_guard(check_model_dispatch);
+    echo_agent_tools::implementations::web_search::client::install_model_dispatch_guard(
+        check_model_dispatch,
+    );
+}
+
+fn check_model_dispatch(identity: Option<&str>) -> Result<(), &'static str> {
+    require_model_identity(identity).map_err(|error| {
+        tracing::warn!(%error, "model request rejected by desktop policy");
+        "模型请求未通过当前使用策略，请核对模型及白名单"
+    })
 }
 
 pub fn require_skill_upload() -> Result<(), String> {
@@ -227,6 +282,7 @@ pub async fn policy_save(
         .await;
     let previous_locked_mode = locked_permission_mode();
     let previous_effective_mode = crate::harness::permission_config::read_permission_mode();
+    let previous_models = model_whitelist();
     let saved = write_policy_at(&policy_path(), normalize_local_policy(policy))?;
     let current_locked_mode = locked_permission_mode();
     let current_effective_mode = crate::harness::permission_config::read_permission_mode();
@@ -253,6 +309,9 @@ pub async fn policy_save(
             "agent://permission-mode",
             crate::harness::permission_config::permission_mode_status(agent_running, None),
         );
+    }
+    if previous_models != Ok(model_whitelist_from(&saved)) {
+        let _ = app.emit("agent://models-update", ());
     }
     Ok(saved)
 }
@@ -419,6 +478,42 @@ mod tests {
 
     #[test]
     fn explicit_empty_model_whitelist_denies_every_model() {
-        assert!(!model_allowed(&[], "model-a"));
+        assert!(require_model_in_whitelist(&Some(BTreeSet::new()), Some("model-a")).is_err());
+    }
+
+    #[test]
+    fn model_dispatch_reads_the_effective_policy_on_every_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.json");
+        assert!(require_model_identity_at(&path, None).is_ok());
+        assert!(require_model_identity_at(&path, Some("catalog/alpha")).is_ok());
+
+        std::fs::write(
+            &path,
+            r#"{"rules":[
+                {"type":"model-whitelist","priority":10,"source":"operator","value":["catalog/alpha"]},
+                {"type":"model-whitelist","priority":0,"source":"local-user","value":["catalog/beta"]}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(require_model_identity_at(&path, Some("catalog/alpha")).is_ok());
+        assert!(require_model_identity_at(&path, Some("catalog/beta")).is_err());
+        assert!(require_model_identity_at(&path, Some("alpha")).is_err());
+        assert!(require_model_identity_at(&path, None).is_err());
+
+        std::fs::write(
+            &path,
+            r#"{"rules":[{"type":"model-whitelist","value":[]}]}"#,
+        )
+        .unwrap();
+        assert!(require_model_identity_at(&path, Some("catalog/alpha")).is_err());
+
+        std::fs::write(&path, "{broken").unwrap();
+        assert!(require_model_identity_at(&path, Some("catalog/alpha")).is_err());
+        assert!(require_model_identity_at(&path, None).is_err());
+
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(model_whitelist_at(&path), Ok(None));
+        assert!(require_model_identity_at(&path, Some("catalog/alpha")).is_ok());
     }
 }

@@ -62,7 +62,7 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
   const reloadGenerationRef = useRef(0);
   const pendingModelFocus = useRef(initialModelId);
   const [loadError, setLoadError] = useState("");
-  const [readiness, setReadiness] = useState<{ ready: boolean; reason?: string } | null>(null);
+  const [readiness, setReadiness] = useState<{ ready: boolean; reason?: string; allowedModels?: Set<string> } | null>(null);
   const defaultModelFieldId = useId();
   const [savingDefault, setSavingDefault] = useState(false);
   const [defaultModel, setDefaultModel] = useState<{ saved: string; effective?: string } | null>(null);
@@ -114,7 +114,7 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
       setCatalog(nextCatalog);
       setDefaultModel(defaults ? { saved: defaults.defaultModel.trim(), effective: auth.defaultModelId } : null);
       setLoadError("");
-      setReadiness({ ready: auth.ready, reason: auth.reason });
+      setReadiness({ ready: auth.ready, reason: auth.reason, allowedModels: auth.modelPolicyRestricted ? new Set(auth.runtimeModels) : undefined });
       return null;
     } catch (error) {
       if (generation !== reloadGenerationRef.current) return null;
@@ -286,12 +286,16 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
     const matches = models.filter(model => [modelName(model), modelRemoteId(model)].some(value => value.toLowerCase().includes(search)));
     return matches.length ? [{ provider, models: matches }] : [];
   });
+  const canChooseDefault = (model: ModelEntry) => !readiness?.allowedModels || readiness.allowedModels.has(model.modelId);
   const defaultGroups = [...personalProviders, ...organizationProviders]
     .filter(provider => provider.credentialConfigured !== false && !(provider.source === "organization" && organizationExpired))
-    .filter(provider => modelsByService.has(provider.id));
+    .flatMap(provider => {
+      const models = modelsByService.get(provider.id)?.filter(canChooseDefault);
+      return models?.length ? [{ provider, models }] : [];
+    });
   const hasDefaultChoices = !loading && !loadError && Boolean(defaultModel && catalog.models.length);
-  const unavailableDefault = Boolean(defaultModel?.saved && !defaultGroups.some(provider =>
-    modelsByService.get(provider.id)?.some(model => model.modelId === defaultModel.saved)));
+  const unavailableDefault = Boolean(defaultModel?.saved && !defaultGroups.some(group =>
+    group.models.some(model => model.modelId === defaultModel.saved)));
   const defaultUnavailable = Boolean(defaultModel?.saved && (unavailableDefault ||
     (defaultModel.effective && defaultModel.effective !== defaultModel.saved)));
   const effectiveCopy = defaultUnavailable
@@ -300,7 +304,7 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
 
   const renderProvider = ({ provider, models }: typeof visibleGroups[number]) => <ProviderCard key={provider.id} provider={provider}
     models={models} tests={modelTests} busy={busy} organizationExpired={organizationExpired} registerRow={registerRow}
-    onTest={model => void testModel(provider, model)} onEditModel={model => setModelEditor({ provider, model })}
+    onTest={model => void testModel(model)} onEditModel={model => setModelEditor({ provider, model })}
     onDeleteModel={handleDeleteModel} />;
 
   return <section className="model-connections" data-setting-id="model-settings" aria-label={!loading && !loadError ? "模型目录" : undefined}>
@@ -325,12 +329,12 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
           value={defaultModel.saved} aria-busy={savingDefault} disabled={busy} onChange={event => {
             const id = event.target.value;
             const model = catalog.models.find(item => item.modelId === id);
-            if (!id || model) void changeDefault(model);
+            if (!id || (model && canChooseDefault(model))) void changeDefault(model);
           }}>
             <option value="">自动选择</option>
             {unavailableDefault && <option value={defaultModel.saved} disabled>{savedDefault ? modelName(savedDefault) : defaultModel.saved}（当前不可选）</option>}
-            {defaultGroups.map(provider => <optgroup key={provider.id} label={providerDisplayName(provider)}>
-              {modelsByService.get(provider.id)?.map(model => <option key={model.modelId} value={model.modelId}>{modelName(model)}</option>)}
+            {defaultGroups.map(({ provider, models }) => <optgroup key={provider.id} label={providerDisplayName(provider)}>
+              {models.map(model => <option key={model.modelId} value={model.modelId}>{modelName(model)}</option>)}
             </optgroup>)}
           </Select>}
         {!loading && !loadError && catalog.models.length > 0 && !defaultModel && <Button size="compact" disabled={busy} onClick={() => void reload(true)}>重试读取</Button>}

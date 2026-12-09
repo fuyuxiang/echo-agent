@@ -69,7 +69,8 @@ const advancedSettingsReview = advancedSettingsNativeReview(query);
 const securitySettingsReview = securitySettingsNativeReview(query);
 const recoveryReview = { permissionResolutions: 0, modeChanges: 0 };
 Object.assign(window, { recoveryReview });
-const modelTestCalls: { providerId: string; modelId: string }[] = [];
+const modelTestCalls: string[] = [];
+const draftModelTestCalls: string[] = [];
 Object.assign(window, { modelTestCalls });
 if (query.get("surface") === "update") useUpdateStore.setState({ status: "error", error: "暂时无法检查更新，请保留现有工作并稍后重试。" });
 if (query.get("surface") === "runtime") query.set("executionView", "runtime");
@@ -639,11 +640,15 @@ Object.assign(window, {
           return Array.from({ length: 36 }, (_, index) => ({ id: `review-model-${index + 1}`, ownedBy: "隔离供应商 · 无真实模型请求" }));
         }
         case "providers_save_connection": throw new Error("隔离验证：保存失败，未写入原生配置");
-        case "providers_test_model_connection": {
+        case "providers_test_model_connection":
+        case "providers_test_saved_model_connection": {
           if (!query.has("modelTesting")) throw new Error("隔离验证不调用真实模型");
-          modelTestCalls.push({ providerId: args.provider.id, modelId: args.modelId });
+          const saved = command === "providers_test_saved_model_connection";
+          const calls = saved ? modelTestCalls : draftModelTestCalls;
+          const retryModelId = saved ? "test-personal/b" : "personal-b";
+          calls.push(args.modelId);
           await new Promise(resolve => setTimeout(resolve, 1200));
-          if (args.modelId === "personal-b" && modelTestCalls.filter(call => call.modelId === "personal-b").length === 1) {
+          if (args.modelId === retryModelId && calls.filter(id => id === retryModelId).length === 1) {
             throw new Error("模型接口返回 429：请求过于频繁，请稍后重试。隔离验证不会请求真实服务。");
           }
           return;

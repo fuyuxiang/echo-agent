@@ -898,12 +898,14 @@ pub enum SessionCommand {
     ///
     /// Fired by the client after a turn completes. The session builds a
     /// compact text-only transcript of the recent conversation, makes one
-    /// tool-free model call (default `echo-agent-build-0.1` when available via
-    /// `model_override`, else the session model), sanitizes the output, and
+    /// tool-free call to the selected prediction model, sanitizes the output, and
     /// returns the predicted prompt via `respond_to`. Best-effort: any
     /// failure returns `None`.
     SuggestPrompt {
-        model_override: Option<String>,
+        model: String,
+        /// Desktop resolves its configured route and credentials before admission.
+        /// Other clients retain the session proxy's routing-slug override.
+        catalog_sampling: Option<Box<echo_agent_sampler::SamplerConfig>>,
         respond_to: oneshot::Sender<Option<String>>,
     },
     /// Rewrite a raw memory note into well-structured markdown via a one-shot

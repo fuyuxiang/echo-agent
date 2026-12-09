@@ -2291,6 +2291,7 @@ async fn retry_after_lost_ack_converges_memory_and_disk_to_authoritative_item() 
     let chat = echo_agent_chat_state::ChatStateActor::spawn(
         vec![],
         echo_agent_sampling_types::SamplingConfig {
+            model_identity: None,
             base_url: String::new(),
             model: String::new(),
             max_completion_tokens: None,

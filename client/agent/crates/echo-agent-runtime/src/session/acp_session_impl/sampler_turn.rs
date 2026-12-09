@@ -448,6 +448,7 @@ impl SessionActor {
             .unwrap_or_else(|| echo_agent_sampling_types::SamplingConfig {
                 base_url: String::new(),
                 model: String::new(),
+                model_identity: None,
                 max_completion_tokens: None,
                 temperature: None,
                 top_p: None,
@@ -517,6 +518,7 @@ impl SessionActor {
             api_key,
             base_url: cfg.base_url,
             model: cfg.model,
+            model_identity: cfg.model_identity,
             max_completion_tokens: cfg.max_completion_tokens,
             temperature: cfg.temperature,
             top_p: cfg.top_p,
@@ -770,6 +772,7 @@ impl SessionActor {
             .map_err(|e| self.to_acp_error(e))?;
         Ok(sampling_client)
     }
+
     /// Refresh auth and push a fresh `SamplerConfig` before each turn.
     pub(crate) async fn prepare_sampler_for_turn(&self) {
         self.refresh_token_if_expired().await;
@@ -1263,23 +1266,31 @@ impl SessionActor {
         mut request: ConversationRequest,
         buffer_memory_lookup: bool,
     ) -> Result<SamplerTurnOutcome, echo_agent_sampler::SamplingErrorInfo> {
-        struct DrainBarrier<'a>(&'a parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
+        struct DrainBarrier<'a> {
+            drain: &'a parking_lot::Mutex<Option<TurnStreamDrain>>,
+            request_id: &'a echo_agent_sampler::RequestId,
+        }
         impl Drop for DrainBarrier<'_> {
             fn drop(&mut self) {
-                self.0.lock().take();
+                self.drain
+                    .lock()
+                    .take_if(|pending| pending.request_id == *self.request_id);
             }
         }
-        let (_barrier, stream_drained_rx) = {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            *self.turn_stream_drained.lock() = Some(tx);
-            (DrainBarrier(&self.turn_stream_drained), rx)
-        };
         let request_id = if buffer_memory_lookup {
             super::scoped_memory_lookup::request_id()
         } else {
             echo_agent_sampler::RequestId::random()
         };
-        let request_id_str = request_id.as_str().to_string();
+        let (completed, stream_drained_rx) = tokio::sync::oneshot::channel();
+        *self.turn_stream_drained.lock() = Some(TurnStreamDrain {
+            request_id: request_id.clone(),
+            completed,
+        });
+        let _barrier = DrainBarrier {
+            drain: &self.turn_stream_drained,
+            request_id: &request_id,
+        };
         if request.preflight.is_none() && let Some(storage) = self.memory.storage() {
             request.preflight = Some(Arc::new(
                 crate::session::memory_state::MemoryRequestPolicy {
@@ -1291,7 +1302,7 @@ impl SessionActor {
         let submit_outcome = {
             let _permit = acquire_subagent_sampling_permit(&self.sampling_gate).await;
             self.sampler_handle
-                .submit_and_collect(request_id, request)
+                .submit_and_collect(request_id.clone(), request)
                 .await
         };
         match submit_outcome {
@@ -1300,7 +1311,7 @@ impl SessionActor {
                 // successful compactions in a long document task.
                 self.reset_context_recovery().await;
                 let span = tracing::Span::current();
-                span.record("request_id", request_id_str.as_str());
+                span.record("request_id", request_id.as_str());
                 if let Some(ttft) = metrics.time_to_first_token_ms {
                     span.record("ttft_ms", ttft as i64);
                 }

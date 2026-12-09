@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
-use tauri::State;
+use tauri::{AppHandle, State};
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 static WRITES: Mutex<()> = Mutex::new(());
@@ -228,18 +228,71 @@ fn recover_staged_entry(home: &Path, session: &str, entry: &mut SessionExport) -
     if !staged_receipt_matches(&entry.receipt) {
         return false;
     }
-    if entry.receipt.editable_source_warning.is_some()
-        && crate::document_workspace::read_record_at(home, session, Path::new(&entry.receipt.path))
-            .ok()
-            .flatten()
-            .is_some_and(|draft| draft.file_sha256 == entry.receipt.sha256)
-    {
-        entry.receipt.editable_source_warning = None;
+    if entry.receipt.format == "docx" {
+        let path = Path::new(&entry.receipt.path);
+        let draft = match crate::document_workspace::read_record_at(home, session, path) {
+            Ok(draft) => draft,
+            Err(error) => {
+                tracing::warn!(%error, "cannot verify editable source of staged Word receipt");
+                None
+            }
+        };
+        if let Some(draft) = draft {
+            match crate::document_store::verify_pending_revision_receipt(
+                home,
+                &draft,
+                path,
+                &entry.receipt.sha256,
+                entry.receipt.byte_size,
+            ) {
+                Ok(true) => {}
+                Ok(false) => return false,
+                Err(error) => {
+                    tracing::warn!(%error, "staged Word receipt still awaits verified publication");
+                    return false;
+                }
+            }
+            if draft.file_sha256 == entry.receipt.sha256 {
+                entry.receipt.editable_source_warning = None;
+            }
+        }
     }
     entry.pending = false;
     true
 }
 
+/// Promote only the same staged receipt while its caller holds the document
+/// lock. If deletion or newer publication replaced it, preserve the ledger.
+pub(super) fn promote_reconciled_word_export(
+    home: &Path,
+    session: &str,
+    receipt: &DocumentExportReceipt,
+) -> Result<(), String> {
+    let _guard = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
+    let mut entries = read_at(home, session)?;
+    let target = receipt_path(&receipt.path);
+    let Some(index) = entries
+        .iter()
+        .rposition(|entry| receipt_path(&entry.receipt.path) == target)
+    else {
+        return Ok(());
+    };
+    let entry = &entries[index];
+    if !entry.pending
+        || entry.receipt.sha256 != receipt.sha256
+        || entry.receipt.byte_size != receipt.byte_size
+        || entry.receipt.format != "docx"
+    {
+        return Ok(());
+    }
+    let mut entry = entries.remove(index);
+    entry.pending = false;
+    entry.receipt.editable_source_warning = None;
+    entries.retain(|previous| receipt_path(&previous.receipt.path) != target);
+    entries.push(entry);
+    let bytes = serde_json::to_vec(&entries).map_err(|error| error.to_string())?;
+    crate::paths::write_private_file(&store_path(home, session)?, &bytes)
+}
 fn published_entries(
     home: &Path,
     session: &str,
@@ -317,19 +370,94 @@ pub async fn session_exports_catalog() -> Result<Vec<CatalogExport>, String> {
 /// the native export ledger. Renderer paths and cached catalog rows grant nothing.
 #[tauri::command]
 pub async fn session_export_authorize(
+    app: AppHandle,
     access: State<'_, crate::shell_fs::FilesystemAccess>,
     session_id: String,
     path: String,
     sha256: String,
 ) -> Result<(), String> {
     let home = crate::paths::echo_agent_home_dir();
-    let receipt = tauri::async_runtime::spawn_blocking(move || {
-        verified_receipt_at(&home, &session_id, &path, &sha256)
+    let owner = session_id.clone();
+    let lookup_path = path.clone();
+    let lookup_sha = sha256.clone();
+    let lookup_home = home.clone();
+    let (receipt, recover, pending) = tauri::async_runtime::spawn_blocking(move || {
+        let entry = receipt_for_open_at(&lookup_home, &owner, &lookup_path, &lookup_sha)?;
+        if !entry.pending
+            && entry.receipt.format == "docx"
+            && matches!(std::fs::symlink_metadata(&entry.receipt.path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Ok((entry.receipt, true, false));
+        }
+        verify_receipt(entry.receipt).map(|receipt| (receipt, false, entry.pending))
     })
     .await
-    .map_err(|error| format!("无法核验导出文件：{error}"))??;
+    .map_err(|error| format!("无法读取导出回执：{error}"))??;
+    // This is the first IPC on the normal artifact preview path. Resolve
+    // interrupted Word publication before requiring the old file to exist.
+    // The receipt lock was released; recovery may acquire the document lock.
+    let receipt = if recover {
+        crate::document_workspace::recover_word_original(
+            &app,
+            &session_id,
+            Path::new(&receipt.path),
+            Some(&receipt.sha256),
+        )
+        .await?;
+        let owner = session_id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            verified_receipt_at(&home, &owner, &path, &sha256)
+        })
+        .await
+        .map_err(|error| format!("无法核验导出文件：{error}"))??
+    } else {
+        receipt
+    };
+    if pending && receipt.format == "docx" {
+        let canonical = Path::new(&receipt.path)
+            .canonicalize()
+            .map_err(|error| format!("无法确认导出文件：{error}"))?;
+        if dunce::simplified(&canonical) != receipt_path(&receipt.path) {
+            return Err("导出文件所在位置已变化，原成果记录已保留".into());
+        }
+        crate::document_workspace::reconcile_pending_word_artifact(
+            &app,
+            &session_id,
+            &canonical,
+            &receipt,
+        )
+        .await?;
+    }
     access.authorize_file(Path::new(&receipt.path))?;
     Ok(())
+}
+
+fn receipt_for_open_at(
+    home: &Path,
+    session: &str,
+    path: &str,
+    sha256: &str,
+) -> Result<SessionExport, String> {
+    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("导出回执无效，请重新打开原会话".into());
+    }
+    let _guard = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
+    read_at(home, session)?
+        .into_iter()
+        .rev()
+        .find(|entry| {
+            receipt_path(&entry.receipt.path) == receipt_path(path)
+                && entry.receipt.sha256 == sha256
+        })
+        .ok_or_else(|| "未找到此会话的导出回执，请重新打开原会话".into())
+}
+
+fn verify_receipt(receipt: DocumentExportReceipt) -> Result<DocumentExportReceipt, String> {
+    if !staged_receipt_matches(&receipt) {
+        return Err("导出文件已移动、删除或内容已变化。原成果记录已保留；请重新导出，或通过文件选择器重新选择当前文件".into());
+    }
+    Ok(receipt)
 }
 
 fn verified_receipt_at(
@@ -338,22 +466,7 @@ fn verified_receipt_at(
     path: &str,
     sha256: &str,
 ) -> Result<DocumentExportReceipt, String> {
-    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("导出回执无效，请重新打开原会话".into());
-    }
-    let _guard = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
-    let entry = read_at(home, session)?
-        .into_iter()
-        .rev()
-        .find(|entry| {
-            receipt_path(&entry.receipt.path) == receipt_path(path)
-                && entry.receipt.sha256 == sha256
-        })
-        .ok_or("未找到此会话的导出回执，请重新打开原会话")?;
-    if !staged_receipt_matches(&entry.receipt) {
-        return Err("导出文件已移动、删除或内容已变化。原成果记录已保留；请重新导出，或通过文件选择器重新选择当前文件".into());
-    }
-    Ok(entry.receipt)
+    verify_receipt(receipt_for_open_at(home, session, path, sha256)?.receipt)
 }
 
 pub(crate) fn has_export_path(session: &str, path: &Path) -> Result<bool, String> {
@@ -392,6 +505,41 @@ pub(crate) fn forget_session(session: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn word_promotion_preserves_newer_stages_and_never_recreates_a_deleted_ledger() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("Word.docx").to_string_lossy().into_owned();
+        let receipt = |hex: char| DocumentExportReceipt {
+            path: path.clone(),
+            format: "docx".into(),
+            byte_size: 20,
+            sha256: hex.to_string().repeat(64),
+            editable_source_warning: None,
+        };
+        let original = receipt('a');
+        let earlier = receipt('b');
+        let newer = receipt('c');
+        record_at(home.path(), "s", original.clone(), "draft", false).unwrap();
+        record_at(home.path(), "s", earlier.clone(), "draft", true).unwrap();
+        record_at(home.path(), "s", newer.clone(), "draft", true).unwrap();
+        promote_reconciled_word_export(home.path(), "s", &earlier).unwrap();
+        let entries = read_at(home.path(), "s").unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(!entries[0].pending);
+        assert_eq!(entries[0].receipt.sha256, original.sha256);
+        assert!(entries[1].pending);
+        assert_eq!(entries[1].receipt.sha256, newer.sha256);
+
+        promote_reconciled_word_export(home.path(), "s", &newer).unwrap();
+        let entries = read_at(home.path(), "s").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(!entries[0].pending);
+        assert_eq!(entries[0].receipt.sha256, newer.sha256);
+        std::fs::remove_file(store_path(home.path(), "s").unwrap()).unwrap();
+        promote_reconciled_word_export(home.path(), "s", &newer).unwrap();
+        assert!(read_at(home.path(), "s").unwrap().is_empty());
+    }
+
     #[test]
     fn only_published_receipts_identify_missing_exports_for_the_same_session() {
         use crate::document_store::{self, EditableDocument};

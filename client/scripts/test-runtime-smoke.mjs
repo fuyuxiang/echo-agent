@@ -29,7 +29,7 @@ const retiredSelection = '[models]\ndefault = "echoagent-ojlab/Echo Reed"\nallow
   + '[model_providers.echoagent-ojlab]\nbase_url = "http://removed.invalid/v1"\nechoagent_managed_by = "builtin"\n'
   + ["Echo Brook", "Echo Cedar", "Echo Grove", "Echo Reed", "Echo Willow", "chat-xc", "chat-glm", "chat-qwen"]
     .map(id => `[model.${JSON.stringify(`echoagent-ojlab/${id}`)}]\nmodel = ${JSON.stringify(id)}\nmodel_provider = "echoagent-ojlab"\n`).join('');
-for (const { name, selection, scenario, storage = '' } of [
+for (const { name, selection, scenario, storage = '', loopbackHttp = false } of [
   { name: runtimeSmoke, selection: '[models]\ndefault = "review/mock"', scenario: "explicit personal model" },
   { name: runtimeSmoke, selection: "", scenario: "Auto without a saved preference" },
   { name: runtimeSmoke, selection: '[models]\ndefault = "  "', scenario: "Auto with a blank preference" },
@@ -43,6 +43,7 @@ for (const { name, selection, scenario, storage = '' } of [
   { name: "harness::skills::runtime_tests::resident_skill_reload_smoke", selection: '[models]\ndefault = "review/mock"', scenario: "resident skill reload" },
   { name: "mcp::tests::global_toggle_applies_to_loaded_sessions_new_sessions_and_agent_pool", selection: '[models]\ndefault = "review/mock"', scenario: "durable MCP disable, restore and deletion across live sessions and agent pool" },
   { name: "providers::tests::unsaved_provider_probes_never_send_an_inherited_key_to_another_origin", selection: '[models]\ndefault = "review/mock"', scenario: "provider probes with distinct loopback origins" },
+  { name: "harness::agent_runtime::tests::resident_runtime_enforces_model_policy_at_dispatch", selection: "", scenario: "live model policy for a resident default-model session", loopbackHttp: true },
 ]) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "echo-runtime-smoke-")));
   mkdirSync(join(home, "compat-home"));
@@ -66,7 +67,7 @@ enabled = false
 [features]
 remote_fetch = false
 `);
-  const env = { ...clean, ECHO_AGENT_HOME: home };
+  const env = { ...clean, ECHO_AGENT_HOME: home, ...(loopbackHttp ? { ECHO_AGENT_ALLOW_INSECURE_LOOPBACK_HTTP: "1" } : {}) };
   const args = ["--ignored", "--exact", name];
   const listed = spawnSync(executable, [...args, "--list"], { cwd, env, encoding: "utf8", timeout: 120_000 });
   const found = listed.stdout?.includes(`${name}: test`);
@@ -76,7 +77,7 @@ remote_fetch = false
   }
   assert.equal(listed.status, 0, listed.error?.message || listed.stderr);
   assert.ok(found, `Refuse zero-test success: ${name}`);
-  console.log(`Isolated no-model Runtime acceptance: ${scenario}; ${name}; data=${home}`);
+  console.log(`Isolated Runtime acceptance: ${scenario}; ${name}; data=${home}`);
   const status = await runNativeTestProcess(executable, [...args, "--nocapture", "--test-threads=1"], { cwd, env, timeout: 180_000 });
   if (status !== 0) { process.exitCode = status; break; }
   assert.doesNotMatch(readFileSync(join(home, "config.toml"), "utf8"), /echoagent-ojlab/, "Retired models must not be reinstalled after startup");
