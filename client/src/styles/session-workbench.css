@@ -130,6 +130,7 @@
 .session-header__artifact-toggle { position:relative; }
 .session-header__artifact-count { position:absolute; inset-block-end:0; inset-inline-end:0; min-width:13px; padding:0 2px; border-radius:6px; border:1px solid var(--echo-surface-canvas); background:var(--echo-bg-tertiary); color:var(--echo-text-strong); font-size:9px; font-variant-numeric:tabular-nums; line-height:11px; text-align:center; pointer-events:none; }
 .session-artifacts-menu { width:min(340px, calc(100vw - 16px)); }
+.session-artifacts-menu__empty { color:var(--echo-text-medium); cursor:default; }
 .session-artifacts-menu__name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .session-task-progress { display:flex; flex:none; flex-direction:column; max-height:min(42%, 370px); min-height:0; border-bottom:1px solid var(--echo-border-weak); background:var(--echo-bg-primary); }
 .session-task-progress[hidden] { display:none; }

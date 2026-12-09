@@ -42,7 +42,7 @@ function Review() {
       <button className="review-button" onClick={() => setState("decision")}>等待用户确认</button>
       <button className="review-button" onClick={() => setState("error")}>模拟错误</button>
     </section>
-    <section><h2>模型标识</h2><ModelSelector modelId={model} models={models} onModelChange={setModel} ariaLabel="任务模型" /></section>
+    <section><h2>模型选择</h2><ModelSelector modelId={model} models={models} onModelChange={setModel} ariaLabel="任务模型" /></section>
     <section><h2>Windows 托盘 · 原图缩小</h2>{["light", "dark"].map(background =>
       <div key={background} className={`tray-preview tray-preview--${background}`}>{[16, 20, 24, 32, 64].map(size =>
         <figure key={size}><img src={windowsTray} width={size} height={size} alt="" /><figcaption>{size}px</figcaption></figure>)}</div>)}</section>

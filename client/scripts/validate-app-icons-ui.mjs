@@ -35,12 +35,14 @@ try {
     assert.equal(await indicator.evaluate(el => getComputedStyle(el).animationPlayState), "running");
     assert.equal(await indicator.evaluate(el => getComputedStyle(el).animationName), "processStatusPulse");
     const trigger = page.getByRole("button", { name: "任务模型：工作模型", exact: true });
-    assert.equal(await trigger.locator(".model-identity").count(), 1);
+    assert.equal(await trigger.locator(".model-identity").count(), 0);
+    assert.ok(await trigger.locator(".model-selector__arrow").isVisible());
     assert.equal(await trigger.locator(".waiting-indicator").count(), 0);
     await trigger.click();
     const option = page.getByRole("option", { name: /工作模型/ });
-    assert.equal(await option.locator(".model-identity").count(), 1);
-    assert.equal(await option.locator(".waiting-indicator").count(), 0, "Model identity must stay still");
+    assert.equal(await page.getByRole("listbox", { name: "任务模型" }).locator(".model-identity").count(), 0);
+    assert.ok(await option.locator(".model-selector__check").isVisible());
+    assert.equal(await option.locator(".waiting-indicator").count(), 0);
     await page.getByRole("dialog", { name: "任务模型", exact: true }).screenshot({ path: join(output, `model-menu-${theme}-${scale}x.png`) });
     await page.keyboard.press("Escape");
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -69,7 +71,7 @@ try {
     evidence.push({ theme, scale, decodedImages: await page.locator("img").count(), passed: true });
     await page.close();
   }
-  console.log(`App icons passed: ${evidence.length} light/dark and DPI layouts, exact artwork, model identity, completion/decision/error states, offscreen pause and reduced motion. Screenshots: ${output}`);
+  console.log(`App icons passed: ${evidence.length} light/dark and DPI layouts, exact artwork, model selection controls, completion/decision/error states, offscreen pause and reduced motion. Screenshots: ${output}`);
 } finally {
   try { await browser?.close(); }
   finally {

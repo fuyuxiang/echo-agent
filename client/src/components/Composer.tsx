@@ -46,7 +46,6 @@ import { InputAddMenu } from "./InputAddMenu";
 import { ComposerCapabilityNavigation } from "@/lib/capability-navigation";
 import { AttachmentList } from "./AttachmentList";
 import { ExpandedDraftEditor } from "./ExpandedDraftEditor";
-import { KnowledgePicker } from "./KnowledgePicker";
 import type { AutomationMode } from "@/lib/automation-client";
 import {
   getActiveAsr,
@@ -155,7 +154,8 @@ export function Composer({
   showMeta = false,
   focusRequest = 0,
   compact = false,
-  minimal = false,
+  active = true,
+  filesOnly = false,
   inputLabel = "输入问题或任务",
   leadingTools,
   projectDraftPermission,
@@ -166,6 +166,7 @@ export function Composer({
   modelId,
   modelSummary,
   modelLoading = false,
+  modelDisabled = false,
   models,
   onModelChange,
   // Workspace picker
@@ -258,8 +259,10 @@ export function Composer({
   focusRequest?: number;
   /** Keep the card compact when showing the task settings row. */
   compact?: boolean;
-  /** Short conversations use the shared editor and send action without task settings. */
-  minimal?: boolean;
+  /** Whether the containing conversation is visible and can receive voice and file input. */
+  active?: boolean;
+  /** Keep attachment controls in a conversation that does not expose task capabilities. */
+  filesOnly?: boolean;
   inputLabel?: string;
   leadingTools?: ReactNode;
   /** Permission for the next project task, independent of the Home draft. */
@@ -275,6 +278,7 @@ export function Composer({
   /** Label when a container manages several member models outside this input. */
   modelSummary?: string;
   modelLoading?: boolean;
+  modelDisabled?: boolean;
   /** Available models for the picker. */
   models?: ModelOption[];
   onModelChange?: (id: string) => void;
@@ -579,7 +583,7 @@ export function Composer({
   const voiceActive = voiceStatus !== "idle";
   const recognitionRef = useRef<VoiceRecognition | null>(null);
   const voiceBinding = useShortcut("voice");
-  const voiceReady = !minimal && apiReady && !awaitingQuestion && !disabled && !draftOnly;
+  const voiceReady = active && apiReady && !awaitingQuestion && !disabled && !draftOnly;
   const heldVoice = useRef<HeldVoice | null>(null);
   const clearHeldVoice = useCallback(() => {
     const held = heldVoice.current;
@@ -833,7 +837,7 @@ export function Composer({
     const input = ref.current;
     if (voiceBinding !== "Alt" || !voiceReady || !input) return;
 
-    const isDraftHidden = () => Boolean(input.closest("[hidden], [inert]"));
+    const isDraftHidden = () => Boolean(input.closest("[hidden], [inert]")) || getComputedStyle(input).visibility === "hidden";
     const canStartHold = () => input.isConnected && !input.disabled && !isDraftHidden()
       && !document.hidden && !isGlobalShortcutBlocked() && !composingRef.current
       && !recognitionRef.current
@@ -922,7 +926,7 @@ export function Composer({
   // obtain real paths in a desktop webview; DOM `onDrop` only sees File
   // blobs. The listener lives for the lifetime of this Composer instance.
   useEffect(() => {
-    if (minimal) return;
+    if (!active) return;
     let unlisten: (() => void) | null = null;
     let cancelled = false;
     (async () => {
@@ -930,15 +934,25 @@ export function Composer({
         const webview = getCurrentWebview();
         const dispose = await webview.onDragDropEvent((event) => {
           const payload = (event as { payload?: unknown }).payload as
-            | { type: string; paths?: string[] }
+            | { type: string; paths?: string[]; position?: { x: number; y: number } }
             | undefined;
           if (!payload) return;
           // The WebView reports drops even while capability management hides
           // this Composer and preserves its draft for the return journey.
           const input = ref.current;
-          if (!input || input.closest("[hidden]") || draftOnlyRef.current) {
+          if (!input || input.closest("[hidden], [inert]") || draftOnlyRef.current || getComputedStyle(input).visibility === "hidden") {
             setDragHovering(false);
             return;
+          }
+          const pane = input.closest("[data-composer-pane]");
+          const point = payload.position;
+          if (pane?.closest(".chatview--with-panel")) {
+            const targetPane = (point && document.elementFromPoint?.(point.x / window.devicePixelRatio, point.y / window.devicePixelRatio))
+              ?.closest("[data-composer-pane]");
+            if (targetPane ? targetPane !== pane : pane.matches(".workspace-side-chat")) {
+              setDragHovering(false);
+              return;
+            }
           }
           switch (payload.type) {
             case "enter":
@@ -979,7 +993,7 @@ export function Composer({
       if (unlisten) unlisten();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [minimal]);
+  }, [active]);
 
   /** Handle supported clipboard files without disturbing ordinary text/HTML paste. */
   const handlePaste = async (
@@ -1291,7 +1305,7 @@ export function Composer({
   const [mentionInputFocused, setMentionInputFocused] = useState(false);
   const composerRef = useRef<HTMLElement>(null);
   const mentionCwd = cwd || projectWorkspaceDefault?.cwd || defaultWorkspaceCwd;
-  const mentionsEnabled = !minimal && mentionInputFocused && !draftOnly && canEditDraft && !awaitingQuestion && !disabled && !expandedDraft;
+  const mentionsEnabled = mentionInputFocused && !draftOnly && canEditDraft && !awaitingQuestion && !disabled && !expandedDraft;
   const mentionCandidates = useWorkspaceMentions(mentionCwd, mentionsEnabled && filePaths === undefined && Boolean(atTokenAtCursor(text, cursorPos)));
   const updateTextAndCaret = (next: string, cursor: number) => {
     const epoch = scopeEpochRef.current;
@@ -1343,18 +1357,9 @@ export function Composer({
 
   const showModelPicker = Boolean(onModelChange && models && (models.length > 0 || modelLoading || apiReady || !openSetup));
   const homeLayout = showMeta && !compact;
-  const knowledgePicker = <KnowledgePicker
-    sessionId={knowledgeSessionId}
-    deferRuntimeSync={knowledgeDeferred}
-    disabled={!apiReady || awaitingQuestion || disabled || sendDisabled || workspacePickingRef.current || streaming}
-    onManage={onOpenKnowledgeBase}
-    onOpenOrganization={onOpenOrganization}
-    onToast={onToast}
-  />;
 
   const composerCls = [
     "echo-composer",
-    minimal && "echo-composer--minimal",
     draftOnly && "echo-composer--draft-only",
     !apiReady && !draftOnly && "echo-composer--disabled",
     !apiReady && !draftOnly && !openSetup && "echo-composer--waiting",
@@ -1404,7 +1409,6 @@ export function Composer({
           input.focus({ preventScroll: true });
         }}
         onDragOver={(event) => {
-          if (minimal) return;
           // SP4: HTML5 fallback for in-webview drag from the file tree.
           // Tauri also fires `onDragDropEvent` with real paths; this branch
           // covers the JS-only event with `application/x-echo-paths` mime.
@@ -1414,7 +1418,6 @@ export function Composer({
           }
         }}
         onDrop={(event) => {
-          if (minimal) return;
           if (!event.dataTransfer.types.includes("application/x-echo-paths")) return;
           event.preventDefault();
           if (draftOnly) return;
@@ -1546,7 +1549,7 @@ export function Composer({
           onSelect={(e) =>
             setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? cursorPos)
           }
-          onPaste={draftOnly || minimal ? undefined : handlePaste}
+          onPaste={draftOnly ? undefined : handlePaste}
           onCompositionStart={() => {
             if (recognitionRef.current || heldVoice.current) cancelVoice();
             composingRef.current = true;
@@ -1667,7 +1670,7 @@ export function Composer({
         </div>
         {visiblePrediction && <button type="button" className="echo-composer__prediction-accept"
           onClick={() => acceptPrediction(visiblePrediction.text)}><kbd>Tab</kbd> 填入建议</button>}
-        {!minimal && (text.length > 400 || text.split("\n").length > 8) && <button type="button" className="composer-expand-draft"
+        {(text.length > 400 || text.split("\n").length > 8) && <button type="button" className="composer-expand-draft"
           disabled={!apiReady || awaitingQuestion || disabled} onClick={event => {
             event.stopPropagation();
             setExpandedDraft({ scope: draftKey === undefined ? undefined : String(draftKey), selection: [ref.current?.selectionStart ?? 0, ref.current?.selectionEnd ?? 0] });
@@ -1709,8 +1712,16 @@ export function Composer({
         {(showMeta || permissionInline) && <AutomationBoundaryNotice role={boundaryRole} automationMode={automationMode} />}
         <div className="echo-composer__footer">
           <div className="echo-composer__context">
-            {minimal ? leadingTools : <>
             <InputAddMenu
+              filesOnly={filesOnly}
+              knowledge={filesOnly ? undefined : {
+                sessionId: knowledgeSessionId,
+                deferRuntimeSync: knowledgeDeferred,
+                disabled: !apiReady || awaitingQuestion || disabled || sendDisabled || workspacePickingRef.current || streaming,
+                onManage: onOpenKnowledgeBase,
+                onOpenOrganization,
+                onToast,
+              }}
               disabled={!apiReady || awaitingQuestion || disabled}
               allowMeetingHistoryWhileDisabled={!apiReady && !awaitingQuestion && !disabled}
               onPickFiles={pickFiles}
@@ -1731,7 +1742,7 @@ export function Composer({
               meetingMinutesAvailable={Boolean(onOpenMeetingMinutes)}
               onOpenMeetingMinutes={onOpenMeetingMinutes}
             />
-            {knowledgePicker}
+            {leadingTools}
             {activeExpertName && (
               <span className="echo-composer__expert-badge" title={`当前专家：${activeExpertName}`}>
                 <ThumbImg name={activeExpertName} local={activeExpertAvatar} size={18} shape="circle" />
@@ -1773,10 +1784,8 @@ export function Composer({
               </div>
             )}
             {permissionInline && (permissionControl ?? <PermissionPicker onToast={onToast} sessionId={commandSessionId} />)}
-            </>}
           </div>
           <div className="composer-primary-tools">
-            {!minimal && <>
             {voiceActive && <span className="echo-composer__voice-status" role="status">
               <AudioLines size={14} aria-hidden="true" />{voiceStatus === "listening" ? "正在聆听" : "正在结束"}
             </span>}
@@ -1787,7 +1796,7 @@ export function Composer({
                 modelId={modelId}
                 modelLoading={modelLoading}
                 showCurrentWhileLoading={draftOnly}
-                disabled={draftOnly}
+                disabled={draftOnly || modelDisabled}
                 models={models!}
                 onModelChange={onModelChange!}
               />
@@ -1819,7 +1828,6 @@ export function Composer({
             >
               {voiceActive ? <Square size={16} /> : <Mic size={16} />}
             </button>
-            </>}
             {streaming && !stopAction && <button type="button"
               className="echo-composer__send echo-composer__send--stop"
               onClick={event => { event.stopPropagation(); if (event.detail <= 1) void stop(); }}

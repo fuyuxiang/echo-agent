@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import { PuzzlePieceIcon } from "@/foundation/components/Icon/icons";
 import { skillsList, skillsPreview } from "@/lib/agent-client";
 import { builtinSkill, builtinSkillIcon, capabilityGroups } from "@/lib/builtin-capabilities";
+import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import type { SkillInfo } from "@/lib/types";
 import { OrganizationDetailDialog } from "../../organization/OrganizationDetailDialog";
@@ -104,7 +105,7 @@ export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogE
     titleAction={skill && <div className="capability-skill-toggle"><SkillToggle skill={skill} busy={busy}
       onChange={onToggle ? enabled => void toggle(enabled) : undefined} /></div>}
     footer={packaged && skill?.name === "echo-audio-transcription" && onOpenMeetingMinutes &&
-      <Button variant="primary" onClick={() => { onClose(); onOpenMeetingMinutes(); }}>打开会议记录</Button>}
+      <Button variant="primary" onClick={() => { onClose(); onOpenMeetingMinutes(); }}>打开{SIDEBAR_MENU_ITEMS.meetings.label}</Button>}
     onClose={onClose}>
     {catalogLoading && !skill && <p role="status">正在查找技能…</p>}
     {catalogError && onRetryCatalog && <CapabilityError onRetry={onRetryCatalog}>{catalogError}</CapabilityError>}

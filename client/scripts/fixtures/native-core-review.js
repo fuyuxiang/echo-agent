@@ -79,7 +79,7 @@ window.__echoNativeCoreReview = async function ({ home, nonce } = {}) {
     }
     const project = report.expected.project;
     if (project) {
-      const expand = document.querySelector(`button[aria-label="展开${CSS.escape(project.name)}对话"]`);
+      const expand = document.querySelector(`[data-catalog-project="${CSS.escape(project.id)}"] .sidebar__node-open[aria-expanded="false"]`);
       if (visible(expand)) expand.click();
     }
     const tasks = document.querySelector('.sidebar__list-section--tasks > .sidebar__section-label');

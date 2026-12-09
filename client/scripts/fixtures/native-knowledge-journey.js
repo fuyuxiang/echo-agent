@@ -105,12 +105,17 @@ window.__echoNativeKnowledgeJourney = async scope => {
     return wait(async () => (await memory()).records.find(r => r.content === content && r.status === 'active'), 'Actual memory record persisted');
   };
   const selectPersonal = async () => {
-    (await control('.echo-composer .knowledge-picker__trigger', 'Actual knowledge source selector')).click();
-    const option = await wait(() => [...document.querySelectorAll('[role="menuitemcheckbox"]')].find(e => e.textContent.includes('个人知识库') && !e.disabled), 'Personal knowledge checkbox');
+    const add = await control('.echo-composer .echo-composer__add', 'Actual composer add menu');
+    add.click();
+    const entry = await wait(() => [...document.querySelectorAll('.iam-main-menu .iam-item')].find(e =>
+      e.querySelector('.iam-item__label')?.textContent === '知识来源' && !e.disabled
+    ), 'Knowledge sources entry');
+    entry.click();
+    const option = await wait(() => [...document.querySelectorAll('[aria-label="选择知识来源"] [role="menuitemcheckbox"]')].find(e => e.textContent.includes('个人知识库') && !e.disabled), 'Personal knowledge checkbox');
     if (option.getAttribute('aria-checked') !== 'true') option.click();
-    await wait(() => document.querySelector('.echo-composer .knowledge-picker__trigger')?.textContent.includes('个人知识'), 'Personal knowledge selected');
+    await wait(() => option.getAttribute('aria-checked') === 'true' && !option.disabled, 'Personal knowledge selected');
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    if (document.querySelector('[aria-label="选择知识来源"]')) document.querySelector('.echo-composer .knowledge-picker__trigger').click();
+    await wait(() => add.getAttribute('aria-expanded') === 'false', 'Add menu dismissed');
   };
   const traceFor = async turn => {
     const data = await wait(async () => {

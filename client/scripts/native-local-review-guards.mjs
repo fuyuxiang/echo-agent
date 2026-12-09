@@ -85,7 +85,7 @@ guard('missing required field rejected', () => assert.equal(readiness({ shown: t
 guard('detached panel rejected', () => assert.equal(readiness({ ...readyPanel, shown: false }), null));
 guard('fixed factory has no arbitrary caller script or IPC replacement', () => {
   assert(!/\beval\s*\(|new\s+Function\s*\(|__TAURI_INTERNALS__\.invoke\s*=/.test(source));
-  assert(source.includes("element.querySelector('.iam-item__label')?.textContent === '会议录音与纪要'"));
+  assert(source.includes("element.querySelector('.iam-item__label')?.textContent === '会议纪要'"));
 });
 const fakeInvoke = async () => { throw new Error('Synthetic guard must not invoke production commands'); };
 const browser = { window: { __TAURI_INTERNALS__: { invoke: fakeInvoke } }, URL, Date, setTimeout, clearTimeout, Promise, Set };

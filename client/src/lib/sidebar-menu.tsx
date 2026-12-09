@@ -12,7 +12,7 @@ const TimerNavIcon = createIcon(Timer, { strokeWidth: "var(--echo-icon-stroke-wi
 export const SIDEBAR_MENU_ITEMS = {
   projects: { label: "项目", route: "项目", icon: EchoProjectNavIcon },
   organization: { label: "组织", route: "组织", icon: BuildingIcon },
-  meetings: { label: "会议记录", route: "录音转写", icon: MeetingNavIcon },
+  meetings: { label: "会议纪要", route: "录音转写", icon: MeetingNavIcon },
   capabilities: { label: CAPABILITY_SECTION_LABEL, route: "专家·技能·连接器", icon: EchoExpertNavIcon },
   knowledge: { label: "知识库", route: "知识库", icon: MoreMenuImaKnowledgeIcon },
   automation: { label: "定时任务", route: "自动化", icon: TimerNavIcon },

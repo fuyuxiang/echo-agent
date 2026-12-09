@@ -203,18 +203,18 @@ window.__echoNativeProjectReview = async scope => {
       assert((await projects()).length === 0 && (await catalog()).length === 0, 'Refusing a non-empty acceptance home');
       report.expected = { name: `端到端验收-${scope.nonce.slice(0,8)}`, sessionIds: [], contextInitial: `CONTEXT-${scope.nonce}-INITIAL`, contextLatest: `CONTEXT-${scope.nonce}-LATEST` };
       const e = report.expected;
+      await wait(() => document.querySelector('.echo-composer textarea'), 'Real desktop shell');
+      await openProjectsList();
+      await click(() => document, '新建项目');
+      const d = await wait(() => dialog('新建项目'), 'Create project dialog');
       await stage('native-folder-selection', async () => {
-        await wait(() => document.querySelector('.echo-composer textarea'), 'Real desktop shell');
-        (await wait(() => document.querySelector('.workspace-picker__trigger'), 'Actual workspace picker')).click();
         await call('write_text_file', { path: 'project-workspace-picker-ready.json', workspaceRoot: scope.cwd, content: JSON.stringify({ nonce: scope.nonce, cwd: scope.cwd }) });
-        await click(() => document, '选择文件夹…');
-        await wait(() => document.querySelector('.workspace-picker__trigger')?.getAttribute('aria-label') === `工作目录：${scope.cwd}。点击切换`, 'Native exact-folder authorization');
+        await click(() => d, '选择文件夹');
+        await wait(() => d.querySelector('.project-settings-choice > span')?.textContent === scope.cwd, 'Native project folder selected');
         return { cwd: scope.cwd, via: 'production native folder picker' };
       });
       await accountCheck();
       await stage('project-create-and-publish-ui', async () => {
-        await openProjectsList();
-        await click(() => document, '新建项目'); const d = await wait(() => dialog('新建项目'), 'Create project dialog');
         set(d.querySelector('#create-project-name'), e.name);
         set(d.querySelector('#create-project-description'), '真实账号与模型端到端验收：项目创建、执行、成果复用及定时触发。');
         const details = d.querySelector('details'); details.open = true;
@@ -223,7 +223,7 @@ window.__echoNativeProjectReview = async scope => {
         set(await wait(() => d.querySelector('#create-project-model'), 'Project explicit model preference'), scope.modelId);
         await click(() => d, '创建项目');
         const p = await wait(async () => (await projects()).find(p => p.name === e.name), 'Native durable project creation');
-        projectId = e.projectId = p.id; assert(p.cwd === scope.cwd, 'Project creation did not inherit selected cwd');
+        projectId = e.projectId = p.id; assert(p.cwd === scope.cwd, 'Project did not use the explicitly selected folder');
         await openWorkbench();
         (await wait(() => document.querySelector('[aria-label="邀请与项目参与者"]'), 'Project participants')).click();
         await click(() => dialog('项目参与者'), '开启协作并选择共享内容');

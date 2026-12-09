@@ -354,6 +354,12 @@ if (query.get("surface") === "sidebar-scroll" || query.has("sidebarCatalog")) {
       })) : [],
     })),
   });
+  if (query.has("projectSessions")) {
+    useSessionsStore.setState(state => ({ independent: [
+      ...state.independent,
+      { sessionId: "sidebar-child-0", title: "项目会话 1", cwd: "/review/alternate-project-workspace" },
+    ] }));
+  }
   if (query.get("sessionTimes") === "1") {
     const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
     useSessionsStore.setState({ independent: [
@@ -465,10 +471,12 @@ const networkApprovalRequest = () => networkApproval ? {requestId:"review-networ
   tool:"automation_set_private_network",title:"允许访问本机和内网",description:"请确认当前任务确实需要访问本地服务和内网站点。",details:{allowed:true}} : null;
 
 const planReviewOutcomes: unknown[] = [];
+const openedWorkspacePaths: string[] = [];
 let trustResolved = false;
 let modelImportAttempts = 0;
 Object.assign(window, {
   planReviewOutcomes,
+  openedWorkspacePaths,
   __TAURI_INTERNALS__: {
     transformCallback: (callback: unknown) => { const id = callbacks.size + 1; callbacks.set(id, callback); return id; },
     unregisterCallback: (id: number) => callbacks.delete(id),
@@ -493,6 +501,8 @@ Object.assign(window, {
       switch (command) {
         case "agent_session_workspace_status": return {cwd:args.cwd, loaded:true, status: query.get("workspace") === "missing" && !(window as any).workspaceReady ? "missing" : "ready", message: query.get("workspace") === "missing" ? "原目录已被移动" : null};
         case "filesystem_pick_directory": return query.get("pickedFolder") ?? null;
+        case "projects_prepare_workspace": return `/review/EchoAgent/Projects/${args.projectId}`;
+        case "open_path": openedWorkspacePaths.push(args.path); return null;
         case "org_local_kb_sources_get": return query.has("knowledgeSources")
           ? [{ id: "review-knowledge", kind: "local-folder", root: "/review/知识库", label: "评审资料", enabled: true }]
           : [];
@@ -668,7 +678,9 @@ Object.assign(window, {
         case "filesystem_pick_files":
           if (query.get("backupReview") === "many") return Array.from({ length: 64 }, (_, index) => `/review/EchoAgent/成果-${index + 1}.md`);
           if (query.has("backupReview")) return ["/review/EchoAgent/项目交付说明.md"];
+          if (query.has("workspaceAudit")) return ["/review/EchoAgent/侧边附件.txt"];
           return [];
+        case "filesystem_attachment_stats": return { files: args.paths.map((path: string) => ({inputPath:path, path, sizeBytes:1024})), rejected:[] };
         case "backup_export":
           if (query.get("backupReview") === "many" && args.artifactPaths?.length === 63
             && !args.artifactPaths.includes("/review/EchoAgent/成果-64.md")) return "/review/EchoAgent.zip";
@@ -1048,9 +1060,10 @@ function ConversationLayoutFixture() {
             (window as any).workbenchCalls.push({command:"review_reload",args:{sessionId:id}});
             if (query.get("delayRefresh") === "1") await new Promise<void>(resolve => { (window as any).releaseRefresh = resolve; });
           } : undefined}
-          modelId={query.has("composerModel") ? "review/MiniMax-M3.1-Flash" : undefined}
-          models={query.has("composerModel") ? [{id:"review/MiniMax-M3.1-Flash",label:"MiniMax-M3.1-Flash"}] : undefined}
-          onModelChange={query.has("composerModel") ? () => {} : undefined}
+          modelId={query.has("workspaceAudit") ? "review/main" : query.has("composerModel") ? "review/MiniMax-M3.1-Flash" : undefined}
+          models={query.has("workspaceAudit") ? [{id:"review/main",label:"主会话评审模型"},{id:"review/side",label:"侧边评审模型"}]
+            : query.has("composerModel") ? [{id:"review/MiniMax-M3.1-Flash",label:"MiniMax-M3.1-Flash"}] : undefined}
+          onModelChange={query.has("composerModel") || query.has("workspaceAudit") ? () => {} : undefined}
           cwd={query.get("surface") === "workbench" ? workspace : undefined}
           defaultWorkspaceCwd={defaultWorkspace}
           title={entry?.title ?? "聊天布局回归"}
@@ -1083,6 +1096,7 @@ function ConversationLayoutFixture() {
 
 function HomeReviewFixture() {
   const [searchOpen, setSearchOpen] = useState(false);
+  const [projectPage, setProjectPage] = useState(false);
   const [pendingTask, setPendingTask] = useState<{ text: string; attachments: string[] }>();
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const layout = useAppSidebarLayout();
@@ -1107,14 +1121,19 @@ function HomeReviewFixture() {
   return <div className={"app" + (query.get("platform") === "mac" ? " app--macos" : "")}><SidebarLayoutContext.Provider value={layout.context}>
     <ReviewWindowChrome />
     <div ref={layout.bodyRef} style={layout.style} className={"app__body" + (layout.collapsed ? " app__body--collapsed" : "") + (layout.resizing ? " app__body--sidebar-resizing" : "")}>
-      <Sidebar activeNav="新建任务" onNewSession={() => { (window as any).workbenchNewTask = true; }} onSelect={() => {}} onNavigate={() => {}} onOpenSettings={() => {}} onOpenSearch={() => setSearchOpen(true)} />
+      <Sidebar activeNav={projectPage ? "项目" : "新建任务"} onNewSession={() => { (window as any).workbenchNewTask = true; }} onSelect={() => {}} onNavigate={() => {}} onOpenSettings={() => {}} onOpenSearch={() => setSearchOpen(true)}
+        onProjectAction={query.has("projectActions") ? request => {
+          useProjectsStore.getState().setPanelRequest(request);
+          setProjectPage(true);
+        } : undefined}
+      />
       <SidebarResizeHandle layout={layout} />
       <main className="app__main">
         <header className="main-page-controls" data-tauri-drag-region>
           <SessionNavigation sidebarCollapsed={layout.collapsed} onToggleSidebar={layout.context.toggleSidebar}
             onNewTask={() => { (window as any).workbenchNewTask = true; }} />
         </header>
-        <HomePage onSend={send} streaming={false} apiReady={state !== "unconfigured" && !noModel} creatingSession={state === "loading" || Boolean(pendingTask)} pendingTask={pendingTask} sendError={sendError} onOpenSettings={() => {}} onPlaceholder={() => {}} models={noModel ? [] : [{ id: "review/model", label: "评审模型", providerId: "review", providerKind: "custom" }]} modelId="review/model" onModelChange={() => {}} cwd={cwd} automaticWorkspace={!cwd} defaultWorkspaceCwd="/review/EchoAgent" workspaces={[{cwd:"/review/EchoAgent",sessionCount:1},{cwd:"/review/Other",sessionCount:1}]} onSelectWorkspace={setCwd} />
+        {projectPage ? <ProjectsPanel cwd={cwd} /> : <HomePage onSend={send} streaming={false} apiReady={state !== "unconfigured" && !noModel} creatingSession={state === "loading" || Boolean(pendingTask)} pendingTask={pendingTask} sendError={sendError} onOpenSettings={() => {}} onPlaceholder={() => {}} models={noModel ? [] : [{ id: "review/model", label: "评审模型", providerId: "review", providerKind: "custom" }]} modelId="review/model" onModelChange={() => {}} cwd={cwd} automaticWorkspace={!cwd} defaultWorkspaceCwd="/review/EchoAgent" workspaces={[{cwd:"/review/EchoAgent",sessionCount:1},{cwd:"/review/Other",sessionCount:1}]} onSelectWorkspace={setCwd} />}
       </main>
     </div>
     <SearchOverlay open={searchOpen} onClose={() => setSearchOpen(false)} onSelect={() => setSearchOpen(false)} />

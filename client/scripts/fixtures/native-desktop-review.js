@@ -109,7 +109,7 @@ void (async () => {
           throw new Error('Persisted project binding does not match the first launch');
         }
         await waitFor(() => [...document.querySelectorAll('.sidebar__node-name')].some((item) => item.textContent === projectName));
-        const expand = document.querySelector(`button[aria-label="展开${projectName}对话"]`);
+        const expand = document.querySelector(`[data-catalog-project="${CSS.escape(project.id)}"] .sidebar__node-open[aria-expanded="false"]`);
         if (expand) expand.click();
         record('native-project-restore', 'passed', { id: project.id, name: project.name,
           defaultModelId: project.defaultModelId, sessionId: session.sessionId, cwd: session.cwd, visibleInSidebar: true });

@@ -165,6 +165,76 @@ try {
   page.setDefaultNavigationTimeout(60000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
+  if (!process.argv.includes("--navigation-only")) {
+    for (const [theme, width] of [["light", 1280], ["dark", 960]]) {
+      const projects = await browser.newPage({ viewport: { width, height: 720 }, colorScheme: theme });
+      projects.setDefaultNavigationTimeout(60000);
+      projects.on("pageerror", error => errors.push(error.message));
+      await projects.goto(`${base}?surface=home&sidebarCatalog=short&projectActions=1&theme=${theme}`);
+      const sidebar = projects.locator("#app-sidebar");
+      const heading = sidebar.getByRole("button", { name: "项目列表", exact: true });
+      const disclosure = heading.locator(".sidebar__chevron");
+      const create = sidebar.getByRole("button", { name: "新建项目", exact: true });
+      const filter = sidebar.getByRole("button", { name: "筛选项目", exact: true });
+      const row = sidebar.locator('[data-catalog-project="sidebar-project-0"]');
+      const more = row.getByRole("button", { name: /项目操作$/ });
+      const opacity = target => target.evaluate(element => getComputedStyle(element).opacity);
+      await heading.waitFor();
+      assert.equal(await heading.innerText(), "项目");
+      assert.equal(await opacity(disclosure), "0");
+      assert.equal(await opacity(create), "0");
+      assert.equal(await opacity(more), "0");
+      await heading.hover();
+      assert.equal(await opacity(disclosure), "1");
+      assert.equal(await opacity(filter), "1");
+      assert.equal(await opacity(create), "1");
+      await filter.press("ArrowDown");
+      const scope = projects.getByRole("menu", { name: "项目筛选" });
+      await scope.getByRole("menuitemradio", { name: "共享项目" }).click();
+      await sidebar.getByText("没有匹配的项目").waitFor();
+      assert.equal(await row.count(), 0);
+      await filter.press("ArrowDown");
+      await scope.getByRole("menuitemradio", { name: "全部项目" }).click();
+      const projectName = row.locator(".sidebar__node-open");
+      assert.equal(await projectName.getAttribute("aria-expanded"), "true");
+      assert.equal(await row.locator(".sidebar__node > button[aria-expanded]").count(), 1);
+      await projectName.press("Enter");
+      assert.equal(await projectName.getAttribute("aria-expanded"), "false");
+      await projectName.click();
+      await row.getByRole("button", { name: "讨论会话" }).waitFor();
+      await projectName.hover();
+      assert.equal(await opacity(more), "1");
+      assert.equal(await opacity(row.getByRole("button", { name: /中新建任务$/ })), "1");
+      await more.press("ArrowDown");
+      const menu = projects.getByRole("menu", { name: /项目菜单$/ });
+      await menu.getByRole("menuitem", { name: "打开工作文件夹" }).click();
+      assert.equal(await projects.evaluate(() => window.openedWorkspacePaths.at(-1)), "/review/project-0");
+      await more.press("ArrowDown");
+      await menu.getByRole("menuitem", { name: "重命名" }).click();
+      const rename = projects.getByRole("dialog", { name: /重命名项目/ });
+      await rename.getByRole("textbox", { name: "项目名称" }).fill("已重命名的项目");
+      await rename.getByRole("button", { name: "保存", exact: true }).click();
+      await row.getByRole("button", { name: "已重命名的项目", exact: true }).waitFor();
+      await more.click();
+      await menu.getByRole("menuitem", { name: "删除项目" }).click();
+      const removal = projects.getByRole("alertdialog", { name: /确定删除项目/ });
+      await removal.getByRole("button", { name: "取消" }).click();
+      await row.getByRole("button", { name: "已重命名的项目", exact: true }).waitFor();
+      await create.click();
+      const creation = projects.getByRole("dialog", { name: "新建项目", exact: true });
+      await creation.getByText("自动创建项目专属目录", { exact: true }).waitFor();
+      await creation.getByRole("textbox", { name: "项目名称" }).fill("独立目录验收项目");
+      await creation.getByRole("button", { name: "创建项目", exact: true }).click();
+      await creation.waitFor({ state: "hidden" });
+      const created = sidebar.locator("[data-catalog-project]").filter({ has: projects.getByRole("button", { name: "独立目录验收项目", exact: true }) });
+      const createdId = await created.getAttribute("data-catalog-project");
+      assert.match(createdId, /^proj_[\w-]+$/);
+      await created.getByRole("button", { name: /项目操作$/ }).press("ArrowDown");
+      await menu.getByRole("menuitem", { name: "打开工作文件夹" }).click();
+      assert.equal(await projects.evaluate(() => window.openedWorkspacePaths.at(-1)), `/review/EchoAgent/Projects/${createdId}`);
+      await projects.close();
+    }
+  }
   for (const [width, height, sidebarWidth, font] of (process.argv.includes("--navigation-only") ? [] : [[1280, 800, 248, 16], [1024, 680, 240, 22], [900, 680, 400, 16]])) {
     for (const theme of ["light", "dark"]) for (const platform of ["mac", "other"]) {
       await page.setViewportSize({ width, height });
@@ -224,8 +294,24 @@ try {
         assert.equal(geometry.caption.bottom, geometry.toolbar.y, `${name}: sidebar controls clear the Windows title bar`);
       }
       await page.mouse.move(width - 10, height - 10);
+      const filter = page.getByRole("button", { name: "筛选任务", exact: true });
+      const emptyTaskSection = page.getByRole("button", { name: "任务列表", exact: true });
+      const taskDisclosure = emptyTaskSection.locator(".sidebar__chevron");
+      const disclosureOpacity = () => taskDisclosure.evaluate(element => getComputedStyle(element).opacity);
+      const filterOpacity = () => filter.evaluate(element => getComputedStyle(element).opacity);
+      const filterSlot = await filter.boundingBox();
+      assert.equal(await emptyTaskSection.innerText(), "任务", `${name}: task heading has no count`);
+      assert.equal(await disclosureOpacity(), "0", `${name}: arrow is hidden away from the task heading`);
+      assert.equal(await filterOpacity(), "0", `${name}: filter is hidden away from the task heading`);
       if (width === 1280) await assertSidebarDivider(page, page.locator("#app-sidebar"));
       await page.screenshot({ path: join(output, `expanded-${name}.png`) });
+      await emptyTaskSection.hover();
+      assert.equal(await disclosureOpacity(), "1", `${name}: hovering reveals the task arrow`);
+      assert.equal(await filterOpacity(), "1", `${name}: hovering the task heading reveals the filter`);
+      assert.deepEqual(await filter.boundingBox(), filterSlot, `${name}: revealing the icon keeps the row geometry`);
+      await page.mouse.move(width - 10, height - 10);
+      assert.equal(await filterOpacity(), "0", `${name}: leaving the task heading hides the filter`);
+      assert.equal(await disclosureOpacity(), "0", `${name}: leaving the task heading hides the arrow`);
 
       // The relocated search opens the same real dialog and restores its trigger.
       const search = page.getByRole("button", { name: "搜索全部任务", exact: true });
@@ -238,17 +324,23 @@ try {
       await page.getByRole("dialog", { name: "搜索会话", exact: true }).waitFor({ state: "hidden" });
       assert.ok(await search.evaluate(element => element === document.activeElement), `${name}: search focus return`);
 
-      const filter = page.getByRole("button", { name: "筛选任务", exact: true });
-      const emptyTaskSection = page.getByRole("button", { name: "任务 (0)", exact: true });
       await emptyTaskSection.click();
       assert.equal(await emptyTaskSection.getAttribute("aria-expanded"), "false");
       assert.equal(await page.getByText("暂无任务", { exact: true }).isVisible(), false);
       await emptyTaskSection.click();
       assert.equal(await page.getByText("暂无任务", { exact: true }).isVisible(), true);
+      await page.mouse.move(width - 10, height - 10);
       await filter.focus();
+      await page.keyboard.press("Shift+Tab");
+      assert.ok(await emptyTaskSection.evaluate(element => element === document.activeElement), `${name}: heading stays in the keyboard tab order`);
+      assert.equal(await disclosureOpacity(), "1", `${name}: keyboard focus reveals the task arrow`);
+      await page.keyboard.press("Tab");
+      assert.ok(await filter.evaluate(element => element === document.activeElement), `${name}: filter remains in the keyboard tab order`);
+      assert.equal(await filterOpacity(), "1", `${name}: keyboard focus reveals the filter`);
       await filter.press("ArrowDown");
       const menu = page.getByRole("menu", { name: "任务筛选", exact: true });
       await menu.waitFor();
+      assert.equal(await filterOpacity(), "1", `${name}: an open menu keeps its trigger visible`);
       const bounds = await menu.boundingBox();
       assert.ok(bounds.x >= 0 && bounds.y >= 32 && bounds.x + bounds.width <= width && bounds.y + bounds.height <= height, `${name}: filter menu clipped`);
       const overlap = geometry.sidebar.right - bounds.x;

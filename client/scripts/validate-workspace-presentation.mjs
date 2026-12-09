@@ -38,12 +38,25 @@ export async function validateWorkspacePresentation(browser, base) {
   }, { requestId: id, sessionId: owner });
   const dismissApproval = (id, name, optionId) => page.getByRole("button", { name, exact: true }).click().then(() =>
     page.waitForFunction(({id, optionId}) => window.workbenchCalls.some(call => call.command === "agent_resolve_permission" && call.args.requestId === id && call.args.optionId === optionId), {id, optionId}));
+  const header = page.locator(".session-header");
+  const middle = header.getByRole("button", { name: "成果与进度", exact: true });
+  const results = page.getByRole("menu", { name: "成果与进度", exact: true });
+  const emptyResults = results.getByRole("menuitem", { name: "暂无成果和任务进度" });
+  const headerActions = () => header.locator(".session-header__actions button").evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")));
   try {
+    await page.goto(base + "&state=complete", { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await middle.press("ArrowDown");
+    await emptyResults.waitFor();
+    assert.ok(await emptyResults.evaluate(item => item === document.activeElement));
+    await page.keyboard.press("Escape");
+    assert.ok(await middle.evaluate(button => button === document.activeElement));
+    assert.deepEqual(await headerActions(), ["任务操作", "成果与进度", "展开工作区"]);
     await page.goto(base + "&state=empty", { waitUntil: "domcontentloaded", timeout: 45_000 });
-    const middle = page.getByRole("button", { name: "成果与进度", exact: true });
     await page.getByRole("button", { name: "展开工作区", exact: true }).waitFor();
     await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "tasks_list"));
-    assert.equal(await middle.count(), 0);
+    await middle.click();
+    assert.equal(await emptyResults.getAttribute("aria-disabled"), "true");
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "展开工作区", exact: true }).click();
     await tab("新标签页").waitFor();
     assert.equal(await mainTabs.getByRole("tab").count(), 1);
@@ -60,7 +73,6 @@ export async function validateWorkspacePresentation(browser, base) {
     await page.getByText("恢复的后台任务", { exact: true }).waitFor();
     await page.goto(base + "&state=plan", { waitUntil: "domcontentloaded", timeout: 45_000 });
     await middle.click();
-    const results = page.getByRole("menu", { name: "成果与进度", exact: true });
     assert.deepEqual(await results.getByRole("menuitem").allTextContents(), ["任务进度"]);
     await results.getByRole("menuitem", { name: "任务进度", exact: true }).click();
     await page.getByRole("region", { name: "任务进度", exact: true }).getByRole("tab", { name: "计划", exact: true }).waitFor();
@@ -71,11 +83,9 @@ export async function validateWorkspacePresentation(browser, base) {
     await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
 
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 });
-    const header = page.locator(".session-header");
-    await header.getByRole("button", { name: "成果与进度", exact: true }).waitFor();
-    assert.deepEqual(await header.locator(".session-header__actions button").evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label"))),
-      ["任务操作", "成果与进度", "展开工作区"]);
-    await header.getByRole("button", { name: "成果与进度", exact: true }).press("ArrowDown");
+    await middle.waitFor();
+    assert.deepEqual(await headerActions(), ["任务操作", "成果与进度", "展开工作区"]);
+    await middle.press("ArrowDown");
     await results.getByRole("menuitem", { name: "使用 说明.md", exact: true }).waitFor();
     assert.deepEqual((await results.getByRole("menuitem").allTextContents()).sort(), ["index.html", "使用 说明.md", "查看全部成果"]);
     await results.getByRole("menuitem", { name: "查看全部成果", exact: true }).click();
@@ -245,6 +255,16 @@ export async function validateWorkspacePresentation(browser, base) {
     await panel.getByRole("button", { name: "侧边聊天", exact: true }).click();
     assert.equal(await panel.getByRole("heading", { name: "侧边聊天", exact: true }).count(), 0);
     const sideInput = panel.getByRole("textbox", { name: "侧边聊天输入", exact: true });
+    const mainHeader = await header.boundingBox();
+    const workspaceHeader = await panel.locator(".tool-side-panel__header").boundingBox();
+    assert.equal(workspaceHeader.y, mainHeader.y);
+    assert.equal(workspaceHeader.height, mainHeader.height);
+    await panel.getByRole("button", { name: "语音输入", exact: true }).waitFor();
+    const sideModel = panel.locator(".model-selector__trigger");
+    await sideModel.click();
+    await page.getByRole("option", { name: "侧边评审模型" }).click();
+    assert.match(await sideModel.textContent(), /侧边评审模型/);
+    assert.match(await page.locator(".chatview__main .model-selector__trigger").textContent(), /主会话评审模型/);
     await page.evaluate(async () => {
       const { saveQuotaConfig, todayKey } = await import("/src/lib/usage-quota.ts");
       localStorage.setItem("echoagent.usage", JSON.stringify([{ date: todayKey(), modelId: "review", promptTokens: 1, completionTokens: 1, ts: Date.now() }]));
@@ -267,15 +287,23 @@ export async function validateWorkspacePresentation(browser, base) {
     });
     await panel.getByRole("button", { name: "引用主会话选区", exact: true }).click();
     assert.equal(await panel.locator(".workspace-side-chat__reference > span").textContent(), quote);
+    await panel.getByRole("button", { name: "添加", exact: true }).click();
+    await page.getByRole("menuitem", { name: "添加文件", exact: true }).click();
+    await panel.getByText("侧边附件.txt", { exact: true }).waitFor();
     await panel.getByRole("textbox", { name: "侧边聊天输入", exact: true }).fill("请简要解释这项工作");
     await panel.getByRole("textbox", { name: "侧边聊天输入", exact: true }).press("Enter");
     await page.waitForFunction(reference => window.workbenchCalls.some(call => call.command === "agent_send"
       && call.args.sessionId === "review-workspace-side-chat" && call.args.mode === "ask"
+      && call.args.attachments?.includes("/review/EchoAgent/侧边附件.txt")
       && call.args.text.includes(reference) && !call.args.displayText.includes(reference)), quote);
+    assert.ok(await page.evaluate(() => window.workbenchCalls.some(call => call.command === "agent_new_session" && call.args.modelId === "review/side")));
     await panel.getByText("侧边聊天回复", { exact: true }).waitFor();
     assert.ok(await panel.locator(".workspace-side-chat .msg--user .msg__bubble").isVisible());
     assert.ok(await panel.locator(".workspace-side-chat .msg--assistant .msg__body").isVisible());
-    assert.equal(await panel.getByRole("button", { name: "语音输入", exact: true }).count(), 0);
+    await sideModel.click();
+    await page.getByRole("option", { name: "主会话评审模型" }).click();
+    await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "agent_set_model"
+      && call.args.sessionId === "review-workspace-side-chat" && call.args.modelId === "review/main"));
     assert.equal(await sidebarSession("review-workspace-side-chat").count(), 0);
     await composer.fill("主会话独立草稿");
     await requestApproval("workspace-side-approval", "review-workspace-side-chat");

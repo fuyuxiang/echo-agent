@@ -83,8 +83,7 @@ export function useSidebarCatalog(enabled: boolean) {
         const id = list.dataset.catalogList as CatalogSection;
         const sizes = [0];
         for (const row of rows.children) {
-          const item = id === "projects" ? row.firstElementChild ?? row : row;
-          sizes.push(sizes[sizes.length - 1] + outerHeight(item));
+          sizes.push(sizes[sizes.length - 1] + outerHeight(row));
         }
         const count = rows.children.length;
         return [{ id, sizes, hasHeading: Boolean(heading), count, visible: Math.min(1, count) }];

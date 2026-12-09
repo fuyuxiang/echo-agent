@@ -1410,30 +1410,30 @@ export function ChatView({
 
   return (
     <>
-    {sessionId && <SessionHeader key={sessionId} sessionId={sessionId} title={title || "新任务"}
-      onRename={onRename} navigation={navigation ?? { onNewTask }} leading={headerLeading}
-      projectBreadcrumb={projectBreadcrumb}
-      artifacts={deliverables} allArtifacts={artifacts} onOpenArtifact={artifact => handleSelectArtifact(artifact, false, true)}
-      onOpenTaskProgress={defaultTaskView ? () => openTaskProgress(taskView ?? defaultTaskView) : undefined}
-      actions={{ onToast,
-        onMenuOpen: closeQuestionHistory,
-        onQuestionHistory: questions.length ? trigger => {
-          questionHistoryTriggerRef.current = trigger;
-          closeFind();
-          setQuestionHistoryOpen(true);
-        } : undefined,
-        onRewind: hasContent || undoableEmptySession === sessionId ? () => setHistoryAction("rewind") : undefined,
-        onFork: hasContent && onForked ? () => { void startContinuation(); } : undefined,
-      }} historyDisabled={historyDisabled || replacingTurn || continuationPending || retryBlocked}
-      searchable={searchable} activeView={workspaceView} onView={openWorkspace} onCloseView={closeWorkspace}
-      onToggleWorkspace={() => {
-        transitionWorkspace(workspaceViewRef.current ? null : restoredWorkspace(workspaceOwner) ?? "start");
-      }}
-      onFind={() => findOpen ? closeFind() : openFind()} findOpen={findOpen}
-    />}
-    {!modelLoading && <SessionWorkspaceWarning workspace={workspace} onNewTask={onNewTask} />}
     <div className={"chatview" + (panelOpen ? " chatview--with-panel" : "")}>
-      <div className="chatview__main">
+      <div className="chatview__main" data-composer-pane>
+        {sessionId && <SessionHeader key={`header:${sessionId}`} sessionId={sessionId} title={title || "新任务"}
+          onRename={onRename} navigation={navigation ?? { onNewTask }} leading={headerLeading}
+          projectBreadcrumb={projectBreadcrumb}
+          artifacts={deliverables} allArtifacts={artifacts} onOpenArtifact={artifact => handleSelectArtifact(artifact, false, true)}
+          onOpenTaskProgress={defaultTaskView ? () => openTaskProgress(taskView ?? defaultTaskView) : undefined}
+          actions={{ onToast,
+            onMenuOpen: closeQuestionHistory,
+            onQuestionHistory: questions.length ? trigger => {
+              questionHistoryTriggerRef.current = trigger;
+              closeFind();
+              setQuestionHistoryOpen(true);
+            } : undefined,
+            onRewind: hasContent || undoableEmptySession === sessionId ? () => setHistoryAction("rewind") : undefined,
+            onFork: hasContent && onForked ? () => { void startContinuation(); } : undefined,
+          }} historyDisabled={historyDisabled || replacingTurn || continuationPending || retryBlocked}
+          searchable={searchable} activeView={workspaceView} onView={openWorkspace} onCloseView={closeWorkspace}
+          onToggleWorkspace={() => {
+            transitionWorkspace(workspaceViewRef.current ? null : restoredWorkspace(workspaceOwner) ?? "start");
+          }}
+          onFind={() => findOpen ? closeFind() : openFind()} findOpen={findOpen}
+        />}
+        {!modelLoading && <SessionWorkspaceWarning workspace={workspace} onNewTask={onNewTask} />}
         <section id="session-task-progress" className="session-task-progress" aria-label="任务进度"
           key={sessionId} hidden={!taskView}>
           <div className="session-task-progress__header">
@@ -1659,6 +1659,8 @@ export function ChatView({
         onStopMainTask={taskRunning ? () => { void cancelTask("stop"); } : undefined}
         stopMainTaskDisabled={cancellationPending || sendNowPending || replacingTurn}
         modelId={modelId}
+        models={models}
+        onOpenModelSettings={onOpenSettings}
         onUseContext={appendWorkspaceContext}
         onOpenWeb={url => {
           if (!sessionId) return;

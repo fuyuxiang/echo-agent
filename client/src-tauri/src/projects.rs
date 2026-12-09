@@ -40,6 +40,20 @@ fn store_path() -> PathBuf {
     crate::paths::echo_agent_home_dir().join("echoagent-projects.json")
 }
 
+#[tauri::command]
+pub fn projects_prepare_workspace(
+    access: State<'_, crate::shell_fs::FilesystemAccess>,
+    project_id: String,
+) -> Result<String, String> {
+    let base = crate::paths::default_workspace_dir()?;
+    let base = access.require_workspace(&base.to_string_lossy())?;
+    let directory = crate::session_workspace::prepare_project_directory(&base, &project_id)?;
+    Ok(access
+        .require_workspace(&directory.to_string_lossy())?
+        .to_string_lossy()
+        .into_owned())
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectAssetImport {

@@ -144,21 +144,105 @@ try {
   // Focus must scroll the catalog locally, never the chat/composer ancestors.
   const workbenchServer = await createUiReviewServer(0, { freezeMotion: false });
   try {
-    for (const [width, font] of [[350, 16], [350, 22], [390, 16], [768, 22], [1280, 16]]) {
+    for (const [width, font, theme] of [[350, 16, "light"], [350, 22, "dark"], [390, 16, "light"], [768, 22, "dark"], [1280, 16, "light"]]) {
       const page = await browser.newPage({ viewport: { width, height: 850 } });
       activePage = page;
       page.on("pageerror", error => errors.push(error.message));
-      await page.goto(`http://127.0.0.1:${workbenchServer.httpServer.address().port}/__ui-review?surface=workbench&state=complete&extensionState=long`);
+      await page.goto(`http://127.0.0.1:${workbenchServer.httpServer.address().port}/__ui-review?surface=workbench&state=complete&extensionState=long&theme=${theme}`, {
+        waitUntil: "domcontentloaded",
+        timeout: 60000,
+      });
       await page.locator(".echo-composer__add").waitFor();
       if (width < 900) await page.getByRole("button", { name: "收起侧边栏", exact: true }).click();
       await page.evaluate(font => { document.documentElement.style.fontSize = `${font}px`; }, font);
       const composer = page.locator(".echo-composer");
+      const add = page.getByRole("button", { name: "添加", exact: true });
       const before = await composer.boundingBox();
       const assertStable = async () => {
         const after = await composer.boundingBox();
         assert(Math.abs(after.y - before.y) < 1 && Math.abs(after.x - before.x) < 1, `menu focus moved the workbench: ${JSON.stringify({ before, after })}`);
       };
-      await pointerClick(page, page.locator(".echo-composer__add"));
+      assert.equal(await composer.locator(".knowledge-picker__trigger").count(), 0);
+      await page.evaluate(async (withOrganization) => {
+        const { useKnowledgeStore } = await import("/src/stores/knowledge-store.ts");
+        useKnowledgeStore.getState().setSourceCount(1);
+        if (withOrganization) {
+          const { useOrgSessionStore } = await import("/src/stores/org-session-store.ts");
+          await useOrgSessionStore.getState().hydrate();
+        }
+      }, width === 1280);
+      await pointerClick(page, add);
+      const main = page.getByRole("menu", { name: "添加内容", exact: true });
+      const knowledgeEntry = page.getByRole("menuitem", { name: "知识来源", exact: true });
+      const knowledge = page.getByRole("menu", { name: "选择知识来源", exact: true });
+      const menuBox = await main.boundingBox();
+      const submenuWidth = Math.min(17.5 * font, width - 16);
+      const roomOnRight = width - menuBox.x - menuBox.width - 12;
+      const roomOnLeft = menuBox.x - 12;
+      const narrow = Math.max(roomOnRight, roomOnLeft) < submenuWidth;
+      const entryBox = await knowledgeEntry.boundingBox();
+      await page.mouse.move(entryBox.x + entryBox.width / 2, entryBox.y + entryBox.height / 2);
+      if (narrow) {
+        await page.waitForTimeout(250);
+        assert.equal(await knowledge.count(), 0);
+        await pointerClick(page, knowledgeEntry);
+      }
+      await knowledge.waitFor();
+      await fits(page, knowledge);
+      assert.equal(await main.count(), Number(!narrow));
+      const expectedControls = narrow ? add : knowledgeEntry;
+      assert.equal(await expectedControls.getAttribute("aria-controls"), await knowledge.getAttribute("id"));
+      if (!narrow) {
+        const flyoutBox = await knowledge.boundingBox();
+        if (roomOnRight >= submenuWidth) {
+          assert(flyoutBox.x >= menuBox.x + menuBox.width, "knowledge sources should open to the right");
+        } else {
+          assert(flyoutBox.x + flyoutBox.width <= menuBox.x, "knowledge sources should fit to the left");
+        }
+        assert.equal(await knowledgeEntry.getAttribute("aria-expanded"), "true");
+      }
+      const personal = knowledge.getByRole("menuitemcheckbox", { name: /个人知识库/ });
+      await pointerClick(page, personal);
+      assert.equal(await personal.getAttribute("aria-checked"), "true");
+      await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "agent_set_knowledge_sources"
+        && call.args.sessionId === "review-conversation" && call.args.personal === true));
+      assert.equal(await add.getAttribute("aria-description"), "已选择 1 个知识来源");
+      await assertStable();
+      await knowledge.screenshot({ path: join(output, `workbench-knowledge-${width}-${font}.png`) });
+      if (narrow) {
+        await pointerClick(page, knowledge.getByRole("menuitem", { name: "返回添加菜单" }));
+      } else {
+        await knowledgeEntry.evaluate(el => el.focus({ preventScroll: true }));
+        await page.keyboard.press("ArrowRight");
+        await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitemcheckbox");
+        await page.keyboard.press("ArrowLeft");
+      }
+      assert(await knowledgeEntry.evaluate(el => el === document.activeElement));
+      assert.equal(await knowledgeEntry.getAttribute("aria-expanded"), "false");
+      await page.keyboard.press("ArrowRight");
+      await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitemcheckbox");
+      assert.equal(await personal.getAttribute("aria-checked"), "true");
+      if (width === 1280) {
+        const organization = knowledge.getByRole("menuitemcheckbox", { name: /组织知识库/ });
+        await pointerClick(page, organization);
+        const scope = knowledge.getByRole("combobox", { name: "组织知识范围" });
+        await scope.waitFor();
+        await page.waitForFunction(() => document.querySelector('select[aria-label="组织知识范围"]:enabled'));
+        await pointerClick(page, scope);
+        const team = page.getByRole("listbox", { name: "组织知识范围" })
+          .getByRole("option", { name: "团队 · 产品研发团队", exact: true });
+        await team.hover();
+        await page.waitForTimeout(250);
+        await pointerClick(page, team);
+        await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "agent_set_knowledge_sources"
+          && call.args.personal === true && call.args.organization === true && call.args.organizationScopeIds?.[0] === "team"));
+        assert.equal(await scope.inputValue(), "team");
+        assert.equal(await add.getAttribute("aria-description"), "已选择 2 个知识来源");
+      }
+      await page.keyboard.press("Escape");
+      await knowledge.waitFor({ state: "hidden" });
+      assert(await add.evaluate(el => el === document.activeElement));
+      await pointerClick(page, add);
       await assertStable();
       const parent = page.getByRole("menuitem", { name: "专家", exact: true });
       if (width <= 390) await pointerClick(page, parent);
@@ -199,7 +283,7 @@ try {
     }
   } finally { await workbenchServer.close(); }
   assert.deepEqual(errors, []);
-  writeFileSync(join(output, "evidence.json"), JSON.stringify({ layouts: evidence, workbenchLayouts: 5, flows: ["explicit-panel-entry", "back/focus", "pointer-exit", "scroll-last-item", "keyboard-select", "empty", "retry", "resize/focus", "connector-navigation", "workbench-focus/scroll/skill-insert"], errors }, null, 2));
+  writeFileSync(join(output, "evidence.json"), JSON.stringify({ layouts: evidence, workbenchLayouts: 5, flows: ["explicit-panel-entry", "back/focus", "pointer-exit", "scroll-last-item", "keyboard-select", "empty", "retry", "resize/focus", "connector-navigation", "workbench-knowledge/focus/scroll/skill-insert"], errors }, null, 2));
   console.log(JSON.stringify({ output, layouts: evidence.length, workbenchLayouts: 5, errors }));
 } catch (error) {
   if (activePage && !activePage.isClosed()) {

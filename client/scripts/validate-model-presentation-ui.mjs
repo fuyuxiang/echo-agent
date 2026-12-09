@@ -60,7 +60,10 @@ try {
     assert.equal(await plainMenu.getByRole("group").count(),2);
     assert.equal(await plainMenu.locator(".model-selector__group-label").count(),2);
     assert.equal(await plainMenu.locator(".model-selector__check").count(),1);
-    await page.getByRole("dialog",{name:"任务模型"}).screenshot({path:join(output,`plain-models-${width}-${theme}-${font}.png`)});
+    const plainPopup = page.getByRole("dialog", { name: "任务模型" });
+    const plainWidth = (await plainPopup.boundingBox()).width;
+    assert.ok(plainWidth < 260 && plainWidth < layout.right - layout.left, `Short model names opened a ${plainWidth}px menu at ${width}px, ${theme}, ${font}px font`);
+    await plainPopup.screenshot({path:join(output,`plain-models-${width}-${theme}-${font}.png`)});
     await plainMenu.getByRole("option",{name:"MiniMax-M3.1-Flash",exact:true}).click();
     assert.equal(await page.getByTestId("selected").getAttribute("data-model-id"),"organization/MiniMax-M3.1-Flash");
     assert.equal(await page.getByRole("button",{name:"任务模型：MiniMax-M3.1-Flash",exact:true}).getAttribute("title"),"MiniMax-M3.1-Flash");

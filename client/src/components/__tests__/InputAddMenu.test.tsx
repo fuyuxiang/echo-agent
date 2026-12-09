@@ -14,7 +14,7 @@ import { InputAddMenu } from "../InputAddMenu";
 import { agentsList, skillsList } from "@/lib/agent-client";
 
 describe("InputAddMenu", () => {
-  it("按历史页面入口可用状态显示会议录音与纪要", async () => {
+  it("按历史页面入口可用状态显示会议纪要", async () => {
     const onOpenMeetingMinutes = vi.fn();
     const { rerender } = render(
       <InputAddMenu
@@ -26,7 +26,7 @@ describe("InputAddMenu", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "添加" }));
     });
-    expect(screen.queryByRole("menuitem", { name: /会议录音与纪要/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /会议纪要/ })).toBeNull();
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "添加" }));
@@ -40,20 +40,20 @@ describe("InputAddMenu", () => {
       fireEvent.click(screen.getByRole("button", { name: "添加" }));
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: /会议录音与纪要/ }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /会议纪要/ }));
     });
     expect(onOpenMeetingMinutes).toHaveBeenCalledTimes(1);
   });
 
-  it("主菜单只保留添加文件、会议和三个目录入口", async () => {
-    render(<InputAddMenu onPickFiles={vi.fn()} meetingMinutesAvailable onOpenMeetingMinutes={vi.fn()} />);
+  it("主菜单展示添加文件、知识来源、会议和三个目录入口", async () => {
+    render(<InputAddMenu onPickFiles={vi.fn()} knowledge={{}} meetingMinutesAvailable onOpenMeetingMinutes={vi.fn()} />);
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "添加" }));
     });
     const menu = within(screen.getByRole("menu", { name: "添加内容" }));
     expect(menu.getAllByRole("menuitem").map(item => item.textContent)).toEqual([
-      "添加文件", "会议录音与纪要", "专家", "技能", "连接器",
+      "添加文件", "知识来源", "会议纪要", "专家", "技能", "连接器",
     ]);
     expect(menu.queryByRole("menuitemradio")).toBeNull();
   });
@@ -143,7 +143,7 @@ describe("InputAddMenu", () => {
     expect(agentsList).toHaveBeenLastCalledWith("/next");
   });
 
-  it("显示会议录音与纪要时，三个目录子菜单仍跟随各自的实际行位置", async () => {
+  it("显示会议纪要时，三个目录子菜单仍跟随各自的实际行位置", async () => {
     render(
       <InputAddMenu
         onPickFiles={vi.fn()}

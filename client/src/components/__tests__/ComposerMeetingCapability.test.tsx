@@ -26,7 +26,7 @@ const models = [
   { id: "echoagent-ojlab/MiniMax-M3", remoteModelId: "MiniMax-M3", providerId: "echoagent-ojlab", source: "legacy" as const, providerKind: "custom" },
 ];
 // The before run accepts the old wording: failures must identify lost access.
-const meetingLabel = /录音转写|会议录音与纪要/;
+const meetingLabel = "会议纪要";
 
 describe("Composer meeting history entry", () => {
   beforeEach(() => {

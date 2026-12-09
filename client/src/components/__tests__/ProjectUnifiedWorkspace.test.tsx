@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, expect, it, vi } from "vitest";
 import { ProjectDetailView } from "../ProjectDetailView";
 import { ProjectMaterials } from "../ProjectMaterials";
-import { agentCancel, agentListPendingInteractions, projectAssetsUse } from "@/lib/agent-client";
+import { agentCancel, agentListPendingInteractions, projectAssetsUse, projectsPrepareWorkspace } from "@/lib/agent-client";
 import { ProjectTasks } from "../ProjectTasks";
 import { ProjectSettingsDialog } from "../ProjectSettingsDialog";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
@@ -14,7 +14,7 @@ import type { TeamProjectSnapshot } from "@/lib/team-project-client";
 import type { ProjectWorkspace } from "@/lib/use-project-workspace";
 const api=vi.hoisted(()=>({request:vi.fn(),caps:vi.fn(),upload:vi.fn()}));
 vi.mock("@/lib/team-project-client",async original=>({...await original<object>(),teamProjectRequest:api.request,projectCollaborationCapabilities:api.caps,teamProjectUpload:api.upload}));
-vi.mock("@/lib/agent-client",()=>({agentCancel:vi.fn(),agentListPendingInteractions:vi.fn(),projectsSave:vi.fn().mockResolvedValue(undefined),projectAssetsUse:vi.fn().mockResolvedValue(["/private/result.md"]),filesystemPickFiles:vi.fn().mockResolvedValue([]),permissionModeGet:vi.fn().mockResolvedValue({permissionMode:"ask",configuredPermissionMode:"ask",locked:false})}));
+vi.mock("@/lib/agent-client",()=>({agentCancel:vi.fn(),agentListPendingInteractions:vi.fn(),projectsPrepareWorkspace:vi.fn(async(id:string)=>`/workspace/Projects/${id}`),projectsSave:vi.fn().mockResolvedValue(undefined),projectAssetsUse:vi.fn().mockResolvedValue(["/private/result.md"]),filesystemPickFiles:vi.fn().mockResolvedValue([]),permissionModeGet:vi.fn().mockResolvedValue({permissionMode:"ask",configuredPermissionMode:"ask",locked:false})}));
 const project:ProjectMeta={id:"p",name:"统一项目",createdAt:"2026-01-01",instructions:"原指令",defaultModelId:"m",tasks:[],conversations:[],assets:[],plans:[],skills:[{id:"old-skill",name:"保留技能"}],experts:[],connectors:[],members:["原备注"],sharedProjects:{account:"shared"}};
 const snapshot:TeamProjectSnapshot={id:"shared",name:project.name,goal:"共享说明",scopeId:"scope",ownerId:"a",role:"admin",revision:1,updatedAt:100,members:[],tasks:[],assets:[],runs:[],events:[],decisions:[]};
 const picker={options:{skills:[],experts:[],connectors:[]},loading:false,error:null};
@@ -106,12 +106,13 @@ it("retains the draft and retries the same shared task identity after a lost cre
  await waitFor(()=>expect(send).toBeEnabled());fireEvent.click(send);await waitFor(()=>expect(input).toHaveValue(""));
  const calls=api.request.mock.calls.filter(([a])=>a==="createTask");expect(calls).toHaveLength(2);expect(calls[0][2].clientRequestId).toBe(calls[1][2].clientRequestId);expect(useProjectsStore.getState().projects[0].tasks).toHaveLength(1);
 });
-it("only saves explicit settings and preserves legacy instructions, unavailable capabilities and member notes",async()=>{
+it("allocates a missing working directory and preserves legacy instructions, unavailable capabilities and member notes",async()=>{
  const p=structuredClone(project),close=vi.fn(),ws=workspace();render(<ProjectSettingsDialog project={p} sharedId="shared" workspace={ws} models={models} picker={picker} onClose={close}/>);
  fireEvent.change(screen.getByRole("textbox",{name:"项目说明"}),{target:{value:"新的共享说明"}});
  expect(useProjectsStore.getState().projects[0].instructions).toBe("原指令");fireEvent.click(screen.getByRole("button",{name:"保存设置"}));await waitFor(()=>expect(close).toHaveBeenCalledOnce());
  expect(ws.mutate).toHaveBeenCalledWith("update",{name:project.name,goal:"新的共享说明",expectedRevision:1});
- expect(useProjectsStore.getState().projects[0]).toMatchObject({instructions:"原指令",skills:project.skills,members:project.members});
+ expect(projectsPrepareWorkspace).toHaveBeenCalledExactlyOnceWith(project.id);
+ expect(useProjectsStore.getState().projects[0]).toMatchObject({cwd:`/workspace/Projects/${project.id}`,instructions:"原指令",skills:project.skills,members:project.members});
 });
 it("discards a cancelled settings draft without changing the project",async()=>{
  render(<ProjectSettingsDialog project={project} workspace={workspace()} models={models} picker={picker} onClose={vi.fn()}/>);

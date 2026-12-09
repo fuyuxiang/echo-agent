@@ -78,6 +78,7 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
   }
   case "org_project_upload":shared.assets=[{id:"shared-document",familyId:"shared-family",title:"需求说明.md",version:1,status:"ready",ftsStatus:"ready",byteSize:100,currentDocumentId:"shared-document",updatedAt:Date.now()}];return {docId:"shared-document",familyId:"shared-family",status:"ready"};
   case "org_fetch_document":return {text:"项目规范原文：结论需保留来源，任务完成后由负责人验收。"};
+  case "projects_prepare_workspace":return `/review/EchoAgent/Projects/${args.projectId}`;
   case "projects_save":return;
   case "projects_load":return [project];
   case "project_conversation_snapshot":return {messages:structuredClone(projectMessages.filter(message=>!args.before||message.sequence<args.before)),experts:structuredClone(projectExperts),pendingReplies:0,hasOlder:false};

@@ -61,6 +61,7 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
 }) {
   const [showAll, setShowAll] = useState(false);
   const completed = allArtifacts.filter(artifact => artifact.status === "completed");
+  const empty = completed.length === 0 && !onOpenTaskProgress;
   const visible = showAll ? completed : artifacts;
   const nameOf = (artifact: SessionArtifact) => artifact.path.split(/[\\/]/).pop() || artifact.title;
   const names = new Map<string, number>();
@@ -88,14 +89,17 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
     <div className="session-header__actions">
       <TopbarActions key={sessionId} sessionId={sessionId} title={title} {...actions} historyDisabled={historyDisabled}
         onFind={searchable ? onFind : undefined} findOpen={findOpen} />
-      {(completed.length > 0 || onOpenTaskProgress) && <ActionMenu label="成果与进度" menuLabel={showAll ? "全部成果" : "成果与进度"} resetKey={sessionId}
-        contentKey={showAll ? "all-artifacts" : "overview"} onBack={showAll ? () => setShowAll(false) : undefined}
+      <ActionMenu label="成果与进度" menuLabel={showAll ? "全部成果" : "成果与进度"} resetKey={sessionId}
+        contentKey={showAll ? "all-artifacts" : empty ? "empty" : "overview"} onBack={showAll ? () => setShowAll(false) : undefined}
         onOpenChange={open => { if (!open) setShowAll(false); }}
         triggerClassName="main-topbar__btn session-header__artifact-toggle" menuClassName="topbar-actions__menu session-artifacts-menu"
         trigger={<><ListChecks size={18} aria-hidden="true" />{artifacts.length > 0 && <span className="session-header__artifact-count" aria-hidden="true">{artifacts.length > 99 ? "99+" : artifacts.length}</span>}</>}>
         {({ close }) => <>
           {showAll && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => setShowAll(false)}>
             <ArrowLeft size={15} aria-hidden="true" />返回成果与进度</button>}
+          {empty && <div role="menuitem" aria-disabled="true" tabIndex={-1} className="topbar-actions__item session-artifacts-menu__empty">
+            暂无成果和任务进度
+          </div>}
           {visible.length > 0 && <div className="action-menu__heading">{showAll ? "全部成果" : "成果"}</div>}
           {onOpenArtifact && visible.map(artifact => <button type="button" key={artifact.id} role="menuitem"
             className="topbar-actions__item" title={artifact.path} onClick={() => { close(true); onOpenArtifact(artifact); }}>
@@ -108,7 +112,7 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
           {!showAll && onOpenTaskProgress && <button type="button" role="menuitem" className="topbar-actions__item" aria-controls="session-task-progress"
             onClick={() => { close(true); onOpenTaskProgress(); }}><ListChecks size={15} aria-hidden="true" />任务进度</button>}
         </>}
-      </ActionMenu>}
+      </ActionMenu>
       <button type="button" className="main-topbar__btn session-header__workspace-toggle"
         aria-label={activeView ? "收起工作区" : "展开工作区"} data-tip={activeView ? "收起工作区" : "展开工作区"}
         aria-expanded={Boolean(activeView)} aria-controls="session-workspace"

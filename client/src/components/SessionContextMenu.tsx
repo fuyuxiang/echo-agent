@@ -7,13 +7,13 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { ListChecks } from "lucide-react";
+import { FolderInput, FolderOpen, FolderOutput, ListChecks, MessageCircle } from "lucide-react";
 import {
   ArchiveIcon,
   DeleteIcon,
   EditToolIcon,
-  LinkIcon,
-  PinFilledIcon,
+  EchoPinIcon,
+  EchoUnpinIcon,
 } from "@/foundation/components/Icon/icons";
 
 const VIEWPORT_MARGIN = 8;
@@ -88,6 +88,7 @@ export interface SessionContextMenuProps {
   onBatch?: (sessionId: string) => void;
   onArchive?: (sessionId: string, archived: boolean) => void | Promise<void>;
   onMoveToProject?: (sessionId: string) => void;
+  onOpenWorkspace?: () => void;
   onWeixin?: (sessionId: string) => void | Promise<void>;
   /** Removes only this project's reference; the underlying conversation remains. */
   onDetach?: (sessionId: string) => void;
@@ -113,13 +114,17 @@ export function SessionContextMenu({
   onBatch,
   onArchive,
   onMoveToProject,
+  onOpenWorkspace,
   onWeixin,
   onDetach,
 }: SessionContextMenuProps) {
   const [renaming, setRenaming] = useState(false);
   const [newTitle, setNewTitle] = useState(sessionTitle);
   const [position, setPosition] = useState({ left: x, top: y });
-  const hasBatchAction = Boolean(onBatch);
+  const weixinAction = isArchived ? undefined : onWeixin;
+  const hasTaskActions = Boolean(onRename || onPin || weixinAction);
+  const hasOrganizeActions = Boolean(onMoveToProject || onOpenWorkspace || onDetach || onBatch);
+  const hasArchiveActions = Boolean(onArchive || onDelete);
   const inputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const restoreRenameFocus = useRef(false);
@@ -137,7 +142,7 @@ export function SessionContextMenu({
       Math.min(y, window.innerHeight - rect.height - VIEWPORT_MARGIN),
     );
     setPosition({ left, top });
-  }, [hasBatchAction, renaming, x, y]);
+  }, [onRename, onPin, weixinAction, onMoveToProject, onOpenWorkspace, onDetach, onBatch, onArchive, onDelete, renaming, x, y]);
 
   useEffect(() => {
     if (renaming) {
@@ -233,48 +238,53 @@ export function SessionContextMenu({
           )}
           {onPin && (
             <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void onPin(sessionId, !isPinned); onClose(); }}>
-              <PinFilledIcon size="sm" />
+              {isPinned ? <EchoUnpinIcon size="sm" /> : <EchoPinIcon size="sm" />}
               <span>{isPinned ? "取消置顶" : "置顶"}</span>
+            </button>
+          )}
+          {weixinAction && (
+            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void weixinAction(sessionId); onClose(); }}>
+              <MessageCircle size={16} strokeWidth={1.75} aria-hidden="true" />
+              <span>在微信继续</span>
+            </button>
+          )}
+          {hasTaskActions && hasOrganizeActions && <div className="context-menu__divider" role="separator" />}
+          {onDetach && (
+            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onDetach(sessionId); onClose(); }}>
+              <FolderOutput size={16} strokeWidth={1.75} aria-hidden="true" />
+              <span>移出项目</span>
+            </button>
+          )}
+          {onMoveToProject && (
+            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onMoveToProject(sessionId); onClose(); }}>
+              <FolderInput size={16} strokeWidth={1.75} aria-hidden="true" />
+              <span>移入项目…</span>
+            </button>
+          )}
+          {onOpenWorkspace && (
+            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onOpenWorkspace(); onClose(); }}>
+              <FolderOpen size={16} strokeWidth={1.75} aria-hidden="true" />
+              <span>打开工作文件夹</span>
             </button>
           )}
           {onBatch && (
             <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onBatch(sessionId); onClose(); }}>
-              <ListChecks size={16} aria-hidden="true" />
+              <ListChecks size={16} strokeWidth={1.75} aria-hidden="true" />
               <span>批量操作</span>
             </button>
           )}
+          {hasArchiveActions && (hasTaskActions || hasOrganizeActions) && <div className="context-menu__divider" role="separator" />}
           {onArchive && (
             <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void onArchive(sessionId, !isArchived); onClose(); }}>
               <ArchiveIcon size="sm" />
               <span>{isArchived ? "恢复会话" : "归档"}</span>
             </button>
           )}
-          {onDetach && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onDetach(sessionId); onClose(); }}>
-              <LinkIcon size="sm" />
-              <span>移出项目</span>
-            </button>
-          )}
-          {onMoveToProject && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onMoveToProject(sessionId); onClose(); }}>
-              <LinkIcon size="sm" />
-              <span>移入项目…</span>
-            </button>
-          )}
-          {onWeixin && !isArchived && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void onWeixin(sessionId); onClose(); }}>
-              <LinkIcon size="sm" />
-              <span>在微信继续</span>
-            </button>
-          )}
           {onDelete && (
-            <>
-              <div className="context-menu__divider" role="separator" />
-              <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item context-menu__item--danger" onClick={() => { onDelete(sessionId); onClose(); }}>
-                <DeleteIcon size="sm" />
-                <span>永久删除</span>
-              </button>
-            </>
+            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item context-menu__item--danger" onClick={() => { onDelete(sessionId); onClose(); }}>
+              <DeleteIcon size="sm" />
+              <span>永久删除</span>
+            </button>
           )}
         </>
       )}

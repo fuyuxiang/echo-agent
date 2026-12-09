@@ -11,7 +11,6 @@ const mocks = vi.hoisted(() => ({
   clearDeletedMeeting: vi.fn(),
   retryTranscription: vi.fn(),
   meetingGet: vi.fn(),
-  meetingImportAudio: vi.fn(),
   meetingUpdate: vi.fn(),
   meetingDelete: vi.fn(),
   meetingRestoreMinutes: vi.fn(),
@@ -23,14 +22,12 @@ const mocks = vi.hoisted(() => ({
   listener: null as null | ((snapshot: unknown) => void),
 }));
 
-vi.mock("@/lib/agent-client", () => ({ filesystemPickFiles: vi.fn() }));
 vi.mock("@/lib/meeting-minutes", () => ({
   MAX_MEETING_RECORDING_SAMPLES: 16_000 * 60 * 60 * 24,
   MEETING_SAMPLE_RATE: 16_000,
   meetingList: mocks.meetingList,
   meetingCaptureSupport: mocks.captureSupport,
   meetingGet: mocks.meetingGet,
-  meetingImportAudio: mocks.meetingImportAudio,
   meetingUpdate: mocks.meetingUpdate,
   meetingDelete: mocks.meetingDelete,
   meetingRestoreMinutes: mocks.meetingRestoreMinutes,
@@ -52,7 +49,6 @@ vi.mock("@/lib/meeting-minutes", () => ({
 vi.mock("../MeetingAudioPlayer", () => ({ MeetingAudioPlayer: (props: unknown) => { mocks.player(props); return null; } }));
 
 import { MeetingMinutesPanel } from "../MeetingMinutesPanel";
-import { filesystemPickFiles } from "@/lib/agent-client";
 import { meetingDrafts } from "@/lib/meeting-drafts";
 
 const idleRecorder = { meeting: null, active: false, paused: false, level: 0, error: null, source: null };
@@ -79,59 +75,51 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     mocks.meetingJobActive.mockResolvedValue(false);
     vi.spyOn(window, "confirm").mockReturnValue(true);
   });
-  it("permits local recording offline and offers a separate import action", async () => {
+  it("shows recording setup without an audio import action", async () => {
     render(<MeetingMinutesPanel />);
-    expect(await screen.findByRole("button", { name: "开始录音" })).toBeEnabled();
+    await screen.findByText(/录音结束后自动生成会议纪要/);
     expect(screen.queryByRole("combobox")).toBeNull();
-    expect(screen.getByRole("button", { name: "导入音频" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "导入音频" })).toBeNull();
   });
 
-  it("imports only a file chosen in the native picker and offers local transcription", async () => {
+  it("offers local transcription for previously imported audio", async () => {
     const imported = {
       id: "imported", title: "产品访谈", createdAt: 0, updatedAt: 0, status: "recorded",
       captureSource: "imported", transcript: [], chunks: [], durationSeconds: 2, recordedSamples: 32_000,
     };
-    vi.mocked(filesystemPickFiles).mockResolvedValueOnce([]).mockResolvedValueOnce(["/tmp/产品访谈.wav"]);
-    mocks.meetingImportAudio.mockImplementationOnce(async () => {
-      mocks.meetingList.mockResolvedValue([imported]);
-      return imported;
-    });
+    mocks.meetingList.mockResolvedValue([imported]);
     mocks.meetingProcess.mockResolvedValueOnce({ ...imported, status: "transcribed" });
     render(<MeetingMinutesPanel />);
-    fireEvent.click(await screen.findByRole("button", { name: "导入音频" }));
-    fireEvent.click(await screen.findByRole("button", { name: "导入音频" }));
-
     expect(await screen.findByText("音频已导入，可在本机转写。")).toBeVisible();
-    expect(filesystemPickFiles).toHaveBeenCalledWith(expect.objectContaining({ multiple: false, maxFiles: 1 }));
-    expect(mocks.meetingImportAudio).toHaveBeenCalledExactlyOnceWith("/tmp/产品访谈.wav", "产品访谈");
+    expect(screen.queryByRole("button", { name: "导入音频" })).toBeNull();
     expect(mocks.meetingProcess).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "开始本地转写" }));
     await waitFor(() => expect(mocks.meetingProcess).toHaveBeenCalledExactlyOnceWith("imported"));
   });
   it("keeps the recording list and search in the state chosen by the user", async () => {
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("checkbox", { name: "结束后生成纪要" });
-    const library = screen.getByRole("complementary", { name: "录音列表" });
+    await screen.findByText(/录音结束后自动生成会议纪要/);
+    const library = screen.getByRole("complementary", { name: "纪要列表" });
     const list = within(library);
-    const toggle = list.getByRole("button", { name: "收起录音列表" });
-    const search = list.getByRole("textbox", { name: "搜索录音" });
-    const heading = screen.getByRole("heading", { level: 1, name: "会议记录" });
-    const create = within(heading.closest("header")!).getByRole("button", { name: "新建录音" });
-    expect(list.getByRole("heading", { name: "录音列表(0)" })).toBeVisible();
+    const toggle = list.getByRole("button", { name: "收起纪要列表" });
+    const search = list.getByRole("textbox", { name: "搜索会议名称" });
+    const heading = screen.getByRole("heading", { level: 1, name: "会议纪要" });
+    const create = within(heading.closest("header")!).getByRole("button", { name: "新建纪要" });
+    expect(list.getByRole("heading", { name: "纪要列表(0)" })).toBeVisible();
     fireEvent.change(search, { target: { value: "评审" } });
 
     fireEvent.click(create);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(toggle);
     fireEvent.click(create);
-    expect(list.getByRole("button", { name: "展开录音列表" })).toBe(toggle);
+    expect(list.getByRole("button", { name: "展开纪要列表" })).toBe(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(toggle).toHaveAttribute("aria-controls");
-    expect(list.queryByRole("textbox", { name: "搜索录音" })).not.toBeInTheDocument();
+    expect(list.queryByRole("textbox", { name: "搜索会议名称" })).not.toBeInTheDocument();
 
     fireEvent.click(toggle);
-    expect(list.getByRole("heading", { name: "录音列表(0)" })).toBeVisible();
-    expect(list.getByRole("textbox", { name: "搜索录音" })).toBe(search);
+    expect(list.getByRole("heading", { name: "纪要列表(0)" })).toBeVisible();
+    expect(list.getByRole("textbox", { name: "搜索会议名称" })).toBe(search);
     expect(search).toHaveValue("评审");
   });
   it("can record without any configured model", async () => {
@@ -139,18 +127,33 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     mocks.recorderStart.mockResolvedValue({ id: "local", title: "离线录音", transcript: [], chunks: [], status: "recording", recordedSamples: 0 });
     mocks.meetingList.mockResolvedValue([]);
     render(<MeetingMinutesPanel />);
-    fireEvent.click(await screen.findByRole("button", { name: "开始录音" }));
+    await screen.findByText(/当前可录音并在本机转写/);
+    fireEvent.click(screen.getByRole("button", { name: "开始录音" }));
     await waitFor(() => expect(mocks.recorderStart).toHaveBeenCalledWith(expect.any(String), "microphone"));
+    expect(window.confirm).not.toHaveBeenCalled();
   });
-  it("only binds the configured model when the user opts into automatic minutes", async () => {
+  it("binds automatic minutes by default once the user confirms the recipient", async () => {
     mocks.recorderStart.mockResolvedValue({ id: "automatic", title: "自动纪要", transcript: [], chunks: [], status: "recording", recordedSamples: 0 });
     render(<MeetingMinutesPanel />);
-    const option = await screen.findByRole("checkbox", { name: "结束后生成纪要" });
-    expect(option).not.toBeChecked();
-    expect(screen.queryByText(/review\.example/)).not.toBeInTheDocument();
-    fireEvent.click(option);
+    await screen.findByText(/录音结束后自动生成会议纪要/);
+    expect(screen.queryByRole("checkbox")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "开始录音" }));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining(`${target.modelId}（${target.recipient}）`));
     await waitFor(() => expect(mocks.recorderStart).toHaveBeenCalledWith(expect.any(String), "microphone", target));
+  });
+  it("waits for the model check and leaves recording stopped when confirmation is cancelled", async () => {
+    let resolveTarget!: (value: typeof target) => void;
+    mocks.meetingMinutesTarget.mockImplementationOnce(() => new Promise(resolve => { resolveTarget = resolve; }));
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    render(<MeetingMinutesPanel />);
+    const start = screen.getByRole("button", { name: "开始录音" });
+    expect(start).toBeDisabled();
+    await act(async () => resolveTarget(target));
+    expect(start).toBeEnabled();
+    fireEvent.click(start);
+    expect(window.confirm).toHaveBeenCalledOnce();
+    expect(mocks.recorderStart).not.toHaveBeenCalled();
+    expect(start).toBeEnabled();
   });
   it("shows a local inference error and retries without reconfiguring capture", async () => {
     mocks.retryTranscription.mockResolvedValue(undefined);
@@ -181,6 +184,7 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     expect(screen.getByRole("button", { name: "结束录音" })).toBeEnabled();
   });
   it("passes the mixed audio source without a model binding", async () => {
+    mocks.meetingMinutesTarget.mockRejectedValue(new Error("默认模型不可用"));
     const record = { id: "record-1", title: "测试会议", status: "recording", transcript: [], chunks: [], recordedSamples: 0 };
     mocks.recorderStart.mockResolvedValue(record);
     render(<MeetingMinutesPanel />);
@@ -327,8 +331,8 @@ describe("meeting content preservation", () => {
 
     expect(mocks.clearDeletedMeeting).toHaveBeenCalledWith(historic.id);
     await act(async () => finishRefresh());
-    expect(screen.getByRole("heading", { name: "录音列表(0)" })).toBeVisible();
-    expect(screen.getByText("暂无录音")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "纪要列表(0)" })).toBeVisible();
+    expect(screen.getByText("暂无会议纪要")).toBeVisible();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
   it.each([false, true])("ignores a missing cached recording when refreshing the list (another record remains=%s)", async (hasRemaining) => {
@@ -352,7 +356,7 @@ describe("meeting content preservation", () => {
     if (hasRemaining) {
       expect(screen.getByRole("heading", { name: remaining.title })).toBeVisible();
     } else {
-      expect(screen.getByText("暂无录音")).toBeVisible();
+      expect(screen.getByText("暂无会议纪要")).toBeVisible();
       expect(screen.getByRole("button", { name: "开始录音" })).toBeEnabled();
     }
   });
@@ -376,10 +380,10 @@ describe("meeting content preservation", () => {
   it("shows a real list error and lets the user retry", async () => {
     mocks.meetingList.mockRejectedValueOnce(new Error("数据目录无法读取")).mockResolvedValue([]);
     render(<MeetingMinutesPanel />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("录音列表读取失败：数据目录无法读取");
+    expect(await screen.findByRole("alert")).toHaveTextContent("纪要列表读取失败：数据目录无法读取");
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
-    expect(screen.getByText("暂无录音")).toBeVisible();
+    expect(screen.getByText("暂无会议纪要")).toBeVisible();
   });
   it("keeps title and destructive operations read-only while processing and exposes conditional minutes recovery", async () => {
     const record = { ...historic, previousMinutes: "# 上一版", status: "summarizing" };
@@ -537,11 +541,12 @@ describe("meeting content preservation", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存校对" }));
     await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(2));
 
-    fireEvent.click(screen.getByRole("button", { name: "新建录音" }));
+    fireEvent.click(screen.getByRole("button", { name: "新建纪要" }));
+    await screen.findByText(/录音结束后自动生成会议纪要/);
     fireEvent.click(screen.getByRole("button", { name: "开始录音" }));
     await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(3));
     await screen.findByRole("heading", { name: recording.title });
-    expect(screen.getByRole("button", { name: "收起录音列表" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "收起纪要列表" })).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(screen.getByRole("button", { name: new RegExp(other.title) }));
     fireEvent.click(screen.getByRole("tab", { name: "转写原文" }));
     const edit = screen.getByRole("button", { name: "校对原文" });

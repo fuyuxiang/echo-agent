@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { ChevronDown, Check, Search, Settings2 } from "lucide-react";
 import { groupModelsBySource, modelChoiceLabel, modelDisplayName } from "@/lib/model-presentation";
 import { ModelManagementContext } from "@/lib/model-management";
-import { ModelIdentity } from "./ModelIdentity";
 import {
   useAnchoredFloating,
   type FloatingAlignment,
@@ -240,7 +239,6 @@ export function ModelSelector({
           }
         }}
       >
-        {current && showCurrent && <ModelIdentity model={current} />}
         <span className="model-selector__label">{triggerLabel}</span>
         {hasModels || modelLoading ? <ChevronDown size={14} strokeWidth={1.75} className="model-selector__arrow" aria-hidden="true" />
           : <Settings2 size={14} strokeWidth={1.75} className="model-selector__arrow" aria-hidden="true" />}
@@ -300,7 +298,6 @@ export function ModelSelector({
                   else optionRefs.current.delete(m.id);
                 }}
               >
-                <ModelIdentity model={m} />
                 <span className="model-selector__item-label">{modelDisplayName(m)}</span>
                 {connectionLabel(m) && <span className="model-selector__connection">{connectionLabel(m)}</span>}
                 {m.id === modelId && <Check size={14} className="model-selector__check" />}

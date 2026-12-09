@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Composer } from "../Composer";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -12,7 +12,9 @@ type DragDropPayload =
   | { type: "drop"; paths: string[]; position: { x: number; y: number } }
   | { type: "leave" };
 
-let dragDropCallback: ((event: { payload: DragDropPayload }) => void) | null = null;
+type DragDropCallback = (event: { payload: DragDropPayload }) => void;
+let dragDropCallback: DragDropCallback | null = null;
+const dragDropCallbacks: DragDropCallback[] = [];
 let unlistenMock = vi.fn<() => void>();
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -42,8 +44,9 @@ async function defaultInvoke(
 
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({
-    onDragDropEvent: (cb: (event: { payload: DragDropPayload }) => void) => {
+    onDragDropEvent: (cb: DragDropCallback) => {
       dragDropCallback = cb;
+      dragDropCallbacks.push(cb);
       unlistenMock = vi.fn<() => void>();
       return Promise.resolve(unlistenMock);
     },
@@ -53,6 +56,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
 const base = { streaming: false, onSend: vi.fn(), onCancel: vi.fn() };
 
 beforeEach(() => {
+  dragDropCallbacks.length = 0;
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockImplementation(defaultInvoke as typeof invoke);
 });
@@ -422,6 +426,35 @@ describe("Composer drag-drop via Tauri native event", () => {
     });
     expect(await screen.findByText("a.png")).toBeInTheDocument();
     expect(await screen.findByText("b.jpg")).toBeInTheDocument();
+  });
+
+  it("并排聊天的原生拖放只把文件交给命中的会话", async () => {
+    render(<div className="chatview--with-panel">
+      <section aria-label="主会话" data-composer-pane><Composer {...base} /></section>
+      <section aria-label="侧边聊天" className="workspace-side-chat" data-composer-pane><Composer {...base} /></section>
+    </div>);
+    const main = screen.getByRole("region", { name: "主会话" });
+    const side = screen.getByRole("region", { name: "侧边聊天" });
+    const hitTest = vi.fn().mockReturnValueOnce(within(side).getByRole("textbox"))
+      .mockReturnValueOnce(within(side).getByRole("textbox"))
+      .mockReturnValue(within(main).getByRole("textbox"));
+    const originalHitTest = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: hitTest });
+    try {
+      expect(dragDropCallbacks).toHaveLength(2);
+      const drop = (path: string) => act(async () => {
+        for (const callback of dragDropCallbacks) callback({ payload: { type: "drop", paths: [path], position: { x: 10, y: 10 } } });
+      });
+      await drop("/work/side.txt");
+      await drop("/work/main.txt");
+      expect(within(side).getByText("side.txt")).toBeVisible();
+      expect(within(side).queryByText("main.txt")).toBeNull();
+      expect(within(main).getByText("main.txt")).toBeVisible();
+      expect(within(main).queryByText("side.txt")).toBeNull();
+    } finally {
+      if (originalHitTest) Object.defineProperty(document, "elementFromPoint", originalHitTest);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
   });
 
   it("原生拖放跳过保留草稿的隐藏输入框，返回后仍能添加附件", async () => {

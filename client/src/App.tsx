@@ -1700,6 +1700,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     return undefined;
   };
   const navigateNow = (label: string) => {
+    const projectStore = useProjectsStore.getState();
+    if (label !== "项目" && projectStore.panelRequest) projectStore.setPanelRequest(null);
     setAutomationNavigation(undefined);
     setCapabilityVisit(null);
     if (label === "个人记忆" || label === "资料库" || label === "更多") {
@@ -1881,6 +1883,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         allowBackgroundSession: !foreground,
       });
       if (!accepted) return false;
+      if (!automaticWorkspace) {
+        setAutomaticWorkspace(true);
+        setNewSessionTargetCwd(init?.cwd || "");
+      }
       if (pending && usePendingExpertStore.getState().expert === pending) usePendingExpertStore.getState().clear();
       setHomeSendError(null);
       return true;
@@ -3657,6 +3663,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           onToast={showToast}
           onOpenProject={handleOpenProject}
           onOpenProjectDraft={projectId => handleOpenProject(projectId, true)}
+          onProjectAction={request => navigate("项目", () => useProjectsStore.getState().setPanelRequest(request))}
           onRenameSession={handleRenameSession}
           onArchiveSession={handleArchiveSession}
           onDeleteSession={handleDeleteSession}

@@ -20,12 +20,14 @@ export async function validateSidebarScroll(page, output) {
       const style = getComputedStyle(label);
       const box = label.getBoundingClientRect();
       const textBox = label.querySelector("span").getBoundingClientRect();
-      const chevronBox = label.querySelector("svg").getBoundingClientRect();
+      const chevronBox = label.querySelector(".sidebar__chevron").getBoundingClientRect();
+      const firstRowContent = section.querySelector(".sidebar__node-open, .sidebar__conv-title").getBoundingClientRect();
       return {
-        name: label.textContent.replace(/\s*\(.*\)/, ""),
-        left: box.left,
+        name: label.textContent,
+        left: textBox.left,
         top: box.top,
-        chevronBeforeText: chevronBox.right <= textBox.left,
+        chevronAfterText: textBox.right <= chevronBox.left,
+        firstRowContentLeft: firstRowContent.left,
         borderTopWidth: getComputedStyle(section).borderTopWidth,
         typography: [style.fontFamily, style.fontSize, style.fontWeight, style.color, style.padding, box.height],
       };
@@ -35,7 +37,8 @@ export async function validateSidebarScroll(page, output) {
       assert.deepEqual(heading.typography, headings[0].typography, `${heading.name}: list headings should share a style`);
       assert.equal(heading.left, headings[0].left, `${heading.name}: list headings should align`);
       assert.equal(heading.borderTopWidth, "0px", `${heading.name}: list sections should have no separator`);
-      assert.ok(heading.chevronBeforeText, `${heading.name}: collapse arrow should precede the label`);
+      assert.ok(heading.chevronAfterText, `${heading.name}: collapse arrow should follow the label`);
+      assert.ok(Math.abs(heading.left - heading.firstRowContentLeft) <= 1, `${heading.name}: text should align with the start of its rows`);
     }
     assert.ok(headings[0].top < headings[1].top, "list headings should follow their document order visually");
     const contentBottom = await page.locator(".sidebar__content").evaluate(element => element.getBoundingClientRect().bottom);
@@ -131,7 +134,7 @@ export async function validateSidebarScroll(page, output) {
       const lastProject = page.locator("#sidebar-project-list .sidebar__node-open").last();
       await lastProject.focus();
       assert.ok(await fullyInCatalog(lastProject), "focus reveals the last project through the shared scroller");
-      const taskHeading = page.getByRole("button", { name: /^任务 \(/ });
+      const taskHeading = page.getByRole("button", { name: "任务列表", exact: true });
       for (let tab = 0; tab < 8 && !await taskHeading.evaluate(button => button === document.activeElement); tab++) {
         await page.keyboard.press("Tab");
       }
@@ -145,8 +148,8 @@ export async function validateSidebarScroll(page, output) {
       await page.locator("#sidebar-project-list:not([data-catalog-preview])").waitFor();
       assert.ok(await more("sidebar-task-list").evaluate(button => button === document.activeElement));
       await closeMore("sidebar-project-list");
-      for (const [id, heading] of [["sidebar-project-list", /^项目 \(/], ["sidebar-task-list", /^任务 \(/]]) {
-        const toggle = page.getByRole("button", { name: heading });
+      for (const [id, heading] of [["sidebar-project-list", "项目列表"], ["sidebar-task-list", "任务列表"]]) {
+        const toggle = page.getByRole("button", { name: heading, exact: true });
         await toggle.click();
         await page.locator(`#${id}`).waitFor({ state: "hidden" });
         await toggle.click();
@@ -155,7 +158,7 @@ export async function validateSidebarScroll(page, output) {
     }
   }
 
-  await page.setViewportSize({ width: 1024, height: 1000 });
+  await page.setViewportSize({ width: 1024, height: 1160 });
   await page.goto("http://127.0.0.1:1439/__ui-review?surface=home&platform=mac&windowChrome=1&sidebarCatalog=fits");
   const tasks = page.locator("#sidebar-task-list .sidebar__conv");
   await ready();
@@ -204,32 +207,38 @@ export async function validateSidebarScroll(page, output) {
       await catalog.evaluate(element => { element.scrollTop = 0; });
     }
     await openMore("sidebar-task-list");
-    const openProject = page.getByRole("button", { name: /展开项目 01.*对话/ });
-    await openProject.focus();
+    const project = page.locator('[data-catalog-project="sidebar-project-0"]');
+    const projectName = project.getByRole("button", { name: /^项目 01/ });
+    assert.equal(await projectName.getAttribute("aria-expanded"), "true");
+    await projectName.focus();
     await page.keyboard.press("Enter");
+    assert.equal(await projectName.getAttribute("aria-expanded"), "false");
+    await page.keyboard.press("Enter");
+    assert.equal(await projectName.getAttribute("aria-expanded"), "true");
     assert.equal(await page.locator("#sidebar-task-list").getAttribute("data-catalog-preview"), null);
     assert.equal(await page.locator("#sidebar-project-list .sidebar__children .sidebar__conv").count(), 14);
-    assert.equal(await page.locator("#sidebar-project-list .sidebar__children").evaluate(element => getComputedStyle(element).overflowY), "visible");
-    const collapseProject = page.getByRole("button", { name: /收起项目 01.*对话/ });
-    assert.ok(await collapseProject.evaluate(button => {
+    assert.equal(await project.locator(".sidebar__children").evaluate(element => getComputedStyle(element).overflowY), "visible");
+    assert.ok(await projectName.evaluate(button => {
       const box = button.getBoundingClientRect();
       return button === document.activeElement && button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-    }), "Opening conversations keeps the focused project disclosure visible");
+    }), "Opening conversations keeps the focused project name visible");
     await page.keyboard.press("Tab");
-    assert.ok(await page.getByRole("button", { name: "讨论会话", exact: true }).evaluate(button => button === document.activeElement));
+    assert.ok(await project.getByRole("button", { name: /中新建任务$/ }).evaluate(button => button === document.activeElement));
+    await page.keyboard.press("Tab");
+    assert.ok(await project.getByRole("button", { name: "讨论会话", exact: true }).evaluate(button => button === document.activeElement));
     await page.keyboard.press("Tab");
     assert.match(await page.locator(":focus").getAttribute("aria-label"), /^项目会话 1\b/);
-    const lastChild = page.locator("#sidebar-project-list .sidebar__children .sidebar__conv-select").last();
+    const lastChild = project.locator(".sidebar__children .sidebar__conv-select").last();
     await lastChild.focus();
     assert.ok(await fullyInCatalog(lastChild), "the last project conversation is reachable through the shared scroller");
-    assert.match(await page.getByRole("button", { name: /^项目 \(/ }).textContent(), /项目 \(18\)/);
+    assert.equal(await page.getByRole("button", { name: "项目列表", exact: true }).innerText(), "项目");
     await page.screenshot({path:join(output,`sidebar-project-children-${height}.png`)});
-    await collapseProject.click();
-    assert.ok(await openProject.evaluate(button => {
+    await projectName.click();
+    assert.ok(await projectName.evaluate(button => {
       const box = button.getBoundingClientRect();
       return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
     }), "Collapsing a scrolled project returns to its heading");
-    await page.locator("#sidebar-project-list .sidebar__children").waitFor({ state: "hidden" });
+    await project.locator(".sidebar__children").waitFor({ state: "hidden" });
     layouts++;
   }
 

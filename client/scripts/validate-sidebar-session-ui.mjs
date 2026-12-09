@@ -31,7 +31,7 @@ async function verifySessionMenuFocus() {
     const page = await browser.newPage({ viewport: { width, height: 800 }, colorScheme: theme });
     try {
       await page.goto(`${url}&theme=${theme}`, { waitUntil: "domcontentloaded", timeout: 90000 });
-      await page.locator('[data-catalog-project="sidebar-project-0"] .sidebar__node-action--disclosure').click({ timeout: 90000 });
+      await page.locator('[data-catalog-project="sidebar-project-0"] .sidebar__node-open[aria-expanded="true"]').waitFor({ timeout: 90000 });
       const composer = page.locator(".echo-composer__input");
       for (const sessionId of ["sidebar-task-0", "sidebar-child-0"]) {
         const row = page.locator(`[data-session-id="${sessionId}"]`);
@@ -39,10 +39,16 @@ async function verifySessionMenuFocus() {
         const openSession = row.locator(".sidebar__conv-select");
         const menu = page.getByRole("menu", { name: /会话操作$/ });
         const rename = menu.getByRole("menuitem", { name: "重命名", exact: true });
+        const standalone = sessionId === "sidebar-task-0";
+        const organize = standalone ? ["移入项目…", "打开工作文件夹", "批量操作"] : ["移出项目", "打开工作文件夹"];
 
         await row.hover();
         await opener.click();
         await menu.waitFor();
+        assert.deepEqual(await menu.locator(":scope > [role]").evaluateAll(items => items.map(item =>
+          item.getAttribute("role") === "separator" ? "分隔线" : item.textContent.trim())),
+        ["重命名", "置顶", "在微信继续", "分隔线", ...organize, "分隔线", "归档", "永久删除"]);
+        await menu.screenshot({ path: join(output, `session-menu-${sessionId}-${theme}.png`) });
         assert.ok(await hasFocus(menu), `${sessionId}: pointer opening focuses the menu container`);
         assert.equal(await hasFocusOutline(menu), false);
         assert.equal(await hasFocusOutline(rename), false);
@@ -61,6 +67,10 @@ async function verifySessionMenuFocus() {
         await page.keyboard.press("ArrowDown");
         assert.ok(await hasFocus(rename));
         assert.ok(await hasFocusOutline(rename), `${sessionId}: switching to keyboard reveals the focus outline`);
+        await menu.getByRole("menuitem", { name: "在微信继续", exact: true }).press("ArrowDown");
+        assert.ok(await hasFocus(menu.getByRole("menuitem", { name: organize[0], exact: true })));
+        await menu.getByRole("menuitem", { name: organize.at(-1), exact: true }).press("ArrowDown");
+        assert.ok(await hasFocus(menu.getByRole("menuitem", { name: "归档", exact: true })));
         await page.keyboard.press("Escape");
         await menu.waitFor({ state: "hidden" });
 
@@ -97,6 +107,12 @@ async function verifySessionMenuFocus() {
         await page.keyboard.press("Tab");
         await menu.waitFor({ state: "hidden" });
         assert.ok(await hasFocus(opener), `${sessionId}: leaving the rename form resumes at the next control`);
+
+        await opener.click();
+        await menu.getByRole("menuitem", { name: "打开工作文件夹", exact: true }).click();
+        await menu.waitFor({ state: "hidden" });
+        assert.equal(await page.evaluate(() => window.openedWorkspacePaths.at(-1)),
+          standalone ? "/review/EchoAgent" : "/review/alternate-project-workspace");
       }
     } finally {
       await page.close();
@@ -269,7 +285,11 @@ async function verifyRowHitTargets() {
     await touch.goto(`${base}&sessionTimes=1&theme=dark`);
     await touch.locator(".sidebar").evaluate(sidebar => sidebar.style.setProperty("--app-sidebar-width", "240px"));
     await touch.evaluate(() => { document.documentElement.style.fontSize = `${16 * 18 / 13}px`; });
-    await touch.getByRole("button", { name: "展开产品设计对话" }).tap();
+    const project = touch.getByRole("button", { name: "产品设计", exact: true });
+    assert.equal(await project.getAttribute("aria-expanded"), "true");
+    await project.tap();
+    assert.equal(await project.getAttribute("aria-expanded"), "false");
+    await project.tap();
     const row = touch.locator('[data-session-id="sidebar-project-session"]');
     await row.getByRole("img", { name: "等待回答" }).tap();
     const active = row.locator('.sidebar__conv-select[aria-current="page"]');
@@ -300,6 +320,7 @@ async function verifyRowHitTargets() {
 async function verifySessionLayout() {
   for (const theme of ["light", "dark"]) for (const width of [220, 240, 248, 264, 360, 400]) for (const fontSize of [11, 13, 18]) {
     const page = await browser.newPage({ viewport: { width: 1024, height: 1000 } });
+    page.setDefaultNavigationTimeout(60000);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`${base}&sessionTimes=1&theme=${theme}`);
@@ -314,8 +335,28 @@ async function verifySessionLayout() {
     await resizeSidebar(width);
     await page.evaluate(size => { document.documentElement.style.fontSize = `${16 * size / 13}px`; }, fontSize);
     await settleLayout();
-    await page.getByRole("button", { name: "展开产品设计对话" }).click();
+    await page.locator('.sidebar__node-open[aria-expanded="true"]', { hasText: "产品设计" }).waitFor();
     await page.mouse.move(900, 0);
+    const hierarchy = await page.evaluate(() => {
+      const textStyle = selector => {
+        const { fontSize, fontWeight, color } = getComputedStyle(document.querySelector(selector));
+        return { size: parseFloat(fontSize), weight: Number(fontWeight), color };
+      };
+      return {
+        navigation: textStyle(".sidebar__nav-item"),
+        projectHeading: textStyle(".sidebar__list-section--projects .sidebar__section-label"),
+        taskHeading: textStyle(".sidebar__list-section--tasks .sidebar__section-label"),
+        project: textStyle(".sidebar__node-name"),
+        discussion: textStyle(".sidebar__project-discussion"),
+      };
+    });
+    assert.deepEqual(hierarchy.projectHeading, hierarchy.taskHeading, "project and task headings share their typography");
+    assert.ok(hierarchy.navigation.size > hierarchy.projectHeading.size, "navigation text is larger than collection headings");
+    assert.ok(hierarchy.projectHeading.size > hierarchy.project.size, "collection headings are larger than project names");
+    assert.equal(hierarchy.project.size, hierarchy.discussion.size, "project and discussion text uses the same size");
+    assert.ok(hierarchy.project.weight < hierarchy.discussion.weight, "discussion text has more weight than its project name");
+    assert.notEqual(hierarchy.projectHeading.color, hierarchy.project.color);
+    assert.notEqual(hierarchy.project.color, hierarchy.discussion.color);
     const geometry = () => page.locator(".sidebar__conv").evaluateAll(rows => rows.map(row => {
       const box = element => {
         if (!element) return null;
@@ -340,8 +381,8 @@ async function verifySessionLayout() {
     const center = box => (box.top + box.bottom) / 2;
     for (const item of before) {
       assert.ok(item.title.width >= 4 * item.titleSize, `${item.id}: title must retain room for at least three Chinese characters and an ellipsis (${item.title.width}px at ${item.titleSize}px)`);
-      assert.ok(Math.abs(item.titleSize - fontSize) < 0.01, "titles must use the 13px base and respect the font preference");
-      assert.equal(item.titleWeight, item.id === "sidebar-task-0" ? "500" : "400");
+      assert.ok(Math.abs(item.titleSize - 12 * fontSize / 13) < 0.02, "titles use the 12px size and respect the font preference");
+      assert.equal(item.titleWeight, item.id === "sidebar-task-0" ? "600" : "500");
       assert.ok(item.row.height >= 32 && item.row.height <= 64, "rows must retain the confirmed 32px minimum and adapt to enlarged text");
       assert.ok(item.heading.right <= item.action.left - 1, "the menu must not cover the title and its markers");
       const parts = [["title", item.title], ["pin", item.pin], ["status", item.status], ["badge", item.badge], ["time", item.time], ["action", item.action]].filter(([, part]) => part);

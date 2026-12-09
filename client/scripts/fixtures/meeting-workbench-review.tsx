@@ -35,7 +35,13 @@ const base: MeetingRecord = {
   autoMinutesTarget: scenario.startsWith("recording") ? minutesTarget : undefined,
 };
 let record = { ...base };
-let records = ["empty", "local-only", "import"].includes(scenario) ? [] : [record];
+if (scenario === "previously-imported") {
+  record = {
+    ...base, title: "客户访谈", captureSource: "imported", status: "recorded",
+    transcript: [], transcriptText: undefined, minutes: undefined, live: { processedSamples: 0 },
+  };
+}
+let records = ["empty", "local-only"].includes(scenario) ? [] : [record];
 if (scenario === "library-scroll") {
   records = [record, ...Array.from({ length: 39 }, (_, index) => ({
     ...base, id: `review-recording-${index}`, title: `产品评审记录 ${index + 1}`,
@@ -47,7 +53,6 @@ let paused = false;
 let pendingSave = false;
 let job = false;
 let liveCalls = 0;
-let filePickerOpened = false;
 let stopFailures = scenario === "save-error" ? 1 : 0;
 let speechRepaired = scenario !== "recording-retry";
 const calls: { command: string; args: Record<string, unknown> }[] = [];
@@ -69,17 +74,9 @@ Object.assign(window, {
         case "meeting_list": return records;
         case "meeting_get": return record;
         case "meeting_capture_support": return { systemAudio: true };
-        case "filesystem_pick_files": {
-          const files = filePickerOpened ? ["/isolated-review/客户访谈.wav"] : [];
-          filePickerOpened = true;
-          return files;
-        }
-        case "meeting_import_audio": return update({
-          ...base, id: "019a0000-0000-7000-8000-000000000002", title: String(args.title),
-          captureSource: "imported", status: "recorded", transcript: [], transcriptText: undefined,
-          minutes: undefined, live: { processedSamples: 0 },
-        });
-        case "meeting_minutes_target": return minutesTarget;
+        case "meeting_minutes_target":
+          if (scenario === "local-only" && record.status !== "transcribed") throw new Error("默认模型不可用");
+          return minutesTarget;
         case "meeting_job_active": return job;
         case "meeting_audio_token": if (scenario === "audio-error") throw new Error("missing audio"); return "fixture-token";
         case "meeting_create": return update({ ...base, title: String(args.title), status: "recording", recordedSamples: 0, durationSeconds: 0, transcript: [], minutes: undefined, live: { processedSamples: 0 }, error: undefined, captureSource: args.captureSource as MeetingRecord["captureSource"], autoMinutesTarget: args.autoMinutesTarget as MeetingRecord["autoMinutesTarget"] });
@@ -154,7 +151,7 @@ function Fixture() {
   }
 
   return <div className="meeting-review-shell">
-    {!collapsed && <aside className="meeting-review-sidebar"><strong>EchoPilot</strong><span>新建任务</span><span>项目</span><span>录音转写</span></aside>}
+    {!collapsed && <aside className="meeting-review-sidebar"><strong>EchoPilot</strong><span>新建任务</span><span>项目</span><span>会议纪要</span></aside>}
     {meeting}
     {status}
   </div>;

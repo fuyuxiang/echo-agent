@@ -28,7 +28,7 @@
     "echo-presentation-outline": {"group": "content", "icon": 3, "title": "PPT 提纲", "examples": ["把季度项目复盘整理为 10 页提纲，每页明确结论和证据。", "根据这些笔记规划一场 8 分钟汇报，并列出建议画面和讲述时间。"]},
     "echo-table-analysis": {"group": "research", "icon": 4, "title": "表格分析", "examples": ["解释表格中下滑最大的三项指标，并列出计算分母。"]},
     "echo-code-testing": {"group": "engineering", "icon": 5, "title": "代码测试", "examples": ["针对本次修复设计失败复现与通过用例，再执行适用的回归。"]},
-    "echo-audio-transcription": {"group": "office", "icon": 7, "title": "录音转写", "examples": ["在会议记录里导入这段音频，完成本地转写。", "整理这份已导出的转写，保留时间戳和说话人，标出听不清的片段。"]},
+    "echo-audio-transcription": {"group": "office", "icon": 7, "title": "录音转写", "examples": ["通过会议纪要录下这场访谈，生成带时间戳的转写原文。", "整理这份已导出的转写，保留时间戳和说话人，标出听不清的片段。"]},
     "echo-proposal-writing": {"group": "business", "icon": 8, "title": "方案提案", "examples": ["将客户需求和现有资源整理成一份可以评审的服务方案。"]},
     "echo-knowledge-organization": {"group": "office", "icon": 9, "title": "知识整理", "examples": ["盘点这些文档的版本和访问范围，制作一个可检索的专题目录。"]},
     "echo-email-drafting": {"group": "office", "icon": 10, "title": "邮件撰写", "examples": ["根据这些事实起草一封向客户确认交付范围的邮件。"]},

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import { ArrowLeft, AudioLines, ChevronRight, Paperclip, Plus, Settings, Upload } from "lucide-react";
+import { ArrowLeft, AudioLines, BookOpen, ChevronRight, Paperclip, Plus, Settings, Upload } from "lucide-react";
 import {
   AddIcon,
   ExpertTabIcon,
@@ -10,9 +10,13 @@ import {
 import { skillsList, agentsList, mcpList } from "@/lib/agent-client";
 import { CAPABILITY_SECTION_LABEL, type ComposerCapabilityDestination, type OpenComposerCapability } from "@/lib/capability-navigation";
 import type { AgentEntry, McpServerEntry, SkillInfo } from "@/lib/types";
+import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
+import { useKnowledgeSourceOptions, type KnowledgePickerOptions } from "./KnowledgePicker";
 
 interface InputAddMenuProps {
   onPickFiles: () => void;
+  filesOnly?: boolean;
+  knowledge?: KnowledgePickerOptions;
   disabled?: boolean;
   /** Chat readiness may block actions while local meeting history remains accessible. */
   allowMeetingHistoryWhileDisabled?: boolean;
@@ -26,7 +30,8 @@ interface InputAddMenuProps {
 }
 
 type CatalogId = "experts" | "skills" | "connectors";
-type MenuItemId = "add-files" | "meeting-minutes" | CatalogId;
+type SubmenuId = "knowledge-sources" | CatalogId;
+type MenuItemId = "add-files" | "meeting-minutes" | SubmenuId;
 type SubmenuStyle = CSSProperties & { "--iam-submenu-top": string };
 type SubmenuSide = "left" | "right";
 
@@ -41,12 +46,14 @@ const SUBMENU_GAP = 4;
 const SUBMENU_VIEWPORT_INSET = 8;
 // Shared with CSS so we can choose explicit panel navigation before a hover opens it.
 const SUBMENU_WIDTH_REM = 17.5;
+const SUBMENU_CONTROLS = "button:not([disabled]), select:not([disabled])";
 
 const ADD_FILES_ITEM: MenuItem = { id: "add-files", label: "添加文件", icon: <Paperclip size={16} /> };
+const KNOWLEDGE_ITEM: MenuItem = { id: "knowledge-sources", label: "知识来源", icon: <BookOpen size={16} /> };
 
 const MEETING_ITEM: MenuItem = {
   id: "meeting-minutes",
-  label: "会议录音与纪要",
+  label: SIDEBAR_MENU_ITEMS.meetings.label,
   description: "查看历史会议，录音、转写并生成纪要",
   icon: <AudioLines size={16} />,
 };
@@ -57,14 +64,14 @@ const CATALOG_ITEMS: MenuItem[] = [
   { id: "connectors", label: "连接器", icon: <ConnectorTabIcon size="md" /> },
 ];
 
-function isCatalogItem(id: MenuItemId): id is CatalogId {
-  return id === "experts" || id === "skills" || id === "connectors";
+function hasSubmenu(id: MenuItemId): id is SubmenuId {
+  return id !== "add-files" && id !== "meeting-minutes";
 }
 
-function focusCatalogItem(element: HTMLElement | null | undefined) {
+function focusSubmenuItem(element: HTMLElement | null | undefined) {
   if (!element) return;
   // Native focus scrolling can move the entire chat when the menu extends
-  // outside its composer. Reveal options only in the catalog's own scroller.
+  // outside its composer. Reveal options only in the submenu's own scroller.
   element.focus({ preventScroll: true });
   const scroller = element.closest<HTMLElement>(".iam-submenu__scroll");
   if (!scroller) return;
@@ -76,6 +83,8 @@ function focusCatalogItem(element: HTMLElement | null | undefined) {
 
 export function InputAddMenu({
   onPickFiles,
+  filesOnly = false,
+  knowledge,
   disabled = false,
   allowMeetingHistoryWhileDisabled = false,
   onSelectExpert,
@@ -87,7 +96,9 @@ export function InputAddMenu({
   onOpenMeetingMinutes,
 }: InputAddMenuProps) {
   const [open, setOpen] = useState(false);
-  const [hoveredItem, setHoveredItem] = useState<MenuItemId | null>(null);
+  const mainMenuId = useId();
+  const submenuId = useId();
+  const [hoveredItem, setHoveredItem] = useState<SubmenuId | null>(null);
   const [submenuTop, setSubmenuTop] = useState(0);
   const [submenuSide, setSubmenuSide] = useState<SubmenuSide>("right");
   const [submenuLeft, setSubmenuLeft] = useState<number | null>(null);
@@ -111,13 +122,24 @@ export function InputAddMenu({
   const [connectors, setConnectors] = useState<McpServerEntry[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogErrors, setCatalogErrors] = useState<Partial<Record<CatalogId, string>>>({});
+  const hasKnowledge = Boolean(knowledge && !filesOnly);
+  const knowledgeSessionId = knowledge?.sessionId;
+  const { selected, syncing, renderOptions } = useKnowledgeSourceOptions(hasKnowledge ? knowledge : undefined);
+  const knowledgeCount = hasKnowledge ? selected.length : 0;
+  const knowledgeDescription = knowledgeCount > 0 ? `已选择 ${knowledgeCount} 个知识来源` : undefined;
+  const knowledgeDisabled = !hasKnowledge || knowledge?.disabled;
+  const showingKnowledge = hoveredItem === "knowledge-sources" && !knowledgeDisabled;
   const hasMeetingHistory = Boolean(meetingMinutesAvailable && onOpenMeetingMinutes);
   const meetingHistoryOnly = disabled && allowMeetingHistoryWhileDisabled && hasMeetingHistory;
   const triggerDisabled = disabled && !meetingHistoryOnly;
-  const fileItems = hasMeetingHistory ? [ADD_FILES_ITEM, MEETING_ITEM] : [ADD_FILES_ITEM];
-  const menuGroups = [fileItems, CATALOG_ITEMS];
+  const fileItems = [ADD_FILES_ITEM];
+  if (hasKnowledge) fileItems.push(KNOWLEDGE_ITEM);
+  if (hasMeetingHistory) fileItems.push(MEETING_ITEM);
+  const menuGroups = filesOnly ? [fileItems] : [fileItems, CATALOG_ITEMS];
   const flatItems = menuGroups.flat();
-  const showingPanel = submenuPanel && hoveredItem !== null && isCatalogItem(hoveredItem);
+  const submenuAvailable = hoveredItem === "knowledge-sources" ? showingKnowledge : hoveredItem !== null;
+  const showingPanel = submenuPanel && !disabled && submenuAvailable;
+  const submenuLoading = showingKnowledge ? syncing : catalogLoading;
 
   const clearHoverTimers = useCallback(() => {
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
@@ -202,11 +224,16 @@ export function InputAddMenu({
     setHoveredItem(null);
   }, [triggerDisabled, clearHoverTimers]);
 
+  useLayoutEffect(() => {
+    clearHoverTimers();
+    setHoveredItem((current) => current === "knowledge-sources" ? null : current);
+  }, [clearHoverTimers, knowledgeDisabled, knowledgeSessionId]);
+
   // Close on Escape
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         clearHoverTimers();
         focusFirstItemOnOpenRef.current = false;
@@ -231,8 +258,10 @@ export function InputAddMenu({
   const handleItemEnter = (id: MenuItemId) => {
     if (leaveTimerRef.current) { clearTimeout(leaveTimerRef.current); leaveTimerRef.current = null; }
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-    // Direct actions never open the catalog flyout.
-    if (disabled || !isCatalogItem(id)) { setHoveredItem(null); return; }
+    if (disabled || !hasSubmenu(id) || (id === "knowledge-sources" && knowledgeDisabled)) {
+      setHoveredItem(null);
+      return;
+    }
     // A replacement panel must never appear underneath a hovering pointer.
     if (submenuPanel) return;
     hoverTimerRef.current = setTimeout(() => openSubmenu(id), 150);
@@ -240,8 +269,7 @@ export function InputAddMenu({
 
   const handleItemLeave = () => {
     if (hoverTimerRef.current) { clearTimeout(hoverTimerRef.current); hoverTimerRef.current = null; }
-    if (submenuPanel) return;
-    leaveTimerRef.current = setTimeout(() => setHoveredItem(null), 200);
+    handleSubmenuLeave();
   };
 
   const handleSubmenuEnter = () => {
@@ -250,7 +278,11 @@ export function InputAddMenu({
 
   const handleSubmenuLeave = () => {
     if (submenuPanel) return;
-    leaveTimerRef.current = setTimeout(() => setHoveredItem(null), 200);
+    handleSubmenuEnter();
+    leaveTimerRef.current = setTimeout(() => {
+      // The organization scope list is portalled outside the submenu.
+      if (!submenuRef.current?.querySelector('select[aria-expanded="true"]')) setHoveredItem(null);
+    }, 200);
   };
 
   const close = (restoreFocus = true) => {
@@ -279,31 +311,36 @@ export function InputAddMenu({
   const focusSubmenu = () => {
     pendingSubmenuFocusRef.current = true;
     window.requestAnimationFrame(() => {
-      const firstItem = submenuRef.current?.querySelector<HTMLButtonElement>('.iam-submenu__scroll button[role="menuitem"]');
+      if (!pendingSubmenuFocusRef.current) return;
+      const firstItem = submenuRef.current?.querySelector(".iam-submenu__scroll")?.querySelector<HTMLElement>(SUBMENU_CONTROLS);
       if (firstItem) {
-        focusCatalogItem(firstItem);
+        focusSubmenuItem(firstItem);
         pendingSubmenuFocusRef.current = false;
       } else {
-        focusCatalogItem(submenuRef.current?.querySelector<HTMLButtonElement>('.iam-sub-back, .iam-submenu__actions button') ?? submenuRef.current);
+        focusSubmenuItem(submenuRef.current?.querySelector<HTMLButtonElement>('.iam-sub-back, .iam-submenu__actions button') ?? submenuRef.current);
       }
     });
   };
 
   useEffect(() => {
-    if (!hoveredItem || catalogLoading || !pendingSubmenuFocusRef.current) return;
+    if (!hoveredItem || submenuLoading || !pendingSubmenuFocusRef.current) return;
     const frame = window.requestAnimationFrame(() => {
-      const firstItem = submenuRef.current?.querySelector<HTMLButtonElement>('.iam-submenu__scroll button[role="menuitem"]');
-      focusCatalogItem(firstItem ?? submenuRef.current?.querySelector<HTMLButtonElement>('.iam-sub-back, .iam-submenu__actions button') ?? submenuRef.current);
+      if (!pendingSubmenuFocusRef.current) return;
+      const firstItem = submenuRef.current?.querySelector(".iam-submenu__scroll")?.querySelector<HTMLElement>(SUBMENU_CONTROLS);
+      focusSubmenuItem(firstItem ?? submenuRef.current?.querySelector<HTMLButtonElement>('.iam-sub-back, .iam-submenu__actions button') ?? submenuRef.current);
       pendingSubmenuFocusRef.current = false;
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [catalogErrors, catalogLoading, connectors, experts, hoveredItem, skills]);
+  }, [catalogErrors, connectors, experts, hoveredItem, skills, submenuLoading]);
 
-  const openSubmenu = (id: CatalogId, moveFocus = false) => {
-    if (disabled) return;
+  const openSubmenu = (id: SubmenuId, moveFocus = false) => {
+    if (disabled || (id === "knowledge-sources" && knowledgeDisabled)) return;
     clearHoverTimers();
-    setSubmenuTop(mainItemRefs.current.get(id)?.offsetTop ?? 0);
-    setHoveredItem(id);
+    if (hoveredItem !== id) {
+      pendingSubmenuFocusRef.current = false;
+      setSubmenuTop(mainItemRefs.current.get(id)?.offsetTop ?? 0);
+      setHoveredItem(id);
+    }
     if (moveFocus || submenuPanel) focusSubmenu();
   };
 
@@ -337,12 +374,12 @@ export function InputAddMenu({
       ? "right"
       : "left";
     setSubmenuSide((current) => current === nextSide ? current : nextSide);
-    if (!hoveredItem || !isCatalogItem(hoveredItem) || !submenu) return;
+    if (!hoveredItem || !submenu) return;
     const anchor = mainItemRefs.current.get(hoveredItem);
     if (!anchor) return;
-    const originTop = popoverRect.top + popover.clientTop;
+    const originTop = nextPanel ? 0 : popoverRect.top + popover.clientTop;
     const submenuHeight = Math.max(submenu.offsetHeight, submenu.getBoundingClientRect().height);
-    const preferredTop = nextPanel ? popover.clientHeight - submenuHeight : anchor.offsetTop;
+    const preferredTop = nextPanel ? popoverRect.bottom - popover.clientTop - submenuHeight : anchor.offsetTop;
     const minTop = SUBMENU_VIEWPORT_INSET - originTop;
     const maxTop = window.innerHeight - SUBMENU_VIEWPORT_INSET - originTop - submenuHeight;
     setSubmenuTop(Math.max(minTop, Math.min(preferredTop, Math.max(minTop, maxTop))));
@@ -350,7 +387,7 @@ export function InputAddMenu({
       ? Math.max(
         SUBMENU_VIEWPORT_INSET,
         Math.min(popoverRect.left, window.innerWidth - SUBMENU_VIEWPORT_INSET - submenuWidth),
-      ) - popoverRect.left - popover.clientLeft
+      )
       : null;
     setSubmenuLeft((current) => current === nextLeft ? current : nextLeft);
   }, [hoveredItem]);
@@ -406,6 +443,7 @@ export function InputAddMenu({
     if (triggerDisabled) return;
     event.stopPropagation();
     clearHoverTimers();
+    pendingSubmenuFocusRef.current = false;
     const openedFromKeyboard = event.detail === 0;
     setHoveredItem(null);
     setOpen((current) => {
@@ -418,15 +456,13 @@ export function InputAddMenu({
   const handleMainKeyDown = (
     event: React.KeyboardEvent<HTMLButtonElement>,
     item: MenuItem,
-    index: number,
   ) => {
+    const enabledItems = flatItems.filter(({ id }) => !mainItemRefs.current.get(id)?.disabled);
+    const index = enabledItems.findIndex(({ id }) => id === item.id);
     const focusAt = (nextIndex: number) => {
-      if (meetingHistoryOnly) {
-        mainItemRefs.current.get("meeting-minutes")?.focus({ preventScroll: true });
-        return;
-      }
-      const normalized = (nextIndex + flatItems.length) % flatItems.length;
-      mainItemRefs.current.get(flatItems[normalized].id)?.focus({ preventScroll: true });
+      if (enabledItems.length === 0) return;
+      const normalized = (nextIndex + enabledItems.length) % enabledItems.length;
+      mainItemRefs.current.get(enabledItems[normalized].id)?.focus({ preventScroll: true });
     };
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -439,24 +475,23 @@ export function InputAddMenu({
       focusAt(0);
     } else if (event.key === "End") {
       event.preventDefault();
-      focusAt(flatItems.length - 1);
-    } else if (event.key === "ArrowRight" && isCatalogItem(item.id)) {
-      event.preventDefault();
-      openSubmenu(item.id, true);
-    } else if ((event.key === "Enter" || event.key === " ") && isCatalogItem(item.id)) {
+      focusAt(enabledItems.length - 1);
+    } else if (hasSubmenu(item.id) && ["ArrowRight", "Enter", " "].includes(event.key)) {
       event.preventDefault();
       openSubmenu(item.id, true);
     }
   };
 
   const handleSubmenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || (event.target instanceof HTMLSelectElement
+      && event.target.getAttribute("aria-expanded") === "true")) return;
     const items = Array.from(
-      submenuRef.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]') ?? [],
+      submenuRef.current?.querySelectorAll<HTMLElement>(SUBMENU_CONTROLS) ?? [],
     );
-    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const index = items.indexOf(document.activeElement as HTMLElement);
     const focusAt = (nextIndex: number) => {
       if (items.length === 0) return;
-      focusCatalogItem(items[(nextIndex + items.length) % items.length]);
+      focusSubmenuItem(items[(nextIndex + items.length) % items.length]);
     };
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -521,10 +556,13 @@ export function InputAddMenu({
   };
 
   const renderSubmenu = () => {
-    if (disabled || !hoveredItem) return null;
+    if (disabled || !hoveredItem || !submenuAvailable) return null;
 
+    const label = flatItems.find((item) => item.id === hoveredItem)?.label;
     let items: React.ReactNode = null;
     let actions: React.ReactNode = null;
+
+    if (showingKnowledge) items = renderOptions(() => close(false));
 
     if (hoveredItem === "experts") {
       items = (
@@ -623,6 +661,7 @@ export function InputAddMenu({
 
     return (
       <div
+        id={submenuId}
         className={`iam-submenu iam-submenu--${submenuSide}${submenuPanel ? " iam-submenu--panel" : ""}`}
         style={{
           "--iam-submenu-top": `${submenuTop}px`,
@@ -631,7 +670,8 @@ export function InputAddMenu({
         } as SubmenuStyle}
         role="menu"
         tabIndex={-1}
-        aria-label={`${flatItems.find((item) => item.id === hoveredItem)?.label ?? "添加"}子菜单`}
+        aria-label={showingKnowledge ? "选择知识来源" : `${label}子菜单`}
+        aria-busy={showingKnowledge ? syncing : undefined}
         ref={submenuRef}
         onKeyDown={handleSubmenuKeyDown}
         onMouseEnter={handleSubmenuEnter}
@@ -641,9 +681,9 @@ export function InputAddMenu({
           <button type="button" className="iam-sub-back" role="menuitem" aria-label="返回添加菜单" onClick={returnToMainMenu}>
             <ArrowLeft size={16} />返回
           </button>
-          <span className="iam-submenu__title">{flatItems.find((item) => item.id === hoveredItem)?.label}</span>
+          <span className="iam-submenu__title">{label}</span>
         </div>}
-        <div className="iam-submenu__scroll">{items}</div>
+        <div className={`iam-submenu__scroll${showingKnowledge ? " iam-submenu__scroll--knowledge" : ""}`}>{items}</div>
         {actions && <div className="iam-submenu__actions" role="group" aria-label="目录操作">{actions}</div>}
       </div>
     );
@@ -663,17 +703,19 @@ export function InputAddMenu({
         aria-label="添加"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-controls={open ? "composer-add-menu" : undefined}
-        title="添加文件、工具或扩展能力"
+        aria-controls={open ? (showingPanel ? submenuId : mainMenuId) : undefined}
+        aria-description={knowledgeDescription}
+        title={hasKnowledge ? "添加文件、知识来源或工具" : "添加文件、工具或扩展能力"}
         ref={triggerRef}
       >
         <AddIcon size="md" />
+        {hasKnowledge && knowledgeCount > 0 && <span className="iam-knowledge-indicator" aria-hidden="true" />}
       </button>
 
       {open && !triggerDisabled && (
         <div
           className={`iam-popover${showingPanel ? " iam-popover--catalog" : ""}`}
-          id="composer-add-menu"
+          id={mainMenuId}
           role={showingPanel ? "presentation" : "menu"}
           aria-label={showingPanel ? undefined : "添加内容"}
           ref={popoverRef}
@@ -693,8 +735,9 @@ export function InputAddMenu({
               {gi > 0 && <div className="iam-divider" />}
               <div className="iam-group">
                 {group.map((item) => {
-                  const itemIndex = flatItems.findIndex((candidate) => candidate.id === item.id);
-                  const historyRestricted = meetingHistoryOnly && item.id !== "meeting-minutes";
+                  const isKnowledge = item.id === "knowledge-sources";
+                  const itemDisabled = (meetingHistoryOnly && item.id !== "meeting-minutes") || (isKnowledge && knowledgeDisabled);
+                  const isSubmenu = hasSubmenu(item.id);
                   return (
                   <button
                     type="button"
@@ -702,26 +745,28 @@ export function InputAddMenu({
                     className={
                       "iam-item"
                       + (hoveredItem === item.id ? " iam-item--active" : "")
-                      + (historyRestricted ? " iam-item--disabled" : "")
+                      + (itemDisabled ? " iam-item--disabled" : "")
                     }
                     onMouseEnter={() => handleItemEnter(item.id)}
                     onMouseLeave={handleItemLeave}
                     onClick={(event) => handleItemClick(item.id, event.detail === 0)}
-                    disabled={historyRestricted}
+                    disabled={itemDisabled}
                     role="menuitem"
-                    aria-haspopup={isCatalogItem(item.id) ? "menu" : undefined}
-                    aria-expanded={isCatalogItem(item.id) ? hoveredItem === item.id : undefined}
+                    aria-haspopup={isSubmenu ? "menu" : undefined}
+                    aria-expanded={isSubmenu ? hoveredItem === item.id && !itemDisabled : undefined}
+                    aria-controls={isSubmenu && hoveredItem === item.id && !itemDisabled ? submenuId : undefined}
                     data-tip={item.description}
-                    aria-description={item.description}
+                    aria-description={isKnowledge ? knowledgeDescription : item.description}
                     ref={(element) => {
                       if (element) mainItemRefs.current.set(item.id, element);
                       else mainItemRefs.current.delete(item.id);
                     }}
-                    onKeyDown={(event) => handleMainKeyDown(event, item, itemIndex)}
+                    onKeyDown={(event) => handleMainKeyDown(event, item)}
                   >
                     <span className="iam-item__icon">{item.icon}</span>
                     <span className="iam-item__label">{item.label}</span>
-                    {isCatalogItem(item.id) && (
+                    {isKnowledge && knowledgeCount > 0 && <span className="iam-knowledge-count" aria-hidden="true">已选 {knowledgeCount}</span>}
+                    {isSubmenu && (
                       <span className="iam-item__chevron">
                         <ChevronRight size={14} strokeWidth={1.5} />
                       </span>

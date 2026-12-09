@@ -210,7 +210,7 @@ describe("expert task persistent binding admission", () => {
 });
 
 it("默认任务使用不同的独立目录，手动选择保留用户指定的位置", async () => {
-  vi.mocked(client.agentNewSession).mockResolvedValueOnce("task-1").mockResolvedValueOnce("task-2").mockResolvedValueOnce("task-3");
+  vi.mocked(client.agentNewSession).mockResolvedValueOnce("task-1").mockResolvedValueOnce("task-2").mockResolvedValueOnce("task-3").mockResolvedValueOnce("task-4");
   await start();
   fireEvent.click(screen.getByRole("button", {name:"发送专家任务"}));
   await screen.findByText("已进入会话");
@@ -229,6 +229,13 @@ it("默认任务使用不同的独立目录，手动选择保留用户指定的�
   expect(client.agentPrepareTaskWorkspace).toHaveBeenCalledTimes(2);
   expect(useSessionsStore.getState().independent.find(s => s.sessionId === "task-3")?.cwd).toBe("/workspace/C");
   expect(useSessionsStore.getState().independent.find(s => s.sessionId === "task-1")?.cwd).toBe(firstCwd);
+  fireEvent.click(screen.getByRole("button", {name:"从任务新建"}));
+  fireEvent.click(screen.getByRole("button", {name:"发送专家任务"}));
+  await screen.findByText("已进入会话");
+  const fourthCwd = useSessionsStore.getState().independent.find(s => s.sessionId === "task-4")?.cwd;
+  expect(fourthCwd).toMatch(/^\/workspace\/Tasks\//);
+  expect(fourthCwd).not.toBe(firstCwd);
+  expect(fourthCwd).not.toBe(secondCwd);
 });
 
 it("目录准备失败时保留首页，重试使用同一请求避免生成多个默认目录", async () => {

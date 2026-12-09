@@ -35,6 +35,7 @@ export interface ProjectConversation {
 }
 
 export type ProjectTab = "conversation" | "overview" | "activity" | "task" | "asset";
+export type ProjectPanelRequest = { kind: "create" } | { kind: "rename" | "remove"; projectId: string };
 export const canonicalProjectTab = (tab?: ProjectTab): ProjectTab => tab ?? "overview";
 
 export interface LocalProjectDecision {
@@ -334,11 +335,14 @@ interface ProjectsState {
   focusProjectDraft: boolean;
   activeProjectTab: ProjectTab;
   setActiveProjectId: (id: string | null, focusDraft?: boolean, tab?: ProjectTab) => void;
+  panelRequest: ProjectPanelRequest | null;
+  setPanelRequest: (request: ProjectPanelRequest | null) => void;
   /** One-shot composer selections, kept in memory across project navigation. */
   draftPermissions: Partial<Record<string, ProjectDraftPermissionSelection>>;
   setDraftPermission: (id: string, mode: PermissionMode) => void;
   consumeDraftPermission: (id: string, selection: ProjectDraftPermissionSelection) => void;
   add: (p: {
+    id?: string;
     name: string;
     description?: string;
     cwd?: string;
@@ -431,7 +435,9 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
     focusProjectDraft: false,
     activeProjectTab: "overview",
     setActiveProjectId: (id, focusDraft = false, tab = "overview") =>
-      set({ activeProjectId: id, focusProjectDraft: focusDraft, activeProjectTab: tab }),
+      set(state => ({ activeProjectId: id, focusProjectDraft: focusDraft, activeProjectTab: tab, panelRequest: id ? null : state.panelRequest })),
+    panelRequest: null,
+    setPanelRequest: request => set(state => ({ panelRequest: request, activeProjectId: request ? null : state.activeProjectId })),
     draftPermissions: {},
     setDraftPermission: (id, mode) =>
       set(state => ({ draftPermissions: { ...state.draftPermissions, [id]: { mode } } })),
@@ -443,7 +449,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
     }),
     add: (p) => {
       const item: ProjectMeta = {
-        id: uid("proj"),
+        id: p.id ?? uid("proj"),
         name: p.name,
         description: p.description,
         cwd: p.cwd || undefined,

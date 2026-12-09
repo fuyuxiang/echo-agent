@@ -3,9 +3,11 @@ import { Quote, X } from "lucide-react";
 import { Button } from "@/components/Button";
 import { Composer } from "@/components/Composer";
 import { MessageItem } from "@/components/MessageItem";
-import { agentCancel, agentLoadSession, agentNewSession, agentRenameSession, agentSessionLoadInFlight } from "@/lib/agent-client";
+import type { ModelOption } from "@/components/ModelSelector";
+import { agentCancel, agentLoadSession, agentNewSession, agentRenameSession, agentSessionLoadInFlight, agentSetModel } from "@/lib/agent-client";
 import { beginAgentTurn } from "@/lib/agent-turn";
 import { friendlyError } from "@/lib/error-format";
+import { isConfiguredModelId } from "@/lib/model-selection";
 import { manualSendQuotaError } from "@/lib/usage-quota";
 import { sessionControlReceiptState, useSessionStore } from "@/stores/session-store";
 import { useSessionsStore } from "@/stores/sessions-store";
@@ -26,11 +28,17 @@ function setSending(owner: string, sending: boolean) {
   listeners.forEach(listener => listener());
 }
 
-export function WorkspaceSideChat({ parentId, cwd, modelId, ready, active, onUseContext }: {
-  parentId?: string; cwd?: string; modelId?: string; ready: boolean; active: boolean; onUseContext?: (text: string) => void;
+async function loadSideChat(sessionId: string, cwd: string) {
+  const modelId = await agentLoadSession(sessionId, cwd);
+  if (modelId) useSessionsStore.getState().upsert({ sessionId, currentModelId: modelId });
+}
+
+export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, active, onOpenSettings, onToast, onUseContext }: {
+  parentId?: string; cwd?: string; modelId?: string; models?: ModelOption[]; ready: boolean; active: boolean;
+  onOpenSettings?: () => void; onToast?: (message: string) => void; onUseContext?: (text: string) => void;
 }) {
   const chat = useSessionsStore(state => parentId ? state.sideChats?.[parentId] : undefined);
-  const { childId: child, draft = "", reference = "" } = chat ?? {};
+  const { childId: child, draft = "", reference = "", draftModelId } = chat ?? {};
   const updateChat = useSessionsStore(state => state.updateSideChat);
   const [mainSelection, setMainSelection] = useState("");
   const [error, setError] = useState("");
@@ -38,7 +46,7 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, ready, active, onUse
   const resumedId = useRef<string>();
   const transcript = useSessionStore(state => child ? state.transcripts[child] : undefined);
   const deleted = useSessionsStore(state => Boolean(child && state.deletedSessionIds.includes(child)));
-  const summaryStatus = useSessionsStore(state => child ? state.independent.find(item => item.sessionId === child)?.status : undefined);
+  const summary = useSessionsStore(state => child ? state.independent.find(item => item.sessionId === child) : undefined);
   const pendingPermission = usePermissionStore(selectPermissionForSession(child ?? null));
   const pendingQuestion = useQuestionStore(selectQuestionForSession(child ?? null));
   const root = useRef<HTMLElement>(null);
@@ -49,14 +57,45 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, ready, active, onUse
     if (!ready) { resumedId.current = undefined; return; }
     if (!active || !child || !cwd || deleted || sending || resumedId.current === child || transcript?.streamingMessageId) return;
     resumedId.current = child;
-    void agentLoadSession(child, cwd).catch(cause => {
+    void loadSideChat(child, cwd).catch(cause => {
       if (resumedId.current === child) resumedId.current = undefined;
       setError(friendlyError(cause));
     });
   }, [active, child, cwd, deleted, ready, sending, transcript?.streamingMessageId]);
 
-  const send = async (message: string): Promise<boolean> => {
-    if (!parentId || !cwd || !ready || !message.trim() || sendingByOwner.has(parentId) || busy || deleted || pendingPermission || pendingQuestion) return false;
+  const selectedModel = child ? summary?.currentModelId : draftModelId ?? modelId;
+  const ensureLoaded = async (id: string, path: string) => {
+    if (resumedId.current === id && !agentSessionLoadInFlight(id) && useSessionStore.getState().transcripts[id]) return;
+    await loadSideChat(id, path);
+    resumedId.current = id;
+  };
+  const changeModel = async (id: string) => {
+    if (!parentId || !cwd || !ready || busy || sendingByOwner.has(parentId) || deleted || pendingPermission || pendingQuestion
+      || !isConfiguredModelId(models ?? [], id)) return;
+    setError("");
+    if (!child) {
+      updateChat(parentId, { draftModelId: id });
+      return;
+    }
+    setSending(parentId, true);
+    try {
+      await ensureLoaded(child, cwd);
+      if (useSessionsStore.getState().sideChats[parentId]?.childId !== child) return;
+      await agentSetModel(child, id);
+      useSessionsStore.getState().upsert({ sessionId: child, currentModelId: id });
+    } catch (cause) {
+      setError(friendlyError(cause));
+    } finally {
+      setSending(parentId, false);
+    }
+  };
+  const send = async (message: string, attachments: string[] = []): Promise<boolean> => {
+    if (!parentId || !cwd || !ready || (!message.trim() && !attachments.length) || sendingByOwner.has(parentId)
+      || busy || deleted || pendingPermission || pendingQuestion) return false;
+    if (selectedModel && models && !isConfiguredModelId(models, selectedModel)) {
+      setError("当前模型已不在配置列表中，请选择其他模型。");
+      return false;
+    }
     const quotaError = manualSendQuotaError();
     if (quotaError) { setError(quotaError); return false; }
     setSending(parentId, true);
@@ -64,15 +103,12 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, ready, active, onUse
     let id = child;
     try {
       if (!id) {
-        id = await agentNewSession(cwd, modelId, "ask");
+        id = await agentNewSession(cwd, selectedModel, "ask");
         resumedId.current = id;
-        updateChat(parentId, { childId: id });
-        useSessionsStore.getState().upsert({ sessionId: id, cwd, title: "侧边聊天", currentModelId: modelId, permissionMode: "ask" });
+        updateChat(parentId, { childId: id, draftModelId: undefined });
+        useSessionsStore.getState().upsert({ sessionId: id, cwd, title: "侧边聊天", currentModelId: selectedModel, permissionMode: "ask" });
         void agentRenameSession(id, "侧边聊天", cwd).catch(() => {});
-      } else if (resumedId.current !== id || agentSessionLoadInFlight(id) || !useSessionStore.getState().transcripts[id]) {
-        await agentLoadSession(id, cwd);
-        resumedId.current = id;
-      }
+      } else await ensureLoaded(id, cwd);
       const currentChat = useSessionsStore.getState().sideChats[parentId];
       const latest = useSessionStore.getState().transcripts[id];
       if (currentChat?.childId !== id || latest?.streamingMessageId || latest?.pendingSendNowPromptId
@@ -80,7 +116,7 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, ready, active, onUse
       const quotaAfterLoad = manualSendQuotaError();
       if (quotaAfterLoad) { setError(quotaAfterLoad); return false; }
       const text = reference ? `用户从主会话引用的文字：\n${reference}\n\n${message}` : message;
-      const accepted = beginAgentTurn({ sessionId: id, promptText: text, displayText: message, options: { mode: "ask" }, allowBackgroundSession: true,
+      const accepted = beginAgentTurn({ sessionId: id, promptText: text, displayText: message, attachments, options: { mode: "ask" }, allowBackgroundSession: true,
         onRejected: cause => setError(friendlyError(cause)) });
       if (accepted && reference && currentChat.reference === reference) updateChat(parentId, { reference: undefined });
       return accepted;
@@ -112,7 +148,7 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, ready, active, onUse
     if (active && following.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [active, messages]);
   const streaming = Boolean(transcript?.streamingMessageId);
-  const busy = sending || streaming || summaryStatus === "working" || summaryStatus === "awaiting_permission" || summaryStatus === "stopping";
+  const busy = sending || streaming || summary?.status === "working" || summary?.status === "awaiting_permission" || summary?.status === "stopping";
   const stop = async () => {
     if (!child) return false;
     const state = useSessionStore.getState();
@@ -142,34 +178,40 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, ready, active, onUse
     if (parentId && mainSelection) updateChat(parentId, { reference: mainSelection });
     root.current?.querySelector<HTMLTextAreaElement>(".echo-composer__input")?.focus();
   };
-  return <section ref={root} className="workspace-side-chat" aria-label="侧边聊天">
+  return <section ref={root} className="workspace-side-chat" aria-label="侧边聊天" data-composer-pane>
     <div className="workspace-side-chat__scroll" onScroll={event => {
       const node = event.currentTarget;
       following.current = node.scrollHeight - node.clientHeight - node.scrollTop < 48;
     }}>
-      <div className="workspace-side-chat__messages" aria-live="polite">
+      <div className="chatview__inner workspace-side-chat__messages" aria-live="polite">
         {messages?.map((message, index) => <MessageItem key={message.id} message={message}
           sessionId={child} cwd={cwd} streaming={streaming} waitingForModel={!pendingPermission && !pendingQuestion}
           latest={index === messages.length - 1} compactActions onReferenceReply={onUseContext} />)}
       </div>
     </div>
-    <div className="workspace-side-chat__footer">
+    <div className="chatview__footer workspace-side-chat__footer">
       {deleted && <div className="workspace-surface__bar"><p>原侧边聊天已删除。</p><Button variant="ghost" onClick={() => {
         if (parentId) updateChat(parentId, { childId: undefined }); setError("");
       }}>新建侧边聊天</Button></div>}
       {error && <p role="alert" className="workspace-surface__note">{error}</p>}
       {child && (pendingPermission ? <PermissionInlineCard sessionId={child} visible={active} /> : <QuestionInlineCard sessionId={child} />)}
-      <Composer minimal compact inputLabel="侧边聊天输入" placeholder="在侧边会话提问"
+      <Composer active={active} filesOnly compact showDisclaimer inputLabel="侧边聊天输入" placeholder="描述你的任务"
         streaming={streaming} sendNowPending={sending} disabled={deleted} sendDisabled={!cwd || !parentId}
         cancelling={transcript?.control?.phase === "stopping"}
         awaitingQuestion={Boolean(pendingPermission || pendingQuestion)}
         apiReady={ready} draftOnly={!ready} slashCommandsEnabled={false}
+        cwd={cwd} modelId={selectedModel} models={models} onModelChange={changeModel}
+        modelDisabled={busy || deleted || !cwd || Boolean(pendingPermission || pendingQuestion)}
+        onOpenSettings={onOpenSettings} onToast={onToast} usageSessionId={child}
         onSend={send} onCancel={stop} draft={draft} draftKey={`side-chat:${parentId}`}
         onDraftChange={value => {
           if (parentId) updateChat(parentId, { draft: value });
         }}
-        leadingTools={mainSelection && <Button variant="ghost" className="echo-composer__tool"
-          aria-label="引用主会话选区" title="引用主会话选区" onMouseDown={event => event.preventDefault()} onClick={quote}><Quote size={16} aria-hidden /></Button>}
+        leadingTools={<>
+          <span className="workspace-side-chat__mode">问答模式</span>
+          {mainSelection && <Button variant="ghost" className="echo-composer__tool"
+            aria-label="引用主会话选区" title="引用主会话选区" onMouseDown={event => event.preventDefault()} onClick={quote}><Quote size={16} aria-hidden /></Button>}
+        </>}
         draftAttachmentControls={reference && <div className="workspace-side-chat__reference" title={reference}>
           <Quote size={14} aria-hidden /><span>{reference}</span>
           <button type="button" onClick={() => { if (parentId) updateChat(parentId, { reference: undefined }); }} aria-label="移除引用"><X size={14} aria-hidden /></button>

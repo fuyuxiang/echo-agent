@@ -19,12 +19,12 @@ import { clearLegacyWorkspaceSideChats, legacyWorkspaceSideChats } from "@/lib/w
  */
 export const HOME_DRAFT_KEY = "__home__";
 const SIDE_CHAT_KEY = "echoagent.side-chats.v1";
-interface SideChat { childId?: string; draft?: string; reference?: string }
+interface SideChat { childId?: string; draft?: string; reference?: string; draftModelId?: string }
 
 function isSideChatMap(value: unknown): value is Record<string, SideChat> {
   return !!value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every(chat =>
     chat && typeof chat === "object" && !Array.isArray(chat)
-    && [chat.childId, chat.draft, chat.reference].every(field => field === undefined || typeof field === "string"));
+    && [chat.childId, chat.draft, chat.reference, chat.draftModelId].every(field => field === undefined || typeof field === "string"));
 }
 
 const storedSideChats = readDurable<Record<string, SideChat> | null>(SIDE_CHAT_KEY, null, isSideChatMap);
@@ -227,7 +227,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     if (state.deletedSessionIds.includes(parentId) || (patch.childId && state.deletedSessionIds.includes(patch.childId))) return state;
     const chat = { ...state.sideChats[parentId], ...patch };
     const sideChats = { ...state.sideChats, [parentId]: chat };
-    if (!chat.childId && !chat.draft && !chat.reference) delete sideChats[parentId];
+    if (!chat.childId && !chat.draft && !chat.reference && !chat.draftModelId) delete sideChats[parentId];
     return { sideChats };
   }),
 
@@ -291,7 +291,9 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       // A deletion also invalidates late submission callbacks, including when
       // the catalog has already been refreshed and no longer contains this id.
       saveDraftAttachments(id, []);
+      saveDraftAttachments(`side-chat:${id}`, []);
       touchDraft(id);
+      touchDraft(`side-chat:${id}`);
       persistSessionControl(id);
       const removed = state.independent.find((x) => x.sessionId === id);
       const independent = state.independent.filter((x) => x.sessionId !== id);
@@ -324,7 +326,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       const sideChats = Object.fromEntries(Object.entries(state.sideChats).flatMap(([parent, chat]) => {
         if (parent === id) return [];
         if (chat.childId !== id) return [[parent, chat]];
-        return chat.draft || chat.reference ? [[parent, { ...chat, childId: undefined }]] : [];
+        return chat.draft || chat.reference || chat.draftModelId ? [[parent, { ...chat, childId: undefined }]] : [];
       }));
       if (!found && !explicitCwd) return { drafts, deletedSessionIds, sideChats };
 

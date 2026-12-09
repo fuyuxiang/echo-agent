@@ -197,26 +197,20 @@ body.vscode-dark #sidebar-task-filter-menu {
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-  padding: 14px 10px;
-  color: var(--echo-text-tertiary);
-  font-size: var(--echo-ui-text-size);
+  padding: 14px 12px;
+  color: var(--sidebar-muted);
+  font-size: var(--echo-caption-size);
   line-height: 1.6;
   text-align: left;
   overflow-wrap: anywhere;
 }
-.sidebar__empty-state strong {
-  color: var(--echo-text-medium);
-  font-size: var(--echo-ui-text-size);
-  font-weight: 500;
-}
-
 .sidebar__section-label {
   height: auto;
   min-height: 32px;
-  padding: 6px 10px;
+  padding: 6px 12px;
   gap: 6px;
   color: var(--sidebar-muted);
-  font-size: var(--echo-caption-size);
+  font-size: var(--echo-ui-text-size);
   font-weight: 500;
   letter-spacing: 0;
 }
@@ -254,8 +248,31 @@ body.vscode-dark #sidebar-task-filter-menu {
   color: var(--sidebar-text);
 }
 
+@media (hover: hover) {
+  .sidebar__section-label > .sidebar__chevron {
+    opacity: 0;
+    transition: opacity var(--echo-motion-duration-fast), transform var(--echo-motion-duration-fast);
+  }
+
+  .sidebar__section-head > .task-filter-trigger,
+  .sidebar__section-head .sidebar__section-action--hover {
+    opacity: 0;
+    transition: opacity var(--echo-motion-duration-fast);
+  }
+
+  .sidebar__section-head:is(:hover, :has(:focus-visible)) .sidebar__section-label > .sidebar__chevron,
+  .sidebar__section-head:is(:hover, :has(:focus-visible)) > .task-filter-trigger,
+  .sidebar__section-head:is(:hover, :has(:focus-visible)) .sidebar__section-action--hover,
+  .sidebar__section-head > .task-filter-trigger[aria-expanded="true"],
+  .sidebar__section-head .sidebar__section-action--hover[aria-expanded="true"] {
+    opacity: 1;
+  }
+}
+
+.sidebar__project-scope-menu [role="menuitemradio"] > svg { margin-inline-start: auto; }
+
 .sidebar__section-label:hover { background: var(--sidebar-hover); }
-.sidebar__section-label .sidebar__chevron { order: -1; color: inherit; }
+.sidebar__section-label > .sidebar__chevron { color: inherit; }
 
 .sidebar__content:not(.sidebar__content--batch) > .sidebar__list-section {
   position: relative;
@@ -293,9 +310,11 @@ body.vscode-dark #sidebar-task-filter-menu {
   display: flow-root;
 }
 
+.sidebar__catalog-rows .sidebar__empty:not([role]) { color: var(--sidebar-muted); }
+
 /* Catalog measurement includes margins in each row's height. */
 .sidebar__catalog-rows > :not(:last-child, .sidebar__node-wrap),
-.sidebar__catalog-rows > .sidebar__node-wrap:not(:last-child, [data-project-expanded]) > .sidebar__node {
+.sidebar__catalog-rows > .sidebar__node-wrap:not(:last-child, [data-project-expanded]) {
   margin-block-end: 4px;
 }
 
@@ -369,8 +388,9 @@ body.vscode-dark #sidebar-task-filter-menu {
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: inherit;
+  color: color-mix(in srgb, var(--sidebar-text) 72%, var(--sidebar-muted));
   font: inherit;
+  font-weight: 400;
   text-align: start;
   cursor: pointer;
 }
@@ -383,8 +403,11 @@ body.vscode-dark #sidebar-task-filter-menu {
   background: transparent;
 }
 .sidebar__node--project:focus-within .sidebar__node-action,
-.sidebar__node-action--disclosure { opacity: 1; }
+.sidebar__node-action--more[aria-expanded="true"] { opacity: 1; }
 .sidebar__node-action:hover { background: var(--echo-bg-active); }
+@media (hover: none) {
+  .sidebar__node--project .sidebar__node-action { opacity: 1; }
+}
 
 .sidebar__node-open,
 .sidebar__node-action {
@@ -397,11 +420,14 @@ body.vscode-dark #sidebar-task-filter-menu {
 }
 
 .sidebar__children {
+  --sidebar-project-child-inset: 32px;
   display: flex;
   flex-direction: column;
   gap: 4px;
   margin-block-start: 4px;
 }
+
+.sidebar__children > .sidebar__empty { padding-inline-start: var(--sidebar-project-child-inset); }
 
 .sidebar__project-discussion {
   display: flex;
@@ -409,20 +435,21 @@ body.vscode-dark #sidebar-task-filter-menu {
   gap: 8px;
   min-height: 32px;
   width: 100%;
-  padding: 4px 12px 4px 32px;
+  padding: 4px 12px 4px var(--sidebar-project-child-inset);
   border: 0;
   border-radius: var(--echo-radius-control);
   background: transparent;
   color: var(--sidebar-text);
   font: inherit;
-  font-size: var(--echo-ui-text-size);
+  font-size: var(--echo-caption-size);
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
   scroll-margin-block-start: 36px;
 }
 
 .sidebar__project-discussion:hover { background: var(--sidebar-hover); }
-.sidebar__project-discussion--active { background: var(--sidebar-selected); font-weight: 500; }
+.sidebar__project-discussion--active { background: var(--sidebar-selected); color: var(--echo-text-strong); font-weight: 600; }
 .sidebar__project-discussion--active:hover { background: var(--sidebar-selected-hover); }
 .sidebar__project-discussion > span { flex: 1; min-width: 0; }
 
@@ -456,6 +483,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   height: auto;
   border-radius: var(--echo-radius-control);
   color: var(--sidebar-text);
+  font-size: var(--echo-caption-size);
   transition: background-color 140ms ease, color 140ms ease;
 }
 
@@ -476,7 +504,7 @@ body.vscode-dark #sidebar-task-filter-menu {
 
 .sidebar__conv-type { display: none; }
 
-.sidebar__conv-title { font-size: var(--echo-ui-text-size); line-height: 20px; }
+.sidebar__conv-title { font-size: inherit; font-weight: 500; }
 .sidebar__conv-time { font-size: var(--echo-caption-size); color: var(--sidebar-muted); }
 
 .sidebar__conv--active,
@@ -490,9 +518,13 @@ body.vscode-dark #sidebar-task-filter-menu {
   .sidebar__conv,
   .sidebar__conv-action,
   .sidebar__node,
-  .sidebar__node-action { transition: none; }
+  .sidebar__node-action,
+  .sidebar__section-label > .sidebar__chevron,
+  .sidebar__section-head .sidebar__section-action--hover,
+  .sidebar__section-head > .task-filter-trigger { transition: none; }
 }
-.sidebar__conv--active .sidebar__conv-title,
+.sidebar__conv--active .sidebar__conv-title { color: var(--echo-text-strong); font-weight: 600; }
+
 .sidebar__conv--active .sidebar__conv-time,
 .sidebar__conv--selected .sidebar__conv-time,
 .sidebar__conv:hover .sidebar__conv-time { color: inherit; }
@@ -511,7 +543,7 @@ body.vscode-dark #sidebar-task-filter-menu {
 }
 
 .sidebar__conv--selected .sidebar__conv-title {
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .sidebar__conv--selecting:not(.sidebar__conv--selected):has(.sidebar__batch-checkbox:disabled):hover {

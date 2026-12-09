@@ -37,12 +37,13 @@ import { ViewSelector } from "./workspace-panel/ViewSelector";
 import { ArtifactTabsBar } from "./workspace-panel/ArtifactTabsBar";
 import { FileTreeView } from "./workspace-panel/FileTreeView";
 import { ActionMenu } from "./ActionMenu";
-import { ArrowLeft, Settings2, FolderOpen, ExternalLink, Copy, RotateCw, Plus, MessageSquarePlus, Send, Square, Wrench } from "lucide-react";
+import { ArrowLeft, Settings2, FolderOpen, ExternalLink, Copy, RotateCw, Plus, MessageSquarePlus, PanelRightClose, Send, Square, Wrench } from "lucide-react";
 import { BrowserPreview, type BrowserArtifactEditContext, type BrowserOpenRequest, type BrowserTabAction, type BrowserTabState } from "./BrowserPreview";
 import { WorkspaceStart } from "./workspace-panel/WorkspaceStart";
 import { WorkspaceGit } from "./workspace-panel/WorkspaceGit";
 import { WorkspaceTerminal, closeWorkspaceTerminal } from "./workspace-panel/WorkspaceTerminal";
 import { WorkspaceSideChat } from "./workspace-panel/WorkspaceSideChat";
+import type { ModelOption } from "./ModelSelector";
 import { useAppDialog } from "./AppDialog";
 import { normalizeWorkspacePath, relativeToWorkspace } from "@/lib/windows-path";
 import type { DocumentEditContext, OpenDocument } from "@/lib/document-workspace";
@@ -52,7 +53,6 @@ import {
   EchoUnpinIcon,
   MaximizeIcon,
   RestoreIcon,
-  CloseIcon,
 } from "@/foundation/components/Icon/icons";
 
 /** The outer navigation and panel use the same view identifiers. */
@@ -106,6 +106,8 @@ interface ToolSidePanelProps {
   onStopMainTask?: () => void;
   stopMainTaskDisabled?: boolean;
   modelId?: string;
+  models?: ModelOption[];
+  onOpenModelSettings?: () => void;
   onUseContext?: (context: string) => void;
   onOpenWeb?: (url: string) => void;
   mode: ToolSidePanelMode;
@@ -154,6 +156,8 @@ export function ToolSidePanel({
   onStopMainTask,
   stopMainTaskDisabled,
   modelId,
+  models,
+  onOpenModelSettings,
   onUseContext,
   onOpenWeb,
   workspaceInfo,
@@ -706,7 +710,7 @@ export function ToolSidePanel({
             <Square size={14} fill="currentColor" aria-hidden="true" />
           </button>}
           {canSplit && <button type="button" className="tool-side-panel__icon-btn" disabled={approvalPending} onClick={() => setMaximized(m => !m)} aria-label={maximized ? "恢复" : "最大化"} title={maximized ? "恢复并排" : "铺满工作区"}>{maximized ? <RestoreIcon size="sm" /> : <MaximizeIcon size="sm" />}</button>}
-          <button type="button" className="tool-side-panel__icon-btn" onClick={returnToChat} aria-label="关闭面板" title="收起工作区"><CloseIcon size="sm" /></button>
+          <button type="button" className="tool-side-panel__icon-btn" onClick={returnToChat} aria-label="关闭面板" title="收起工作区"><PanelRightClose size={16} aria-hidden="true" /></button>
         </div>
       </header>
       {!showToolDetail && <ViewSelector view={view} onChange={handleViewChange} />}
@@ -739,7 +743,8 @@ export function ToolSidePanel({
             onFile={openWorkspaceFile} onWeb={url => onOpenWeb ? onOpenWeb(url) : handleViewChange("browser")} />}
           {view === "terminal" && !showToolDetail && <WorkspaceTerminal sessionId={workspaceAvailable ? sessionId : undefined} active={open} />}
           {(view === "sideChat" || tabsApi.tabs.some(tab => tab.id === "tool:sideChat")) && <div className="task-details__side-chat" hidden={view !== "sideChat" || showToolDetail}>
-            <WorkspaceSideChat parentId={sessionId} cwd={workspaceAvailable ? cwd : undefined} modelId={modelId} ready={assistantReady}
+            <WorkspaceSideChat parentId={sessionId} cwd={workspaceAvailable ? cwd : undefined} modelId={modelId} models={models}
+              ready={assistantReady} onOpenSettings={onOpenModelSettings} onToast={onToast}
               active={open && view === "sideChat" && !showToolDetail} onUseContext={useContextInChat} />
           </div>}
           {changesView && gitAvailable && workspaceAvailable && <div className="workspace-task-tabs" role="group" aria-label="变更范围">

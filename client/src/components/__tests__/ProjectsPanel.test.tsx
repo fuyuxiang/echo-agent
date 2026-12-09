@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { ProjectsPanel } from "../ProjectsPanel";
 import { useProjectsStore, type ProjectMeta, type ProjectTab } from "@/stores/projects-store";
-import { projectsSave } from "@/lib/agent-client";
+import { filesystemPickDirectory, projectsPrepareWorkspace, projectsSave } from "@/lib/agent-client";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { publicationKey, sharedProjectId, updateSharedProjectReadState, useSharedProjectCatalog } from "@/lib/project-sharing";
@@ -30,6 +30,8 @@ vi.mock("@/lib/agent-client", async () => {
   const actual = await vi.importActual<typeof import("@/lib/agent-client")>("@/lib/agent-client");
   return {
     ...actual,
+    filesystemPickDirectory: vi.fn().mockResolvedValue(null),
+    projectsPrepareWorkspace: vi.fn(async (id: string) => `/workspace/Projects/${id}`),
     projectsSave: vi.fn().mockResolvedValue(undefined),
     permissionModeGet: vi.fn().mockResolvedValue({
       permissionMode: "always-approve", configuredPermissionMode: "always-approve", locked: true,
@@ -726,10 +728,38 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "创建项目" }));
     await screen.findByText(/保存项目失败/);
     const id = useProjectsStore.getState().projects.find(p => p.name === "重试项目")!.id;
+    expect(projectsPrepareWorkspace).toHaveBeenCalledExactlyOnceWith(id);
     expect(dialog).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "重试保存" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "新建项目" })).toBeNull());
-    expect(useProjectsStore.getState().projects.filter(p => p.name === "重试项目")).toMatchObject([{ id }]);
+    expect(useProjectsStore.getState().projects.filter(p => p.name === "重试项目")).toMatchObject([{ id, cwd: `/workspace/Projects/${id}` }]);
+    expect(vi.mocked(projectsPrepareWorkspace).mock.calls).toEqual([[id], [id]]);
+  });
+
+  it("新项目独立分配工作目录，只有明确选择文件夹才使用该位置", async () => {
+    render(<ProjectsPanel cwd="/current-task-folder" />);
+    createFromBlankTemplate();
+    let dialog = within(screen.getByRole("dialog", { name: "新建项目" }));
+    expect(dialog.getByText("自动创建项目专属目录")).toBeVisible();
+    expect(dialog.queryByText("/current-task-folder")).toBeNull();
+    fireEvent.change(dialog.getByPlaceholderText("请输入项目名称"), { target: { value: "自动目录项目" } });
+    fireEvent.click(dialog.getByRole("button", { name: "创建项目" }));
+    const title = await screen.findByRole("heading", { name: "自动目录项目" });
+    const created = useProjectsStore.getState().projects.find(p => p.name === "自动目录项目")!;
+    expect(created.cwd).toBe(`/workspace/Projects/${created.id}`);
+    expect(projectsPrepareWorkspace).toHaveBeenCalledExactlyOnceWith(created.id);
+    fireEvent.click(within(title.closest("header")!).getByRole("button", { name: "返回项目列表" }));
+
+    createFromBlankTemplate();
+    dialog = within(screen.getByRole("dialog", { name: "新建项目" }));
+    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/chosen-project");
+    fireEvent.click(dialog.getByRole("button", { name: "选择文件夹" }));
+    await dialog.findByText(/chosen-project/);
+    fireEvent.change(dialog.getByPlaceholderText("请输入项目名称"), { target: { value: "现有目录项目" } });
+    fireEvent.click(dialog.getByRole("button", { name: "创建项目" }));
+    await screen.findByRole("heading", { name: "现有目录项目" });
+    expect(useProjectsStore.getState().projects[0].cwd).toBe("/chosen-project");
+    expect(projectsPrepareWorkspace).toHaveBeenCalledTimes(1);
   });
 
   it("新建项目与内层资源拾取器按层级圈定焦点并逐层 Escape 恢复", async () => {

@@ -2081,6 +2081,10 @@ export async function projectsSave(projects: unknown[], detachedSessionId?: stri
   await invoke<void>("projects_save", { projects, ...(detachedSessionId ? { detachedSessionId } : {}), ...(removedProjectIds?.length ? { removedProjectIds } : {}) });
 }
 
+export async function projectsPrepareWorkspace(projectId: string): Promise<string> {
+  return invoke<string>("projects_prepare_workspace", { projectId });
+}
+
 export interface ImportedProjectAsset {
   name: string;
   path: string;

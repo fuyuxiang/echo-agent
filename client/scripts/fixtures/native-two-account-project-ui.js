@@ -185,6 +185,11 @@ window.__echoTwoAccountProjectUi = async scope => {
       await openProjects();
       await click(() => document, '新建项目');
       const form = await wait(() => dialog('新建项目'), 'Native create project dialog');
+      await write('project-workspace-picker-ready.json', { nonce: scope.nonce, cwd: scope.cwd });
+      await click(() => form, '选择文件夹');
+      await wait(() => text(form.querySelector('.project-settings-choice > span')) === scope.cwd,
+        'Project folder selected in the native picker', 90_000);
+      await checkpoint('owner-native-workspace', { workspace: scope.cwd, viaNativePicker: true });
       set(form.querySelector('#create-project-name'), state.projectName);
       set(form.querySelector('#create-project-description'), '合成数据验收，用于双账号桌面端闭环。');
       for (const details of form.querySelectorAll('details')) {
@@ -405,7 +410,6 @@ window.__echoTwoAccountProjectUi = async scope => {
       'Native renderer phase or home differs');
     await accountReady();
     if (scope.phase === 'project-ui-owner-setup') {
-      await stage('owner-native-workspace', authorizeWorkspace);
       await stage('owner-created-local-project', createProject);
       await stage('owner-shared-project', shareProject);
       await stage('owner-invited-reviewer', inviteReviewer);

@@ -129,10 +129,6 @@ export function meetingFinishRecording(meetingId: string): Promise<MeetingRecord
   return invoke("meeting_finish_recording", { meetingId });
 }
 
-export function meetingImportAudio(sourcePath: string, title: string): Promise<MeetingRecord> {
-  return invoke("meeting_import_audio", { sourcePath, title });
-}
-
 export function meetingProcess(meetingId: string, autoMinutes = false): Promise<MeetingRecord> {
   return invoke("meeting_process", { meetingId, ...(autoMinutes && { autoMinutes }) });
 }

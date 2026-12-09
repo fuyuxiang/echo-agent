@@ -201,7 +201,8 @@ async function openConversationArtifacts() {
   const menu = screen.queryByRole("menu", { name: "成果与进度" });
   if (!menu) fireEvent.click(await screen.findByRole("button", { name: "成果与进度" }));
   const content = within(await screen.findByRole("menu", { name: "成果与进度" }));
-  await waitFor(() => expect(content.getAllByRole("menuitem").some(item => item.textContent !== "任务进度")).toBe(true));
+  await waitFor(() => expect(content.getAllByRole("menuitem").some(item =>
+    item.getAttribute("aria-disabled") !== "true" && item.textContent !== "任务进度")).toBe(true));
   return content;
 }
 function sessionItem(name: string) {
@@ -1659,11 +1660,15 @@ describe("session workbench entry paths", () => {
       errors.mockRestore();
     }
   });
-  it("空任务保留文件和网页浏览，只隐藏没有内容的查找、交付与历史操作", () => {
+  it("空任务保留成果入口、文件和网页浏览，并提示暂无成果和进度", () => {
     setStore({messages:[]});
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound/workspace" /></ThemeProvider>);
     expect(screen.queryByRole("button",{name:"查找当前会话"})).toBeNull();
-    expect(screen.queryByRole("button",{name:"成果与进度"})).toBeNull();
+    const results = screen.getByRole("button", {name:"成果与进度"});
+    fireEvent.click(results);
+    expect(screen.getByRole("menuitem", {name:"暂无成果和任务进度"})).toHaveAttribute("aria-disabled", "true");
+    fireEvent.keyDown(document, {key:"Escape"});
+    expect(results).toHaveFocus();
     expect(screen.getByRole("button",{name:"展开工作区"})).toBeVisible();
     expect(screen.queryByRole("button", {name:"打开工作目录"})).toBeNull();
     expect(screen.getByRole("textbox")).toBeVisible();

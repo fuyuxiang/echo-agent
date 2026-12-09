@@ -56,7 +56,7 @@ async function assertProjectAlignment(page) {
 const pageTitles = {
   projects: "项目",
   "organization-shell": "组织",
-  "management-meetings": "会议记录",
+  "management-meetings": "会议纪要",
   "management-knowledge": "知识库",
   "management-schedules": "定时任务",
 };

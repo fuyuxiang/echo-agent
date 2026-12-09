@@ -5041,6 +5041,21 @@ button.diff__path {
 .iam-wrap {
   position: relative;
 }
+.iam-knowledge-indicator {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--echo-brand);
+  pointer-events: none;
+}
+.iam-knowledge-count {
+  color: var(--echo-text-medium);
+  font-size: var(--echo-caption-compact-size);
+  white-space: nowrap;
+}
 .iam-popover {
   position: absolute;
   bottom: calc(100% + 8px);
@@ -5166,6 +5181,8 @@ button.diff__path {
   left: auto;
 }
 .iam-submenu--panel {
+  /* The full-width panel can extend past the composer scroll container. */
+  position: fixed;
   animation: none;
 }
 .iam-submenu__header {
@@ -5212,6 +5229,9 @@ button.diff__path {
   max-height: min(300px, calc(100vh - 28px));
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+.iam-submenu__scroll--knowledge {
+  padding: 4px;
 }
 .iam-submenu__actions {
   flex: none;
@@ -7071,6 +7091,7 @@ button.diff__path {
 }
 .model-selector__trigger {
   color: var(--echo-text-strong);
+  gap: 6px;
 }
 .workspace-picker__trigger {
   color: var(--echo-text-medium);
@@ -7160,7 +7181,7 @@ button.diff__path {
 .workspace-picker__item--active:hover { background: var(--echo-control-selected-bg-hover); }
 .model-selector__item {
   display: grid;
-  grid-template-columns: 26px minmax(0, 1fr) 16px;
+  grid-template-columns: minmax(0, 1fr) 16px;
   column-gap: 10px;
   row-gap: 2px;
   min-height: 42px;
@@ -7168,7 +7189,7 @@ button.diff__path {
   border-radius: 8px;
 }
 .model-selector__item-label {
-  grid-column: 2;
+  grid-column: 1;
   grid-row: 1;
   font-size: var(--echo-ui-text-size);
   color: var(--echo-text-strong);
@@ -7176,7 +7197,7 @@ button.diff__path {
   overflow-wrap: anywhere;
 }
 .model-selector__connection {
-  grid-column: 2;
+  grid-column: 1;
   grid-row: 2;
   min-width: 0;
   font-size: var(--echo-caption-compact-size);
@@ -7184,12 +7205,13 @@ button.diff__path {
   overflow-wrap: anywhere;
   white-space: normal;
 }
-.model-selector__check { grid-column: 3; grid-row: 1 / span 2; }
+.model-selector__check { grid-column: 2; grid-row: 1 / span 2; }
 .model-selector__menu {
   display: flex;
   flex-direction: column;
-  width: 300px;
-  min-width: min(260px, calc(100vw - 16px));
+  width: max-content;
+  min-width: min(180px, calc(100vw - 16px));
+  max-width: min(320px, calc(100vw - 16px));
   max-height: 420px;
   padding: 6px;
   border-radius: 12px;
@@ -7240,10 +7262,6 @@ button.diff__path {
   font-size: var(--echo-ui-text-size);
   font-weight: 650;
 }
-.model-selector__item > .model-identity { grid-column: 1; grid-row: 1 / span 2; }
-.model-selector__trigger { gap: 6px; }
-.model-selector__trigger > .model-identity { width: 18px; height: 18px; flex-basis: 18px; border-radius: 4px; font-size: var(--echo-caption-compact-size); }
-.model-selector__trigger > .model-identity > svg { width: 13px; height: 13px; }
 .model-selector__footer {
   flex-shrink: 0;
   border-top: 1px solid var(--echo-border-subtle);
@@ -7572,7 +7590,12 @@ button.diff__path {
 }
 .context-menu--text-input:focus,
 .context-menu--session:focus { outline: none; }
-.context-menu--text-input > * { flex-shrink: 0; }
+.context-menu--session {
+  padding: 6px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+.context-menu--text-input > *, .context-menu--session > * { flex-shrink: 0; }
 .context-menu__item {
   display: flex;
   align-items: center;
@@ -7600,6 +7623,10 @@ button.diff__path {
   height: 1px;
   margin: 3px 6px;
   background: var(--echo-border-default);
+}
+.context-menu--session .context-menu__divider {
+  margin: 4px 8px;
+  background: var(--echo-border-subtle);
 }
 .context-menu__item--danger {
   color: var(--echo-status-error, #e5484d);

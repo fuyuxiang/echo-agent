@@ -167,16 +167,16 @@ window.__echoNativeLocalReview = async ({ invoke, context, scope }) => {
     add.click();
     const meetingEntry = await waitFor(() => [...document.querySelectorAll('[aria-label="添加内容"] .iam-item')]
       .find((element) => visible(element) && !element.disabled && element.getAttribute('aria-disabled') !== 'true'
-        && element.querySelector('.iam-item__label')?.textContent === '会议录音与纪要'), 'Actual meeting-history menu entry without a configured model');
+        && element.querySelector('.iam-item__label')?.textContent === '会议纪要'), 'Actual meeting-history menu entry without a configured model');
     meetingEntry.click();
-    await waitFor(() => visible(meetingPanel()) && meetingPanel().getAttribute('aria-label') === '会议记录', 'Actual meeting page without a configured model');
+    await waitFor(() => visible(meetingPanel()) && meetingPanel().getAttribute('aria-label') === '会议纪要', 'Actual meeting page without a configured model');
     // The empty form can appear briefly while the saved recording list loads.
-    await click(meetingPanel, '新建录音');
+    await click(meetingPanel, '新建纪要');
     await waitFor(() => meetingPanel()?.querySelector('.meeting-start__minutes')?.textContent.includes('当前可录音并在本机转写'),
       'Local recording and transcription without a configured model');
     const start = [...meetingPanel().querySelectorAll('button')].find((element) => element.textContent.trim() === '开始录音');
     assert(visible(start) && !start.disabled, 'Local recording unavailable without a configured chat model');
-    const library = meetingPanel().querySelector('button[aria-label="展开录音列表"]');
+    const library = meetingPanel().querySelector('button[aria-label="展开纪要列表"]');
     if (library) library.click();
     const selected = await waitFor(() => [...meetingPanel().querySelectorAll('.meeting-library__item')]
       .find((element) => visible(element) && element.querySelector('strong')?.textContent === report.expected.meetingTitle), 'Actual isolated meeting list');

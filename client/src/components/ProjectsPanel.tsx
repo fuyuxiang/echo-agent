@@ -34,7 +34,7 @@ import {
   type ProjectPickerOptions,
 } from "./project-picker";
 import { ProjectDetailView } from "./ProjectDetailView";
-import { filesystemPickDirectory, type PermissionMode, type WorkspaceInfo } from "@/lib/agent-client";
+import { filesystemPickDirectory, projectsPrepareWorkspace, type PermissionMode, type WorkspaceInfo } from "@/lib/agent-client";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { useUnsavedClose } from "@/lib/use-unsaved-close";
 import { useAppDialog } from "./AppDialog";
@@ -109,6 +109,7 @@ export function ProjectsPanel({
   const focusProjectDraft = useProjectsStore((s) => s.focusProjectDraft);
   const activeProjectTab = useProjectsStore((s) => s.activeProjectTab);
   const setActiveProjectId = useProjectsStore((s) => s.setActiveProjectId);
+  const panelRequest = useProjectsStore((s) => s.panelRequest);
   const sharedCatalog = useSharedProjectCatalog();
   const [create, setCreate] = useState<CreatePreset | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -323,6 +324,41 @@ export function ProjectsPanel({
     });
   };
 
+  useEffect(() => {
+    const store = useProjectsStore.getState();
+    if (!panelRequest || store.panelRequest !== panelRequest) return;
+    store.setPanelRequest(null);
+    if (panelRequest.kind === "create") {
+      showCreateProject({});
+      return;
+    }
+    const project = projects.find(item => item.id === panelRequest.projectId);
+    if (!project) return;
+    const sharedId = sharedCatalog.enabled ? sharedProjectId(project, sharedCatalog.account) : undefined;
+    const shared = sharedId ? sharedById.get(sharedId) : undefined;
+    if (panelRequest.kind === "rename") {
+      if (!sharedId || shared?.role === "admin") handleRename(shared?.name ?? project.name, project, sharedId);
+    } else {
+      const trigger = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
+      confirmLocalRemoval(project, shared?.name ?? project.name,
+        Boolean(sharedId || project.sharedProjects && Object.keys(project.sharedProjects).length), trigger);
+    }
+  }, [panelRequest]);
+
+  const createDialog = create && <CreateProjectDialog
+    preset={create}
+    pickerStartDirectory={cwd}
+    onCancel={() => setCreate(null)}
+    onConfirm={(saved) => {
+      setCreate(null);
+      navigateProject(saved.id);
+    }}
+    picker={picker}
+    models={models}
+    defaultModelId={defaultModelId}
+    onOpenModelSettings={onOpenModelSettings}
+  />;
+
   if (openProject) {
     const sharedId = sharedCatalog.enabled ? sharedProjectId(openProject, sharedCatalog.account) : undefined;
     const shared = sharedId ? sharedById.get(sharedId) ?? checkedSnapshot?.snapshot : undefined;
@@ -368,6 +404,7 @@ export function ProjectsPanel({
           onOpenMeetingMinutes={onOpenMeetingMinutes}
           onOpenOrganization={onOpenOrganization}
         />
+        {createDialog}
         {dialog}
       </>
     );
@@ -402,22 +439,8 @@ export function ProjectsPanel({
         </div>
       </div>
 
-      {create && (
-        <CreateProjectDialog
-          preset={create}
-          onCancel={() => setCreate(null)}
-          onConfirm={(saved) => {
-            setCreate(null);
-            navigateProject(saved.id);
-          }}
-          cwd={cwd}
-          picker={picker}
-          models={models}
-          defaultModelId={defaultModelId}
-          onOpenModelSettings={onOpenModelSettings}
-        />
-      )}
       </section>
+      {createDialog}
       {dialog}
     </>
   );
@@ -459,18 +482,18 @@ interface CreatePreset { templateId?: string }
 
 function CreateProjectDialog({
   preset,
+  pickerStartDirectory,
   onCancel,
   onConfirm,
-  cwd,
   picker,
   models,
   defaultModelId,
   onOpenModelSettings,
 }: {
   preset: CreatePreset;
+  pickerStartDirectory?: string;
   onCancel: () => void;
   onConfirm: (saved: ProjectMeta) => void;
-  cwd?: string;
   picker: { options: ProjectPickerOptions; loading: boolean; error: string | null };
   models: ModelOption[];
   defaultModelId?: string;
@@ -480,9 +503,10 @@ function CreateProjectDialog({
   const initial = preset.templateId ? getTemplate(preset.templateId) : undefined;
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [directory, setDirectory] = useState(cwd);
+  const [directory, setDirectory] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const projectId = useRef<string>();
   const pendingProject = useRef<string>();
   const { requestConfirmation, dialog: templateDialog } = useAppDialog("create-project-template");
   const [templateId, setTemplateId] = useState<string | undefined>(initial?.id);
@@ -495,7 +519,7 @@ function CreateProjectDialog({
   const initialDraft = useRef(JSON.stringify({ instructions, templateId, connectors, experts, skills }));
   const initialModelId = useRef(modelId);
   const { requestClose, closeDialog } = useUnsavedClose({
-    dirty: Boolean(name || description) || directory !== cwd || modelId !== initialModelId.current
+    dirty: Boolean(name || description || directory) || modelId !== initialModelId.current
       || JSON.stringify({ instructions, templateId, connectors, experts, skills }) !== initialDraft.current,
     busy,
     onClose: onCancel,
@@ -522,9 +546,11 @@ function CreateProjectDialog({
     if (!name.trim() || busy) return;
     setBusy(true); setError("");
     try {
-      const config = { name: name.trim(), description: description.trim(), cwd: directory, templateId, instructions: instructions.trim() || undefined, defaultModelId: modelId, connectors, experts, skills };
+      const id = projectId.current ??= `proj_${crypto.randomUUID()}`;
+      const projectCwd = directory ?? await projectsPrepareWorkspace(id);
+      const config = { name: name.trim(), description: description.trim(), cwd: projectCwd, templateId, instructions: instructions.trim() || undefined, defaultModelId: modelId, connectors, experts, skills };
       if (pendingProject.current) useProjectsStore.getState().updateConfig(pendingProject.current, config);
-      else pendingProject.current = add(config).id;
+      else pendingProject.current = add({ ...config, id }).id;
       await flushProjectPersistence();
       const saved = useProjectsStore.getState().projects.find(p => p.id === pendingProject.current);
       if (!saved) throw new Error("项目已被移除，请重新创建");
@@ -568,7 +594,7 @@ function CreateProjectDialog({
             />
           </div>
           <div className="create-colleague-field"><label className="create-colleague-label" htmlFor="create-project-description">项目说明 <span className="proj-optional">（可选）</span></label><textarea id="create-project-description" className="create-colleague-textarea" rows={2} style={{ minHeight: 72 }} value={description} maxLength={12000} onChange={e => setDescription(e.target.value)} placeholder="这个项目要解决什么问题、交付什么结果？" /></div>
-          <div className="create-colleague-field"><span className="create-colleague-label">工作目录 <span className="proj-optional">（可选）</span></span><div className="project-settings-choice"><span>{directory ? displayPath(directory) : "为任务分配独立目录"}</span><button type="button" className="pd-btn" disabled={busy} onClick={async () => { setBusy(true); try { const selected = await filesystemPickDirectory(); if (selected) setDirectory(selected); } catch (e) { setError(String(e)); } finally { setBusy(false); } }}><FolderOpen size={14} />选择文件夹</button>{directory && <button type="button" className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => setDirectory(undefined)}>清除</button>}</div></div>
+          <div className="create-colleague-field"><span className="create-colleague-label">工作目录</span><div className="project-settings-choice"><span>{directory ? displayPath(directory) : "自动创建项目专属目录"}</span><button type="button" className="pd-btn" disabled={busy} onClick={async () => { setBusy(true); try { const selected = await filesystemPickDirectory(directory ?? pickerStartDirectory); if (selected) setDirectory(selected); } catch (e) { setError(String(e)); } finally { setBusy(false); } }}><FolderOpen size={14} />选择文件夹</button>{directory && <button type="button" className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => setDirectory(undefined)}>自动分配</button>}</div></div>
           <details open={!!initial?.id}><summary>项目指令与模板 <span className="proj-optional">· 可稍后设置</span></summary>
           <div className="create-colleague-field">
             <div className="proj-field-head">

@@ -17,14 +17,14 @@ try {
     const viewport = { width: 1440, height: 900 };
     const page = await browser.newPage({ viewport, userAgent });
     await page.goto(`${base}?windowChrome=1&platform=${platform}&scenario=${scenario}`);
-    const workbench = page.getByRole("region", { name: "会议记录" });
-    const library = workbench.getByRole("complementary", { name: "录音列表" });
-    const toggle = library.getByRole("button", { name: "收起录音列表" });
-    const detail = workbench.getByRole("region", { name: "当前录音" });
+    const workbench = page.getByRole("region", { name: "会议纪要" });
+    const library = workbench.getByRole("complementary", { name: "纪要列表" });
+    const toggle = library.getByRole("button", { name: "收起纪要列表" });
+    const detail = workbench.getByRole("region", { name: "会议详情" });
     const toolbar = workbench.locator(".management-toolbar");
-    await toolbar.getByRole("heading", { name: "会议记录", exact: true }).waitFor();
-    const create = toolbar.getByRole("button", { name: "新建录音", exact: true });
-    await detail.getByRole("heading", { name: scenario === "empty" ? "新建录音" : "产品评审周会", exact: true }).waitFor();
+    await toolbar.getByRole("heading", { name: "会议纪要", exact: true }).waitFor();
+    const create = toolbar.getByRole("button", { name: "新建纪要", exact: true });
+    await detail.getByRole("heading", { name: scenario === "empty" ? "新建纪要" : "产品评审周会", exact: true }).waitFor();
     const [toggleBox, createBox, libraryBox, detailBox, toolbarBox] = await Promise.all(
       [toggle, create, library, detail, toolbar].map(locator => locator.boundingBox()),
     );
@@ -98,7 +98,7 @@ try {
     assert.equal((await library.boundingBox()).x, collapsedGlobalSide.x + collapsedGlobalSide.width);
     assert.equal((await detail.boundingBox()).y, detailBox.y, "collapsing the global sidebar keeps the meeting content vertically pinned");
     await toggle.click();
-    const expandLibrary = library.getByRole("button", { name: "展开录音列表" });
+    const expandLibrary = library.getByRole("button", { name: "展开纪要列表" });
     const [compactLibrary, expandBox, expandedDetail] = await Promise.all(
       [library, expandLibrary, detail].map(locator => locator.boundingBox()),
     );
@@ -110,7 +110,7 @@ try {
     assert.equal(expandedDetail.x, platform === "macos" ? 136 : 104, "the detail sits directly after both collapsed rails");
     assert.equal(expandedDetail.y, detailBox.y);
     assert.equal(await library.getByRole("button").count(), 1, "the toggle is the only visible control in the collapsed library");
-    assert.equal(await library.getByRole("textbox", { name: "搜索录音" }).count(), 0);
+    assert.equal(await library.getByRole("textbox", { name: "搜索会议名称" }).count(), 0);
     await page.screenshot({ path: join(output, `platform-collapsed-${platform}.png`) });
     await expandLibrary.click();
     await library.getByRole("heading").waitFor();
@@ -124,24 +124,17 @@ try {
     await page.goto(`${base}?scenario=empty`);
     // The fixture uses a smaller navigation than the default desktop sidebar.
     await page.addStyleTag({ content: ".meeting-review-sidebar { width: 248px; }" });
-    const library = page.getByRole("complementary", { name: "录音列表" });
-    const form = page.getByRole("region", { name: "当前录音" });
+    const library = page.getByRole("complementary", { name: "纪要列表" });
+    const form = page.getByRole("region", { name: "会议详情" });
     const start = form.getByRole("button", { name: "开始录音", exact: true });
-    const create = page.getByRole("button", { name: "新建录音", exact: true });
-    const automatic = form.getByRole("checkbox", { name: "结束后生成纪要" });
-    await automatic.waitFor();
+    const create = page.getByRole("button", { name: "新建纪要", exact: true });
+    await form.getByText("录音结束后自动生成会议纪要，并保留转写原文。", { exact: true }).waitFor();
     assert(await library.getByRole("heading").isVisible(), `the recording list must start open at ${viewport.width}px`);
-    assert.equal(await library.getByText("录音列表(0)", { exact: true }).count(), 1, "the list title must include its total");
-    assert(await library.getByText("录音会自动保存在这里", { exact: true }).isVisible());
-    assert(await form.getByText("录下会议讨论或个人口述，结束后可查看文字记录。", { exact: true }).isVisible());
-    const minutesOption = form.locator(".meeting-start__minutes");
-    assert.equal(await minutesOption.innerText(), "结束后生成纪要");
-    assert.equal(await automatic.isChecked(), false);
-    await automatic.press("Space");
-    assert.equal(await automatic.isChecked(), true);
-    assert.equal(await minutesOption.innerText(), "结束后生成纪要");
-    await automatic.press("Space");
-    assert.equal(await automatic.isChecked(), false);
+    assert.equal(await library.getByText("纪要列表(0)", { exact: true }).count(), 1, "the list title must include its total");
+    assert(await library.getByText("暂无会议纪要", { exact: true }).isVisible());
+    assert(await library.getByText("新建纪要后，可在这里查看转写原文和纪要。", { exact: true }).isVisible());
+    assert.equal(await form.getByRole("checkbox").count(), 0);
+    assert.equal(await page.getByRole("button", { name: "导入音频", exact: true }).count(), 0);
 
     const libraryBox = await library.boundingBox();
     const detailBox = await form.boundingBox();
@@ -165,12 +158,12 @@ try {
 
     await create.click();
     assert(await library.getByRole("heading").isVisible(), "opening the new recording form must keep an expanded list open");
-    await library.getByRole("button", { name: "收起录音列表" }).click();
+    await library.getByRole("button", { name: "收起纪要列表" }).click();
     assert.equal(await library.getByRole("heading").count(), 0);
     await create.click();
     assert.equal(await library.getByRole("heading").count(), 0, "opening the form must respect a manually collapsed list");
     if (viewport.width === 1440) await page.screenshot({ path: join(output, "new-recording-collapsed.png") });
-    await library.getByRole("button", { name: "展开录音列表" }).click();
+    await library.getByRole("button", { name: "展开纪要列表" }).click();
     await library.getByRole("heading").waitFor();
     if (viewport.width === 1440) {
       await page.setViewportSize({ width: 1024, height: 680 });
@@ -182,18 +175,18 @@ try {
 
   const scrollingPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await scrollingPage.goto(`${base}?scenario=library-scroll`);
-  const scrollingLibrary = scrollingPage.getByRole("complementary", { name: "录音列表" });
+  const scrollingLibrary = scrollingPage.getByRole("complementary", { name: "纪要列表" });
   const listItems = scrollingLibrary.locator(".meeting-library__items");
-  const search = scrollingLibrary.getByRole("textbox", { name: "搜索录音" });
+  const search = scrollingLibrary.getByRole("textbox", { name: "搜索会议名称" });
   const selectedTitle = scrollingPage.getByRole("heading", { name: "产品评审周会", exact: true });
   await selectedTitle.waitFor();
-  await scrollingLibrary.getByRole("heading", { name: "录音列表(40)" }).waitFor();
+  await scrollingLibrary.getByRole("heading", { name: "纪要列表(40)" }).waitFor();
   await search.fill("产品评审");
   const scrollOffset = await listItems.evaluate(element => { element.scrollTop = 400; return element.scrollTop; });
   assert(scrollOffset > 0, "the fixture must have enough recordings to scroll");
-  await scrollingLibrary.getByRole("button", { name: "收起录音列表" }).click();
+  await scrollingLibrary.getByRole("button", { name: "收起纪要列表" }).click();
   assert(await selectedTitle.isVisible(), "collapsing the library keeps the selected recording open");
-  await scrollingLibrary.getByRole("button", { name: "展开录音列表" }).click();
+  await scrollingLibrary.getByRole("button", { name: "展开纪要列表" }).click();
   assert.equal(await search.inputValue(), "产品评审");
   assert.equal(await listItems.evaluate(element => element.scrollTop), scrollOffset);
   assert.equal(await scrollingLibrary.getByRole("button", { name: /产品评审周会/ }).getAttribute("aria-current"), "true");
@@ -206,9 +199,9 @@ try {
     await page.getByRole("heading",{name:"产品评审周会",exact:true}).waitFor();
     await page.waitForFunction(()=>document.querySelector("audio")?.readyState>=1);
     assert.equal(await page.getByRole("combobox",{name:"本次处理模型"}).count(),0);
-    await page.getByRole("button",{name:"导入音频",exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"导入音频",exact:true}).count(),0);
     assert.equal(await page.getByRole("button",{name:"系统播放器",exact:true}).count(),0);
-    assert.equal(await page.getByRole("region",{name:"会议记录",exact:true}).count(),1);
+    assert.equal(await page.getByRole("region",{name:"会议纪要",exact:true}).count(),1);
     assert.equal(await page.getByRole("button",{name:"更多录音操作",exact:true}).count(),0);
     assert(await page.getByRole("button",{name:"删除录音",exact:true}).isEnabled());
     assert(await page.getByRole("button",{name:"重新生成纪要",exact:true}).isEnabled());
@@ -224,14 +217,14 @@ try {
     const playerBox=await page.locator(".meeting-player").boundingBox();assert(playerBox.y+playerBox.height<=801);
     if (width === 1440 && theme === "light" && font === 13) {
       await page.screenshot({ path: join(output, "workbench-initial.png") });
-      const library = page.getByRole("complementary", { name: "录音列表" });
-      await library.getByText("录音列表(1)", { exact: true }).waitFor();
-      const search = library.getByRole("textbox", { name: "搜索录音" });
+      const library = page.getByRole("complementary", { name: "纪要列表" });
+      await library.getByText("纪要列表(1)", { exact: true }).waitFor();
+      const search = library.getByRole("textbox", { name: "搜索会议名称" });
       await search.fill("没有这一条录音");
-      assert(await library.getByText("没有找到匹配的录音", { exact: true }).isVisible());
-      assert(await library.getByText("录音列表(1)", { exact: true }).isVisible());
+      assert(await library.getByText("没有找到匹配的会议", { exact: true }).isVisible());
+      assert(await library.getByText("纪要列表(1)", { exact: true }).isVisible());
       await search.clear();
-      await page.getByRole("button", { name: "新建录音", exact: true }).click();
+      await page.getByRole("button", { name: "新建纪要", exact: true }).click();
       await library.getByRole("button", { name: /产品评审周会/ }).click();
       await page.getByRole("heading", { name: "产品评审周会", exact: true }).waitFor();
       assert(await library.getByRole("heading").isVisible(), "opening a recording must keep the expanded list open");
@@ -341,9 +334,14 @@ try {
     await page.goto(`${base}?scenario=${scenario}`);
     if(scenario==="empty" || scenario==="local-only") {
       const both=page.getByRole("button",{name:/两者都录/});await both.waitFor();await both.click();
-      const automatic=page.getByRole("checkbox",{name:"结束后生成纪要"});
-      assert.equal(await automatic.isChecked(),false);
-      if(scenario==="empty") await automatic.check();
+      if (scenario === "empty") {
+        page.once("dialog", async dialog => {
+          assert.match(dialog.message(), /review\/chat.*review\.example/);
+          await dialog.accept();
+        });
+      } else {
+        await page.getByText(/当前可录音并在本机转写/).waitFor();
+      }
       await page.getByRole("button",{name:"开始录音",exact:true}).click();
     }
     if(scenario==="recording-error") {
@@ -352,16 +350,18 @@ try {
     }
     await page.getByText(/增量转写 \d+/).first().waitFor();
     if (scenario === "empty") {
-      const library = page.getByRole("complementary", { name: "录音列表" });
+      const creation = await page.evaluate(() => window.__meetingWorkbench.calls.find(call => call.command === "meeting_create"));
+      assert.deepEqual(creation.args.autoMinutesTarget, { modelId: "review/chat", recipient: "https://review.example", revision: "fixture" });
+      const library = page.getByRole("complementary", { name: "纪要列表" });
       assert(await library.isVisible(), "starting a recording must keep the expanded list open");
-      await library.getByText("录音列表(1)", { exact: true }).waitFor();
+      await library.getByText("纪要列表(1)", { exact: true }).waitFor();
     }
     await page.getByRole("button",{name:"暂停录音",exact:true}).click();
     await page.getByRole("button",{name:"继续录音",exact:true}).click();
     await page.screenshot({path:join(output,`${scenario}-live.png`)});
     await page.getByRole("button",{name:"结束录音",exact:true}).click();
     if(scenario==="local-only") {
-      await page.getByRole("region", { name: "当前录音" }).getByText("转写已完成", { exact: true }).waitFor();
+      await page.getByRole("region", { name: "会议详情" }).getByText("转写已完成", { exact: true }).waitFor();
       await page.getByRole("tab",{name:"会议纪要"}).click();
       const calls=await page.evaluate(()=>window.__meetingWorkbench.calls.filter(call=>call.command==="meeting_process"||call.command==="meeting_regenerate_minutes"));
       assert.deepEqual(calls.map(call=>[call.command,Boolean(call.args.autoMinutes)]),[["meeting_process",false]]);
@@ -382,28 +382,26 @@ try {
   assert.equal(await page.evaluate(()=>window.__meetingWorkbench.calls.filter(call=>call.command==="meeting_open_audio").length),1);
   await page.close();
   const imported = await browser.newPage({ viewport: { width: 360, height: 680 } });
-  await imported.goto(`${base}?scenario=import&theme=dark`);
-  const openAudio = imported.getByRole("button", { name: "导入音频", exact: true });
-  await openAudio.press("Enter");
-  await openAudio.waitFor();
-  assert.equal(await imported.evaluate(() => window.__meetingWorkbench.calls.some(call => call.command === "meeting_import_audio")), false);
-  await openAudio.click();
+  await imported.goto(`${base}?scenario=previously-imported&theme=dark`);
   await imported.getByRole("heading", { name: "客户访谈", exact: true }).waitFor();
-  await imported.getByRole("button", { name: "开始本地转写" }).click();
-  await imported.getByRole("region", { name: "当前录音" }).getByText("转写已完成", { exact: true }).waitFor();
+  assert.equal(await imported.getByRole("button", { name: "导入音频", exact: true }).count(), 0);
+  await imported.getByRole("button", { name: "开始本地转写" }).press("Enter");
+  await imported.getByRole("region", { name: "会议详情" }).getByText("转写已完成", { exact: true }).waitFor();
   const importCalls = await imported.evaluate(() => window.__meetingWorkbench.calls.filter(call =>
     ["meeting_import_audio", "meeting_process", "meeting_regenerate_minutes"].includes(call.command)));
-  assert.deepEqual(importCalls.map(({ command }) => command), ["meeting_import_audio", "meeting_process"]);
-  assert.equal(importCalls[0].args.sourcePath, "/isolated-review/客户访谈.wav");
-  assert.equal(Boolean(importCalls[1].args.autoMinutes), false);
+  assert.deepEqual(importCalls.map(({ command }) => command), ["meeting_process"]);
+  assert.equal(Boolean(importCalls[0].args.autoMinutes), false);
   assert.equal(await imported.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await imported.screenshot({ path: join(output, "imported-audio-narrow.png") });
   await imported.close();
   const save=await browser.newPage({viewport:{width:1024,height:800}});
   await save.goto(`${base}?scenario=save-error`);
-  await save.getByRole("button",{name:"新建录音",exact:true}).click();
+  await save.getByRole("button",{name:"新建纪要",exact:true}).click();
   await save.getByRole("button",{name:/两者都录/}).click();
-  await save.getByRole("checkbox",{name:"结束后生成纪要"}).check();
+  save.once("dialog", async dialog => {
+    assert.match(dialog.message(), /review\.example/);
+    await dialog.accept();
+  });
   await save.getByRole("button",{name:"开始录音",exact:true}).click();
   await save.getByText(/增量转写 \d+/).first().waitFor();
   await save.getByRole("button",{name:"结束录音",exact:true}).click();
