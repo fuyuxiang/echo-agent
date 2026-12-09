@@ -36,7 +36,7 @@ import { groupControl, groupSend, groupSettings, groupDecision, groupStatus, gro
 const errorText = (error: unknown) => String(error).replace(/^Error:\s*/, "");
 type DetailTab = "work" | "results" | "settings";
 
-export function GroupChat({ group, models, onToast, onBack, backLabel = "返回专家团列表", onOpenSettings, onOpenKnowledgeBase, onOpenOrganization, loadError }: {
+export function GroupChat({ group, models, onToast, onBack, backLabel = "返回项目", onOpenSettings, onOpenKnowledgeBase, onOpenOrganization, loadError }: {
   group: Group; models: ModelOption[]; onToast: (text: string) => void; loadError?: string | null;
   onBack: () => void; backLabel?: string; onOpenSettings: () => void; onOpenKnowledgeBase?: () => void; onOpenOrganization?: () => void;
 }) {

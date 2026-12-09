@@ -25,12 +25,6 @@ pub fn format_create_p50(strategy: &str, p50_ms: f64, n: usize, iters: usize) ->
     format!("{PRODUCT_CREATE_KEY} p50={p50_ms:.3} (n={n}, iters={iters})")
 }
 
-#[must_use]
-#[deprecated(note = "renamed to format_create_p50; this formats median, not mean")]
-pub fn format_create_mean(strategy: &str, p50_ms: f64, n: usize, iters: usize) -> String {
-    format_create_p50(strategy, p50_ms, n, iters)
-}
-
 pub fn format_create_stamp(
     strategy: &str,
     p50_ms: f64,

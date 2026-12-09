@@ -19,7 +19,6 @@ vi.mock("../HomePage", () => ({ HomePage: (props: ComponentProps<typeof import("
 vi.mock("../SettingsPanel", () => ({ SettingsPanel: (props: ComponentProps<typeof import("../SettingsPanel").SettingsPanel>) => <div data-testid="memory-settings-context">{props.initialSection}:{props.sessionId}:{props.cwd}</div> }));
 vi.mock("../PlaceholderPage", () => ({ PlaceholderPage: (props: ComponentProps<typeof import("../PlaceholderPage").PlaceholderPage>) => <button onClick={() => void props.onClientSlashCommand?.({ name: "flush", args: "" })}>非任务页提取</button> }));
 vi.mock("../TasksPanel", () => ({ TasksPanel: () => null }));
-vi.mock("../SecondarySidebar", () => ({ SecondarySidebar: () => null }));
 vi.mock("../TopbarActions", () => ({ TopbarActions: () => null }));
 vi.mock("../FolderTrustDialog", () => ({ FolderTrustDialog: () => null }));
 vi.mock("../Sidebar", () => ({ Sidebar: ({ onSelect, onDeleteSession, onNavigate }: { onSelect: (id: string) => void; onDeleteSession?: (id: string, cwd: string) => Promise<void>; onNavigate?: (label: string) => void }) => <>
@@ -59,17 +58,18 @@ vi.mock("../ChatView", () => ({ ChatView: (props: ComponentProps<typeof import("
   <button onClick={() => void props.onClientSlashCommand?.({ name: "remember", args: `workspace ${"🧠工作偏好".repeat(25)}` })}>记住长文本</button>
   <button onClick={() => void props.onClientSlashCommand?.({ name: "flush", args: "invalid" })}>错误参数提取</button>
 </div> }));
+const sessionCatalog = vi.hoisted(() => vi.fn<() => Promise<import("@/lib/types").SessionSummary[]>>());
 vi.mock("@/lib/agent-client", async (original) => ({
   ...await original<object>(), agentInit: vi.fn(), agentAuthStatus: vi.fn(), providersList: vi.fn(),
-  agentListAllSessions: vi.fn(), agentListWorkspaces: vi.fn(async () => []),
+  agentListWorkspaces: vi.fn(async () => []),
   agentListSessionHistory: vi.fn(async () => ({
-    sessions: await (await import("@/lib/agent-client")).agentListAllSessions(true),
+    sessions: await sessionCatalog(),
     nextCursor: null,
     nextArchiveCursor: null,
     incomplete: false,
   })),
   agentFindSessionSummary: vi.fn(async (sessionId: string) =>
-    (await (await import("@/lib/agent-client")).agentListAllSessions(true)).find(entry => entry.sessionId === sessionId) ?? null),
+    (await sessionCatalog()).find(entry => entry.sessionId === sessionId) ?? null),
   agentsValidateReferences: vi.fn(async () => {}),
   agentPrepareSend: vi.fn(async () => {}),
   agentRecoverSession: vi.fn(async () => ({ modelId: "model-a" })), agentSend: vi.fn(async () => {}), projectsSave: vi.fn(async () => {}),
@@ -104,14 +104,14 @@ const project = (pending: boolean): ProjectMeta => ({
 });
 async function start(pending = true) {
   useProjectsStore.setState({ projects: [project(pending)] }); render(<App />);
-  await screen.findByText("首页"); await waitFor(() => expect(client.agentListAllSessions).toHaveBeenCalled()); await act(async () => {});
+  await screen.findByText("首页"); await waitFor(() => expect(sessionCatalog).toHaveBeenCalled()); await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: "打开项目源会话" })); await screen.findByTestId("active-title");
   await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe("source"));
   // A fork copies persisted history. Its next prompt is not its first user turn.
   act(() => useSessionStore.getState().setMessages([{ id: "original-user", role: "user", complete: true, parts: [{ kind: "text", text: "已有历史" }] }]));
 }
 function completeFork() {
-  vi.mocked(client.agentListAllSessions).mockResolvedValue([...catalog, fork]);
+  vi.mocked(sessionCatalog).mockResolvedValue([...catalog, fork]);
   fireEvent.click(screen.getByRole("button", { name: "接收真实fork结果" }));
 }
 beforeEach(() => {
@@ -123,7 +123,7 @@ beforeEach(() => {
   vi.mocked(client.agentInit).mockResolvedValue({ ok: true, cwd: "/workspace", auth } as never);
   vi.mocked(client.agentAuthStatus).mockResolvedValue(auth);
   vi.mocked(client.providersList).mockResolvedValue({ providers: [], models: [{ modelId: "model-a", name: "模型 A", providerId: "p" }] } as never);
-  vi.mocked(client.agentListAllSessions).mockResolvedValue(catalog);
+  vi.mocked(sessionCatalog).mockResolvedValue(catalog);
   vi.mocked(client.agentRecoverSession).mockReset().mockResolvedValue({ modelId: "model-a" });
   vi.mocked(client.projectsSave).mockReset().mockResolvedValue(undefined);
   vi.mocked(client.agentSend).mockReset().mockResolvedValue(undefined);

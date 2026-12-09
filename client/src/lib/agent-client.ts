@@ -301,20 +301,6 @@ async function loadSessionHistory(sessionId: string, cwd: string): Promise<Sessi
   return result;
 }
 
-export async function agentListSessions(
-  cwd: string,
-  includeArchived = false,
-): Promise<SessionSummary[]> {
-  return invoke<SessionSummary[]>("agent_list_sessions", { cwd, includeArchived });
-}
-
-/** List persisted sessions across every historical working directory. */
-export async function agentListAllSessions(
-  includeArchived = false,
-): Promise<SessionSummary[]> {
-  return invoke<SessionSummary[]>("agent_list_all_sessions", { includeArchived });
-}
-
 /** A discovered working directory (EchoAgent has run sessions in it). */
 export interface WorkspaceInfo {
   /** Absolute path of the working directory. */
@@ -1682,16 +1668,6 @@ export async function taskKill(
   await invoke<void>("task_kill", { sessionId, taskId, source });
 }
 
-export interface RuntimeTeamInfo {
-  teamId: string;
-  members: string[];
-  createdAt: number;
-  sessionId?: string;
-  roles?: Record<string, string>;
-  description?: string;
-  promptIds?: string[];
-}
-
 // ---------- folder trust ----------
 
 export interface FolderTrustRequest {
@@ -2099,13 +2075,6 @@ export async function projectAssetsImport(
   sources: string[],
 ): Promise<ImportedProjectAsset[]> {
   return invoke<ImportedProjectAsset[]>("project_assets_import", { projectId, sources });
-}
-
-export async function projectAssetMakeDir(
-  projectId: string,
-  name: string,
-): Promise<ImportedProjectAsset> {
-  return invoke<ImportedProjectAsset>("project_asset_make_dir", { projectId, name });
 }
 
 export async function projectAssetRemove(projectId: string, path: string): Promise<void> {

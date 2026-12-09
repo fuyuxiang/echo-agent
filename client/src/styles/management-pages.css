@@ -29,49 +29,8 @@
   box-shadow: 0 0 0 3px var(--ui-brand-soft);
 }
 
-.project-grid,
 .template-grid {
   gap: var(--echo-spacing-5);
-}
-
-.project-card2 {
-  min-height: 92px;
-  border-color: var(--ui-line);
-  border-radius: var(--ui-radius-md);
-  background: var(--ui-surface);
-  box-shadow: none;
-  transition: border-color var(--echo-motion-duration-fast), background-color var(--echo-motion-duration-fast);
-}
-
-.project-card2:hover {
-  transform: none;
-  border-color: var(--ui-brand-line);
-  box-shadow: none;
-}
-
-.project-card2__body { flex: 1; }
-.project-card2__open-indicator {
-  display: inline-flex;
-  flex: none;
-  color: var(--echo-text-medium);
-  font-size: var(--echo-caption-size);
-}
-
-.project-management :is(.project-card2, .resource-template) .resource-icon {
-  background: var(--echo-surface-conversation);
-  color: var(--echo-icon-secondary);
-}
-
-.project-card2__glyph {
-  background: var(--ui-brand-soft);
-  color: var(--echo-brand);
-}
-
-.project-grid-empty {
-  padding: 44px 20px;
-  border-color: var(--ui-line-strong);
-  border-radius: var(--ui-radius-md);
-  background: color-mix(in srgb, var(--ui-surface) 58%, transparent);
 }
 
 /* ---------- Automation ---------- */

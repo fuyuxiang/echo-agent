@@ -1247,37 +1247,6 @@ pub fn project_assets_import(
 }
 
 #[tauri::command]
-pub fn project_asset_make_dir(
-    project_id: String,
-    name: String,
-) -> Result<ProjectAssetImport, String> {
-    let name = name.trim();
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains('/')
-        || name.contains('\\')
-        || name.chars().any(char::is_control)
-        || name.chars().count() > MAX_ASSET_NAME_CHARS
-    {
-        return Err("文件夹名称不合法".into());
-    }
-    let root = asset_root(&project_id)?;
-    let destination = (1..10_000)
-        .find_map(|index| {
-            let destination = destination_at_index(&root, name, index);
-            match std::fs::create_dir(&destination) {
-                Ok(()) => Some(Ok(destination)),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                Err(error) => Some(Err(format!("创建文件夹失败：{error}"))),
-            }
-        })
-        .unwrap_or_else(|| Err("同名项目资产过多，请先整理文件".to_string()))?;
-    crate::paths::harden_private_dir(&destination)?;
-    asset_from_path(&destination, "folder")
-}
-
-#[tauri::command]
 pub fn project_asset_remove(project_id: String, path: String) -> Result<(), String> {
     let root = asset_root(&project_id)?;
     if path.chars().count() > 32_768 || path.chars().any(|ch| ch == '\0') {
@@ -1425,8 +1394,8 @@ pub(crate) fn attach_independent_session(
 #[cfg(test)]
 mod tests {
     use super::{
-        asset_root_at, available_destination, import_files, read_from, validate,
-        validate_selected_assets, write_to, MAX_BYTES,
+        asset_root_at, available_destination, import_files, project_prompt_sections, read_from,
+        validate, validate_selected_assets, write_to, MAX_BYTES,
     };
     use serde_json::json;
 
@@ -1593,6 +1562,36 @@ mod tests {
         projects[1]["tasks"] = json!([]);
         reservations.clear();
         assert_eq!(owner(&projects, &reservations).unwrap(), None);
+    }
+
+    #[test]
+    fn task_context_uses_current_project_instructions_and_active_decisions() {
+        let project = json!({
+            "description": "交付目标",
+            "instructions": "当前指令",
+            "decisions": [
+                {"status": "active", "content": "保留原始数据", "rationale": "便于追溯"},
+                {"status": "proposed", "content": "尚未确认"},
+                {"status": "retired", "content": "停用决定"}
+            ],
+            "experts": [{"id": "reviewer", "name": "验收专家"}],
+            "skills": [{"id": "review", "name": "验收技能"}],
+            "connectors": [{"id": "knowledge", "name": "项目资料"}]
+        });
+        let context = project_prompt_sections(&project, "当前项目".into()).join("\n\n");
+        for text in [
+            "交付目标",
+            "当前指令",
+            "保留原始数据",
+            "便于追溯",
+            "验收专家 (id: reviewer)",
+            "验收技能 (id: review)",
+            "项目资料 (id: knowledge)",
+        ] {
+            assert!(context.contains(text), "missing {text}");
+        }
+        assert!(!context.contains("尚未确认"));
+        assert!(!context.contains("停用决定"));
     }
 
     #[test]

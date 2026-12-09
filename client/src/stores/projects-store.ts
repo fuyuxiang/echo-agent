@@ -160,14 +160,6 @@ export function projectOwnsSession(project: ProjectMeta, sessionId: string): boo
     || project.plans.some(item => item.sessionId === sessionId);
 }
 
-/** 计划看板列定义（对齐目标截图：待开始/进行中/暂停/完成）。 */
-export const PLAN_COLUMNS: { status: PlanStatus; label: string }[] = [
-  { status: "pending", label: "待开始" },
-  { status: "in_progress", label: "进行中" },
-  { status: "paused", label: "暂停" },
-  { status: "completed", label: "已验收" },
-];
-
 const STORAGE_KEY = "echoagent.projects";
 const DIRTY_KEY = "echoagent.projects.pending-backend-sync";
 const DELETIONS_KEY = "echoagent.projects.pending-deletions";

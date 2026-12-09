@@ -111,7 +111,6 @@ export function ProjectDetailView({
   onOpenProjectWorkItemSession?: (projectId: string, sessionId: string, cwd?: string) => void;
   onRenameSession?: (sessionId: string, title: string, cwd?: string) => Promise<void>;
   onArchiveSession?: (sessionId: string, archived: boolean, cwd?: string) => Promise<void>;
-  onDeleteSession?: (sessionId: string, cwd?: string) => Promise<void>;
   picker: { options: ProjectPickerOptions; loading: boolean; error: string | null };
   onOpenAutomation?: () => void;
   models?: ModelOption[];

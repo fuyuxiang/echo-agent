@@ -16,7 +16,6 @@ vi.mock("../TitleBar", () => ({ TitleBar: () => null }));
 vi.mock("../HomePage", () => ({ HomePage: () => <div>首页</div> }));
 vi.mock("../PlaceholderPage", () => ({ PlaceholderPage: () => null }));
 vi.mock("../TasksPanel", () => ({ TasksPanel: () => null }));
-vi.mock("../SecondarySidebar", () => ({ SecondarySidebar: () => null }));
 vi.mock("../TopbarActions", () => ({ TopbarActions: () => null }));
 vi.mock("../FolderTrustDialog", () => ({ FolderTrustDialog: () => null }));
 vi.mock("../Sidebar", () => ({ Sidebar: ({ onSelect }: { onSelect: (id: string) => void }) => (
@@ -40,18 +39,19 @@ vi.mock("../ChatView", () => ({ ChatView: (props: ComponentProps<typeof import("
     })}>打开子代理</button>}
   </div>;
 } }));
+const sessionCatalog = vi.hoisted(() => vi.fn<() => Promise<import("@/lib/types").SessionSummary[]>>());
 vi.mock("@/lib/agent-client", async (original) => ({
   ...await original<object>(),
   agentInit: vi.fn(), agentAuthStatus: vi.fn(), providersList: vi.fn(),
-  agentListAllSessions: vi.fn(), agentListWorkspaces: vi.fn(async () => []),
+  agentListWorkspaces: vi.fn(async () => []),
   agentListSessionHistory: vi.fn(async () => ({
-    sessions: await (await import("@/lib/agent-client")).agentListAllSessions(true),
+    sessions: await sessionCatalog(),
     nextCursor: null,
     nextArchiveCursor: null,
     incomplete: false,
   })),
   agentFindSessionSummary: vi.fn(async (sessionId: string) =>
-    (await (await import("@/lib/agent-client")).agentListAllSessions(true)).find(entry => entry.sessionId === sessionId) ?? null),
+    (await sessionCatalog()).find(entry => entry.sessionId === sessionId) ?? null),
   agentRecoverSession: vi.fn(async () => ({ modelId: "model-a" })),
   internalReload: vi.fn(async () => {}), subscribeAgentEvents: vi.fn(async () => () => {}),
   replayPendingAgentInteractions: vi.fn(async () => {}),
@@ -77,7 +77,7 @@ const auth = { ready: true, runtimeReady: true, synchronized: true, providers: [
 async function start() {
   render(<App />);
   await screen.findByText("首页");
-  await waitFor(() => expect(client.agentListAllSessions).toHaveBeenCalled());
+  await waitFor(() => expect(sessionCatalog).toHaveBeenCalled());
   await act(async () => { useOrgSessionStore.setState({ session: { accountId: "active-org" } as never }); });
 }
 
@@ -91,7 +91,7 @@ beforeEach(() => {
   vi.mocked(client.agentInit).mockResolvedValue({ ok: true, cwd: "/workspace", auth } as never);
   vi.mocked(client.agentAuthStatus).mockResolvedValue(auth);
   vi.mocked(client.providersList).mockResolvedValue({ providers: [], models: [{ modelId: "model-a", name: "模型 A", providerId: "p" }] } as never);
-  vi.mocked(client.agentListAllSessions).mockResolvedValue(catalog);
+  vi.mocked(sessionCatalog).mockResolvedValue(catalog);
   vi.mocked(listen).mockImplementation(async () => () => {});
   vi.mocked(invoke).mockImplementation(async (command) => command === "notification_take_pending_opens" ? [] : null);
 });
@@ -250,13 +250,13 @@ describe("子代理任务层级导航", () => {
   });
 
   it("子代理记录无法打开时保留母任务，不产生失效的返回路径", async () => {
-    vi.mocked(client.agentListAllSessions).mockResolvedValue(catalog.filter((item) => item.sessionId !== "child"));
+    vi.mocked(sessionCatalog).mockResolvedValue(catalog.filter((item) => item.sessionId !== "child"));
     await start();
     fireEvent.click(screen.getByRole("button", { name: "打开母任务" }));
     await screen.findByTestId("active-task");
-    const catalogReads = vi.mocked(client.agentListAllSessions).mock.calls.length;
+    const catalogReads = vi.mocked(sessionCatalog).mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "打开子代理" }));
-    await waitFor(() => expect(client.agentListAllSessions).toHaveBeenCalledTimes(catalogReads + 1));
+    await waitFor(() => expect(sessionCatalog).toHaveBeenCalledTimes(catalogReads + 1));
     expect(screen.getByTestId("active-task")).toHaveTextContent("母任务");
     expect(screen.queryByRole("button", { name: /返回上级任务/ })).toBeNull();
   });

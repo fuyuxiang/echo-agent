@@ -331,7 +331,7 @@ page.setDefaultNavigationTimeout(60000);
 
   }
   await page.getByRole("region", { name: "我的专家" }).waitFor();
-  layouts += await validateExtensionLayouts(page, output);
+  layouts += await validateExtensionLayouts(page, "http://127.0.0.1:1439/__ui-review", output);
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("http://127.0.0.1:1439/__ui-review?surface=expert-entry");

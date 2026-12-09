@@ -41,10 +41,7 @@ describe("global overlay layering contract", () => {
     expect(appCss).toMatch(/\.workspace-picker__menu\s*\{[^}]*z-index:\s*var\(--echo-layer-popover\)/s);
   });
 
-  it("hides page hover chrome behind a modal while allowing hints inside it", () => {
-    expect(appCss).toMatch(
-      /body:has\(\[aria-modal="true"\]\) \.secondary-sidebar__trigger,[\s\S]*body:has\(\[aria-modal="true"\]\) \.secondary-sidebar__floating\s*\{\s*display:\s*none;/,
-    );
+  it("hides page tooltips behind a modal while allowing hints inside it", () => {
     expect(appCss).toMatch(
       /body:has\(\[aria-modal="true"\]\) \.global-tooltip:not\(\.global-tooltip--dialog\)\s*\{\s*display:\s*none;/,
     );

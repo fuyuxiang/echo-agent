@@ -1021,10 +1021,7 @@ mod tests {
 
     #[test]
     fn repo_name_from_cwd_standard_path() {
-        assert_eq!(
-            repo_name_from_cwd("/home/user/echoagent"),
-            "user-echo-agent"
-        );
+        assert_eq!(repo_name_from_cwd("/home/user/echoagent"), "user-echoagent");
     }
 
     #[test]

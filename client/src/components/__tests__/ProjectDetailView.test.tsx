@@ -16,7 +16,6 @@ vi.mock("@/lib/agent-client", () => ({
   filesystemPickFiles: vi.fn().mockResolvedValue([]),
   filesystemPickDirectory: vi.fn(),
   openLocalPath: vi.fn(),
-  projectAssetMakeDir: vi.fn(),
   projectAssetRemove: vi.fn(),
   projectAssetsImport: vi.fn(),
   discardAttachmentBlob: vi.fn().mockResolvedValue(undefined),

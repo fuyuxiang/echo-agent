@@ -3008,13 +3008,15 @@ mod tests {
             }
         );
 
-        let urls = wrap_model(&[("see https://echo-agent.invalid now", None)]);
+        let url = "https://echo-agent.invalid";
+        let line = format!("see {url} now");
+        let urls = wrap_model(&[(&line, None)]);
         assert_eq!(
             semantic(&urls, 0, 6),
             SemanticSelection {
                 anchor: ep(0, 4),
-                head: ep(0, 15),
-                text: "https://echo-agent.invalid".to_string(),
+                head: ep(0, 4 + url.len() as u16 - 1),
+                text: url.to_string(),
             }
         );
     }

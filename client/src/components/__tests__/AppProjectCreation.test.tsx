@@ -21,7 +21,6 @@ vi.mock("@/components/PlaceholderPage", () => ({PlaceholderPage: (props: Compone
   }).catch(error => props.onToast?.(`发送失败：${String(error).replace(/^Error:\s*/, "")}`))}>发送项目草稿</button>
   </>}));
 vi.mock("@/components/TasksPanel", () => ({ TasksPanel: () => null }));
-vi.mock("@/components/SecondarySidebar", () => ({ SecondarySidebar: () => null }));
 vi.mock("@/components/TopbarActions", () => ({ TopbarActions: () => null }));
 vi.mock("@/components/FolderTrustDialog", () => ({ FolderTrustDialog: () => null }));
 vi.mock("@/components/Sidebar", () => ({Sidebar: (props: ComponentProps<typeof import("@/components/Sidebar").Sidebar>) => <aside>
@@ -29,17 +28,18 @@ vi.mock("@/components/Sidebar", () => ({Sidebar: (props: ComponentProps<typeof i
   <button onClick={() => props.onNewSession()}>返回首页</button>
 </aside>}));
 vi.mock("@/components/ChatView", () => ({ ChatView: (props: ComponentProps<typeof import("@/components/ChatView").ChatView>) => <div>已进入会话<span data-testid="session-cwd">{props.cwd}</span><button onClick={props.onNewTask}>从任务新建</button></div> }));
+const sessionCatalog = vi.hoisted(() => vi.fn<() => Promise<import("@/lib/types").SessionSummary[]>>());
 vi.mock("@/lib/agent-client", async (original) => ({
   ...await original<object>(), agentInit: vi.fn(), agentAuthStatus: vi.fn(), providersList: vi.fn(),
-  agentListAllSessions: vi.fn(), agentListWorkspaces: vi.fn(async () => []),
+  agentListWorkspaces: vi.fn(async () => []),
   agentListSessionHistory: vi.fn(async () => ({
-    sessions: await (await import("@/lib/agent-client")).agentListAllSessions(true),
+    sessions: await sessionCatalog(),
     nextCursor: null,
     nextArchiveCursor: null,
     incomplete: false,
   })),
   agentFindSessionSummary: vi.fn(async (sessionId: string) =>
-    (await (await import("@/lib/agent-client")).agentListAllSessions(true)).find(entry => entry.sessionId === sessionId) ?? null),
+    (await sessionCatalog()).find(entry => entry.sessionId === sessionId) ?? null),
   agentsValidateReferences: vi.fn(async () => {}),
   agentPrepareTaskWorkspace: vi.fn(async () => "/workspace/Tasks/default-task"),
   agentNewSession: vi.fn(async () => "new-session"),
@@ -67,7 +67,7 @@ beforeEach(() => {
   vi.mocked(client.agentInit).mockResolvedValue({ ok:true,cwd:"/workspace",auth } as never);
   vi.mocked(client.agentAuthStatus).mockResolvedValue(auth);
   vi.mocked(client.providersList).mockResolvedValue({providers:[],models:[{modelId:"model-a",name:"Model A",providerId:"p"}]} as never);
-  vi.mocked(client.agentListAllSessions).mockResolvedValue([]);
+  vi.mocked(sessionCatalog).mockResolvedValue([]);
   vi.mocked(client.agentNewSession).mockReset().mockResolvedValue("new-session");
   vi.mocked(client.agentPrepareTaskWorkspace).mockReset().mockImplementation(async id => `/workspace/Tasks/${id}`);
   vi.mocked(invoke).mockImplementation(async command => ["notification_take_pending_opens"].includes(String(command)) ? [] : null);

@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { Archive, ArchiveRestore, CopyPlus, MoreHorizontal, Pencil, Pin, Trash2 } from "lucide-react";
 import { useAppDialog } from "@/components/AppDialog";
-import { MoreDotsIcon } from "@/foundation/components/Icon/icons";
 import { Toast, type ToastAction } from "@/components/Toast";
 import { useToastQueue } from "@/lib/use-toast-queue";
 import { groupControl, groupMetadata, groupSaveTeam, groupSnapshot, terminalWork, type Group } from "./group-client";
@@ -13,33 +12,18 @@ type Menu = { id: string; x: number; y: number; trigger: HTMLButtonElement; retu
 const useActions = create<{ menu: Menu | null; busy: Record<string, boolean> }>(() => ({ menu: null, busy: {} }));
 const errorText = (error: unknown) => String(error).replace(/^Error:\s*/, "");
 
-export function openGroupMenu(id: string, event: MouseEvent<HTMLElement>) {
-  event.preventDefault();
-  event.stopPropagation();
-  const source = event.currentTarget;
-  const trigger = source instanceof HTMLButtonElement ? source
-    : source.querySelector<HTMLButtonElement>("[data-group-menu-trigger]");
-  if (!trigger || trigger.disabled) return;
-
-  const contextMenu = event.type === "contextmenu";
-  if (!contextMenu && useActions.getState().menu?.trigger === trigger) {
+function openGroupMenu(id: string, event: MouseEvent<HTMLButtonElement>) {
+  const trigger = event.currentTarget;
+  if (useActions.getState().menu?.trigger === trigger) {
     useActions.setState({ menu: null });
     trigger.focus({ preventScroll: true });
     return;
   }
-
-  const focused = document.activeElement;
-  const returnFocus = contextMenu && focused instanceof HTMLElement && source.contains(focused) ? focused : trigger;
-  const atPointer = contextMenu && (event.clientX !== 0 || event.clientY !== 0);
   const box = trigger.getBoundingClientRect();
-  useActions.setState({ menu: {
-    id, trigger, returnFocus,
-    x: atPointer ? event.clientX : box.right,
-    y: atPointer ? event.clientY : box.bottom + 4,
-  } });
+  useActions.setState({ menu: { id, trigger, returnFocus: trigger, x: box.right, y: box.bottom + 4 } });
 }
 
-export function GroupActionButton({ group, sidebar = false }: { group: Group; sidebar?: boolean }) {
+export function GroupActionButton({ group }: { group: Group }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const busy = useActions(state => !!state.busy[group.id]);
   const expanded = useActions(({ menu }) => menu?.id === group.id && menu.trigger === triggerRef.current);
@@ -49,11 +33,11 @@ export function GroupActionButton({ group, sidebar = false }: { group: Group; si
       if (useActions.getState().menu?.trigger === trigger) useActions.setState({ menu: null });
     };
   }, []);
-  return <button ref={triggerRef} type="button" data-group-menu-trigger className={sidebar ? "sidebar__conv-action" : "groups-icon group-action-trigger"}
+  return <button ref={triggerRef} type="button" className="groups-icon group-action-trigger"
     aria-label={`管理专家团 ${group.name}`} aria-haspopup="menu" aria-expanded={expanded}
-    aria-controls={expanded ? "group-action-menu" : undefined} data-tip={sidebar ? "专家团操作" : undefined}
+    aria-controls={expanded ? "group-action-menu" : undefined}
     disabled={busy} onClick={event => openGroupMenu(group.id, event)}>
-    {sidebar ? <MoreDotsIcon size="sm" /> : <MoreHorizontal size={16} />}
+    <MoreHorizontal size={16} />
   </button>;
 }
 
@@ -125,11 +109,10 @@ export function GroupActionsHost({ onFeedback }: { onFeedback?: (message: string
         if (save) notify("专家团模板已保存");
       }) });
     } else if (kind === "delete") {
-      dialog.requestConfirmation({ title: `删除专家团“${target.name}”？`, description: <><p>将永久删除这个专家团的聊天、工作、决定记录及该专家团的记忆，无法恢复。个人专家、已保存模板和工作区文件会保留。</p>{target.sourceSessionId && <p>来源任务与团队会保留，可用于创建新的独立专家团。</p>}<p>{active ? "当前还有未结束的工作，将先停止工作，确认停止后再删除。" : "如果确认前有新的工作开始，将先停止工作后删除。"}</p></>, danger: true, confirmLabel: active ? "停止工作并删除" : "永久删除", returnFocus, action: () => run(target.id, async () => {
+      dialog.requestConfirmation({ title: `删除专家团“${target.name}”？`, description: <><p>将永久删除这个专家团的聊天、工作、决定记录及该专家团的记忆，无法恢复。个人专家、已保存模板和工作区文件会保留。</p>{target.sourceSessionId && <p>来源任务与团队记录会保留。</p>}<p>{active ? "当前还有未结束的工作，将先停止工作，确认停止后再删除。" : "如果确认前有新的工作开始，将先停止工作后删除。"}</p></>, danger: true, confirmLabel: active ? "停止工作并删除" : "永久删除", returnFocus, action: () => run(target.id, async () => {
         await useGroupStore.getState().remove(target.id, true);
         requestAnimationFrame(() => {
-          const next = document.querySelector<HTMLButtonElement>(".groups-page .groups-page__header .btn--primary")
-            ?? document.querySelector<HTMLButtonElement>(".sidebar__nav-item--active");
+          const next = document.querySelector<HTMLButtonElement>(".sidebar__nav-item--active");
           next?.focus();
         });
       }) });

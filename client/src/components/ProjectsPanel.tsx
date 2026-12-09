@@ -54,7 +54,6 @@ interface ProjectsPanelProps {
   onOpenProjectWorkItemSession?: (projectId: string, sessionId: string, cwd?: string) => void;
   onRenameSession?: (sessionId: string, title: string, cwd?: string) => Promise<void>;
   onArchiveSession?: (sessionId: string, archived: boolean, cwd?: string) => Promise<void>;
-  onDeleteSession?: (sessionId: string, cwd?: string) => Promise<void>;
   onOpenAutomation?: () => void;
   models?: ModelOption[];
   defaultModelId?: string;
@@ -80,7 +79,6 @@ export function ProjectsPanel({
   onOpenProjectWorkItemSession,
   onRenameSession,
   onArchiveSession,
-  onDeleteSession,
   onOpenAutomation,
   models = [],
   defaultModelId,
@@ -388,7 +386,6 @@ export function ProjectsPanel({
           onOpenProjectWorkItemSession={onOpenProjectWorkItemSession}
           onRenameSession={onRenameSession}
           onArchiveSession={onArchiveSession}
-          onDeleteSession={onDeleteSession}
           picker={picker}
           onOpenAutomation={onOpenAutomation}
           models={models}

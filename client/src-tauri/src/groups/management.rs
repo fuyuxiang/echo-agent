@@ -241,12 +241,6 @@ pub struct TemplateMember {
 }
 
 #[tauri::command]
-pub fn group_team_templates() -> Result<Vec<TeamTemplate>, String> {
-    // Session assignments are not saved templates. They can be reused from
-    // their owning conversation without polluting the template library.
-    db()?.templates()
-}
-#[tauri::command]
 pub fn group_team_save(group_id: String, name: String) -> Result<TeamTemplate, String> {
     let g = db()?.get(&group_id)?;
     let coordinator = g
@@ -288,11 +282,6 @@ pub fn group_team_save(group_id: String, name: String) -> Result<TeamTemplate, S
     db()?.save_template(&template)?;
     Ok(template)
 }
-#[tauri::command]
-pub fn group_team_delete(template_id: String) -> Result<(), String> {
-    db()?.delete_template(&template_id)
-}
-
 #[tauri::command]
 pub async fn group_decision(
     group_id: String,

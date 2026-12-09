@@ -5,7 +5,7 @@ import "../../src/styles/index.css";
 import { ThemeProvider } from "../../src/components/ThemeProvider";
 import { AssistantsPanel } from "../../src/components/AssistantsPanel";
 import { ProjectsPanel } from "../../src/components/ProjectsPanel";
-import { KnowledgePicker } from "../../src/components/KnowledgePicker";
+import { InputAddMenu } from "../../src/components/InputAddMenu";
 import { ModelCatalogContext } from "../../src/lib/model-management";
 import { useProjectsStore, type ProjectMeta } from "../../src/stores/projects-store";
 import { useOrgSessionStore } from "../../src/stores/org-session-store";
@@ -111,7 +111,6 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
   case "permission_mode_get":return {permissionMode:"ask",configuredPermissionMode:"ask",locked:false};
   case "plugin:event|listen":return 1;
   case "plugin:event|unlisten":return;
-  case "group_team_templates":return [];
   default:return [];
  }
 }},__TAURI_EVENT_PLUGIN_INTERNALS__:{unregisterListener:()=>{}}});
@@ -122,4 +121,4 @@ if(params.get("surface")==="knowledge"){
  useOrgSessionStore.setState({session:{...useOrgSessionStore.getState().session!,organizationMemoryEnabled:true,bootstrap:{apiVersion:1,user:{id:"a",username:"owner",displayName:"项目负责人",role:"member",clearance:0},scopes:[{id:"team",kind:"team",name:"产品团队"},{id:"org",kind:"org",name:"全公司"}],policy:{},serverTime:Date.now()}}});
  useKnowledgeStore.setState({sessionSources:{"select-review":["organization"]},sessionOrganizationScopeIds:{"select-review":["team"]}});
 }
-createRoot(document.getElementById("root")!).render(<ThemeProvider><ModelCatalogContext.Provider value={models}>{params.get("surface")==="expert"?<AssistantsPanel/>:params.get("surface")==="knowledge"?<div style={{padding:24}}><KnowledgePicker sessionId="select-review" /></div>:<ProjectsPanel models={models} defaultModelId={models[0].id} onOpenProjectWorkItemSession={(projectId,sessionId,cwd)=>{calls.push({command:"review_open_project_session",args:{projectId,sessionId,cwd}});}} onStartProjectConversation={async(projectId,text,modelId,options)=>{const attachments=await options.prepareAttachments?.();calls.push({command:"review_start_project_task",args:{projectId,text,modelId,attachments,cwd:options.cwd}});const sessionId=`new-session-${Date.now()}`;useProjectsStore.getState().addConversation(projectId,{sessionId,title:text,createdAt:new Date().toISOString(),modelId});useSessionsStore.getState().upsert({sessionId,title:text,cwd:options.cwd??"/review/task",status:"working"});return sessionId;}}/>}</ModelCatalogContext.Provider></ThemeProvider>);
+createRoot(document.getElementById("root")!).render(<ThemeProvider><ModelCatalogContext.Provider value={models}>{params.get("surface")==="expert"?<AssistantsPanel/>:params.get("surface")==="knowledge"?<div style={{ padding: 24, marginTop: 340 }}><InputAddMenu onPickFiles={() => {}} knowledge={{ sessionId: "select-review" }} /></div>:<ProjectsPanel models={models} defaultModelId={models[0].id} onOpenProjectWorkItemSession={(projectId,sessionId,cwd)=>{calls.push({command:"review_open_project_session",args:{projectId,sessionId,cwd}});}} onStartProjectConversation={async(projectId,text,modelId,options)=>{const attachments=await options.prepareAttachments?.();calls.push({command:"review_start_project_task",args:{projectId,text,modelId,attachments,cwd:options.cwd}});const sessionId=`new-session-${Date.now()}`;useProjectsStore.getState().addConversation(projectId,{sessionId,title:text,createdAt:new Date().toISOString(),modelId});useSessionsStore.getState().upsert({sessionId,title:text,cwd:options.cwd??"/review/task",status:"working"});return sessionId;}}/>}</ModelCatalogContext.Provider></ThemeProvider>);

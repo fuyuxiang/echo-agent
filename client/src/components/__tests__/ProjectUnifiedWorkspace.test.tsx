@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, expect, it, vi } from "vitest";
 import { ProjectDetailView } from "../ProjectDetailView";
 import { ProjectMaterials } from "../ProjectMaterials";
-import { agentCancel, agentListPendingInteractions, projectAssetsUse, projectsPrepareWorkspace } from "@/lib/agent-client";
+import { agentCancel, agentListPendingInteractions, filesystemPickFiles, projectAssetsUse, projectsPrepareWorkspace } from "@/lib/agent-client";
 import { ProjectTasks } from "../ProjectTasks";
 import { ProjectSettingsDialog } from "../ProjectSettingsDialog";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
@@ -141,4 +141,18 @@ it("shares an existing local output only after confirmation and restores its exa
  expect(projectAssetsUse).toHaveBeenCalledWith("p",["/private/result.md"],"share");
  expect(api.upload).toHaveBeenCalledWith("shared","/private/result.md",undefined,expect.objectContaining({expectedGeneration:1}));
  expect(useProjectsStore.getState().projects[0].assets[0].sharedAssets?.account).toEqual({projectId:"shared",documentId:"doc",familyId:"family"});
+});
+
+
+it("organization switch while choosing a file aborts sharing from the current materials view", async () => {
+  let finishPicking!: (paths: string[]) => void;
+  vi.mocked(filesystemPickFiles).mockReturnValueOnce(new Promise(resolve => { finishPicking = resolve; }));
+  render(<ProjectMaterials project={project} account="account" sharedId="shared"
+    workspace={workspace()} selectedAssetIds={[]} onUseAsset={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "添加资料" }));
+  act(() => useOrgSessionStore.setState({ boundaryRevision: 2 }));
+  await act(async () => finishPicking(["/private/previous-account.md"]));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/账号|组织/);
+  expect(projectAssetsUse).not.toHaveBeenCalled();
+  expect(api.upload).not.toHaveBeenCalled();
 });

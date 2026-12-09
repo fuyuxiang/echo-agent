@@ -39,7 +39,6 @@ vi.mock("../PlaceholderPage", () => ({ PlaceholderPage: ({
   </button>
 ) : label === "自动化" ? <div data-testid="automation-navigation">{JSON.stringify(automationNavigation)}</div> : null }));
 vi.mock("../TasksPanel", () => ({ TasksPanel: () => null }));
-vi.mock("../SecondarySidebar", () => ({ SecondarySidebar: () => null }));
 vi.mock("../TopbarActions", () => ({ TopbarActions: () => null }));
 vi.mock("../FolderTrustDialog", () => ({ FolderTrustDialog: () => null }));
 vi.mock("../Sidebar", () => ({ Sidebar: ({
@@ -76,18 +75,19 @@ vi.mock("../ChatView", () => ({ ChatView: (props: ComponentProps<typeof import("
     <button onClick={() => void props.onCancel("stop")}>停止执行</button>
   </div>
 )) }));
+const sessionCatalog = vi.hoisted(() => vi.fn<() => Promise<import("@/lib/types").SessionSummary[]>>(async () => []));
 vi.mock("@/lib/agent-client", async (original) => ({
   ...await original<object>(),
   agentInit: vi.fn(), agentAuthStatus: vi.fn(), providersList: vi.fn(),
-  agentListAllSessions: vi.fn(async () => []), agentListWorkspaces: vi.fn(async () => []),
+  agentListWorkspaces: vi.fn(async () => []),
   agentListSessionHistory: vi.fn(async () => ({
-    sessions: await (await import("@/lib/agent-client")).agentListAllSessions(true),
+    sessions: await sessionCatalog(),
     nextCursor: null,
     nextArchiveCursor: null,
     incomplete: false,
   })),
   agentFindSessionSummary: vi.fn(async (sessionId: string) =>
-    (await (await import("@/lib/agent-client")).agentListAllSessions(true)).find(entry => entry.sessionId === sessionId) ?? null),
+    (await sessionCatalog()).find(entry => entry.sessionId === sessionId) ?? null),
   agentsValidateReferences: vi.fn(async () => {}),
   agentPrepareTaskWorkspace: vi.fn(async () => "/workspace/Tasks/project-task"),
   agentLoadSession: vi.fn(), agentRecoverSession: vi.fn(), agentNewSession: vi.fn(async () => "project-session"),
@@ -210,7 +210,7 @@ beforeEach(() => {
   vi.mocked(client.agentSendNow).mockImplementation(() => new Promise<void>(() => {}));
   vi.mocked(client.agentLoadSession).mockReset().mockResolvedValue("model-a");
   vi.mocked(client.agentRecoverSession).mockReset().mockImplementation(async (id, cwd) => ({ modelId: await client.agentLoadSession(id, cwd) }));
-  vi.mocked(client.agentListAllSessions).mockResolvedValue([]);
+  vi.mocked(sessionCatalog).mockResolvedValue([]);
   vi.mocked(client.subscribeAgentEvents).mockImplementation(async (value) => { handlers = value; return () => {}; });
   vi.mocked(client.replayPendingAgentInteractions).mockResolvedValue(undefined);
   vi.mocked(listen).mockImplementation(async () => () => {});
@@ -270,7 +270,7 @@ describe("自动化会话模型同步", () => {
   it.each(["首页", "原任务", "项目页"] as const)("启动期间引擎退出后忽略迟到的成功回执，重试后打开%s", async view => {
     if (view !== "首页") {
       saveRecoverySessionId("auto-1");
-      vi.mocked(client.agentListAllSessions).mockResolvedValue([
+      vi.mocked(sessionCatalog).mockResolvedValue([
         { sessionId: "auto-1", cwd: "/workspace", title: "原任务", currentModelId: "model-a" },
       ]);
       vi.mocked(invoke).mockImplementation(async command => command === "desktop_recovery_status"
@@ -1390,7 +1390,7 @@ describe("自动化会话模型同步", () => {
       useSessionsStore.getState().setCurrent("auto-1");
       useSessionStore.getState().setSession("auto-1");
     });
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([...useSessionsStore.getState().independent]);
+    vi.mocked(sessionCatalog).mockResolvedValue([...useSessionsStore.getState().independent]);
     act(() => desktop.get("desktop://runtime-restart-required")?.());
     await waitFor(() => expect(client.agentInit).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(client.agentLoadSession).toHaveBeenCalledWith("auto-1", "/workspace"));
@@ -1405,7 +1405,7 @@ describe("自动化会话模型同步", () => {
     expect(useSessionsStore.getState().independent.find((entry) => entry.sessionId === "auto-1")?.status).toBe("failed");
     // Reinitialization reloads the durable native catalog, rather than treating
     // renderer state as the only copy of an actual saved session.
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([...useSessionsStore.getState().independent]);
+    vi.mocked(sessionCatalog).mockResolvedValue([...useSessionsStore.getState().independent]);
     fireEvent.click(retry);
     await screen.findByText("首页");
     expect(client.agentInit).toHaveBeenCalledTimes(2);
@@ -1417,7 +1417,7 @@ describe("自动化会话模型同步", () => {
     useSessionsStore.getState().setDraft("auto-1", "尚未发送的草稿");
     vi.mocked(invoke).mockImplementation(async command => command === "desktop_recovery_status"
       ? { phase: "restored" } : command === "notification_take_pending_opens" ? [] : null);
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([
+    vi.mocked(sessionCatalog).mockResolvedValue([
       { sessionId: "auto-1", cwd: "/actual-workspace", title: "原任务", currentModelId: "model-a" },
     ]);
     let finish!: (model: string) => void;
@@ -1478,7 +1478,7 @@ describe("自动化会话模型同步", () => {
     saveRecoverySessionId("auto-1");
     vi.mocked(invoke).mockImplementation(async command => command === "desktop_recovery_status"
       ? { phase: "restored" } : command === "notification_take_pending_opens" ? [] : null);
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([
+    vi.mocked(sessionCatalog).mockResolvedValue([
       { sessionId: "auto-1", cwd: "/workspace", title: "原任务", status, currentModelId: "model-a" },
     ]);
     vi.mocked(client.agentLoadSession).mockImplementationOnce(async () => {
@@ -1496,7 +1496,7 @@ describe("自动化会话模型同步", () => {
     saveRecoverySessionId("auto-1");
     vi.mocked(invoke).mockImplementation(async command => command === "desktop_recovery_status"
       ? { phase: "restored" } : command === "notification_take_pending_opens" ? [] : null);
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([
+    vi.mocked(sessionCatalog).mockResolvedValue([
       { sessionId: "auto-1", cwd: "/workspace", title: "原任务", status: "stopped", currentModelId: "model-a" },
     ]);
     vi.mocked(client.agentRecoverSession).mockResolvedValueOnce({ modelId: "model-a", activePromptId: "native-live" });
@@ -1516,7 +1516,7 @@ describe("自动化会话模型同步", () => {
       if (command === "notification_take_pending_opens") return [];
       return null;
     });
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([
+    vi.mocked(sessionCatalog).mockResolvedValue([
       { sessionId: "auto-1", cwd: "/workspace", title: "原任务", status: "awaiting_approval", currentModelId: "model-a" },
     ]);
     vi.mocked(client.agentRecoverSession).mockResolvedValueOnce({ modelId: "model-a", activePromptId: "native-live" });
@@ -1545,7 +1545,7 @@ describe("自动化会话模型同步", () => {
     saveRecoverySessionId("auto-1");
     vi.mocked(invoke).mockImplementation(async command => command === "desktop_recovery_status"
       ? { phase: "restored" } : command === "notification_take_pending_opens" ? [] : null);
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([
+    vi.mocked(sessionCatalog).mockResolvedValue([
       { sessionId: "auto-1", cwd: "/workspace", title: "原任务", status: "stopped", currentModelId: "model-a" },
     ]);
     const replay = (text: string) => handlers.onUpdate?.({ __sessionId: "auto-1", sessionUpdate: "agent_message_chunk",
@@ -1575,7 +1575,7 @@ describe("自动化会话模型同步", () => {
     saveRecoverySessionId("auto-1");
     vi.mocked(invoke).mockImplementation(async command => command === "desktop_recovery_status"
       ? { phase: "restored" } : command === "notification_take_pending_opens" ? [] : null);
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([
+    vi.mocked(sessionCatalog).mockResolvedValue([
       { sessionId: "auto-1", cwd: "/workspace", title: "已归档任务", archived: true },
     ]);
     await start();
@@ -1588,10 +1588,10 @@ describe("自动化会话模型同步", () => {
     saveRecoverySessionId("auto-1");
     vi.mocked(invoke).mockImplementation(async command => command === "desktop_recovery_status"
       ? { phase: "restored" } : command === "notification_take_pending_opens" ? [] : null);
-    let complete!: (entries: Awaited<ReturnType<typeof client.agentListAllSessions>>) => void;
-    vi.mocked(client.agentListAllSessions).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    let complete!: (entries: Awaited<ReturnType<typeof sessionCatalog>>) => void;
+    vi.mocked(sessionCatalog).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
     render(<App />);
-    await waitFor(() => expect(client.agentListAllSessions).toHaveBeenCalled());
+    await waitFor(() => expect(sessionCatalog).toHaveBeenCalled());
     fireEvent.click(screen.getByText("打开项目页"));
     await act(async () => complete([{ sessionId: "auto-1", cwd: "/workspace", title: "原任务" }]));
     await screen.findByText("执行项目任务");
@@ -1605,7 +1605,7 @@ describe("自动化会话模型同步", () => {
       useSessionsStore.getState().setCurrent("auto-1");
       useSessionStore.getState().setSession("auto-1");
     });
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([...useSessionsStore.getState().independent]);
+    vi.mocked(sessionCatalog).mockResolvedValue([...useSessionsStore.getState().independent]);
     act(() => handlers.onAgentDied?.({ reason: "isolated automatic recovery" }));
     await screen.findByRole("button", { name: "停止自动恢复" });
     await waitFor(() => expect(client.agentInit).toHaveBeenCalledTimes(2), { timeout: 5000 });
@@ -1633,7 +1633,7 @@ describe("自动化会话模型同步", () => {
     await waitFor(() => expect(screen.getByText("追问")).toBeEnabled());
     let finishLoad!: (model: string) => void;
     vi.mocked(client.agentLoadSession).mockImplementationOnce(() => new Promise((resolve) => { finishLoad = resolve; }));
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([...useSessionsStore.getState().independent]);
+    vi.mocked(sessionCatalog).mockResolvedValue([...useSessionsStore.getState().independent]);
     act(() => handlers.onAgentDied?.({ reason: "isolated crash" }));
     fireEvent.click(await screen.findByRole("button", { name: "重试初始化" }));
     await waitFor(() => expect(client.agentLoadSession).toHaveBeenCalledTimes(2));
@@ -1648,7 +1648,7 @@ describe("自动化会话模型同步", () => {
     await start(); created("model-a");
     fireEvent.click(screen.getByText("打开自动化"));
     await waitFor(() => expect(screen.getByText("追问")).toBeEnabled());
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([...useSessionsStore.getState().independent]);
+    vi.mocked(sessionCatalog).mockResolvedValue([...useSessionsStore.getState().independent]);
     vi.mocked(client.agentLoadSession).mockRejectedValueOnce(new Error("会话读取暂时失败"));
     act(() => handlers.onAgentDied?.({ reason: "isolated crash" }));
     fireEvent.click(await screen.findByRole("button", { name: "重试初始化" }));
@@ -1702,7 +1702,7 @@ describe("自动化会话模型同步", () => {
   });
 
   it("重启后从持久化列表打开，运行时模型优先于陈旧摘要", async () => {
-    vi.mocked(client.agentListAllSessions).mockResolvedValueOnce([{ sessionId: "auto-1", cwd: "/workspace", title: "历史自动化", currentModelId: "model-b" }]);
+    vi.mocked(sessionCatalog).mockResolvedValueOnce([{ sessionId: "auto-1", cwd: "/workspace", title: "历史自动化", currentModelId: "model-b" }]);
     await start();
     fireEvent.click(screen.getByText("打开自动化"));
     await waitFor(() => expect(screen.getByText("追问")).toBeEnabled());
@@ -2108,7 +2108,7 @@ describe("队列发送与原生接收确认", () => {
     });
     expect(client.agentsValidateReferences).toHaveBeenCalledTimes(1);
     expect(useMessageQueueStore.getState().getQueue("auto-1")[0].status).toBe("sending");
-    vi.mocked(client.agentListAllSessions).mockResolvedValue(useSessionsStore.getState().independent);
+    vi.mocked(sessionCatalog).mockResolvedValue(useSessionsStore.getState().independent);
     act(() => restartRuntime());
     await waitFor(() => expect(client.agentInit).toHaveBeenCalledTimes(2));
     await act(async () => finishValidation());

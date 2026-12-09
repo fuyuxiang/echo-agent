@@ -1791,7 +1791,7 @@ fn template_library_only_contains_explicit_saves_and_is_independent_of_session_t
         "invalid historical teams",
     )
     .unwrap();
-    assert!(management::group_team_templates().unwrap().is_empty());
+    assert!(store.templates().unwrap().is_empty());
     let mut original = group();
     original.members[1].role = "分析与验收".into();
     original.members[1].model_id = "member-model".into();
@@ -1814,10 +1814,14 @@ fn template_library_only_contains_explicit_saves_and_is_independent_of_session_t
     );
     let updated = management::group_team_save(original.id.clone(), "复用模板".into()).unwrap();
     assert_eq!(updated.id, saved.id);
-    assert_eq!(management::group_team_templates().unwrap().len(), 1);
-    management::group_team_delete(saved.id).unwrap();
-    assert!(management::group_team_templates().unwrap().is_empty());
-    assert!(store.get(&original.id).is_ok());
+    let templates = store.templates().unwrap();
+    assert_eq!(templates.len(), 1);
+    assert_eq!(templates[0].id, saved.id);
+    assert_eq!(templates[0].members[1].model_id, None);
+    assert_eq!(
+        store.get(&original.id).unwrap().members[1].role,
+        "分析与验收"
+    );
 }
 
 #[test]

@@ -12,7 +12,7 @@ async function assertPending(readiness, message) {
     ]);
     assert.equal(settled, false, message);
   } finally { clearTimeout(timer); }
-}
+    }
 
 test("visual sampling waits for real lazy pages and populated IPC lists", { timeout: 240000 }, async t => {
   const server = await createUiReviewServer(0);
@@ -91,6 +91,14 @@ test("visual sampling waits for real lazy pages and populated IPC lists", { time
         await page.close();
         await Promise.allSettled([readiness, navigation]);
       }
+    });
+    await t.test("项目", async () => {
+      const page = await browser.newPage();
+      try {
+        await page.goto(`${base}?surface=page&label=${encodeURIComponent("项目")}`, { timeout: 90000 });
+        await waitForVisualPolishSurface(page, "page:项目");
+        assert.equal(await page.locator(".project-management__hint").textContent(), "从侧边栏打开或新建项目。");
+      } finally { await page.close(); }
     });
   } finally { await browser?.close(); await server.close(); }
 });

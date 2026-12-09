@@ -136,66 +136,6 @@ export async function hydrateStorageProviders(): Promise<StorageProviderConfig[]
   return configs;
 }
 
-/** HTTP 客户端(注入)。 */
-export interface HttpClient {
-  request(method: string, url: string, opts?: { headers?: Record<string, string>; body?: string }): Promise<{
-    ok: boolean;
-    status: number;
-    text: string;
-  }>;
-}
-
-/** 构造 WebDAV PROPFIND 请求体(XML,请求文件元信息)。 */
-export function buildPropfindBody(): string {
-  return `<?xml version="1.0" encoding="utf-8"?>
-<D:propfind xmlns:D="DAV:">
-  <D:prop>
-    <D:displayname/>
-    <D:resourcetype/>
-    <D:getcontentlength/>
-    <D:getlastmodified/>
-    <D:getcontenttype/>
-  </D:prop>
-</D:propfind>`;
-}
-
-/** 解析 PROPFIND 响应(XML → StorageEntry[])。简化解析(正则提取,避免 DOM 依赖)。 */
-export function parsePropfindResponse(xml: string, basePath: string): StorageEntry[] {
-  const entries: StorageEntry[] = [];
-  // 按 <D:response> 或 <d:response> 分割(大小写不敏感)。
-  const responseRe = /<(?:D|d):response>([\s\S]*?)<\/(?:D|d):response>/g;
-  let m: RegExpExecArray | null;
-  while ((m = responseRe.exec(xml)) !== null) {
-    const block = m[1];
-    const href = extractXmlTag(block, "href") ?? "";
-    // 跳过自身(basePath)。
-    const decodedHref = decodeURIComponent(href).replace(/\/$/, "");
-    const decodedBase = basePath.replace(/\/$/, "");
-    if (decodedHref === decodedBase || decodedHref === decodedBase + "/") continue;
-    const name = decodedHref.split("/").pop() ?? "";
-    if (!name) continue;
-    const isDir = block.includes("collection");
-    const sizeStr = extractXmlTag(block, "getcontentlength");
-    const modified = extractXmlTag(block, "getlastmodified");
-    const mime = extractXmlTag(block, "getcontenttype");
-    entries.push({
-      path: decodedHref,
-      name: decodeURIComponent(name),
-      isDir,
-      size: sizeStr ? parseInt(sizeStr, 10) : undefined,
-      modifiedAt: modified ? Date.parse(modified) || undefined : undefined,
-      mimeType: mime ?? undefined,
-    });
-  }
-  return entries;
-}
-
-function extractXmlTag(xml: string, tag: string): string | null {
-  const re = new RegExp(`<(?:D|d):${tag}[^>]*>([^<]*)<`, "i");
-  const m = xml.match(re);
-  return m?.[1]?.trim() ?? null;
-}
-
 /** 规整路径:确保以 / 开头,去多余斜杠。 */
 export function normalizePath(path: string): string {
   let p = path.trim().replace(/\\/g, "/");

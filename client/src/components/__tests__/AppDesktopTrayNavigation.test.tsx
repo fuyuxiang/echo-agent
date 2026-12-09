@@ -15,7 +15,6 @@ vi.mock("../ThemeProvider", () => ({ ThemeProvider: ({ children }: { children: R
 vi.mock("../TitleBar", () => ({ TitleBar: () => null }));
 vi.mock("../HomePage", () => ({ HomePage: () => <div>首页</div> }));
 vi.mock("../TasksPanel", () => ({ TasksPanel: () => null }));
-vi.mock("../SecondarySidebar", () => ({ SecondarySidebar: () => null }));
 vi.mock("../TopbarActions", () => ({ TopbarActions: () => null }));
 vi.mock("../FolderTrustDialog", () => ({ FolderTrustDialog: () => null }));
 vi.mock("../Sidebar", () => ({ Sidebar: ({ onSelect, onNavigate, onOpenSearch }: {
@@ -31,17 +30,18 @@ vi.mock("@/features/groups/GroupChat", () => ({
     <div>专家团工作区<button onClick={onBack}>{backLabel}</button></div>,
 }));
 vi.mock("../PlaceholderPage", () => ({ PlaceholderPage: ({ label }: { label: string }) => <span>{label}页面</span> }));
+const sessionCatalog = vi.hoisted(() => vi.fn<() => Promise<import("@/lib/types").SessionSummary[]>>());
 vi.mock("@/lib/agent-client", async original => ({
   ...await original<object>(), agentInit: vi.fn(), agentAuthStatus: vi.fn(), providersList: vi.fn(),
-  agentListAllSessions: vi.fn(), agentListWorkspaces: vi.fn(async () => []),
+  agentListWorkspaces: vi.fn(async () => []),
   agentListSessionHistory: vi.fn(async () => ({
-    sessions: await (await import("@/lib/agent-client")).agentListAllSessions(true),
+    sessions: await sessionCatalog(),
     nextCursor: null,
     nextArchiveCursor: null,
     incomplete: false,
   })),
   agentFindSessionSummary: vi.fn(async (sessionId: string) =>
-    (await (await import("@/lib/agent-client")).agentListAllSessions(true)).find(entry => entry.sessionId === sessionId) ?? null),
+    (await sessionCatalog()).find(entry => entry.sessionId === sessionId) ?? null),
   agentRecoverSession: vi.fn(async () => ({ modelId: 'model-a' })), subscribeAgentEvents: vi.fn(async () => () => {}),
   replayPendingAgentInteractions: vi.fn(async () => {}),
   internalReload: vi.fn(async () => {}),
@@ -70,14 +70,14 @@ beforeEach(() => {
   vi.mocked(client.agentInit).mockResolvedValue({ ok: true, cwd: '/workspace', auth } as never);
   vi.mocked(client.agentAuthStatus).mockResolvedValue(auth);
   vi.mocked(client.providersList).mockResolvedValue({ providers: [], models: [{ modelId: 'model-a', name: '模型 A', providerId: 'p' }] } as never);
-  vi.mocked(client.agentListAllSessions).mockResolvedValue([{ sessionId: 'source', title: '源会话', cwd: '/workspace', currentModelId: 'model-a' }] as never);
+  vi.mocked(sessionCatalog).mockResolvedValue([{ sessionId: 'source', title: '源会话', cwd: '/workspace', currentModelId: 'model-a' }] as never);
   vi.mocked(client.agentRecoverSession).mockReset().mockResolvedValue({ modelId: 'model-a' });
   vi.mocked(invoke).mockImplementation(async command =>
     ['notification_take_pending_opens', 'pending_external_operations'].includes(command) ? [] : null);
 });
 afterEach(() => vi.unstubAllGlobals());
 async function start() {
-  render(<App />); await screen.findByText('首页'); await waitFor(() => expect(client.agentListAllSessions).toHaveBeenCalled());
+  render(<App />); await screen.findByText('首页'); await waitFor(() => expect(sessionCatalog).toHaveBeenCalled());
   await act(async () => { useOrgSessionStore.setState({ session: { accountId: "active-org" } as never }); }); fireEvent.click(screen.getByRole('button', { name: '打开源会话' }));
   await screen.findByText('真实会话已加载');
   act(() => useSessionStore.getState().setMessages([{ id: 'user', role: 'user', complete: true, parts: [{ kind: 'text', text: '保留当前上下文' }] }]));
@@ -103,7 +103,7 @@ describe('catalog search navigation', () => {
   it("opens a legacy development conversation without starting the retired runtime", async () => {
     const workspaces = JSON.stringify([{ cwd: "/workspace", sessionCount: 1 }]);
     localStorage.setItem("echo-coding-workspaces", workspaces);
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([{
+    vi.mocked(sessionCatalog).mockResolvedValue([{
       sessionId: "source", title: "代码开发：历史任务", cwd: "/workspace", currentModelId: "model-a",
     }] as never);
     await start();

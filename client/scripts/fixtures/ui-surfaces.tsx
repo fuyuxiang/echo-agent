@@ -53,7 +53,6 @@ import { useSessionStore } from "../../src/stores/session-store";
 import { useSessionsStore } from "../../src/stores/sessions-store";
 import { useProjectsStore } from "../../src/stores/projects-store";
 import { useGroupStore } from "../../src/features/groups/group-store";
-import { GroupWorkspace } from "../../src/features/groups/GroupWorkspace";
 import { useMessageQueueStore } from "../../src/stores/message-queue-store";
 import { ATTACHMENTS_META_KEY } from "../../src/lib/user-message";
 import { applyFontSize, readFontSize } from "../../src/lib/font-size";
@@ -106,12 +105,6 @@ if (collectionAudit) {
     instructions: "整理项目资料，持续跟进任务、讨论与交付成果。", cwd: "/review/EchoAgent",
     connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [],
     members: index === 0 ? ["发布负责人 · 林"] : [], conversations: [],
-  })) });
-  useGroupStore.setState({ current: null, currentId: null, loading: false, groups: ["产品评审专家团", "内容创作团队", "数据分析工作组"].map((name, index) => ({
-    id: `collection-group-${index}`, name, goal: "汇集不同专业视角，围绕共同目标持续协作与交付。",
-    cwd: "/review/EchoAgent/一个很长的工作目录用于核对卡片中的路径展示", sourceSessionId: null, sourceTeamId: null,
-    coordinatorId: "coordinator", members: ["协调员", "业务分析师", "代码专家", "文档助手"].map((name, i) => ({ id: `member-${i}`, name, role: "协作", expert: i ? name : null, sessionId: null, discussionSessionId: null, modelId: "", generation: 0 })),
-    messages: [], works: [], decisions: [], archived: false, pinned: false, paused: false, revision: 1, updatedAt: 3 - index,
   })) });
 }
 let automationFlowRemoved = query.get("state") === "removed";
@@ -1145,7 +1138,7 @@ function ManagementReviewFixture({ surface, children }: { surface: string; child
   const layout = useAppSidebarLayout();
   const [backgroundSettingsOpen, setBackgroundSettingsOpen] = useState(false);
   useEffect(() => { layout.setCollapsed(surface === "collapsed-project" || query.get("collapsed") === "1"); }, [surface, layout.setCollapsed]);
-  const label = surface === "resource-groups" ? "专家团" : (surface === "projects" || surface === "collapsed-project") ? "项目" : surface === "organization-shell" ? "组织" : surface === "management-experts" ? "专家·技能·连接器" : surface === "management-knowledge" ? "知识库" : surface === "management-meetings" ? "录音转写" : "自动化";
+  const label = (surface === "projects" || surface === "collapsed-project") ? "项目" : surface === "organization-shell" ? "组织" : surface === "management-experts" ? "专家·技能·连接器" : surface === "management-knowledge" ? "知识库" : surface === "management-meetings" ? "录音转写" : "自动化";
   return <div className={`app${query.get("platform") === "mac" ? " app--macos" : ""}`}><SidebarLayoutContext.Provider value={layout.context}>
     <ReviewWindowChrome />
     <div ref={layout.bodyRef} style={layout.style} className={"app__body" + (layout.collapsed ? " app__body--collapsed" : "") + (layout.resizing ? " app__body--sidebar-resizing" : "")}>
@@ -1153,7 +1146,7 @@ function ManagementReviewFixture({ surface, children }: { surface: string; child
       <SidebarResizeHandle layout={layout} />
       <main className="app__main">
         <PageChromeProvider macOS={query.get("platform") === "mac"} sidebarCollapsed={layout.collapsed} onToggleSidebar={() => layout.setCollapsed(false)} onNewTask={() => {}}>
-          {children ?? (surface === "resource-groups" ? <GroupWorkspace cwd="/review/EchoAgent" models={[]} workspaces={[]} onToast={() => {}} onOpenSettings={() => {}} /> : <PlaceholderPage label={label} cwd="/review/EchoAgent" onOpenAutomationSettings={(section) => { if (section === "general") setBackgroundSettingsOpen(true); }} onStartOrganizationConversation={() => {}} onStartOrganizationExpert={agent => orgExpertCalls.push({ command: "summon", name: agent.name })} />)}
+          {children ?? <PlaceholderPage label={label} cwd="/review/EchoAgent" onOpenAutomationSettings={(section) => { if (section === "general") setBackgroundSettingsOpen(true); }} onStartOrganizationConversation={() => {}} onStartOrganizationExpert={agent => orgExpertCalls.push({ command: "summon", name: agent.name })} />}
         </PageChromeProvider>
       </main>
     </div>
@@ -1281,7 +1274,7 @@ function Fixture() {
     }} onCancel={() => {}} title={query.has("scheduledReplay") ? "定时任务执行报告" : "评审投影仪性能与内存泄漏"} /></main>
     {recoverySent && query.has("recovery") && <p role="note" style={{position:"absolute",top:0,left:0,maxWidth:"100%",background:"var(--echo-bg-secondary)",fontSize:12,padding:8}}>{recoverySent}</p>}
   </div>;
-  if (["resource-groups", "projects", "organization-shell", "automation-templates", "management-experts", "management-knowledge", "management-schedules", "management-meetings"].includes(surface)) return <ManagementReviewFixture surface={surface} />;
+  if (["projects", "organization-shell", "automation-templates", "management-experts", "management-knowledge", "management-schedules", "management-meetings"].includes(surface)) return <ManagementReviewFixture surface={surface} />;
   if (surface === "organization" || surface === "organization-login") return <div style={{ height: "100%", overflow: "auto" }}><OrganizationMemoryPanel onStartConversation={() => {}} /></div>;
   if (surface === "meeting") return <MeetingMinutesPanel />;
   if (surface === "permission-picker") return <div style={{ position: "relative", height: "100%", background: "var(--echo-bg-secondary)" }}>

@@ -58,3 +58,14 @@ describe("execution stages", () => {
     expect(stages[1].progress).toEqual([next]);
   });
 });
+
+it.each(["```ts", "~~~markdown"])("keeps a stage heading based on public prose after a %s fence", opening => {
+  const closing = opening.startsWith("~") ? "~~~" : "```";
+  const text = `${opening}\n${"implementation detail\n".repeat(300)}${closing}\n\n当前需要核对授权范围。随后生成报告。`;
+  const [stage] = executionStages([
+    { kind: "thought", text: "Unpublished reasoning" },
+    { kind: "text", phase: "commentary", text },
+  ]);
+  expect(stage.title).toBe("当前需要核对授权范围");
+  expect(stage.progress[0].text).toBe(text);
+});

@@ -1,8 +1,6 @@
 import { Select } from "@/components/Select";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { useAnchoredFloating } from "@/lib/use-anchored-floating";
-import { BookOpen, Building2, Check, ChevronDown, FolderOpen } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Building2, Check, FolderOpen } from "lucide-react";
 import { agentSetKnowledgeSources } from "@/lib/agent-client";
 import { listKbProviders } from "@/lib/knowledge-base";
 import { useKnowledgeStore, type KnowledgeSource } from "@/stores/knowledge-store";
@@ -31,12 +29,6 @@ function restoreConfirmedSelection(sessionId: string, sync: InFlightKnowledgeSyn
   const state = useKnowledgeStore.getState();
   state.setSessionSources(sessionId, [...sync.confirmedSources]);
   state.setSessionOrganizationScopeIds(sessionId, [...sync.confirmedOrganizationScopeIds]);
-}
-
-function sourceLabel(sources: KnowledgeSource[]): string {
-  if (sources.length === 0) return "知识来源";
-  if (sources.length === 2) return "知识来源 2";
-  return sources[0] === "personal" ? "个人知识" : "组织知识";
 }
 
 export interface KnowledgePickerOptions {
@@ -182,9 +174,6 @@ export function useKnowledgeSourceOptions({
     && organizationAvailable
     && organizationScopeIds.length > 0
     && !selectedOrganizationScope;
-  const hasUnavailableSelection = (personalSelected && sourceCount === 0)
-    || (organizationSelected && !organizationAvailable)
-    || organizationScopeInvalid;
   const renderOptions = (close: () => void) => (
     <>
       <div className="knowledge-picker__hint">
@@ -320,95 +309,5 @@ export function useKnowledgeSourceOptions({
     </>
   );
 
-  return { selected, hasUnavailableSelection, syncing, renderOptions };
-}
-
-export function KnowledgePicker(options: KnowledgePickerOptions) {
-  const { disabled = false, sessionId } = options;
-  const { selected, hasUnavailableSelection, syncing, renderOptions } = useKnowledgeSourceOptions(options);
-  const [open, setOpen] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const menuId = useId();
-  const floating = useAnchoredFloating(triggerRef, menuRef, open, { width: 332, estimatedHeight: 340 });
-
-  useEffect(() => close(), [sessionId, close]);
-
-  useEffect(() => {
-    if (!open) return;
-    const closeOnOutside = (event: PointerEvent) => {
-      if (!triggerRef.current?.contains(event.target as Node) && !menuRef.current?.contains(event.target as Node)) close();
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
-        event.stopPropagation();
-        close();
-        triggerRef.current?.focus({ preventScroll: true });
-      }
-    };
-    const frame = requestAnimationFrame(() => menuRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])")?.focus());
-    document.addEventListener("pointerdown", closeOnOutside);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      cancelAnimationFrame(frame);
-      document.removeEventListener("pointerdown", closeOnOutside);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [close, open]);
-
-  const label = sourceLabel(selected);
-  const detail = selected.length === 0
-    ? "未选择知识来源，本次任务不会读取个人或组织知识库"
-    : `已选择：${[
-        selected.includes("personal") ? "个人知识库" : null,
-        selected.includes("organization") ? "组织知识库" : null,
-      ].filter(Boolean).join("、")}`;
-
-  return (
-    <>
-      <div className="knowledge-picker">
-        <button
-          ref={triggerRef}
-          type="button"
-          className={`knowledge-picker__trigger${selected.length > 0 ? " is-active" : " is-empty"}${hasUnavailableSelection ? " is-error" : ""}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            setOpen((value) => !value);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setOpen(true); }
-          }}
-          disabled={disabled}
-          aria-busy={syncing}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          aria-controls={open ? menuId : undefined}
-          aria-label={`${label}${selected.length === 0 ? "，未选择" : ""}`}
-          title={detail}
-        >
-          <BookOpen size={15} />
-          <span>{label}</span>
-          <ChevronDown size={13} />
-        </button>
-      </div>
-
-      {open && createPortal(
-        <div id={menuId} ref={menuRef} className="knowledge-picker__menu" style={floating.style} role="menu" aria-label="选择知识来源" aria-busy={syncing}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.target instanceof HTMLSelectElement) return;
-            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-            const items = [...(menuRef.current?.querySelectorAll<HTMLElement>("button:not([disabled]),select:not([disabled])") ?? [])];
-            if (!items.length) return;
-            event.preventDefault();
-            const current = items.indexOf(document.activeElement as HTMLElement);
-            const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-            items[next].focus();
-          }}>
-          <div className="knowledge-picker__heading">知识来源</div>
-          {renderOptions(close)}
-        </div>
-      , document.body)}
-    </>
-  );
+  return { selected, syncing, renderOptions };
 }

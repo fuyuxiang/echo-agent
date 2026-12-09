@@ -394,7 +394,7 @@ fn effective_max_age_precedence() {
 }
 
 #[test]
-fn run_pass_prunes_orphan_grove_pins_after_grace() {
+fn run_pass_examines_orphan_grove_pins_and_preserves_git_refs() {
     echo_agent_test_utils::require_git!();
     use echo_agent_test_utils::git::{git_commit_all, init_git_repo};
 
@@ -466,7 +466,7 @@ fn run_pass_prunes_orphan_grove_pins_after_grace() {
         report.pin_gc_examined >= 1,
         "production GC must invoke pin sweep: {report:?}"
     );
-    assert_eq!(report.pin_gc_pruned, 1, "{report:?}");
+    assert_eq!(report.pin_gc_pruned, 0, "{report:?}");
     let mut show = std::process::Command::new("git");
     echo_agent_tty_utils::detach_std_command(&mut show);
     let shown = show
@@ -474,5 +474,8 @@ fn run_pass_prunes_orphan_grove_pins_after_grace() {
         .args(["show-ref", "--verify", pin])
         .status()
         .unwrap();
-    assert!(!shown.success(), "aged orphan pin must be deleted");
+    assert!(
+        shown.success(),
+        "desktop GC must preserve the legacy Git ref"
+    );
 }

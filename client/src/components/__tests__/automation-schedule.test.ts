@@ -9,7 +9,6 @@ import {
   inferPeriodicMode,
   scheduleModeOf,
   sortWeekdays,
-  startsInLabel,
   validateDraft,
 } from "../automation/schedule-utils";
 import { AUTOMATION_TEMPLATES, createAutomationTemplates } from "../automation/template-config";
@@ -134,15 +133,6 @@ describe("schedule-utils", () => {
     draft.scheduledDate = `${future.getFullYear()}-${String(future.getMonth() + 1).padStart(2, "0")}-${String(future.getDate()).padStart(2, "0")}`;
     draft.scheduledTime = `${String(future.getHours()).padStart(2, "0")}:${String(future.getMinutes()).padStart(2, "0")}`;
     expect(validateDraft(draft, { isCreating: true })).toBeNull();
-  });
-
-  it("startsInLabel: 未来时间生成「x后执行」", () => {
-    expect(startsInLabel(new Date(Date.now() + 30_000).toISOString())).toBe("即将执行");
-    expect(startsInLabel(new Date(Date.now() + 5 * 60_000).toISOString())).toBe("5分钟后执行");
-    expect(startsInLabel(new Date(Date.now() + 3 * 3600_000).toISOString())).toBe("3小时后执行");
-    expect(startsInLabel(new Date(Date.now() + 2 * 86400_000).toISOString())).toBe("2天后执行");
-    expect(startsInLabel(undefined)).toBeNull();
-    expect(startsInLabel(new Date(Date.now() - 1000).toISOString())).toBeNull();
   });
 
   it("模板：12 个且字段齐备", () => {

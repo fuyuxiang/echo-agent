@@ -228,17 +228,6 @@ export function describeValidity(a: Pick<Automation, "validFromDate" | "validUnt
   return null;
 }
 
-/** 「x天后执行 / x小时后执行 / x分钟后执行 / 即将执行」（automation.row.startsIn）。 */
-export function startsInLabel(nextRunAt?: string): string | null {
-  if (!nextRunAt) return null;
-  const ms = Date.parse(nextRunAt) - Date.now();
-  if (!Number.isFinite(ms) || ms <= 0) return null;
-  if (ms < 60_000) return "即将执行";
-  if (ms < 3_600_000) return `${Math.ceil(ms / 60_000)}分钟后执行`;
-  if (ms < 86_400_000) return `${Math.ceil(ms / 3_600_000)}小时后执行`;
-  return `${Math.ceil(ms / 86_400_000)}天后执行`;
-}
-
 /** 运行记录时间戳 → "MM-DD HH:MM"。 */
 export function formatRunTime(iso?: string): string {
   if (!iso) return "";

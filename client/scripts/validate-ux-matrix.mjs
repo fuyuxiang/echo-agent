@@ -26,13 +26,13 @@ const routes = [
   ['connectors', 'ui-surfaces', { surface: 'page', label: '连接器', extensionState: 'populated' }, '.page-toolbar'],
   ['plugins', 'ui-surfaces', { surface: 'page', label: '插件', extensionState: 'populated' }, '.page-toolbar'],
   ['document', 'document-workspace-review', {}, '.document-workbench'],
-  ['groups', 'group-review', {}, '.group-workspace'],
+  ['groups', 'group-review', {}, '.group-chat__heading'],
 ];
 const selected = routes.filter(([name]) => !process.env.UI_REVIEW_MATRIX_FILTER || new RegExp(process.env.UI_REVIEW_MATRIX_FILTER).test(name));
 const report = { baseline, font, evidenceLevel: 'browser production components / isolated IPC',
   maximumViewportSource: maximum ? 'caller-supplied display visibleFrame; browser viewport only' : 'not supplied',
   systemScale150: 'not tested by this browser matrix', animation: 'frozen for static captures', cases: [], passed: false };
-const server = await createUiReviewServer(0, { fixture: '/scripts/fixtures/theme-review-router.ts', baseline });
+const server = await createUiReviewServer(0, { fixture: '/scripts/fixtures/theme-review-router.ts', baseline, currentFixtures: true });
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
 let browser;
 try {
@@ -55,14 +55,7 @@ try {
       // Some older fixtures do not use the production main entry's font init.
       // Apply the same exported function; this remains application font size.
       await page.evaluate(async font => { const { applyFontSize } = await import('/src/lib/font-size.ts'); applyFontSize(font); }, font);
-      if (name === 'groups') {
-        await page.getByRole('button', { name: '创建专家团', exact: true }).click();
-        await page.getByRole('textbox', { name: '专家团名称', exact: true }).fill('交付检查组');
-        await page.getByRole('checkbox', { name: /代码专家/ }).check();
-        await page.getByRole('checkbox', { name: /文档助手/ }).check();
-        await page.getByRole('button', { name: '创建并进入专家团', exact: true }).click();
-        await page.locator('.group-chat__heading').waitFor();
-      } else await page.locator(ready).first().waitFor();
+      await page.locator(ready).first().waitFor();
       await page.evaluate(() => document.fonts.ready);
       entry.geometry = await page.evaluate(() => {
         const bounds = e => { const r = e.getBoundingClientRect(); return { x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom }; };

@@ -28,22 +28,22 @@ const teamProject = { id: "project", name: "Team", goal: "Deliver", scopeId: "sc
 const teamEntry = vi.hoisted(() => ({ start: null as null | ((...args: any[]) => Promise<string>) }));
 vi.mock("../PlaceholderPage", () => ({ PlaceholderPage: (props: { onStartTeamWork?: (...args: any[]) => Promise<string> }) => { teamEntry.start = props.onStartTeamWork ?? null; return null; } }));
 vi.mock("../TasksPanel", () => ({ TasksPanel: () => null }));
-vi.mock("../SecondarySidebar", () => ({ SecondarySidebar: () => null }));
 vi.mock("../TopbarActions", () => ({ TopbarActions: () => null }));
 vi.mock("../FolderTrustDialog", () => ({ FolderTrustDialog: () => null }));
 vi.mock("../Sidebar", () => ({ Sidebar: (props: ComponentProps<typeof import("../Sidebar").Sidebar>) => <aside><button onClick={() => props.onNavigate?.("项目")}>打开团队项目入口</button><button onClick={() => void props.onSelect("history-A", "/workspace/A")}>打开历史 A</button><button onClick={() => props.onNewSession()}>返回首页新建</button></aside> }));
 vi.mock("../ChatView", () => ({ ChatView: (props: ComponentProps<typeof import("../ChatView").ChatView>) => <div>已进入会话<span data-testid="session-cwd">{props.cwd}</span><button onClick={props.onNewTask}>从任务新建</button></div> }));
+const sessionCatalog = vi.hoisted(() => vi.fn<() => Promise<import("@/lib/types").SessionSummary[]>>());
 vi.mock("@/lib/agent-client", async (original) => ({
   ...await original<object>(), agentInit: vi.fn(), agentAuthStatus: vi.fn(), providersList: vi.fn(),
-  agentListAllSessions: vi.fn(), agentListWorkspaces: vi.fn(async () => []),
+  agentListWorkspaces: vi.fn(async () => []),
   agentListSessionHistory: vi.fn(async () => ({
-    sessions: await (await import("@/lib/agent-client")).agentListAllSessions(true),
+    sessions: await sessionCatalog(),
     nextCursor: null,
     nextArchiveCursor: null,
     incomplete: false,
   })),
   agentFindSessionSummary: vi.fn(async (sessionId: string) =>
-    (await (await import("@/lib/agent-client")).agentListAllSessions(true)).find(entry => entry.sessionId === sessionId) ?? null),
+    (await sessionCatalog()).find(entry => entry.sessionId === sessionId) ?? null),
   agentPrepareTaskWorkspace: vi.fn(async () => "/workspace/Tasks/default-task"),
   agentNewSession: vi.fn(async () => "new-session"), agentSessionInfo: vi.fn(async () => ({ model: "model-a" })), agentDeleteSession: vi.fn(async () => ({memorySummariesDeleted:0})), agentSetSessionExpert: vi.fn(async () => true),
   agentRecoverSession: vi.fn(async () => ({ modelId: "model-a" })), agentSend: vi.fn(async () => {}), projectsSave: vi.fn(async () => {}),
@@ -71,7 +71,7 @@ beforeEach(() => {
   vi.mocked(client.agentInit).mockResolvedValue({ ok:true,cwd:"/workspace",auth } as never);
   vi.mocked(client.agentAuthStatus).mockResolvedValue(auth);
   vi.mocked(client.providersList).mockResolvedValue({providers:[],models:[{modelId:"model-a",name:"Model A",providerId:"p"}]} as never);
-  vi.mocked(client.agentListAllSessions).mockResolvedValue([]);
+  vi.mocked(sessionCatalog).mockResolvedValue([]);
   vi.mocked(client.agentSetSessionExpert).mockReset().mockResolvedValue(true);
   vi.mocked(client.agentPrepareTaskWorkspace).mockReset().mockImplementation(async id => `/workspace/Tasks/${id}`);
   vi.mocked(invoke).mockImplementation(async command => command === "notification_take_pending_opens" ? [] : null);
@@ -172,7 +172,7 @@ describe("expert task persistent binding admission", () => {
   it("创建期间打开历史会话，迟到的新任务在后台发送且不抢走页面", async () => {
     let complete!: (id: string) => void;
     vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
-    vi.mocked(client.agentListAllSessions).mockResolvedValue([{ sessionId: "history-A", title: "History", cwd: "/workspace/A", currentModelId: "model-a" }]);
+    vi.mocked(sessionCatalog).mockResolvedValue([{ sessionId: "history-A", title: "History", cwd: "/workspace/A", currentModelId: "model-a" }]);
     await start();
     fireEvent.click(screen.getByRole("button", { name: "发送专家任务" }));
     await waitFor(() => expect(client.agentNewSession).toHaveBeenCalled());
@@ -252,7 +252,7 @@ it("目录准备失败时保留首页，重试使用同一请求避免生成多�
 
 
 it("历史 A 与下一任务 B/C 分离，最终新任务真正绑定 C", async () => {
-  vi.mocked(client.agentListAllSessions).mockResolvedValue([{sessionId:"history-A",title:"History",cwd:"/workspace/A",currentModelId:"model-a"}]);
+  vi.mocked(sessionCatalog).mockResolvedValue([{sessionId:"history-A",title:"History",cwd:"/workspace/A",currentModelId:"model-a"}]);
   await start();
   fireEvent.click(screen.getByRole("button", {name:"新任务选择 B"}));
   expect(screen.getByTestId("new-task-cwd")).toHaveTextContent("/workspace/B");

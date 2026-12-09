@@ -5,8 +5,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
 import {
   agentListPendingInteractions,
-  agentListAllSessions,
-  agentListSessions,
+  agentListSessionHistory,
   agentNewSession,
   agentPrepareSend,
   invalidateAgentKnowledgeSourceSync,
@@ -97,27 +96,24 @@ describe("agent interaction command contracts", () => {
     });
   });
 
-  it("keeps mode setting idempotent and archived listing opt-in", async () => {
-    invokeMock.mockResolvedValue(undefined);
+  it("sets plan mode idempotently and requests paginated task history", async () => {
+    const page = { sessions: [], nextCursor: "next-page", nextArchiveCursor: null, incomplete: false };
+    invokeMock.mockResolvedValueOnce(undefined).mockResolvedValue(page);
     await setPlanMode("session-1", true);
-    await agentListAllSessions(true);
-    await agentListSessions("/repo");
-    await agentListSessions("/repo", true);
+    await expect(agentListSessionHistory(undefined, true)).resolves.toEqual(page);
+    await expect(agentListSessionHistory("next-page")).resolves.toEqual(page);
 
     expect(invokeMock).toHaveBeenNthCalledWith(1, "set_plan_mode", {
       sessionId: "session-1",
       enabled: true,
     });
-    expect(invokeMock).toHaveBeenNthCalledWith(2, "agent_list_all_sessions", {
-      includeArchived: true,
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "agent_list_session_history", {
+      cursor: undefined,
+      refresh: true,
     });
-    expect(invokeMock).toHaveBeenNthCalledWith(3, "agent_list_sessions", {
-      cwd: "/repo",
-      includeArchived: false,
-    });
-    expect(invokeMock).toHaveBeenNthCalledWith(4, "agent_list_sessions", {
-      cwd: "/repo",
-      includeArchived: true,
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "agent_list_session_history", {
+      cursor: "next-page",
+      refresh: undefined,
     });
   });
 

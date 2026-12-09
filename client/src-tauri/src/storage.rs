@@ -1103,11 +1103,34 @@ mod tests {
             password: None,
             enabled: true,
         };
-        let xml = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/files/u/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response><d:response><d:href>/files/u/a%20b.txt</d:href><d:propstat><d:prop><d:displayname>a b.txt</d:displayname><d:getcontentlength>12</d:getcontentlength><d:getcontenttype>text/plain</d:getcontenttype></d:prop></d:propstat></d:response></d:multistatus>"#;
+        let xml = r#"<dav:multistatus xmlns:dav="DAV:">
+  <dav:response>
+    <dav:href>/files/u/</dav:href>
+    <dav:propstat><dav:prop><dav:resourcetype><dav:collection/></dav:resourcetype></dav:prop></dav:propstat>
+  </dav:response>
+  <dav:response>
+    <dav:href>/files/u/a%20b.txt</dav:href>
+    <dav:propstat><dav:prop><dav:displayname>a b.txt</dav:displayname><dav:getcontentlength>12</dav:getcontentlength><dav:getcontenttype>text/plain</dav:getcontenttype></dav:prop></dav:propstat>
+  </dav:response>
+  <dav:response>
+    <dav:href>/files/u/folder/</dav:href>
+    <dav:propstat><dav:prop><dav:resourcetype><dav:collection/></dav:resourcetype></dav:prop></dav:propstat>
+  </dav:response>
+</dav:multistatus>"#;
         let entries = parse_propfind(xml, &config, "/").unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].path, "/a b.txt");
-        assert_eq!(entries[0].size, Some(12));
+        assert_eq!(entries.len(), 2);
+        let file = entries
+            .iter()
+            .find(|entry| entry.path == "/a b.txt")
+            .unwrap();
+        assert!(!file.is_dir);
+        assert_eq!(file.size, Some(12));
+        assert_eq!(file.mime_type.as_deref(), Some("text/plain"));
+        let folder = entries
+            .iter()
+            .find(|entry| entry.path == "/folder")
+            .unwrap();
+        assert!(folder.is_dir);
     }
 
     #[test]

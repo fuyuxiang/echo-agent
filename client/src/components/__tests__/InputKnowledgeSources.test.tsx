@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { KnowledgePicker } from "../KnowledgePicker";
+import { InputAddMenu } from "../InputAddMenu";
+import type { KnowledgePickerOptions } from "../KnowledgePicker";
 import { registerKbProvider, resetKbRegistry } from "@/lib/knowledge-base";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
 import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
@@ -9,25 +10,39 @@ import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-
 const setKnowledgeSourcesMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/agent-client", () => ({
   agentSetKnowledgeSources: setKnowledgeSourcesMock,
+  agentsList: vi.fn(async () => []),
+  skillsList: vi.fn(async () => []),
+  mcpList: vi.fn(async () => []),
 }));
 
-describe("KnowledgePicker", () => {
+function KnowledgeMenu(options: KnowledgePickerOptions) {
+  return <InputAddMenu onPickFiles={() => {}} knowledge={options} />;
+}
+const trigger = () => screen.getByRole("button", { name: "添加" });
+const knowledgeEntry = () => screen.getByRole("menuitem", { name: "知识来源" });
+const knowledgeMenu = () => screen.getByRole("menu", { name: "选择知识来源" });
+function openKnowledge() {
+  if (trigger().getAttribute("aria-expanded") === "false") fireEvent.click(trigger());
+  fireEvent.click(knowledgeEntry());
+}
+
+describe("添加菜单的知识来源", () => {
   it("群聊选择保存在群自己的范围内，等待派发时同步到实际成员会话", () => {
     useKnowledgeStore.getState().setSourceCount(1);
-    render(<KnowledgePicker sessionId="group:a" deferRuntimeSync />);
-    fireEvent.click(screen.getByRole("button", { name: "知识来源，未选择" }));
+    render(<KnowledgeMenu sessionId="group:a" deferRuntimeSync />);
+    openKnowledge();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /个人知识库/ }));
     expect(useKnowledgeStore.getState().sessionSources["group:a"]).toEqual(["personal"]);
     expect(useKnowledgeStore.getState().defaultSources).toEqual([]);
     expect(setKnowledgeSourcesMock).not.toHaveBeenCalled();
   });
-  it("菜单脱离裁切容器，支持方向键并在 Esc 后归还焦点", async () => {
-    const { container } = render(<div style={{ overflow: "hidden" }}><KnowledgePicker /></div>);
-    const trigger = screen.getByRole("button", { name: "知识来源，未选择" });
-    fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    const menu = screen.getByRole("menu", { name: "选择知识来源" });
-    expect(container.contains(menu)).toBe(false);
-    expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
+  it("键盘打开知识来源，方向键移动，Esc 归还添加按钮焦点", async () => {
+    render(<KnowledgeMenu />);
+    fireEvent.click(trigger());
+    const entry = knowledgeEntry();
+    entry.focus();
+    fireEvent.keyDown(entry, { key: "ArrowRight" });
+    const menu = knowledgeMenu();
     const first = screen.getByRole("menuitemcheckbox", { name: /个人知识库/ });
     await waitFor(() => expect(first).toHaveFocus());
     fireEvent.keyDown(first, { key: "ArrowDown" });
@@ -35,24 +50,24 @@ describe("KnowledgePicker", () => {
     fireEvent.keyDown(document.activeElement!, { key: "Escape", isComposing: true });
     expect(menu).toBeInTheDocument();
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
+    expect(screen.queryByRole("menu", { name: "选择知识来源" })).not.toBeInTheDocument();
+    expect(trigger()).toHaveFocus();
   });
 
   it("切换任务后旧同步完成不会解除新任务的加载状态", async () => {
     useKnowledgeStore.getState().setSourceCount(1);
     const resolvers: Array<(value: unknown) => void> = [];
     setKnowledgeSourcesMock.mockImplementation(() => new Promise(resolve => resolvers.push(resolve)));
-    const { rerender } = render(<KnowledgePicker sessionId="a" />);
-    fireEvent.click(screen.getByRole("button", { name: "知识来源，未选择" }));
+    const { rerender } = render(<KnowledgeMenu sessionId="a" />);
+    openKnowledge();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /个人知识库/ }));
-    rerender(<KnowledgePicker sessionId="b" />);
-    fireEvent.click(screen.getByRole("button", { name: "知识来源，未选择" }));
+    rerender(<KnowledgeMenu sessionId="b" />);
+    openKnowledge();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /个人知识库/ }));
     await act(async () => { resolvers[0]({}); });
-    expect(screen.getByRole("menu")).toHaveAttribute("aria-busy", "true");
+    expect(knowledgeMenu()).toHaveAttribute("aria-busy", "true");
     await act(async () => { resolvers[1]({}); });
-    expect(screen.getByRole("menu")).toHaveAttribute("aria-busy", "false");
+    expect(knowledgeMenu()).toHaveAttribute("aria-busy", "false");
   });
 
   it("返回任务后旧同步失败不会覆盖新选择的组织范围", async () => {
@@ -80,12 +95,12 @@ describe("KnowledgePicker", () => {
     });
     const requests: Array<{ resolve: (value: unknown) => void; reject: (reason: unknown) => void }> = [];
     setKnowledgeSourcesMock.mockImplementation(() => new Promise((resolve, reject) => requests.push({ resolve, reject })));
-    const { rerender } = render(<KnowledgePicker sessionId="a" onToast={onToast} />);
-    fireEvent.click(screen.getByRole("button", { name: "组织知识" }));
+    const { rerender } = render(<KnowledgeMenu sessionId="a" onToast={onToast} />);
+    openKnowledge();
     fireEvent.change(screen.getByLabelText("组织知识范围"), { target: { value: "team-1" } });
-    rerender(<KnowledgePicker sessionId="b" onToast={onToast} />);
-    rerender(<KnowledgePicker sessionId="a" onToast={onToast} />);
-    fireEvent.click(screen.getByRole("button", { name: "组织知识" }));
+    rerender(<KnowledgeMenu sessionId="b" onToast={onToast} />);
+    rerender(<KnowledgeMenu sessionId="a" onToast={onToast} />);
+    openKnowledge();
     fireEvent.change(screen.getByLabelText("组织知识范围"), { target: { value: "org-1" } });
     expect(requests).toHaveLength(2);
 
@@ -93,11 +108,11 @@ describe("KnowledgePicker", () => {
     expect(useKnowledgeStore.getState().sessionSources.a).toEqual(["organization"]);
     expect(useKnowledgeStore.getState().sessionOrganizationScopeIds.a).toEqual(["org-1"]);
     expect(screen.getByLabelText("组织知识范围")).toHaveValue("org-1");
-    expect(screen.getByRole("menu")).toHaveAttribute("aria-busy", "true");
+    expect(knowledgeMenu()).toHaveAttribute("aria-busy", "true");
     expect(onToast).not.toHaveBeenCalled();
 
     await act(async () => { requests[1].resolve({}); });
-    expect(screen.getByRole("menu")).toHaveAttribute("aria-busy", "false");
+    expect(knowledgeMenu()).toHaveAttribute("aria-busy", "false");
     expect(useKnowledgeStore.getState().sessionOrganizationScopeIds.a).toEqual(["org-1"]);
   });
 
@@ -106,21 +121,21 @@ describe("KnowledgePicker", () => {
     useKnowledgeStore.getState().setSourceCount(1);
     const requests: Array<{ resolve: (value: unknown) => void; reject: (reason: unknown) => void }> = [];
     setKnowledgeSourcesMock.mockImplementation(() => new Promise((resolve, reject) => requests.push({ resolve, reject })));
-    const { rerender } = render(<KnowledgePicker sessionId="a" onToast={onToast} />);
-    fireEvent.click(screen.getByRole("button", { name: "知识来源，未选择" }));
+    const { rerender } = render(<KnowledgeMenu sessionId="a" onToast={onToast} />);
+    openKnowledge();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /个人知识库/ }));
-    rerender(<KnowledgePicker sessionId="b" onToast={onToast} />);
-    fireEvent.click(screen.getByRole("button", { name: "知识来源，未选择" }));
+    rerender(<KnowledgeMenu sessionId="b" onToast={onToast} />);
+    openKnowledge();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /个人知识库/ }));
 
     await act(async () => { requests[0].reject(new Error("同步超时")); });
     expect(useKnowledgeStore.getState().sessionSources.a).toEqual([]);
     expect(useKnowledgeStore.getState().sessionSources.b).toEqual(["personal"]);
-    expect(screen.getByRole("menu")).toHaveAttribute("aria-busy", "true");
+    expect(knowledgeMenu()).toHaveAttribute("aria-busy", "true");
     expect(onToast).toHaveBeenCalledWith(expect.stringContaining("已恢复上一选择"));
 
     await act(async () => { requests[1].resolve({}); });
-    expect(screen.getByRole("menu")).toHaveAttribute("aria-busy", "false");
+    expect(knowledgeMenu()).toHaveAttribute("aria-busy", "false");
   });
 
   it.each([false, true])("卸载重开后旧实例拒绝不回滚新来源（新请求已完成：%s）", async (finishNewFirst) => {
@@ -142,24 +157,24 @@ describe("KnowledgePicker", () => {
     });
     const requests: Array<{ resolve: (value: unknown) => void; reject: (reason: unknown) => void }> = [];
     setKnowledgeSourcesMock.mockImplementation(() => new Promise((resolve, reject) => requests.push({ resolve, reject })));
-    const first = render(<KnowledgePicker sessionId="remounted" onToast={onToast} />);
-    fireEvent.click(screen.getByRole("button", { name: "知识来源，未选择" }));
+    const first = render(<KnowledgeMenu sessionId="remounted" onToast={onToast} />);
+    openKnowledge();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /个人知识库/ }));
     first.unmount();
 
-    render(<KnowledgePicker sessionId="remounted" onToast={onToast} />);
-    fireEvent.click(screen.getByRole("button", { name: "个人知识" }));
+    render(<KnowledgeMenu sessionId="remounted" onToast={onToast} />);
+    openKnowledge();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /组织知识库/ }));
     expect(requests).toHaveLength(2);
     if (finishNewFirst) await act(async () => { requests[1].resolve({}); });
     await act(async () => { requests[0].reject(new Error("已卸载实例的同步超时")); });
 
     expect(useKnowledgeStore.getState().sessionSources.remounted).toEqual(["personal", "organization"]);
-    expect(screen.getByRole("button", { name: "知识来源 2" })).toBeInTheDocument();
-    expect(screen.getByRole("menu")).toHaveAttribute("aria-busy", String(!finishNewFirst));
+    expect(trigger()).toHaveAttribute("aria-description", "已选择 2 个知识来源");
+    expect(knowledgeMenu()).toHaveAttribute("aria-busy", String(!finishNewFirst));
     expect(onToast).not.toHaveBeenCalled();
     if (!finishNewFirst) await act(async () => { requests[1].resolve({}); });
-    expect(screen.getByRole("menu")).toHaveAttribute("aria-busy", "false");
+    expect(knowledgeMenu()).toHaveAttribute("aria-busy", "false");
   });
 
   it.each([
@@ -186,12 +201,12 @@ describe("KnowledgePicker", () => {
     });
     const requests: Array<{ resolve: (value: unknown) => void; reject: (reason: unknown) => void }> = [];
     setKnowledgeSourcesMock.mockImplementation(() => new Promise((resolve, reject) => requests.push({ resolve, reject })));
-    const first = render(<KnowledgePicker sessionId="failed-chain" onToast={onToast} />);
-    fireEvent.click(screen.getByRole("button", { name: "知识来源，未选择" }));
+    const first = render(<KnowledgeMenu sessionId="failed-chain" onToast={onToast} />);
+    openKnowledge();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /个人知识库/ }));
     first.unmount();
-    render(<KnowledgePicker sessionId="failed-chain" onToast={onToast} />);
-    fireEvent.click(screen.getByRole("button", { name: "个人知识" }));
+    render(<KnowledgeMenu sessionId="failed-chain" onToast={onToast} />);
+    openKnowledge();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /组织知识库/ }));
     expect(requests).toHaveLength(2);
     const settleOld = () => oldSucceeds
@@ -208,8 +223,9 @@ describe("KnowledgePicker", () => {
 
     expect(useKnowledgeStore.getState().sessionSources["failed-chain"]).toEqual(oldSucceeds ? ["personal"] : []);
     expect(useKnowledgeStore.getState().sessionOrganizationScopeIds["failed-chain"] ?? []).toEqual([]);
-    expect(screen.getByRole("button", { name: oldSucceeds ? "个人知识" : "知识来源，未选择" })).toBeInTheDocument();
-    expect(screen.getByRole("menu")).toHaveAttribute("aria-busy", "false");
+    if (oldSucceeds) expect(trigger()).toHaveAttribute("aria-description", "已选择 1 个知识来源");
+    else expect(trigger()).not.toHaveAttribute("aria-description");
+    expect(knowledgeMenu()).toHaveAttribute("aria-busy", "false");
     expect(onToast).toHaveBeenCalledOnce();
     expect(onToast).toHaveBeenCalledWith(expect.stringContaining("新请求失败"));
   });
@@ -238,12 +254,12 @@ describe("KnowledgePicker", () => {
     });
     const requests: Array<{ resolve: (value: unknown) => void; reject: (reason: unknown) => void }> = [];
     setKnowledgeSourcesMock.mockImplementation(() => new Promise((resolve, reject) => requests.push({ resolve, reject })));
-    const first = render(<KnowledgePicker sessionId="failed-scope" />);
-    fireEvent.click(screen.getByRole("button", { name: "组织知识" }));
+    const first = render(<KnowledgeMenu sessionId="failed-scope" />);
+    openKnowledge();
     fireEvent.change(screen.getByLabelText("组织知识范围"), { target: { value: "team-1" } });
     first.unmount();
-    render(<KnowledgePicker sessionId="failed-scope" />);
-    fireEvent.click(screen.getByRole("button", { name: "组织知识" }));
+    render(<KnowledgeMenu sessionId="failed-scope" />);
+    openKnowledge();
     fireEvent.change(screen.getByLabelText("组织知识范围"), { target: { value: "org-1" } });
     await act(async () => {
       if (oldSucceeds) requests[0].resolve({});
@@ -279,8 +295,8 @@ describe("KnowledgePicker", () => {
 
   it("未配置个人知识时解释原因并进入管理页", () => {
     const onManage = vi.fn();
-    render(<KnowledgePicker onManage={onManage} />);
-    fireEvent.click(screen.getByRole("button", { name: "知识来源，未选择" }));
+    render(<KnowledgeMenu onManage={onManage} />);
+    openKnowledge();
     const personal = screen.getByRole("menuitemcheckbox", { name: /个人知识库/ });
     expect(personal).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(personal);
@@ -304,9 +320,9 @@ describe("KnowledgePicker", () => {
         },
       },
     });
-    render(<KnowledgePicker sessionId="session-1" />);
+    render(<KnowledgeMenu sessionId="session-1" />);
 
-    fireEvent.click(screen.getByRole("button", { name: "知识来源，未选择" }));
+    openKnowledge();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /个人知识库/ }));
     await waitFor(() => expect(screen.getByRole("menuitemcheckbox", { name: /组织知识库/ })).toBeEnabled());
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /组织知识库/ }));
@@ -314,7 +330,7 @@ describe("KnowledgePicker", () => {
     await waitFor(() => expect(useKnowledgeStore.getState().sessionSources["session-1"]).toEqual([
       "personal", "organization",
     ]));
-    expect(screen.getByRole("button", { name: "知识来源 2" })).toBeInTheDocument();
+    expect(trigger()).toHaveAttribute("aria-description", "已选择 2 个知识来源");
     expect(setKnowledgeSourcesMock).toHaveBeenLastCalledWith("session-1", [
       "personal",
       "organization",
@@ -330,9 +346,9 @@ describe("KnowledgePicker", () => {
     registerKbProvider({ id: "local", label: "本地：notes", isEnabled: () => true, list: () => [] });
     useKnowledgeStore.getState().setSourceCount(1);
     setKnowledgeSourcesMock.mockRejectedValueOnce(new Error("MCP 连接超时"));
-    render(<KnowledgePicker sessionId="session-failed" onToast={onToast} />);
+    render(<KnowledgeMenu sessionId="session-failed" onToast={onToast} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "知识来源，未选择" }));
+    openKnowledge();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /个人知识库/ }));
 
     await waitFor(() => expect(useKnowledgeStore.getState().sessionSources["session-failed"])
@@ -343,9 +359,9 @@ describe("KnowledgePicker", () => {
   it("组织未登录时不可选择，并提供明确入口", () => {
     const onOpenOrganization = vi.fn();
     useOrgSessionStore.setState({ hydrated: true, session: { loggedIn: false } });
-    render(<KnowledgePicker onOpenOrganization={onOpenOrganization} />);
+    render(<KnowledgeMenu onOpenOrganization={onOpenOrganization} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "知识来源，未选择" }));
+    openKnowledge();
     const organization = screen.getByRole("menuitemcheckbox", { name: /组织知识库/ });
     expect(organization).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByText("登录组织后可用")).toBeInTheDocument();
@@ -378,9 +394,11 @@ describe("KnowledgePicker", () => {
       sessionSources: { "session-scope": ["organization"] },
       sessionOrganizationScopeIds: { "session-scope": [] },
     });
-    render(<KnowledgePicker sessionId="session-scope" />);
+    render(<KnowledgeMenu sessionId="session-scope" />);
 
-    await user.click(screen.getByRole("button", { name: "组织知识" }));
+    await user.click(trigger());
+    knowledgeEntry().focus();
+    await user.keyboard("{ArrowRight}");
     await waitFor(() => expect(screen.getByRole("menuitemcheckbox", { name: /个人知识库/ })).toHaveFocus());
     const scope = screen.getByRole("combobox", { name: "组织知识范围" });
     await user.click(scope);
@@ -412,9 +430,9 @@ describe("KnowledgePicker", () => {
       sessionSources: { stale: ["organization"] },
       sessionOrganizationScopeIds: { stale: ["team-1"] },
     });
-    render(<KnowledgePicker sessionId="stale" onOpenOrganization={onOpenOrganization} />);
+    render(<KnowledgeMenu sessionId="stale" onOpenOrganization={onOpenOrganization} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "组织知识" }));
+    openKnowledge();
     expect(screen.getByRole("alert")).toHaveTextContent("当前任务仍依赖组织知识");
     fireEvent.click(screen.getByRole("button", { name: "重新登录" }));
     expect(onOpenOrganization).toHaveBeenCalledOnce();
@@ -440,9 +458,9 @@ describe("KnowledgePicker", () => {
       sessionSources: { stale_scope: ["organization"] },
       sessionOrganizationScopeIds: { stale_scope: ["team-old"] },
     });
-    render(<KnowledgePicker sessionId="stale_scope" />);
+    render(<KnowledgeMenu sessionId="stale_scope" />);
 
-    fireEvent.click(screen.getByRole("button", { name: "组织知识" }));
+    openKnowledge();
     expect(screen.getByLabelText("组织知识范围")).toHaveValue("__invalid__");
     expect(screen.getByRole("alert")).toHaveTextContent("不会自动扩大检索范围");
     expect(screen.getByText("为避免越界检索，请明确选择新范围")).toBeInTheDocument();

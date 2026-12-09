@@ -7,8 +7,8 @@ import { validateExtensionLayouts } from "./validate-extension-layout.mjs";
 import { validateConnectorViews } from "./validate-connector-views.mjs";
 
 const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-resource-collections-")));
-const server = await createUiReviewServer(1439);
-const base = "http://127.0.0.1:1439/__ui-review";
+const server = await createUiReviewServer(0);
+const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 const evidence = [];
 const errors = [];
 let browser;
@@ -72,11 +72,11 @@ try {
     assert.equal(await responsiveToggle.count(), 0, "expander becomes unnecessary when the entire description fits");
     assert(await responsive.locator(".resource-description__text").evaluate(element => element === document.activeElement), "removing an unnecessary toggle keeps focus at its text");
   }
-  const extensionLayouts = await validateExtensionLayouts(page, output);
+  const extensionLayouts = await validateExtensionLayouts(page, base, output);
   const connectorViews = await validateConnectorViews(browser, base, output);
   const surfaces = [
     ["capabilities", "专家·技能·连接器", "grid"],
-    ["resource-groups", "专家团", "grid"], ["capabilities", "技能", "grid"],
+    ["capabilities", "技能", "grid"],
     ["capabilities", "连接器", "grid"], ["capabilities", "插件", "grid"],
     ["management-schedules", "定时任务", "grid"],
   ];
@@ -133,15 +133,14 @@ try {
         await page.reload();
         await page.locator('.resource-list[data-view="cards"]').waitFor();
       }
-      if (label === "项目") assert.equal(await page.locator(".capability-page__illustration").count(), 0, "populated projects use the compact heading");
       if (label === "专家·技能·连接器") assert.equal(await page.locator(".colleague-avatar-dot,.colleague-card-status-pill").count(), 0, "expert definitions have no invented live status");
       if (label === "连接器") assert.equal(await page.locator(".mcp-item-wrap").filter({ hasText: "0 个工具" }).count(), 0, "unloaded connectors do not imply tool discovery failure");
       if (label === "定时任务") assert.equal(await page.getByRole("listitem", { name: "定时任务 每周交付报告", exact: true }).locator(".atm-task-card__next").count(), 0, "paused tasks have no next execution promise");
     }
   }
-  // All templates retain the production TemplateCard, with project geometry from the approved design.
+  // Expert and automation templates share the production TemplateCard.
   const templates = [];
-  for (const surface of ["management-experts", "projects", "automation-templates"]) {
+  for (const surface of ["management-experts", "automation-templates"]) {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`${base}?surface=${surface}&collapsed=1`);
     await page.locator(".resource-template").first().waitFor();
@@ -160,9 +159,7 @@ try {
   for (const template of templates.slice(1)) {
     const { surface, ...style } = template;
     const { surface: firstSurface, ...reference } = templates[0];
-    if (surface === "projects") {
-      assert.deepEqual(style, { padding: "20px", radius: "8px", shadow: "none", title: "14px", icon: 32 }, "Project templates match the approved layout");
-    } else assert.deepEqual(style, reference, `${surface} and ${firstSurface} share template presentation`);
+    assert.deepEqual(style, reference, `${surface} and ${firstSurface} share template presentation`);
   }
   assert.deepEqual(errors, []);
   writeFileSync(join(output, "layouts.json"), JSON.stringify({ extensionLayouts, connectorViews, resources: evidence, templates }, null, 2));

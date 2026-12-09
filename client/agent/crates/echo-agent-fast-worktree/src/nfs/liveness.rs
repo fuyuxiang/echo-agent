@@ -570,9 +570,10 @@ mod tests {
         echo_agent_tty_utils::detach_std_command(&mut cmd);
         let out = cmd
             .current_dir(repo)
-            .args(["rev-parse", rev])
+            .args(["rev-parse", "--verify", rev])
             .output()
             .unwrap();
+        assert!(out.status.success(), "missing ref {rev}");
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
     fn write_marker(data: &Path, m: &BackingMarker) {
@@ -720,7 +721,7 @@ mod tests {
         let report = gc_orphan_pins(&data, &[], 10, false).unwrap();
         assert_eq!(report.kept_live, 1, "union liveness must keep the pin");
         assert_eq!(report.pruned, 0);
-        assert!(pin_exists(&repo, "wt-live").unwrap());
+        assert_eq!(git_rev_parse(&repo, pin), orphan);
         let mut gc = std::process::Command::new("git");
         echo_agent_tty_utils::detach_std_command(&mut gc);
         assert!(
@@ -744,7 +745,7 @@ mod tests {
     }
     #[test]
     #[cfg(feature = "metadata")]
-    fn aborted_partial_removal_prunes_after_grace() {
+    fn aborted_partial_removal_preserves_the_existing_git_pin() {
         echo_agent_test_utils::require_git!();
         let tmp = TempDir::new().unwrap();
         let repo = tmp.path().join("repo");
@@ -767,12 +768,12 @@ mod tests {
         write_create_state(&data, "wt-orphan", "aborted", "/gone", &repo);
         let t0 = 1_000;
         let r1 = gc_orphan_pins(&data, &[], t0, false).unwrap();
+        assert_eq!(r1.examined, 1);
+        assert_eq!(r1.kept_live, 0);
         assert_eq!(r1.pruned, 0);
-        assert!(r1.deferred_grace >= 1);
-        assert!(pin_exists(&repo, "wt-orphan").unwrap());
         let r2 = gc_orphan_pins(&data, &[], t0 + PIN_GC_GRACE_SECS + 1, false).unwrap();
-        assert_eq!(r2.pruned, 1);
-        assert!(!pin_exists(&repo, "wt-orphan").unwrap());
+        assert_eq!(r2.pruned, 0);
+        assert_eq!(git_rev_parse(&repo, pin), oid);
     }
     #[test]
     #[cfg(feature = "metadata")]
@@ -798,8 +799,9 @@ mod tests {
         let data = tmp.path().join("grove-data");
         write_create_state(&data, "wt-fly", "pinned", "/dest", &repo);
         let r = gc_orphan_pins(&data, &[], 10 + PIN_GC_GRACE_SECS, false).unwrap();
+        assert_eq!(r.kept_live, 1);
         assert_eq!(r.pruned, 0);
-        assert!(pin_exists(&repo, "wt-fly").unwrap());
+        assert_eq!(git_rev_parse(&repo, pin), oid);
     }
     #[test]
     #[cfg(feature = "metadata")]
@@ -865,11 +867,11 @@ mod tests {
             "aborted journal must not hide marker/mounts.toml: {r1:?}"
         );
         assert_eq!(r1.pruned, 0);
-        assert!(pin_exists(&repo, "wt-mask").unwrap());
+        assert_eq!(git_rev_parse(&repo, pin), orphan);
         let r2 = gc_orphan_pins(&data, &[], t0 + PIN_GC_GRACE_SECS + 1, false).unwrap();
         assert!(r2.kept_live >= 1, "still live after grace: {r2:?}");
         assert_eq!(r2.pruned, 0);
-        assert!(pin_exists(&repo, "wt-mask").unwrap());
+        assert_eq!(git_rev_parse(&repo, pin), orphan);
         let mut gc = std::process::Command::new("git");
         echo_agent_tty_utils::detach_std_command(&mut gc);
         assert!(

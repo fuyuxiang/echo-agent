@@ -3,13 +3,8 @@ import {
   parseSubagentName,
   deriveSubagents,
   isSubagentTool,
-  tasksToActivities,
-  taskStatusToToolStatus,
-  mergeActivities,
-  activityStats,
 } from "../subagents";
 import type { ChatMessage } from "@/stores/session-store";
-import type { RunningTask } from "@/lib/types";
 
 function tcMsg(
   toolCallId: string,
@@ -170,57 +165,5 @@ describe("deriveSubagents", () => {
   });
   it("空消息返回空", () => {
     expect(deriveSubagents([])).toEqual([]);
-  });
-});
-
-describe("tasksToActivities / taskStatusToToolStatus", () => {
-  it("RunningTask → SubagentActivity", () => {
-    const tasks: RunningTask[] = [
-      { id: "tk1", source: "task", description: "后台搜索", status: "running" },
-      { id: "tk2", source: "task", description: "已完成", status: "done" },
-      { id: "tk3", source: "subagent", description: "失败", status: "failed" },
-    ];
-    const acts = tasksToActivities(tasks);
-    expect(acts[0].status).toBe("in_progress");
-    expect(acts[1].status).toBe("completed");
-    expect(acts[2].status).toBe("failed");
-    expect(acts.every((a) => a.isSpawn === false)).toBe(true);
-  });
-  it("taskStatusToToolStatus 各分支", () => {
-    expect(taskStatusToToolStatus("failed")).toBe("failed");
-    expect(taskStatusToToolStatus("error")).toBe("failed");
-    expect(taskStatusToToolStatus("done")).toBe("completed");
-    expect(taskStatusToToolStatus("completed")).toBe("completed");
-    expect(taskStatusToToolStatus("success")).toBe("completed");
-    expect(taskStatusToToolStatus("running")).toBe("in_progress");
-    expect(taskStatusToToolStatus(undefined)).toBe("in_progress");
-  });
-});
-
-describe("mergeActivities", () => {
-  it("按 id 去重(subagent 优先)", () => {
-    const subs = [{ id: "x", name: "a", status: "completed" as const, isSpawn: true }];
-    const tasks = [
-      { id: "x", name: "dup", status: "in_progress" as const, isSpawn: false },
-      { id: "y", name: "b", status: "completed" as const, isSpawn: false },
-    ];
-    const merged = mergeActivities(subs, tasks);
-    expect(merged).toHaveLength(2);
-    expect(merged[0].id).toBe("x");
-    expect(merged[0].name).toBe("a"); // subagent 优先
-  });
-});
-
-describe("activityStats", () => {
-  it("统计正确", () => {
-    const s = activityStats([
-      { id: "1", name: "a", status: "completed", isSpawn: true },
-      { id: "2", name: "b", status: "in_progress", isSpawn: true },
-      { id: "3", name: "c", status: "failed", isSpawn: false },
-    ]);
-    expect(s).toEqual({ total: 3, running: 1, completed: 1, failed: 1 });
-  });
-  it("空列表", () => {
-    expect(activityStats([])).toEqual({ total: 0, running: 0, completed: 0, failed: 0 });
   });
 });

@@ -12,7 +12,7 @@ const revision = process.env.UI_REVIEW_BASELINE_REVISION || "c44d09e513472b22a64
 const server = await createUiReviewServer(0, { baseline, baselineRevision: revision, currentFixtures: true });
 let browser;
 const evidence = [];
-const surfaces = (process.env.UI_REVIEW_SURFACES || "home,workbench,projects,management-experts,management-knowledge,automation-templates,resource-groups,organization-shell,page:技能,page:连接器,page:插件,meeting,general,model,personal-memory,automation-edit,execution,modal-long,trust,search").split(",");
+const surfaces = (process.env.UI_REVIEW_SURFACES || "home,workbench,projects,management-experts,management-knowledge,automation-templates,organization-shell,page:技能,page:连接器,page:插件,meeting,general,model,personal-memory,automation-edit,execution,modal-long,trust,search").split(",");
 const scenarios = process.env.UI_REVIEW_SCENARIOS ? JSON.parse(process.env.UI_REVIEW_SCENARIOS)
   : [[1440,900,"light",13],[1440,900,"dark",13],[1280,800,"light",13],[1280,800,"dark",13],[1024,680,"light",13],[1024,680,"dark",13],[1024,680,"dark",18]];
 try {

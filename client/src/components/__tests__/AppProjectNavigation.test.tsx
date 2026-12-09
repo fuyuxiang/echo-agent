@@ -20,7 +20,6 @@ vi.mock("@/components/PlaceholderPage", () => ({PlaceholderPage: (props: Compone
     onOpenSession={props.onOpenSession} onOpenProjectWorkItemSession={props.onOpenProjectWorkItemSession}
     onToast={props.onToast} />}));
 vi.mock("@/components/TasksPanel", () => ({ TasksPanel: () => null }));
-vi.mock("@/components/SecondarySidebar", () => ({ SecondarySidebar: () => null }));
 vi.mock("@/components/TopbarActions", () => ({ TopbarActions: () => null }));
 vi.mock("@/components/FolderTrustDialog", () => ({ FolderTrustDialog: () => null }));
 vi.mock("@/components/Sidebar", () => ({Sidebar: (props: ComponentProps<typeof import("@/components/Sidebar").Sidebar>) => <aside>
@@ -46,17 +45,18 @@ vi.mock("@/components/ChatView", async () => {
     <output data-testid="composer-state">{props.draftOnly ? "只读" : "可编辑"}</output>
   </> };
 });
+const sessionCatalog = vi.hoisted(() => vi.fn<() => Promise<import("@/lib/types").SessionSummary[]>>());
 vi.mock("@/lib/agent-client", async (original) => ({
   ...await original<object>(), agentInit: vi.fn(), agentAuthStatus: vi.fn(), providersList: vi.fn(),
-  agentListAllSessions: vi.fn(), agentListWorkspaces: vi.fn(async () => []),
+  agentListWorkspaces: vi.fn(async () => []),
   agentListSessionHistory: vi.fn(async () => ({
-    sessions: await (await import("@/lib/agent-client")).agentListAllSessions(true),
+    sessions: await sessionCatalog(),
     nextCursor: null,
     nextArchiveCursor: null,
     incomplete: false,
   })),
   agentFindSessionSummary: vi.fn(async (sessionId: string) =>
-    (await (await import("@/lib/agent-client")).agentListAllSessions(true)).find(entry => entry.sessionId === sessionId) ?? null),
+    (await sessionCatalog()).find(entry => entry.sessionId === sessionId) ?? null),
   agentFindSessionSummaries: vi.fn(async () => []),
   agentsValidateReferences: vi.fn(async () => {}),
   agentPrepareTaskWorkspace: vi.fn(async () => "/workspace/Tasks/default-task"),
@@ -89,7 +89,7 @@ beforeEach(() => {
   vi.mocked(client.agentInit).mockResolvedValue({ ok:true,cwd:"/workspace",auth } as never);
   vi.mocked(client.agentAuthStatus).mockResolvedValue(auth);
   vi.mocked(client.providersList).mockResolvedValue({providers:[],models:[{modelId:"model-a",name:"Model A",providerId:"p"}]} as never);
-  vi.mocked(client.agentListAllSessions).mockResolvedValue([]);
+  vi.mocked(sessionCatalog).mockResolvedValue([]);
   vi.mocked(client.agentNewSession).mockReset().mockResolvedValue("new-session");
   vi.mocked(client.agentPrepareTaskWorkspace).mockReset().mockImplementation(async id => `/workspace/Tasks/${id}`);
   vi.mocked(invoke).mockImplementation(async command => command === "permission_mode_get"
@@ -110,7 +110,7 @@ async function sendProjectDraft() {
 it("从任务历史还原助理范围，失效的共享会话保留浏览入口", async () => {
   const history = { sessionId: "work-session", cwd: "/workspace/Assistant/previous", title: "历史助理", currentModelId: "model-a" };
   const local = { sessionId: "assistant-local", cwd: "/workspace/Assistant/local", title: "我的助理", currentModelId: "model-a" };
-  vi.mocked(client.agentListAllSessions).mockResolvedValue([history, local] as never);
+  vi.mocked(sessionCatalog).mockResolvedValue([history, local] as never);
   const invokeOther = vi.mocked(invoke).getMockImplementation();
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "assistant_session_scope") {
@@ -135,7 +135,7 @@ it("从任务历史还原助理范围，失效的共享会话保留浏览入口"
 it.each(["返回会话", "保存并进入会话"])("首次使用从欢迎页进入设置，点击「%s」后进入同一会话", async action => {
   const session = { sessionId: "assistant-local", cwd: "/workspace/Assistant/local", title: "我的助理", currentModelId: "model-a" };
   const scope = { localOnly: true, historyOnly: false, weixinConnected: false };
-  vi.mocked(client.agentListAllSessions).mockResolvedValue([session] as never);
+  vi.mocked(sessionCatalog).mockResolvedValue([session] as never);
   const invokeOther = vi.mocked(invoke).getMockImplementation();
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "assistant_session_scope") return scope;

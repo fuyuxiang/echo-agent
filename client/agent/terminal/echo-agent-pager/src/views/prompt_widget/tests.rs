@@ -1724,23 +1724,14 @@
             agent_client_protocol::ModelInfo::new(model_id, "EchoAgent 4.5".to_string()),
         );
 
-        // Type "/model gr" and position cursor at end (in args).
-        pw.textarea.insert_str("/model gr");
+        pw.textarea.insert_str("/model echoa");
         pw.refresh_slash(&models);
 
         let snap = pw.slash_snapshot();
         assert!(snap.open, "arg suggestions should be open");
-        assert!(snap.args_range.is_some());
-
-        // Accept arg completion → should replace "gr" with "EchoAgent 4.5".
-        pw.accept_slash_completion(&models);
-        let text = pw.textarea.text().to_string();
-        assert!(
-            text.contains("EchoAgent 4.5"),
-            "arg should be replaced, got: {:?}",
-            text
-        );
-        assert!(text.starts_with("/model "));
+        assert_eq!(snap.args_range, Some(7..12));
+        assert!(pw.accept_slash_completion(&models));
+        assert_eq!(pw.textarea.text(), "/model EchoAgent 4.5");
     }
 
     #[test]

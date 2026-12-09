@@ -2350,7 +2350,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     };
     setModelSwitching(true);
     // EchoAgent only knows about sessions it has *loaded* into memory. A session
-    // picked from the sidebar (agent_list_sessions) isn't loaded until
+    // picked from the sidebar isn't loaded until
     // agentLoadSession runs, and after an agent restart even a freshly-used
     // session can be gone. set_session_model then fails with
     // "unknown session id". Recover transparently: load the session into the
@@ -3627,7 +3627,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     onOpenTeamExecution: handleOpenTeamExecution,
     onRenameSession: handleRenameSession,
     onArchiveSession: handleArchiveSession,
-    onDeleteSession: handleDeleteSession,
     automationRefreshSignal,
   };
 

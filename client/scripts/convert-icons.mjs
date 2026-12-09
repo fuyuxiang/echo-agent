@@ -12,7 +12,7 @@
  *   4. lucide-custom:     LobsterClaw = createLucideIcon("name", [["path",{d:...}]]);
  *                         XxxIcon = createIcon(LobsterClaw, {...})
  *
- * 5. svg-asset:           uses a raw inline SVG string (ImaKnowledgeIcon etc.)
+ * 5. svg-asset:           uses a raw inline SVG string
  *                         — these are brand/illustration icons; we emit a stub.
  *
  * Usage: node convert-icons.mjs <srcDir> <outDir> <indexOutPath>

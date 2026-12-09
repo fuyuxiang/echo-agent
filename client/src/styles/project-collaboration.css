@@ -18,19 +18,9 @@
 .project-member-candidates button:hover { background:var(--echo-bg-secondary); }
 .project-member-candidates small { color:var(--echo-text-secondary); }
 .project-collaboration-error { display:grid; gap:10px; color:var(--echo-status-error); }
-.project-sharing-badge { display:inline-flex; gap:5px; align-items:center; color:var(--echo-text-secondary); font-size:var(--echo-caption-size); }
 .project-collaboration-status { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0 0 14px; font-size:var(--echo-caption-size); color:var(--echo-text-secondary); }
-.project-collaboration-workspace { min-height:0; flex:1; overflow:auto; }
-.project-collaboration-workspace .team-projects--detail { max-width:none; height:auto; border:0; padding:18px 0; margin:0; background:transparent; }
-.project-shared-detail { height:100%; display:flex; flex-direction:column; min-height:0; }
-.project-shared-detail > .team-projects--detail { flex:1; width:100%; min-height:0; border:0; border-radius:0; margin:0; }
 @media(max-width:480px) { .project-participant-row { gap:8px; } .project-participants-dialog { width:calc(100vw - 20px); } }
 .project-detail-members { display:flex; align-items:center; gap:12px; margin-left:auto; }
-.project-detail-local-tabs { padding:0 24px; border-bottom:1px solid var(--echo-border-default); }
-.project-detail-local-tabs .pd-tabs { border:0; }
-.project-collaboration-workspace { padding:0 24px; }
-.project-scope-select { font:inherit; color:var(--echo-text-secondary); background:var(--echo-bg-primary); border:1px solid var(--echo-border-default); border-radius:7px; padding:7px 10px; }
-.project-list-tools { flex-wrap:wrap; }
 .project-unified-body .pd-main { width:100%; max-width:none; }
 .project-unified-body .pd-tabs-row { display:flex; align-items:center; justify-content:space-between; gap:16px; }
 .project-unified-body .pd-tab-content { padding:20px 28px; }
@@ -91,7 +81,3 @@
 .project-connection-notice details { margin-top: 4px; }
 .project-connection-notice summary { width: fit-content; cursor: pointer; }
 .project-connection-notice pre { margin: 6px 0 0; max-height: 120px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--echo-caption-compact-size); }
-.project-grid[data-view="list"] > .project-card2--connection-notice { flex-wrap: wrap; }
-.project-card2__feedback { min-width: 0; }
-.project-grid[data-view="list"] .project-card2__feedback { flex-basis: 100%; }
-.project-card2__feedback .project-connection-notice { margin-bottom: 0; }

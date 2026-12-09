@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import { projectTaskState, projectFeed } from "../project-workspace-model";
-import { buildProjectPrompt } from "../project-context";
 import type { ProjectMeta } from "@/stores/projects-store";
 import type { UnifiedTask } from "../project-tasks";
 import type { SessionSummary } from "../types";
@@ -24,11 +23,6 @@ it("uses the shared task as authority after handoff and locks unavailable shared
   expect(projectTaskState(shared, { ...summary, status: "working" })).toBe("completed");
   expect(projectTaskState({ ...shared, remote: undefined }, summary)).toBe("syncing");
   expect(projectTaskState({ ...shared, remote: { ...shared.remote!, status: "in_progress" } }, { ...summary, status: "awaiting_permission" })).toBe("attention");
-});
-
-it("injects the project goal and only active decisions into new task context", () => {
-  const prompt = buildProjectPrompt({ ...project, decisions: [{ id: "d", content: "保留原始数据", rationale: "可追溯", status: "active", createdAt: "now", updatedAt: "now" }, { id: "old", content: "废弃的决定", rationale: "", status: "retired", createdAt: "now", updatedAt: "now" }] }, "生成报告");
-  expect(prompt).toContain("形成交付报告"); expect(prompt).toContain("保留原始数据"); expect(prompt).not.toContain("废弃的决定"); expect(prompt.endsWith("生成报告")).toBe(true);
 });
 
 it("renders shared comments once and resolves run events to the source task", () => {

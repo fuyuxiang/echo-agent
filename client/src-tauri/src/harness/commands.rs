@@ -1666,19 +1666,6 @@ pub async fn agent_recover_session(
     Ok(attachment)
 }
 
-#[tauri::command]
-pub fn agent_list_sessions(
-    filesystem: State<'_, crate::shell_fs::FilesystemAccess>,
-    cwd: String,
-    include_archived: Option<bool>,
-) -> Result<Vec<SessionSummary>, String> {
-    let cwd = filesystem.require_workspace(&cwd)?;
-    Ok(sessions::list_sessions(
-        &cwd.to_string_lossy(),
-        include_archived.unwrap_or(false),
-    ))
-}
-
 /// Return the complete persisted session catalog across working directories.
 /// The cwd in each row is execution context only; the frontend decides whether
 /// a session belongs to a project from explicit project references.

@@ -252,12 +252,6 @@ impl Store {
         self.connect()?.execute("INSERT INTO team_templates VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET name=excluded.name,data=excluded.data",params![template.id,template.name,serde_json::to_string(template).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
         Ok(())
     }
-    pub fn delete_template(&self, id: &str) -> Result<(), String> {
-        self.connect()?
-            .execute("DELETE FROM team_templates WHERE id=?", [id])
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
     pub fn list(&self) -> Result<Vec<Group>, String> {
         let c = self.connect()?;
         let mut q = c

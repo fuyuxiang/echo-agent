@@ -41,26 +41,6 @@
   color: inherit;
 }
 
-.secondary-sidebar__trigger {
-  width: 34px;
-  height: 44px;
-  justify-content: center;
-  gap: 0;
-  padding: 0;
-  border-radius: 12px 0 0 12px;
-  box-shadow: var(--ui-shadow-sm);
-  opacity: 0.88;
-}
-
-.secondary-sidebar__trigger-label,
-.secondary-sidebar__trigger-chevron {
-  display: none;
-}
-
-.secondary-sidebar__trigger:hover {
-  opacity: 1;
-}
-
 /* ========================================================================
  * Settings center — canonical layout and component rhythm
  * Own settings navigation, groups and dialogs here. Form state and shared

@@ -698,8 +698,3 @@ body.vscode-dark #sidebar-task-filter-menu {
   outline: 2px solid var(--sidebar-focus);
   outline-offset: -2px;
 }
-
-.sidebar .group-sidebar__row:hover,
-.sidebar .group-sidebar__item:hover { background: var(--sidebar-hover); }
-.sidebar .group-sidebar__row.is-selected,
-.sidebar .group-sidebar__item.is-selected { background: var(--sidebar-selected); }

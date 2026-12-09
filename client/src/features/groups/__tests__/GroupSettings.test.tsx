@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { GroupSettings } from "../GroupWorkspace";
+import { GroupSettings } from "../GroupChat";
 import { groupSettings, type Group } from "../group-client";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => []) }));

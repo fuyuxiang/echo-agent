@@ -1045,7 +1045,6 @@ pub fn run() {
             harness::commands::agent_session_workspace_status,
             harness::commands::agent_load_session,
             harness::commands::agent_recover_session,
-            harness::commands::agent_list_sessions,
             harness::commands::agent_list_all_sessions,
             harness::commands::agent_list_session_history,
             harness::commands::agent_find_session_summary,
@@ -1091,9 +1090,6 @@ pub fn run() {
             providers::providers_test_connection,
             providers::providers_test_model_connection,
             providers::providers_test_saved_model_connection,
-            // Deprecated shims kept registered for back-compat.
-            providers::providers_save,
-            providers::providers_delete,
             // default permission rules (~/.echo-agent/config.toml [permission])
             harness::permission_config::permission_list,
             harness::permission_config::permission_save,
@@ -1332,9 +1328,7 @@ pub fn run() {
             groups::group_cleanup_pending,
             groups::group_cleanup_ack,
             groups::management::group_member_change,
-            groups::management::group_team_templates,
             groups::management::group_team_save,
-            groups::management::group_team_delete,
             groups::management::group_decision,
             groups::management::group_decision_change,
             // notification center
@@ -1395,7 +1389,6 @@ pub fn run() {
             projects::projects_save,
             projects::project_assets_import,
             projects::project_assets_use,
-            projects::project_asset_make_dir,
             projects::project_asset_remove,
             project_chat::project_conversation_snapshot,
             project_chat::project_conversation_find_documents,

@@ -3237,21 +3237,15 @@ mod tests {
 
         // 2 headers + 3 rows = 5 entries
         assert_eq!(result.len(), 5);
-        // Groups are sorted alphabetically: fw-1 before echoagent.
-        // Header positions: 0 (fw-1), 2 (echoagent)
-        assert_eq!(non_sel.len(), 5);
-        assert!(non_sel[0], "first entry should be header (non-selectable)");
-        assert!(!non_sel[1], "second entry should be selectable row");
-        assert!(non_sel[2], "third entry should be header (non-selectable)");
-        assert!(!non_sel[3], "fourth entry should be selectable row");
-        assert!(!non_sel[4], "fifth entry should be selectable row");
+        // Alphabetical groups: the two echoagent rows precede the fw-1 group.
+        assert_eq!(non_sel, [true, false, false, true, false]);
 
         // Verify headers
         assert!(
-            matches!(&result[0], crate::views::picker::PickerEntry::Header { label } if label == &"fw-1")
+            matches!(&result[0], crate::views::picker::PickerEntry::Header { label } if label == &"echoagent")
         );
         assert!(
-            matches!(&result[2], crate::views::picker::PickerEntry::Header { label } if label == &"echoagent")
+            matches!(&result[3], crate::views::picker::PickerEntry::Header { label } if label == &"fw-1")
         );
     }
 
@@ -4046,23 +4040,17 @@ mod tests {
         );
 
         let text = buffer_text(&buf);
-        let mut lines = text.lines();
-        let first = lines
-            .by_ref()
-            .find(|l| l.contains("https://"))
-            .expect("raw URL mode must render the URL");
-        let second = lines.next().expect("URL must wrap to a second row");
-        // First row flush against both edges (full width), remainder on the
-        // next row starting at column 0.
-        assert_eq!(
-            first,
-            &url[..40],
-            "long URL row must span the full terminal width:\n{text}"
-        );
-        assert!(
-            second.starts_with(&url[40..]),
-            "wrapped remainder must start at column 0:\n{text}"
-        );
+        let mut lines = text
+            .lines()
+            .skip_while(|line| !line.starts_with("https://"));
+        for expected in url.as_bytes().chunks(usize::from(area.width)) {
+            let row = lines.next().expect("every URL fragment must be visible");
+            assert_eq!(
+                row.trim_end().as_bytes(),
+                expected,
+                "wrapped URL fragments must start at column 0:\n{text}"
+            );
+        }
     }
 
     #[test]

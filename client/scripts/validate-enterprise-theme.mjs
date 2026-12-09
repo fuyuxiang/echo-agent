@@ -113,7 +113,8 @@ try {
       await capture(`references-${kind}`, { requiredMarks: true });
     }
     await go(targeted, { surface: "knowledge" });
-    await page.locator(".knowledge-picker__trigger").click();
+    await page.getByRole("button", { name: "添加", exact: true }).click();
+    await page.getByRole("menuitem", { name: "知识来源", exact: true }).click();
     await page.locator(".knowledge-picker__source-option.is-selected").waitFor();
     await capture("knowledge-selected", { requiredMarks: true });
 
@@ -203,18 +204,11 @@ try {
       await capture(`meeting-${scenario}`);
     }
     await go(groups, { groupShell: "1" });
-    await page.locator(".groups-page").waitFor();
-    await page.getByRole("button", { name: "创建专家团", exact: true }).click();
-    await page.getByRole("textbox", { name: "专家团名称", exact: true }).fill("需求交付协作组");
-    await page.getByText("设置协作目标", { exact: true }).click();
-    await page.getByRole("textbox", { name: "协作目标", exact: true }).fill("核对审批边界并整理可复核的交付资料");
-    await page.getByRole("checkbox", { name: /代码专家/ }).check();
-    await page.getByRole("checkbox", { name: /文档助手/ }).check();
-    await capture("groups-create");
-    await page.getByRole("button", { name: "创建并进入专家团", exact: true }).click();
     await page.getByRole("heading", { name: "需求交付协作组", exact: true }).waitFor();
-    await page.locator(".echo-composer__input").fill("@代码专家 请核对需求和权限边界");
+    const groupPrompt = "@代码专家 请核对需求和权限边界";
+    await page.locator(".echo-composer__input").fill(groupPrompt);
     await page.getByRole("button", { name: "发送", exact: true }).click();
+    await page.getByText(groupPrompt, { exact: true }).waitFor();
     await capture("groups-populated");
     await page.evaluate(() => { window.groupReview.permission(); });
     await page.getByRole("button", { name: "允许一次", exact: true }).waitFor();

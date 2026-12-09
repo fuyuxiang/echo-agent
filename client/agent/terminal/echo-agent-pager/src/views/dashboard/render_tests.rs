@@ -4502,6 +4502,16 @@ fn render_footer_button_focused_with_prompt_shows_send_and_send_open_no_stop() {
 
 /// Multiline compose swaps the submit chord in the footer so it matches
 /// the Enter ↔ Shift/Alt+Enter behavior (agent keybar parity).
+fn multiline_submit_label() -> &'static str {
+    if !crate::terminal::terminal_context().shift_enter_unavailable() {
+        "Shift+Enter"
+    } else if cfg!(target_os = "macos") {
+        "Opt+Enter"
+    } else {
+        "Alt+Enter"
+    }
+}
+
 #[test]
 fn render_footer_multiline_mode_send_uses_shift_or_alt_enter() {
     let mut buf = Buffer::empty(Rect::new(0, 0, 200, 1));
@@ -4522,7 +4532,7 @@ fn render_footer_multiline_mode_send_uses_shift_or_alt_enter() {
     );
     let content = buf_to_text(&buf);
     assert!(
-        content.contains("Shift+Enter:send") || content.contains("Alt+Enter:send"),
+        content.contains(&format!("{}:send", multiline_submit_label())),
         "multiline footer must advertise Shift/Alt+Enter as send, got: {content:?}",
     );
     // Bare Enter:send would appear as "  Enter:send" (footer pad); the
@@ -4559,7 +4569,7 @@ fn render_footer_multiline_empty_create_uses_shift_or_alt_enter() {
     );
     let content = buf_to_text(&buf);
     assert!(
-        content.contains("Shift+Enter:create") || content.contains("Alt+Enter:create"),
+        content.contains(&format!("{}:create", multiline_submit_label())),
         "multiline empty footer must advertise Shift/Alt+Enter as create, got: {content:?}",
     );
     assert!(

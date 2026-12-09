@@ -1,9 +1,9 @@
 import { groupPublicSeq } from "./group-presentation";
 import { create } from "zustand";
 import { useEffect } from "react";
-import { groupCleanupAck, groupCleanupPending, groupDelete, groupList, groupSnapshot, onGroupChanged, type Group, type TeamTemplate } from "./group-client";
+import { groupCleanupAck, groupCleanupPending, groupDelete, groupList, groupSnapshot, onGroupChanged, type Group } from "./group-client";
 import { readDurable, writeDurable, isStringMap, useStorageHealth } from "@/lib/durable-ui-state";
-import { invalidateAgentKnowledgeSourceSync, type RuntimeTeamInfo } from "@/lib/agent-client";
+import { invalidateAgentKnowledgeSourceSync } from "@/lib/agent-client";
 import { draftRevision, touchDraft } from "@/lib/draft-lifecycle";
 import { draftAttachments, saveDraftAttachments } from "@/lib/draft-attachments";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
@@ -16,12 +16,9 @@ import { useSubagentStore } from "@/stores/subagent-store";
 import { useSessionsStore } from "@/stores/sessions-store";
 
 export interface GroupDraftOptions { targets: string[]; discussion: boolean; replyTo: string | null; newTopic?: boolean; requestId?: string | null; newRound?: boolean; sourceAttachments?: { requestId: string; paths: string[] } }
-export interface GroupCreationSource { sessionId: string; team: Pick<RuntimeTeamInfo, "teamId" | "description" | "members" | "roles"> & Partial<RuntimeTeamInfo>; referenceText?: string }
 export type GroupSelectionResult = { group: Group } | { error: string } | undefined;
 interface GroupState {
   groups: Group[]; currentId: string | null; current: Group | null; error: string | null; loading: boolean;
-  createFrom: GroupCreationSource | null;
-  createTemplate: TeamTemplate | null;
   drafts: Record<string, string>;
   outbox: Record<string, string>;
   requestId: (id: string, fingerprint: string) => string;
@@ -34,9 +31,7 @@ interface GroupState {
   remove: (id: string, stopWork: boolean) => Promise<void>;
   refresh: () => Promise<void>;
   select: (id: string | null, options?: { refreshIfPending?: boolean; validate?: (group: Group) => void }) => Promise<GroupSelectionResult>;
-  fromTeam: (sessionId: string, team: RuntimeTeamInfo, referenceText?: string) => void;
   setDraft: (id: string, text: string) => void;
-  clearCreationDraft: () => void;
   draftOptions: (id: string) => GroupDraftOptions;
   setDraftOptions: (id: string, options: GroupDraftOptions) => void;
 }
@@ -113,7 +108,7 @@ function restoreGroupDrafts() {
 }
 
 export const useGroupStore = create<GroupState>((set, get) => ({
-  groups: [], currentId: null, current: null, error: null, loading: false, createFrom: null, createTemplate: null, cleanupError: null,
+  groups: [], currentId: null, current: null, error: null, loading: false, cleanupError: null,
   ...restoreGroupDrafts(),
   requestId: (id, fingerprint) => {
     if (deletedGroups.has(id)) throw new Error("专家团已删除，无法继续发送");
@@ -215,7 +210,7 @@ export const useGroupStore = create<GroupState>((set, get) => ({
     const generation = ++selectionGeneration;
     const selection = id ? { id, refreshRequested: false } : undefined;
     pendingSelection = selection;
-    set({ currentId: id, ...(get().current?.id === id ? {} : { current: null }), loading: !!id, createFrom: null, createTemplate: null });
+    set({ currentId: id, ...(get().current?.id === id ? {} : { current: null }), loading: !!id });
     if (!id) return;
     try {
       const current = await groupSnapshot(id);
@@ -255,23 +250,12 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       }
     }
   },
-  fromTeam: (sessionId, team, referenceText) => {
-    const existing = get().groups.find(group => group.sourceSessionId === sessionId && group.sourceTeamId === team.teamId);
-    if (existing) { void get().select(existing.id); return; }
-    ++selectionGeneration;
-    set({ currentId: null, current: null, createTemplate: null, createFrom: { sessionId, team, referenceText } });
-  },
   setDraft: (id, text) => {
     if (deletedGroups.has(id) || (id.startsWith("options:") && deletedGroups.has(id.slice(8)))) return;
     const previous = get().drafts[id] ?? "";
     const drafts = { ...get().drafts, [id]: text };
     if (writeDurable(DRAFTS_KEY, drafts)) set({ drafts });
     if (!id.startsWith("options:") && previous !== text) touchDraft(`group:${id}`);
-  },
-  clearCreationDraft: () => {
-    const drafts = { ...get().drafts };
-    delete drafts["create:pending"];
-    if (writeDurable("echoagent.group-drafts.v1", drafts)) set({ drafts });
   },
   draftOptions: (id) => {
     const raw = get().drafts[`options:${id}`];

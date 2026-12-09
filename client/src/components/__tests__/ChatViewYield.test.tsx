@@ -100,7 +100,7 @@ vi.mock("@/lib/agent-client", async () => {
   const asyncArr = async () => [];
   for (const name of [
     "rewindExecute", "rewindPoints", "agentInit", "agentNewSession", "agentSend",
-    "agentCancel", "agentLoadSession", "agentListAllSessions", "agentListSessions", "agentListWorkspaces",
+    "agentCancel", "agentLoadSession", "agentListWorkspaces",
     "agentRenameSession", "agentSetModel", "agentSetSessionExpert", "agentAuthStatus",
     "providersList", "flattenModels", "notificationAppend", "subscribeAgentEvents",
     "commandsList", "promptHistory", "tasksList", "taskKill", "permissionList",

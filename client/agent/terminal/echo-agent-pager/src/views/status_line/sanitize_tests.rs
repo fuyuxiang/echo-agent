@@ -29,13 +29,13 @@ fn scanner_strips_escapes_and_records_link_columns() {
             "a bel-terminated link after plain text",
             "[EchoAgent] \x1b]8;;https://example.com/repo\x07repo\x1b]8;;\x07",
             "[EchoAgent] repo",
-            &[(7, 11, "https://example.com/repo")],
+            &[(12, 16, "https://example.com/repo")],
         ),
         (
             "an st-terminated link whose colour paints no columns",
             "\x1b]8;;https://echo-agent.invalid\x1b\\\x1b[32mecho.agent\x1b[0m\x1b]8;;\x1b\\",
             "\x1b[32mecho.agent\x1b[0m",
-            &[(0, 4, "https://echo-agent.invalid")],
+            &[(0, 10, "https://echo-agent.invalid")],
         ),
         (
             "two links on one line",
@@ -55,7 +55,7 @@ fn scanner_strips_escapes_and_records_link_columns() {
             "a charset escape is swallowed and takes no columns",
             "\x1b(B\x1b]8;;https://echo-agent.invalid\x07echo.agent\x1b]8;;\x07",
             "echo.agent",
-            &[(0, 4, "https://echo-agent.invalid")],
+            &[(0, 10, "https://echo-agent.invalid")],
         ),
         (
             "an erase csi never reaches the parser, the colour does",
@@ -95,7 +95,7 @@ fn link_on_the_second_line_is_measured_from_that_line() {
     // Column 4 of the second line, not column 10 of the whole text.
     assert_eq!(
         (link.line, link.col_start, link.col_end, &*link.url),
-        (1, 4, 8, "https://echo-agent.invalid")
+        (1, 4, 14, "https://echo-agent.invalid")
     );
 }
 

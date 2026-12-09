@@ -187,7 +187,8 @@ try {
       assert.equal(await page.evaluate(() => window.reviewCalls.some(call => call.command === "projects_save" && call.args.removedProjectIds?.length)), false);
 
       await page.goto(`${url}&surface=knowledge`);
-      await page.getByRole("button", { name: "组织知识", exact: true }).click();
+      await page.getByRole("button", { name: "添加", exact: true }).click();
+      await page.getByRole("menuitem", { name: "知识来源", exact: true }).click();
       const knowledgeScope = page.getByRole("combobox", { name: "组织知识范围", exact: true });
       await knowledgeScope.click();
       await page.getByRole("listbox").getByRole("option", { name: "全组织 · 全公司", exact: true }).click();

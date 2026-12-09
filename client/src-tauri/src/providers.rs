@@ -2677,26 +2677,6 @@ pub fn providers_delete_model(
 }
 
 // ---------------------------------------------------------------------------
-// Back-compat shims (deprecated). Keep the old command names registered so a
-// stale frontend build doesn't hit "unknown command" at runtime; they no-op.
-// ---------------------------------------------------------------------------
-
-/// Deprecated: use `providers_save_provider` / `providers_save_model`.
-#[tauri::command]
-pub fn providers_save(
-    _state: State<'_, crate::harness::state::HarnessState>,
-    _providers: Vec<serde_json::Value>,
-) -> Result<(), String> {
-    Err("providers_save is deprecated; use providers_save_provider / providers_save_model".into())
-}
-
-/// Deprecated: use `providers_delete_model`.
-#[tauri::command]
-pub fn providers_delete(_model_id: String) -> Result<(), String> {
-    Err("providers_delete is deprecated; use providers_delete_model".into())
-}
-
-// ---------------------------------------------------------------------------
 // Remote model discovery.
 // ---------------------------------------------------------------------------
 

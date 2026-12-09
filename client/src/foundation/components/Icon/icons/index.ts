@@ -188,7 +188,6 @@ export { WidgetToolIcon } from "./WidgetToolIcon";
 export { XCloseIcon } from "./XCloseIcon";
 export { EchoNewTaskIcon } from "./EchoNewTaskIcon";
 export { EchoAssistantNavIcon } from "./EchoAssistantNavIcon";
-export { EchoProjectNavIcon } from "./EchoProjectNavIcon";
 export { EchoExpertNavIcon } from "./EchoExpertNavIcon";
 export { EchoAutomationNavIcon } from "./EchoAutomationNavIcon";
 export { EchoMoreNavIcon } from "./EchoMoreNavIcon";

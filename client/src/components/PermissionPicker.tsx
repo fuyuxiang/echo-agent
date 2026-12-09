@@ -49,10 +49,6 @@ const MODES = [
   },
 ] as const;
 
-export function permissionModeLabel(mode: PermissionMode): string {
-  return (MODES.find(item => item.id === mode) ?? MODES[0]).label;
-}
-
 export interface ProjectDraftPermission {
   mode?: PermissionMode;
   onChange: (mode: PermissionMode) => void;

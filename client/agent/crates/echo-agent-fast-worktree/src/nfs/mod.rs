@@ -600,7 +600,7 @@ mod fallback_gate_tests {
             ..Default::default()
         };
         let mut plan = base_plan(&tmp, Some(opts));
-        plan.worktree_id = "wt name\nnewline-deadbeef".into();
+        plan.worktree_id = ".hidden".into();
         let err = try_grove_worktree(&plan).unwrap_err();
         assert!(err.to_string().contains("invalid worktree id"), "{err}");
         assert_eq!(creates.load(Ordering::SeqCst), 0);

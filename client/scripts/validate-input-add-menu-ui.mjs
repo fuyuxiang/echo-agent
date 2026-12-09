@@ -162,7 +162,6 @@ try {
         const after = await composer.boundingBox();
         assert(Math.abs(after.y - before.y) < 1 && Math.abs(after.x - before.x) < 1, `menu focus moved the workbench: ${JSON.stringify({ before, after })}`);
       };
-      assert.equal(await composer.locator(".knowledge-picker__trigger").count(), 0);
       await page.evaluate(async (withOrganization) => {
         const { useKnowledgeStore } = await import("/src/stores/knowledge-store.ts");
         useKnowledgeStore.getState().setSourceCount(1);

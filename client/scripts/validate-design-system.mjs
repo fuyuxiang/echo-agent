@@ -233,34 +233,13 @@ try {
     await page.screenshot({path:join(output,`controls-${scenario.join("-")}.png`)});
     await checkPlans(page,address(server),scenario);
     assert.deepEqual(errors,[],`${scenario}: browser errors`);
-    // Group list is rendered by the existing IPC-isolated production fixture.
     const groupUrl = `${address(groupServer)}/__ui-review?theme=${theme}&groupShell=1`;
-    await page.goto(groupUrl,{waitUntil:"networkidle"});
-    await page.getByRole("heading",{name:"专家团",exact:true}).waitFor();
-    await inspect(page,"groups",scenario,true);
-    const search=page.getByRole("textbox",{name:"搜索专家团",exact:true});await search.focus();
-    await checkTextInputFocus(search);
-    await checkSearch(page);
-    // Navigation order must not introduce CSS or alter management header metrics.
-    const before=await page.locator(".capability-page__title").evaluate(e=>getComputedStyle(e).fontSize);
-    await page.locator(".panel-navigation").getByRole("button",{name:"技能",exact:true}).click();
-    await page.getByRole("region",{name:"已安装技能",exact:true}).waitFor();
-    assert.equal(await page.locator(".panel-navigation").getByRole("button",{name:"专家团",exact:true}).count(),0);
-    await page.goto(groupUrl,{waitUntil:"networkidle"});
-    await page.getByRole("heading",{name:"专家团",exact:true}).waitFor();
-    assert.equal(await page.locator(".capability-page__title").evaluate(e=>getComputedStyle(e).fontSize),before);
-    // Use the actual available pane width, including a maximum-width sidebar.
-    await page.evaluate(()=>document.querySelector(".app").style.setProperty("--app-sidebar-width","400px"));
-    await inspect(page,"groups-sidebar-400",scenario,true);
-    await page.evaluate(()=>document.querySelector(".app").style.setProperty("--app-sidebar-width","264px"));
-    await page.getByRole("button",{name:"创建专家团",exact:true}).click();
-    await page.getByRole("textbox",{name:"专家团名称",exact:true}).fill("长中文项目名称与复杂工作目录的协作交付验证专家团");
-    await page.getByText("设置协作目标",{exact:true}).click();
-    await page.getByRole("textbox",{name:"协作目标",exact:true}).fill("核对长中文标题、长错误说明和深层目录，持续保留工作记录并形成可验收的交付结果。");
-    await page.getByRole("checkbox",{name:/代码专家/}).check();
-    await inspect(page,"groups-create",scenario,true);
-    await page.getByRole("button",{name:"创建并进入专家团",exact:true}).click();
-    const composer=page.locator(".echo-composer__input");await composer.waitFor();
+    await page.goto(groupUrl, { waitUntil: "networkidle" });
+    const composer = page.locator(".echo-composer__input");
+    await composer.waitFor();
+    await page.evaluate(() => document.querySelector(".app").style.setProperty("--app-sidebar-width", "400px"));
+    await inspect(page, "groups-sidebar-400", scenario, true);
+    await page.evaluate(() => document.querySelector(".app").style.setProperty("--app-sidebar-width", "264px"));
     await composer.fill("请检查 /review/一个很长的中文目录/项目资料与历史版本/交付说明/需求与验收标准.md，并整理错误恢复步骤。");
     await page.getByRole("button",{name:"发送",exact:true}).click();
     await page.evaluate(()=>window.groupReview.complete());

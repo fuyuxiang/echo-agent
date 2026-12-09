@@ -119,9 +119,7 @@ export function groupStatus(group: Group): string {
 }
 
 export interface TeamTemplate { coordinatorName?: string | null; coordinatorRole?: string | null; defaultModelId?: string | null; id: string; name: string; description: string; source: string; members: { name: string; role: string; modelId?: string }[] }
-export const groupTemplates = () => invoke<TeamTemplate[]>("group_team_templates");
 export const groupSaveTeam = (groupId: string, name: string) => invoke<TeamTemplate>("group_team_save", { groupId, name });
-export const groupDeleteTeam = (templateId: string) => invoke<void>("group_team_delete", { templateId });
 export const groupMemberChange = (groupId: string, action: "add" | "remove" | "refresh" | "clear_memory", memberId?: string, expert?: string) => invoke<void>("group_member_change", { groupId, action, memberId: memberId ?? null, expert: expert ?? null });
 export const groupDecision = (groupId: string, text: string, messageId: string, decisionId?: string) => invoke<void>("group_decision", { groupId, text, messageId, decisionId: decisionId ?? null });
 

@@ -7,7 +7,7 @@ import { ThemeProvider, initializeTheme, useTheme } from "../../src/components/T
 import { ImportSkillModal } from "../../src/components/experts-panel/skills/ImportSkillModal";
 import { McpConfigEditor } from "../../src/components/experts-panel/connectors/McpConfigEditor";
 import { RefPickerDialog } from "../../src/components/project-picker";
-import { KnowledgePicker } from "../../src/components/KnowledgePicker";
+import { InputAddMenu } from "../../src/components/InputAddMenu";
 import { AgentSettingsPanel } from "../../src/components/SettingsSections";
 import { ProjectDetailView } from "../../src/components/ProjectDetailView";
 import { useKnowledgeStore } from "../../src/stores/knowledge-store";
@@ -98,7 +98,7 @@ function Review() {
   if (surface === "references") return referenceOpen ? <RefPickerDialog title={query.get("kind") ?? "专家"} options={references} selected={[references[0]]} onCancel={() => setReferenceOpen(false)} onConfirm={() => setReferenceOpen(false)} /> : null;
   if (surface === "project") return <ProjectDetailView project={query.get("state") === "unavailable" ? { ...project, defaultModelId: "review/removed" } : project} picker={{ options: { experts: references, skills: references, connectors: references }, loading: false, error: null }} models={[{ id: "review/available", label: "团队工作模型", providerId: "review" }]} onBack={() => {}} />;
   return <main className="app"><section className="panel-section" style={{ padding: 24, height: "100%", overflow: "auto", background: "var(--echo-surface-canvas)" }}>
-    {surface === "knowledge" ? <KnowledgePicker /> : surface === "connector" ? <McpConfigEditor onBack={() => {}} /> : <AgentSettingsPanel />}
+    {surface === "knowledge" ? <div style={{ marginTop: 340 }}><InputAddMenu onPickFiles={() => {}} knowledge={{}} /></div> : surface === "connector" ? <McpConfigEditor onBack={() => {}} /> : <AgentSettingsPanel />}
   </section></main>;
 }
 createRoot(document.getElementById("root")!).render(<ThemeProvider><Suspense fallback={<div role="status">正在准备验收工作区</div>}><Review /></Suspense></ThemeProvider>);

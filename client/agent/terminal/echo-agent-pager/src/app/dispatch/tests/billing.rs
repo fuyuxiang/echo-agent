@@ -119,7 +119,6 @@ fn credit_limit_retry_preserves_image_submission_state() {
 fn is_max_tier_positive_match() {
     assert!(is_max_tier(Some("echoagent_heavy")));
     assert!(is_max_tier(Some("EchoAgent Heavy")));
-    assert!(is_max_tier(Some("SUPERECHO_AGENT_HEAVY")));
 }
 
 #[test]
@@ -127,15 +126,16 @@ fn is_max_tier_non_max_and_unknown() {
     assert!(!is_max_tier(Some("echoagent")));
     assert!(!is_max_tier(Some("premium")));
     assert!(!is_max_tier(Some("free")));
+    assert!(!is_max_tier(Some("SUPERECHO_AGENT_HEAVY")));
     // Unknown defaults to non-max → Q&A shown.
     assert!(!is_max_tier(None));
 }
 
 #[test]
-fn is_max_tier_handles_mixed_case_and_whitespace() {
+fn is_max_tier_handles_mixed_case_and_space_separator() {
     assert!(is_max_tier(Some("EchoAgent_Heavy")));
     assert!(is_max_tier(Some("echoagent heavy")));
-    assert!(is_max_tier(Some("SUPERECHO_AGENT HEAVY")));
+    assert!(is_max_tier(Some("eChOaGeNt HEAVY")));
 }
 
 #[test]

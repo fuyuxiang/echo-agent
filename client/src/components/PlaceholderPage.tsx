@@ -100,7 +100,6 @@ interface PlaceholderPageProps {
   onClientSlashCommand?: (invocation: SlashCommandInvocation) => boolean | void | Promise<boolean | void>;
   onRenameSession?: (sessionId: string, title: string, cwd?: string) => Promise<void>;
   onArchiveSession?: (sessionId: string, archived: boolean, cwd?: string) => Promise<void>;
-  onDeleteSession?: (sessionId: string, cwd?: string) => Promise<void>;
   /** Native automation lifecycle refresh token. */
   automationRefreshSignal?: number;
   automationNavigation?: AutomationNavigation;
@@ -140,7 +139,6 @@ export function PlaceholderPage({
   onClientSlashCommand,
   onRenameSession,
   onArchiveSession,
-  onDeleteSession,
   automationRefreshSignal,
   automationNavigation,
   onOpenAutomationSettings,
@@ -171,7 +169,6 @@ export function PlaceholderPage({
           onOpenProjectWorkItemSession={onOpenProjectWorkItemSession}
           onRenameSession={onRenameSession}
           onArchiveSession={onArchiveSession}
-          onDeleteSession={onDeleteSession}
           onOpenAutomation={() => onNavigate?.("自动化")}
         />
       </DeferredPanel>

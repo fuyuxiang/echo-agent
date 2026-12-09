@@ -68,7 +68,7 @@ describe("专家团状态与路由", () => {
     expect(useGroupStore.getState().groups[0].id).toBe("previous");
     expect(useGroupStore.getState().error).toContain("有效数据");
   });
-  beforeEach(() => { vi.resetAllMocks(); useGroupStore.setState({ groups: [], current: null, currentId: null, error: null, createFrom: null, createTemplate: null, drafts: {}, outbox: {} }); });
+  beforeEach(() => { vi.resetAllMocks(); useGroupStore.setState({ groups: [], current: null, currentId: null, error: null, drafts: {}, outbox: {} }); });
   it("流式快照沿用未变化的历史消息，避免重复渲染正文", async () => {
     const first = {...group("a"), messages: [{id:"m",seq:1,text:"已完成的历史消息",attachments:[],toolCalls:[],memberId:null,kind:"user",createdAt:0,workId:null,replyTo:null}] as Group["messages"]};
     vi.mocked(groupSnapshot).mockResolvedValueOnce(first).mockResolvedValueOnce(structuredClone(first));
@@ -119,15 +119,6 @@ describe("专家团状态与路由", () => {
     expect(useGroupStore.getState().current?.name).toBe("a"); expect(useGroupStore.getState().error).toContain("暂时离线");
   });
   it("目录刷新不会把用户带离当前专家团", async () => { useGroupStore.setState({ currentId: "a", current: group("a") }); vi.mocked(groupList).mockResolvedValue([group("b")]); await useGroupStore.getState().refresh(); expect(useGroupStore.getState().currentId).toBe("a"); });
-  it("同名的不同来源团队不会串群", () => { const existing = { ...group("a"), sourceSessionId: "source-a", sourceTeamId: "交付组" }; useGroupStore.setState({ groups: [existing] }); useGroupStore.getState().fromTeam("source-b", { teamId: "交付组", members: ["专家"], createdAt: 0 }); expect(useGroupStore.getState().createFrom?.sessionId).toBe("source-b"); });
-  it("来源编组已有归档专家团时打开原记录，不创建重复专家团", async () => {
-    const existing={...group("archived-linked"),sourceSessionId:"source",sourceTeamId:"交付组",archived:true};
-    useGroupStore.setState({groups:[existing],createFrom:null});
-    vi.mocked(groupSnapshot).mockResolvedValue(existing);
-    useGroupStore.getState().fromTeam("source",{teamId:"交付组",members:[],createdAt:0});
-    expect(useGroupStore.getState().createFrom).toBeNull();
-    expect(useGroupStore.getState().currentId).toBe(existing.id);
-  });
   it("状态不能把等待确认的执行误报为完成", () => { const g = group("a"); g.works = [{ id: "w", status: "uncertain" }] as Group["works"]; expect(groupStatus(g)).toBe("需要检查"); });
   it("成员提及支持中文和前缀重名，忽略代码、邮箱和文件", () => {
     const members = [{ id: "a", name: "代码", expert: "代码" }, { id: "b", name: "代码 专家", expert: "代码 专家" }, { id: "c", name: "分析师", expert: "分析师" }] as GroupMember[];

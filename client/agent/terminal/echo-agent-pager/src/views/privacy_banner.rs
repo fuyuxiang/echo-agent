@@ -9,7 +9,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 
-/// Shares its row with the buttons.
+/// Shares its first row with the buttons when the full title fits beside them.
 const PRIVACY_BANNER_TITLE: &str = "Help improve EchoAgent";
 
 const PRIVACY_BANNER_DESC: &str = "Off by default. Opt-in to allow EchoAgent to retain coding \
@@ -50,10 +50,8 @@ const PRIVACY_BANNER_LEGAL_VARIANTS: [&[LegalSegment]; 3] = [
 const OPT_OUT_LABEL: &str = "[Opt out]";
 const OPT_IN_LABEL: &str = "[Opt in]";
 
-/// Title + legal.
-const CHROME_ROWS: u16 = 2;
-
-pub(crate) const MIN_HEIGHT: u16 = CHROME_ROWS + 1;
+/// One row each for the title, body and legal links at the usual widths.
+pub(crate) const MIN_HEIGHT: u16 = 3;
 
 /// Caps banner growth on narrow terminals; overflow is elided with `…` so
 /// the disclosure never looks complete when it isn't.
@@ -104,20 +102,25 @@ fn title_width(area_width: u16) -> u16 {
     }
 }
 
-fn wrap_to(width: usize) -> Vec<std::borrow::Cow<'static, str>> {
+fn wrap_to(text: &'static str, width: u16) -> Vec<std::borrow::Cow<'static, str>> {
     if width == 0 {
         return vec![];
     }
-    let opts = textwrap::Options::new(width).wrap_algorithm(textwrap::WrapAlgorithm::FirstFit);
-    textwrap::wrap(PRIVACY_BANNER_DESC, opts)
+    let opts = textwrap::Options::new(usize::from(width))
+        .wrap_algorithm(textwrap::WrapAlgorithm::FirstFit);
+    textwrap::wrap(text, opts)
+}
+
+fn title_lines(area_width: u16) -> Vec<std::borrow::Cow<'static, str>> {
+    wrap_to(PRIVACY_BANNER_TITLE, title_width(area_width))
 }
 
 fn body_lines(area_width: u16) -> Vec<std::borrow::Cow<'static, str>> {
-    let column = wrap_to(title_width(area_width) as usize);
+    let column = wrap_to(PRIVACY_BANNER_DESC, title_width(area_width));
     let mut lines = if column.len() <= PREFERRED_BODY_ROWS {
         column
     } else {
-        let full = wrap_to(area_width as usize);
+        let full = wrap_to(PRIVACY_BANNER_DESC, area_width);
         if full.len() < column.len() {
             full
         } else {
@@ -138,10 +141,10 @@ fn body_lines(area_width: u16) -> Vec<std::borrow::Cow<'static, str>> {
     lines
 }
 
-/// Rows needed at `width` — the body wraps, so both slot owners must size
+/// Rows needed at `width` — the title and body wrap, so both slot owners must size
 /// from this rather than a constant.
 pub(crate) fn height(width: u16) -> u16 {
-    CHROME_ROWS + (body_lines(width).len() as u16).max(1)
+    (title_lines(width).len() as u16).max(1) + (body_lines(width).len() as u16).max(1) + 1
 }
 
 /// Needs `area.height >= MIN_HEIGHT`; give it [`height`] rows for the full
@@ -155,22 +158,31 @@ pub(crate) fn render(
     if area.height < MIN_HEIGHT || area.width == 0 {
         return PrivacyBannerRects::none();
     }
+    let title = title_lines(area.width);
+    let title_rows = title.len() as u16;
+    if area.height <= title_rows + 1 {
+        return PrivacyBannerRects::none();
+    }
 
     let hovered = |r: Rect| {
         mouse_pos.is_some_and(|(mx, my)| r.contains(ratatui::layout::Position::new(mx, my)))
     };
 
     // Figma node 8698:3806.
-    buf.set_stringn(
-        area.x,
-        area.y,
-        PRIVACY_BANNER_TITLE,
-        title_width(area.width) as usize,
-        Style::default().fg(theme.text_primary),
+    let title_style = Style::default().fg(theme.text_primary);
+    Paragraph::new(
+        title
+            .into_iter()
+            .map(|line| Line::styled(line, title_style))
+            .collect::<Vec<_>>(),
+    )
+    .render(
+        Rect::new(area.x, area.y, title_width(area.width), title_rows),
+        buf,
     );
 
     let body_style = Style::default().fg(theme.gray_bright);
-    let body_rows = area.height - CHROME_ROWS;
+    let body_rows = area.height - title_rows - 1;
     let body: Vec<Line> = body_lines(area.width)
         .into_iter()
         .take(body_rows as usize)
@@ -179,7 +191,7 @@ pub(crate) fn render(
     Paragraph::new(body).render(
         Rect {
             x: area.x,
-            y: area.y + 1,
+            y: area.y + title_rows,
             width: area.width,
             height: body_rows,
         },
@@ -335,11 +347,17 @@ mod tests {
         for width in [200, 117, 110, 100, 80, 72, 60, 45, 40, 36, 30, 24, 18] {
             let rows = rows(width);
             assert_eq!(rows.len(), height(width) as usize);
-            assert!(
-                rows[0].starts_with(PRIVACY_BANNER_TITLE),
-                "width {width}: title must never be clipped, got {:?}",
-                rows[0]
-            );
+            let title_rows = if width < PRIVACY_BANNER_TITLE.len() as u16 {
+                assert_eq!(rows[..2], ["Help improve", "EchoAgent"]);
+                2
+            } else {
+                assert!(
+                    rows[0].starts_with(PRIVACY_BANNER_TITLE),
+                    "width {width}: title must never be clipped, got {:?}",
+                    rows[0]
+                );
+                1
+            };
             let legal = rows.last().expect("legal row");
             assert!(
                 PRIVACY_BANNER_LEGAL_VARIANTS
@@ -348,7 +366,9 @@ mod tests {
                 "width {width}: legal line must survive whole, got {legal:?}"
             );
             assert!(
-                rows[1..rows.len() - 1].iter().all(|r| !r.is_empty()),
+                rows[title_rows..rows.len() - 1]
+                    .iter()
+                    .all(|r| !r.is_empty()),
                 "width {width}: body rows must not be blank: {rows:?}"
             );
         }

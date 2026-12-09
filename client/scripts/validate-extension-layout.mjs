@@ -9,12 +9,12 @@ const pages = [
 ];
 
 /** Production React/CSS with isolated IPC: alignment, scaling, scrolling and real controls. */
-export async function validateExtensionLayouts(page, output) {
+export async function validateExtensionLayouts(page, base, output) {
   let layouts = 0;
   const open = async (spec, state, theme = 'light', shell = false) => {
     const query = new URLSearchParams({ surface: 'capabilities', label: spec.route, theme, extensionState: state });
     if (shell) query.set('extensionShell', '1');
-    await page.goto(`http://127.0.0.1:1439/__ui-review?${query}`);
+    await page.goto(`${base}?${query}`);
     await page.locator('.capability-page__header,.capability-toolbar-slot .capability-page__controls').first().waitFor();
     if (spec.name === 'plugins') await page.getByRole('heading', { name: spec.title, exact: true }).waitFor();
     else assert.equal(await page.locator('.capability-page__header h2').count(), 0, 'Catalog tabs do not repeat a page heading');
