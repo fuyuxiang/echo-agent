@@ -467,9 +467,9 @@ jobs:
   runtime-libraries-macos:
     name: Runtime libraries / macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    # Building both Cargo workspaces in the host job exceeded its budget on
-    # cold Intel runners. Keep the complete library suites in their own job.
+    timeout-minutes: ${{ matrix.timeout }}
+    # On slower Intel runners the complete suite, including the final sampler
+    # harness build, can exceed the default macOS job budget.
     env:
       NATIVE_TEST_OUTPUT: ci-artifacts/native-tests
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -480,8 +480,10 @@ jobs:
         include:
           - os: macos-15-intel
             arch: x64
+            timeout: 150
           - os: macos-15
             arch: arm64
+            timeout: 90
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
