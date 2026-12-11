@@ -1,6 +1,5 @@
 import { listen as listenDesktopEvent } from "@tauri-apps/api/event";
 import { AssistantWelcome } from "@/components/AssistantWelcome";
-import { AssistantControls } from "@/components/AssistantControls";
 import { assistantOpen, assistantPreferences, assistantSessionScope, type AssistantPreferences, type AssistantSessionScope } from "@/lib/assistant-client";
 import { readDurable, writeDurable } from "@/lib/durable-ui-state";
 import { bindTeamProjectSession, canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, teamProjectRequest, type OpenTeamExecution, type TeamProjectSnapshot, type StartTeamWork } from "@/lib/team-project-client";
@@ -3757,15 +3756,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                     {scopeError && <div className="conversation-continuation-feedback" role="status">
                       <span>{scopeError}</span><button type="button" onClick={() => setAssistantScopeRevision(revision => revision + 1)}>重新确认范围</button>
                     </div>}
-                    {viewingAssistant && assistantScope && (
-                      <AssistantControls key={currentSessionId} sessionId={currentSessionId} refresh={taskRefreshSignal}
-                        localOnly={assistantScope.localOnly}
-                        historyOnly={assistantScope.historyOnly}
-                        canSwitch={assistantScope.weixinConnected}
-                        onSwitch={() => { void openAssistant(assistantScope.historyOnly || !assistantScope.localOnly); }}
-                        onSettings={() => openSettings("assistant")}
-                        onOpenTask={id => { void handleSelectSession(id); }} />
-                    )}
                     {(legacySessions.has(currentSessionId) || /^代码开发[：:]/.test(currentEntry?.title ?? "")) && (
                       <div className="conversation-continuation-feedback" role="note">
                         <span>此会话来自已下线的代码工作台。你可以查看会话记录、原工作目录和已归档的草稿。</span>

@@ -176,7 +176,7 @@ async function resolveArtifactPaths(sessionId: string, items: TaskArtifact[]): P
 }
 
 export interface DurableSessionExport {
-  receipt: DocumentExportReceipt;
+  receipt: Omit<DocumentExportReceipt, "format"> & { format: string };
   title: string;
   createdAt: number;
 }

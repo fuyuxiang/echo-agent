@@ -735,7 +735,7 @@ export function ChatView({
     load();
     window.addEventListener(ARTIFACT_CATALOG_EVENT, load);
     return () => { active = false; window.removeEventListener(ARTIFACT_CATALOG_EVENT, load); };
-  }, [sessionId, modelLoading, onToast]);
+  }, [sessionId, modelLoading, streaming, onToast]);
   const artifacts = useMemo(() => {
     const registered = exportArtifacts?.sessionId === sessionId ? exportArtifacts.items : [];
     const justExported = previewRequest?.sessionId === sessionId && previewRequest.artifact?.verifiedOutput ? [previewRequest.artifact] : [];

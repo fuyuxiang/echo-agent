@@ -97,7 +97,6 @@ struct Watch {
 #[serde(rename_all = "camelCase", default)]
 struct Store {
     preferences: Preferences,
-    desktop_shared: bool,
     conversations: Vec<Conversation>,
     activity: Vec<Activity>,
     watches: Vec<Watch>,
@@ -319,10 +318,7 @@ pub(crate) async fn assistant_open(
     app: AppHandle,
     local_only: Option<bool>,
 ) -> Result<AssistantSessionView, String> {
-    let prefer_shared = match local_only {
-        Some(local) => !local,
-        None => read_store()?.desktop_shared,
-    };
+    let prefer_shared = local_only != Some(true);
     let connected = if local_only == Some(false) {
         Some(crate::weixin::assistant_audience()?.ok_or("请先在设置中绑定微信")?)
     } else {
@@ -333,12 +329,6 @@ pub(crate) async fn assistant_open(
         .filter(|_| prefer_shared)
         .unwrap_or("local");
     let session = open(&app, audience).await?;
-    if local_only.is_some() {
-        update(|store| {
-            store.desktop_shared = prefer_shared;
-            Ok(())
-        })?;
-    }
     Ok(AssistantSessionView {
         session,
         scope: AssistantSessionScope {
@@ -520,6 +510,8 @@ fn collect_files(app: &AppHandle, session_id: &str) -> Result<Vec<OwnedFile>, St
             size: entry.receipt.byte_size,
         });
     }
+    let mut seen = std::collections::HashSet::new();
+    owned.retain(|entry| seen.insert(file_id(&entry.delivery)));
     Ok(owned)
 }
 
@@ -1001,7 +993,7 @@ pub(crate) async fn resolve_action(
             | ActionProgress::Sending { process, .. }
                 if process == action_process_id() =>
             {
-                return Err("助理正在处理此操作，请查看任务和活动记录".into());
+                return Err("正在处理此操作，请查看原任务".into());
             }
             ActionProgress::Applying { .. } | ActionProgress::Sending { .. } if approve => {
                 return Err("上次执行的结果待核验，请先打开任务查看".into());
@@ -1523,7 +1515,7 @@ async fn dispatch(
         });
     }
     Ok(format!(
-        "已受理任务 #{target} 的提交请求，可在活动中查看回执"
+        "已受理任务 #{target} 的提交请求，请在原任务查看执行结果"
     ))
 }
 
@@ -1540,13 +1532,13 @@ pub(crate) fn tools() -> Vec<Value> {
             "query": {"type":"string"}, "target": {"type":"string"}, "status": {"type":"string"},
             "workspaces": {"type":"boolean"}, "watches": {"type":"boolean"}, "schedules":{"type":"boolean"}, "archived":{"type":"boolean"}, "memories":{"type":"boolean"}, "projects":{"type":"boolean"}
         }), &[]),
-        schema("assistant_task_action", "Propose a user-requested task operation. Tell the user where to review and confirm it using the tool receipt. Never claim an operation is done before confirmation.", json!({
+        schema("assistant_task_action", "Perform a user-requested task operation using the session permission mode. Report only the actual tool receipt; do not ask for a second confirmation.", json!({
             "kind":{"enum":["new","continue","stop","pause","rename","archive","pin","watch","unwatch","schedule","unschedule","restore","linkProject","remember","forget"]},
             "target":{"type":"string"}, "cwd":{"type":"string"}, "text":{"type":"string"}, "title":{"type":"string"},
             "pinned":{"type":"boolean"}, "recurring":{"type":"boolean"}, "time":{"type":"string"}, "scheduleId":{"type":"string"}, "projectId":{"type":"string"}, "key":{"type":"string"}, "value":{"type":"string"}
         }), &["kind"]),
         schema("assistant_files", "List deliverable files in this conversation or an authorized task. Use returned file IDs for delivery.", json!({"target":{"type":"string"}}), &[]),
-        schema("assistant_file_action", "Propose sending the user-selected deliverable to the bound Weixin chat. Only send the requested files. Files produced during an incoming Weixin request will already be queued on completion.", json!({
+        schema("assistant_file_action", "Send the user-selected deliverable to the bound Weixin chat using the session permission mode. Only send the requested files. Files produced during an incoming Weixin request will already be queued on completion.", json!({
             "target":{"type":"string"}, "fileId":{"type":"string"}
         }), &["target","fileId"]),
         schema("assistant_audio", "Generate a downloadable speech audio file from text using the current desktop's installed voice. Use for an explicit request for an audio file.", json!({
@@ -1598,36 +1590,14 @@ pub(crate) async fn call_tool(
             }
             let (title, detail) = action_details(app, &scope, &action).await?;
             let proposal = propose(&scope, action, title, detail)?;
-            if scope.audience != "local" {
-                let confirmation = format!(
-                    "{}\n{}\n\n发送“确认助理 {}”执行，或发送“拒绝助理 {}”取消。",
-                    proposal.title, proposal.detail, proposal.id, proposal.id
-                );
-                if crate::weixin::present_assistant_action(
-                    &scope.audience,
-                    &proposal.id,
-                    session_id,
-                    &confirmation,
-                )
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, "assistant confirmation remains available on desktop");
-                    false
-                }) {
-                    update(|store| {
-                        if let Some(saved) = store.actions.iter_mut().find(|item| {
-                            item.session_id == proposal.session_id && item.id == proposal.id
-                        }) {
-                            saved.weixin_presented = true;
-                        }
-                        Ok(())
-                    })?;
-                    return Ok(json!({"status":"待确认","message":"请查阅微信中的助理确认消息"}));
-                }
-                return Ok(json!({"status":"待确认","message":"完整操作请在桌面助理中审阅并确认"}));
+            // Runtime already gates use_tool/MCPTool through the ordinary
+            // session permission policy before reaching this service. Keep the
+            // durable checkpoint/deduplication, without a second UI approval.
+            if !has_live_prompt(session_id) {
+                return Err("当前回合已结束，操作未执行".into());
             }
-            Ok(json!({"status": "待确认", "detail": proposal.detail,
-                "message": "请在桌面助理的操作确认区处理"}))
+            let message = resolve_action(app, Some(session_id), None, &proposal.id, true).await?;
+            Ok(json!({"message": message}))
         }
         "assistant_audio" => {
             let title = input(args, "title", 100)?;
@@ -2513,13 +2483,35 @@ fn merge_parts(cwd: &Path, session_id: &str, paths: &[String]) -> Result<OwnedFi
 }
 
 fn save_file(file: OwnedFile) -> Result<(), String> {
-    update(|store| {
-        if store.files.len() >= 256 {
-            store.files.remove(0);
+    let receipt = crate::document_export::DocumentExportReceipt {
+        path: file.delivery.path.clone(),
+        format: Path::new(&file.delivery.name)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("file")
+            .to_ascii_lowercase(),
+        byte_size: file.size,
+        sha256: file.delivery.sha256.ok_or("成果缺少内容校验记录")?,
+        editable_source_warning: None,
+    };
+    crate::session_artifacts::record(&file.session_id, receipt, &file.delivery.name)
+}
+
+// Older assistant-generated audio and recovered files used a separate list.
+// Move their receipts through the owning catalog before the ordinary session
+// panel reads them; retain the legacy data and any newer catalog receipt.
+pub(crate) fn migrate_session_files(session_id: &str) -> Result<(), String> {
+    for file in read_store()?
+        .files
+        .into_iter()
+        .rev()
+        .filter(|file| file.session_id == session_id)
+    {
+        if !crate::session_artifacts::has_export_path(session_id, Path::new(&file.delivery.path))? {
+            save_file(file)?;
         }
-        store.files.push(file);
-        Ok(())
-    })
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

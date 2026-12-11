@@ -93,31 +93,3 @@
 }
 .assistant-settings__hours input { width: 100%; }
 .assistant-settings .settings-group__footer { padding-inline: 0; }
-.assistant-controls__toolbar {
-  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-}
-.assistant-controls {
-  width: min(100%, 808px);
-  margin: 6px auto 0;
-  padding: 0 clamp(12px, 3vw, 24px);
-  display: grid;
-  gap: 8px;
-}
-.assistant-controls__scope {
-  margin-inline-end: auto;
-  color: var(--echo-text-medium);
-  font-size: var(--echo-caption-size);
-}
-.assistant-controls__files,
-.assistant-controls__activity {
-  padding: 10px 12px;
-  border: 1px solid var(--echo-border-default);
-  border-radius: var(--echo-radius-lg);
-  background: var(--echo-surface-content);
-}
-.assistant-controls__item {
-  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-  border-bottom: 1px solid var(--echo-border-default); padding: 6px 0; overflow-wrap: anywhere;
-}
-.assistant-controls__item > :first-child { flex: 1; min-width: 0; }
-.assistant-controls__activity { max-height: 200px; overflow: auto; }

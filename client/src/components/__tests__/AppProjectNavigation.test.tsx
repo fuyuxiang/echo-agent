@@ -120,16 +120,37 @@ it("从任务历史还原助理范围，失效的共享会话保留浏览入口"
     }
     if (command === "assistant_preferences") return { name: "我的助理", configured: true };
     if (command === "assistant_open") return { ...local, localOnly: true, historyOnly: false, weixinConnected: true };
-    if (command === "assistant_actions" || command === "assistant_files") return [];
     return invokeOther?.(command, args) ?? null;
   });
   await start();
   fireEvent.click(screen.getByRole("button", { name: "从侧栏打开项目会话" }));
-  expect(await screen.findByText("历史记录")).toBeVisible();
+  await screen.findByText("已进入会话");
   expect(screen.getByTestId("composer-state")).toHaveTextContent("只读");
-  fireEvent.click(screen.getByRole("button", { name: "打开仅桌面对话" }));
-  expect(await screen.findByText("仅桌面")).toBeVisible();
-  expect(invoke).toHaveBeenCalledWith("assistant_open", { localOnly: true });
+  fireEvent.click(screen.getByRole("button", { name: "打开我的助理" }));
+  await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe(local.sessionId));
+  expect(screen.getByTestId("composer-state")).toHaveTextContent("可编辑");
+  expect(invoke).toHaveBeenCalledWith("assistant_open", { localOnly: undefined });
+});
+
+it.each([false, true])("Echo 连接微信=%s 时沿用会话界面，不轮询专属操作和成果", async connected => {
+  const session = { sessionId: "assistant-chat", cwd: "/workspace/Assistant/current", title: "我的助理", currentModelId: "model-a" };
+  const scope = { localOnly: !connected, historyOnly: false, weixinConnected: connected };
+  vi.mocked(sessionCatalog).mockResolvedValue([session] as never);
+  const invokeOther = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "assistant_session_scope") return scope;
+    if (command === "assistant_open") return { ...session, ...scope };
+    if (command === "assistant_preferences") return { ...defaultAssistantPreferences, configured: true };
+    return invokeOther?.(command, args) ?? null;
+  });
+  await start();
+  fireEvent.click(screen.getByRole("button", { name: "打开我的助理" }));
+  await screen.findByText("已进入会话");
+  expect(screen.getByTestId("composer-state")).toHaveTextContent("可编辑");
+  expect(screen.queryByText(/仅桌面|微信共用|文件与交付物|活动记录|助理设置|重组微信文件分卷/)).toBeNull();
+  expect(screen.queryByRole("region", { name: "待确认的助理操作" })).toBeNull();
+  expect(vi.mocked(invoke).mock.calls.some(([command]) =>
+    ["assistant_actions", "assistant_files", "assistant_activity"].includes(String(command)))).toBe(false);
 });
 
 it.each(["返回会话", "保存并进入会话"])("首次使用从欢迎页进入设置，点击「%s」后进入同一会话", async action => {
@@ -145,7 +166,6 @@ it.each(["返回会话", "保存并进入会话"])("首次使用从欢迎页进�
       const { preferences } = args as { preferences: AssistantPreferences };
       return { ...preferences, configured: true };
     }
-    if (command === "assistant_actions" || command === "assistant_files") return [];
     return invokeOther?.(command, args) ?? null;
   });
 

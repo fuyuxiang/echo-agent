@@ -314,6 +314,9 @@ pub fn session_exports_list(
     session_id: String,
 ) -> Result<Vec<SessionExport>, String> {
     crate::harness::commands::trusted_session_history_cwd(&state, &session_id, None)?;
+    if crate::assistant::is_assistant_session(&session_id) {
+        crate::assistant::migrate_session_files(&session_id)?;
+    }
     let _guard = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
     let home = crate::paths::echo_agent_home_dir();
     Ok(published_entries(

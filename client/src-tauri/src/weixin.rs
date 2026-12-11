@@ -2177,7 +2177,7 @@ pub(crate) fn init(app: &AppHandle) {
                             ));
                         }
                         Ok(count) if count > 1 => body.push_str(&format!(
-                            "\n附件已分卷排队：{}。下载全部分卷和清单后，在桌面助理重组原件。",
+                            "\n附件已分卷排队：{}。请下载全部分卷和清单；原件可在桌面会话的成果中打开。",
                             file.name
                         )),
                         Ok(_) => body.push_str(&format!("\n附件已排队：{}", file.name)),
@@ -3745,26 +3745,6 @@ pub(crate) async fn notify_assistant(
         .get_or_init(tokio::sync::Notify::new)
         .notify_one();
     Ok(())
-}
-
-pub(crate) async fn present_assistant_action(
-    audience: &str,
-    id: &str,
-    session_id: &str,
-    text: &str,
-) -> Result<bool, String> {
-    // One complete message keeps the operation and its confirmation code together.
-    if text.chars().count() > MAX_REPLY_CHARS - 80 {
-        return Ok(false);
-    }
-    notify_assistant(
-        audience,
-        &format!("action:{session_id}:{id}"),
-        Some(session_id),
-        text,
-    )
-    .await?;
-    Ok(true)
 }
 
 pub(crate) fn attach_assistant_file(

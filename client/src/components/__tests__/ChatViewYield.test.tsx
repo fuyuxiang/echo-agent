@@ -1709,6 +1709,20 @@ describe("session workbench entry paths", () => {
     expect(screen.getByText("先核对当前任务，再生成交付文档")).toBeVisible();
     expect(screen.getByRole("group",{name:"计划审批"})).toBeVisible();
   });
+  it("回合结束后将生成音频加载到会话的统一成果菜单", async () => {
+    setStore({ sessionId: "assistant-audio-result", streaming: true });
+    const view = render(<ThemeProvider><ChatView {...baseProps} cwd="/bound" /></ThemeProvider>);
+    artifactMocks.load.mockClear();
+    artifactMocks.load.mockResolvedValue([{
+      id: "audio-result", path: "/bound/语音回复.wav", kind: "document_export", title: "语音回复 · WAV",
+      toolCallId: `document-export:${"a".repeat(64)}`, status: "completed", verifiedOutput: true,
+    }]);
+    setStore({ streaming: false });
+    view.rerender(<ThemeProvider><ChatView {...baseProps} cwd="/bound" /></ThemeProvider>);
+    await waitFor(() => expect(artifactMocks.load).toHaveBeenCalledWith("assistant-audio-result"));
+    const menu = await openConversationArtifacts();
+    expect(menu.getByRole("menuitem", { name: "语音回复.wav" })).toBeVisible();
+  });
   it("会话成果可独立打开，预览后关闭再打开不影响文件列表", async () => {
     setStore({ sessionId: "standalone-result-review" });
     artifactMocks.load.mockResolvedValue(["report.md","second.txt","third.txt","fourth.txt"].map(name=>({id:name,path:`/bound/${name}`,kind:"file",title:name,toolCallId:"",status:"completed" as const})));
