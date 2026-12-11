@@ -205,7 +205,6 @@
 .session-workspace-directory__heading button { flex:none; border:0; background:transparent; min-height:28px; }
 .session-workspace-directory__path { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--echo-caption-size); color:var(--echo-text-medium); user-select:text; }
 .session-workspace-directory__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; }
-.workspace-picker__hint { padding: 0 12px 8px; max-width: 300px; font-size: var(--echo-caption-compact-size); color: var(--echo-text-medium); line-height: 1.5; overflow-wrap: anywhere; }
 
 /* Paused/stopped feedback is part of the turn for every tool mode. */
 .chatview .session-turn-feedback { margin:12px 0 0; padding:6px 0; border:0; border-radius:0; background:transparent; color:var(--echo-text-medium); font-size:var(--echo-ui-text-size); flex-wrap:wrap; }

@@ -125,7 +125,9 @@ export function useAnchoredFloating(
     if (preferredPlacement === "right") {
       const boundaryRight = rightBoundaryRef?.current?.getBoundingClientRect().right ?? rect.right;
       const left = Math.max(viewportMargin, Math.max(rect.right, boundaryRight) + rightOffset);
-      const top = Math.max(viewportMargin, left < rect.right ? rect.bottom + offset : rect.top);
+      const renderedHeight = Math.min(measuredHeight, viewportHeight - viewportMargin * 2);
+      const desiredTop = left < rect.right ? rect.bottom + offset : rect.top;
+      const top = Math.max(viewportMargin, Math.min(desiredTop, viewportHeight - renderedHeight - viewportMargin));
       const availableHeight = viewportHeight - top - viewportMargin;
       if (left + floatingWidth <= viewportWidth - viewportMargin && availableHeight > 0) {
         updateLayout({ left, top, width: floatingWidth, maxHeight: availableHeight, placement: "right" });

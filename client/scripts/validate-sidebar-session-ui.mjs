@@ -268,10 +268,10 @@ async function verifyRowHitTargets() {
     await bar.waitFor();
     const checkbox = completed.getByRole("checkbox");
     assert.ok(await checkbox.isChecked());
-    const timeBox = await completed.locator("time").boundingBox();
-    await desktop.mouse.click(timeBox.x + timeBox.width / 2, timeBox.y + timeBox.height / 2);
+    const titleBox = await completed.locator(".sidebar__conv-title").boundingBox();
+    await desktop.mouse.click(titleBox.x + titleBox.width / 2, titleBox.y + titleBox.height / 2);
     await bar.getByText("已选 0 项", { exact: true }).waitFor();
-    assert.equal(await checkbox.isChecked(), false, "the timestamp must belong to the checkbox's click area");
+    assert.equal(await checkbox.isChecked(), false, "the full title area must belong to the checkbox's click area");
     await waiting.hover();
     assert.equal(await badge.evaluate(element => getComputedStyle(element).opacity), "1", "hover must preserve the reason a waiting task is unavailable");
     assert.ok(await waiting.getByRole("checkbox").isDisabled());
@@ -301,13 +301,13 @@ async function verifyRowHitTargets() {
         updatedAt: new Date(Date.now() - (22 * 60 + 30) * 60_000).toISOString(),
       });
     });
-    const time = row.locator("time");
-    await row.getByText("22小时前", { exact: true }).waitFor();
+    await active.and(touch.locator('[data-tip-meta="22小时前"]')).waitFor();
     await touch.evaluate(() => document.fonts.ready);
-    assert.ok(await time.evaluate(element => {
-      const heading = element.previousElementSibling.getBoundingClientRect();
-      return element.getBoundingClientRect().top >= heading.bottom && element.scrollWidth <= element.clientWidth + 1;
-    }), "the full timestamp must wrap below the title at the narrow touch width");
+    assert.equal(await row.locator("time").count(), 0, "timestamps must remain out of the touch list");
+    assert.ok(await row.locator(".sidebar__conv-heading").evaluate(element => {
+      const action = element.closest(".sidebar__conv").querySelector(".sidebar__conv-action").getBoundingClientRect();
+      return element.getBoundingClientRect().right < action.left;
+    }), "touch titles and markers must remain clear of the menu");
     await row.locator(".sidebar__conv-action").tap();
     await touch.getByRole("menu").waitFor();
     assert.ok(await active.isVisible(), "opening the touch menu must leave the selected task in place");
@@ -324,7 +324,8 @@ async function verifySessionLayout() {
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`${base}&sessionTimes=1&theme=${theme}`);
-    await page.locator(".sidebar__conv-time").first().waitFor();
+    await page.locator('[data-session-id="sidebar-task-0"] .sidebar__conv-select').waitFor();
+    assert.equal(await page.locator(".sidebar__conv time").count(), 0, "timestamps must not take up title space in the list");
     const settleLayout = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const resizeSidebar = async (width) => {
       await page.locator(".sidebar").evaluate((element, width) => element.style.setProperty("--app-sidebar-width", `${width}px`), width);
@@ -406,10 +407,7 @@ async function verifySessionLayout() {
           assert.ok(Math.abs(center(meta) - center(item.heading)) < 0.75 && meta.left >= item.heading.right + 1, "inline metadata must sit beside the title and markers");
         }
       }
-      if (item.time) {
-        assert.equal(item.timeVisible, "visible");
-        assert.equal(item.timeWeight, "400");
-      }
+      assert.equal(item.time, null, "relative time belongs in the hover card");
       if (item.badge) {
         assert.ok(WAITING_MARKERS[item.badgeName], "waiting badges must keep their full wording");
         assert.equal(item.badgeText, WAITING_MARKERS[item.badgeName], "waiting states must show their compact marker");
@@ -433,7 +431,6 @@ async function verifySessionLayout() {
     const project = before.find(item => item.id === "sidebar-project-session");
     assert.ok(project.time === null, "a waiting project row keeps the trailing slot for the badge");
     assert.ok(project.badge.width > 20, "waiting project rows keep their compact marker");
-    if (width >= 360) assert.ok(before.find(item => item.id === "sidebar-task-2").time.left >= before.find(item => item.id === "sidebar-task-2").heading.right, "roomy rows must stay on one line");
     const suffix = `${width}-${theme}-${fontSize}`;
     await page.locator(".sidebar").screenshot({ path: join(output, `sidebar-${suffix}.png`) });
 
@@ -442,14 +439,29 @@ async function verifySessionLayout() {
     assert.ok(statusHint.includes("北京今天天气怎么样"), "the row hint must name the task");
     await page.mouse.move(900, 0);
     await working.locator(".sidebar__conv-select").focus();
-    const rowHint = await page.getByRole("tooltip").filter({ hasText: "北京今天天气怎么样" }).textContent();
-    assert.ok(rowHint.includes("最后更新："), "the row hint must carry the absolute update time");
+    const rowCard = page.getByRole("tooltip").filter({ hasText: "北京今天天气怎么样" });
+    await rowCard.waitFor();
+    assert.equal(await rowCard.getAttribute("data-placement"), "right");
+    assert.equal(await rowCard.locator(".global-tooltip__meta").textContent(), await working.locator(".sidebar__conv-select").getAttribute("data-tip-meta"));
+    assert.ok(!(await rowCard.textContent()).includes("最后更新："), "the card uses relative time without an absolute timestamp");
+    const cardBounds = await rowCard.boundingBox();
+    const sidebarBounds = await page.locator(".sidebar").boundingBox();
+    assert.ok(cardBounds.x >= sidebarBounds.x + sidebarBounds.width + 7, "the card must sit outside the sidebar");
     await page.keyboard.press("Escape");
     await page.evaluate(() => document.activeElement?.blur());
 
+    const longTask = page.locator('[data-session-id="sidebar-task-1"] .sidebar__conv-select');
+    await longTask.hover();
+    const longCard = page.getByRole("tooltip").filter({ hasText: "核对很长的会话标题" });
+    await longCard.waitFor();
+    assert.equal(await longCard.locator(".global-tooltip__text").textContent(), await longTask.getAttribute("data-tip"));
+    assert.ok(await longCard.evaluate(element => element.scrollWidth <= element.clientWidth + 1 && element.scrollHeight <= element.clientHeight + 1), "full titles must wrap without clipping");
+    if (width === 248 && fontSize === 13) await page.screenshot({ path: join(output, `sidebar-card-${suffix}.png`) });
+    await page.mouse.move(900, 0);
+
     await active.hover();
     const selectedBackground = await active.evaluate(element => getComputedStyle(element).backgroundColor);
-    assert.deepEqual(await geometry(), before, "hover must keep titles, timestamps, badges and menus in place");
+    assert.deepEqual(await geometry(), before, "hover must keep titles, badges and menus in place");
     await page.mouse.move(900, 0);
     assert.equal(await active.evaluate(element => getComputedStyle(element).backgroundColor), selectedBackground, "selected background must stay consistent on hover");
     await working.locator(".sidebar__conv-select").focus();
@@ -466,7 +478,7 @@ async function verifySessionLayout() {
     await page.emulateMedia({ reducedMotion: "reduce" });
     assert.equal(await pulse.evaluate(element => getComputedStyle(element).animationName), "none", "reduced motion must disable the running pulse");
     await working.locator(".sidebar__conv-select").focus();
-    assert.deepEqual(await geometry(), before, "reduced-motion focus must leave timestamps and markers in place");
+    assert.deepEqual(await geometry(), before, "reduced-motion focus must leave titles and markers in place");
     const delays = await working.locator("time, .sidebar__conv-status, .sidebar__conv-action").evaluateAll(elements =>
       elements.flatMap(element => getComputedStyle(element).transitionDelay.split(",").map(Number.parseFloat)));
     assert.ok(delays.every(delay => delay === 0), "reduced-motion focus must leave no pending transitions");
@@ -486,23 +498,52 @@ async function verifySessionLayout() {
     const resized = (await geometry()).find(item => item.id === "sidebar-project-session");
     assert.ok(resized.title.width >= 4 * resized.titleSize, "resizing must immediately preserve project title readability");
     const resizedTask = (await geometry()).find(item => item.id === "sidebar-task-2");
-    assert.ok(resizedTask.time && resizedTask.time.right < resizedTask.action.left && resizedTask.metadataFits,
-      "resizing must keep the full timestamp clear of the menu");
+    assert.ok(resizedTask.heading.right < resizedTask.action.left && resizedTask.metadataFits,
+      "resizing must keep the title and markers clear of the menu");
     await resizeSidebar(width);
     assert.deepEqual((await geometry()).find(item => item.id === "sidebar-project-session"), project, "resizing back must restore the original layout");
     assert.deepEqual(errors, []);
     await page.close();
   }
-  console.log(`Sidebar session UI passed: stable menu and metadata placement, accessible tooltips, live updates, wrapping timestamps, long titles, pinned project sessions, resizing, keyboard menus and reduced motion at 220/240/248/264/360/400px, 11/13/18px fonts in light/dark themes. Screenshots: ${output}`);
+  console.log(`Sidebar session UI passed: title-first rows, right-side hover cards with relative time, live updates, long titles, pinned project sessions, resizing, keyboard menus and reduced motion at 220/240/248/264/360/400px, 11/13/18px fonts in light/dark themes. Screenshots: ${output}`);
+}
+
+async function verifyNarrowCards() {
+  for (const width of [320, 390]) for (const theme of ["light", "dark"]) {
+    const page = await browser.newPage({ viewport: { width, height: 700 } });
+    page.setDefaultNavigationTimeout(60000);
+    await page.goto(`${base}&sessionTimes=1&theme=${theme}`);
+    const task = page.locator('[data-session-id="sidebar-task-1"] .sidebar__conv-select');
+    await task.focus();
+    const card = page.getByRole("tooltip").filter({ hasText: "核对很长的会话标题" });
+    await card.waitFor();
+    await card.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished.catch(() => {}))));
+    const bounds = await card.boundingBox();
+    assert.ok(bounds.x >= 7 && bounds.x + bounds.width <= width - 7 && bounds.y >= 7 && bounds.y + bounds.height <= 693, "narrow cards must stay inside the viewport");
+    assert.notEqual(await card.getAttribute("data-placement"), "right", "cards must fall back when the sidebar has no room on its right");
+    assert.ok(await card.evaluate(element => element.scrollWidth <= element.clientWidth + 1 && element.scrollHeight <= element.clientHeight + 1), "narrow cards must show the full title");
+    await page.screenshot({ path: join(output, `sidebar-card-${width}-${theme}.png`) });
+    await page.keyboard.press("Escape");
+    await card.waitFor({ state: "detached" });
+    await task.press("Enter");
+    await task.and(page.locator('[aria-current="page"]')).waitFor();
+    await page.close();
+  }
+  console.log("Sidebar hover cards passed narrow light/dark layouts and keyboard dismissal/selection.");
 }
 
 try {
   browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
-  await verifyBatchTaskActions();
-  if (!process.argv.includes("--batch-only")) {
-    await verifySessionMenuFocus();
-    await verifyRowHitTargets();
-    await verifySessionLayout();
+  if (process.argv.includes("--cards-only")) {
+    await verifyNarrowCards();
+  } else {
+    await verifyBatchTaskActions();
+    if (!process.argv.includes("--batch-only")) {
+      await verifySessionMenuFocus();
+      await verifyRowHitTargets();
+      await verifySessionLayout();
+      await verifyNarrowCards();
+    }
   }
 } finally {
   // Close HTTP connections while Chromium exits; pending development requests

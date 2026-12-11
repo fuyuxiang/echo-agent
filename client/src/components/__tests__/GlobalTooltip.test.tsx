@@ -52,6 +52,30 @@ describe("GlobalTooltip", () => {
     expect(trigger).toHaveAttribute("aria-describedby", tooltip.id);
   });
 
+  it("右侧卡片避开容器边界，停留时更新附加信息，激活时收起", async () => {
+    const content = (meta: string) => <>
+      <aside className="test-sidebar" data-testid="sidebar">
+        <button data-tip="完整会话标题" data-tip-meta={meta} data-tip-placement="right" data-tip-boundary=".test-sidebar">会话</button>
+      </aside>
+      <GlobalTooltip />
+    </>;
+    const view = render(content("5分钟前"));
+    const trigger = screen.getByRole("button", { name: "会话" });
+    trigger.getBoundingClientRect = () => rect(20, 20, 180, 32);
+    screen.getByTestId("sidebar").getBoundingClientRect = () => rect(0, 0, 248, 600);
+    fireEvent.pointerOver(trigger);
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveAttribute("data-placement", "right");
+    expect(tooltip.style.left).toBe("256px");
+    expect(tooltip).toHaveTextContent("完整会话标题");
+    expect(tooltip).toHaveTextContent("5分钟前");
+    view.rerender(content("6分钟前"));
+    await waitFor(() => expect(tooltip).toHaveTextContent("6分钟前"));
+    expect(tooltip).not.toHaveTextContent("5分钟前");
+    fireEvent.click(trigger);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("视口下方空间不足时自动翻转，失去 hover 后清理提示", async () => {
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 100 });
     render(

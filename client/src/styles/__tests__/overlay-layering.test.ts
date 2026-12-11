@@ -37,10 +37,6 @@ describe("global overlay layering contract", () => {
     expect(appCss).toMatch(/\.app-dialog-overlay\s*\{[^}]*z-index:\s*var\(--echo-layer-confirm\)/s);
   });
 
-  it("keeps the workspace picker menu on the shared popover layer", () => {
-    expect(appCss).toMatch(/\.workspace-picker__menu\s*\{[^}]*z-index:\s*var\(--echo-layer-popover\)/s);
-  });
-
   it("hides page tooltips behind a modal while allowing hints inside it", () => {
     expect(appCss).toMatch(
       /body:has\(\[aria-modal="true"\]\) \.global-tooltip:not\(\.global-tooltip--dialog\)\s*\{\s*display:\s*none;/,

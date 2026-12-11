@@ -61,7 +61,7 @@ const PROJECT_SCOPES = [
   { id: "shared", label: "共享项目" },
 ] as const;
 
-/** Compact, locale-friendly relative time for the sidebar row tail. */
+/** Compact, locale-friendly relative time for the session hover card. */
 function relativeTime(date: Date, now: number): string {
   const t = date.getTime();
   if (Number.isNaN(t)) return "";
@@ -77,7 +77,7 @@ function relativeTime(date: Date, now: number): string {
   return `${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
-/** One shared clock keeps visible timestamps current, including after sleep. */
+/** One shared clock keeps hover-card times current, including after sleep. */
 function useSidebarTime(): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -134,7 +134,7 @@ function SessionStatusIndicator({ status }: { status?: SessionStatus }) {
 
 /** Pinned entries first; within a pin tier, most-recently-active first
  *  (by `updatedAt`) so a session you just chatted in rises to the top and its
- *  relative-time tail stays honest. Insertion order breaks remaining ties. */
+ *  relative time stays honest. Insertion order breaks remaining ties. */
 function sortPinnedFirst<
   T extends { pinned?: boolean; updatedAt?: string },
 >(list: T[]): T[] {
@@ -1053,11 +1053,9 @@ export function Sidebar({
       : s.sessionKind === "fork" ? "接续对话" : "";
     const statusLabel = s.status ? ACTIVE_STATUS_META[s.status]?.label : undefined;
     const description = [sessionTitle, continuation, statusLabel].filter(Boolean).join(" · ");
-    // A task that waits on the user outranks the timestamp: it takes the
-    // trailing slot and shows its compact badge there.
+    // Keep actionable waiting states visible without reserving title space for time.
     const waiting = isWaitingForUser(s.status);
-    const absoluteTime = updated && updateDate ? updateDate.toLocaleString("zh-CN", { hour12: false }) : "";
-    const rowHint = [sessionTitle, continuation, statusLabel, absoluteTime ? `最后更新：${absoluteTime}` : ""].filter(Boolean).join("\n");
+    const rowHint = [sessionTitle, continuation, statusLabel].filter(Boolean).join("\n");
     const active = !activeNav && s.sessionId === currentSessionId;
     const selecting = batchMode && !projectId;
     const manageable = selecting && canBatchManage(s);
@@ -1079,9 +1077,7 @@ export function Sidebar({
             {s.pinned && <PinFilledIcon size="sm" className="sidebar__conv-pin" />}
             {!waiting && <SessionStatusIndicator status={s.status} />}
           </span>
-          {waiting
-            ? <span className="sidebar__approval-status" role="img" aria-label={statusLabel}>{waitingMarker(s.status)}</span>
-            : updated && s.updatedAt && <time className="sidebar__conv-time" dateTime={s.updatedAt}>{updated}</time>}
+          {waiting && <span className="sidebar__approval-status" role="img" aria-label={statusLabel}>{waitingMarker(s.status)}</span>}
         </span>
       </span>
     );
@@ -1102,11 +1098,15 @@ export function Sidebar({
           if (isSessionMenuShortcut(event)) openSessionMenu(event, s, projectId);
         }}
       >
-        {selecting ? <label className="sidebar__conv-select" title={description} data-tip={rowHint}>{rowContent}</label> : <button
+        {selecting ? <label className="sidebar__conv-select" title={description} data-tip={rowHint}
+          data-tip-meta={updated || undefined} data-tip-placement="right" data-tip-boundary=".sidebar">{rowContent}</label> : <button
           type="button"
           onClick={() => onSelect(s.sessionId, s.cwd)}
           title={description}
           data-tip={rowHint}
+          data-tip-meta={updated || undefined}
+          data-tip-placement="right"
+          data-tip-boundary=".sidebar"
           aria-label={[description, updated].filter(Boolean).join(" · ")}
           aria-current={active ? "page" : undefined}
           className="sidebar__conv-select"

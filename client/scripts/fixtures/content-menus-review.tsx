@@ -28,10 +28,7 @@ export function ContentMenusReview() {
       </ActionMenu>
       <ModelSelector modelId={modelId} models={models} onModelChange={setModelId} ariaLabel="示例模型" />
       <p data-testid="selected-model">{modelId}</p>
-      <WorkspacePicker cwd={cwd} onSelectWorkspace={setCwd} workspaces={[
-        { cwd: "/review/当前项目", sessionCount: 2 },
-        { cwd: `/review/${"用于检查长目录名称的项目".repeat(6)}`, sessionCount: 12 },
-      ]} />
+      <WorkspacePicker cwd={cwd} onSelectWorkspace={setCwd} />
     </div>
   </div>;
 }

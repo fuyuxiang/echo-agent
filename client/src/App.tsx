@@ -102,7 +102,6 @@ import {
   subscribeAgentEvents,
   type AgentEventHandlers,
   type InitResult,
-  type WorkspaceInfo,
 } from "./lib/agent-client";
 import type { AgentEntry, SessionSummary, ContinuationTarget, ConversationNavigationRequest } from "./lib/types";
 import { flushProjectPersistence, hydrateProjectsFromBackend, projectOwnsSession, useProjectsStore, type ProjectMeta, type ProjectTab } from "./stores/projects-store";
@@ -457,7 +456,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     attachments: string[];
   } | null>(null);
   const [homeSendError, setHomeSendError] = useState<string | null>(null);
-  const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   /** Workspace selected for the next session; independent of the active session cwd. */
   const [newSessionTargetCwd, setNewSessionTargetCwd] = useState("");
   const [automaticWorkspace, setAutomaticWorkspace] = useState(true);
@@ -678,7 +676,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     }
     if (workspaceResult.status === "fulfilled") {
       sessionsStore.getState().setWorkspaces(workspaceResult.value);
-      setWorkspaces(workspaceResult.value);
     } else {
       failures.push(`工作目录：${friendlyError(workspaceResult.reason)}`);
     }
@@ -2408,7 +2405,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     if (current.some((workspace) => workspace.cwd === newCwd)) return;
     const next = [{ cwd: newCwd, sessionCount: 0 }, ...current];
     sessionsStore.getState().setWorkspaces(next);
-    setWorkspaces(next);
   };
 
   const handleNewSession = () => {
@@ -3608,7 +3604,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     onStartOrganizationConversation: handleStartOrganizationConversation,
     onStartOrganizationExpert: handleStartWithExpert,
     onToast: showToast,
-    workspaces,
     sessionId: currentSessionId ?? undefined,
     automationNavigation,
     projectModels: models,
@@ -3847,7 +3842,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   cwd={automaticWorkspace ? undefined : newSessionTargetCwd}
                   automaticWorkspace={automaticWorkspace}
                   defaultWorkspaceCwd={init.cwd}
-                  workspaces={workspaces}
                   onSelectWorkspace={handleSelectWorkspace}
                   onSelectExpert={handleStartWithExpert}
                   onToast={showToast}

@@ -505,7 +505,6 @@ body.vscode-dark #sidebar-task-filter-menu {
 .sidebar__conv-type { display: none; }
 
 .sidebar__conv-title { font-size: inherit; font-weight: 500; }
-.sidebar__conv-time { font-size: var(--echo-caption-size); color: var(--sidebar-muted); }
 
 .sidebar__conv--active,
 .sidebar__conv--active:hover {
@@ -524,10 +523,6 @@ body.vscode-dark #sidebar-task-filter-menu {
   .sidebar__section-head > .task-filter-trigger { transition: none; }
 }
 .sidebar__conv--active .sidebar__conv-title { color: var(--echo-text-strong); font-weight: 600; }
-
-.sidebar__conv--active .sidebar__conv-time,
-.sidebar__conv--selected .sidebar__conv-time,
-.sidebar__conv:hover .sidebar__conv-time { color: inherit; }
 
 .sidebar__conv--selecting { padding-inline-end: 0; }
 

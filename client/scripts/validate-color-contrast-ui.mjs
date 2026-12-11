@@ -183,8 +183,7 @@ try {
           await page.keyboard.press("Escape");
         }
         if (surface === "workspace-picker") {
-          await page.locator(".workspace-picker__trigger").click();
-          await page.getByRole("menu",{name:"选择工作目录",exact:true}).waitFor();
+          await page.locator(".workspace-picker__trigger").focus();
           await capture("workspace-menu");
         }
         if (surface === "permission-picker") {
@@ -206,9 +205,8 @@ try {
           await page.getByRole("listbox",{name:"示例模型",exact:true}).waitFor();
           await capture("model-menu");
           await page.keyboard.press("Escape");
-          await page.getByRole("button",{name:/^工作目录：/}).click();
-          await page.getByRole("menu",{name:"选择工作目录",exact:true}).waitFor();
-          await capture("directory-menu");
+          await page.getByRole("button",{name:/^工作目录：/}).focus();
+          await capture("directory-binding");
         }
         if (surface === "toast") {
           await page.getByRole("button",{name:"模拟连接失败",exact:true}).click();

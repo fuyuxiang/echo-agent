@@ -221,7 +221,6 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     render(<ProjectDetailView project={project} onBack={vi.fn()} onStartConversation={start} models={models} defaultModelId="model-a" picker={picker} />);
     const chooseFolder = (current: string) => {
       fireEvent.click(screen.getByRole("button", { name: new RegExp(`工作目录：${current}`) }));
-      fireEvent.click(screen.getByRole("menuitem", { name: "选择文件夹…" }));
     };
     const input = screen.getByRole("textbox", { name: "输入问题或任务" });
     fireEvent.change(input, { target: { value: "保留这条任务草稿" } });
@@ -247,7 +246,6 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     render(<ProjectDetailView project={baseProject} onBack={vi.fn()} models={models} defaultModelId="model-a" picker={picker} />);
     const choose = () => {
       fireEvent.click(screen.getByRole("button", { name: /工作目录：\/workspace/ }));
-      fireEvent.click(screen.getByRole("menuitem", { name: "选择文件夹…" }));
     };
     choose();
     const confirmation = await screen.findByRole("dialog", { name: "更改草稿的工作目录？" });

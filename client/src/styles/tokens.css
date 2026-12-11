@@ -230,6 +230,13 @@ body[data-vscode-theme-name="IDE Light"] {
   --echo-status-purple-soft: #F2EDF9;
   --echo-status-pink: #A73871;
   --echo-status-pink-soft: #FBEFF5;
+  /* Context categories are chart marks, independent of status text colors. */
+  --echo-context-system: #6B5CFF;
+  --echo-context-tools: #08B889;
+  --echo-context-messages: #F59E0B;
+  --echo-context-mcp: #9657F5;
+  --echo-context-skills: #EB489C;
+  --echo-context-other: #8A95A5;
   --echo-scrollbar-thumb: #B0B9C7;
   --echo-scrollbar-thumb-hover: #8794A7;
   --echo-button-danger-bg: #BA3A45;
@@ -491,6 +498,12 @@ body.vscode-dark {
   --echo-status-purple-soft: #30283F;
   --echo-status-pink: #EBA2C7;
   --echo-status-pink-soft: #3B2737;
+  --echo-context-system: #9B90FF;
+  --echo-context-tools: #35CDA3;
+  --echo-context-messages: #F7B348;
+  --echo-context-mcp: #B68AF8;
+  --echo-context-skills: #F27CB7;
+  --echo-context-other: #98A4B5;
   --echo-scrollbar-thumb: #59667C;
   --echo-scrollbar-thumb-hover: #7C8BA3;
   --echo-button-danger-bg: #F0929C;

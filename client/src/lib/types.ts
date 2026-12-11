@@ -211,7 +211,8 @@ export interface TokenUsageCategory {
  * (`ContextInfo` in echo-agent-runtime, camelCase on the wire).
  * Note: skills/MCP category estimates overlap `messageTokens` (they're
  * injected as system-reminders in messages), so category percentages are
- * approximate — the UI clamps the "其他" remainder at 0.
+ * approximate — the UI scales overlaps to the used total and preserves any
+ * unclassified remainder. Workflow listing costs share the skills category.
  */
 export interface ContextInfo {
   used: number;

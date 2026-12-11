@@ -3,7 +3,6 @@ import { AttachmentList } from "./AttachmentList";
 import { Composer } from "./Composer";
 import { WaitingIndicator } from "./WaitingIndicator";
 import type { ModelOption } from "./ModelSelector";
-import type { WorkspaceInfo } from "@/lib/agent-client";
 import type { AgentEntry } from "@/lib/types";
 import { useSessionsStore, HOME_DRAFT_KEY } from "@/stores/sessions-store";
 import { usePendingExpertStore } from "@/stores/pending-expert-store";
@@ -33,7 +32,6 @@ export function HomePage({
   models,
   onModelChange,
   cwd,
-  workspaces,
   onSelectWorkspace,
   automaticWorkspace,
   defaultWorkspaceCwd,
@@ -59,7 +57,6 @@ export function HomePage({
   models?: ModelOption[];
   onModelChange?: (id: string) => void;
   cwd?: string;
-  workspaces?: WorkspaceInfo[];
   onSelectWorkspace?: (cwd: string) => void;
   automaticWorkspace?: boolean;
   defaultWorkspaceCwd?: string;
@@ -154,7 +151,6 @@ export function HomePage({
             models={models}
             onModelChange={onModelChange}
             cwd={cwd}
-            workspaces={workspaces}
             onSelectWorkspace={onSelectWorkspace}
             automaticWorkspace={automaticWorkspace}
             defaultWorkspaceCwd={defaultWorkspaceCwd}

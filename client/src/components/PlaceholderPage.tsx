@@ -3,7 +3,6 @@ import { lazy, Suspense, type ComponentProps, type ReactNode } from "react";
 import { AgentToolIcon } from "@/foundation/components/Icon/icons";
 import type { StartProjectConversation } from "@/lib/project-context";
 import { openExternalUrl, openLocalPath } from "@/lib/agent-client";
-import type { WorkspaceInfo } from "@/lib/agent-client";
 import type { ModelOption } from "./ModelSelector";
 import type { SlashCommandInvocation } from "@/lib/slash-commands";
 import type { AutomationNavigation } from "@/lib/automation-notifications";
@@ -81,8 +80,6 @@ interface PlaceholderPageProps {
   defaultWorkspaceCwd?: string;
   /** Switch the active workspace (projects panel). */
   onSelectWorkspace?: (cwd: string) => void;
-  /** Known working directories for the project picker. */
-  workspaces?: WorkspaceInfo[];
   onOpenModelSettings?: () => void;
   /** Current session id (for plugin actions that need a session). */
   sessionId?: string;
@@ -122,7 +119,6 @@ export function PlaceholderPage({
   cwd,
   defaultWorkspaceCwd,
   onSelectWorkspace,
-  workspaces,
   onOpenModelSettings,
   sessionId,
   onStartProject,
@@ -157,7 +153,6 @@ export function PlaceholderPage({
           onStartProjectConversation={onStartProjectConversation}
           onStartTeamWork={onStartTeamWork}
           onOpenTeamExecution={onOpenTeamExecution}
-          workspaces={workspaces}
           models={projectModels}
           defaultModelId={projectDefaultModelId}
           onOpenModelSettings={onOpenModelSettings}

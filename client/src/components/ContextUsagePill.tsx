@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Info } from "lucide-react";
+import { Info, X } from "lucide-react";
 import { useAnchoredFloating } from "@/lib/use-anchored-floating";
 import type { estimateSendCost } from "@/lib/token-estimate";
 import { useContextUsage } from "@/lib/use-context-usage";
@@ -37,24 +37,25 @@ interface CategoryRow {
 function buildRows(ctx: ContextInfo): CategoryRow[] {
   const cats = ctx.usageCategories ?? [];
   const skills = cats.find((c) => c.label === "Skills");
+  const workflows = cats.find((c) => c.label === "Workflows");
   const mcp = cats.find((c) => c.label === "MCP servers");
   const rows: CategoryRow[] = [
-    { key: "messages", label: "消息", tokens: ctx.messageTokens },
-    { key: "tools", label: "系统工具", tokens: ctx.toolDefinitionsTokens },
-    { key: "skills", label: "技能", tokens: skills?.tokens ?? 0, detail: skills?.detail },
-    { key: "system", label: "系统提示词", tokens: ctx.systemPromptTokens },
+    { key: "system", label: "系统指令", tokens: ctx.systemPromptTokens, detail: "模型的系统提示词与行为规则" },
+    { key: "tools", label: "工具", tokens: ctx.toolDefinitionsTokens, detail: "模型可调用工具的说明与参数定义，含协作工具" },
+    { key: "messages", label: "对话记录", tokens: ctx.messageTokens, detail: "对话消息、工具返回和注入的上下文内容" },
+    { key: "mcp", label: "连接器", tokens: mcp?.tokens ?? 0, detail: "已连接服务的目录与说明" },
+    { key: "skills", label: "技能", tokens: (skills?.tokens ?? 0) + (workflows?.tokens ?? 0), detail: "可用技能与工作流的目录说明" },
   ];
-  if (mcp && mcp.tokens > 0) {
-    rows.push({ key: "mcp", label: "MCP", tokens: mcp.tokens, detail: mcp.detail });
-  }
   // 分类估算可能重叠。超出已用量时按比例缩放，保留小数以免改变色段的总宽度。
-  // 分类合计不足已用量时，差额归入「其他」。
+  // 分类合计不足已用量时，仅在进度条保留中性差额色段，保持总体用量准确。
   const known = rows.reduce((s, r) => s + r.tokens, 0);
   if (known > ctx.used) {
     const scale = ctx.used / known;
     for (const row of rows) row.tokens *= scale;
   }
-  rows.push({ key: "other", label: "其他", tokens: Math.max(0, ctx.used - known) });
+  if (known < ctx.used) {
+    rows.push({ key: "other", label: "未分类", tokens: ctx.used - known, detail: "总用量与已知分类估算之间的差额" });
+  }
   return rows;
 }
 
@@ -64,7 +65,8 @@ export function ContextUsagePill({ sessionId, active = false, onRefreshSignal, e
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const { ctx, usage } = useContextUsage(sessionId, active, open, onRefreshSignal);
-  const { style } = useAnchoredFloating(triggerRef, popoverRef, open, { align: "end", width: 320 });
+  const { style } = useAnchoredFloating(triggerRef, popoverRef, open, { align: "end", width: 280 });
+  const close = () => { setOpen(false); triggerRef.current?.focus(); };
 
   useEffect(() => {
     setOpen(false);
@@ -128,13 +130,15 @@ export function ContextUsagePill({ sessionId, active = false, onRefreshSignal, e
       </button>
       {open && createPortal(
         <div style={style} ref={popoverRef} role="dialog" aria-label="上下文详情" tabIndex={-1} className="context-usage__popover" onClick={(e) => e.stopPropagation()}>
+          <div className="context-usage__popover-header">
+            <span className="context-usage__popover-title">上下文用量</span>
+            <button type="button" className="context-usage__close" aria-label="关闭上下文用量" onClick={close}><X size={15} /></button>
+          </div>
           {!ctx && !estimate && <p className="context-usage__estimate">{sessionId ? "尚未获得此会话的上下文用量。取得数据后会自动更新。" : "发送首条消息后显示此会话的上下文用量。"}</p>}
-          {estimate && <p className="context-usage__estimate">本次输入约 {estimate.newTokens.toLocaleString()} token。仅为本地估算，非计费结果。</p>}
-          {ctx && <><div className="context-usage__popover-header">
-            <span className="context-usage__popover-title">上下文容量</span>
-            <span className="context-usage__popover-summary">
-              {fmtToken(ctx.used, useWan)}/{fmtToken(ctx.total, useWan)}（{fmtPercent((ctx.used / ctx.total) * 100)}）
-            </span>
+          {!ctx && estimate && <p className="context-usage__estimate">本次输入约 {estimate.newTokens.toLocaleString()} token。仅为本地估算，非计费结果。</p>}
+          {ctx && <><div className="context-usage__summary">
+            <strong className="context-usage__percent">{fmtPercent((ctx.used / ctx.total) * 100)}</strong>
+            <span className="context-usage__popover-summary">已使用 {fmtToken(ctx.used, useWan)} / {fmtToken(ctx.total, useWan)}</span>
           </div>
           <div className="context-usage__bar" aria-hidden="true">
             {rows.filter((row) => row.percent > 0).map((row) => (
@@ -145,17 +149,12 @@ export function ContextUsagePill({ sessionId, active = false, onRefreshSignal, e
               />
             ))}
           </div>
-          <p className="context-usage__estimate">
-            {typeof ctx.autoCompactThresholdPercent === "number" && <>自动整理阈值 {ctx.autoCompactThresholdPercent}%。</>}
-            单次请求超出模型输入预算时也可能提前整理。各项占比为估算，按模型总容量计算。
-          </p>
           <ul className="context-usage__rows">
-            {rows.map((r) => (
-              <li key={r.key} className="context-usage__row">
+            {rows.filter((r) => r.key !== "other").map((r) => (
+              <li key={r.key} className="context-usage__row" title={r.detail}>
                 <span className={`context-usage__swatch context-usage__color--${r.key}`} />
                 <span className="context-usage__row-label">
                   {r.label}
-                  {r.detail ? <span className="context-usage__row-detail">{r.detail}</span> : null}
                 </span>
                 <span className="context-usage__row-value">
                   {fmtPercent(r.percent)}
@@ -163,10 +162,7 @@ export function ContextUsagePill({ sessionId, active = false, onRefreshSignal, e
               </li>
             ))}
           </ul>
-          <div className="context-usage__footer">
-            <span>平均缓存命中率</span>
-            <span className="context-usage__footer-value">{cacheHit}</span>
-          </div>
+          <div className="context-usage__footer"><span>平均缓存命中率</span><span className="context-usage__footer-value">{cacheHit}</span></div>
           </>}
         </div>, document.body
       )}

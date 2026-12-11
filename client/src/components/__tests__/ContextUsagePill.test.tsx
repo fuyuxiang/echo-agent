@@ -25,7 +25,7 @@ describe("context disclosure", () => {
     expect(screen.getByRole("dialog")).toHaveTextContent("尚未获得此会话的上下文用量");
     await act(async () => resolve(snapshot(35) as never));
     expect(await screen.findByRole("button", { name: "上下文已使用 35%" })).toBeVisible();
-    expect(screen.getByRole("dialog")).toHaveTextContent("上下文容量");
+    expect(screen.getByRole("dialog")).toHaveTextContent("上下文用量");
     expect(agentSessionInfo).toHaveBeenCalledWith("side-chat");
   });
   it("无快照时仍可按需检查输入估算，明确非计费结果", () => {
@@ -47,7 +47,7 @@ describe("context disclosure", () => {
     await screen.findByRole("button",{name:"上下文已使用 85%"});
     expect(screen.getByText("85%")).toBeVisible();
   });
-  it("展示运行时生效阈值，并区分总体占用和分类估算", async () => {
+  it("突出总体用量，不显示统计说明并保持色段总宽度准确", async () => {
     vi.mocked(agentSessionInfo).mockResolvedValue({ context: {
       used: 258126, total: 512000, usagePct: 50, autoCompactThresholdPercent: 85,
       messageTokens: 375527, toolDefinitionsTokens: 1000, systemPromptTokens: 1000,
@@ -55,13 +55,32 @@ describe("context disclosure", () => {
     render(<ContextUsagePill sessionId="incident" />);
     fireEvent.click(await screen.findByRole("button", { name: "上下文已使用 50%" }));
     const dialog = screen.getByRole("dialog", { name: "上下文详情" });
-    expect(dialog).toHaveTextContent("258.1K/512.0K（50.4%）");
-    expect(dialog).toHaveTextContent("自动整理阈值 85%");
-    expect(dialog).toHaveTextContent("单次请求超出模型输入预算时也可能提前整理");
-    expect(dialog).toHaveTextContent("各项占比为估算，按模型总容量计算");
+    expect(dialog.querySelector(".context-usage__percent")).toHaveTextContent("50.4%");
+    expect(dialog).toHaveTextContent("已使用 258.1K / 512.0K");
+    expect(dialog.querySelector("details")).toBeNull();
+    expect(dialog).not.toHaveTextContent("统计说明");
+    expect(dialog).not.toHaveTextContent("自动整理阈值");
     const segments = Array.from(dialog.querySelectorAll<HTMLElement>(".context-usage__bar-segment"));
     const occupiedWidth = segments.reduce((sum, segment) => sum + parseFloat(segment.style.width), 0);
     expect(occupiedWidth).toBeCloseTo((258126 / 512000) * 100, 8);
+  });
+  it("只列出五类用量，隐藏未分类但保留进度条总量，关闭后恢复焦点", async () => {
+    vi.mocked(agentSessionInfo).mockResolvedValue(snapshot(30) as never);
+    render(<ContextUsagePill sessionId="categories" />);
+    const trigger = await screen.findByRole("button", { name: "上下文已使用 30%" });
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog");
+    const rows = dialog.querySelectorAll(".context-usage__row");
+    expect(Array.from(rows, row => row.querySelector(".context-usage__row-label")?.textContent)).toEqual([
+      "系统指令", "工具", "对话记录", "连接器", "技能",
+    ]);
+    expect(dialog).not.toHaveTextContent("未分类");
+    const occupiedWidth = Array.from(dialog.querySelectorAll<HTMLElement>(".context-usage__bar-segment"))
+      .reduce((sum, segment) => sum + parseFloat(segment.style.width), 0);
+    expect(occupiedWidth).toBeCloseTo(30, 8);
+    fireEvent.click(screen.getByRole("button", { name: "关闭上下文用量" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(trigger).toHaveFocus();
   });
   it("迟到的旧会话快照不会覆盖新会话", async () => {
     let resolveA!: (value: never) => void;
@@ -134,7 +153,7 @@ describe("live context capacity", () => {
     const context = {
       used: 96100, total: 512000, usagePct: 19,
       messageTokens: 81300, toolDefinitionsTokens: 9800, systemPromptTokens: 1400,
-      usageCategories: [{ label: "Skills", tokens: 3500 }, { label: "MCP servers", tokens: 100 }],
+      usageCategories: [{ label: "Skills", tokens: 3000, detail: "70 skills" }, { label: "Workflows", tokens: 500, detail: "2 workflows" }, { label: "MCP servers", tokens: 100, detail: "3 servers" }],
     };
     vi.mocked(agentSessionInfo).mockResolvedValue({ context } as never);
     const view = render(<ContextUsagePill sessionId="a" onRefreshSignal="model-a" />);
@@ -142,10 +161,16 @@ describe("live context capacity", () => {
     fireEvent.click(ring(19));
     await tick();
     const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveTextContent("96.1K/512.0K（18.8%）");
+    expect(dialog).toHaveTextContent("18.8%已使用 96.1K / 512.0K");
+    expect(dialog).toHaveTextContent("技能");
+    expect(dialog).not.toHaveTextContent("技能与工作流");
+    expect(dialog).toHaveTextContent("平均缓存命中率80.0%");
+    expect(dialog).not.toHaveTextContent("70 skills");
+    expect(dialog).not.toHaveTextContent("3 servers");
+    expect(dialog.querySelector(".context-usage__color--other")).toBeNull();
     const segments = dialog.querySelectorAll<HTMLElement>(".context-usage__bar-segment");
     const swatches = dialog.querySelectorAll(".context-usage__swatch");
-    const tokens = [81300, 9800, 3500, 1400, 100];
+    const tokens = [1400, 9800, 81300, 100, 3500];
     expect(segments).toHaveLength(tokens.length);
     segments.forEach((segment, index) => {
       expect(segment).toHaveClass(swatches[index].classList[1]);
@@ -158,9 +183,9 @@ describe("live context capacity", () => {
     vi.mocked(agentSessionInfo).mockResolvedValue({ context: { ...context, total, usagePct: 38 } } as never);
     view.rerender(<ContextUsagePill sessionId="a" onRefreshSignal="model-b" />);
     await tick();
-    expect(dialog).toHaveTextContent("96.1K/256.0K（37.5%）");
+    expect(dialog).toHaveTextContent("37.5%已使用 96.1K / 256.0K");
     expect(screen.getByText("31.8%")).toBeVisible();
-    expect(parseFloat(segments[0].style.width)).toBeCloseTo((context.messageTokens / total) * 100, 8);
+    expect(parseFloat(segments[2].style.width)).toBeCloseTo((context.messageTokens / total) * 100, 8);
   });
 
   it("弹层用量接口慢不会阻塞容量刷新，弹层打开时也持续同步", async () => {
@@ -172,7 +197,7 @@ describe("live context capacity", () => {
     vi.mocked(agentSessionInfo).mockResolvedValue(snapshot(90) as never);
     await tick(3_000);
     expect(ring(90)).toBeVisible();
-    expect(screen.getByRole("dialog")).toHaveTextContent("90.0K/100.0K（90%）");
+    expect(screen.getByRole("dialog")).toHaveTextContent("90%已使用 90.0K / 100.0K");
     expect(agentSessionUsage).toHaveBeenCalledTimes(1);
   });
 

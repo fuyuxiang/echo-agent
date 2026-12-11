@@ -173,7 +173,7 @@
   .home { padding-block: 24px; }
 }
 
-.workspace-picker__error { max-width: 360px; padding: 8px 12px; color: var(--echo-status-error); white-space: normal; overflow-wrap: anywhere; font-size: var(--echo-caption-size); }
+.workspace-picker__error { flex-basis: 100%; max-width: 100%; padding: 4px 0; color: var(--echo-status-error); white-space: normal; overflow-wrap: anywhere; font-size: var(--echo-caption-size); }
 
 /* 拖拽图片时的全卡片覆盖提示。Tauri onDragDropEvent 在 enter/over 期间触发,
    半透明遮罩 + 居中文案给用户一个明确的释放目标。

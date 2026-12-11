@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { FileText } from "lucide-react";
 import userEvent from "@testing-library/user-event";
 import { Composer } from "../Composer";
@@ -94,11 +94,10 @@ describe("Composer", () => {
     let resolve!: (cwd: string | null) => void;
     const picker = vi.spyOn(agentClient, "filesystemPickDirectory").mockImplementationOnce(() => new Promise(accept => { resolve = accept; }));
     const send = vi.fn(async () => true);
-    render(<Composer {...base} onSend={send} showMeta cwd="/original" workspaces={[]} onSelectWorkspace={vi.fn()} />);
+    render(<Composer {...base} onSend={send} showMeta cwd="/original" onSelectWorkspace={vi.fn()} />);
     const input = screen.getByRole("textbox");
     fireEvent.change(input, {target:{value:"保留需求"}});
     fireEvent.click(screen.getByRole("button", {name:/工作目录：/}));
-    fireEvent.click(screen.getByRole("menuitem", {name:"选择文件夹…"}));
     fireEvent.keyDown(input, {key:"Enter"});
     expect(send).not.toHaveBeenCalled();
     expect(screen.getByRole("button", {name:"发送"})).toBeDisabled();
@@ -108,6 +107,39 @@ describe("Composer", () => {
     fireEvent.keyDown(input, {key:"Enter"});
     await waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith("保留需求", []));
     picker.mockRestore();
+  });
+
+  it("相对文件引用切换目录前确认，普通文字与绝对引用直接切换并保留草稿附件", async () => {
+    const picker = vi.spyOn(agentClient, "filesystemPickDirectory").mockResolvedValue("/other");
+    const select = vi.fn();
+    const view = render(<Composer {...base} showMeta draftKey="new-task" cwd="/original" defaultWorkspaceCwd="/default"
+      onSelectWorkspace={select} externalText="请检查 @src/index.ts" externalAttachments={["/original/brief.md"]} externalTextNonce={1} />);
+    try {
+      const input = screen.getByRole("textbox");
+      fireEvent.click(screen.getByRole("button", { name: /^工作目录：/ }));
+      const dialog = await screen.findByRole("dialog", { name: "更改草稿的工作目录？" });
+      expect(select).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+      expect(input).toHaveValue("请检查 @src/index.ts");
+      expect(screen.getByRole("button", { name: "移除附件" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /^工作目录：/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "切换目录" }));
+      await waitFor(() => expect(select).toHaveBeenCalledWith("/other", expect.any(HTMLButtonElement)));
+      expect(input).toHaveValue("请检查 @src/index.ts");
+      select.mockClear();
+      fireEvent.change(input, { target: { value: "请检查 @/original/brief.md" } });
+      fireEvent.click(screen.getByRole("button", { name: /^工作目录：/ }));
+      await waitFor(() => expect(select).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByRole("button", { name: "移除附件" })).toBeInTheDocument();
+      expect(input).toHaveValue("请检查 @/original/brief.md");
+      fireEvent.change(input, { target: { value: "请检查 @src/index.ts" } });
+      fireEvent.click(screen.getByRole("button", { name: "取消选择工作目录" }));
+      await screen.findByRole("dialog", { name: "更改草稿的工作目录？" });
+      view.rerender(<Composer {...base} showMeta draftKey="another-task" cwd="/original" defaultWorkspaceCwd="/default" onSelectWorkspace={select} />);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(select).toHaveBeenCalledTimes(1);
+    } finally { view.unmount(); picker.mockRestore(); }
   });
 
   it("目录不可用时仍可编辑草稿，所有发送入口保持禁用", () => {

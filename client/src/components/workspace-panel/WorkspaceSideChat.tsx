@@ -232,8 +232,8 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
             latest={index === messages.length - 1} compactActions onReferenceReply={onUseContext} />)}
         </div>
       </div>
-      {readingHistory && !showState && <button type="button" className="chatview__jump-latest" onClick={scrollToBottom}>
-        <ArrowDown size={14} aria-hidden />回到最新消息
+      {readingHistory && !showState && <button type="button" className="chatview__jump-latest" onClick={scrollToBottom} aria-label="回到最新消息">
+        <ArrowDown size={20} strokeWidth={1.75} aria-hidden="true" />
       </button>}
     </div>
     <div className="chatview__footer workspace-side-chat__footer">

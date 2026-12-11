@@ -43,7 +43,7 @@ import { useAppDialog } from "./AppDialog";
 import type { AgentEntry } from "@/lib/types";
 import type { SlashCommandInvocation } from "@/lib/slash-commands";
 import { useWorkspaceMentions } from "@/lib/use-workspace-mentions";
-import { agentFindSessionSummaries, projectAssetsUse, projectAssetsImport, filesystemAttachmentStats, filesystemPickDirectory, type WorkspaceInfo } from "@/lib/agent-client";
+import { agentFindSessionSummaries, projectAssetsUse, projectAssetsImport, filesystemAttachmentStats, filesystemPickDirectory } from "@/lib/agent-client";
 import { reconcileSessionCatalog } from "@/lib/session-catalog";
 import { friendlyError, isTaskWorkspaceError } from "@/lib/error-format";
 import { draftAttachments } from "@/lib/draft-attachments";
@@ -72,7 +72,6 @@ export function ProjectDetailView({
   initialTab = "overview",
   navigationRequest,
   draftFocusRequest,
-  workspaces = [],
   onBack,
   onViewChange,
   onToast,
@@ -100,7 +99,6 @@ export function ProjectDetailView({
   initialTab?: ProjectTab;
   navigationRequest?: number;
   draftFocusRequest?: number;
-  workspaces?: WorkspaceInfo[];
   onBack: () => void;
   /** Report the visible surface for navigation highlighting only. */
   onViewChange?: (view: ProjectViewSelection | null) => void;
@@ -859,7 +857,6 @@ export function ProjectDetailView({
               models={models}
               onModelChange={setProjectModel}
               cwd={taskCwd}
-              workspaces={workspaces}
               onSelectWorkspace={selectWorkspace}
               projectWorkspaceDefault={{ cwd: live.cwd }}
               workspaceError={workspaceError?.cwd === taskCwd ? workspaceError?.message : undefined}

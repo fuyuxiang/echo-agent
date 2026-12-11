@@ -4,7 +4,7 @@ import { isManagedTaskWorkspace } from "@/lib/display-path";
 import { SessionWorkspaceDirectory } from "./SessionWorkspace";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
 import { shallow } from "zustand/shallow";
-import { Play, X } from "lucide-react";
+import { ArrowDown, Play, X } from "lucide-react";
 import { TasksPanel } from "./TasksPanel";
 import { executionSource, resolveExecutionTurn, turnPresentation, validPromptIndex } from "@/lib/execution-turn";
 import { useSessionStore, type ChatMessage, type ToolCallView } from "@/stores/session-store";
@@ -1516,10 +1516,8 @@ export function ChatView({
               className="chatview__jump-latest"
               onClick={scrollToBottom}
               aria-label="回到最新消息"
-              title="回到最新消息并恢复自动跟随"
             >
-              <span aria-hidden="true">↓</span>
-              回到最新消息
+              <ArrowDown size={20} strokeWidth={1.75} aria-hidden="true" />
             </button>
           )}
         </div>

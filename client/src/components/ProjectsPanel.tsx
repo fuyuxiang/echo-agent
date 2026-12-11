@@ -23,7 +23,7 @@ import {
   type ProjectPickerOptions,
 } from "./project-picker";
 import { ProjectDetailView } from "./ProjectDetailView";
-import { filesystemPickDirectory, projectsPrepareWorkspace, type PermissionMode, type WorkspaceInfo } from "@/lib/agent-client";
+import { filesystemPickDirectory, projectsPrepareWorkspace, type PermissionMode } from "@/lib/agent-client";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { useUnsavedClose } from "@/lib/use-unsaved-close";
 import { useAppDialog } from "./AppDialog";
@@ -49,7 +49,6 @@ interface ProjectsPanelProps {
   onViewChange?: (view: ProjectViewSelection | null) => void;
   /** Start a new conversation within a project (creates a real EchoAgent session). */
   onStartProjectConversation?: StartProjectConversation;
-  workspaces?: WorkspaceInfo[];
   onOpenSession?: (sessionId: string, cwd?: string) => void;
   onOpenProjectWorkItemSession?: (projectId: string, sessionId: string, cwd?: string) => void;
   onRenameSession?: (sessionId: string, title: string, cwd?: string) => Promise<void>;
@@ -74,7 +73,6 @@ export function ProjectsPanel({
   onShowProjectList,
   onViewChange,
   onStartProjectConversation,
-  workspaces,
   onOpenSession,
   onOpenProjectWorkItemSession,
   onRenameSession,
@@ -377,7 +375,6 @@ export function ProjectsPanel({
           initialTab={initialTab}
           navigationRequest={navigationRequest}
           draftFocusRequest={draftFocusRequest}
-          workspaces={workspaces}
           onBack={() => { navigateProject(null); showProjectList(); }}
           onViewChange={onViewChange}
           onToast={onToast}

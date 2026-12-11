@@ -87,6 +87,7 @@
     "test:ui:computer-task": "node scripts/validate-computer-task-ui.mjs",
     "test:ui:browser-connection": "node scripts/validate-browser-connection-ui.mjs",
     "test:ui:prompt-prediction": "node scripts/validate-prompt-prediction-ui.mjs",
+    "test:ui:context-usage": "node scripts/validate-context-usage-ui.mjs",
     "test:desktop-native": "cargo test --locked --manifest-path scripts/desktop-native-check/Cargo.toml",
     "test:stability": "node scripts/test-stability.mjs",
     "test:stability:native": "node scripts/validate-native-stability.mjs",

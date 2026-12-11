@@ -16,6 +16,7 @@ interface SuppressedNativeTitle {
 interface ActiveTooltip {
   element: HTMLElement;
   text: string;
+  meta: string;
   pointerY: number | null;
   /** Remount the positioned bubble when the anchor changes. */
   key: number;
@@ -143,11 +144,12 @@ export function GlobalTooltip() {
       return;
     }
     const pointerY = !focused && element.dataset.tipPlacement === "pointer-side" ? pointerYRef.current : null;
+    const meta = element.dataset.tipMeta?.trim() ?? "";
     setActive((current) => {
-      if (current?.element === element && current.text === text && current.pointerY === pointerY) return current;
+      if (current?.element === element && current.text === text && current.meta === meta && current.pointerY === pointerY) return current;
       // Pointer movement updates position without replaying the entrance animation.
-      if (current?.element === element) return { ...current, text, pointerY };
-      const next = { element, text, pointerY, key: nextKeyRef.current };
+      if (current?.element === element) return { ...current, text, meta, pointerY };
+      const next = { element, text, meta, pointerY, key: nextKeyRef.current };
       nextKeyRef.current += 1;
       return next;
     });
@@ -312,7 +314,7 @@ export function GlobalTooltip() {
       const tooltipTextChanged = records.some((record) => {
         if (record.type !== "attributes" || !(record.target instanceof HTMLElement)) return false;
         if (!candidateSet.has(record.target)) return false;
-        if (record.attributeName === "data-tip" || record.attributeName === "data-tip-focus") return true;
+        if (["data-tip", "data-tip-focus", "data-tip-meta"].includes(record.attributeName ?? "")) return true;
         // A present title was added or changed by React. An absent title with
         // our marker is merely the mutation caused by suppressNativeTitle.
         return record.attributeName === "title" && record.target.hasAttribute("title");
@@ -334,7 +336,7 @@ export function GlobalTooltip() {
     });
     observer.observe(document.body, {
       attributes: true,
-      attributeFilter: ["data-tip", "data-tip-focus", "title", "aria-expanded", "data-tip-disabled"],
+      attributeFilter: ["data-tip", "data-tip-focus", "data-tip-meta", "title", "aria-expanded", "data-tip-disabled"],
       childList: true,
       subtree: true,
     });
@@ -342,11 +344,11 @@ export function GlobalTooltip() {
   }, [dismiss, hideCurrent, showCurrent, suppressNativeTitle]);
 
   return active ? (
-    <TooltipBubble key={active.key} anchor={active.element} text={active.text} pointerY={active.pointerY} />
+    <TooltipBubble key={active.key} anchor={active.element} text={active.text} meta={active.meta} pointerY={active.pointerY} />
   ) : null;
 }
 
-function TooltipBubble({ anchor, text, pointerY }: { anchor: HTMLElement; text: string; pointerY: number | null }) {
+function TooltipBubble({ anchor, text, meta, pointerY }: { anchor: HTMLElement; text: string; meta: string; pointerY: number | null }) {
   const tooltipId = useId();
   const anchorRef = useRef<HTMLElement>(anchor);
 
@@ -363,7 +365,7 @@ function TooltipBubble({ anchor, text, pointerY }: { anchor: HTMLElement; text: 
       || "";
     // Repeating an icon button's accessible name as its description makes
     // screen readers announce phrases such as "新建任务，新建任务".
-    if (normalizedAccessibleText(accessibleName) === normalizedAccessibleText(text)) return;
+    if (normalizedAccessibleText(accessibleName) === normalizedAccessibleText([text, meta].filter(Boolean).join(" "))) return;
 
     const describedBy = anchor.getAttribute("aria-describedby")
       ?.split(/\s+/)
@@ -378,29 +380,37 @@ function TooltipBubble({ anchor, text, pointerY }: { anchor: HTMLElement; text: 
       if (remaining.length > 0) anchor.setAttribute("aria-describedby", remaining.join(" "));
       else anchor.removeAttribute("aria-describedby");
     };
-  }, [anchor, text, tooltipId]);
+  }, [anchor, text, meta, tooltipId]);
 
   return anchor.dataset.tipPlacement === "pointer-side"
     ? <PointerSideHint anchorRef={anchorRef} pointerY={pointerY} text={text} id={tooltipId} />
-    : <AnchoredTooltip anchorRef={anchorRef} text={text} id={tooltipId} />;
+    : <AnchoredTooltip anchorRef={anchorRef} text={text} meta={meta} id={tooltipId} />;
 }
 
-function AnchoredTooltip({ anchorRef, text, id }: { anchorRef: React.RefObject<HTMLElement>; text: string; id: string }) {
+function AnchoredTooltip({ anchorRef, text, meta, id }: { anchorRef: React.RefObject<HTMLElement>; text: string; meta: string; id: string }) {
   const tooltipRef = useRef<HTMLDivElement>(null);
+  const sideCard = anchorRef.current?.dataset.tipPlacement === "right";
+  const boundaryRef = useRef<HTMLElement | null>(null);
+  const boundary = anchorRef.current?.dataset.tipBoundary;
+  boundaryRef.current = boundary ? anchorRef.current?.closest<HTMLElement>(boundary) ?? null : null;
   const { style, placement } = useAnchoredFloating(anchorRef, tooltipRef, true, {
-    preferredPlacement: "bottom", align: "center", width: "content", estimatedHeight: 30,
-    offset: 6, zIndex: "var(--echo-layer-tooltip)",
+    preferredPlacement: sideCard ? "right" : "bottom", rightBoundaryRef: boundaryRef,
+    align: sideCard ? "start" : "center", width: "content", estimatedHeight: 30,
+    maxWidth: sideCard ? 460 : 360, offset: sideCard ? 8 : 6, zIndex: "var(--echo-layer-tooltip)",
   });
   return createPortal(
     <div
       ref={tooltipRef}
       id={id}
-      className={`global-tooltip${anchorRef.current?.closest('[aria-modal="true"]') ? " global-tooltip--dialog" : ""}`}
+      className={`global-tooltip${sideCard ? " global-tooltip--card" : ""}${anchorRef.current?.closest('[aria-modal="true"]') ? " global-tooltip--dialog" : ""}`}
       role="tooltip"
       data-placement={placement ?? undefined}
       style={style}
     >
-      {text}
+      {sideCard ? <>
+        <span className="global-tooltip__text">{text}</span>
+        {meta && <span className="global-tooltip__meta">{meta}</span>}
+      </> : text}
     </div>,
     document.body,
   );

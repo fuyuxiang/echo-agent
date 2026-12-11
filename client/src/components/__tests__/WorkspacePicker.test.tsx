@@ -1,233 +1,143 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import "@testing-library/jest-dom/vitest";
-
-vi.mock("@/lib/agent-client", () => ({
-  filesystemPickDirectory: vi.fn().mockResolvedValue(null),
-}));
-
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { WorkspacePicker } from "../WorkspacePicker";
 import { filesystemPickDirectory } from "@/lib/agent-client";
 import { GlobalTooltip } from "../GlobalTooltip";
 
+vi.mock("@/lib/agent-client", () => ({ filesystemPickDirectory: vi.fn() }));
+beforeEach(() => vi.mocked(filesystemPickDirectory).mockReset().mockResolvedValue(null));
+
 describe("WorkspacePicker", () => {
   it.each([
-    { cwd: "/work/current", defaultWorkspaceCwd: "/default", automaticWorkspace: false, expected: "/work/current" },
-    { cwd: undefined, defaultWorkspaceCwd: "/default", automaticWorkspace: true, expected: "/default" },
-    { cwd: undefined, defaultWorkspaceCwd: undefined, automaticWorkspace: false, expected: undefined },
-  ])("系统目录选择器从有效工作目录打开：$expected", async ({ expected, ...props }) => {
-    vi.mocked(filesystemPickDirectory).mockClear();
+    { cwd: "/work/current", defaultWorkspaceCwd: "/default", expected: "/work/current" },
+    { automaticWorkspace: true, defaultWorkspaceCwd: "/default", expected: "/default" },
+    { projectDefault: { cwd: "/project" }, expected: "/project" },
+    { expected: undefined },
+  ])("点击直接打开系统选择器并从当前有效目录开始：$expected", async ({ expected, ...props }) => {
     const select = vi.fn();
-    render(<WorkspacePicker {...props} workspaces={[]} onSelectWorkspace={select} />);
-    fireEvent.click(screen.getByRole("button", { name: /工作目录/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "选择文件夹…" }));
-    expect(filesystemPickDirectory).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(filesystemPickDirectory).mock.calls[0][0]).toBe(expected);
-    await waitFor(() => expect(screen.getByRole("menuitem", { name: "选择文件夹…" })).toBeEnabled());
+    render(<WorkspacePicker {...props} onSelectWorkspace={select} />);
+    const trigger = screen.getByRole("button", { name: /^工作目录(?:：|$)/ });
+    fireEvent.click(trigger);
+    expect(filesystemPickDirectory).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(trigger).not.toHaveAttribute("aria-haspopup");
+    expect(document.querySelector(".workspace-picker__arrow")).toBeNull();
+    await waitFor(() => expect(trigger).toBeEnabled());
     expect(select).not.toHaveBeenCalled();
   });
 
-  it("自动目录与手动目录可在创建前选择，自动分配的历史任务不污染候选列表", () => {
+  it("默认无选中背景与清除按钮，选中后只显示末级名称并可取消", async () => {
     const select = vi.fn();
-    const id = "019a3c14-99e0-7654-bff0-baa788d4bbdd";
-    render(<WorkspacePicker automaticWorkspace defaultWorkspaceCwd="/default" workspaces={[
-      {cwd:`/default/Tasks/${id}`, sessionCount:1}, {cwd:"/repo", sessionCount:2},
-    ]} onSelectWorkspace={select} />);
-    fireEvent.click(screen.getByRole("button", {name:/默认任务目录/}));
-    expect(screen.getByRole("menuitemradio", {name:"默认任务目录"})).toHaveAttribute("aria-checked", "true");
-    expect(screen.queryByTitle(`/default/Tasks/${id}`)).toBeNull();
-    fireEvent.click(screen.getByRole("menuitemradio", {name:/repo/}));
-    expect(select).toHaveBeenCalledWith("/repo");
-    fireEvent.click(screen.getByRole("button", {name:/默认任务目录/}));
-    fireEvent.click(screen.getByRole("menuitemradio", {name:"默认任务目录"}));
-    expect(select).toHaveBeenLastCalledWith("");
-  });
-
-  it("项目目录菜单显示并聚焦没有历史会话的临时目录", async () => {
-    const select = vi.fn();
-    const projectDefault = { cwd: "/project" };
-    const props = { projectDefault, workspaces: [], onSelectWorkspace: select };
-    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/outside/new");
-    const view = render(<WorkspacePicker {...props} cwd="/project" />);
-    fireEvent.click(screen.getByRole("button", { name: /工作目录：\/project/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "选择文件夹…" }));
-    await waitFor(() => expect(select).toHaveBeenCalledWith("/outside/new", expect.any(HTMLButtonElement)));
-    view.rerender(<WorkspacePicker {...props} cwd="/outside/new" />);
-    const trigger = screen.getByRole("button", { name: /工作目录：\/outside\/new/ });
-    fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    const current = screen.getByRole("menuitemradio", { name: "本次任务目录", checked: true });
-    expect(current).toHaveAccessibleDescription("/outside/new");
-    await waitFor(() => expect(current).toHaveFocus());
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "项目默认目录", checked: false }));
+    const props = { defaultWorkspaceCwd: "/default", onSelectWorkspace: select };
+    const view = render(<WorkspacePicker {...props} automaticWorkspace />);
+    const initial = screen.getByRole("button", { name: "工作目录" });
+    expect(initial).toHaveTextContent("工作目录");
+    expect(initial.parentElement).not.toHaveClass("workspace-picker--selected");
+    expect(screen.queryByRole("button", { name: "取消选择工作目录" })).toBeNull();
+    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/work/交付资料");
+    fireEvent.click(initial);
+    await waitFor(() => expect(select).toHaveBeenCalledWith("/work/交付资料", initial));
+    view.rerender(<WorkspacePicker {...props} cwd="/work/交付资料" />);
+    const trigger = screen.getByRole("button", { name: /工作目录：\/work\/交付资料/ });
+    expect(trigger).toHaveTextContent("交付资料");
+    expect(trigger).not.toHaveTextContent("work/");
+    expect(trigger).toHaveAttribute("data-tip", "/work/交付资料");
+    expect(trigger.parentElement).toHaveClass("workspace-picker--selected");
+    fireEvent.click(screen.getByRole("button", { name: "取消选择工作目录" }));
     expect(select).toHaveBeenLastCalledWith("", trigger);
-    expect(trigger).toHaveFocus();
+    expect(filesystemPickDirectory).toHaveBeenCalledTimes(1);
+    view.rerender(<WorkspacePicker {...props} automaticWorkspace />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "工作目录" })).toHaveFocus());
   });
 
-  it("创建期间关闭目录菜单，阻止切换；系统选择框期间其他候选也保持锁定", async () => {
+  it("项目草稿可回到项目目录，项目默认和必填目录不可直接清空", async () => {
+    const select = vi.fn();
+    const props = { projectDefault: { cwd: "/project" }, onSelectWorkspace: select };
+    const view = render(<WorkspacePicker {...props} cwd="/outside/new" />);
+    const trigger = screen.getByRole("button", { name: /工作目录：\/outside\/new/ });
+    fireEvent.click(screen.getByRole("button", { name: "使用项目工作目录" }));
+    expect(select).toHaveBeenCalledWith("", trigger);
+    view.rerender(<WorkspacePicker {...props} cwd="/project" />);
+    expect(screen.queryByRole("button", { name: "使用项目工作目录" })).toBeNull();
+    view.rerender(<WorkspacePicker cwd="/required" onSelectWorkspace={select} />);
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+  });
+
+  it("系统窗口期间阻止重入和取消选择，返回后恢复焦点", async () => {
     let resolve!: (cwd: string | null) => void;
     vi.mocked(filesystemPickDirectory).mockImplementationOnce(() => new Promise(accept => { resolve = accept; }));
     const busy = vi.fn(), select = vi.fn();
-    const props = {cwd:"/repo",workspaces:[{cwd:"/other",sessionCount:1}],onSelectWorkspace:select,onBusyChange:busy};
-    const view = render(<WorkspacePicker {...props} />);
-    fireEvent.click(screen.getByRole("button", {name:/工作目录/}));
-    fireEvent.click(screen.getByRole("menuitem", {name:"选择文件夹…"}));
+    render(<WorkspacePicker cwd="/repo" defaultWorkspaceCwd="/default" onSelectWorkspace={select} onBusyChange={busy} />);
+    const trigger = screen.getByRole("button", { name: /工作目录：/ });
+    fireEvent.click(trigger); fireEvent.click(trigger);
+    expect(filesystemPickDirectory).toHaveBeenCalledTimes(1);
     expect(busy).toHaveBeenLastCalledWith(true);
-    expect(screen.getByRole("menuitemradio", {name:/other/})).toBeDisabled();
-    resolve(null);
-    await waitFor(() => expect(busy).toHaveBeenLastCalledWith(false));
+    expect(trigger).toBeDisabled();
+    expect(screen.getByRole("button", { name: "取消选择工作目录" })).toBeDisabled();
+    await act(async () => resolve(null));
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(busy).toHaveBeenLastCalledWith(false);
     expect(select).not.toHaveBeenCalled();
-    view.rerender(<WorkspacePicker {...props} disabled />);
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.getByRole("button", {name:/工作目录/})).toBeDisabled();
   });
 
-  it("打开目录菜单后清除触发器提示，自动聚焦的选项不覆盖菜单", async () => {
-    render(
-      <>
-        <WorkspacePicker
-          cwd="/work/one"
-          workspaces={[{ cwd: "/work/one", sessionCount: 1 }]}
-          onSelectWorkspace={vi.fn()}
-          menuPlacement="bottom"
-        />
-        <GlobalTooltip />
-      </>,
-    );
-    const trigger = screen.getByRole("button", { name: /工作目录：\/work\/one/ });
-
-    fireEvent.pointerOver(trigger);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("当前工作目录：/work/one");
-
-    fireEvent.click(trigger);
-    expect(screen.getByRole("menu", { name: "选择工作目录" })).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
-
-    const current = screen.getByRole("menuitemradio", { name: /work\/one/ });
-    fireEvent.pointerOver(current);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("/work/one");
-  });
-
-  it("菜单通过 body portal 渲染，不受顶栏 overflow 裁剪", () => {
-    render(
-      <div data-testid="clipping-bar" style={{ overflow: "hidden" }}>
-        <WorkspacePicker
-          cwd="/work/one"
-          workspaces={[
-            { cwd: "/work/one", sessionCount: 1 },
-            { cwd: "/work/two", sessionCount: 2 },
-          ]}
-          onSelectWorkspace={vi.fn()}
-          menuPlacement="bottom"
-        />
-      </div>,
-    );
-    const trigger = screen.getByRole("button", { name: /工作目录：\/work\/one/ });
-    trigger.getBoundingClientRect = () => ({
-      x: 16,
-      y: 58,
-      top: 58,
-      right: 196,
-      bottom: 84,
-      left: 16,
-      width: 180,
-      height: 26,
-      toJSON: () => ({}),
-    });
-
-    fireEvent.click(trigger);
-
-    const menu = screen.getByRole("menu", { name: "选择工作目录" });
-    expect(menu.parentElement).toBe(document.body);
-    expect(menu).toHaveStyle({ position: "fixed", zIndex: "var(--echo-layer-popover)" });
-    expect(menu).toHaveAttribute("data-placement", "bottom");
-    expect(trigger).toHaveAttribute("aria-controls", menu.id);
-    expect(trigger).toHaveAttribute("data-tip", "当前工作目录：/work/one");
-  });
-
-  it("使用有语义菜单支持方向键、Escape 和焦点恢复", async () => {
-    render(
-      <WorkspacePicker
-        cwd="/work/one"
-        workspaces={[
-          { cwd: "/work/one", sessionCount: 1 },
-          { cwd: "/work/two", sessionCount: 2 },
-        ]}
-        onSelectWorkspace={vi.fn()}
-      />,
-    );
-
-    const trigger = screen.getByRole("button", { name: /work\/one/ });
-    fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("menu", { name: "选择工作目录" })).toBeInTheDocument();
-    const current = screen.getByRole("menuitemradio", { name: /work\/one/ });
-    const next = screen.getByRole("menuitemradio", { name: /work\/two/ });
-    await waitFor(() => expect(current).toHaveFocus());
-    fireEvent.keyDown(current, { key: "ArrowDown" });
-    expect(next).toHaveFocus();
-
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    expect(trigger).toHaveFocus();
-  });
-
-  it("从 portal 菜单切换目录后关闭菜单并恢复焦点", () => {
-    const onSelectWorkspace = vi.fn();
-    render(
-      <WorkspacePicker
-        cwd="/work/one"
-        workspaces={[
-          { cwd: "/work/one", sessionCount: 1 },
-          { cwd: "/work/two", sessionCount: 2 },
-        ]}
-        onSelectWorkspace={onSelectWorkspace}
-      />,
-    );
-    const trigger = screen.getByRole("button", { name: /工作目录：\/work\/one/ });
-
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /work\/two/ }));
-
-    expect(onSelectWorkspace).toHaveBeenCalledWith("/work/two");
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(trigger).toHaveFocus();
-  });
-
-  it("同一页多个工作目录选择器使用独立菜单 ID", () => {
-    render(
-      <>
-        <WorkspacePicker cwd="/work/one" workspaces={[]} onSelectWorkspace={vi.fn()} />
-        <WorkspacePicker cwd="/work/two" workspaces={[]} onSelectWorkspace={vi.fn()} />
-      </>,
-    );
-    const first = screen.getByRole("button", { name: /工作目录：\/work\/one/ });
-    const second = screen.getByRole("button", { name: /工作目录：\/work\/two/ });
-
-    fireEvent.click(first);
-    const firstId = first.getAttribute("aria-controls");
-    fireEvent.click(second);
-    const secondId = second.getAttribute("aria-controls");
-
-    expect(firstId).toBeTruthy();
-    expect(secondId).toBeTruthy();
-    expect(firstId).not.toBe(secondId);
-  });
-});
-
-
-describe("目录选择的失败与取消", () => {
-  it("取消不改变有效目录；失败可见，重试保留原始路径", async () => {
+  it("选择器失败保留当前目录，提供可重试错误；Windows 原始路径不被改写", async () => {
     const select = vi.fn();
-    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("权限不足")).mockResolvedValueOnce("C:\\work\\new");
-    render(<WorkspacePicker cwd="C:\\work\\old" workspaces={[]} onSelectWorkspace={select} />);
-    fireEvent.click(screen.getByRole("button", {name:/工作目录/}));
-    fireEvent.click(screen.getByRole("menuitem", {name:"选择文件夹…"}));
-    await waitFor(() => expect(screen.getByRole("menuitem", {name:"选择文件夹…"})).toBeEnabled());
-    expect(select).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("menuitem", {name:"选择文件夹…"}));
+    const original = String.raw`\\?\C:\work\old`;
+    const chosen = String.raw`\\?\C:\work\new`;
+    vi.mocked(filesystemPickDirectory).mockRejectedValueOnce(new Error("权限不足")).mockResolvedValueOnce(chosen);
+    render(<WorkspacePicker cwd={original} onSelectWorkspace={select} />);
+    const trigger = screen.getByRole("button", { name: /工作目录：C:/ });
+    fireEvent.click(trigger);
     expect(await screen.findByRole("alert")).toHaveTextContent("权限不足");
-    expect(screen.getByRole("button", {name:/工作目录/})).toHaveTextContent("work/old");
-    fireEvent.click(screen.getByRole("menuitem", {name:"重试选择文件夹…"}));
-    await waitFor(() => expect(select).toHaveBeenCalledWith("C:\\work\\new"));
+    expect(trigger).toHaveTextContent("old");
+    expect(trigger).toHaveAttribute("aria-invalid", "true");
+    expect(select).not.toHaveBeenCalled();
+    fireEvent.click(trigger);
+    await waitFor(() => expect(select).toHaveBeenCalledWith(chosen, trigger));
+    expect(filesystemPickDirectory).toHaveBeenLastCalledWith(original);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("切换草稿后不应用旧窗口结果，即使切走后又返回同一草稿", async () => {
+    let resolve!: (cwd: string | null) => void;
+    vi.mocked(filesystemPickDirectory).mockImplementationOnce(() => new Promise(accept => { resolve = accept; }));
+    const select = vi.fn();
+    const view = render(<WorkspacePicker cwd="/same" selectionKey="a" onSelectWorkspace={select} />);
+    fireEvent.click(screen.getByRole("button"));
+    view.rerender(<WorkspacePicker cwd="/same" selectionKey="b" onSelectWorkspace={select} />);
+    view.rerender(<WorkspacePicker cwd="/same" selectionKey="a" onSelectWorkspace={select} />);
+    await act(async () => resolve("/late"));
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("禁用、卸载后不应用晚返回的选择", async () => {
+    for (const unmount of [false, true]) {
+      let resolve!: (cwd: string | null) => void;
+      vi.mocked(filesystemPickDirectory).mockImplementationOnce(() => new Promise(accept => { resolve = accept; }));
+      const select = vi.fn();
+      const view = render(<WorkspacePicker onSelectWorkspace={select} />);
+      fireEvent.click(screen.getByRole("button"));
+      if (unmount) view.unmount();
+      else view.rerender(<WorkspacePicker onSelectWorkspace={select} disabled />);
+      await act(async () => resolve("/late"));
+      expect(select).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  });
+
+  it("键盘 Enter 与 Space 直接选择，路径提示可见，输入控件不会提交表单", async () => {
+    const user = userEvent.setup();
+    const submit = vi.fn(event => event.preventDefault());
+    render(<><form onSubmit={submit}><WorkspacePicker cwd="/work/one" onSelectWorkspace={vi.fn()} /></form><GlobalTooltip /></>);
+    const trigger = screen.getByRole("button", { name: /工作目录：/ });
+    await user.tab();
+    expect(trigger).toHaveFocus();
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("/work/one");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(trigger).toBeEnabled());
+    await user.keyboard(" ");
+    await waitFor(() => expect(filesystemPickDirectory).toHaveBeenCalledTimes(2));
+    expect(submit).not.toHaveBeenCalled();
   });
 });

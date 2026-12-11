@@ -46,17 +46,18 @@ try {
     await models.screenshot({ path: join(output, `models-${width}-${theme}-${font}.png`) });
     await models.getByRole("option", { name: /常用模型/ }).click();
     assert.equal(await page.getByTestId("selected-model").textContent(), "review/short-model");
-    await page.getByRole("button", { name: /^工作目录：/ }).click();
-    const directories = page.getByRole("menu", { name: "选择工作目录" });
-    const directoryBox = await geometry(directories);
-    assert.ok(fits(directoryBox, width) && directoryBox.width <= 320, "directory menus must honor their content cap");
-    await page.keyboard.press("Escape");
+    const directory = page.getByRole("button", { name: /^工作目录：/ });
+    const directoryBox = await geometry(directory);
+    assert.ok(fits(directoryBox, width) && directoryBox.width <= 180, "folder binding must remain compact");
+    await directory.click();
+    await page.waitForFunction(() => window.workspacePickerCalls.length === 1);
+    assert.equal(await page.getByRole("menu", { name: "选择工作目录" }).count(), 0, "Folder selection has no intermediate menu");
     assert.deepEqual(errors, []);
     evidence.push({ width, theme, font, compact, expanded, restored, modelBox, directoryBox });
     await page.close();
   }
   writeFileSync(join(output, "geometry.json"), JSON.stringify(evidence, null, 2));
-  console.log(`Content menus passed: ${evidence.length} layouts; intrinsic action widths, expanding and shrinking views, long model/path caps and original model selection. Screenshots: ${output}`);
+  console.log(`Content menus passed: ${evidence.length} layouts; intrinsic action widths, expanding and shrinking views, long model/folder caps, direct folder selection and original model selection. Screenshots: ${output}`);
 } finally {
   await browser?.close();
   await server.close();

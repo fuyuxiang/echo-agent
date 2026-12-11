@@ -161,7 +161,7 @@ describe("Sidebar", () => {
     expect(bar.getByRole("button", { name: "永久删除" })).toBeDisabled();
     expect(bar.getByRole("button", { name: "移入项目" })).toBeDisabled();
 
-    await userEvent.click(second.closest("label")!.querySelector("time")!);
+    await userEvent.click(second.closest("label")!.querySelector(".sidebar__conv-title")!);
     expect(second).toBeChecked();
     await userEvent.click(screen.getByText("待回答", { exact: true }));
     expect(asking).not.toBeChecked();
@@ -573,25 +573,24 @@ describe("Sidebar", () => {
     expect(screen.queryByText("子代理内部会话")).toBeNull();
   });
 
-  it("直接显示最后更新时间，按分钟刷新并在重新聚焦后追上实际时间", () => {
+  it("列表不常驻时间，右侧悬浮卡的相对时间按分钟刷新并在聚焦后追上实际时间", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-18T10:05:00Z"));
     useSessionsStore.getState().setIndependent([
       { sessionId: "recent", title: "数字会话标识", cwd: "", updatedAt: "2026-10-18T10:00:00Z" },
     ]);
     const { container } = render(<Sidebar {...base} />);
-    const time = container.querySelector("time");
-    expect(time).toHaveTextContent("5分钟前");
-    expect(time).toHaveAttribute("datetime", "2026-10-18T10:00:00Z");
-    expect(time).not.toHaveAttribute("data-tip");
-    // The row carries the full title and the absolute time on separate lines.
-    const hint = container.querySelector(".sidebar__conv-select")?.getAttribute("data-tip") ?? "";
-    expect(hint.split("\n")).toEqual(["数字会话标识", expect.stringContaining("最后更新：")]);
+    const button = screen.getByRole("button", { name: "数字会话标识 · 5分钟前" });
+    expect(container.querySelector("time")).toBeNull();
+    expect(button).not.toHaveTextContent("5分钟前");
+    expect(button).toHaveAttribute("data-tip", "数字会话标识");
+    expect(button).toHaveAttribute("data-tip-meta", "5分钟前");
+    expect(button).toHaveAttribute("data-tip-placement", "right");
     act(() => vi.advanceTimersByTime(60_000));
-    expect(time).toHaveTextContent("6分钟前");
+    expect(button).toHaveAttribute("data-tip-meta", "6分钟前");
     vi.setSystemTime(new Date("2026-10-18T11:05:00Z"));
     fireEvent.focus(window);
-    expect(time).toHaveTextContent("1小时前");
+    expect(button).toHaveAttribute("data-tip-meta", "1小时前");
   });
 
   it("不为缺失或损坏的日期伪造时间，未来日期显示刚刚", () => {
@@ -603,8 +602,8 @@ describe("Sidebar", () => {
       { sessionId: "future", title: "设备时钟偏差", cwd: "", updatedAt: "2026-10-18T10:06:00Z" },
     ]);
     const { container } = render(<Sidebar {...base} />);
-    expect(container.querySelectorAll("time")).toHaveLength(1);
-    expect(screen.getByText("刚刚")).toBeInTheDocument();
+    expect(container.querySelectorAll("[data-tip-meta]")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "设备时钟偏差 · 刚刚" })).toHaveAttribute("data-tip-meta", "刚刚");
     expect(screen.getByRole("button", { name: "损坏日期" })).toHaveAttribute("data-tip", "损坏日期");
   });
 
@@ -637,7 +636,7 @@ describe("Sidebar", () => {
     }
   });
 
-  it("审批标记优先于时间显示，处理后恢复时间并保留选中与点击行为", () => {
+  it("状态更新保留必要标记、悬浮时间、选中与点击行为，列表始终不显示时间", () => {
     const onSelect = vi.fn();
     const session = { sessionId: "live", title: "后台分析", cwd: "/workspace", updatedAt: "2026-10-18T10:00:00Z" };
     useSessionsStore.getState().setIndependent([{ ...session, status: "working" }]);
@@ -650,13 +649,12 @@ describe("Sidebar", () => {
     for (const [status, label] of [["awaiting_permission", "等待审批"], ["failed", "失败"], ["completed", ""]] as const) {
       act(() => useSessionsStore.getState().upsert({ ...session, status }));
       expect(button).toHaveAttribute("aria-current", "page");
+      expect(button.querySelector("time")).toBeNull();
+      expect(button).toHaveAttribute("data-tip-meta");
       if (status === "awaiting_permission") {
-        expect(button.querySelector("time")).toBeNull();
         onSelect.mockClear();
         fireEvent.click(within(button).getByRole("img", { name: "等待审批" }));
         expect(onSelect).toHaveBeenCalledExactlyOnceWith("live", "/workspace");
-      } else {
-        expect(button.querySelector("time")).toHaveAttribute("datetime", useSessionsStore.getState().independent[0].updatedAt);
       }
       expect(button).toHaveAttribute("title", [session.title, label].filter(Boolean).join(" · "));
       if (label) expect(within(button).getByRole("img", { name: label })).toBeInTheDocument();

@@ -359,7 +359,7 @@ if (query.get("surface") === "sidebar-scroll" || query.has("sidebarCatalog")) {
     const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
     useSessionsStore.setState({ independent: [
       { sessionId: "sidebar-task-0", title: "数字会话标识", cwd: "/review/EchoAgent", status: "completed", updatedAt: ago(5) },
-      { sessionId: "sidebar-task-1", title: "核对很长的会话标题与运行状态，确认时间始终可见且操作按钮不会遮挡文字", cwd: "/review/EchoAgent", pinned: true, status: "awaiting_permission", updatedAt: ago(59) },
+      { sessionId: "sidebar-task-1", title: "核对很长的会话标题与运行状态，确认悬浮卡显示完整标题且操作按钮不会遮挡文字", cwd: "/review/EchoAgent", pinned: true, status: "awaiting_permission", updatedAt: ago(59) },
       { sessionId: "sidebar-task-2", title: "北京今天天气怎么样", cwd: "/review/EchoAgent", status: "working", updatedAt: ago(0) },
       { sessionId: "sidebar-task-3", title: "检查失败的资料整理任务", cwd: "/review/EchoAgent", status: "failed", updatedAt: ago(120) },
       { sessionId: "sidebar-task-4", title: "", cwd: "/review/EchoAgent", status: "paused" },
@@ -454,6 +454,8 @@ let automationApprovalResolved = false;
 let workspaceTaskListAttempted = false;
 const pendingWorkspaceGit = new Map<string, (error: Error) => void>();
 const workbenchCalls: unknown[] = [];
+const workspacePickerCalls: unknown[] = [];
+Object.assign(window, { workspacePickerCalls });
 Object.assign(window, { workbenchCalls });
 const callbacks = new Map();
 const reviewListeners = new Map<number, { event: string; handler: number }>();
@@ -495,7 +497,7 @@ Object.assign(window, {
       }
       switch (command) {
         case "agent_session_workspace_status": return {cwd:args.cwd, loaded:true, status: query.get("workspace") === "missing" && !(window as any).workspaceReady ? "missing" : "ready", message: query.get("workspace") === "missing" ? "原目录已被移动" : null};
-        case "filesystem_pick_directory": return query.get("pickedFolder") ?? null;
+        case "filesystem_pick_directory": workspacePickerCalls.push(args); return query.get("pickedFolder") ?? null;
         case "projects_prepare_workspace": return `/review/EchoAgent/Projects/${args.projectId}`;
         case "open_path": openedWorkspacePaths.push(args.path); return null;
         case "org_local_kb_sources_get": return query.has("knowledgeSources")
@@ -1156,7 +1158,7 @@ function HomeReviewFixture() {
           <SessionNavigation sidebarCollapsed={layout.collapsed} onToggleSidebar={layout.context.toggleSidebar}
             onNewTask={() => { (window as any).workbenchNewTask = true; }} />
         </header>
-        {projectPage ? <ProjectsPanel cwd={cwd} /> : <HomePage onSend={send} streaming={false} apiReady={state !== "unconfigured" && !noModel} creatingSession={state === "loading" || Boolean(pendingTask)} pendingTask={pendingTask} sendError={sendError} onOpenSettings={() => {}} onPlaceholder={() => {}} models={noModel ? [] : [{ id: "review/model", label: "评审模型", providerId: "review", providerKind: "custom" }]} modelId="review/model" onModelChange={() => {}} cwd={cwd} automaticWorkspace={!cwd} defaultWorkspaceCwd="/review/EchoAgent" workspaces={[{cwd:"/review/EchoAgent",sessionCount:1},{cwd:"/review/Other",sessionCount:1}]} onSelectWorkspace={setCwd} />}
+        {projectPage ? <ProjectsPanel cwd={cwd} /> : <HomePage onSend={send} streaming={false} apiReady={state !== "unconfigured" && !noModel} creatingSession={state === "loading" || Boolean(pendingTask)} pendingTask={pendingTask} sendError={sendError} onOpenSettings={() => {}} onPlaceholder={() => {}} models={noModel ? [] : [{ id: "review/model", label: "评审模型", providerId: "review", providerKind: "custom" }]} modelId="review/model" onModelChange={() => {}} cwd={cwd} automaticWorkspace={!cwd} defaultWorkspaceCwd="/review/EchoAgent" onSelectWorkspace={setCwd} />}
       </main>
     </div>
     <SearchOverlay open={searchOpen} onClose={() => setSearchOpen(false)} onSelect={() => setSearchOpen(false)} />
@@ -1244,13 +1246,7 @@ function Fixture() {
   if (surface === "workspace-picker") return <div style={{ height: "100%", padding: "130px 120px", background: "var(--echo-bg-secondary)" }}>
     <WorkspacePicker
       cwd={String.raw`\\?\A:\E\Taurus\Documents\EchoAgent`}
-      workspaces={[
-        { cwd: String.raw`\\?\A:\E\Taurus\Documents\EchoAgent`, sessionCount: 22 },
-        { cwd: String.raw`\\?\A:\E\Taurus\EchoAgentWorkspace\日常`, sessionCount: 34 },
-        { cwd: String.raw`\\?\A:\E\Taurus\EchoAgent\snake`, sessionCount: 5 },
-      ]}
       onSelectWorkspace={() => {}}
-      menuPlacement="bottom"
     />
     <GlobalTooltip />
   </div>;

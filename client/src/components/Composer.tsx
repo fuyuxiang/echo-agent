@@ -28,6 +28,7 @@ import {
   type InputHistory,
 } from "@/lib/input-history";
 import { WorkspacePicker } from "./WorkspacePicker";
+import { useAppDialog } from "./AppDialog";
 import { PermissionPicker, type ProjectDraftPermission } from "./PermissionPicker";
 import { AutomationBoundaryNotice, type PermissionRole } from "./AutomationBoundaryNotice";
 import { usePermissionModeStore } from "@/stores/permission-mode-store";
@@ -41,7 +42,7 @@ import {
   slashTokenAtCursor,
   type SlashCommandInvocation,
 } from "@/lib/slash-commands";
-import { atTokenAtCursor, replaceAtToken } from "@/lib/at-commands";
+import { atTokenAtCursor, hasRelativeWorkspaceMention, replaceAtToken } from "@/lib/at-commands";
 import { InputAddMenu } from "./InputAddMenu";
 import { ComposerCapabilityNavigation } from "@/lib/capability-navigation";
 import { AttachmentList } from "./AttachmentList";
@@ -60,7 +61,6 @@ import {
   discardAttachmentBlob,
   saveAttachmentBlob,
   type AttachmentFileStat,
-  type WorkspaceInfo,
 } from "@/lib/agent-client";
 import {
   extractFilesFromClipboard,
@@ -172,7 +172,6 @@ export function Composer({
   onModelChange,
   // Workspace picker
   cwd,
-  workspaces,
   onSelectWorkspace,
   automaticWorkspace,
   defaultWorkspaceCwd,
@@ -287,7 +286,6 @@ export function Composer({
   onModelChange?: (id: string) => void;
   /** Currently active working directory. */
   cwd?: string;
-  workspaces?: WorkspaceInfo[];
   onSelectWorkspace?: (cwd: string, trigger?: HTMLButtonElement | null) => void;
   automaticWorkspace?: boolean;
   defaultWorkspaceCwd?: string;
@@ -368,6 +366,7 @@ export function Composer({
   const persistedRevision = useDraftRevision(draftKey === undefined ? undefined : String(draftKey));
   const localRevisionRef = useRef(0);
   const scopeEpochRef = useRef(0);
+  const { requestConfirmation: confirmWorkspaceChange, dialog: workspaceDialog } = useAppDialog(draftKey);
   const isCurrentDraftEpoch = (epoch: number) => mountedRef.current && scopeEpochRef.current === epoch;
   const [text, setText] = useState("");
   const [composing, setComposing] = useState(false);
@@ -1105,6 +1104,21 @@ export function Composer({
   const [sending, setSending] = useState(false);
   const [workspacePicking, setWorkspacePicking] = useState(false);
   const workspacePickingRef = useRef(false);
+  const selectWorkspace = (next: string, trigger?: HTMLButtonElement | null) => {
+    // Project drafts already own this confirmation with their project scope.
+    if (projectWorkspaceDefault || next === (automaticWorkspace ? "" : cwd || "") || !hasRelativeWorkspaceMention(textRef.current)) {
+      onSelectWorkspace?.(next, trigger);
+      return;
+    }
+    const epoch = scopeEpochRef.current;
+    confirmWorkspaceChange({
+      title: "更改草稿的工作目录？",
+      description: "草稿中的相对 @ 引用会按新目录解释，请在发送前核对这些引用。",
+      confirmLabel: "切换目录",
+      returnFocus: trigger,
+      action: () => { if (isCurrentDraftEpoch(epoch)) onSelectWorkspace?.(next, trigger); },
+    });
+  };
   const stop = async () => {
     if (stopPendingRef.current !== null || cancelling || disabled || sendNowPending || workspacePickingRef.current || submissionLock.current === scopeEpochRef.current) return;
     const epoch = scopeEpochRef.current;
@@ -1769,14 +1783,14 @@ export function Composer({
             )}
             {showMeta && !permissionInline && (
               <div className="echo-composer-meta" role="group" aria-label="任务执行设置">
-                {onSelectWorkspace && workspaces && (
+                {onSelectWorkspace && (
                   <WorkspacePicker
                     cwd={cwd}
-                    workspaces={workspaces}
-                    onSelectWorkspace={onSelectWorkspace}
+                    onSelectWorkspace={selectWorkspace}
                     automaticWorkspace={automaticWorkspace}
                     defaultWorkspaceCwd={defaultWorkspaceCwd}
                     projectDefault={projectWorkspaceDefault}
+                    selectionKey={draftKey}
                     workspaceErrorId={workspaceError ? workspaceErrorId : undefined}
                     disabled={disabled || sending}
                     onBusyChange={busy => { workspacePickingRef.current = busy; setWorkspacePicking(busy); }}
@@ -1859,6 +1873,7 @@ export function Composer({
           </div>
         </div>
       </section>
+      {workspaceDialog}
       {installSkillOpen && createPortal(
         <Suspense fallback={null}>
           <ImportSkillModal onClose={() => setInstallSkillOpen(false)} onToast={onToast} />
