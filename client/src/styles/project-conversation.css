@@ -59,7 +59,7 @@
   scrollbar-gutter: stable both-edges;
 }
 
-.project-conversation__scroll:focus-visible { outline: 2px solid var(--echo-focus-ring); outline-offset: -2px; }
+.project-conversation__scroll:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: -2px; }
 
 .project-conversation__history,
 .project-conversation__bottom {
@@ -129,7 +129,7 @@
 
 .project-conversation__message[data-own] { flex-direction: row-reverse; }
 .project-conversation__message[data-author="system"] { justify-content: center; }
-.project-conversation__message:focus-visible { outline: 2px solid var(--echo-focus-ring); outline-offset: .2rem; border-radius: var(--echo-radius-md); }
+.project-conversation__message:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: .2rem; border-radius: var(--echo-radius-md); }
 
 .project-conversation__avatar {
   display: grid;

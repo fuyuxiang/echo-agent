@@ -13,7 +13,7 @@
 .settings-search__results { position: absolute; top: calc(100% + 8px); right: 0; z-index: 4; width: min(420px, calc(100vw - 64px)); max-height: min(380px, 55vh); overflow-y: auto; overscroll-behavior: contain; padding: 6px; border: 1px solid var(--ui-line); border-radius: var(--echo-radius-dialog); background: var(--echo-surface-raised); box-shadow: var(--echo-shadow-popover); }
 .settings-search__results > button { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-height: 44px; padding: 10px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--echo-text-strong); text-align: left; font: inherit; font-size: var(--echo-ui-text-size); cursor: pointer; }
 .settings-search__results > button[aria-selected="true"], .settings-search__results > button:hover { background: var(--echo-bg-hover); }
-.settings-search__results > button:focus-visible { outline: 2px solid var(--echo-focus-ring); outline-offset: -2px; }
+.settings-search__results > button:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: -2px; }
 .settings-search__results small { flex-shrink: 0; color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
 .settings-search__results > p { margin: 0; padding: 14px; color: var(--echo-text-medium); font-size: var(--echo-ui-text-size); line-height: 1.6; }
 .settings-search-highlight { outline: 2px solid var(--echo-focus-ring); outline-offset: -2px; border-radius: 12px; }
@@ -47,7 +47,7 @@
 .settings-modal .sk-toggle:has(input:disabled) { opacity: 1; cursor: not-allowed; }
 .settings-modal .sk-toggle:has(input:disabled) .sk-toggle-track { background: var(--echo-control-disabled-bg); box-shadow: inset 0 0 0 1px var(--echo-border-default); }
 .settings-modal .sk-toggle:has(input:disabled) .sk-toggle-thumb { background: var(--echo-control-disabled-fg); }
-.settings-modal .sk-toggle:has(input:focus-visible) { outline: 2px solid var(--echo-focus-ring); outline-offset: 3px; border-radius: 999px; }
+.settings-modal .sk-toggle:has(input:focus-visible) { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 3px; border-radius: 999px; }
 .settings-modal .notify-panel__btn[role="switch"][aria-checked="true"] {
   --button-bg: var(--echo-brand-soft);
   --button-fg: var(--echo-color-text-brand-default);
@@ -91,7 +91,7 @@
 }
 .settings-disclosure > summary::-webkit-details-marker { display: none; }
 .settings-disclosure > summary:focus-visible {
-  outline: 2px solid var(--echo-brand);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: 3px;
   border-radius: 12px;
 }

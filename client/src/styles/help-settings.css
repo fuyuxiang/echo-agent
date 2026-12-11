@@ -55,8 +55,8 @@
 .help-settings__resource strong { font-size: var(--echo-body-size); font-weight: 600; line-height: 1.5; }
 .help-settings__resource > span > span { color: var(--echo-text-medium); font-size: var(--echo-caption-size); line-height: 1.6; }
 .help-settings__resource:hover { background: var(--echo-bg-hover); }
-.help-settings__resource:focus-visible { outline: 2px solid var(--echo-focus-ring); outline-offset: -3px; border-radius: var(--echo-radius-control); }
-.help-settings__details > summary:focus-visible { outline: 2px solid var(--echo-focus-ring); outline-offset: 3px; border-radius: 4px; }
+.help-settings__resource:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: -3px; border-radius: var(--echo-radius-control); }
+.help-settings__details > summary:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 3px; border-radius: 4px; }
 .help-settings__troubleshooting { border-top: 1px solid var(--echo-border-default); }
 .help-settings__troubleshooting-body { padding: 0 24px 20px; }
 .help-settings__troubleshooting .settings-checklist li { min-width: 0; }

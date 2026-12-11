@@ -40,7 +40,7 @@ body.vscode-dark #sidebar-task-filter-menu {
 }
 
 #sidebar-task-filter-menu :is(button, [role="menuitemradio"]):focus-visible {
-  outline: 2px solid var(--sidebar-focus);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: -2px;
 }
 
@@ -630,7 +630,7 @@ body.vscode-dark #sidebar-task-filter-menu {
 }
 
 .sidebar__batch-checkbox:focus-visible + .sidebar__batch-checkbox-mark {
-  outline: 2px solid var(--echo-focus-ring);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: 2px;
 }
 
@@ -695,6 +695,6 @@ body.vscode-dark #sidebar-task-filter-menu {
   .sidebar__more-item, .sidebar__node-open, .sidebar__node-action,
   .sidebar__conv-select, .sidebar__conv-action, .sidebar__project-discussion,
   .sidebar__icon-btn, .sidebar__user):focus-visible {
-  outline: 2px solid var(--sidebar-focus);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: -2px;
 }

@@ -300,7 +300,7 @@
   cursor: zoom-in;
 }
 .md-previewable-image:focus-visible {
-  outline: 2px solid var(--echo-brand);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: 3px;
 }
 .md-image-preview__overlay {
@@ -391,7 +391,7 @@
   -webkit-user-select: none;
 }
 .md-image-preview__stage:focus-visible {
-  outline: 2px solid var(--echo-brand);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: -2px;
 }
 .md-image-preview__stage[data-pannable] { cursor: grab; }

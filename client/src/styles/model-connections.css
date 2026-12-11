@@ -412,7 +412,7 @@
 }
 .provider-card__model:hover,
 .provider-card__model:focus-within { background: var(--echo-bg-secondary); }
-.provider-card__model[tabindex="-1"]:focus { outline: 2px solid var(--echo-focus-ring); outline-offset: -2px; }
+.provider-card__model[tabindex="-1"]:focus { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: -2px; }
 .provider-card__model-main { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .provider-card__model-main > .model-identity { flex: none; }
 .provider-card__model-source { color: var(--echo-text-medium); font-size: var(--echo-caption-size); overflow-wrap: anywhere; }

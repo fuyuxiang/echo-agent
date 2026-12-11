@@ -78,7 +78,7 @@
 }
 
 .capability-catalog-navigation button:focus-visible {
-  outline: 2px solid var(--echo-focus-ring);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: -2px;
 }
 
@@ -376,7 +376,7 @@
 }
 .resource-row .capability-skill-open:focus-visible { outline: none; }
 .capability-skill-open:focus-visible::after {
-  outline: 2px solid var(--echo-focus-ring);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: -2px;
 }
 
@@ -413,7 +413,7 @@
 .capability-expert-examples button:focus-visible,
 .capability-expert-skills button:focus-visible,
 .capability-expert-instructions summary:focus-visible {
-  outline: 2px solid var(--echo-focus-ring);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: -2px;
 }
 

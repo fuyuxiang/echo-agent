@@ -59,7 +59,7 @@
   top: calc(var(--window-navigation-top) + var(--window-navigation-height));
 }
 
-.app__body--collapsed:has(> .window-sidebar-navigation) > .sidebar-resize:not(:hover, :focus-visible, .sidebar-resize--active)::after {
+.app__body--collapsed:has(> .window-sidebar-navigation) > .sidebar-resize:not(:hover, :focus-visible:where(:root:not([data-input-modality="pointer"]) *), .sidebar-resize--active)::after {
   background: transparent;
 }
 
@@ -159,7 +159,7 @@
 .window-sidebar-navigation .main-topbar__btn:focus-visible,
 .sidebar__task-search:focus-visible,
 .sidebar__section-action.task-filter-trigger:focus-visible {
-  outline: 2px solid var(--sidebar-focus);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: -2px;
 }
 

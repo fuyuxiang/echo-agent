@@ -53,7 +53,7 @@
 .project-view-tabs__item { padding: 16px 0 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--echo-text-medium); font: inherit; font-size: var(--echo-body-size); line-height: 1.5; white-space: nowrap; cursor: pointer; }
 .project-view-tabs__item--active { border-bottom-color: var(--echo-text-strong); color: var(--echo-text-strong); font-weight: 600; }
 .project-view-tabs__question { align-self: center; margin-left: auto; }
-.project-view-tabs__item:focus-visible { outline: 2px solid var(--echo-focus-ring); outline-offset: -3px; }
+.project-view-tabs__item:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: -3px; }
 
 .project-management__content {
   flex: 1;

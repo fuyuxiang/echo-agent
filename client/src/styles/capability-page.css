@@ -29,7 +29,7 @@
 .capability-page__actions { flex: 0 0 auto; }
 .capability-page__summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 0 0 16px; color: var(--echo-text-weak); font-size: var(--echo-ui-text-size); line-height: 1.6; overflow-wrap: anywhere; }
 .capability-page__content { display: flex; flex-direction: column; gap: var(--echo-section-gap); min-width: 0; }
-.capability-search__clear:focus-visible { outline: 2px solid var(--echo-brand); outline-offset: 2px; }
+.capability-search__clear:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 2px; }
 .capability-search { position: relative; flex: 0 1 240px; width: 240px; min-width: 140px; }
 .capability-search input { display: block; width: 100%; min-width: 0; height: var(--capability-control-height); border: 1px solid var(--echo-border-control); border-radius: 8px; padding: 6px 36px; background: var(--echo-bg-primary); color: var(--echo-text-strong); font: inherit; font-size: var(--echo-ui-text-size); box-sizing: border-box; appearance: none; }
 .capability-search input::-webkit-search-cancel-button { display: none; }
@@ -55,7 +55,7 @@
 .capability-page .sk-inst-info { min-width: 0; }
 .capability-page .sk-toggle { position: relative; }
 :is(.capability-page, .capability-skill-dialog) .sk-toggle input { display: block; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; z-index: 1; }
-:is(.capability-page, .capability-skill-dialog) .sk-toggle input:focus-visible + .sk-toggle-track { outline: 2px solid var(--echo-brand); outline-offset: 3px; }
+:is(.capability-page, .capability-skill-dialog) .sk-toggle input:focus-visible + .sk-toggle-track { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 3px; }
 .capability-page .sk-toggle:has(input:disabled) { cursor: not-allowed; }
 .capability-page .sk-card-name, .capability-page .sk-card-desc { overflow-wrap: anywhere; }
 .capability-page .mcp-list { flex: none; overflow: visible; min-width: 0; margin: 0; padding: 0; }

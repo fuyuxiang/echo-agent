@@ -1,0 +1,33 @@
+/* One input-intent contract for controls, portals, composite checkboxes and
+ * pseudo-element indicators. Component rules retain their clipping offsets. */
+:root { --echo-focus-outline-width: 2px; }
+:root[data-input-modality="pointer"] { --echo-focus-outline-width: 0px; }
+
+/* Low specificity: text fields and hosted editors keep their own editing
+ * indicators. This also covers plain controls outside application panels. */
+:where(button, a[href], summary, select, input[type="checkbox"], input[type="radio"],
+    input[type="range"], input[type="button"], input[type="submit"], input[type="reset"], [tabindex]):not(:where(
+    textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"]),
+    [contenteditable="true"], [contenteditable="true"] *, [contenteditable="plaintext-only"], [contenteditable="plaintext-only"] *,
+    .monaco-editor, .monaco-editor *, .cm-editor, .cm-editor *)):focus { outline: none; }
+
+:where(button, a[href], summary, select, input[type="checkbox"], input[type="radio"],
+    input[type="range"], input[type="button"], input[type="submit"], input[type="reset"], [tabindex]):not(:where(
+    textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"]),
+    [contenteditable="true"], [contenteditable="true"] *, [contenteditable="plaintext-only"], [contenteditable="plaintext-only"] *,
+    .monaco-editor, .monaco-editor *, .cm-editor, .cm-editor *)):focus-visible,
+:where(:root[data-input-modality="keyboard"]) :where(button, a[href], summary, select,
+    input[type="checkbox"], input[type="radio"], input[type="range"], input[type="button"], input[type="submit"], input[type="reset"],
+    [tabindex]):not(:where(textarea,
+    input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"]),
+    [contenteditable="true"], [contenteditable="true"] *, [contenteditable="plaintext-only"], [contenteditable="plaintext-only"] *,
+    .monaco-editor, .monaco-editor *, .cm-editor, .cm-editor *)):focus {
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  :root, :root[data-theme="dark"], body[data-vscode-theme-name], body.vscode-dark {
+    --echo-focus-ring: CanvasText;
+  }
+}

@@ -4,7 +4,7 @@
 .document-workbench button { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:32px; border:0; border-radius:6px; padding:5px 8px; color:var(--echo-text-medium); background:transparent; font-size:var(--echo-caption-size); cursor:pointer; }
 .document-workbench button:hover,.document-workbench button[aria-pressed=true] { background:var(--echo-bg-hover); color:var(--echo-text-strong); }
 .document-workbench button:disabled { opacity:.45; cursor:default; }
-.document-workbench button:focus-visible,.document-workbench select:focus-visible { outline:2px solid var(--echo-brand); outline-offset:2px; }
+.document-workbench button:focus-visible,.document-workbench select:focus-visible { outline:var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset:2px; }
 .document-workbench__status { font-size:var(--echo-caption-compact-size); color:var(--echo-text-medium); flex:1 1 170px; }
 .document-workbench__hint,.document-workbench__footnote { color:var(--echo-text-medium); font-size:var(--echo-caption-size); line-height:1.7; }
 .document-workbench__footnote { display:block; padding:12px 0 4px; }
@@ -31,7 +31,7 @@
 .document-paper th { font-weight:600; background:var(--echo-bg-secondary); text-align:left; }
 .document-paper :is(td,th) > :last-child { margin-bottom:0; }
 .document-editor { outline:none; cursor:text; }
-.document-editor:focus { border-color:var(--echo-brand); }
+.document-editor:focus { border-color:var(--echo-input-focus-border); }
 .document-editor .selectedCell:after { position:absolute; inset:0; content:""; pointer-events:none; background:var(--echo-brand-soft); opacity:.55; }
 .document-workbench__history { margin:10px 0; border:1px solid var(--echo-border-default); border-radius:8px; padding:10px 12px; font-size:var(--echo-caption-size); max-height:260px; overflow:auto; }
 .document-workbench__history > div { display:flex; gap:10px; align-items:center; justify-content:space-between; border-top:1px solid var(--echo-border-default); padding:4px 0; }

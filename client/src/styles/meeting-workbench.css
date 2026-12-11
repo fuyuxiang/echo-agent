@@ -16,7 +16,7 @@
 .meeting-workbench button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; border: 1px solid var(--echo-border); border-radius: 6px; padding: 7px 12px; background: var(--echo-bg-primary); color: var(--echo-text-primary); font: inherit; font-size: var(--echo-control-font-size); line-height: 1.5; cursor: pointer; }
 .meeting-workbench button:hover:not(:disabled) { background: var(--echo-bg-hover); }
 .meeting-workbench button:disabled { opacity: .48; cursor: not-allowed; }
-.meeting-workbench :is(button, select, input[type="range"]):focus-visible { outline: 2px solid var(--echo-accent); outline-offset: 2px; }
+.meeting-workbench :is(button, select, input[type="range"]):focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 2px; }
 .meeting-workbench .meeting-primary { background: var(--echo-button-primary-bg); color: var(--echo-button-primary-fg); border-color: transparent; }
 .meeting-workbench .meeting-primary:hover:not(:disabled) { background: var(--echo-button-primary-bg-hover); color: var(--echo-button-primary-fg); }
 .meeting-workbench .meeting-icon-button { width: 32px; flex: 0 0 32px; padding: 5px; border-color: transparent; }

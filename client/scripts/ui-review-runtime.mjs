@@ -67,7 +67,10 @@ export async function createUiReviewServer(port = 1439, {
         // Screenshot fixtures can freeze motion; rendering regressions must
         // exercise production transitions and prefers-reduced-motion instead.
         const motionCss = freezeMotion ? "*,*::before,*::after{animation:none!important;transition:none!important}" : "";
-        const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}${motionCss}html,body,#root{width:100%;height:100%;margin:0}body{overflow:hidden;color:var(--echo-text-strong);background:var(--echo-bg-secondary);font:13px var(--echo-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif)}</style></head><body><div id="root"></div><script type="module" src="${fixture}"></script></body></html>`;
+        // Fixtures bypass main.tsx, but must use the same input-intent policy.
+        // Historical baselines retain their own implementation.
+        const focusScript = original ? "" : `<script type="module">import { installFocusVisibility } from "/src/lib/focus-visibility.ts"; const stop = installFocusVisibility(); import.meta.hot?.dispose(stop);</script>`;
+        const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}${motionCss}html,body,#root{width:100%;height:100%;margin:0}body{overflow:hidden;color:var(--echo-text-strong);background:var(--echo-bg-secondary);font:13px var(--echo-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif)}</style></head><body><div id="root"></div>${focusScript}<script type="module" src="${fixture}"></script></body></html>`;
         void server.transformIndexHtml(request.url, html).then(result => {
           response.setHeader("Content-Type", "text/html"); response.end(result);
         }).catch(next);

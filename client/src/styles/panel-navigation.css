@@ -7,7 +7,7 @@
 .panel-navigation button > svg { flex: none; }
 .panel-navigation button:hover { background: var(--echo-bg-hover); color: var(--echo-text-strong); }
 .panel-navigation button[aria-current] { background: var(--echo-control-selected-bg); color: var(--echo-control-selected-fg); font-weight: 600; }
-.panel-navigation button:focus-visible { outline: 2px solid var(--echo-brand); outline-offset: 2px; }
+.panel-navigation button:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 2px; }
 .panel-navigation span { font-size: var(--echo-caption-size); opacity: .75; flex-basis: 100%; }
 .capabilities-content { overflow: auto; overscroll-behavior: contain; }
 .capabilities-content.capability-tab { overflow: hidden; }

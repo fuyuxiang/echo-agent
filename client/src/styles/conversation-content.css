@@ -127,7 +127,7 @@
 }
 
 .automation-control__more > summary:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--echo-brand) 45%, transparent);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: 1px;
 }
 
@@ -323,7 +323,7 @@
   color: var(--echo-text-strong);
 }
 .execution-process .toolcall--activity:focus-visible {
-  outline: 2px solid var(--echo-brand);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: -2px;
 }
 

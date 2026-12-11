@@ -4,6 +4,7 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { getFocusReturnTarget } from "./focus-visibility";
 
 const FOCUSABLE_SELECTOR = [
   "button:not([disabled])",
@@ -119,9 +120,7 @@ export function useModalFocus<T extends HTMLElement>(
     if (!container) return;
     returnFocusRef.current = returnFocus?.isConnected
       ? returnFocus
-      : document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
+      : getFocusReturnTarget();
 
     dismissTransientSurfaces();
     const previousLength = modalStack.length;

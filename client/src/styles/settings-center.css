@@ -693,7 +693,7 @@
 .archived-settings__scope:focus-visible,
 .archived-settings__delete:focus-visible,
 .archived-settings__item-select input:focus-visible {
-  outline: 2px solid var(--echo-brand);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: 2px;
 }
 
@@ -883,7 +883,7 @@
 .settings-navigation__item:focus-visible,
 .help-card:focus-visible,
 .rules-list__remove:focus-visible {
-  outline: 2px solid var(--echo-brand);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: 2px;
 }
 
@@ -1779,7 +1779,7 @@ a.help-card:hover {
 .notify-panel__field--endpoint, .notify-panel__form-actions { grid-column: 1 / -1; }
 .notify-panel__form-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
 .notify-panel__btn:focus-visible,
-.notification-row__details summary:focus-visible { outline: 2px solid var(--echo-brand); outline-offset: -3px; border-radius: 8px; }
+.notification-row__details summary:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: -3px; border-radius: 8px; }
 
 @media (max-width: 680px) {
   .notify-panel__row { align-items: flex-start; flex-wrap: wrap; }

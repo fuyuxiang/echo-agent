@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { useModalFocus } from "../use-modal-focus";
+import { installFocusVisibility } from "../focus-visibility";
 import { ModelSelector } from "@/components/ModelSelector";
 
 function FocusHarness({ onClose }: { onClose: () => void }) {
@@ -36,6 +37,28 @@ function FocusHarness({ onClose }: { onClose: () => void }) {
 }
 
 describe("useModalFocus", () => {
+  it("鼠标打开弹窗的按钮未获系统焦点时，关闭仍回到该入口", () => {
+    const uninstall = installFocusVisibility();
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      const ref = useModalFocus<HTMLDivElement>(open, () => setOpen(false));
+      return <><button onClick={() => setOpen(true)}>打开弹窗</button>
+        {open && <div ref={ref} role="dialog"><button>取消</button><button>确认</button></div>}</>;
+    }
+    const { unmount } = render(<Harness />);
+    try {
+      const trigger = screen.getByRole("button", { name: "打开弹窗" });
+      expect(document.activeElement).toBe(document.body);
+      const pointer = new Event("pointerdown", { bubbles: true });
+      Object.defineProperty(pointer, "pointerType", { value: "mouse" });
+      trigger.dispatchEvent(pointer);
+      fireEvent.click(trigger);
+      expect(screen.getByRole("button", { name: "取消" })).toHaveFocus();
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(trigger).toHaveFocus();
+    } finally { unmount(); uninstall(); }
+  });
+
   it("模型弹层内可Tab到管理入口，Escape仅关闭弹层，越界后回到模态相邻字段", () => {
     const close = vi.fn();
     function Harness() {

@@ -2,6 +2,7 @@
  * math/editor styles retain their own scope and lifecycle. */
 @import "./fonts.css";
 @import "./global.css";
+@import "./focus.css";
 @import "./app.css";
 @import "./markdown-content.css";
 @import "./automation-echo.css";

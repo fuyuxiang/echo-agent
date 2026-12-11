@@ -128,7 +128,7 @@
 .app-dialog__button { min-width: 76px; }
 
 :is(.echo-button, .btn, .form-button, .capability-button, .settings-btn, .atm-btn):focus-visible {
-  outline: 2px solid var(--echo-focus-ring);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: 2px;
 }
 
@@ -181,17 +181,17 @@ select.form-control {
  * universal input/button rule: hosted editors and user HTML remain isolated. */
 :is(.app, .settings-modal, .app-dialog, .modal-overlay, .panel-section,
     .group-chat, .automation-panel, .atm-floating-layer, .atm-modal-scope,
-    .org-memory, .org-document-modal, .meeting-panel, .conversation-search-modal,
+    .org-memory, .org-login-card, .org-document-modal, .meeting-panel, .conversation-search-modal,
     .create-colleague-dialog, .about-dialog, .feedback-dialog, .update-dialog, .trust-dialog,
     .capability-page, .placeholder-page, .project-page, .pd-page)
   :is(button, input, select, textarea, a, summary, [role="button"], [tabindex]):not(:where(.markdown-body *, .md-content *, [contenteditable="true"], .echo-composer__input, .msg__inline-edit-input, .conversation-search-modal__input)):focus-visible {
-  outline: 2px solid var(--echo-focus-ring);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: 2px;
 }
 /* Text fields and dropdowns share a neutral inset focus indicator. */
 :is(.app, .settings-modal, .app-dialog, .modal-overlay, .panel-section,
     .group-chat, .automation-panel, .atm-floating-layer, .atm-modal-scope,
-    .org-memory, .org-document-modal, .meeting-workbench, .context-menu,
+    .org-memory, .org-login-card, .org-document-modal, .meeting-workbench, .context-menu,
     .create-colleague-dialog, .feedback-dialog, .capability-page, .capability-skill-dialog,
     .placeholder-page, .project-page, .pd-page,
     .expanded-draft-editor, .document-workbench, .office-workbench,

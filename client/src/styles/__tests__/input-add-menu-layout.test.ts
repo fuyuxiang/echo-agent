@@ -29,9 +29,10 @@ describe("InputAddMenu layout contract", () => {
     )).toBe(true);
   });
 
-  it("overrides the global focus ring with an inset menu focus treatment", () => {
+  it("keeps a neutral inset menu indicator for keyboard input", () => {
     for (const selector of ["iam-item", "iam-sub-item", "iam-sub-back"]) {
-      expect(hasDeclarations(`.${selector}:focus-visible`, /outline:\s*none;[\s\S]*box-shadow:\s*inset/))
+      expect(hasDeclarations(`.${selector}:focus-visible:where(:root:not([data-input-modality="pointer"]) *)`,
+        /outline:\s*none;[\s\S]*box-shadow:\s*inset[^;]*var\(--echo-focus-ring\)/))
         .toBe(true);
     }
   });

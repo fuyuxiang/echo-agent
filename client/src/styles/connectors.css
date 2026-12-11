@@ -10,7 +10,7 @@
   padding: 16px;
 }
 .mcp-list .mcp-item-main { grid-area: main; min-width: 0; width: 100%; gap: 12px; }
-.mcp-list .mcp-item-main:focus-visible { outline: 2px solid var(--echo-brand); outline-offset: 4px; border-radius: var(--echo-radius-control); }
+.mcp-list .mcp-item-main:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 4px; border-radius: var(--echo-radius-control); }
 .mcp-list .mcp-item-name { overflow-wrap: anywhere; }
 .mcp-list .mcp-item-name code { max-width: 100%; color: var(--echo-text-medium); }
 .mcp-list .mcp-item-chevron { flex: none; color: var(--echo-text-weak); transition: transform .15s; }

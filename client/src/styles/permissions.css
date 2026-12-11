@@ -7,7 +7,7 @@
 .permission-picker__read-only { min-width: 0; max-width: 100%; }
 .permission-picker__read-only > button { min-height: 32px; }
 .permission-picker__read-only > button:focus-visible, .permission-picker__retry:focus-visible {
-  outline: 2px solid var(--echo-brand); outline-offset: -2px;
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: -2px;
 }
 .permission-picker__read-only > p { max-width: 20rem; margin: 0 8px 6px; color: var(--echo-text-medium); font-size: var(--echo-caption-size); overflow-wrap: anywhere; }
 .permission-picker__readonly-label { color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
@@ -24,9 +24,9 @@
   padding: 10px 30px 10px 10px; border: 0; border-radius: 8px; background: transparent;
   color: var(--echo-text-strong); font: inherit; text-align: left; cursor: pointer;
 }
-.permission-picker__mode:hover, .permission-picker__mode:focus-visible { background: var(--echo-bg-hover); }
+.permission-picker__mode:hover, .permission-picker__mode:focus-visible:where(:root:not([data-input-modality="pointer"]) *) { background: var(--echo-bg-hover); }
 .permission-picker__mode:focus-visible, .perm-inline button:focus-visible, .permission-options button:focus-visible {
-  outline: 2px solid var(--echo-brand); outline-offset: -2px;
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: -2px;
 }
 .permission-picker__mode:disabled { opacity: .5; cursor: default; }
 .permission-picker__mode-icon { flex: none; margin-top: 2px; color: var(--echo-text-medium); }
@@ -75,7 +75,7 @@
   background: var(--echo-bg-secondary); color: var(--echo-text-medium); font-size: var(--echo-caption-size); line-height: 1.5;
 }
 .perm-inline__operation.is-expanded { max-height: none; overflow: visible; }
-.perm-inline__operation:focus-visible, .perm-inline__details summary:focus-visible { outline: 2px solid var(--echo-brand); outline-offset: -2px; }
+.perm-inline__operation:focus-visible, .perm-inline__details summary:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: -2px; }
 .perm-inline__expand { display: block; min-height: 28px; padding: 4px 0; border: 0; border-radius: 3px; background: transparent; color: var(--echo-text-medium); font: inherit; font-size: var(--echo-caption-compact-size); cursor: pointer; }
 .perm-inline__expand:hover { color: var(--echo-text-strong); text-decoration: underline; }
 .perm-inline__details { margin-top: 8px; }

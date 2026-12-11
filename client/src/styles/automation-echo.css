@@ -435,7 +435,7 @@
   align-self: stretch;
 }
 .atm-row-open:focus-visible {
-  outline: 2px solid var(--echo-color-primary, #126bff);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: 2px;
   border-radius: 4px;
 }
@@ -541,7 +541,7 @@
 .atm-row--menu-open .atm-row-hover-actions,
 .atm-row:focus-within .atm-row-hover-actions { display: flex; }
 .atm-row:focus-visible {
-  outline: 2px solid var(--echo-color-primary, #126bff);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: -2px;
 }
 .atm-row:hover .atm-row-right-text,
@@ -649,7 +649,7 @@
 .atm-run-history-item--openable { cursor: pointer; }
 .atm-inbox-row--openable:focus-visible,
 .atm-run-history-item--openable:focus-visible {
-  outline: 2px solid var(--echo-color-primary, #126bff);
+  outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: -2px;
 }
 .atm-archived { opacity: 1; }
@@ -813,7 +813,7 @@
   cursor: pointer;
 }
 .atm-workspace-input__browse:hover:not(:disabled) { background: var(--atm-surface-hover); }
-.atm-workspace-input__browse:focus-visible { outline: 2px solid var(--atm-border-focus); outline-offset: 2px; }
+.atm-workspace-input__browse:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 2px; }
 .atm-workspace-input__browse:disabled { opacity: 0.6; cursor: not-allowed; }
 .atm-workspace-input__hint { margin-top: 6px; color: var(--atm-text-muted); font-size: var(--echo-caption-size); line-height: 1.4; }
 .atm-workspace-input__error { margin-top: 4px; color: var(--echo-status-error); font-size: var(--echo-caption-size); }

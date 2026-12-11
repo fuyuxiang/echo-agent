@@ -79,7 +79,7 @@
 }
 .composer-attachments__remove:hover { background: var(--echo-bg-active); color: var(--echo-text-strong); }
 .composer-attachments__preview:focus-visible, .composer-attachments__remove:focus-visible,
-.attachment-preview button:not(:where(.context-menu__item)):focus-visible { outline: 2px solid var(--echo-brand); outline-offset: 2px; }
+.attachment-preview button:not(:where(.context-menu__item)):focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 2px; }
 .msg__attachment-item { position: relative; }
 .msg__attachment-item > .composer-attachments__remove { position: absolute; inset: 4px 4px auto auto; background: var(--echo-surface-raised); }
 .attachment-preview-overlay {

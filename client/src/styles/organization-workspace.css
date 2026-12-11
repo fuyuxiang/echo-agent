@@ -85,7 +85,7 @@
 .org-resource-search input::-webkit-search-cancel-button { display:none; }
 .org-memory .org-resource-search button { display:grid; place-items:center; flex:none; width:22px; min-height:22px; padding:0; border:0; background:transparent; }
 .org-resource-count { flex:none; margin-left:auto; color:var(--echo-text-weak); font-size:var(--echo-caption-size); white-space:nowrap; font-variant-numeric:tabular-nums; }
-.org-resource-scroll:focus-visible { outline:2px solid var(--echo-brand); }
+.org-resource-scroll:focus-visible { outline:var(--echo-focus-outline-width) solid var(--echo-focus-ring); }
 .org-resource-results { border:1px solid var(--echo-border-default); border-radius:12px; overflow:hidden; background:var(--echo-bg-primary); }
 .org-resource-results.is-loading { opacity:.55; pointer-events:none; }
 .org-resource-empty { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; min-height:240px; padding:30px 18px; color:var(--echo-text-weak); text-align:center; }

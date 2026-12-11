@@ -82,6 +82,7 @@ node scripts/verify-native-desktop-task-flow.mjs "$ACCEPTANCE_HOME"
 ## 主题与图标
 
 - 界面沿用 [语义变量](../src/styles/tokens.css)，分别表达主操作、已选、禁用和业务状态。普通活动文字按 4.5:1 检查，必要的图形和焦点按 3:1 检查。验证键盘焦点、浅深主题、大字号、最小窗口及长内容。
+- 焦点外框统一使用 `--echo-focus-outline-width` 和 `--echo-focus-ring`：指针操作不显示外框，键盘操作保留中性色提示；文本输入框始终保留编辑指示，错误状态继续使用错误色。菜单和弹窗保留自动聚焦、键盘导航及关闭后的焦点返回。运行 `pnpm test:ui:focus` 验证浅深主题、窄窗口、大字号和输入方式切换；macOS 上运行 `pnpm test:ui:focus:webkit`，在隔离的 WKWebView 页面向验收程序自己的窗口发送鼠标与键盘事件。
 - 主题入口为 `pnpm test:ui:theme-states`、`pnpm test:ui:contrast`、`pnpm test:ui:theme-lifecycle` 和 `pnpm test:ui:brand-palette`。主操作的固定浅深色契约由 [颜色验收脚本](../scripts/ui-primary-action-audit.mjs) 核对。
 - 资源卡片和列表复用现有组件，关键状态和操作在窄窗口及放大字号时仍可访问。相关入口是 `pnpm test:ui:resource-collections` 和 `pnpm test:ui:product-experience`。
 - 图标来源为根目录 [app-icon.png](../app-icon.png)。macOS 菜单栏使用 [单色模板](../src-tauri/icons/tray/mark.svg)。更新后执行 `pnpm icons:generate`、`pnpm icons:check`、`pnpm test:icons` 和 `pnpm test:ui:app-icons`。
