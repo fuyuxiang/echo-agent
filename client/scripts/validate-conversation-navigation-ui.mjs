@@ -75,12 +75,9 @@ try {
       await page.locator(".msg-wrap--jump-target").waitFor();
       await page.getByRole("button",{name:"回到最新消息"}).click();
     }
-    await menu("历史提问");
-    const history=page.getByRole("dialog",{name:"历史提问"});
-    assert(await history.getByRole("button").count()>1);
-    await history.locator(".question-history__item").last().click();
-    await page.locator(".msg-wrap--jump-target").waitFor();
-    await page.getByRole("button",{name:"回到最新消息"}).click();
+    await page.getByRole("button",{name:"任务操作",exact:true}).click();
+    assert.equal(await page.getByRole("menuitem",{name:"历史提问",exact:true}).count(),0);
+    await page.keyboard.press("Escape");
     await menu("查找当前会话"); await page.getByRole("textbox",{name:"查找",exact:true}).fill("蓝牙"); await page.locator(".find-hit-active").first().waitFor(); await page.keyboard.press("Escape");
     await category("成果");
     const panel=page.getByRole("complementary",{name:"工作区面板"});
@@ -181,8 +178,7 @@ try {
   await touchActions.waitFor();
   assert.equal(await touch.getByRole("navigation",{name:"当前会话轮次导航"}).isVisible(),false);
   await touchActions.tap();
-  await touch.getByRole("menuitem", {name:"历史提问", exact:true}).tap();
-  await touch.getByRole("dialog",{name:"历史提问"}).waitFor();
+  assert.equal(await touch.getByRole("menuitem", {name:"历史提问", exact:true}).count(),0);
   await touch.keyboard.press("Escape");
   assert(await touchActions.evaluate(button => button === document.activeElement));
   const touchTargets = await touch.locator(".msg__actions--latest .msg__action-btn").evaluateAll(items=>items.map(item=>({width:item.getBoundingClientRect().width,height:item.getBoundingClientRect().height})));

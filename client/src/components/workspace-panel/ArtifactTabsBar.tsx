@@ -1,8 +1,8 @@
 /**
- * 统一标签栏 —— 对齐 EchoAgent `agent-sidebar-ui/ArtifactTabsBar`。
+ * 工作区统一标签栏。
  *
  * 特性：
- *  - 按标签 kind 显示图标（file → 文件 emoji，preview → 🌐，artifact/changes → 文件 emoji）
+ *  - 按标签类型显示文件、网页或工具图标
  *  - 点击切换激活标签
  *  - 关闭按钮（×）
  *  - 指针拖拽排序（threshold 4px，FLIP 动画过渡）
@@ -22,7 +22,7 @@ import { createPortal } from "react-dom";
 import type { UnifiedTab } from "@/lib/use-unified-tabs";
 import { pickFileEmoji } from "./file-tab-icon";
 import { IS_MACOS } from "@/lib/platform";
-import { FileText, Folder, GitCompareArrows, Globe, LayoutGrid, ListChecks, MessageSquare, Terminal, Wrench } from "lucide-react";
+import { FileText, Folder, GitCompareArrows, Globe, ListChecks, MessageSquare, Plus, SquareTerminal, Wrench, X } from "lucide-react";
 
 const DRAG_START_THRESHOLD = 4;
 
@@ -36,9 +36,9 @@ function pickTabIcon(tab: UnifiedTab): React.ReactNode {
   if (tab.kind === "browser") return <Globe size={12} aria-hidden />;
   if (tab.kind === "tool") {
     const ViewIcon = {
-      start: LayoutGrid, artifacts: FileText, fileTree: Folder, changes: GitCompareArrows,
+      start: Plus, artifacts: FileText, fileTree: Folder, changes: GitCompareArrows,
       plan: ListChecks, subagents: ListChecks, browser: Globe, git: GitCompareArrows,
-      terminal: Terminal, sideChat: MessageSquare,
+      terminal: SquareTerminal, sideChat: MessageSquare,
     }[tab.viewWhenActive];
     return tab.id === "surface:detail" ? <Wrench size={14} aria-hidden /> : <ViewIcon size={14} aria-hidden />;
   }
@@ -117,6 +117,8 @@ export function ArtifactTabsBar({
   onClose,
   onReorder,
   fixedTabId,
+  onNewTab,
+  onCloseFixedTab,
 }: {
   tabs: UnifiedTab[];
   activeTabId?: string;
@@ -125,6 +127,8 @@ export function ArtifactTabsBar({
   onReorder?: (orderedIds: string[]) => void;
   /** A launcher or list view can label the current surface without becoming a saved tab. */
   fixedTabId?: string;
+  onNewTab?: () => void;
+  onCloseFixedTab?: () => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef(new Map<string, HTMLElement>());
@@ -231,6 +235,7 @@ export function ArtifactTabsBar({
   const handleClose = useCallback(
     (e: React.MouseEvent, id: string) => {
       e.stopPropagation();
+      if (id === fixedTabId && onCloseFixedTab) { onCloseFixedTab(); return; }
       const restoreKeyboardFocus = e.detail === 0 && document.activeElement === e.currentTarget;
       const index = renderedTabs.findIndex((tab) => tab.id === id);
       const next = id === activeTabIdForRender
@@ -247,7 +252,7 @@ export function ArtifactTabsBar({
       };
       if (onClose(id, restoreFocus) !== false) restoreFocus();
     },
-    [onClose, onSelect, renderedTabs, activeTabIdForRender],
+    [onClose, onCloseFixedTab, fixedTabId, onSelect, renderedTabs, activeTabIdForRender],
   );
 
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>, id: string) => {
@@ -265,7 +270,7 @@ export function ArtifactTabsBar({
       return;
     } else if (event.key === "Delete") {
       event.preventDefault();
-      if (id === fixedTabId) return;
+      if (id === fixedTabId) { onCloseFixedTab?.(); return; }
       const adjacent = renderedTabs[index + 1] ?? renderedTabs[index - 1];
       const restoreFocus = () => {
         if (!adjacent || !tabRefs.current.has(adjacent.id)) {
@@ -434,6 +439,7 @@ export function ArtifactTabsBar({
             className={
               "artifact-tab" +
               (tab.id === activeTabIdForRender ? " artifact-tab--active" : "") +
+              (tab.id === "surface:start" ? " artifact-tab--start" : "") +
               (tab.id !== fixedTabId && onReorder && tabs.length > 1 ? " artifact-tab--draggable" : "") +
               (dragSnapshot?.id === tab.id ? " artifact-tab--drag-placeholder" : "")
             }
@@ -446,16 +452,20 @@ export function ArtifactTabsBar({
             tabIndex={tab.id === (activeTabIdForRender ?? renderedTabs[0]?.id) ? 0 : -1}
             title={tab.subtitle ?? tab.label}
           >
-            <span className="artifact-tab__icon">{pickTabIcon(tab)}</span>
+            {tab.id === "surface:start" && onNewTab
+              ? <button type="button" className="artifact-tab__new" aria-label="新标签页" title="新标签页"
+                  onPointerDown={event => event.stopPropagation()}
+                  onClick={event => { event.stopPropagation(); onNewTab(); }}><Plus size={16} aria-hidden /></button>
+              : <span className="artifact-tab__icon">{pickTabIcon(tab)}</span>}
             <span className="artifact-tab__name">{tab.label}</span>
-            {tab.id !== fixedTabId && <button
+            {(tab.id !== fixedTabId || onCloseFixedTab) && <button
               type="button"
               className="artifact-tab__close"
               onClick={(e) => handleClose(e, tab.id)}
               onMouseDown={(e) => e.stopPropagation()}
               aria-label={`关闭标签 ${tab.label}`}
             >
-              ×
+              <X size={12} aria-hidden />
             </button>}
           </div>
         ))}

@@ -23,7 +23,6 @@ export async function validateWorkspacePresentation(browser, base) {
   const chooseLauncher = () => panel.getByRole("button", { name: "新标签页", exact: true }).click();
   const openChanges = async () => {
     const entry = panel.getByRole("button", { name: "变更", exact: true });
-    if (!await entry.isVisible()) await panel.getByText("更多工具", { exact: true }).click();
     await entry.click();
   };
   const tab = name => panel.getByRole("tab", { name, exact: true });
@@ -61,9 +60,47 @@ export async function validateWorkspacePresentation(browser, base) {
     await tab("新标签页").waitFor();
     assert.equal(await mainTabs.getByRole("tab").count(), 1);
     assert.equal(await tab("新标签页").getAttribute("aria-selected"), "true");
-    assert.equal(await panel.getByRole("button", { name: "终端", exact: true }).count(), 0);
+    await chooseLauncher();
+    const launcherSearch = panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" });
+    assert.ok(await launcherSearch.evaluate(input => input === document.activeElement));
+    const searchFocus = await launcherSearch.evaluate(input => {
+      const field = getComputedStyle(input.closest("form"));
+      const text = getComputedStyle(input);
+      return { innerOutline: text.outlineStyle, outerOutline: field.outlineStyle,
+        outerWidth: field.outlineWidth, outerOffset: field.outlineOffset, matchesBorder: field.outlineColor === field.borderTopColor,
+        neutral: new Set(field.outlineColor.match(/\d+/g)?.slice(0, 3)).size === 1 };
+    });
+    assert.deepEqual(searchFocus, { innerOutline: "none", outerOutline: "solid", outerWidth: "1px", outerOffset: "-1px", matchesBorder: true, neutral: true },
+      "Search focus uses a single neutral inset indicator instead of blue and inner rectangular outlines");
+    assert.equal(await panel.getByRole("button", { name: "终端", exact: true }).count(), 1);
     assert.equal(await panel.getByRole("button", { name: "成果", exact: true }).count(), 0);
     assert.equal(await panel.getByRole("button", { name: "任务", exact: true }).count(), 0);
+    const launcherMenu = page.getByRole("menu", { name: "工作区工具", exact: true });
+    const homeEntries = panel.getByRole("group", { name: "常用入口", exact: true });
+    await panel.getByRole("button", { name: "更多工具", exact: true }).click();
+    await launcherMenu.getByRole("menuitemcheckbox", { name: "取消固定变更", exact: true }).click();
+    assert.ok(await launcherMenu.isVisible(), "Pinning stays in the menu");
+    assert.equal(await homeEntries.getByRole("button", { name: "变更", exact: true }).count(), 0);
+    await launcherMenu.getByRole("menuitem", { name: "变更", exact: true }).click();
+    await panel.getByRole("region", { name: "文件变更", exact: true }).waitFor();
+    await chooseLauncher();
+    assert.equal(await homeEntries.getByRole("button", { name: "变更", exact: true }).count(), 0, "Unpinned tools stay hidden after reopening the launcher");
+    await panel.getByRole("button", { name: "更多工具", exact: true }).click();
+    await launcherMenu.getByRole("menuitem", { name: "自定义", exact: true }).click();
+    const customizer = panel.getByRole("region", { name: "自定义快捷入口", exact: true });
+    assert.equal(await page.getByRole("dialog", { name: "自定义快捷入口", exact: true }).count(), 0);
+    assert.equal(await customizer.getByRole("checkbox", { name: "在首页显示变更", exact: true }).isChecked(), false);
+    await customizer.getByRole("checkbox", { name: "在首页显示变更", exact: true }).check();
+    await customizer.getByRole("button", { name: "调整任务文件顺序", exact: true }).press("ArrowLeft");
+    await customizer.getByRole("button", { name: "完成", exact: true }).click();
+    assert.deepEqual(await homeEntries.getByRole("button").allTextContents(), ["侧边聊天", "变更", "任务文件", "终端"]);
+    assert.ok(await panel.getByRole("button", { name: "更多工具", exact: true }).evaluate(button => button === document.activeElement));
+    await panel.getByRole("button", { name: "更多工具", exact: true }).click();
+    await launcherMenu.getByRole("menuitem", { name: "自定义", exact: true }).click();
+    await customizer.getByRole("button", { name: "自定义选项", exact: true }).click();
+    await page.getByRole("menuitem", { name: "恢复默认", exact: true }).click();
+    await customizer.getByRole("button", { name: "完成", exact: true }).click();
+    assert.deepEqual(await homeEntries.getByRole("button").allTextContents(), ["侧边聊天", "变更", "终端", "任务文件"]);
     await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
     await page.goto(base + "&state=empty&tasksInitialFailure=1", { waitUntil: "domcontentloaded", timeout: 45_000 });
     await middle.click();
@@ -231,10 +268,11 @@ export async function validateWorkspacePresentation(browser, base) {
     await panel.getByRole("button", { name: "本任务", exact: true }).click();
     await panel.getByRole("region", { name: "文件变更" }).waitFor();
     await chooseLauncher();
-    await panel.getByText("更多工具", { exact: true }).click();
     await panel.getByRole("button", { name: "终端", exact: true }).click();
-    await panel.getByRole("button", { name: "启动终端", exact: true }).click();
     const terminal = panel.getByRole("textbox", { name: "终端输入", exact: true });
+    await terminal.waitFor();
+    await panel.getByRole("tab", { name: "desktop-client", exact: true }).waitFor();
+    assert.ok(await terminal.evaluate(element => element === document.activeElement));
     const terminalInputs = () => page.evaluate(() => window.workbenchCalls
       .filter(call => call.command === "workspace_terminal" && call.args.action.kind === "input")
       .map(call => call.args.action.text));
@@ -245,12 +283,13 @@ export async function validateWorkspacePresentation(browser, base) {
     await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "workspace_terminal" && call.args.action.text === "\r"));
     assert.deepEqual(await terminalInputs(), ["中文 空格", "pwd", "\r"], "The IME confirmation key must never be sent to the shell");
     await page.evaluate(() => { window.workspaceAuditRejectTerminalClose = true; });
-    await panel.getByRole("button", { name: "结束终端", exact: true }).click();
+    await panel.getByRole("button", { name: "终端操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "结束终端", exact: true }).click();
     const closeTerminal = page.getByRole("alertdialog", { name: "结束终端" });
     await closeTerminal.getByRole("button", { name: "结束终端", exact: true }).click();
     await closeTerminal.getByText("终端尚未退出，请重试").waitFor();
     await closeTerminal.getByRole("button", { name: "结束终端", exact: true }).click();
-    await panel.getByRole("button", { name: "启动终端", exact: true }).waitFor();
+    await panel.getByRole("button", { name: "启动新终端", exact: true }).waitFor();
     await chooseLauncher();
     await panel.getByRole("button", { name: "侧边聊天", exact: true }).click();
     assert.equal(await panel.getByRole("heading", { name: "侧边聊天", exact: true }).count(), 0);

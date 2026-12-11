@@ -148,23 +148,17 @@ page.setDefaultNavigationTimeout(60000);
         continue;
       }
       if (surface === "conversation") {
-        await page.getByRole("button", { name: "任务操作", exact: true }).click();
-        await page.getByRole("menuitem", { name: "历史提问", exact: true }).click();
-        const dialog = page.getByRole("dialog", { name: "历史提问" });
-        await dialog.getByRole("searchbox", { name: "筛选历史提问" }).waitFor();
-        const box = await dialog.boundingBox();
-        const toolbar = await page.locator(".session-header").boundingBox();
-        assert.ok(box && toolbar && box.x >= 0 && box.x + box.width <= width && box.y >= toolbar.y + toolbar.height && box.y + box.height <= height, "question navigator clips or overlaps toolbar");
-        assert.equal(await dialog.locator(".question-history__item").count(), 7);
+        const trigger = page.getByRole("button", { name: "任务操作", exact: true });
+        await trigger.click();
+        assert.equal(await page.getByRole("menuitem", { name: "历史提问", exact: true }).count(), 0);
+        const menu = page.getByRole("menu", { name: "当前会话操作" });
+        const box = await menu.boundingBox();
+        const triggerBox = await trigger.boundingBox();
+        assert.ok(box && triggerBox && box.x >= 0 && box.x + box.width <= width && box.y >= triggerBox.y + triggerBox.height && box.y + box.height <= height, "conversation menu clips or overlaps its trigger");
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "conversation: horizontal page overflow");
-        await page.screenshot({ path: join(output, `${surface}-questions-${width}-${theme}.png`) });
+        await page.screenshot({ path: join(output, `${surface}-tools-${width}-${theme}.png`) });
         layouts += 1;
-        await dialog.getByRole("searchbox", { name: "筛选历史提问" }).fill("蓝牙遥控器");
-        assert.equal(await dialog.locator(".question-history__item").count(), 1);
-        await dialog.locator(".question-history__item").click();
-        await page.locator(".msg-wrap--jump-target", { hasText: "检查蓝牙遥控器" }).waitFor();
-        assert.equal(await dialog.count(), 0);
-        await page.getByRole("button", { name: "回到最新消息" }).click();
+        await page.keyboard.press("Escape");
         layouts += await validateOfficeExportMenu(page, output, { width, height, theme });
         continue;
       }

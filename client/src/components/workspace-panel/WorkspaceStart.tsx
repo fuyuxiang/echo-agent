@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowUpRight, ChevronDown, FileText, Folder, GitCompareArrows, MessageSquare, Search, Terminal } from "lucide-react";
+import { ArrowUpRight, FileText, MoreHorizontal, Pin, Search, SlidersHorizontal } from "lucide-react";
 import { buildFileIndex, fileIndexNotice } from "@/lib/file-index";
 import { normalizePreviewUrl } from "@/lib/browser-preview";
 import type { WorkspaceView } from "@/lib/use-unified-tabs";
 import { Button } from "@/components/Button";
+import { ActionMenu } from "@/components/ActionMenu";
+import { WORKSPACE_LAUNCHER_ITEMS, useWorkspaceLauncherLayout, type WorkspaceLauncherId } from "@/lib/workspace-launcher";
+import { WorkspaceLauncherCustomizer } from "./WorkspaceLauncherCustomizer";
 
 function address(value: string): string | undefined {
   const input = value.trim();
@@ -14,15 +17,28 @@ function address(value: string): string | undefined {
   return normalizePreviewUrl(input) ?? undefined;
 }
 
-export function WorkspaceStart({ cwd, hasChanges, onView, onFile, onWeb }: {
+export function WorkspaceStart({ cwd, onView, onFile, onWeb }: {
   cwd?: string; onView: (view: WorkspaceView) => void;
-  hasChanges: boolean;
   onFile: (path: string) => void; onWeb: (url: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState<{ root: string; paths: string[]; complete: boolean; notice?: string; unreadable?: boolean; error?: string }>();
   const [attempt, setAttempt] = useState(0);
   const input = useRef<HTMLInputElement>(null);
+  const { layout, save } = useWorkspaceLauncherLayout();
+  const [customizerTrigger, setCustomizerTrigger] = useState<HTMLElement | null>(null);
+  const [pinError, setPinError] = useState("");
+  const closeCustomizer = () => {
+    setCustomizerTrigger(null);
+    requestAnimationFrame(() => input.current?.closest(".workspace-launcher")?.querySelector<HTMLButtonElement>('button[aria-label="更多工具"]')?.focus());
+  };
+  const pinnedEntries = layout.order.filter(id => layout.pinned.includes(id));
+  const togglePin = (id: WorkspaceLauncherId) => {
+    try {
+      save({ ...layout, pinned: layout.pinned.includes(id) ? layout.pinned.filter(item => item !== id) : [...layout.pinned, id] });
+      setPinError("");
+    } catch { setPinError("快捷入口设置保存失败，请重试。"); }
+  };
   const url = address(query);
   const search = Boolean(cwd && query.trim() && !url);
   useEffect(() => {
@@ -64,12 +80,12 @@ export function WorkspaceStart({ cwd, hasChanges, onView, onFile, onWeb }: {
 
   return <section className="workspace-launcher" aria-label="新标签页">
     <form className="workspace-launcher__search" onSubmit={submit}>
-      <Search size={17} aria-hidden />
-      <input ref={input} type="search" aria-label="查找工作区文件或输入网址"
-        placeholder="查找文件或输入网址" value={query} onChange={event => setQuery(event.target.value)} />
+      <Search size={18} strokeWidth={1.75} aria-hidden />
+      <input ref={input} type="search" aria-label="查找工作区文件或输入网址" disabled={Boolean(customizerTrigger)}
+        placeholder="搜索文件或输入 URL" value={query} onChange={event => setQuery(event.target.value)} />
       {url && <Button type="submit" variant="ghost" aria-label="打开网址"><ArrowUpRight size={16} /></Button>}
     </form>
-    {query.trim() ? !url && <>
+    {customizerTrigger ? <WorkspaceLauncherCustomizer layout={layout} onSave={save} onClose={closeCustomizer} /> : query.trim() ? !url && <>
         {matches.length > 0 && <ul className="workspace-launcher__results">{matches.map(path => <li key={path}>
           <button type="button" onClick={() => onFile(path)} title={path}><FileText size={16} /><span>{path}</span></button>
         </li>)}</ul>}
@@ -80,18 +96,40 @@ export function WorkspaceStart({ cwd, hasChanges, onView, onFile, onWeb }: {
           {(current?.error || current?.unreadable) && <Button variant="ghost" onClick={retry}>重试查找</Button>}
         </div>}
     </> : <>
-      <div className="workspace-launcher__entries" aria-label="常用入口" role="group">
-        <Button variant="ghost" onClick={() => onView("fileTree")}><Folder size={17} aria-hidden />任务文件</Button>
-        <Button variant="ghost" onClick={() => onView("sideChat")}><MessageSquare size={17} aria-hidden />侧边聊天</Button>
-        {hasChanges && <Button variant="ghost" onClick={() => onView("changes")}><GitCompareArrows size={17} aria-hidden />变更</Button>}
-      </div>
-      <details className="workspace-launcher__more">
-        <summary>更多工具<ChevronDown size={15} aria-hidden /></summary>
-        <div className="workspace-launcher__entries">
-          {!hasChanges && <Button variant="ghost" onClick={() => onView("changes")}><GitCompareArrows size={17} aria-hidden />变更</Button>}
-          <Button variant="ghost" onClick={() => onView("terminal")}><Terminal size={17} aria-hidden />终端</Button>
-        </div>
-      </details>
+      <section className="workspace-launcher__open" aria-label="打开工具">
+        <header className="workspace-launcher__heading">
+          <h2>打开</h2>
+          <ActionMenu label="更多工具" menuLabel="工作区工具" trigger={<MoreHorizontal size={18} aria-hidden />}
+            menuClassName="topbar-actions__menu workspace-launcher-menu" onOpenChange={() => setPinError("")}>
+            {({ close, triggerRef }) => <>
+              {layout.order.map(id => {
+                const { label, icon: Icon } = WORKSPACE_LAUNCHER_ITEMS[id];
+                const pinned = layout.pinned.includes(id);
+                return <div key={id} className="workspace-launcher-menu__row">
+                  <button type="button" role="menuitem" className="topbar-actions__item"
+                    onClick={() => { close(); onView(id); }}><Icon size={17} aria-hidden />{label}</button>
+                  <button type="button" role="menuitemcheckbox" className="workspace-launcher-menu__pin"
+                    aria-checked={pinned} aria-label={`${pinned ? "取消固定" : "固定"}${label}`} title={pinned ? "从首页取消固定" : "固定到首页"}
+                    onClick={() => togglePin(id)}><Pin size={16} fill={pinned ? "currentColor" : "none"} aria-hidden /></button>
+                </div>;
+              })}
+              {pinError && <p className="workspace-launcher-menu__error" role="alert">{pinError}</p>}
+              <div className="workspace-launcher-menu__separator" role="separator" />
+              <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+                setCustomizerTrigger(triggerRef.current); close();
+              }}><SlidersHorizontal size={17} aria-hidden />自定义</button>
+            </>}
+          </ActionMenu>
+        </header>
+        {pinnedEntries.length ? <div className="workspace-launcher__entries" data-count={pinnedEntries.length} aria-label="常用入口" role="group">
+          {pinnedEntries.map(id => {
+            const { label, icon: Icon } = WORKSPACE_LAUNCHER_ITEMS[id];
+            return <Button key={id} variant="ghost" className="workspace-launcher__entry" onClick={() => onView(id)}>
+              <Icon size={18} strokeWidth={1.75} aria-hidden /><span>{label}</span>
+            </Button>;
+          })}
+        </div> : <p className="workspace-launcher__empty">在“更多工具”中固定常用入口，或选择“自定义”调整布局。</p>}
+      </section>
     </>}
   </section>;
 }

@@ -58,4 +58,36 @@ describe("ArtifactTabsBar keyboard navigation", () => {
     expect(screen.getByRole("tab", { name: /b.ts/ })).toHaveFocus();
     expect(screen.getByRole("tab", { name: /b.ts/ })).toHaveAttribute("aria-selected", "true");
   });
+
+  it("新标签页中的加号只执行新建操作，关闭按钮只收起当前面板", () => {
+    const start: UnifiedTab = { id: "surface:start", kind: "tool", label: "新标签页", viewWhenActive: "start" };
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const onNewTab = vi.fn();
+    const onCloseFixedTab = vi.fn();
+    render(<ArtifactTabsBar tabs={[start, ...tabs]} activeTabId={start.id} fixedTabId={start.id}
+      onSelect={onSelect} onClose={onClose} onNewTab={onNewTab} onCloseFixedTab={onCloseFixedTab} />);
+    fireEvent.click(screen.getByRole("button", { name: "新标签页" }));
+    expect(onNewTab).toHaveBeenCalledOnce();
+    expect(onSelect).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "关闭标签 新标签页" }));
+    expect(onCloseFixedTab).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("tab", { name: "a.md" })).toBeInTheDocument();
+  });
+
+  it("Delete 可关闭新标签页，但不关闭没有关闭操作的固定视图", () => {
+    const start: UnifiedTab = { id: "surface:start", kind: "tool", label: "新标签页", viewWhenActive: "start" };
+    const onClose = vi.fn();
+    const onCloseFixedTab = vi.fn();
+    const { rerender } = render(<ArtifactTabsBar tabs={[start]} activeTabId={start.id} fixedTabId={start.id}
+      onSelect={vi.fn()} onClose={onClose} onCloseFixedTab={onCloseFixedTab} />);
+    fireEvent.keyDown(screen.getByRole("tab"), { key: "Delete" });
+    expect(onCloseFixedTab).toHaveBeenCalledOnce();
+    rerender(<ArtifactTabsBar tabs={[start]} activeTabId={start.id} fixedTabId={start.id}
+      onSelect={vi.fn()} onClose={onClose} />);
+    fireEvent.keyDown(screen.getByRole("tab"), { key: "Delete" });
+    expect(onCloseFixedTab).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

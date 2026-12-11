@@ -35,7 +35,7 @@ import { QuestionInlineCard } from "./QuestionInlineCard";
 import { SessionInteractionNotice } from "./SessionInteractionNotice";
 import { ToolSidePanel, type ToolSidePanelMode } from "./ToolSidePanel";
 import { FindBar, isFindHit, type FindOccurrence } from "./FindBar";
-import { buildQuestionHistory, QuestionHistoryPopover } from "./QuestionHistoryPopover";
+import { buildQuestionHistory } from "./QuestionHistoryPopover";
 import { ConversationNavigator } from "./ConversationNavigator";
 import { buildConversationTurns } from "@/lib/conversation-navigation";
 import { FileChangesPanel } from "./FileChangesPanel";
@@ -276,9 +276,7 @@ export function ChatView({
   const [findQuery, setFindQuery] = useState("");
   const [findOccurrences, setFindOccurrences] = useState<FindOccurrence[]>([]);
   const [findActive, setFindActive] = useState<FindOccurrence | null>(null);
-  const [questionHistoryOpen, setQuestionHistoryOpen] = useState(false);
   const [jumpTargetId, setJumpTargetId] = useState<string | null>(null);
-  const questionHistoryTriggerRef = useRef<HTMLButtonElement | null>(null);
   const jumpHighlightTimerRef = useRef<number | null>(null);
   const questions = useMemo(() => buildQuestionHistory(messages), [messages]);
   const catalog = useSessionsStore(state => state.independent);
@@ -311,28 +309,22 @@ export function ChatView({
     setFindOccurrences([]);
     setFindActive(null);
   }, []);
-  const closeQuestionHistory = useCallback(() => setQuestionHistoryOpen(false), []);
   const openFind = useCallback(() => {
-    closeQuestionHistory();
     setFindOpen(true);
     expandHistory(true);
-  }, [closeQuestionHistory, expandHistory]);
+  }, [expandHistory]);
   const findHitIds = useMemo(
     () => [...new Set(findOccurrences.map((occurrence) => occurrence.messageId))],
     [findOccurrences],
   );
   useLayoutEffect(() => {
     closeFind();
-    closeQuestionHistory();
     setJumpTargetId(null);
     if (jumpHighlightTimerRef.current !== null) {
       window.clearTimeout(jumpHighlightTimerRef.current);
       jumpHighlightTimerRef.current = null;
     }
-  }, [sessionId, closeFind, closeQuestionHistory]);
-  useEffect(() => {
-    if (questions.length === 0) closeQuestionHistory();
-  }, [questions.length, closeQuestionHistory]);
+  }, [sessionId, closeFind]);
   useEffect(() => () => {
     if (jumpHighlightTimerRef.current !== null) window.clearTimeout(jumpHighlightTimerRef.current);
   }, []);
@@ -939,13 +931,12 @@ export function ChatView({
     }
   };
   const transitionWorkspace = useCallback((next: WorkspaceView | null) => {
-    closeQuestionHistory();
     if (workspaceViewRef.current === next) return;
     workspaceViewRef.current = next;
     saveWorkspacePresentation(workspaceOwner, "open", next !== null);
     if (next && next !== "tool") saveWorkspacePresentation(workspaceOwner, "view", next);
     setWorkspaceView(next);
-  }, [closeQuestionHistory, workspaceOwner]);
+  }, [workspaceOwner]);
 
   const lastBrowserRun = useRef<string | null>(null);
   useEffect(() => {
@@ -1038,7 +1029,6 @@ export function ChatView({
     if (inheritedIds.has(messageId)) expandHistory(true);
     const row = Array.from(scrollRef.current?.querySelectorAll<HTMLElement>("[data-msg-id]") ?? [])
       .find((node) => node.dataset.msgId === messageId);
-    closeQuestionHistory();
     if (!row) return;
     pauseFollowing();
     if (jumpHighlightTimerRef.current !== null) window.clearTimeout(jumpHighlightTimerRef.current);
@@ -1053,7 +1043,7 @@ export function ChatView({
       setJumpTargetId(null);
       jumpHighlightTimerRef.current = null;
     }, 2200);
-  }, [closeQuestionHistory, pauseFollowing, scrollRef, inheritedIds, expandHistory, sessionId, historyExpanded]);
+  }, [pauseFollowing, scrollRef, inheritedIds, expandHistory, sessionId, historyExpanded]);
 
   const handledConversationNavigation = useRef<number>();
   useEffect(() => {
@@ -1418,12 +1408,6 @@ export function ChatView({
           artifacts={deliverables} allArtifacts={artifacts} onOpenArtifact={artifact => handleSelectArtifact(artifact, false, true)}
           onOpenTaskProgress={defaultTaskView ? () => openTaskProgress(taskView ?? defaultTaskView) : undefined}
           actions={{ onToast,
-            onMenuOpen: closeQuestionHistory,
-            onQuestionHistory: questions.length ? trigger => {
-              questionHistoryTriggerRef.current = trigger;
-              closeFind();
-              setQuestionHistoryOpen(true);
-            } : undefined,
             onRewind: hasContent || undoableEmptySession === sessionId ? () => setHistoryAction("rewind") : undefined,
             onFork: hasContent && onForked ? () => { void startContinuation(); } : undefined,
           }} historyDisabled={historyDisabled || replacingTurn || continuationPending || retryBlocked}
@@ -1492,8 +1476,6 @@ export function ChatView({
             </button>
           </div>
         )}
-        {questionHistoryOpen && <QuestionHistoryPopover items={questions} triggerRef={questionHistoryTriggerRef}
-          onSelect={jumpToQuestion} onClose={closeQuestionHistory} onFind={openFind} />}
         <FindBar
           occurrences={findOccurrences}
           open={findOpen}

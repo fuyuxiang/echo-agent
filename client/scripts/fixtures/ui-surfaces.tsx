@@ -566,11 +566,29 @@ Object.assign(window, {
               throw new Error("终端尚未退出，请重试");
             }
             (window as any).workspaceTerminal = null;
+            (window as any).workspaceTerminalText = "";
             return null;
           }
-          if (args.action.kind === "start") (window as any).workspaceTerminal = {cwd:"/review/EchoAgent",screen:{lines:["测试终端"],cursor:{row:1,col:1}},exitCode:null};
-          if (args.action.kind === "input" && (window as any).workspaceTerminal)
-            (window as any).workspaceTerminal.screen.lines.push(args.action.text);
+          if (args.action.kind === "start") {
+            const prompt = "review@local desktop-client $ ";
+            (window as any).workspaceTerminalText = prompt;
+            (window as any).workspaceTerminalSize = { cols: args.action.cols, rows: args.action.rows };
+            (window as any).workspaceTerminal = {cwd:"/Users/review/项目/EchoAgent/一个很长的任务工作目录/desktop-client",screen:{lines:[prompt],cursor:{row:1,col:prompt.length + 1}},exitCode:null};
+          }
+          if (args.action.kind === "resize") (window as any).workspaceTerminalSize = { cols: args.action.cols, rows: args.action.rows };
+          if (args.action.kind === "input" && (window as any).workspaceTerminal) {
+            (window as any).workspaceTerminalText += args.action.text === "\r" ? "\nreview@local desktop-client $ " : args.action.text;
+          }
+          if ((window as any).workspaceTerminal) {
+            const size = (window as any).workspaceTerminalSize ?? { cols: 80, rows: 24 };
+            const lines: string[] = [];
+            for (const text of String((window as any).workspaceTerminalText ?? "").split("\n")) {
+              for (let offset = 0; offset < text.length; offset += size.cols) lines.push(text.slice(offset, offset + size.cols));
+              if (!text.length || text.length % size.cols === 0) lines.push("");
+            }
+            (window as any).workspaceTerminal.screen = { lines: lines.slice(-size.rows), cursor: { row: Math.min(lines.length, size.rows), col: (lines.at(-1)?.length ?? 0) + 1 }, size };
+            (window as any).workspaceTerminal.scrollback = lines.slice(0, -size.rows);
+          }
           return (window as any).workspaceTerminal ?? null;
         }
         case "agent_new_session": if (query.has("workspaceAudit")) return "review-workspace-side-chat"; return null;

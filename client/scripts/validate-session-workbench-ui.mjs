@@ -111,7 +111,7 @@ try {
   await page.goto(`${base}&theme=light&platform=mac`);
   await page.getByRole("button",{name:"任务操作",exact:true}).click();
   const taskMenu = page.getByRole("menu",{name:"当前会话操作",exact:true});
-  assert.deepEqual(await taskMenu.getByRole("menuitem").evaluateAll(items => items.map(item => item.getAttribute("aria-label") ?? item.textContent)), ["查找当前会话","历史提问","回溯…","从当前进度继续","导出整个会话…"]);
+  assert.deepEqual(await taskMenu.getByRole("menuitem").evaluateAll(items => items.map(item => item.getAttribute("aria-label") ?? item.textContent)), ["查找当前会话","回溯…","从当前进度继续","导出整个会话…"]);
   await page.screenshot({path:join(output,"current-conversation-tools.png")});
   await page.keyboard.press("Escape");
   await page.getByRole("button",{name:"编辑标题",exact:true}).click();
@@ -140,9 +140,7 @@ try {
   await openView("文件变更");
   assert.equal(await page.getByRole("complementary",{name:"工作区面板"}).count(),1,"one shared details container");
   await page.getByRole("button",{name:"关闭面板",exact:true}).click();
-  await sessionAction("历史提问");
-  await page.getByRole("searchbox",{name:"筛选历史提问"}).fill("蓝牙");
-  await page.locator(".question-history__item").click();
+  await page.getByRole("navigation", {name:"当前会话轮次导航"}).getByRole("button").first().click();
   await page.locator(".msg-wrap--jump-target").waitFor();
   await sessionAction("回溯…");
   await page.getByRole("button",{name:"仅文件",exact:true}).click();

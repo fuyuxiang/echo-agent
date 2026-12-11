@@ -224,6 +224,7 @@ export function ToolSidePanel({
   const internalBodyRef = useRef<HTMLDivElement>(null);
   const bodyRef = detailsRef ?? internalBodyRef;
   const panelRef = useRef<HTMLElement>(null);
+  const [terminalToolbar, setTerminalToolbar] = useState<HTMLDivElement | null>(null);
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const selectionRef = useRef<{ owner?: string; value: PanelSelection }>({ owner, value: saved ?? { list: true, scroll: 0 } });
   if (selectionOwner !== owner) {
@@ -651,7 +652,9 @@ export function ToolSidePanel({
     id: showToolDetail ? "surface:detail" : `surface:${view}`, kind: "tool",
     label: showToolDetail ? "操作详情" : surfaceLabels[view], viewWhenActive: view,
   };
-  const visibleTabs = currentSurface ? [currentSurface, ...contentTabs] : contentTabs;
+  const visibleTabs = (currentSurface ? [currentSurface, ...contentTabs] : contentTabs).map(tab =>
+    tab.viewWhenActive === "terminal" && cwd
+      ? { ...tab, label: basename(cwd.replace(/[\\/]+$/, "")) || cwd, subtitle: cwd } : tab);
   const returnToChat = () => {
     onClose();
     requestAnimationFrame(() => {
@@ -683,6 +686,11 @@ export function ToolSidePanel({
       }} disabled={!navCollapsed && !selectedFilePath}>{navCollapsed ? "展开列表" : "收起列表"}</button>}
     </>}
   </ActionMenu>;
+  const openNewTab = () => {
+    setLauncherRevision(revision => revision + 1);
+    handleViewChange("start");
+    requestAnimationFrame(() => panelRef.current?.querySelector<HTMLInputElement>(".workspace-launcher__search input")?.focus());
+  };
   return <aside id="session-workspace" hidden={!open} ref={panelRef} className={"tool-side-panel task-details" + (fullView ? " tool-side-panel--maximized" : "") + (resizePreview ? " tool-side-panel--resizing" : "")}
     style={fullView ? undefined : { width: `${renderedPanelWidth}px` }} aria-label="工作区面板"
     onKeyDown={event => {
@@ -698,13 +706,11 @@ export function ToolSidePanel({
       <header className="tool-side-panel__header">
         {(onBack || listView && !showList && !split) && <button type="button" className="tool-side-panel__icon-btn" onClick={navigateBack} aria-label={backLabel} title={backLabel}><ArrowLeft size={16} /></button>}
         <ArtifactTabsBar tabs={visibleTabs} activeTabId={activeContentTab?.id ?? currentSurface?.id} fixedTabId={currentSurface?.id}
+          onNewTab={openNewTab} onCloseFixedTab={currentSurface?.id === "surface:start" ? returnToChat : undefined}
           onSelect={pickTab} onClose={closeTab} onReorder={contentTabs.length > 1 ? reorderTabs : undefined} />
-        <button type="button" className="tool-side-panel__icon-btn" aria-label="新标签页" title="新标签页" onClick={() => {
-            setLauncherRevision(revision => revision + 1);
-            handleViewChange("start");
-            requestAnimationFrame(() => panelRef.current?.querySelector<HTMLInputElement>(".workspace-launcher__search input")?.focus());
-        }}><Plus size={17} /></button>
+        {currentSurface?.id !== "surface:start" && <button type="button" className="tool-side-panel__icon-btn" aria-label="新标签页" title="新标签页" onClick={openNewTab}><Plus size={17} /></button>}
         <div className="tool-side-panel__actions">
+          {view === "terminal" && <div className="workspace-terminal__header-actions" ref={setTerminalToolbar} />}
           {fullView && onStopMainTask && <button type="button" className="tool-side-panel__icon-btn"
             disabled={stopMainTaskDisabled} onClick={onStopMainTask} aria-label="停止主任务" title="停止主任务并保留会话记录">
             <Square size={14} fill="currentColor" aria-hidden="true" />
@@ -732,16 +738,16 @@ export function ToolSidePanel({
           const value = selectionRef.current.value;
           value.bodyScroll = {...value.bodyScroll, [view]:e.currentTarget.scrollTop};
           saveReadingPosition();
-        }} className={"tool-side-panel__body task-details__body" + (view === "browser" && !showToolDetail ? " task-details__body--browser" : "") + (view === "sideChat" && !showToolDetail ? " task-details__body--side-chat" : "")}>
+        }} className={"tool-side-panel__body task-details__body" + (view === "browser" && !showToolDetail ? " task-details__body--browser" : "") + (view === "sideChat" && !showToolDetail ? " task-details__body--side-chat" : "") + (view === "terminal" && !showToolDetail ? " task-details__body--terminal" : "")}>
           {navCollapsed && !showList && canAdjustFileList && <button type="button" className="btn btn--ghost"
             onClick={() => setNavCollapsed(false)}>展开文件列表</button>}
-          {view === "start" && !showToolDetail && <WorkspaceStart key={launcherRevision} cwd={workspaceAvailable ? cwd : undefined} hasChanges={changes.length > 0}
+          {view === "start" && !showToolDetail && <WorkspaceStart key={launcherRevision} cwd={workspaceAvailable ? cwd : undefined}
             onView={next => {
               if (next === "fileTree") setSelectedFilePath(undefined);
               handleViewChange(next);
             }}
             onFile={openWorkspaceFile} onWeb={url => onOpenWeb ? onOpenWeb(url) : handleViewChange("browser")} />}
-          {view === "terminal" && !showToolDetail && <WorkspaceTerminal sessionId={workspaceAvailable ? sessionId : undefined} active={open} />}
+          {view === "terminal" && !showToolDetail && <WorkspaceTerminal sessionId={workspaceAvailable ? sessionId : undefined} active={open} toolbarTarget={terminalToolbar} />}
           {(view === "sideChat" || tabsApi.tabs.some(tab => tab.id === "tool:sideChat")) && <div className="task-details__side-chat" hidden={view !== "sideChat" || showToolDetail}>
             <WorkspaceSideChat parentId={sessionId} cwd={workspaceAvailable ? cwd : undefined} modelId={modelId} models={models}
               ready={assistantReady} onOpenSettings={onOpenModelSettings} onToast={onToast}
