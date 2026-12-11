@@ -13,6 +13,7 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
   const [result, setResult] = useState<{ key: string; value: SessionWorkspaceStatus }>();
   const [recovering, setRecovering] = useState(new Set<string>());
   const operations = useRef(new Set<string>());
+  const lastNotice = useRef<{ key: string; message: string } | null>(null);
   const callbacks = useRef({ onReload, onToast });
   callbacks.current = { onReload, onToast };
   const check = useCallback(async (claimedCwd = cwd) => {
@@ -68,6 +69,20 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
     }
   };
   const value = result?.key === key ? result.value : undefined;
+  const notice = !value || value.status === "ready" ? undefined
+    : value.status === "missing" ? "此对话的工作目录可能已被重命名或删除"
+    : value.loaded === false ? "此对话尚未连接，请重新连接工作目录"
+    : "此对话的工作目录暂时无法访问";
+  useEffect(() => {
+    if (!notice) { lastNotice.current = null; return; }
+    // Rechecking on window focus or retry must not keep resurfacing the same
+    // toast. A different session, changed cause or a new failure after recovery
+    // is a new notice. Never include the raw path or diagnostics in this toast.
+    if (lastNotice.current?.key === key && lastNotice.current.message === notice) return;
+    if (!callbacks.current.onToast) return;
+    lastNotice.current = { key, message: notice };
+    callbacks.current.onToast(notice);
+  }, [key, notice]);
   const checking = Boolean(sessionId && cwd && isTauriAvailable() && !value);
   return { cwd: value?.cwd ?? cwd, value, checking, busy: recovering.has(key),
     available: !checking && (!value || value.status === "ready"),

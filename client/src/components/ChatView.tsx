@@ -1,7 +1,7 @@
 import { documentEditFromPrompt, documentEditPrompt, documentSession, type DocumentEditContext } from "@/lib/document-workspace";
 import { useSessionWorkspace } from "@/lib/use-session-workspace";
 import { isManagedTaskWorkspace } from "@/lib/display-path";
-import { SessionWorkspaceDirectory, SessionWorkspaceWarning } from "./SessionWorkspace";
+import { SessionWorkspaceDirectory } from "./SessionWorkspace";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
 import { shallow } from "zustand/shallow";
 import { Play, X } from "lucide-react";
@@ -1417,7 +1417,6 @@ export function ChatView({
           }}
           onFind={() => findOpen ? closeFind() : openFind()} findOpen={findOpen}
         />}
-        {!modelLoading && <SessionWorkspaceWarning workspace={workspace} onNewTask={onNewTask} />}
         <section id="session-task-progress" className="session-task-progress" aria-label="任务进度"
           key={sessionId} hidden={!taskView}>
           <div className="session-task-progress__header">

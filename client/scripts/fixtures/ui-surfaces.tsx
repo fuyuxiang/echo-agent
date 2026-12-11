@@ -8,12 +8,14 @@ import { DesignSystemReview } from "./design-system-review";
 import { ColorSystemReview } from "./color-system-review";
 import { QueueAdmissionReview } from "./queue-admission-review";
 import { ToastReview } from "./toast-review";
+import { Toast } from "../../src/components/Toast";
+import { useToastQueue } from "../../src/lib/use-toast-queue";
 import { ContentMenusReview } from "./content-menus-review";
 import { SearchOverlay } from "../../src/components/SearchOverlay";
 import "../../src/styles/index.css";
 // Development-only visual fixture. Native calls use isolated in-memory data;
 // this module is never imported by the production entry point.
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { createRoot } from "react-dom/client";
 import { SidebarLayoutContext, useAppSidebarLayout } from "../../src/lib/sidebar-layout";
 import { SidebarResizeHandle } from "../../src/components/SidebarResizeHandle";
@@ -1000,6 +1002,11 @@ function ReviewWindowChrome() {
 }
 
 function ConversationLayoutFixture() {
+  const { toasts, enqueueToast, dismissToast, pauseToast } = useToastQueue();
+  const onToast = useCallback((message: string) => {
+    workbenchCalls.push({ command: "review_toast", args: { message } });
+    enqueueToast(message);
+  }, [enqueueToast]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [conversationNavigation, setConversationNavigation] = useState<import("../../src/lib/types").ConversationNavigationRequest | null>(null);
   const navigationSequence = useRef(0);
@@ -1047,6 +1054,7 @@ function ConversationLayoutFixture() {
           navigation={{ sidebarCollapsed: layout.collapsed, onToggleSidebar: () => layout.setCollapsed(!layout.collapsed), onNewTask: () => { (window as any).workbenchNewTask = true; } }}
           onNewTask={() => { (window as any).workbenchNewTask = true; }}
           onReloadWorkspace={async () => { (window as any).workspaceReloaded = true; }}
+          onToast={onToast}
           onPrepareRetry={inlineEdit ? async () => true : undefined}
           onRetrySend={inlineEdit ? async request => {
             if (request.kind !== "edit" || !request.editTarget) return false;
@@ -1100,6 +1108,10 @@ function ConversationLayoutFixture() {
         />
       </main>
     </div></SidebarLayoutContext.Provider>
+    <div className="toast-stack" aria-label="操作提示">
+      {toasts.map(toast => <Toast key={toast.id} message={toast.message} stacked onDismiss={() => dismissToast(toast.id)}
+        onPause={paused => pauseToast(toast.id, paused)} />)}
+    </div>
     <SearchOverlay open={searchOpen} onClose={() => setSearchOpen(false)} onSelect={() => setSearchOpen(false)} />
     <GlobalTooltip />
   </div>;

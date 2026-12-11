@@ -40,8 +40,23 @@ try {
     await page.getByRole("button", {name:"关闭面板",exact:true}).click();
 
     await page.goto(`${base}?surface=workbench&workspace=missing&theme=${theme}`);
-    await page.getByRole("alert").filter({hasText:"本任务的工作目录已找不到"}).waitFor();
+    const warning = page.locator(".toast").filter({ hasText: "此对话的工作目录可能已被重命名或删除" });
+    await warning.waitFor();
+    await warning.hover();
     if (width < 900) await page.getByRole("button", {name:"收起侧边栏",exact:true}).click();
+    await warning.hover();
+    assert.equal(await warning.locator(".toast__message").textContent(), "此对话的工作目录可能已被重命名或删除");
+    assert.equal(await warning.locator("details,.toast__actions").count(), 0, "Missing directory feedback must stay one sentence");
+    assert.equal(await page.locator(".session-workspace-warning").count(), 0, "The large inline warning must be removed");
+    const toastBounds = await warning.boundingBox();
+    assert.ok(toastBounds.x >= 0 && toastBounds.x + toastBounds.width <= width + 1 && toastBounds.y > 750,
+      "The ordinary bottom toast must fit desktop and narrow windows");
+    await page.screenshot({path:join(output, `missing-toast-${width}-${theme}.png`)});
+    await warning.getByRole("button", { name: "关闭提示", exact: true }).click();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.waitForFunction(() => window.workbenchCalls.filter(c => c.command === "agent_session_workspace_status").length >= 2);
+    assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "review_toast").length), 1,
+      "A repeated workspace check must not resurface the dismissed warning");
     const input = page.getByRole("textbox").last();
     await input.fill("保留这条草稿");
     await input.press("Enter");
@@ -49,16 +64,17 @@ try {
     const retry = page.getByRole("button", {name:"重新生成",exact:true}).last();
     assert.ok(await retry.isDisabled(), "an unavailable directory must block reply replacement too");
     assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "rewind_execute").length), 0);
-    await page.getByRole("button", {name:"重试连接",exact:true}).click();
     assert.equal(await input.inputValue(), "保留这条草稿");
     await openWorkspaceView(page, "文件");
     const openFolder = directory.getByRole("button", {name:"打开文件夹",exact:true});
     assert.ok(await openFolder.isDisabled());
+    await directory.getByRole("button", { name: "恢复连接", exact: true }).click();
+    assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "review_toast").length), 1);
     await page.screenshot({path:join(output, `missing-${width}-${theme}.png`)});
     await page.evaluate(() => { window.workspaceReady = true; });
     await page.getByRole("button", {name:"恢复连接",exact:true}).click();
     await page.waitForFunction(() => window.workspaceReloaded);
-    await page.getByRole("alert").filter({hasText:"本任务的工作目录已找不到"}).waitFor({state:"detached"});
+    await directory.getByRole("button", { name: "恢复连接", exact: true }).waitFor({ state: "detached" });
     await openFolder.click();
     await page.waitForFunction(() => window.workbenchCalls.some(c => c.command === "open_path" && c.args.path.includes("desktop-client")));
     await page.getByRole("button", {name:"关闭面板",exact:true}).click();
