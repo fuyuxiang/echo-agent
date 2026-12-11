@@ -290,6 +290,25 @@ describe("Sidebar", () => {
     expect(onOpenAssistant).toHaveBeenCalledOnce();
   });
 
+  it("任务列表隐藏 Echo 会话，保留同名任务和历史会话", () => {
+    useSessionsStore.setState({
+      currentSessionId: "echo",
+      independent: [
+        { sessionId: "echo", title: "我的助理", cwd: "/workspace/Assistant/current", assistantConversation: true },
+        { sessionId: "normal", title: "我的助理", cwd: "/workspace/project" },
+        { sessionId: "history", title: "历史助理", cwd: "/workspace/Assistant/previous" },
+      ],
+    });
+    render(<Sidebar {...base} activeNav="我的助理" onOpenAssistant={vi.fn()} />);
+
+    expect(screen.getByRole("button", { name: "Echo" })).toHaveAttribute("aria-current", "page");
+    const tasks = within(screen.getByRole("region", { name: "任务列表" }));
+    expect(tasks.getAllByRole("button", { name: "我的助理" })).toHaveLength(1);
+    expect(tasks.getByRole("button", { name: "历史助理" })).toBeVisible();
+    fireEvent.click(tasks.getByRole("button", { name: "我的助理" }));
+    expect(base.onSelect).toHaveBeenLastCalledWith("normal", "/workspace/project");
+  });
+
   it.each(["collapsed", "resizing"] as const)("侧栏 %s 时关闭更多浮层并阻止重新展开", async (state) => {
     const layout = { collapsed: false, resizing: false, panelMaxWidth: 600, registerPanel: vi.fn(), expandSidebar: vi.fn(), toggleSidebar: vi.fn() };
     const { rerender } = render(<SidebarLayoutContext.Provider value={layout}><Sidebar {...base} /></SidebarLayoutContext.Provider>);

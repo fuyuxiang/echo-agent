@@ -406,6 +406,8 @@ export interface SessionSummary {
   sessionKind?: string;
   /** Hidden child/internal sessions are addressable but not catalog tasks. */
   hidden?: boolean;
+  /** A current assistant conversation with its own Echo entry. */
+  assistantConversation?: boolean;
   /** Model id bound to this session, if recorded in summary.json. */
   currentModelId?: string;
   /** Permission mode owned and persisted by this task/session. */

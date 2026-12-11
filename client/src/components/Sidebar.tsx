@@ -149,7 +149,7 @@ function sortPinnedFirst<
 
 function canBatchManage(session: SessionSummary) {
   const status = session.status;
-  return !session.hidden && !session.archived && session.sessionKind !== "subagent"
+  return !session.hidden && !session.archived && !session.assistantConversation && session.sessionKind !== "subagent"
     && !isWaitingForUser(status) && !["working", "planning", "pausing", "stopping"].includes(status ?? "");
 }
 
@@ -1140,7 +1140,7 @@ export function Sidebar({
   const sideChatLinks = useSessionsStore(state => state.sideChats);
   const taskSessions = useMemo(() => {
     const sideChats = new Set(Object.values(sideChatLinks ?? {}).map(chat => chat.childId));
-    return allSessions.filter(session => !projectSessionIds.has(session.sessionId)
+    return allSessions.filter(session => !session.assistantConversation && !projectSessionIds.has(session.sessionId)
       && (!sideChats.has(session.sessionId) || session.sessionId === currentSessionId || isWaitingForUser(session.status)));
   }, [allSessions, currentSessionId, projectSessionIds, sideChatLinks]);
   const sessionSummaryById = useMemo(

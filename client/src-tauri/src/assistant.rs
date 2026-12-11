@@ -1,6 +1,7 @@
 //! Personal assistant state. The Runtime owns transcripts and executes turns;
 //! this module owns the channel scope, preferences and assistant operations.
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
@@ -269,6 +270,21 @@ pub(crate) fn current_session(audience: &str) -> Result<Option<String>, String> 
         .into_iter()
         .find(|entry| entry.audience == audience)
         .and_then(|entry| entry.session_id))
+}
+
+pub(crate) fn catalog_assistant_session_ids() -> HashSet<String> {
+    let Ok(store) = read_store() else {
+        return HashSet::new();
+    };
+    let connected = crate::weixin::assistant_audience().ok().flatten();
+    store
+        .conversations
+        .into_iter()
+        .filter(|entry| {
+            entry.audience == "local" || connected.as_deref() == Some(entry.audience.as_str())
+        })
+        .filter_map(|entry| entry.session_id)
+        .collect()
 }
 
 #[derive(Serialize)]

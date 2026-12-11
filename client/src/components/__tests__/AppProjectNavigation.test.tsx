@@ -153,6 +153,54 @@ it.each([false, true])("Echo 连接微信=%s 时沿用会话界面，不轮询�
     ["assistant_actions", "assistant_files", "assistant_activity"].includes(String(command)))).toBe(false);
 });
 
+it("快速连点 Echo 只打开一次，选中时不重放历史，离开后回到原会话", async () => {
+  const session = { sessionId: "assistant-local", cwd: "/workspace/Assistant/local", title: "我的助理", currentModelId: "model-a" };
+  const scope = { localOnly: true, historyOnly: false, weixinConnected: false };
+  const task = { sessionId: "work-session", cwd: "/workspace", title: "项目任务", currentModelId: "model-a" };
+  vi.mocked(sessionCatalog).mockResolvedValue([session, task]);
+  const response = { ...session, ...scope };
+  let completeOpen!: () => void;
+  const opening = new Promise<typeof response>(resolve => { completeOpen = () => resolve(response); });
+  const open = vi.fn(() => opening);
+  let completeTaskLookup!: () => void;
+  const taskLookup = new Promise<null>(resolve => { completeTaskLookup = () => resolve(null); });
+  const invokeOther = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "assistant_open") return open();
+    if (command === "assistant_session_scope") return scope;
+    if (command === "assistant_preferences") return { ...defaultAssistantPreferences, configured: true };
+    if (command === "group_owner" && (args as { sessionId: string }).sessionId === task.sessionId) return taskLookup;
+    return invokeOther?.(command, args) ?? null;
+  });
+
+  await start();
+  const echo = screen.getByRole("button", { name: "打开我的助理" });
+  fireEvent.click(echo);
+  fireEvent.click(echo);
+  expect(open).toHaveBeenCalledOnce();
+  await act(async () => { completeOpen(); });
+  expect(await screen.findByText("已进入会话")).toBeVisible();
+  expect(useSessionsStore.getState().independent.filter(entry => entry.assistantConversation)).toEqual([
+    expect.objectContaining({ sessionId: session.sessionId, assistantConversation: true }),
+  ]);
+  expect(client.agentRecoverSession).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByRole("button", { name: "从侧栏打开项目会话" }));
+  await act(async () => { fireEvent.click(echo); });
+  await act(async () => { completeTaskLookup(); });
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(useSessionsStore.getState().currentSessionId).toBe(session.sessionId);
+  expect(client.agentRecoverSession).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByRole("button", { name: "返回首页" }));
+  await screen.findByText("首页");
+  fireEvent.click(echo);
+  expect(await screen.findByText("已进入会话")).toBeVisible();
+  expect(useSessionsStore.getState().currentSessionId).toBe(session.sessionId);
+  expect(client.agentRecoverSession).toHaveBeenCalledTimes(2);
+  expect(client.agentNewSession).not.toHaveBeenCalled();
+});
+
 it.each(["返回会话", "保存并进入会话"])("首次使用从欢迎页进入设置，点击「%s」后进入同一会话", async action => {
   const session = { sessionId: "assistant-local", cwd: "/workspace/Assistant/local", title: "我的助理", currentModelId: "model-a" };
   const scope = { localOnly: true, historyOnly: false, weixinConnected: false };

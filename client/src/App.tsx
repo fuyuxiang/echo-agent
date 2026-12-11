@@ -2480,9 +2480,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     void listenDesktopEvent("assistant://binding-changed", () => {
       setAssistantSession(undefined);
       setAssistantScopeRevision(revision => revision + 1);
+      void refreshSessionCatalog();
     }).then(track).catch(() => {});
     return () => { closed = true; stops.forEach(stop => stop()); };
-  }, []);
+  }, [refreshSessionCatalog]);
 
   const showArchivedSessionActions = (sessionId: string) => {
     const title = findSessionSummary(sessionId)?.title || "未命名对话";
@@ -3577,8 +3578,15 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const [session, preferences] = await Promise.all([assistantOpen(localOnly), assistantPreferences()]);
       if (selection !== selectionGenerationRef.current) return;
       if (!session?.sessionId) throw new Error("助理会话尚未准备好");
+      sessionsStore.getState().upsert({ sessionId: session.sessionId, assistantConversation: true });
       setAssistantSession({ sessionId: session.sessionId, scope: session, name: preferences.name || "我的助理" });
       setAssistantFirstUse(!preferences.configured);
+      if (viewingAssistant && sessionsStore.getState().currentSessionId === session.sessionId && !sessionNotReady) {
+        ++selectionGenerationRef.current;
+        setCapabilityVisit(null);
+        capabilityReturnFocus.current = null;
+        return;
+      }
       await handleSelectSession(session.sessionId, session.cwd, false, true);
     } catch (error) {
       if (!(error instanceof SessionNavigationSupersededError)) showToast(friendlyError(error), 6000);

@@ -59,6 +59,9 @@ pub struct SessionSummary {
     /// addressable by id but must not appear as top-level tasks.
     #[serde(default)]
     pub hidden: bool,
+    /// A current assistant conversation with its own Echo entry.
+    #[serde(default)]
+    pub assistant_conversation: bool,
     /// Model id bound to this session, if recorded in summary.json.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_model_id: Option<String>,
@@ -350,6 +353,7 @@ fn to_session_summary(
             .session_kind
             .map(|value| bounded_text(value, MAX_MODEL_ID_CHARS)),
         hidden,
+        assistant_conversation: false,
         current_model_id: summary
             .current_model_id
             .map(|value| bounded_text(value, MAX_MODEL_ID_CHARS)),
@@ -400,6 +404,10 @@ fn apply_catalog_metadata(
     state: &crate::meta::EchoAgentState,
 ) {
     apply_metadata_from_state(out, include_archived, state);
+    let assistant_sessions = crate::assistant::catalog_assistant_session_ids();
+    for entry in out.iter_mut() {
+        entry.assistant_conversation = assistant_sessions.contains(&entry.session_id);
+    }
     match crate::projects::session_project_ids(
         state,
         out.iter().map(|entry| entry.session_id.as_str()),
@@ -1660,6 +1668,7 @@ mod tests {
             archived: None,
             session_kind: None,
             hidden: false,
+            assistant_conversation: false,
             current_model_id: None,
             expert_id: None,
             expert_name: None,
