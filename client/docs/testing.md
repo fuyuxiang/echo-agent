@@ -12,6 +12,7 @@
 | 办公文档、录音与语音推理 | `pnpm office:test`、`pnpm test:document-workspace`、`pnpm test:ui:office-workbench`、`pnpm test:ui:meetings`、`pnpm test:meeting-speech` |
 | 浏览器与电脑操作 | `pnpm test:desktop-browser`、`pnpm test:desktop-native`、`pnpm test:desktop-helper`、`pnpm test:ui:computer-task` |
 | 项目讨论、项目内专家协作与定时任务 | `pnpm test:ui:project-workspace`、`pnpm test:ui:expert-project`、`pnpm test:ui:scheduled-tasks` |
+| 主聊天与侧边聊天 | `pnpm test:ui:side-chat`（输入区对齐、独立权限与用量、主题、窄窗口、大字号、恢复与滚动）、`node scripts/validate-workspace-presentation.mjs`（发送、停止、审批、引用、附件和会话隔离） |
 | 依赖与安装包 | `pnpm test:security`、`pnpm test:windows-packaging`、[三平台发行验收](desktop-release.md#构建与验收) |
 
 浏览器验收使用 Playwright。需要准备浏览器时运行 `pnpm exec playwright install chromium`。可用 `PLAYWRIGHT_MODULE` 指定独立安装的 `playwright/index.mjs`，用 `CHROME_BIN` 指定浏览器。日常 CI 的作业、平台和产物定义见 [ci.yml](../.github/workflows/ci.yml)。

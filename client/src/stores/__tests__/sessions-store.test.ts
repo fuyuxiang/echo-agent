@@ -50,6 +50,7 @@ describe("sessions-store drafts", () => {
       filterDate: null,
       pendingSessionPatches: {},
       drafts: {},
+      sideChats: {},
     });
   });
 
@@ -92,6 +93,19 @@ describe("sessions-store drafts", () => {
   it("setDraft 写入后可通过 drafts[id] 读回", () => {
     useSessionsStore.getState().setDraft("s1", "北京天气怎么样");
     expect(useSessionsStore.getState().drafts.s1).toBe("北京天气怎么样");
+  });
+
+  it("未发送的侧边权限独立保存，清空文字不丢失选择，创建后可以消费该草稿设置", () => {
+    const store = useSessionsStore.getState();
+    store.updateSideChat("parent-a", { draftPermissionMode: "auto", draft: "待发送" });
+    store.updateSideChat("parent-b", { draftPermissionMode: "ask" });
+    store.updateSideChat("parent-a", { draft: "" });
+    expect(useSessionsStore.getState().sideChats["parent-a"]).toMatchObject({ draftPermissionMode: "auto" });
+    expect(JSON.parse(localStorage.getItem("echoagent.side-chats.v1")!).data["parent-a"].draftPermissionMode).toBe("auto");
+    expect(useSessionsStore.getState().sideChats["parent-b"].draftPermissionMode).toBe("ask");
+    store.updateSideChat("parent-a", { childId: "child-a", draftPermissionMode: undefined });
+    expect(useSessionsStore.getState().sideChats["parent-a"].draftPermissionMode).toBeUndefined();
+    expect(useSessionsStore.getState().sideChats["parent-a"].childId).toBe("child-a");
   });
 
   it("setDraft 空字符串等价于删除(不残留空 key)", () => {

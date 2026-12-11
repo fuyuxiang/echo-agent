@@ -680,6 +680,7 @@ body {
   --echo-resource-description-size: var(--echo-ui-text-size);
   --echo-resource-meta-size: var(--echo-caption-size);
   --echo-radius-dialog: 16px;
+  --echo-radius-composer: 24px;
   --echo-control-line-height: 1.5;
   --echo-control-gap: 6px;
   --echo-page-gutter: 32px;

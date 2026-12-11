@@ -58,7 +58,7 @@ function buildRows(ctx: ContextInfo): CategoryRow[] {
   return rows;
 }
 
-export function ContextUsagePill({ sessionId, active = false, onRefreshSignal, estimate }: { sessionId?: string; active?: boolean; onRefreshSignal?: unknown; estimate?: ReturnType<typeof estimateSendCost> }) {
+export function ContextUsagePill({ sessionId, active = false, onRefreshSignal, estimate, showPlaceholder = false }: { sessionId?: string; active?: boolean; onRefreshSignal?: unknown; estimate?: ReturnType<typeof estimateSendCost>; showPlaceholder?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -85,7 +85,7 @@ export function ContextUsagePill({ sessionId, active = false, onRefreshSignal, e
     };
   }, [open]);
 
-  if (!ctx?.total && !estimate) return null;
+  if (!ctx?.total && !estimate && !showPlaceholder) return null;
 
   const pct = ctx?.usagePct ?? 0;
   const useWan = (ctx?.total ?? 0) >= 1_000_000;
@@ -108,26 +108,27 @@ export function ContextUsagePill({ sessionId, active = false, onRefreshSignal, e
       <button
         type="button"
         ref={triggerRef}
-        aria-label={ctx ? `上下文已使用 ${pct}%` : "上下文与用量详情"}
+        aria-label={ctx ? `上下文已使用 ${pct}%` : estimate ? "上下文与用量详情" : "上下文用量暂不可用"}
         aria-haspopup="dialog"
         aria-expanded={open}
         className={"context-usage__pill" + (open ? " context-usage__pill--open" : "") + (pct >= 60 || estimate?.severity !== "ok" && estimate ? " context-usage__pill--attention" : "")}
         onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); }}
-        title={ctx ? `${pct}% · ${fmtToken(ctx.used, useWan)} / ${fmtToken(ctx.total, useWan)} 上下文已使用` : `本地估算：约 ${estimate?.newTokens} token，非计费结果`}
+        title={ctx ? `${pct}% · ${fmtToken(ctx.used, useWan)} / ${fmtToken(ctx.total, useWan)} 上下文已使用` : estimate ? `本地估算：约 ${estimate.newTokens} token，非计费结果` : sessionId ? "尚未获得此会话的上下文用量" : "发送首条消息后显示上下文用量"}
       >
-        {ctx ? <svg width="18" height="18" viewBox="0 0 18 18" className="context-usage__ring" aria-hidden="true">
+        {ctx || !estimate ? <svg width="18" height="18" viewBox="0 0 18 18" className="context-usage__ring" aria-hidden="true">
           <circle cx="9" cy="9" r={r} fill="none" className="context-usage__ring-track" />
-          <circle
+          {ctx && <circle
             cx="9" cy="9" r={r} fill="none"
             className="context-usage__ring-progress"
             strokeDasharray={c}
             strokeDashoffset={offset}
-          />
+          />}
         </svg> : <Info size={15} />}
         {pct >= 60 && <span className="context-usage__pill-text">{pct}%</span>}
       </button>
       {open && createPortal(
         <div style={style} ref={popoverRef} role="dialog" aria-label="上下文详情" tabIndex={-1} className="context-usage__popover" onClick={(e) => e.stopPropagation()}>
+          {!ctx && !estimate && <p className="context-usage__estimate">{sessionId ? "尚未获得此会话的上下文用量。取得数据后会自动更新。" : "发送首条消息后显示此会话的上下文用量。"}</p>}
           {estimate && <p className="context-usage__estimate">本次输入约 {estimate.newTokens.toLocaleString()} token。仅为本地估算，非计费结果。</p>}
           {ctx && <><div className="context-usage__popover-header">
             <span className="context-usage__popover-title">上下文容量</span>

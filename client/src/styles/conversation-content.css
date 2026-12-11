@@ -205,7 +205,7 @@
 }
 
 .chatview__footer .echo-composer {
-  box-shadow: none;
+  box-shadow: var(--echo-shadow-input);
 }
 
 .msg__bubble {

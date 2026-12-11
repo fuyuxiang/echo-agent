@@ -9,8 +9,8 @@ import "@/styles/prompt-prediction.css";
 import { useStorageHealth } from "@/lib/durable-ui-state";
 import { ariaShortcut, isSoloAlt, matchesShortcut, shortcutHint, useShortcut } from "@/lib/keyboard-shortcuts";
 import { isGlobalShortcutBlocked } from "@/lib/keyboard-scope";
-import { AudioLines, ListPlus, Pause, Square, Mic, X, type LucideIcon } from "lucide-react";
-import { ChevronDownIcon, SendPlaneIcon } from "@/foundation/components/Icon/icons";
+import { ArrowUp, AudioLines, ListPlus, Pause, Square, Mic, X, type LucideIcon } from "lucide-react";
+import { ChevronDownIcon } from "@/foundation/components/Icon/icons";
 import { ModelSelector, type ModelOption } from "./ModelSelector";
 import { Button } from "./Button";
 import { ThumbImg } from "./experts-panel/shared/ThumbImg";
@@ -159,6 +159,7 @@ export function Composer({
   inputLabel = "输入问题或任务",
   leadingTools,
   projectDraftPermission,
+  permissionDisabled = false,
   showDisclaimer = false,
   permissionInline = false,
   permissionControl,
@@ -267,6 +268,8 @@ export function Composer({
   leadingTools?: ReactNode;
   /** Permission for the next project task, independent of the Home draft. */
   projectDraftPermission?: ProjectDraftPermission;
+  /** Disable permission changes while the owning session is being prepared. */
+  permissionDisabled?: boolean;
   /** Show "内容由 AI 生成" disclaimer below card (chat page). */
   showDisclaimer?: boolean;
   /** 把权限选择器放进卡片内 footer（+ 之后），匹配 EchoAgent 本地助理页；为 true 时不再渲染卡片外 meta 行。 */
@@ -1364,6 +1367,7 @@ export function Composer({
     !apiReady && !draftOnly && "echo-composer--disabled",
     !apiReady && !draftOnly && !openSetup && "echo-composer--waiting",
     homeLayout && "echo-composer--home",
+    compact && "echo-composer--compact",
   ].filter(Boolean).join(" ");
   const hasDraft = Boolean(text.trim() || attachments.length);
   let voiceTitle = shortcutHint("语音输入", voiceBinding);
@@ -1779,7 +1783,7 @@ export function Composer({
                   />
                 )}
                 <PermissionPicker onToast={onToast} sessionId={commandSessionId}
-                  projectDraftPermission={projectDraftPermission} disabled={draftOnly} showLockedAsText />
+                  projectDraftPermission={projectDraftPermission} disabled={draftOnly || permissionDisabled} showLockedAsText />
                 {workspaceError && <p id={workspaceErrorId} role="alert" className="echo-composer-meta__workspace-error">{workspaceError}</p>}
               </div>
             )}
@@ -1789,7 +1793,7 @@ export function Composer({
             {voiceActive && <span className="echo-composer__voice-status" role="status">
               <AudioLines size={14} aria-hidden="true" />{voiceStatus === "listening" ? "正在聆听" : "正在结束"}
             </span>}
-            <ContextUsagePill key={usageSessionId ?? "new-task"} sessionId={usageSessionId} active={streaming} onRefreshSignal={contextRefreshSignal}
+            <ContextUsagePill key={usageSessionId ?? "new-task"} sessionId={usageSessionId} active={streaming} onRefreshSignal={contextRefreshSignal} showPlaceholder={compact}
               estimate={text.trim() ? cost : undefined} />
             {showModelPicker ? (
               <ModelSelector
@@ -1850,7 +1854,7 @@ export function Composer({
               title={primaryTitle}>
               {stopAction || controlIntent === "stop" ? <Square size={13} fill="currentColor" />
                 : controlIntent === "pause" ? <Pause size={16} />
-                : streaming ? <ListPlus size={18} /> : <SendPlaneIcon size={18} />}
+                : streaming ? <ListPlus size={18} /> : <ArrowUp size={19} />}
             </button>
           </div>
         </div>

@@ -62,8 +62,8 @@
 
 .echo-composer {
   position: relative;
-  border: 1px solid var(--echo-border-default);
-  border-radius: var(--echo-radius-dialog);
+  border: 1px solid var(--echo-border-weak);
+  border-radius: var(--echo-radius-composer);
   background: var(--echo-surface-raised);
   box-shadow: var(--echo-shadow-input);
   backdrop-filter: none;
@@ -71,7 +71,7 @@
 }
 
 .echo-composer:hover:not(:focus-within) {
-  border-color: var(--echo-border-strong);
+  border-color: var(--echo-border-default);
 }
 
 .echo-composer:focus-within {
@@ -85,13 +85,13 @@
 /* Every composer has the same tool groups. Wrap the context as a group
  * and allow its controls to wrap again in narrow project or agent columns. */
 .echo-composer-wrap { container: composer / inline-size; }
-.echo-composer { gap: 4px; padding: 10px 12px 8px; }
+.echo-composer { gap: 8px; padding: 14px 14px 10px; }
 .echo-composer--home { padding: 14px 14px 10px; }
 
 .echo-composer__input {
   display: block;
   line-height: 1.65;
-  min-height: 42px;
+  min-height: 56px;
   max-height: min(32vh, 240px);
   overflow-y: auto;
 }
@@ -135,7 +135,7 @@
   width: 36px;
   height: 36px;
   margin: 0;
-  border-radius: var(--echo-radius-control);
+  border-radius: var(--echo-radius-full);
 }
 .echo-composer__context > .echo-composer__expert-badge {
   max-width: 100%;
@@ -143,7 +143,7 @@
 }
 .echo-composer__context .echo-composer-meta__workspace,
 .echo-composer__context .workspace-picker__label { max-width: 8rem; }
-.echo-composer__disclaimer { height: auto; min-height: 18px; margin-top: 3px; }
+.echo-composer__disclaimer { height: auto; min-height: 20px; margin-top: 4px; font-size: var(--echo-caption-compact-size); line-height: 1.5; }
 
 @container composer (max-width: 640px) {
   .composer-primary-tools .model-selector__label { max-width: 7rem; }
@@ -153,6 +153,20 @@
 @container composer (max-width: 490px) {
   .echo-composer__context { flex-basis: 100%; }
   .composer-primary-tools .model-selector__label { max-width: 7rem; }
+}
+
+/* Main and side conversations share one wrap rule, including model controls.
+ * Extra context can grow upward without moving the primary action row. */
+.echo-composer--compact .echo-composer__footer { align-items: flex-end; flex-wrap: nowrap; }
+.echo-composer--compact .echo-composer__context { flex: 0 0 auto; max-width: 55%; min-height: 36px; }
+.echo-composer--compact .echo-composer__context:not(:has(.echo-composer__expert-badge)) { flex-wrap: nowrap; }
+.echo-composer--compact .permission-picker { min-width: 0; max-width: 100%; }
+.echo-composer--compact .permission-picker__trigger { max-width: 100%; }
+.echo-composer--compact .permission-picker__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.echo-composer--compact .composer-primary-tools { flex-wrap: nowrap; flex: 0 1 auto; }
+@container composer (max-width: 320px) {
+  .echo-composer--compact .echo-composer__footer { flex-wrap: wrap; }
+  .echo-composer--compact .echo-composer__context { flex-basis: 100%; max-width: 100%; }
 }
 
 @media (max-height: 640px) {
@@ -176,7 +190,7 @@
   justify-content: center;
   gap: 6px;
   padding: 12px 16px;
-  border-radius: var(--echo-radius-dialog);
+  border-radius: var(--echo-radius-composer);
   background: var(--echo-brand-soft);
   border: 1.5px dashed color-mix(in srgb, var(--echo-brand) 65%, transparent);
   color: var(--echo-brand);

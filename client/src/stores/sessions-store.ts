@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { saveRecoverySessionId } from "@/lib/recovery-context";
 import { readDurable, writeDurable, isStringMap } from "@/lib/durable-ui-state";
 import type { SessionSummary } from "@/lib/types";
-import type { WorkspaceInfo } from "@/lib/agent-client";
+import type { PermissionMode, WorkspaceInfo } from "@/lib/agent-client";
 import {
   persistSessionControl,
   readPersistedSessionControls,
@@ -19,12 +19,13 @@ import { clearLegacyWorkspaceSideChats, legacyWorkspaceSideChats } from "@/lib/w
  */
 export const HOME_DRAFT_KEY = "__home__";
 const SIDE_CHAT_KEY = "echoagent.side-chats.v1";
-interface SideChat { childId?: string; draft?: string; reference?: string; draftModelId?: string }
+interface SideChat { childId?: string; draft?: string; reference?: string; draftModelId?: string; draftPermissionMode?: PermissionMode }
 
 function isSideChatMap(value: unknown): value is Record<string, SideChat> {
   return !!value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every(chat =>
     chat && typeof chat === "object" && !Array.isArray(chat)
-    && [chat.childId, chat.draft, chat.reference, chat.draftModelId].every(field => field === undefined || typeof field === "string"));
+    && [chat.childId, chat.draft, chat.reference, chat.draftModelId].every(field => field === undefined || typeof field === "string")
+    && (chat.draftPermissionMode === undefined || ["ask", "auto", "always-approve"].includes(chat.draftPermissionMode)));
 }
 
 const storedSideChats = readDurable<Record<string, SideChat> | null>(SIDE_CHAT_KEY, null, isSideChatMap);
@@ -227,7 +228,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     if (state.deletedSessionIds.includes(parentId) || (patch.childId && state.deletedSessionIds.includes(patch.childId))) return state;
     const chat = { ...state.sideChats[parentId], ...patch };
     const sideChats = { ...state.sideChats, [parentId]: chat };
-    if (!chat.childId && !chat.draft && !chat.reference && !chat.draftModelId) delete sideChats[parentId];
+    if (!chat.childId && !chat.draft && !chat.reference && !chat.draftModelId && !chat.draftPermissionMode) delete sideChats[parentId];
     return { sideChats };
   }),
 

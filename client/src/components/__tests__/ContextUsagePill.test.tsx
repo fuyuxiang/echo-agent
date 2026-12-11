@@ -8,6 +8,26 @@ const snapshot = (usagePct: number) => ({ context: { used: usagePct * 1000, tota
 
 describe("context disclosure", () => {
   beforeEach(() => vi.mocked(agentSessionInfo).mockReset());
+  it("新会话保留用量入口但不伪造百分比，也不请求其他会话的数据", () => {
+    render(<ContextUsagePill showPlaceholder />);
+    const trigger = screen.getByRole("button", { name: "上下文用量暂不可用" });
+    expect(trigger.querySelector(".context-usage__ring-track")).toBeInTheDocument();
+    expect(trigger.querySelector(".context-usage__ring-progress")).toBeNull();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "上下文详情" })).toHaveTextContent("发送首条消息后显示此会话的上下文用量");
+    expect(agentSessionInfo).not.toHaveBeenCalled();
+  });
+  it("独立会话取得数据后自动替换占位环并更新已打开的详情", async () => {
+    let resolve!: (value: never) => void;
+    vi.mocked(agentSessionInfo).mockImplementationOnce(() => new Promise(accept => { resolve = accept; }));
+    render(<ContextUsagePill showPlaceholder sessionId="side-chat" />);
+    fireEvent.click(screen.getByRole("button", { name: "上下文用量暂不可用" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("尚未获得此会话的上下文用量");
+    await act(async () => resolve(snapshot(35) as never));
+    expect(await screen.findByRole("button", { name: "上下文已使用 35%" })).toBeVisible();
+    expect(screen.getByRole("dialog")).toHaveTextContent("上下文容量");
+    expect(agentSessionInfo).toHaveBeenCalledWith("side-chat");
+  });
   it("无快照时仍可按需检查输入估算，明确非计费结果", () => {
     render(<ContextUsagePill estimate={estimateSendCost("检查任务交付")} />);
     const trigger = screen.getByRole("button", {name:"上下文与用量详情"});

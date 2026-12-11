@@ -141,6 +141,7 @@
 .session-task-progress__body { overflow:auto; overscroll-behavior:contain; min-height:0; padding:0 12px 10px; }
 .session-task-progress__body .tasks-panel, .session-task-progress__body .subagent-panel { max-width:none; }
 .chatview .chatview__inner, .chatview .chatview__footer { max-width:808px; padding-left:24px; padding-right:24px; }
+.chatview__main, .chatview .session-header { background:var(--echo-surface-content); }
 .chatview .chatview__inner { gap:22px; padding-top:24px; padding-bottom:20px; }
 .chatview .msg--user > div { max-width:85%; }
 .chatview .msg__bubble { font-size:var(--echo-reading-size); line-height:1.65; background:var(--echo-bg-tertiary); border-color:transparent; border-radius:16px; }
@@ -190,6 +191,10 @@
   .chatview .msg__action-btn { min-width:36px; min-height:36px; }
 }
 @media (prefers-reduced-motion:reduce) { .conversation-nav__mark span { transition:none; } }
+
+/* Both conversation footers use the same inset regardless of panel width or
+ * the transcript navigation gutter. Text and attachments only grow upward. */
+.chatview .chatview__footer { padding:8px 16px 12px; }
 
 /* The fixed directory belongs with files, not the conversation title. */
 .session-workspace-directory { flex: none; padding: 4px 6px 8px; margin-bottom: 6px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; border-bottom: 1px solid var(--echo-border-weak); min-width: 0; }

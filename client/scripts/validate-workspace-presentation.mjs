@@ -292,7 +292,8 @@ export async function validateWorkspacePresentation(browser, base) {
     await panel.getByRole("button", { name: "启动新终端", exact: true }).waitFor();
     await chooseLauncher();
     await panel.getByRole("button", { name: "侧边聊天", exact: true }).click();
-    assert.equal(await panel.getByRole("heading", { name: "侧边聊天", exact: true }).count(), 0);
+    await panel.getByRole("heading", { name: "侧边聊天", exact: true }).waitFor();
+    await panel.getByText("这里继续提问，不会打断主聊天", { exact: true }).waitFor();
     const sideInput = panel.getByRole("textbox", { name: "侧边聊天输入", exact: true });
     const mainHeader = await header.boundingBox();
     const workspaceHeader = await panel.locator(".tool-side-panel__header").boundingBox();
@@ -332,7 +333,7 @@ export async function validateWorkspacePresentation(browser, base) {
     await panel.getByRole("textbox", { name: "侧边聊天输入", exact: true }).fill("请简要解释这项工作");
     await panel.getByRole("textbox", { name: "侧边聊天输入", exact: true }).press("Enter");
     await page.waitForFunction(reference => window.workbenchCalls.some(call => call.command === "agent_send"
-      && call.args.sessionId === "review-workspace-side-chat" && call.args.mode === "ask"
+      && call.args.sessionId === "review-workspace-side-chat" && call.args.mode === "agent"
       && call.args.attachments?.includes("/review/EchoAgent/侧边附件.txt")
       && call.args.text.includes(reference) && !call.args.displayText.includes(reference)), quote);
     assert.ok(await page.evaluate(() => window.workbenchCalls.some(call => call.command === "agent_new_session" && call.args.modelId === "review/side")));
