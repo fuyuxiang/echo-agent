@@ -6,6 +6,10 @@ export function isOrganizationSkill(skill: SkillInfo) {
   return skill.orgManaged || skill.scope === "server";
 }
 
+export function isWorkflowSkill(skill: SkillInfo) {
+  return skill.name.startsWith("echo-workflow-") && !!skill.path?.split(/[\\/]/).includes("workflow-library");
+}
+
 export function skillSourceLabel(skill: SkillInfo): string {
   if (isOrganizationSkill(skill)) {
     if (skill.orgScopeKind === "personal") return "个人云 Skill";

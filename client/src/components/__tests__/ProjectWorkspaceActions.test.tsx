@@ -35,6 +35,7 @@ describe("项目工作台的任务与资料", () => {
     useProjectsStore.setState({ projects: [structuredClone(project)], persistError: null });
     useSessionsStore.setState({
       independent: [{ sessionId: "existing", title: "历史会话", cwd: "/workspace" }],
+      drafts: {},
     });
   });
 
@@ -148,7 +149,7 @@ describe("项目工作台的任务与资料", () => {
     expect(composer).toHaveValue("请生成发布清单");
   });
 
-  it("项目对话允许显式切换模型并持久化为项目默认值", async () => {
+  it("切换模型只用于当前任务，发送后恢复应用默认", async () => {
     const onStartConversation = vi.fn().mockResolvedValue("session-chat");
     render(
       <ProjectDetailView
@@ -173,7 +174,8 @@ describe("项目工作台的任务与资料", () => {
       "model-b",
       expect.objectContaining({ cwd: "/workspace", expectedPermissionMode: "ask" }),
     ));
-    expect(useProjectsStore.getState().projects[0].defaultModelId).toBe("model-b");
+    expect(useProjectsStore.getState().projects[0].defaultModelId).toBeUndefined();
+    await waitFor(() => expect(screen.getByRole("button", { name: /模型 A/ })).toBeVisible());
   });
 
   it("项目默认模型被删除后不静默回退到其他模型", () => {
@@ -199,7 +201,7 @@ describe("项目工作台的任务与资料", () => {
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
   });
 
-  it("项目说明明确保存后持久化，输入时不写盘", () => {
+  it("项目设置只编辑指令，明确保存后才持久化", () => {
     render(
       <ProjectDetailView
         project={project}
@@ -208,11 +210,14 @@ describe("项目工作台的任务与资料", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "项目设置" }));
-    const input = screen.getByLabelText("项目说明");
+    const dialog = within(screen.getByRole("dialog", { name: "项目设置" }));
+    expect(dialog.queryByRole("textbox", { name: "项目说明" })).not.toBeInTheDocument();
+    expect(dialog.queryByRole("button", { name: /选择项目默认模型/ })).not.toBeInTheDocument();
+    const input = dialog.getByRole("textbox", { name: /^项目指令/ });
     fireEvent.change(input, { target: { value: "只在完成时保存" } });
     expect(useProjectsStore.getState().projects[0].instructions).toBeUndefined();
 
     fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
-    expect(useProjectsStore.getState().projects[0].description).toBe("只在完成时保存");
+    expect(useProjectsStore.getState().projects[0].instructions).toBe("只在完成时保存");
   });
 });

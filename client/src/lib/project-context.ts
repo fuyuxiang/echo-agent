@@ -8,7 +8,6 @@ export interface ProjectConversationOptions {
   requestedPermissionMode?: PermissionMode;
   expectedPermissionMode: PermissionMode;
   prepareAttachments?: () => Promise<string[]>;
-  rememberModel?: boolean;
   sourceTab?: ProjectTab;
 }
 

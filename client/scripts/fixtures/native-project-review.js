@@ -135,7 +135,16 @@ window.__echoNativeProjectReview = async scope => {
       }
     } finally { busyService = false; }
   };
+  const chooseTaskModel = async selector => {
+    (await wait(() => {
+      const trigger = document.querySelector(selector);
+      return visible(trigger) && !trigger.disabled && trigger;
+    }, 'Native task model selector')).click();
+    (await wait(() => [...document.querySelectorAll('.model-selector__item')]
+      .find(item => visible(item) && item.dataset.modelId === scope.modelId), 'Pinned organization model option')).click();
+  };
   const send = async text => {
+    await chooseTaskModel('.pd-composer-shell .model-selector__trigger');
     const area = await wait(() => document.querySelector('.pd-composer-shell .echo-composer textarea'), 'Project production composer'); set(area, text);
     (await wait(() => { const b = document.querySelector('.pd-composer-shell button[aria-label="发送"]'); return visible(b) && !b.disabled && b; }, 'Enabled real project send')).click();
     const id = await wait(async () => {
@@ -214,18 +223,14 @@ window.__echoNativeProjectReview = async scope => {
       const d = await wait(() => dialog('新建项目'), 'Create project dialog');
       await stage('native-folder-selection', async () => {
         await call('write_text_file', { path: 'project-workspace-picker-ready.json', workspaceRoot: scope.cwd, content: JSON.stringify({ nonce: scope.nonce, cwd: scope.cwd }) });
-        await click(() => d, '选择文件夹');
-        await wait(() => d.querySelector('.project-settings-choice > span')?.textContent === scope.cwd, 'Native project folder selected');
+        await click(() => d, '选择本机文件夹');
+        await wait(() => d.querySelector('.create-project-directory__summary small')?.textContent === scope.cwd, 'Native project folder selected');
         return { cwd: scope.cwd, via: 'production native folder picker' };
       });
       await accountCheck();
       await stage('project-create-and-publish-ui', async () => {
         set(d.querySelector('#create-project-name'), e.name);
-        set(d.querySelector('#create-project-description'), '真实账号与模型端到端验收：项目创建、执行、成果复用及定时触发。');
-        const details = d.querySelector('details'); details.open = true;
         set(d.querySelector('#create-project-instructions'), `仅使用当前验收工作目录、明确附带的项目文件和当前项目内的共享记录。禁止外部消息、shell、knowledge_feedback 和 knowledge_submit。项目知识只读查询仅限当前项目。本次验收以任务描述的文件和字段为准；未单独填写验收字段不构成阻塞，无需追问。输出文件中包含本项目标记 ${e.contextInitial}。`);
-        d.querySelectorAll('details')[1].open = true;
-        set(await wait(() => d.querySelector('#create-project-model'), 'Project explicit model preference'), scope.modelId);
         await click(() => d, '创建项目');
         const p = await wait(async () => (await projects()).find(p => p.name === e.name), 'Native durable project creation');
         projectId = e.projectId = p.id; assert(p.cwd === scope.cwd, 'Project did not use the explicitly selected folder');
@@ -266,6 +271,7 @@ window.__echoNativeProjectReview = async scope => {
           await openProject();
           await tab('任务');
           await selectCollaborationTask();
+          await chooseTaskModel('.project-unified-tasks .model-selector__trigger[aria-label^="任务执行模型"]');
           await click(() => document.querySelector('.project-unified-tasks'), '开始执行');
           const run = await wait(async () => (await snapshot()).runs.find(r => r.taskId === e.taskId), 'Real organization run registration', 90000);
           assert(run.actorId === scope.expectedUserId && run.modelId === scope.modelId, 'Run used a different identity or model');

@@ -149,12 +149,6 @@ try {
     const projectSettings = page.getByRole("dialog", { name: "项目设置", exact: true });
     await projectSettings.getByRole("textbox", { name: /^项目指令/ }).waitFor();
     await capture("project-config-指令");
-    await projectSettings.getByRole("button", { name: /选择项目默认模型/ }).scrollIntoViewIfNeeded();
-    await capture("project-config-模型");
-    await projectSettings.getByRole("button", { name: /选择项目默认模型/ }).click();
-    await page.getByRole("listbox").waitFor();
-    await capture("project-model-menu");
-    await page.keyboard.press("Escape");
     for (const name of ["专家", "连接器", "技能"]) {
       await projectSettings.getByRole("button", { name: `选择${name}`, exact: true }).click();
       const picker = page.getByRole("dialog", { name: `添加${name}`, exact: true });
@@ -182,9 +176,8 @@ try {
       }
     }
     await go(targeted, { surface: "project", state: "unavailable" });
-    await page.getByRole("button", { name: "项目设置", exact: true }).click();
-    await page.getByRole("dialog", { name: "项目设置", exact: true }).getByRole("alert").filter({ hasText: "暂不可用，配置已保留" }).scrollIntoViewIfNeeded();
-    await capture("project-model-unavailable", { requiredText: ["暂不可用，配置已保留"] });
+    await page.locator(".pd-composer-warning").getByText(/原项目模型.*已不可用/).scrollIntoViewIfNeeded();
+    await capture("project-model-unavailable", { requiredText: ["已不可用，请重新选择"] });
     await go(shared, { surface: "workbench", state: "plan" });
     await capture("conversation-completed-plan");
     await page.getByRole("button", { name: "筛选任务", exact: true }).click();

@@ -188,17 +188,12 @@ window.__echoTwoAccountProjectUi = async scope => {
       (await wait(() => document.querySelector('#app-sidebar button[aria-label="新建项目"]'), 'sidebar create project')).click();
       const form = await wait(() => dialog('新建项目'), 'Native create project dialog');
       await write('project-workspace-picker-ready.json', { nonce: scope.nonce, cwd: scope.cwd });
-      await click(() => form, '选择文件夹');
-      await wait(() => text(form.querySelector('.project-settings-choice > span')) === scope.cwd,
+      await click(() => form, '选择本机文件夹');
+      await wait(() => text(form.querySelector('.create-project-directory__summary small')) === scope.cwd,
         'Project folder selected in the native picker', 90_000);
       await checkpoint('owner-native-workspace', { workspace: scope.cwd, viaNativePicker: true });
       set(form.querySelector('#create-project-name'), state.projectName);
-      set(form.querySelector('#create-project-description'), '合成数据验收，用于双账号桌面端闭环。');
-      for (const details of form.querySelectorAll('details')) {
-        if (!details.open) details.querySelector('summary').click();
-      }
       set(form.querySelector('#create-project-instructions'), `仅使用选定验收目录与本项目专属组织知识。禁止 shell、外部网络、其他文件、子代理、knowledge_feedback 和 knowledge_submit。不要追问。交付文件须包含项目上下文标记 ${state.contextMarker}。`);
-      await choose(form.querySelector('#create-project-model'), scope.modelId, 'organization runtime model');
       await click(() => form, '创建项目');
       local = await wait(localProject, 'Native project persisted');
     }
@@ -341,6 +336,9 @@ window.__echoTwoAccountProjectUi = async scope => {
     if (!reattaching) {
       assert(task.status === 'pending', 'Only a pending work item may start');
       const panel = await taskDetails();
+      (await wait(() => panel.querySelector('.model-selector__trigger[aria-label^="任务执行模型"]'), 'Native task model selector')).click();
+      (await wait(() => [...document.querySelectorAll('.model-selector__item')]
+        .find(item => visible(item) && item.dataset.modelId === scope.modelId), 'Organization task model option')).click();
       await registerEvents();
       const start = await wait(() => button(panel, '开始执行'), 'Ready to dispatch the native task');
       await checkpoint('owner-task-dispatch-intent', { dispatchTaskId: task.id, dispatchTaskRevision: task.revision });

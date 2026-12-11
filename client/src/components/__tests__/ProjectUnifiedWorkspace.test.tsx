@@ -107,16 +107,16 @@ it("retains the draft and retries the same shared task identity after a lost cre
  const calls=api.request.mock.calls.filter(([a])=>a==="createTask");expect(calls).toHaveLength(2);expect(calls[0][2].clientRequestId).toBe(calls[1][2].clientRequestId);expect(useProjectsStore.getState().projects[0].tasks).toHaveLength(1);
 });
 it("allocates a missing working directory and preserves legacy instructions, unavailable capabilities and member notes",async()=>{
- const p=structuredClone(project),close=vi.fn(),ws=workspace();render(<ProjectSettingsDialog project={p} sharedId="shared" workspace={ws} models={models} picker={picker} onClose={close}/>);
- fireEvent.change(screen.getByRole("textbox",{name:"项目说明"}),{target:{value:"新的共享说明"}});
+ const p=structuredClone(project),close=vi.fn(),ws=workspace();render(<ProjectSettingsDialog project={p} sharedId="shared" workspace={ws} picker={picker} onClose={close}/>);
+ fireEvent.change(screen.getByRole("textbox",{name:"共享项目目标"}),{target:{value:"新的共享目标"}});
  expect(useProjectsStore.getState().projects[0].instructions).toBe("原指令");fireEvent.click(screen.getByRole("button",{name:"保存设置"}));await waitFor(()=>expect(close).toHaveBeenCalledOnce());
- expect(ws.mutate).toHaveBeenCalledWith("update",{name:project.name,goal:"新的共享说明",expectedRevision:1});
+ expect(ws.mutate).toHaveBeenCalledWith("update",{name:project.name,goal:"新的共享目标",expectedRevision:1});
  expect(projectsPrepareWorkspace).toHaveBeenCalledExactlyOnceWith(project.id);
  expect(useProjectsStore.getState().projects[0]).toMatchObject({cwd:`/workspace/Projects/${project.id}`,instructions:"原指令",skills:project.skills,members:project.members});
 });
 it("discards a cancelled settings draft without changing the project",async()=>{
- render(<ProjectSettingsDialog project={project} workspace={workspace()} models={models} picker={picker} onClose={vi.fn()}/>);
- fireEvent.change(screen.getByRole("textbox",{name:"项目说明"}),{target:{value:"不保存"}});fireEvent.click(screen.getByRole("button",{name:"取消"}));
+ render(<ProjectSettingsDialog project={project} workspace={workspace()} picker={picker} onClose={vi.fn()}/>);
+ fireEvent.change(screen.getByRole("textbox",{name:/^项目指令/}),{target:{value:"不保存"}});fireEvent.click(screen.getByRole("button",{name:"取消"}));
  const confirmation=await screen.findByRole("alertdialog",{name:"舍弃未保存的修改？"});await act(async()=>fireEvent.click(within(confirmation).getByRole("button",{name:"舍弃修改"})));
  expect(useProjectsStore.getState().projects[0].instructions).toBe("原指令");
 });

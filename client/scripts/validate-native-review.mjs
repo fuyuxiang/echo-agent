@@ -215,7 +215,7 @@ for (const phase of ["first-launch", "restart"]) {
     if (projectExpectation && sessionExpectation) {
       const projects = JSON.parse(readFileSync(join(home, "echoagent-projects.json"), "utf8"));
       const project = Array.isArray(projects) && projects.find((item) => item.id === projectExpectation.id);
-      if (!project || project.name !== projectExpectation.name || project.defaultModelId !== "echoagent-review/claude-opus-5-5"
+      if (!project || project.name !== projectExpectation.name || project.defaultModelId != null
         || !project.conversations?.some((item) => item.sessionId === sessionExpectation)) {
         throw new Error(`${phase}: actual saved project or session binding differs from UI evidence`);
       }

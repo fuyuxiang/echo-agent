@@ -228,7 +228,7 @@ export function PublishTeamProjectButton({ project, onPublished, onLinked, colla
         if (capabilities?.idempotentCreate) value.requestId ??= crypto.randomUUID();
         value.creating = true; save(value);
         try {
-          const created = await teamProjectRequest<TeamProjectSnapshot>("create", undefined, { name: project.name, goal: project.description ?? project.instructions ?? "", ...(value.requestId ? { clientRequestId: value.requestId } : {}) }, undefined, identity);
+          const created = await teamProjectRequest<TeamProjectSnapshot>("create", undefined, { name: project.name, goal: project.description ?? "", ...(value.requestId ? { clientRequestId: value.requestId } : {}) }, undefined, identity);
           if (typeof created?.id !== "string" || !created.id) throw new Error("服务端未返回可确认的项目，原项目数据未修改");
           value.projectId = created.id;
           value.creating = false; save(value);

@@ -697,14 +697,13 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("项目指令按需展开，关闭草稿可以继续编辑并保存", async () => {
+  it("项目指令直接可编辑，关闭草稿可以继续编辑并保存", async () => {
     render(<ProjectsPanel />);
     requestProjectCreation();
     const dialog = screen.getByRole("dialog", { name: "新建项目" });
     const input = within(dialog).getByPlaceholderText("请输入项目名称");
     fireEvent.change(input, { target: { value: "项目草稿" } });
-    fireEvent.click(within(dialog).getByText("项目指令"));
-    const instructions = within(dialog).getByPlaceholderText("长期适用的背景、工作规范和输出要求");
+    const instructions = within(dialog).getByRole("textbox", { name: /项目指令/ });
     fireEvent.change(instructions, { target: { value: "保留自定义规范" } });
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.getByRole("alertdialog", { name: "舍弃未保存的修改？" })).toBeInTheDocument();
@@ -738,7 +737,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     render(<ProjectsPanel cwd="/current-task-folder" />);
     requestProjectCreation();
     let dialog = within(screen.getByRole("dialog", { name: "新建项目" }));
-    expect(dialog.getByText("自动创建项目专属目录")).toBeVisible();
+    expect(dialog.getByText("自动创建项目目录")).toBeVisible();
     expect(dialog.queryByText("/current-task-folder")).toBeNull();
     fireEvent.change(dialog.getByPlaceholderText("请输入项目名称"), { target: { value: "自动目录项目" } });
     fireEvent.click(dialog.getByRole("button", { name: "创建项目" }));
@@ -750,9 +749,20 @@ describe("ProjectsPanel 项目操作菜单", () => {
 
     requestProjectCreation();
     dialog = within(screen.getByRole("dialog", { name: "新建项目" }));
+    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/initial-project");
+    fireEvent.click(dialog.getByRole("button", { name: "选择本机文件夹" }));
+    await dialog.findByText("/initial-project");
+    expect(dialog.getByText("initial-project", { exact: true })).toBeVisible();
+    fireEvent.click(dialog.getByRole("button", { name: "恢复自动创建" }));
+    expect(dialog.getByRole("button", { name: "选择本机文件夹" })).toHaveFocus();
+    expect(dialog.getByText("自动创建项目目录")).toBeVisible();
     vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/chosen-project");
-    fireEvent.click(dialog.getByRole("button", { name: "选择文件夹" }));
-    await dialog.findByText(/chosen-project/);
+    fireEvent.click(dialog.getByRole("button", { name: "选择本机文件夹" }));
+    await dialog.findByText("/chosen-project");
+    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce(null);
+    fireEvent.click(dialog.getByRole("button", { name: "更换文件夹" }));
+    await waitFor(() => expect(dialog.getByRole("button", { name: "更换文件夹" })).toBeEnabled());
+    expect(filesystemPickDirectory).toHaveBeenLastCalledWith("/chosen-project");
     fireEvent.change(dialog.getByPlaceholderText("请输入项目名称"), { target: { value: "现有目录项目" } });
     fireEvent.click(dialog.getByRole("button", { name: "创建项目" }));
     await screen.findByRole("heading", { name: "现有目录项目" });
@@ -768,7 +778,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
 
     const projectDialog = screen.getByRole("dialog", { name: "新建项目" });
     expect(within(projectDialog).getByPlaceholderText("请输入项目名称")).toHaveFocus();
-    const addConnector = within(projectDialog).getAllByRole("button", { name: "+ 添加" })[0];
+    const addConnector = within(projectDialog).getByRole("button", { name: "添加连接器" });
     addConnector.focus();
     fireEvent.click(addConnector);
 
@@ -784,7 +794,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     await waitFor(() => expect(create).toHaveFocus());
   });
 
-  it("新建项目时可选择默认模型并保存到项目", async () => {
+  it("仅填写名称即可创建项目，项目没有本机说明或固定模型", async () => {
     render(
       <ProjectsPanel
         models={[
@@ -796,17 +806,18 @@ describe("ProjectsPanel 项目操作菜单", () => {
     );
     requestProjectCreation();
     const dialog = screen.getByRole("dialog", { name: "新建项目" });
+    expect(within(dialog).queryByRole("textbox", { name: /项目说明/ })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "创建项目" })).toBeDisabled();
     fireEvent.change(within(dialog).getByPlaceholderText("请输入项目名称"), {
-      target: { value: "模型定制项目" },
-    });
-    fireEvent.change(within(dialog).getByRole("combobox", { name: "默认执行模型" }), {
-      target: { value: "model-b" },
+      target: { value: "产品迭代" },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "创建项目" }));
 
     await waitFor(() => expect(useProjectsStore.getState().projects[0]).toMatchObject({
-      name: "模型定制项目",
-      defaultModelId: "model-b",
+      name: "产品迭代",
+      defaultModelId: undefined,
+      description: undefined,
     }));
   });
 });

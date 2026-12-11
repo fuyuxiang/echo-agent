@@ -288,7 +288,7 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     fireEvent.click(run);
     await waitFor(() => expect(useProjectsStore.getState().projects[0].tasks[0].sessionId).toBe("work-session"));
     expect(start).toHaveBeenCalledWith("p1", expect.stringContaining("核对发布"), "model-b", expect.objectContaining({
-      cwd: "/task", rememberModel: false, requestedPermissionMode: undefined, expectedPermissionMode: "ask",
+      cwd: "/task", requestedPermissionMode: undefined, expectedPermissionMode: "ask",
     }));
     fireEvent.click(screen.getByRole("button", { name: "返回任务列表" }));
     expect(await screen.findByRole("button", { name: "本任务免审批" })).toBeInTheDocument();
@@ -439,7 +439,7 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     await waitFor(() => expect(onStartConversation).toHaveBeenCalled());
     const [id, message, model, options] = onStartConversation.mock.calls[0];
     expect([id, message, model]).toEqual(["p1", "请分析附件", "model-a"]);
-    expect(options).toMatchObject({ cwd: "/workspace", expectedPermissionMode: "ask", rememberModel: true });
+    expect(options).toMatchObject({ cwd: "/workspace", expectedPermissionMode: "ask" });
     expect(await options?.prepareAttachments?.()).toEqual([]);
   });
 

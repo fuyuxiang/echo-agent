@@ -20,6 +20,7 @@ import { useOrgSessionStore } from "@/stores/org-session-store";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
 import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, projectCollaborationCapabilities, PROJECT_DELETED_MESSAGE, teamProjectRequest, teamProjectUpload, type TeamProjectSnapshot, type TeamProjectOperation, type StartTeamWork, type OpenTeamExecution, type ProjectConversationSettings } from "@/lib/team-project-client";
 import { findModelDisplayName } from "@/lib/model-presentation";
+import { isConfiguredModelId, resolveConfiguredModelId } from "@/lib/model-selection";
 import { Button } from "./Button";
 import { useSessionsStore } from "@/stores/sessions-store";
 
@@ -81,7 +82,6 @@ export function ProjectDetailView({
   onOpenProjectWorkItemSession,
   onArchiveSession,
   picker,
-  onOpenAutomation,
   models = [],
   defaultModelId,
   onOpenModelSettings,
@@ -110,7 +110,6 @@ export function ProjectDetailView({
   onRenameSession?: (sessionId: string, title: string, cwd?: string) => Promise<void>;
   onArchiveSession?: (sessionId: string, archived: boolean, cwd?: string) => Promise<void>;
   picker: { options: ProjectPickerOptions; loading: boolean; error: string | null };
-  onOpenAutomation?: () => void;
   models?: ModelOption[];
   /** Application default, used only by projects that do not yet have a persisted choice. */
   defaultModelId?: string;
@@ -130,6 +129,7 @@ export function ProjectDetailView({
   const draftKey = `project:${project.id}`;
   const workspaceDraftKey = `project-workspace:${project.id}`;
   const assetDraftKey = `project-assets:${project.id}`;
+  const modelDraftKey = `project-model:${project.id}`;
   const projectDraft = useSessionsStore((state) => state.drafts[draftKey] ?? "");
   const workspaceOverride = useSessionsStore((state) => state.drafts[workspaceDraftKey]);
   const taskCwd = workspaceOverride || live.cwd;
@@ -313,14 +313,17 @@ export function ProjectDetailView({
   const projectPermissionMode = usePermissionModeStore(state => selectProjectPermissionMode(state, permissionDraft?.mode));
   const workItemPermissionMode = usePermissionModeStore(selectProjectPermissionMode);
   const mentionCandidates = useWorkspaceMentions(taskCwd);
-  const configuredProjectModelAvailable = !live.defaultModelId
-    || models.some((model) => model.id === live.defaultModelId);
-  const inheritedModelId = defaultModelId && models.some((model) => model.id === defaultModelId)
-    ? defaultModelId
-    : models[0]?.id;
+  const draftModelOverride = useSessionsStore(state => state.drafts[modelDraftKey]);
   const projectModelId = live.defaultModelId
-    ? configuredProjectModelAvailable ? live.defaultModelId : undefined
-    : inheritedModelId;
+    ? isConfiguredModelId(models, live.defaultModelId) ? live.defaultModelId : undefined
+    : resolveConfiguredModelId(models, defaultModelId);
+  const draftModelId = draftModelOverride
+    ? isConfiguredModelId(models, draftModelOverride) ? draftModelOverride : undefined
+    : projectModelId;
+  const unavailableModelId = !draftModelId ? draftModelOverride || live.defaultModelId : undefined;
+  const unavailableModelMessage = unavailableModelId
+    ? `${draftModelOverride ? "所选模型" : "原项目模型"}「${findModelDisplayName(models, unavailableModelId)}」已不可用，请重新选择。`
+    : undefined;
 
   const chatSharedId = localDiscussion ? undefined : sharedId;
   const sharedChatScope = `${scopeKey}:${organizationBoundary}`;
@@ -548,8 +551,9 @@ export function ProjectDetailView({
       },
     });
   };
-  const setProjectModel = (modelId: string) => {
-    updateConfig(live.id, { defaultModelId: modelId });
+  const selectDraftModel = (modelId: string) => {
+    touchDraft(modelDraftKey);
+    useSessionsStore.getState().setDraft(modelDraftKey, modelId === projectModelId ? "" : modelId);
   };
 
   const addComposerExpert = (agent: AgentEntry) => {
@@ -606,13 +610,13 @@ export function ProjectDetailView({
     const submittedRevision = draftRevision(draftKey);
     const workspaceRevision = draftRevision(workspaceDraftKey);
     const assetRevision = draftRevision(assetDraftKey);
+    const modelRevision = draftRevision(modelDraftKey);
     try {
       const options = {
         cwd: taskCwd ?? null,
         requestedPermissionMode: fromDraft ? permissionDraft?.mode : undefined,
         expectedPermissionMode,
         prepareAttachments: () => prepareProjectAttachments(attachments),
-        rememberModel: fromDraft,
         sourceTab: "task" as const,
       };
       let sessionId: string | undefined;
@@ -669,6 +673,7 @@ export function ProjectDetailView({
         if (!hasSeparateDraft && draftUnchanged) {
           if (draftRevision(workspaceDraftKey) === workspaceRevision) drafts.setDraft(workspaceDraftKey, "");
           if (draftRevision(assetDraftKey) === assetRevision) drafts.setDraft(assetDraftKey, "");
+          if (fromDraft && draftRevision(modelDraftKey) === modelRevision) drafts.setDraft(modelDraftKey, "");
         }
       }
       return sessionId;
@@ -838,24 +843,22 @@ export function ProjectDetailView({
                 </div>
               ) : null}
               streaming={false}
-              onSend={async (text, attachments) => Boolean(await runProjectConversation(text, projectModelId!, attachments ?? [], true))}
+              onSend={async (text, attachments) => Boolean(draftModelId && await runProjectConversation(text, draftModelId, attachments ?? [], true))}
               sendDisabled={projectPermissionMode === undefined || !!sharedId && !canEditTeamProject(workspace.snapshot?.role)}
               onCancel={() => { /* 项目页 composer 不流式,onCancel 为 Composer prop 必传的占位。 */ }}
               placeholder="描述下一项工作"
-              apiReady={!!projectModelId && models.length > 0}
+              apiReady={!!draftModelId}
               setupHint={
                 models.length === 0
                   ? "请先在「设置 → 模型」配置模型"
-                  : !projectModelId && live.defaultModelId
-                    ? `原项目模型「${findModelDisplayName(models, live.defaultModelId)}」已不可用，请重新选择`
-                    : undefined
+                  : unavailableModelMessage
               }
               onOpenSettings={onOpenModelSettings}
               onToast={onToast}
-              modelId={projectModelId}
+              modelId={draftModelId}
               modelLoading={false}
               models={models}
-              onModelChange={setProjectModel}
+              onModelChange={selectDraftModel}
               cwd={taskCwd}
               onSelectWorkspace={selectWorkspace}
               projectWorkspaceDefault={{ cwd: live.cwd }}
@@ -868,19 +871,16 @@ export function ProjectDetailView({
               activeExpertName={composerExpert?.name}
               onDismissExpert={() => setComposerExpert(null)}
               onOpenKnowledgeBase={onOpenKnowledgeBase}
-              onOpenMeetingMinutes={() => onOpenMeetingMinutes?.(projectModelId)}
+              onOpenMeetingMinutes={() => onOpenMeetingMinutes?.(draftModelId)}
               onOpenOrganization={onOpenOrganization}
               onClientSlashCommand={onClientSlashCommand}
               filePaths={mentionCandidates.filePaths}
               filePathsLoading={mentionCandidates.loading}
               filePathsNotice={mentionCandidates.notice}
             />
-            {(sendError || (!projectModelId && live.defaultModelId)) && (
+            {(sendError || unavailableModelMessage) && (
               <div className="pd-composer-warning" role="alert">
-                <span>
-                  {sendError
-                    ?? `原项目模型「${findModelDisplayName(models, live.defaultModelId)}」已不可用，请重新选择。`}
-                </span>
+                <span>{sendError ?? unavailableModelMessage}</span>
                 {models.length === 0 && onOpenModelSettings && (
                   <button type="button" onClick={onOpenModelSettings}>
                     前往设置模型
@@ -891,15 +891,15 @@ export function ProjectDetailView({
           </div>}
           </>}
         </div>
-            {contextOpen && useChatTab && <ProjectConversationDetails scope={chatScope} shared={!!chatSharedId} members={[...chatHumans, echoProjectMember]} experts={conversation.experts} choices={picker.options.experts}
+            {contextOpen && useChatTab && <ProjectConversationDetails scope={chatScope} shared={!!chatSharedId} members={[...chatHumans, echoProjectMember]} experts={conversation.experts} choices={picker.options.experts.map(option => option.reference)}
           canManage={conversationEnabled && (!chatSharedId || workspace.snapshot?.role === "admin")} modelName={chatSharedId ? projectConversationModelLabel(sharedConversationSettings?.scope === sharedChatScope ? sharedConversationSettings.value : undefined) : projectModelId ? findModelDisplayName(models, projectModelId) : "跟随应用默认"}
           memories={chatDecisions.filter(decision => decision.status === "active").slice(0, 3)} documents={chatDocuments.slice(0, 3)}
           onClose={toggleContext} onSettings={() => setSettingsOpen(true)} onSharedSettings={chatSharedId ? openSharedSettings : undefined} onMemory={id => openChatLibrary("memory", false, id)} onDocuments={() => openChatLibrary("documents")} onDocument={openChatDocument}
           invite={<ProjectParticipantsButton key={deletedSharedId} project={live} sharedId={sharedId} onLinked={onTeamPublished} onOpenOrganization={onOpenOrganization} label={sharedId ? "邀请" : "共享项目"} />}
           onSaveExpert={conversation.saveExpert} onRemoveExpert={conversation.removeExpert} onClearMemory={conversation.clearExpertMemory} />}
-        {contextOpen && !useChatTab && <ProjectContextSidebar project={live} workspace={workspace} modelName={live.defaultModelId ? findModelDisplayName(models, live.defaultModelId) : "跟随应用默认"} onClose={toggleContext} onSettings={() => setSettingsOpen(true)} onFiles={() => showFiles("reference")} onAddFiles={addFiles} onDecisions={() => openChatLibrary("memory")} onAutomations={() => setAutomationsOpen(true)} automationCount={automation.automations.length} />}
+        {contextOpen && !useChatTab && <ProjectContextSidebar project={live} workspace={workspace} onClose={toggleContext} onSettings={() => setSettingsOpen(true)} onFiles={() => showFiles("reference")} onAddFiles={addFiles} onDecisions={() => openChatLibrary("memory")} onAutomations={() => setAutomationsOpen(true)} automationCount={automation.automations.length} />}
       </div>
-      {settingsOpen && createPortal(<ProjectSettingsDialog key={`${live.id}:${sharingAccount}`} project={live} sharedId={settingsProjectId} workspace={workspace} picker={picker} models={models} defaultModelId={inheritedModelId} onClose={() => setSettingsOpen(false)} onOpenAutomation={onOpenAutomation} onOpenModelSettings={onOpenModelSettings} onOpenSharedConversationSettings={settingsProjectId ? openSharedSettings : undefined} />, document.body)}
+      {settingsOpen && createPortal(<ProjectSettingsDialog key={`${live.id}:${sharingAccount}`} project={live} sharedId={settingsProjectId} workspace={workspace} picker={picker} onClose={() => setSettingsOpen(false)} onOpenSharedConversationSettings={settingsProjectId ? openSharedSettings : undefined} />, document.body)}
       {sharedId && sharedSettingsEnabled && sharedSettingsOpen === sharedChatScope && createPortal(<ProjectConversationSettingsDialog key={sharedChatScope} scope={sharedChatScope} projectId={sharedId} onSettings={value => setSharedConversationSettings({ scope: sharedChatScope, value })} onClose={() => setSharedSettingsOpen(undefined)} />, document.body)}
       {decisionsOpen && <ProjectDecisionsDialog key={`${chatScope}:${libraryTab}:${selectedDecision ?? ""}`} project={live} sharedId={librarySharedId} workspace={workspace} onClose={closeChatLibrary} sourceMessage={decisionSource} selectedDecision={selectedDecision} onOpenSource={id => openChatSource(id, Boolean(librarySharedId))} initialTab={libraryTab}
         documents={<ProjectMaterials project={live} account={sharingAccount} sharedId={librarySharedId} workspace={workspace} selectedAssetIds={selectedAssetIds}

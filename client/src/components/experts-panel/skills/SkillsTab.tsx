@@ -17,8 +17,9 @@ import { WorkflowCollection } from "../../workflow-skills/WorkflowSkills";
 import { listenWorkflowLibrary } from "@/lib/workflow-skills";
 import { builtinSkill, builtinSkillIcon, capabilityGroups, type CapabilityGroup } from "@/lib/builtin-capabilities";
 import { CatalogNavigation, type CatalogGroupFilter } from "../shared/CatalogNavigation";
-import { SkillArtwork, SkillDetailsDialog, SkillToggle } from "./SkillDetailsDialog";
-import { isOrganizationSkill, skillCatalogKey, skillSourceLabel, updateSkillPreference } from "./skill-actions";
+import { SkillDetailsDialog, SkillToggle } from "./SkillDetailsDialog";
+import { SkillArtwork } from "./SkillArtwork";
+import { isOrganizationSkill, isWorkflowSkill, skillCatalogKey, skillSourceLabel, updateSkillPreference } from "./skill-actions";
 
 const skillGroup = (skill: SkillInfo): CapabilityGroup => builtinSkill(skill.name)?.group ?? "other";
 
@@ -29,9 +30,6 @@ interface Props {
   onOpenSource?: (sessionId: string, cwd?: string) => void;
   onOpenMeetingMinutes?: () => void;
 }
-
-const isWorkflow = (skill: SkillInfo) => skill.name.startsWith("echo-workflow-")
-  && skill.path?.split(/[\\/]/).includes("workflow-library");
 
 function RuntimeSkillRow({
   skill,
@@ -316,7 +314,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
             {visible.map((skill) => (
               <RuntimeSkillRow key={skillCatalogKey(skill)} skill={skill} onOpen={() => setDetailKey(skillCatalogKey(skill))}
                 onToggle={handleToggle} onRemove={handleRemove} onUpload={setUploadSkill}
-                onManageWorkflow={cwd && isWorkflow(skill) ? () => setShowWorkflows(true) : undefined} />
+                onManageWorkflow={cwd && isWorkflowSkill(skill) ? () => setShowWorkflows(true) : undefined} />
             ))}
           </ResourceList>
           {!query && <p className="capability-notice">缺少依赖或授权时，可在技能详情中查看处理方式。</p>}
@@ -332,9 +330,9 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
         <UploadSkillModal skill={uploadSkill} onClose={() => setUploadSkill(null)} onToast={onToast} />
       )}
       {detail && <SkillDetailsDialog key={detailKey} title={detail.displayName || detail.name} skill={detail} cwd={cwd}
-        workflow={Boolean(cwd && isWorkflow(detail))} onClose={() => setDetailKey(null)}
+        workflow={Boolean(cwd && isWorkflowSkill(detail))} onClose={() => setDetailKey(null)}
         onOpenMeetingMinutes={onOpenMeetingMinutes}
-        onToggle={cwd && isWorkflow(detail) ? undefined : toggleSkill} />}
+        onToggle={cwd && isWorkflowSkill(detail) ? undefined : toggleSkill} />}
       {dialog}
     </div>
   );

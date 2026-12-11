@@ -86,17 +86,17 @@ describe("personal project publication", () => {
   expect(api.teamProjectRequest).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "发布并管理成员" }));
   await waitFor(() => expect(published).toHaveBeenCalledWith("shared"));
-  expect(api.teamProjectRequest).toHaveBeenCalledWith("create", undefined, { name: "接口项目", goal: "完成联调" }, undefined, expect.objectContaining({ assertCurrent: expect.any(Function) }));
+  expect(api.teamProjectRequest).toHaveBeenCalledWith("create", undefined, { name: "接口项目", goal: "" }, undefined, expect.objectContaining({ assertCurrent: expect.any(Function) }));
   expect(api.teamProjectUpload).not.toHaveBeenCalled();
   expect(api.projectAssetsUse).not.toHaveBeenCalled();
   expect(api.teamProjectRequest).toHaveBeenCalledTimes(1);
  });
- it.each(["对外共享的项目目标", ""])("publishes the explicit project description without copying local instructions: %s", async description => {
+ it.each(["对外共享的项目目标", "", undefined])("publishes the explicit project description without copying local instructions: %s", async description => {
   const published = vi.fn(); render(<PublishTeamProjectButton project={{...project, description, instructions:"仅本机的执行规范"}} onPublished={published} />);
   fireEvent.click(screen.getByRole("button", { name: "发布为团队项目" }));
   fireEvent.click(screen.getByRole("button", { name: "发布并管理成员" }));
   await waitFor(() => expect(published).toHaveBeenCalledWith("shared"));
-  expect(api.teamProjectRequest).toHaveBeenCalledWith("create", undefined, {name: project.name, goal: description}, undefined, expect.any(Object));
+  expect(api.teamProjectRequest).toHaveBeenCalledWith("create", undefined, {name: project.name, goal: description ?? ""}, undefined, expect.any(Object));
  });
  it("keeps the shared project after a partial upload failure and retries the remaining selected file", async () => {
   api.teamProjectUpload.mockRejectedValueOnce(new Error("连接中断")).mockResolvedValue({ docId: "doc" });

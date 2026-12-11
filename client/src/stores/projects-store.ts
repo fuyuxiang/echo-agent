@@ -293,7 +293,7 @@ function persist(list: ProjectMeta[], detachedSessionId?: string, removedProject
       for (const id of removals) {
         const chatKey = `project-chat:${id}`;
         for (const key of [chatKey, `${chatKey}:composition`, `${chatKey}:attachments`, `${chatKey}:request`,
-          `project:${id}`, `project-workspace:${id}`, `project-assets:${id}`]) {
+          `project:${id}`, `project-workspace:${id}`, `project-assets:${id}`, `project-model:${id}`]) {
           clearDraft(key);
         }
         outstanding.delete(id);

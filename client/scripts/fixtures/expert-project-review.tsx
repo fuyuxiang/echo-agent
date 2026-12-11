@@ -20,6 +20,14 @@ localStorage.setItem("echoagent.theme", theme); document.documentElement.dataset
 const models = [{ id:"personal-model",label:"通用模型",source:"personal" as const,providerLabel:"个人连接" },{ id:"organization/model",label:"组织推理模型",source:"organization" as const,providerLabel:"组织连接" }];
 let settings = { model:"personal-model",skills:["writing"],tools:["read_file"],disallowedTools:[],discoverSkills:true,inheritSkills:true,mcpServers:["docs"],mcpInheritance:"all" };
 const expert = {name:"业务分析师",description:"整理需求、分析数据并形成可评审的交付文档",scope:"user",path:"/review/agents/analyst.md",raw:"---\nname: 业务分析师\n---\n根据项目背景分析问题，给出有依据的建议。",modelTags:["reasoning"]};
+const pickerExperts = [
+  { name: "汇报 PPT 制作", scope: "bundled", desktopBuiltin: true, path: "/review/agents/presentation.md", raw: "" },
+  { name: "会议安排与纪要", scope: "bundled", desktopBuiltin: true, path: "/review/agents/meeting.md", raw: "" },
+];
+const pickerSkills = [
+  { name: "echo-document-check", displayName: "文档检查", description: "核对 Word 的目录和交付要求", enabled: true, desktopBuiltin: true, scope: "bundled", path: "/review/skills/document-check" },
+  { name: "echo-pdf-processing", displayName: "PDF 处理", description: "按指定页码合并或整理 PDF", enabled: true, desktopBuiltin: true, scope: "bundled", path: "/review/skills/pdf-processing" },
+];
 const project:ProjectMeta = {id:"review-local-project",name:"产品需求梳理",instructions:"梳理用户需求，完成可评审的方案。",createdAt:new Date().toISOString(),cwd:"/review/workspace",defaultModelId:models[0].id,connectors:[],experts:[],skills:[],plans:[],tasks:[{id:"local-task",title:"梳理需求",status:"pending",scope:"personal",source:"manual"}],assets:[{id:"local-file",name:"需求说明.md",kind:"file",path:"/review/reference.md"}],members:["保留原有本机备注"],conversations:[]};
 const shared:TeamProjectSnapshot = {id:"00000000-0000-4000-8000-000000000001",name:project.name,goal:project.instructions!,scopeId:"scope",ownerId:"a",revision:1,updatedAt:Date.now(),role:"admin",members:[{userId:"a",username:"owner",displayName:"项目负责人",role:"admin",status:"active"}],tasks:[],decisions:[],assets:[],runs:[],events:[]};
 const remote:TeamProjectSnapshot = {...structuredClone(shared),id:"00000000-0000-4000-8000-000000000002",name:"客户交付",role:params.has("remoteAdmin") ? "admin" : "viewer"};
@@ -47,13 +55,13 @@ const callbacks = new Map<number, unknown>();
 Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:boolean)=>{organizationOffline=offline;},__TAURI_INTERNALS__:{metadata:{currentWindow:{label:"main"},currentWebview:{label:"main"}},transformCallback:(callback:unknown)=>{const id=callbacks.size+1;callbacks.set(id,callback);return id;},unregisterCallback:(id:number)=>callbacks.delete(id),invoke:async(command:string,args:any={})=>{
  calls.push({command,args});
  switch(command){
-  case "agents_list":return [expert];
+  case "agents_list":return params.has("projectPicker") ? [expert, ...pickerExperts] : [expert];
   case "agents_definition_settings":return structuredClone(settings);
   case "agents_configure_definition":settings=args.settings;return args.raw;
   case "agents_merge_definition":return args.originalRaw;
   case "agents_template":return expert.raw;
   case "agents_update":return expert;
-  case "skills_list":return [{name:"writing",displayName:"文档撰写",description:"形成结构化报告与交付文档",enabled:true,scope:"user"},{name:"analysis",path:"/review/skills/analysis",displayName:"数据分析",description:"整理数据、识别趋势并形成建议",enabled:true,scope:"server",capability:{declared:false,state:"instruction_only",ready:true,capabilities:[],checks:[]}},{name:"retired",displayName:"已停用技能",enabled:false,scope:"user"}];
+  case "skills_list":return [{name:"writing",displayName:"文档撰写",description:"形成结构化报告与交付文档",enabled:true,scope:"user"},{name:"analysis",path:"/review/skills/analysis",displayName:"数据分析",description:"整理数据、识别趋势并形成建议",enabled:true,scope:"server",capability:{declared:false,state:"instruction_only",ready:true,capabilities:[],checks:[]}},{name:"retired",displayName:"已停用技能",enabled:false,scope:"user"},...(params.has("projectPicker") ? pickerSkills : [])];
   case "mcp_list":return [{name:"docs",displayName:"组织文档",enabled:true,live:true,status:"ready",tools:[],source:"user"},{name:"repo",displayName:"代码仓库",enabled:true,live:true,status:"ready",tools:[],source:"user"},{name:"mail",displayName:"企业邮箱",enabled:true,authRequired:true,tools:[],source:"user"}];
   case "org_project_request":{
    if(organizationOffline)throw new Error("refresh organization session: error sending request for url (https://isolated.example/api/v1/auth/refresh)");

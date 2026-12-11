@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Layers3, Plug, Terminal } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { PuzzlePieceIcon } from "@/foundation/components/Icon/icons";
 import { skillsList, skillsPreview } from "@/lib/agent-client";
-import { builtinSkill, builtinSkillIcon, capabilityGroups } from "@/lib/builtin-capabilities";
+import { builtinSkill, capabilityGroups } from "@/lib/builtin-capabilities";
 import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import type { SkillInfo } from "@/lib/types";
@@ -13,17 +12,8 @@ import { Button } from "../../Button";
 import { ResourceIcon } from "../../ResourceList";
 import { CapabilityError } from "../shared/CapabilityPage";
 import { SkillCapabilityStatus } from "./SkillCapabilityStatus";
+import { SkillArtwork } from "./SkillArtwork";
 import { isOrganizationSkill, skillSourceLabel, updateSkillPreference } from "./skill-actions";
-
-export function SkillArtwork({ skill, workflow = false }: { skill: SkillInfo; workflow?: boolean }) {
-  const manifest = skill.capability?.manifest;
-  const Icon = workflow ? Layers3 : manifest?.runtime ? Terminal
-    : manifest?.requirements.connectors.length ? Plug : PuzzlePieceIcon;
-  const image = skill.desktopBuiltin ? builtinSkillIcon(skill.name) : undefined;
-  return <ResourceIcon className={image ? "capability-catalog-skill-icon" : ""}>
-    {image ? <img src={image} alt="" width={48} height={48} loading="lazy" /> : <Icon size={18} aria-hidden="true" />}
-  </ResourceIcon>;
-}
 
 export function SkillToggle({ skill, onChange, busy = false, showStatus = true }: {
   skill: SkillInfo;

@@ -102,8 +102,6 @@
 .project-context-file { display:flex; gap:.4rem; align-items:center; width:100%; text-align:left; padding:.25rem 0; background:transparent; border:0; color:var(--echo-text-medium); font:inherit; font-size:var(--echo-caption-size); cursor:pointer; overflow-wrap:anywhere; }
 .project-context-file svg { flex-shrink:0; }
 .project-context-file:hover { color:var(--echo-text-strong); }
-.project-context-model { display:flex; align-items:center; justify-content:space-between; gap:.5rem; font-size:var(--echo-caption-compact-size); color:var(--echo-text-medium); }
-.project-context-model > span:last-child { text-align:right; color:var(--echo-text-strong); overflow-wrap:anywhere; }
 .project-context-capabilities { display:flex; flex-wrap:wrap; gap:.3rem; }
 .project-context-capabilities > span { background:var(--echo-bg-primary); border:1px solid var(--echo-border-default); padding:.1rem .4rem; font-size:var(--echo-caption-compact-size); border-radius:.3rem; color:var(--echo-text-medium); overflow-wrap:anywhere; }
 .project-overview { display:grid; gap:1.7rem; }

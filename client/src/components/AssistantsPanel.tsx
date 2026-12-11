@@ -1,6 +1,6 @@
 import { ResourceList, ResourceMenu, ResourceRow } from "./ResourceList";
 import { TemplateCard } from "./TemplateCard";
-import { avatarTextColor } from "../lib/avatar-color";
+import { ExpertAvatar, EXPERT_AVATAR_PRESETS } from "./experts-panel/experts/ExpertAvatar";
 /** Expert management uses shared resource rows; creation uses shared template choices.
  * Profile, configuration and creation workflows remain feature-owned.
  */
@@ -41,29 +41,6 @@ import { LinkedSkillDetailsDialog } from "./experts-panel/skills/SkillDetailsDia
 import { Button, IconButton } from "./Button";
 
 const expertGroup = (agent: AgentEntry): CapabilityGroup => builtinExpert(agent.name)?.group ?? "other";
-
-const AVATAR_PRESETS: { bg: string; emoji: string }[] = [
-  { bg: "#FF6B9D", emoji: "🌸" },
-  { bg: "#4FC3F7", emoji: "☀️" },
-  { bg: "#81C784", emoji: "🌿" },
-  { bg: "#BA68C8", emoji: "⚡" },
-  { bg: "#FFB74D", emoji: "🔆" },
-  { bg: "#4DB6AC", emoji: "🌊" },
-  { bg: "#FF8A80", emoji: "🔴" },
-  { bg: "#5C6BC0", emoji: "💎" },
-  { bg: "#D4E157", emoji: "🍋" },
-  { bg: "#AED581", emoji: "🍀" },
-  { bg: "#F06292", emoji: "🌹" },
-  { bg: "#7986CB", emoji: "💠" },
-  { bg: "#A1887F", emoji: "🪵" },
-  { bg: "#90A4AE", emoji: "⚙️" },
-  { bg: "#AED581", emoji: "🍃" },
-  { bg: "#FFD54F", emoji: "🌟" },
-  { bg: "#4DD0E1", emoji: "💧" },
-  { bg: "#BA68C8", emoji: "🦄" },
-  { bg: "#FF8A65", emoji: "🦊" },
-  { bg: "#81D4FA", emoji: "🐬" },
-];
 
 const MODEL_TAGS: { key: string; label: string; desc: string }[] = [
   { key: "default", label: "默认", desc: "通用对话模型，平衡速度与质量" },
@@ -308,7 +285,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
                   <button type="button" className="colleague-card-profile-main resource-row__main"
                     onClick={event => setProfile({ agent, invoker: event.currentTarget })}
                     aria-haspopup="dialog" aria-label={`查看专家 ${agent.name} 详情`}>
-                    <ColleagueAvatar index={agent.avatar} name={agent.name} size={48}
+                    <ExpertAvatar index={agent.avatar} name={agent.name} size={48}
                       image={bundled ? builtinExpertAvatar(agent.name) : undefined} />
                     <span className="resource-row__body">
                       <span className="resource-row__title">{agent.name}</span>
@@ -377,7 +354,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
                   onClick={() => openFromHireExpert(expert)}
                   title={`基于「${expert.name}」创建新专家`}
                 >
-                  <ColleagueAvatar index={expert.avatar} name={expert.name} size={32} />
+                  <ExpertAvatar index={expert.avatar} name={expert.name} size={32} />
                   <span>{expert.name}</span>
                   <ChevronRightIcon size="sm" />
                 </button>
@@ -479,7 +456,7 @@ function ExpertDetailsDialog({
         <section ref={dialogRef} className="capability-expert-dialog"
           role="dialog" aria-modal="true" aria-labelledby={headingId} tabIndex={-1}>
           <header className="capability-expert-hero">
-            <ColleagueAvatar index={agent.avatar} name={agent.name} size={64} image={bundled ? builtinExpertAvatar(agent.name) : undefined} />
+            <ExpertAvatar index={agent.avatar} name={agent.name} size={64} image={bundled ? builtinExpertAvatar(agent.name) : undefined} />
             <div className="capability-expert-identity">
               <h2 id={headingId}>{agent.name}</h2>
               <div className="capability-detail-tags">
@@ -667,7 +644,7 @@ function CreateColleagueDialog({
                   disabled={saving}
                   onClick={() => { onHireExpert(agent); }}
                 >
-                  <ColleagueAvatar index={agent.avatar} name={agent.name} size={40} />
+                  <ExpertAvatar index={agent.avatar} name={agent.name} size={40} />
                   <div className="create-colleague-hire-card-info">
                     <span className="create-colleague-hire-card-name">{agent.name}</span>
                     <span className="create-colleague-hire-card-desc">{agent.description ?? "（无描述）"}</span>
@@ -683,9 +660,9 @@ function CreateColleagueDialog({
             <div className="create-colleague-field">
               <label className="create-colleague-label">头像</label>
               <div className="create-colleague-avatar-picker">
-                <ColleagueAvatar index={d.avatar} name={d.name || "?"} size={56} />
+                <ExpertAvatar index={d.avatar} name={d.name || "?"} size={56} />
                 <div className="create-colleague-avatar-grid">
-                  {AVATAR_PRESETS.map((preset, i) => (
+                  {EXPERT_AVATAR_PRESETS.map((preset, i) => (
                     <button
                       key={i}
                       type="button"
@@ -786,37 +763,6 @@ function CreateColleagueDialog({
         </div>
       </div>
       {closeDialog}
-    </div>
-  );
-}
-
-// ============================================================
-// ColleagueAvatar
-// ============================================================
-
-function ColleagueAvatar({
-  index, name, size = 40, overrideColor, image,
-}: {
-  index?: number;
-  name: string;
-  size?: number;
-  overrideColor?: string;
-  image?: string;
-}) {
-  const initial = (name || "?").charAt(0).toUpperCase();
-  const presetIndex = (index ?? 0) - 1;
-  const preset = presetIndex >= 0 && presetIndex < AVATAR_PRESETS.length ? AVATAR_PRESETS[presetIndex] : null;
-  const bg = overrideColor ?? preset?.bg ?? "#888";
-  if (image) return <img className="capability-catalog-portrait" src={image} alt="" width={size} height={size} loading="lazy" />;
-  return (
-    <div className="colleague-avatar" style={{ width: size, height: size }}>
-      <div
-        className="colleague-avatar-face"
-        style={{ background: bg, color: avatarTextColor(bg), fontSize: size * 0.42, width: size, height: size }}
-        title={name}
-      >
-        {initial}
-      </div>
     </div>
   );
 }

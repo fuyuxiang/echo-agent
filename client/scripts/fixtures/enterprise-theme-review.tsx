@@ -24,6 +24,7 @@ const callbacks = new Map<number, (value: unknown) => void>();
 let callbackId = 0;
 let config = '{\n  "mcpServers": { "reports": { "command": "review-tool" } }\n}';
 const references = [{ id: "reports", name: "工作报告与资料检查" }, { id: "research", name: "跨团队知识整理与长名称引用示例" }];
+const referenceOptions = references.map(reference => ({ reference }));
 const project: ProjectMeta = {
   id: "theme-project", name: "企业 Agent 工作空间", cwd: "/isolated-review/workspace",
   createdAt: "2026-11-04T00:00:00Z", instructions: "保留信息来源，先核对关键数据，再整理可交付的报告。",
@@ -95,8 +96,10 @@ function Review() {
     Object.assign(window, { enterpriseThemeReview: { calls, setTheme: theme.setTheme } });
   }, [theme.setTheme]);
   if (surface === "skill-import") return <ImportSkillModal onClose={() => {}} />;
-  if (surface === "references") return referenceOpen ? <RefPickerDialog title={query.get("kind") ?? "专家"} options={references} selected={[references[0]]} onCancel={() => setReferenceOpen(false)} onConfirm={() => setReferenceOpen(false)} /> : null;
-  if (surface === "project") return <ProjectDetailView project={query.get("state") === "unavailable" ? { ...project, defaultModelId: "review/removed" } : project} picker={{ options: { experts: references, skills: references, connectors: references }, loading: false, error: null }} models={[{ id: "review/available", label: "团队工作模型", providerId: "review" }]} onBack={() => {}} />;
+  if (surface === "references") return referenceOpen ? <RefPickerDialog
+    kind={query.get("kind") === "连接器" ? "connectors" : query.get("kind") === "技能" ? "skills" : "experts"}
+    options={referenceOptions} selected={[references[0]]} onCancel={() => setReferenceOpen(false)} onConfirm={() => setReferenceOpen(false)} /> : null;
+  if (surface === "project") return <ProjectDetailView project={query.get("state") === "unavailable" ? { ...project, defaultModelId: "review/removed" } : project} picker={{ options: { experts: referenceOptions, skills: referenceOptions, connectors: referenceOptions }, loading: false, error: null }} models={[{ id: "review/available", label: "团队工作模型", providerId: "review" }]} onBack={() => {}} />;
   return <main className="app"><section className="panel-section" style={{ padding: 24, height: "100%", overflow: "auto", background: "var(--echo-surface-canvas)" }}>
     {surface === "knowledge" ? <div style={{ marginTop: 340 }}><InputAddMenu onPickFiles={() => {}} knowledge={{}} /></div> : surface === "connector" ? <McpConfigEditor onBack={() => {}} /> : <AgentSettingsPanel />}
   </section></main>;

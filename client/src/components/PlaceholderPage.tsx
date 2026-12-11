@@ -164,7 +164,6 @@ export function PlaceholderPage({
           onOpenProjectWorkItemSession={onOpenProjectWorkItemSession}
           onRenameSession={onRenameSession}
           onArchiveSession={onArchiveSession}
-          onOpenAutomation={() => onNavigate?.("自动化")}
         />
       </DeferredPanel>
     );

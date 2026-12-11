@@ -21,12 +21,12 @@ async function openProject(page, id) {
 }
 try {
   browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
-  for (const [width, height, theme] of [[1280, 800, "light"], [1280, 800, "dark"], [420, 900, "light"]]) {
+  for (const [width, height, theme] of [[1280, 800, "light"], [1280, 800, "dark"], [420, 680, "light"], [420, 680, "dark"]]) {
     const page = await browser.newPage({ viewport: { width, height } });
     page.setDefaultNavigationTimeout(90000);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
-    const url = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review?theme=${theme}&organization=offline`;
+    const url = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review?theme=${theme}&organization=offline&projectPicker=1`;
     try {
       await page.goto(url);
       await page.getByRole("heading", { name: "项目", exact: true }).waitFor();
@@ -35,68 +35,110 @@ try {
       assert.equal(await page.getByText("技术详情", { exact: true }).evaluate(summary => summary.parentElement.open), false);
       await page.screenshot({ path: join(output, `${width}-${theme}-projects.png`) });
 
-      // The popup must remain above the actual project dialog and Escape may
-      // dismiss only the popup, preserving the dialog and its form focus.
       await page.evaluate(async () => {
         const { useProjectsStore } = await import("/src/stores/projects-store.ts");
         useProjectsStore.getState().setPanelRequest({ kind: "create" });
       });
       const dialog = page.getByRole("dialog", { name: "新建项目", exact: true });
       const projectName = dialog.getByRole("textbox", { name: "项目名称", exact: true });
-      await projectName.focus();
-      const neutralBorder = await projectName.evaluate(field => getComputedStyle(field).borderTopColor);
-      const neutralFocus = {
-        borderTopColor: neutralBorder, borderTopWidth: "1px", outlineColor: neutralBorder,
-        outlineStyle: "solid", outlineWidth: "1px", outlineOffset: "-1px", boxShadow: "none",
-      };
-      const executionPreferences = dialog.locator("summary").filter({ hasText: "执行偏好" });
-      await executionPreferences.click();
-      const model = dialog.getByRole("combobox", { name: "默认执行模型" });
-      const modelChrome = () => model.evaluate(field => {
-        const style = getComputedStyle(field);
-        return Object.fromEntries([
-          "borderTopColor", "borderTopWidth", "outlineColor", "outlineStyle",
-          "outlineWidth", "outlineOffset", "boxShadow",
-        ].map(property => [property, style[property]]));
-      });
-      assert.equal(await model.evaluate(field => getComputedStyle(field).appearance), "none");
-      await model.click();
-      const options = page.getByRole("listbox", { name: "默认执行模型" });
-      await options.waitFor();
-      const bounds = await options.boundingBox();
-      assert(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width + 1 && bounds.y + bounds.height <= height + 1);
-      assert.equal(await options.evaluate(menu => {
-        const row = menu.querySelector('[role="option"]');
-        const rect = row.getBoundingClientRect();
-        return menu.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
-      }), true, "dialog must not cover its selection popup");
-      await page.screenshot({ path: join(output, `${width}-${theme}-dialog-select.png`) });
-      assert.deepEqual(await modelChrome(), neutralFocus, "pointer opening uses the same single neutral border as text input");
-      await page.keyboard.press("Escape");
-      assert.equal(await page.getByRole("listbox").count(), 0);
-      assert.equal(await dialog.count(), 1);
-      assert.equal(await model.evaluate(field => field === document.activeElement), true, "dismissed model options return focus to the field");
-      await executionPreferences.focus();
+      const directory = dialog.getByRole("group", { name: /工作目录/ });
+      const pickDirectory = directory.getByRole("button", { name: "选择本机文件夹", exact: true });
+      const create = dialog.getByRole("button", { name: "创建项目", exact: true });
+      const instructions = dialog.getByRole("textbox", { name: /项目指令/ });
+      await projectName.waitFor();
+      assert.equal(await projectName.evaluate(field => field === document.activeElement), true);
+      assert.equal(await create.isEnabled(), false);
+      assert.equal(await dialog.getByRole("combobox").count(), 0);
+      assert.equal(await dialog.getByRole("textbox", { name: /项目说明/ }).count(), 0);
+      await page.screenshot({ path: join(output, `${width}-${theme}-project-create.png`) });
       await page.keyboard.press("Tab");
-      assert(await model.evaluate(field => field === document.activeElement && field.matches(":focus-visible")),
-        "keyboard Tab focuses the model field");
-      assert.deepEqual(await modelChrome(), neutralFocus, "keyboard focus retains a visible neutral border");
-      await page.keyboard.press("Home");
-      await options.waitFor();
-      assert.deepEqual(await modelChrome(), neutralFocus, "keyboard opening retains one neutral border");
-      await page.keyboard.press("ArrowDown");
+      assert.equal(await pickDirectory.evaluate(button => button === document.activeElement), true);
       await page.keyboard.press("Enter");
-      assert.equal(await model.inputValue(), "personal-model", "the project model supports keyboard selection");
-      assert.equal(await dialog.count(), 1);
-      await model.click();
-      await page.getByRole("listbox").getByRole("option", { name: /^跟随应用默认/ }).click();
-      assert.equal(await model.inputValue(), "", "the project model supports pointer selection");
-      await dialog.locator("summary").filter({ hasText: "项目指令" }).click();
-      await dialog.getByRole("textbox", { name: "指令", exact: true }).fill("保留项目约定");
+      await directory.getByText("/review/workspace", { exact: true }).waitFor();
+      await directory.getByText("workspace", { exact: true }).waitFor();
+      await projectName.fill("产品整理");
+      await instructions.fill("保留项目约定");
+      assert.equal(await create.isEnabled(), true);
+      const bounds = await create.boundingBox();
+      assert(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width && bounds.y + bounds.height <= height);
+      assert.equal(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
+      await page.screenshot({ path: join(output, `${width}-${theme}-project-directory.png`) });
+      await directory.getByRole("button", { name: "恢复自动创建" }).click();
+      await directory.getByText("自动创建项目目录", { exact: true }).waitFor();
+      assert.equal(await pickDirectory.evaluate(button => button === document.activeElement), true);
+      const addConnector = dialog.getByRole("button", { name: "添加连接器", exact: true });
+      await addConnector.click();
+      const picker = page.getByRole("dialog", { name: "添加连接器", exact: true });
+      await picker.waitFor();
+      const connector = picker.getByRole("button", { name: "组织文档", exact: true });
+      await connector.waitFor();
+      assert.equal(await connector.locator(".resource-icon svg").count(), 1);
+      await connector.click();
+      await page.mouse.click(2, 2);
+      await picker.waitFor({ state: "hidden" });
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "添加连接器");
+      assert.equal(await dialog.getByRole("button", { name: "移除 docs", exact: true }).count(), 0);
+      await addConnector.click();
+      await connector.click();
+      await picker.getByRole("button", { name: "确定", exact: true }).click();
+
+      for (const { kind, name, second, query, skillId } of [
+        { kind: "专家", name: "汇报 PPT 制作", second: "会议安排与纪要", query: "逐页结论" },
+        { kind: "技能", name: "文档检查", second: "PDF 处理", query: "echo-document-check", skillId: "echo-document-check" },
+      ]) {
+        await dialog.getByRole("button", { name: `添加${kind}`, exact: true }).click();
+        const selection = page.getByRole("dialog", { name: `添加${kind}`, exact: true });
+        const search = selection.getByRole("textbox", { name: `搜索${kind}`, exact: true });
+        const list = selection.getByRole("list", { name: `${kind}列表`, exact: true });
+        const confirm = selection.getByRole("button", { name: "确定", exact: true });
+        const firstCard = list.getByRole("button", { name, exact: true });
+        await firstCard.waitFor();
+        const image = firstCard.locator("img");
+        const artwork = await page.evaluate(async ({ name, skillId }) => {
+          const { builtinExpertAvatar, builtinSkillIcon } = await import("/src/lib/builtin-capabilities.ts");
+          return skillId ? builtinSkillIcon(skillId) : builtinExpertAvatar(name);
+        }, { name, skillId });
+        assert.ok(artwork);
+        assert.equal(await image.getAttribute("src"), artwork);
+        await page.waitForFunction(src => [...document.images].some(image => image.getAttribute("src") === src && image.naturalWidth > 0), artwork);
+        assert.ok(await firstCard.locator(".resource-row__description").isVisible());
+        assert.equal(await confirm.isEnabled(), false);
+        assert.equal(await list.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(" ").length), width === 420 ? 1 : 3);
+        await page.screenshot({ path: join(output, `${width}-${theme}-picker-${kind}.png`) });
+        await page.keyboard.press("Tab");
+        assert.equal(await search.evaluate(element => element === document.activeElement), true);
+        await search.fill("没有对应资源的测试名称");
+        await selection.getByText(`没有匹配的${kind}`, { exact: true }).waitFor();
+        await search.fill(query);
+        assert.equal(await list.getByRole("button").count(), 1);
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Tab");
+        assert.equal(await firstCard.evaluate(element => element === document.activeElement), true);
+        await page.keyboard.press("Space");
+        assert.equal(await firstCard.getAttribute("aria-pressed"), "true");
+        await search.fill(second);
+        await list.getByRole("button", { name: second, exact: true }).click();
+        await selection.getByText("已选 2 项", { exact: true }).waitFor();
+        await confirm.click();
+        await dialog.getByRole("button", { name: `移除 ${name}` }).waitFor();
+      }
       await page.keyboard.press("Escape");
       await page.getByRole("alertdialog", { name: "舍弃未保存的修改？" })
-        .getByRole("button", { name: "舍弃修改", exact: true }).click();
+        .getByRole("button", { name: "继续编辑", exact: true }).click();
+      assert.equal(await instructions.inputValue(), "保留项目约定");
+      await create.click();
       await dialog.waitFor({ state: "hidden" });
+      const saved = await page.evaluate(() => window.reviewCalls.find(call => call.command === "projects_save"
+        && call.args.projects.some(project => project.name === "产品整理"))?.args.projects.find(project => project.name === "产品整理"));
+      assert.deepEqual(saved.connectors, [{ id: "docs", name: "docs" }]);
+      assert.deepEqual(saved.experts, [
+        { id: "/review/agents/presentation.md", name: "汇报 PPT 制作", scope: "bundled" },
+        { id: "/review/agents/meeting.md", name: "会议安排与纪要", scope: "bundled" },
+      ]);
+      assert.deepEqual(saved.skills, [
+        { id: "/review/skills/document-check", name: "文档检查" },
+        { id: "/review/skills/pdf-processing", name: "PDF 处理" },
+      ]);
       await openProject(page, "review-local-project");
       assert.equal(await page.locator(".project-connection-notice").count(), 0, "local discussions remain available offline");
 

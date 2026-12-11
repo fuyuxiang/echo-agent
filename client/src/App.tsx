@@ -3282,7 +3282,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     }
   };
 
-  // 进入本地项目：在项目关联目录中新建会话，并注入项目说明作为种子消息。
+  // 在项目关联目录中新建会话，并发送项目开场消息。
   const handleStartProject = async (project: ProjectMeta, expectedPermissionMode: PermissionMode) => {
     const modelId = project.defaultModelId
       ? requireExplicitProjectModel(project.defaultModelId)
@@ -3300,12 +3300,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const { sessionId, cwd, creation } = created;
       startedSessionId = sessionId;
       startedSessionCwd = cwd;
-      const latestProject = useProjectsStore.getState().projects.find(item => item.id === project.id);
-      if (!latestProject) throw new Error("原项目已删除，消息尚未发送");
-      bindCreatedTaskKnowledge(sessionId, creation);
-      if (!latestProject.defaultModelId) {
-        useProjectsStore.getState().updateConfig(project.id, { defaultModelId: modelId });
+      if (!useProjectsStore.getState().projects.some(item => item.id === project.id)) {
+        throw new Error("原项目已删除，消息尚未发送");
       }
+      bindCreatedTaskKnowledge(sessionId, creation);
       if (selectionGenerationRef.current === creation.selection) {
         setPlaceholderView(null);
         setCurrentModelId(modelId);
@@ -3367,12 +3365,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const { sessionId, cwd, creation, attachments } = created;
       startedSessionId = sessionId;
       startedSessionCwd = cwd;
-      const latestProject = useProjectsStore.getState().projects.find(item => item.id === projectId);
-      if (!latestProject) throw new Error("原项目已删除，消息尚未发送");
-      bindCreatedTaskKnowledge(sessionId, creation);
-      if (!latestProject.defaultModelId && options.rememberModel) {
-        useProjectsStore.getState().updateConfig(projectId, { defaultModelId: modelId });
+      if (!useProjectsStore.getState().projects.some(item => item.id === projectId)) {
+        throw new Error("原项目已删除，消息尚未发送");
       }
+      bindCreatedTaskKnowledge(sessionId, creation);
 
       const title = deriveTitle(message);
 

@@ -104,7 +104,7 @@ void (async () => {
         const expectedProject = reviewState.project;
         if (!expectedProject) throw new Error("First launch did not persist the native project expectation");
         const project = (await invoke('projects_load')).find((item) => item.id === expectedProject.id);
-        if (!project || project.name !== projectName || project.defaultModelId !== targetModelId
+        if (!project || project.name !== projectName || project.defaultModelId != null
           || !project.conversations?.some((item) => item.sessionId === session.sessionId)) {
           throw new Error('Persisted project binding does not match the first launch');
         }
@@ -361,16 +361,11 @@ void (async () => {
         const projectInput = await waitFor(() => document.querySelector('#create-project-name'));
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(projectInput, projectName);
         projectInput.dispatchEvent(new Event('input', { bubbles: true }));
-        const projectModel = await waitFor(() => document.querySelector('#create-project-model'));
-        projectModel.closest('details').open = true;
-        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(projectModel, targetModelId);
-        projectModel.dispatchEvent(new Event('change', { bubbles: true }));
-        await delay(150);
         const createConfirm = await waitFor(() => [...document.querySelectorAll('[role="dialog"][aria-label="新建项目"] button')]
           .find((item) => item.textContent?.trim() === '创建项目' && !item.disabled));
         createConfirm.click();
         const project = await waitFor(async () => (await invoke('projects_load')).find((item) => item.name === projectName));
-        record('native-project-create', project.defaultModelId === targetModelId ? 'passed' : 'failed', {
+        record('native-project-create', project.defaultModelId == null && !!project.cwd ? 'passed' : 'failed', {
           id: project.id, name: project.name, defaultModelId: project.defaultModelId, cwd: project.cwd,
         });
         const sessionMenu = await waitFor(() => document.querySelector(`[data-session-id="${CSS.escape(session.sessionId)}"] .sidebar__conv-action`));
