@@ -469,12 +469,12 @@
   font-size: var(--echo-page-title-size);
   line-height: var(--echo-page-title-line-height);
 }
-.panel-section--capabilities .panel-navigation button[aria-current] {
+.panel-section--capabilities .panel-navigation__links > button[aria-current] {
   background: transparent;
   color: var(--echo-text-strong);
   font-weight: 600;
 }
-.panel-section--capabilities .panel-navigation button[aria-current]::after {
+.panel-section--capabilities .panel-navigation__links > button[aria-current]::after {
   position: absolute;
   inset: auto 0 0;
   height: 2px;
@@ -488,10 +488,6 @@
 .capability-toolbar-slot .capability-page__controls { flex-wrap: nowrap; justify-content: flex-end; }
 .capability-toolbar-slot .capability-search { flex: 0 1 240px; width: 240px; }
 .capability-toolbar-slot .capability-page__actions { margin-left: 0; }
-.capability-toolbar-slot :is(.capability-page__leading-actions, .capability-page__actions) > button { background: var(--button-bg); color: var(--button-fg); border: 1px solid var(--button-border); border-radius: var(--echo-radius-control); }
-.capability-toolbar-slot :is(.capability-page__leading-actions, .capability-page__actions) > button:hover { background: var(--button-hover); }
-.capability-toolbar-slot :is(.capability-page__leading-actions, .capability-page__actions) > button:active { background: var(--button-active); }
-.capability-toolbar-slot :is(.capability-page__leading-actions, .capability-page__actions) > button > span { flex-basis: auto; opacity: 1; font-size: var(--echo-control-font-size); line-height: var(--echo-control-line-height); }
 .capability-toolbar-slot :is(.capability-button, .capability-search input) { --control-height: 32px; min-height: 32px; height: 32px; }
 .capability-toolbar-slot .capability-page__actions > button:first-child > svg { width: 18px; height: 18px; }
 .capability-toolbar-slot .capability-search { --capability-control-height: 32px; }
@@ -525,11 +521,11 @@
   background: var(--capability-hover);
 }
 .panel-navigation--directory .capability-toolbar-refresh > span { display: none; }
-.panel-navigation--directory .capability-toolbar-slot .capability-page__actions > .capability-button--primary { min-width: 76px; }
 
 @container app-main (max-width: 760px) {
   .panel-section--capabilities .panel-navigation--directory .panel-navigation__links { gap: 16px; }
-  .panel-navigation--directory .capability-toolbar-slot .capability-page__controls { flex-wrap: wrap; }
+  .panel-navigation--directory .capability-toolbar-slot .capability-page__controls { flex-wrap: wrap; column-gap: 8px; }
+  .panel-navigation--directory .capability-toolbar-slot .capability-page__actions { column-gap: 8px; }
   .panel-navigation--directory .capability-toolbar-slot .capability-search {
     flex: 1 1 120px;
     width: auto;

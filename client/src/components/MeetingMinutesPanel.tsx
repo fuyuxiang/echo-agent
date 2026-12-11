@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { copyShareText } from "@/lib/share";
 import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
-import { ManagementToolbar } from "./PageToolbar";
+import { ManagementAction, ManagementToolbar } from "./PageToolbar";
 import { meetingDrafts, type MeetingDraftConflict } from "@/lib/meeting-drafts";
 import {
   formatMeetingDuration,
@@ -618,7 +618,7 @@ export function MeetingMinutesPanel({
     <ManagementToolbar title={SIDEBAR_MENU_ITEMS.meetings.label}>
       <div className="meeting-workbench__actions">
         {recorder.active && !recordingThis && <button type="button" onClick={() => recorder.meeting && void chooseRecord(recorder.meeting)}>返回正在录音</button>}
-        <button type="button" className="meeting-primary" onClick={beginCreate} disabled={recorder.active || busy === "start"}>新建纪要</button>
+        <ManagementAction add onClick={beginCreate} disabled={recorder.active || busy === "start"}>新建纪要</ManagementAction>
       </div>
     </ManagementToolbar>
     <div className="meeting-workbench__body">

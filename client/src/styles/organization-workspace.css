@@ -77,8 +77,8 @@
 .org-memory .org-icon-button { display:inline-flex; align-items:center; justify-content:center; flex:none; width:34px; height:34px; padding:0; border:1px solid transparent; background:transparent; color:var(--echo-text-medium); }
 .org-memory .org-icon-button:hover { background:var(--echo-bg-hover); }
 .org-upload-button { display:flex; }
-.org-upload-button>.org-memory__primary { border-start-end-radius:0; border-end-end-radius:0; }
-.org-upload-button>.topbar-actions>.org-memory__primary { padding-inline:8px; border-start-start-radius:0; border-end-start-radius:0; border-inline-start-color:color-mix(in srgb,white 25%,transparent); }
+.org-upload-button > .management-toolbar-primary { border-start-end-radius:0; border-end-end-radius:0; }
+.org-upload-button > .topbar-actions > .management-toolbar-primary { padding-inline:8px; border-start-start-radius:0; border-end-start-radius:0; border-inline-start-color:color-mix(in srgb,currentColor 25%,transparent); }
 .org-resource-search { display:flex; flex:1 1 200px; align-items:center; min-width:120px; max-width:340px; gap:8px; padding:0 10px; border:1px solid var(--echo-border-control); border-radius:8px; background:var(--echo-bg-primary); color:var(--echo-text-weak); }
 .org-resource-search>svg { flex:none; }
 .org-resource-search input { box-sizing:border-box; width:100%; min-width:0; height:34px; padding:6px 0; border:0; outline:none; background:transparent; color:var(--echo-text-strong); font:inherit; font-size:var(--echo-ui-text-size); }
@@ -231,7 +231,6 @@
   gap: 8px;
   min-width: 0;
 }
-.org-workspace__page-actions .org-memory__primary { flex: none; min-height: var(--management-toolbar-control-height); white-space: nowrap; }
 .org-workspace__page-actions .org-resource-search {
   box-sizing: border-box;
   flex: 1 1 320px;

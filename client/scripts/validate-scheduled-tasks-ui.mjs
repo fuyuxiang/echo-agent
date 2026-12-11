@@ -78,7 +78,7 @@ try {
           const style = getComputedStyle(el);
           return { background: style.backgroundColor, color: style.color };
         });
-        assertPrimaryAction(createColors, { theme, label: "新建定时任务" });
+        assertPrimaryAction(createColors, { theme, label: "新建定时任务", management: true });
         assert.equal(await fromTemplate.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)", "从模板添加保留次级操作样式");
         await page.screenshot({
           path: join(output, `cards-${width}-${theme}-${font}.png`),

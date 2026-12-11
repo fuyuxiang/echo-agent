@@ -14,6 +14,7 @@ import { McpConfigEditor } from "./McpConfigEditor";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { useAppDialog } from "../../AppDialog";
 import { CapabilityEmptyState, CapabilityError, CapabilityPage } from "../shared/CapabilityPage";
+import { ManagementAction } from "../../PageToolbar";
 
 /** MCP management with persisted state, live health and per-server tool details. */
 export function McpModal({
@@ -419,9 +420,7 @@ export function McpModal({
           disabled={loading || refreshing || mutating !== null} onClick={() => void reload(true)}>
           <RefreshCwIcon size="sm" /><span>{refreshing ? "诊断中…" : "刷新"}</span>
         </button>
-        <button type="button" className="capability-button capability-button--primary" disabled={mutating !== null} onClick={() => setEditing(true)}>
-          <span>编辑配置</span>
-        </button>
+        <ManagementAction disabled={mutating !== null} onClick={() => setEditing(true)}>编辑配置</ManagementAction>
       </>}>
       {listContent}
       {dialog}

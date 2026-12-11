@@ -28,6 +28,7 @@ export async function inspectButtonBackgrounds(page, theme) {
     };
     const expected = buttonPalette(document.body, "primary");
     const brand = buttonPalette(document.body, "brand");
+    const management = buttonPalette(document.body, "management");
     probe.style.backgroundColor = "var(--echo-color-mask-color)";
     document.body.append(probe);
     const mask = getComputedStyle(probe).backgroundColor;
@@ -46,13 +47,15 @@ export async function inspectButtonBackgrounds(page, theme) {
         && style.position === "absolute" && [style.top,style.right,style.bottom,style.left].every(value => value === "0px")
         && style.backgroundColor === mask;
       const primary = e.matches(primarySelector) && !e.matches(".echo-composer__send--empty,.pd-pill--stat");
+      const managementAction = e.matches(".management-toolbar-primary");
       const scope = primary && e.closest(".panel-section--capabilities,.capability-page--directory,.capability-skill-dialog,.meeting-workbench,.project-workspace,.project-task-drawer,.project-settings-dialog,.create-project-dialog,.project-resource-preview");
       const variant = e.matches(".echo-button--brand") ? "brand" : "primary";
-      const palette = scope ? buttonPalette(scope, variant) : variant === "brand" ? brand : expected;
+      const standardPalette = scope ? buttonPalette(scope, variant) : variant === "brand" ? brand : expected;
+      const palette = managementAction ? management : standardPalette;
       const matchesPrimaryPalette = style.backgroundColor === palette.background && style.color === palette.color;
       return { name:(e.getAttribute("aria-label") || e.textContent || e.getAttribute("title") || "").trim().slice(0, 100),
         classes:e.className, background:style.backgroundColor, color:style.color, disabled:e.matches(":disabled,[aria-disabled=true]"),
-        backdrop, primary, matchesPrimaryPalette, followsScopedPalette: Boolean(scope && matchesPrimaryPalette) };
+        backdrop, primary, matchesPrimaryPalette, followsScopedPalette: Boolean((scope || managementAction) && matchesPrimaryPalette) };
     });
     // color-mix() may serialize as color(srgb ...) with 0..1 channels.
     // Let the browser convert CSS Color 4 values instead of parsing them as RGB.

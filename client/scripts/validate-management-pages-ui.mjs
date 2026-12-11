@@ -7,6 +7,7 @@ import {
   reviewChromium,
   reviewOutput,
 } from "./ui-review-runtime.mjs";
+import { assertPrimaryAction } from "./ui-primary-action-audit.mjs";
 
 const output = reviewOutput(
   mkdtempSync(join(tmpdir(), "echo-management-pages-")),
@@ -69,6 +70,37 @@ const headerActions = {
   "management-experts": ".capability-page__actions > button:last-child",
 };
 
+const creationActions = {
+  "management-meetings": "新建纪要",
+  "management-knowledge": "添加本地文件夹",
+  "management-schedules": "新建定时任务",
+  "management-experts": "创建专家",
+};
+
+async function checkPrimaryAction(action, theme, font, add) {
+  const { background, color, ...geometry } = await action.evaluate(button => {
+    const css = getComputedStyle(button);
+    return {
+      background: css.backgroundColor,
+      color: css.color,
+      height: button.getBoundingClientRect().height,
+      radius: css.borderRadius,
+      weight: css.fontWeight,
+      padding: css.paddingInline,
+      icons: [...button.querySelectorAll("svg")].map(icon => icon.getAttribute("aria-hidden")),
+    };
+  });
+  const label = await action.textContent();
+  assertPrimaryAction({ background, color }, { theme, label, management: true });
+  assert.deepEqual(geometry, {
+    height: Math.max(36, font * 2.25),
+    radius: "8px",
+    weight: "550",
+    padding: "12px",
+    icons: add ? ["true"] : [],
+  }, `Shared toolbar action style for ${label}`);
+}
+
 async function openProject(page, projectId) {
   await page.evaluate(async (id) => {
     const { useProjectsStore } = await import("/src/stores/projects-store.ts");
@@ -110,6 +142,9 @@ try {
         content: `html { font-size: ${font}px !important; }`,
       });
       await page.waitForTimeout(250);
+      if (creationActions[surface]) {
+        await checkPrimaryAction(toolbar.getByRole("button", { name: creationActions[surface], exact: true }), theme, font, true);
+      }
       const geometry = await toolbar.evaluate((heading, actionSelector) => {
         const bounds = (selector) => {
           const rect = document.querySelector(selector)?.getBoundingClientRect();
@@ -229,6 +264,56 @@ try {
       });
     }
     await page.close();
+  }
+  if (!process.argv.includes("--navigation-only")) {
+    for (const theme of ["light", "dark"]) {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+      page.on("pageerror", error => errors.push(error.message));
+      try {
+        if (surfaces.includes("management-experts")) {
+          await page.goto(`${baseUrl}/__ui-review?surface=capabilities&theme=${theme}&extensionState=populated`);
+          for (const [tab, name, add] of [["技能", "添加技能", true], ["连接器", "编辑配置", false]]) {
+            await page.getByRole("button", { name: tab, exact: true }).click();
+            await checkPrimaryAction(page.getByRole("button", { name, exact: true }), theme, 16, add);
+          }
+        }
+        if (surfaces.includes("organization-shell")) {
+          await page.goto(`${baseUrl}/__ui-review?surface=organization-shell&theme=${theme}&orgState=many&orgExperts=1`);
+          const toolbar = page.locator(".org-workspace__page-header");
+          const tabs = page.getByRole("navigation", { name: "组织功能" });
+          for (const [tab, name] of [["经验", "新增经验"], ["Skill", "新增 Skill"]]) {
+            await tabs.getByRole("button", { name: tab, exact: true }).click();
+            await checkPrimaryAction(toolbar.getByRole("button", { name, exact: true }), theme, 16, true);
+          }
+          await tabs.getByRole("button", { name: "专家", exact: true }).click();
+          await checkPrimaryAction(toolbar.getByRole("button", { name: "发布专家", exact: true }), theme, 16, false);
+          await tabs.getByRole("button", { name: "文档", exact: true }).click();
+          const upload = toolbar.getByRole("button", { name: "上传文档", exact: true });
+          const more = toolbar.getByRole("button", { name: "更多上传方式", exact: true });
+          const split = await toolbar.locator(".org-upload-button").evaluate(group => [...group.querySelectorAll("button")].map(button => {
+            const style = getComputedStyle(button);
+            const { x, y, right, height } = button.getBoundingClientRect();
+            return { background: style.backgroundColor, color: style.color, radius: style.borderRadius, x, y, right, height };
+          }));
+          split.forEach((button, index) => assertPrimaryAction(button, {
+            theme, label: index === 0 ? "上传文档" : "更多上传方式", management: true,
+          }));
+          assert.deepEqual(split.map(button => button.radius), ["8px 0px 0px 8px", "0px 8px 8px 0px"]);
+          assert.deepEqual([split[0].right, split[0].y, split[0].height], [split[1].x, split[1].y, split[1].height]);
+          await upload.hover();
+          const hovered = await upload.evaluate(async button => {
+            const style = getComputedStyle(button);
+            await Promise.allSettled(button.getAnimations().map(animation => animation.finished));
+            return { background: style.backgroundColor, color: style.color };
+          });
+          assertPrimaryAction(hovered, { theme, state: "hover", label: "上传文档", management: true });
+          await more.press("ArrowDown");
+          await page.getByRole("menuitem", { name: "上传文件夹", exact: true }).waitFor();
+          await page.keyboard.press("Escape");
+          assert.equal(await more.evaluate(button => button === document.activeElement), true);
+        }
+      } finally { await page.close(); }
+    }
   }
   const navigationPage = await browser.newPage({ viewport: { width: 768, height: 760 } });
   await navigationPage.addInitScript(useReviewPlatform);

@@ -39,6 +39,7 @@ import { builtinExpert, builtinExpertAvatar, builtinSkill, builtinSkillIcon, cap
 import { CatalogNavigation, type CatalogGroupFilter } from "./experts-panel/shared/CatalogNavigation";
 import { LinkedSkillDetailsDialog } from "./experts-panel/skills/SkillDetailsDialog";
 import { Button, IconButton } from "./Button";
+import { ManagementAction } from "./PageToolbar";
 
 const expertGroup = (agent: AgentEntry): CapabilityGroup => builtinExpert(agent.name)?.group ?? "other";
 
@@ -248,9 +249,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
         <button type="button" className="capability-button capability-toolbar-refresh" disabled={loading} onClick={() => void reload()} aria-label="刷新专家" title="刷新专家">
           <RefreshCwIcon size="sm" /><span>刷新</span>
         </button>
-        <button ref={createExpertButton} type="button" className="capability-button capability-button--primary" onClick={() => setEditing(blankExpertDraft())}>
-          <span>创建专家</span>
-        </button>
+        <ManagementAction add ref={createExpertButton} onClick={() => setEditing(blankExpertDraft())}>创建专家</ManagementAction>
       </>}
       summary={loading && userAssistants.length === 0 ? "正在读取专家…" : loadError && userAssistants.length === 0 ? "专家列表未加载" : undefined}>
       <div className="colleagues-panel colleagues-panel--dashboard">

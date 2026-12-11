@@ -5,10 +5,9 @@
  * lib/knowledge-base)。本面板提供搜索框 + 跨源结果列表。无 provider 时显示空态。
  */
 import { useEffect, useRef, useState } from "react";
-import { ManagementToolbar } from "./PageToolbar";
-import { Button } from "./Button";
+import { ManagementAction, ManagementToolbar } from "./PageToolbar";
 import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
-import { FolderOpen, Info, Plus, Search } from "lucide-react";
+import { FolderOpen, Info, Search } from "lucide-react";
 import {
   searchKbWithDiagnostics,
   listKbProvidersWithStats,
@@ -376,15 +375,14 @@ export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps)
   return (
     <div className="kb-panel management-workspace" role="region" aria-label={SIDEBAR_MENU_ITEMS.knowledge.label}>
       <ManagementToolbar title={SIDEBAR_MENU_ITEMS.knowledge.label} className="kb-panel__head">
-        {isTauriAvailable() && <Button
-          size="compact"
-          variant="brand"
+        {isTauriAvailable() && <ManagementAction
+          add={sourceAction !== "add"}
           onClick={() => void addLocalFolder()}
           disabled={sourceAction !== null || openingEntry !== null}
           title="添加本地文件夹作为知识源"
         >
-          {sourceAction === "add" ? "选择文件夹中…" : <><Plus aria-hidden="true" />添加本地文件夹</>}
-        </Button>}
+          {sourceAction === "add" ? "选择文件夹中…" : "添加本地文件夹"}
+        </ManagementAction>}
       </ManagementToolbar>
       <div className="kb-panel__scroll">
       <div className="kb-panel__body">

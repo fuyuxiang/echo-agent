@@ -2,10 +2,11 @@
 
 ## 本地回归
 
-使用 [README 的工具链](../README.md#从源码运行)，按锁文件安装依赖。提交前的必跑项目见 [AGENTS.md](../AGENTS.md#提交前检查)。修改功能时按下表补充对应验证。
+使用 [README 的工具链](../README.md#从源码运行)，按锁文件安装依赖。提交前按改动范围运行下表中适用的检查，并记录验证结果。
 
 | 范围 | 入口 |
 | --- | --- |
+| 普通文档和注释 | 核对改动中引用的链接、命令和事实。 |
 | 前端、脚本与生产启动 | `pnpm test`、`pnpm test:scripts`、`pnpm build`、`pnpm test:production-startup` |
 | Rust 宿主与 Runtime | `pnpm test:rust`、`pnpm test:runtime:rust`、`pnpm test:runtime-smoke` |
 | 记忆与恢复 | `pnpm test:memory:rust`、`pnpm test:memory-shutdown`、`pnpm test:stability`、`pnpm test:stability:native` |

@@ -708,6 +708,10 @@ body {
   --echo-button-brand-bg-hover: var(--echo-button-primary-bg-hover);
   --echo-button-brand-bg-active: var(--echo-button-primary-bg-active);
   --echo-button-brand-fg: var(--echo-button-primary-fg);
+  --echo-button-management-bg: var(--echo-search-text);
+  --echo-button-management-fg: var(--echo-search-surface);
+  --echo-button-management-bg-hover: color-mix(in srgb, var(--echo-button-management-bg) 88%, var(--echo-button-management-fg));
+  --echo-button-management-bg-active: color-mix(in srgb, var(--echo-button-management-bg) 78%, var(--echo-button-management-fg));
 }
 [data-theme="dark"] {
   --echo-shadow-sm: 0 1px 2px rgb(0 0 0 / 16%);

@@ -1,5 +1,5 @@
 import { Select } from "@/components/Select";
-import { ManagementToolbar } from "./PageToolbar";
+import { ManagementAction, ManagementToolbar } from "./PageToolbar";
 import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -1068,15 +1068,16 @@ export function OrganizationMemoryPanel({
             onChange={query => updateExpertQuery({ query })} mine={expertQuery.mine}
             placeholder={expertQuery.mine ? "搜索我的发布" : "搜索专家名称或描述"} />}
           {tab === "overview" && !workspaceUnavailable && <button type="button" className="org-icon-button" aria-label="刷新" title="更新组织资料" disabled={busy} onClick={() => void refreshWorkspace()}><RefreshCw size={16} className={busy ? "org-memory__spin" : undefined} /></button>}
-          {tab === "memories" && <button className="org-memory__primary" disabled={busy || !writeScope} onClick={() => { setMemoryWorkspace(value => value || cwd || ""); setShowMemoryForm(true); }}>新增经验</button>}
-          {tab === "documents" && <div className="org-upload-button"><button className="org-memory__primary" onClick={() => openDocumentUpload("files")} disabled={busy || availableDocumentScopes.length === 0}>上传文档</button>
-            <ActionMenu label="更多上传方式" menuLabel="上传方式" busy={busy || availableDocumentScopes.length === 0} triggerClassName="org-memory__primary" menuClassName="topbar-actions__menu org-upload-menu" resetKey={`${tab}:${writeScope}`} trigger={<ChevronDown size={15} />}>
+          {tab === "memories" && <ManagementAction add disabled={busy || !writeScope} onClick={() => { setMemoryWorkspace(value => value || cwd || ""); setShowMemoryForm(true); }}>新增经验</ManagementAction>}
+          {tab === "documents" && <div className="org-upload-button">
+            <ManagementAction onClick={() => openDocumentUpload("files")} disabled={busy || availableDocumentScopes.length === 0}>上传文档</ManagementAction>
+            <ActionMenu label="更多上传方式" menuLabel="上传方式" busy={busy || availableDocumentScopes.length === 0} triggerClassName="echo-button echo-button--primary management-toolbar-primary" menuClassName="topbar-actions__menu org-upload-menu" resetKey={`${tab}:${writeScope}`} trigger={<ChevronDown size={15} />}>
               {({ close }) => <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); openDocumentUpload("folder"); }}><FolderUp size={15} />上传文件夹</button>}
             </ActionMenu></div>}
-          {tab === "skills" && <button className="org-memory__primary" onClick={() => { setActionInvoker(null); setSkillDialog({ kind: "upload" }); }} disabled={busy || !uploadScope || !allowSkillSubmission}>新增 Skill</button>}
-          {tab === "experts" && expertsSupported && <button className="org-memory__primary" disabled={!canPublishExpert}
+          {tab === "skills" && <ManagementAction add onClick={() => { setActionInvoker(null); setSkillDialog({ kind: "upload" }); }} disabled={busy || !uploadScope || !allowSkillSubmission}>新增 Skill</ManagementAction>}
+          {tab === "experts" && expertsSupported && <ManagementAction disabled={!canPublishExpert}
             title={canPublishExpert ? undefined : "当前账号没有可发布专家的共享范围"}
-            onClick={() => setExpertUploadOpen(true)}>发布专家</button>}
+            onClick={() => setExpertUploadOpen(true)}>发布专家</ManagementAction>}
         </div>
       </ManagementToolbar>
       <div className="org-workspace__body">

@@ -3,12 +3,11 @@
 .panel-navigation { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 16px; min-height: var(--echo-header-height); padding: 8px var(--echo-page-gutter); border-bottom: 1px solid var(--echo-border-weak); background: var(--echo-surface-canvas); }
 .panel-navigation > strong { font-size: var(--echo-page-title-size); letter-spacing: -.02em; }
 .panel-navigation__links { display: flex; flex-wrap: wrap; gap: 4px; }
-.panel-navigation button { display: inline-flex; align-items: center; gap: 6px; position: relative; min-height: var(--echo-size-control-sm); background: transparent; color: var(--echo-text-medium); border: 1px solid transparent; border-radius: var(--echo-radius-control); padding: 6px 12px; font: inherit; font-size: var(--echo-ui-text-size); cursor: pointer; }
-.panel-navigation button > svg { flex: none; }
-.panel-navigation button:hover { background: var(--echo-bg-hover); color: var(--echo-text-strong); }
-.panel-navigation button[aria-current] { background: var(--echo-control-selected-bg); color: var(--echo-control-selected-fg); font-weight: 600; }
-.panel-navigation button:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 2px; }
-.panel-navigation span { font-size: var(--echo-caption-size); opacity: .75; flex-basis: 100%; }
+.panel-navigation__links > button { display: inline-flex; align-items: center; gap: 6px; position: relative; min-height: var(--echo-size-control-sm); background: transparent; color: var(--echo-text-medium); border: 1px solid transparent; border-radius: var(--echo-radius-control); padding: 6px 12px; font: inherit; font-size: var(--echo-ui-text-size); cursor: pointer; }
+.panel-navigation__links > button > svg { flex: none; }
+.panel-navigation__links > button:hover { background: var(--echo-bg-hover); color: var(--echo-text-strong); }
+.panel-navigation__links > button[aria-current] { background: var(--echo-control-selected-bg); color: var(--echo-control-selected-fg); font-weight: 600; }
+.panel-navigation__links > button:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 2px; }
 .capabilities-content { overflow: auto; overscroll-behavior: contain; }
 .capabilities-content.capability-tab { overflow: hidden; }
 .capabilities-section-title { margin: 0; font-size: var(--echo-content-title-size); font-weight: 650; color: var(--echo-text-strong); }

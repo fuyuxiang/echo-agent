@@ -238,7 +238,7 @@ try {
       const selected = document.querySelector('.panel-navigation__links > button[aria-current]');
       const controls = document.querySelector('.capability-toolbar-slot .capability-page__controls');
       const search = document.querySelector('.capability-toolbar-slot .capability-search');
-      const primary = document.querySelector('.capability-toolbar-slot .capability-button--primary');
+      const primary = document.querySelector('.capability-toolbar-slot .management-toolbar-primary');
       const centerY = element => {
         const { y, height } = element.getBoundingClientRect();
         return y + height / 2;

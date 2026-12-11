@@ -1,4 +1,5 @@
 import { ResourceList, ResourceMenu, ResourceRow } from "../../ResourceList";
+import { ManagementAction } from "../../PageToolbar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { RefreshCwIcon, PuzzlePieceIcon } from "@/foundation/components/Icon/icons";
@@ -280,9 +281,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
             disabled={loading} aria-label="刷新技能" title="重新扫描全局和当前工作区技能">
             <RefreshCwIcon size="sm" /><span>刷新</span>
           </button>
-          <button type="button" className="capability-button capability-button--primary" onClick={() => setImportOpen(true)}>
-            <span>添加技能</span>
-          </button>
+          <ManagementAction add onClick={() => setImportOpen(true)}>添加技能</ManagementAction>
         </>}
         summary={showWorkflows ? undefined : loading && skills.length === 0 ? "正在读取技能…" : error && skills.length === 0 ? "技能列表未加载" : undefined}>
 

@@ -100,7 +100,7 @@ flowchart LR
 | `pnpm office:test` | 验证本机办公文档的生成和可编辑成果。 |
 | `pnpm dist:mac` · `pnpm dist:win` | 在对应平台构建安装包。 |
 
-贡献代码或文档时请按 [AGENTS.md](AGENTS.md) 运行适用检查，并在 PR 中说明验证结果。功能问题可在 [GitHub Issues](https://github.com/fuyuxiang/echo-agent-desktop/issues) 反馈。
+贡献代码或文档时请按 [本地回归指南](docs/testing.md#本地回归) 运行适用检查，并在 PR 中说明验证结果。功能问题可在 [GitHub Issues](https://github.com/fuyuxiang/echo-agent-desktop/issues) 反馈。
 
 [开发与验收](docs/testing.md) · [桌面发行流程](docs/desktop-release.md) · [依赖安全维护](docs/dependency-security.md) · [Skill 能力声明](docs/skill-capability-manifest.md)
 

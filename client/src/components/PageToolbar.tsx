@@ -1,5 +1,7 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, forwardRef, useContext, type ReactNode } from "react";
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
+import { AddIcon } from "@/foundation/components/Icon/icons";
+import { Button, type ButtonProps } from "./Button";
 import {
   SessionNavigation,
   type SessionNavigationProps,
@@ -67,3 +69,12 @@ export function ManagementToolbar({ title, className = "", children }: {
     {children}
   </PageToolbar>;
 }
+
+export const ManagementAction = forwardRef<HTMLButtonElement, Omit<ButtonProps, "variant" | "size"> & {
+  add?: boolean;
+}>(function ManagementAction({ add, className = "", children, ...props }, ref) {
+  return <Button {...props} ref={ref} variant="primary" className={`management-toolbar-primary ${className}`}>
+    {add && <AddIcon size="md" aria-hidden="true" />}
+    {children}
+  </Button>;
+});

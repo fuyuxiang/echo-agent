@@ -47,6 +47,14 @@
   min-height: var(--management-toolbar-control-height);
 }
 
+.echo-button.management-toolbar-primary {
+  --button-bg: var(--echo-button-management-bg);
+  --button-fg: var(--echo-button-management-fg);
+  --button-hover: var(--echo-button-management-bg-hover);
+  --button-active: var(--echo-button-management-bg-active);
+  --control-height: var(--management-toolbar-control-height, var(--echo-size-control-md));
+}
+
 .project-management > .management-toolbar,
 .org-workspace > .management-toolbar,
 .meeting-workbench > .management-toolbar {

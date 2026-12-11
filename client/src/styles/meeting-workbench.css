@@ -13,9 +13,9 @@
   --echo-button-primary-bg-active: color-mix(in srgb, var(--echo-search-text) 80%, var(--echo-search-surface));
   flex: 1; height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; container-type: inline-size; font-size: var(--echo-body-size); color: var(--echo-text-primary); background: var(--echo-bg-primary);
 }
-.meeting-workbench button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; border: 1px solid var(--echo-border); border-radius: 6px; padding: 7px 12px; background: var(--echo-bg-primary); color: var(--echo-text-primary); font: inherit; font-size: var(--echo-control-font-size); line-height: 1.5; cursor: pointer; }
-.meeting-workbench button:hover:not(:disabled) { background: var(--echo-bg-hover); }
-.meeting-workbench button:disabled { opacity: .48; cursor: not-allowed; }
+.meeting-workbench button:where(:not(.echo-button)) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; border: 1px solid var(--echo-border); border-radius: 6px; padding: 7px 12px; background: var(--echo-bg-primary); color: var(--echo-text-primary); font: inherit; font-size: var(--echo-control-font-size); line-height: 1.5; cursor: pointer; }
+.meeting-workbench button:where(:not(.echo-button)):hover:not(:disabled) { background: var(--echo-bg-hover); }
+.meeting-workbench button:where(:not(.echo-button)):disabled { opacity: .48; cursor: not-allowed; }
 .meeting-workbench :is(button, select, input[type="range"]):focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 2px; }
 .meeting-workbench .meeting-primary { background: var(--echo-button-primary-bg); color: var(--echo-button-primary-fg); border-color: transparent; }
 .meeting-workbench .meeting-primary:hover:not(:disabled) { background: var(--echo-button-primary-bg-hover); color: var(--echo-button-primary-fg); }
