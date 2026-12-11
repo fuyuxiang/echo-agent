@@ -1224,6 +1224,8 @@ export function Sidebar({
     });
   };
   const scopedIndependentCount = taskSessions.filter((session) => !session.archived).length;
+  const taskCount = hasFilter ? `${filteredIndependent.length}/${scopedIndependentCount}` : scopedIndependentCount;
+  const taskHeading = <span title={sessionHistory?.hasMore ? "已加载的任务数量" : undefined}>任务 ({taskCount})</span>;
   const showEmptyTaskState = scopedIndependentCount === 0 && projectCount === 0
     && !sessionsLoading && !sessionsError && !hasFilter;
   const menuWorkspace = contextMenu ? sessionSummaryById.get(contextMenu.sessionId)?.cwd : undefined;
@@ -1424,7 +1426,7 @@ export function Sidebar({
           type="button"
           className="sidebar__section-label"
           aria-label="项目列表"
-          aria-description={projectUnread > 0 ? `${projectUnread} 条项目未读消息` : undefined}
+          aria-description={`${projectCount} 个项目${projectUnread > 0 ? `，${projectUnread} 条项目未读消息` : ""}`}
           aria-expanded={projectsOpen}
           aria-controls="sidebar-project-list"
           onClick={() => {
@@ -1432,7 +1434,7 @@ export function Sidebar({
             setProjectsOpen(!projectsOpen);
           }}
         >
-          <span>项目</span>
+          <span>项目 ({projectCount})</span>
           <ChevronDownIcon
             size="sm"
             aria-hidden="true"
@@ -1598,11 +1600,12 @@ export function Sidebar({
 
         <div className="sidebar__list-section sidebar__list-section--tasks">
         {(!showEmptyTaskState || registerWindowNavigation || batchMode) && <div className="sidebar__section-head">
-          {batchMode ? <div className="sidebar__section-label sidebar__section-label--static">任务</div> : <button
+          {batchMode ? <div className="sidebar__section-label sidebar__section-label--static">{taskHeading}</div> : <button
             ref={tasksHeadingRef}
             type="button"
             className="sidebar__section-label"
             aria-label="任务列表"
+            aria-description={`已加载 ${scopedIndependentCount} 项任务${hasFilter ? `，匹配 ${filteredIndependent.length} 项` : ""}`}
             aria-expanded={tasksOpen}
             aria-controls="sidebar-task-list"
             onClick={() => {
@@ -1610,7 +1613,7 @@ export function Sidebar({
               setTasksOpen(!tasksOpen);
             }}
           >
-            <span>任务</span>
+            {taskHeading}
             <ChevronDownIcon
               size="sm"
               aria-hidden="true"

@@ -110,7 +110,7 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("button", { name: "任务列表" })).not.toBeInTheDocument();
     act(() => useSessionsStore.getState().setIndependent([{ sessionId: "first-task", title: "第一件任务", cwd: "/home" }]));
     expect(screen.queryByText("暂无任务")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "任务列表" })).toHaveTextContent(/^任务$/);
+    expect(screen.getByRole("button", { name: "任务列表" })).toHaveTextContent(/^任务 \(1\)$/);
     expect(screen.getByText("第一件任务")).toBeInTheDocument();
   });
 
@@ -130,12 +130,17 @@ describe("Sidebar", () => {
       { sessionId: "running", title: "正在运行", cwd: "/home", status: "working", updatedAt: now },
       { sessionId: "asking", title: "等待用户回复", cwd: "/home", status: "awaiting_answer", updatedAt: now },
       { sessionId: "old", title: "更早的任务", cwd: "/home", updatedAt: "2024-01-01T00:00:00.000Z" },
+      { sessionId: "archived", title: "已归档的任务", cwd: "/home", status: "completed", updatedAt: now, archived: true },
     ]);
     useSessionsStore.getState().setFilterDate("last7days");
     render(<Sidebar {...base} onSelect={onSelect} />);
 
+    const heading = screen.getByRole("button", { name: "任务列表" });
+    expect(heading).toHaveTextContent(/^任务 \(4\/5\)$/);
+    expect(heading).toHaveAccessibleDescription("已加载 5 项任务，匹配 4 项");
     expect(screen.queryByRole("button", { name: "批量管理" })).not.toBeInTheDocument();
     const bar = enterBatchFromTask("本周已完成");
+    expect(screen.getByText("任务 (4/5)", { exact: true })).toBeVisible();
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     const first = screen.getByRole("checkbox", { name: "选择任务 本周已完成" });
     const second = screen.getByRole("checkbox", { name: "选择任务 本周待整理" });
@@ -302,6 +307,7 @@ describe("Sidebar", () => {
     render(<Sidebar {...base} activeNav="我的助理" onOpenAssistant={vi.fn()} />);
 
     expect(screen.getByRole("button", { name: "Echo" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "任务列表" })).toHaveTextContent(/^任务 \(2\)$/);
     const tasks = within(screen.getByRole("region", { name: "任务列表" }));
     expect(tasks.getAllByRole("button", { name: "我的助理" })).toHaveLength(1);
     expect(tasks.getByRole("button", { name: "历史助理" })).toBeVisible();
@@ -848,8 +854,8 @@ describe("Sidebar", () => {
 
     expect(tasks).toHaveAttribute("aria-expanded", "true");
     expect(projects).toHaveAttribute("aria-expanded", "true");
-    expect(tasks).toHaveTextContent(/^任务$/);
-    expect(projects).toHaveTextContent(/^项目$/);
+    expect(tasks).toHaveTextContent(/^任务 \(0\)$/);
+    expect(projects).toHaveTextContent(/^项目 \(1\)$/);
     fireEvent.click(tasks);
     fireEvent.click(projects);
     expect(tasks).toHaveAttribute("aria-expanded", "false");
@@ -915,14 +921,17 @@ describe("Sidebar", () => {
     fireEvent.click(sharedProject);
     fireEvent.click(screen.getByRole("button", { name: "讨论会话" }));
     expect(onOpenProject).toHaveBeenCalledExactlyOnceWith("shared:remote-1");
-    expect(screen.getByRole("button", { name: "项目列表" })).toHaveAttribute("aria-description", "3 条项目未读消息");
+    const heading = screen.getByRole("button", { name: "项目列表" });
+    expect(within(heading).getByText("项目 (1)", { exact: true })).toBeVisible();
+    expect(heading).toHaveAccessibleDescription("1 个项目，3 条项目未读消息");
     act(() => useProjectsStore.setState({ projects: [{
       id: "local-1", name: "组织协作项目", createdAt: "2026-12-04T00:00:00.000Z",
       connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [], conversations: [],
       sharedProjects: { "test-account": "remote-1" },
     }] }));
     expect(screen.getAllByRole("button", { name: "组织协作项目" })).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "项目列表" })).toHaveTextContent("项目3");
+    expect(within(heading).getByText("项目 (1)", { exact: true })).toBeVisible();
+    expect(within(heading).getByText("3", { exact: true })).toBeVisible();
   });
 
   it("进入新项目讨论时自动展开对应项目，标记项目栏目和当前讨论", () => {

@@ -13,30 +13,33 @@ export async function validateSidebarScroll(page, output) {
     await more(id).click();
     await page.locator(`#${id}[data-catalog-preview]`).waitFor();
   };
-  const validateHeadings = async () => {
+  const validateHeadings = async (projectCount, taskCount) => {
     await page.mouse.move(page.viewportSize().width - 1, 0);
     const headings = await page.locator(".sidebar__list-section").evaluateAll(sections => sections.map(section => {
       const label = section.querySelector(".sidebar__section-label");
       const style = getComputedStyle(label);
       const box = label.getBoundingClientRect();
-      const textBox = label.querySelector("span").getBoundingClientRect();
+      const text = label.querySelector("span");
+      const textBox = text.getBoundingClientRect();
       const chevronBox = label.querySelector(".sidebar__chevron").getBoundingClientRect();
       const firstRowContent = section.querySelector(".sidebar__node-open, .sidebar__conv-title").getBoundingClientRect();
       return {
         name: label.textContent,
         left: textBox.left,
         top: box.top,
+        textFits: text.scrollWidth <= text.clientWidth,
         chevronAfterText: textBox.right <= chevronBox.left,
         firstRowContentLeft: firstRowContent.left,
         borderTopWidth: getComputedStyle(section).borderTopWidth,
         typography: [style.fontFamily, style.fontSize, style.fontWeight, style.color, style.padding, box.height],
       };
     }));
-    assert.deepEqual(headings.map(heading => heading.name), ["项目", "任务"], "projects precede tasks in document order");
+    assert.deepEqual(headings.map(heading => heading.name), [`项目 (${projectCount})`, `任务 (${taskCount})`], "projects precede tasks and both headings show their counts");
     for (const heading of headings) {
       assert.deepEqual(heading.typography, headings[0].typography, `${heading.name}: list headings should share a style`);
       assert.equal(heading.left, headings[0].left, `${heading.name}: list headings should align`);
       assert.equal(heading.borderTopWidth, "0px", `${heading.name}: list sections should have no separator`);
+      assert.ok(heading.textFits, `${heading.name}: the full title and count should fit`);
       assert.ok(heading.chevronAfterText, `${heading.name}: collapse arrow should follow the label`);
       assert.ok(Math.abs(heading.left - heading.firstRowContentLeft) <= 1, `${heading.name}: text should align with the start of its rows`);
     }
@@ -181,7 +184,7 @@ export async function validateSidebarScroll(page, output) {
     await page.setViewportSize({width:1024,height});
     await page.goto("http://127.0.0.1:1439/__ui-review?surface=sidebar-scroll&variant=both&groups=18&projectSessions=1");
     await ready();
-    await validateHeadings();
+    await validateHeadings(18, 54);
     for (const id of ["sidebar-task-list", "sidebar-project-list"]) {
       const disclosure = more(id);
       const layout = await disclosure.evaluate(button => {
@@ -234,7 +237,7 @@ export async function validateSidebarScroll(page, output) {
     const lastChild = project.locator(".sidebar__children .sidebar__conv-select").last();
     await lastChild.focus();
     assert.ok(await fullyInCatalog(lastChild), "the last project conversation is reachable through the shared scroller");
-    assert.equal(await page.getByRole("button", { name: "项目列表", exact: true }).innerText(), "项目");
+    assert.equal(await page.getByRole("button", { name: "项目列表", exact: true }).innerText(), "项目 (18)");
     await page.screenshot({path:join(output,`sidebar-project-children-${height}.png`)});
     await projectName.click();
     assert.ok(await projectName.evaluate(button => {
@@ -249,7 +252,7 @@ export async function validateSidebarScroll(page, output) {
     await page.setViewportSize({ width: 1024, height: 900 });
     await page.goto(`http://127.0.0.1:1439/__ui-review?surface=sidebar-scroll&variant=short&groups=1&theme=${theme}`);
     await ready();
-    await validateHeadings();
+    await validateHeadings(2, 2);
     assert.equal(await page.locator(".sidebar__catalog-more").count(), 0, "lists that fit need no disclosure");
     await page.locator(".sidebar").screenshot({ path: join(output, `sidebar-short-chats-${theme}.png`) });
     layouts++;

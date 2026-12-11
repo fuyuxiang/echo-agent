@@ -184,7 +184,7 @@ try {
       const more = row.getByRole("button", { name: /项目操作$/ });
       const opacity = target => target.evaluate(element => getComputedStyle(element).opacity);
       await heading.waitFor();
-      assert.equal(await heading.innerText(), "项目");
+      assert.equal(await heading.innerText(), "项目 (2)");
       assert.equal(await opacity(disclosure), "0");
       assert.equal(await opacity(create), "0");
       assert.equal(await opacity(more), "0");
@@ -197,6 +197,7 @@ try {
       await scope.getByRole("menuitemradio", { name: "共享项目" }).click();
       await sidebar.getByText("没有匹配的项目").waitFor();
       assert.equal(await row.count(), 0);
+      assert.equal(await heading.innerText(), "项目 (2)");
       await filter.press("ArrowDown");
       await scope.getByRole("menuitemradio", { name: "全部项目" }).click();
       const projectName = row.locator(".sidebar__node-open");
@@ -315,7 +316,7 @@ try {
       const disclosureOpacity = () => taskDisclosure.evaluate(element => getComputedStyle(element).opacity);
       const filterOpacity = () => filter.evaluate(element => getComputedStyle(element).opacity);
       const filterSlot = await filter.boundingBox();
-      assert.equal(await emptyTaskSection.innerText(), "任务", `${name}: task heading has no count`);
+      assert.equal(await emptyTaskSection.innerText(), "任务 (0)", `${name}: empty task heading shows zero`);
       assert.equal(await disclosureOpacity(), "0", `${name}: arrow is hidden away from the task heading`);
       assert.equal(await filterOpacity(), "0", `${name}: filter is hidden away from the task heading`);
       if (width === 1280) await assertSidebarDivider(page, page.locator("#app-sidebar"));
