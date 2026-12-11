@@ -198,7 +198,10 @@ export async function validateSidebarScroll(page, output) {
     }
     assert.equal(await page.getByRole("region", { name: "最近专家团" }).count(), 0);
     const before = await snapshot();
-    assert.ok(before.tasks.clientHeight >= 36 && before.projects.clientHeight >= 36, `both lists must retain a full row at height ${height}: ${JSON.stringify(before)}`);
+    for (const [id, list] of [["sidebar-task-list", before.tasks], ["sidebar-project-list", before.projects]]) {
+      const row = await page.locator(`#${id} .sidebar__catalog-rows > :first-child`).boundingBox();
+      assert.ok(row && list.clientHeight >= row.height, `${id} must retain a full row at height ${height}: ${JSON.stringify(before)}`);
+    }
     assert.ok(before.projectHeader.bottom <= before.content.bottom + 1, "project heading must remain inside the sidebar");
     if (await catalog.evaluate(element => element.scrollHeight > element.clientHeight + 1)) {
       await page.locator("#sidebar-task-list").hover();

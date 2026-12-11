@@ -119,15 +119,15 @@ body.vscode-dark #sidebar-task-filter-menu {
 .sidebar__toolbar { height: 52px; }
 
 .sidebar__nav {
-  gap: 2px;
+  gap: var(--echo-spacing-1);
   padding: 0 var(--sidebar-content-inset);
 }
 
 .sidebar__nav-item {
-  min-height: 40px;
+  min-height: 34px;
   height: auto;
   gap: 10px;
-  padding: 9px 12px;
+  padding: 6px 12px;
   border-radius: var(--echo-radius-control);
   color: var(--sidebar-text);
   font-size: var(--echo-body-size);
@@ -171,8 +171,7 @@ body.vscode-dark #sidebar-task-filter-menu {
 .sidebar__nav-item:is(:hover, .sidebar__nav-item--active) .sidebar__nav-sub { color: inherit; }
 
 .sidebar__content {
-  --sidebar-section-gap: 16px;
-  --sidebar-collapsed-section-gap: 16px;
+  --sidebar-section-gap: var(--echo-spacing-4);
   --sidebar-catalog-more-height: 28px;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--echo-text-weak) 35%, transparent) transparent;
@@ -183,10 +182,14 @@ body.vscode-dark #sidebar-task-filter-menu {
   margin-top: var(--sidebar-section-gap);
 }
 
-/* Match the navigation row spacing when adjacent sections show only headings. */
-.sidebar__list-section:has(> .sidebar__section-head:only-child)
-  + .sidebar__list-section:has(> .sidebar__section-head:only-child) {
-  margin-top: var(--sidebar-collapsed-section-gap);
+/* Keep the task heading close when the project section shows only its heading. */
+.sidebar__list-section--projects:not(:has(> .sidebar__group > .sidebar__catalog-rows > *))
+  + .sidebar__list-section {
+  margin-top: var(--echo-spacing-3);
+}
+
+.sidebar__list-section--projects > .sidebar__group:has(> .sidebar__catalog-rows:empty) {
+  margin-block-start: 0;
 }
 
 /* Keep navigation spacing stable at short heights. The catalog owns scrolling,
@@ -313,9 +316,12 @@ body.vscode-dark #sidebar-task-filter-menu {
 .sidebar__catalog-rows .sidebar__empty:not([role]) { color: var(--sidebar-muted); }
 
 /* Catalog measurement includes margins in each row's height. */
-.sidebar__catalog-rows > :not(:last-child, .sidebar__node-wrap),
-.sidebar__catalog-rows > .sidebar__node-wrap:not(:last-child, [data-project-expanded]) {
-  margin-block-end: 4px;
+.sidebar__catalog-rows > :not(:last-child) {
+  margin-block-end: var(--echo-spacing-1);
+}
+
+.sidebar__catalog-rows > .sidebar__node-wrap[data-project-expanded]:has(+ .sidebar__node-wrap) {
+  margin-block-end: var(--echo-spacing-3);
 }
 
 .sidebar__catalog-more {
@@ -423,8 +429,8 @@ body.vscode-dark #sidebar-task-filter-menu {
   --sidebar-project-child-inset: 32px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-block-start: 4px;
+  gap: var(--echo-spacing-1);
+  margin-block-start: var(--echo-spacing-2);
 }
 
 .sidebar__children > .sidebar__empty { padding-inline-start: var(--sidebar-project-child-inset); }
