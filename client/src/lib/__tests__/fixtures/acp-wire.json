@@ -79,6 +79,18 @@
       }
     }
   ],
+  "permission": {
+    "requestId": "wire-permission",
+    "sessionId": "session-1",
+    "toolCallId": "tool-wire-permission",
+    "toolKind": "edit",
+    "title": "Edit file",
+    "rawInput": { "path": "/工作区/待审批 文件.md" },
+    "options": [
+      { "optionId": "allow-wire", "kind": "allow", "title": "allow-wire" },
+      { "optionId": "deny-wire", "kind": "deny", "title": "deny-wire" }
+    ]
+  },
   "complete": {
     "sessionId": "wire-session",
     "promptId": "wire-prompt",

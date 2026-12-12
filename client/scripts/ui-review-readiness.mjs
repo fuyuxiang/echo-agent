@@ -3,6 +3,7 @@
 const pageContent = new Map([
   ["page:技能", ".capability-page--skills .sk-inst-row"],
   ["page:连接器", ".capability-page--connectors .mcp-item"],
+  ["page:插件", ".plugins-panel__item"],
   ["page:项目", ".project-management__hint"],
 ]);
 

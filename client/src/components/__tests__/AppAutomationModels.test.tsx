@@ -1644,6 +1644,36 @@ describe("自动化会话模型同步", () => {
     expect(client.agentSend).toHaveBeenCalledWith("auto-1", "继续解释", [], "继续解释", expect.any(String));
   });
 
+  it("引擎退出会释放加载中的历史，迟到的旧回执不能覆盖恢复后的会话", async () => {
+    const realClient = await vi.importActual<typeof client>("@/lib/agent-client");
+    vi.mocked(client.agentRecoverSession).mockImplementation(realClient.agentRecoverSession);
+    const native = vi.mocked(invoke).getMockImplementation()!;
+    let settleOld!: (receipt: { modelId: string; activePromptId: string }) => void;
+    let loads = 0;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command !== "agent_recover_session") return native(command, args);
+      if (++loads === 1) return new Promise(resolve => { settleOld = resolve as typeof settleOld; });
+      return { modelId: "model-b", activePromptId: null };
+    });
+    await start();
+    created("model-a");
+    fireEvent.click(screen.getByText("打开自动化"));
+    await waitFor(() => expect(loads).toBe(1));
+    vi.mocked(sessionCatalog).mockImplementation(async () => [...useSessionsStore.getState().independent]);
+    act(() => handlers.onAgentDied?.({ reason: "isolated crash during history load" }));
+    fireEvent.click(await screen.findByRole("button", { name: "重试初始化" }));
+    await waitFor(() => expect(loads).toBe(2));
+    await waitFor(() => {
+      expect(screen.getByText("追问")).toBeEnabled();
+      expect(screen.getByTestId("model")).toHaveTextContent("model-b");
+    });
+    await act(async () => settleOld({ modelId: "model-a", activePromptId: "stale-turn" }));
+    expect(screen.getByTestId("model")).toHaveTextContent("model-b");
+    expect(screen.getByText("追问")).toBeEnabled();
+    expect(useSessionStore.getState().transcripts["auto-1"]?.streamingMessageId).toBeFalsy();
+    expect(client.agentSend).not.toHaveBeenCalled();
+  });
+
   it("会话恢复失败后保留上下文，并能再次重试恢复", async () => {
     await start(); created("model-a");
     fireEvent.click(screen.getByText("打开自动化"));
@@ -2015,6 +2045,29 @@ describe("队列发送与原生接收确认", () => {
     act(() => useProjectsStore.getState().updateConversationTitle("project-1", "auto-1", "新的标题"));
     await act(async () => release());
     expect(client.agentSend).toHaveBeenCalledWith("auto-1", "保持续发", [], "保持续发", expect.any(String));
+  });
+
+  it("项目引用校验晚于引擎恢复时，旧提交不会发送且项目上下文仍可重试", async () => {
+    let release!: () => void;
+    vi.mocked(client.agentsValidateReferences).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await start();
+    created("model-a");
+    fireEvent.click(screen.getByRole("button", { name: "打开自动化" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "追问" })).toBeEnabled());
+    act(moveToProject);
+    fireEvent.click(screen.getByRole("button", { name: "追问" }));
+    expect(release).toBeDefined();
+
+    vi.mocked(sessionCatalog).mockImplementation(async () => [...useSessionsStore.getState().independent]);
+    act(() => handlers.onAgentDied?.({ reason: "isolated crash during project preflight" }));
+    fireEvent.click(await screen.findByRole("button", { name: "重试初始化" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "追问" })).toBeEnabled());
+    await act(async () => release());
+    expect(client.agentSend).not.toHaveBeenCalled();
+    expect(useProjectsStore.getState().projects[0].conversations[0].pendingProjectContext).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "追问" }));
+    await waitFor(() => expect(client.agentSend).toHaveBeenCalledOnce());
   });
 
   it("立即发送校验期间原回复结束时，保留顺序并明确暂停后续消息", async () => {

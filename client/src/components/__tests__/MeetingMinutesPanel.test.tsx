@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   meetingList: vi.fn(),
@@ -39,7 +39,7 @@ vi.mock("@/lib/meeting-minutes", () => ({
     current: mocks.recorderCurrent,
     clearDeletedMeeting: mocks.clearDeletedMeeting,
     subscribe: (listener: (snapshot: unknown) => void) => { mocks.listener = listener; return () => { mocks.listener = null; }; },
-    syncNative: vi.fn().mockResolvedValue(undefined),
+    syncNative: async () => {},
     start: mocks.recorderStart,
     retryTranscription: mocks.retryTranscription,
   },
@@ -61,14 +61,17 @@ function renameMeeting(title: string) {
 }
 
 beforeEach(() => {
+  // A test interrupted before consuming a deferred response must not leave
+  // that one-shot response as the next test's startup snapshot.
+  vi.resetAllMocks();
   meetingDrafts.clear();
   mocks.recorderCurrent.mockReturnValue(idleRecorder);
   mocks.meetingMinutesTarget.mockResolvedValue(target);
 });
+afterEach(() => vi.restoreAllMocks());
 
 describe("MeetingMinutesPanel recording first workflow", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
     localStorage.removeItem("echo.meeting.recording-source");
     mocks.meetingList.mockResolvedValue([]);
     mocks.captureSupport.mockResolvedValue({ systemAudio: true });
@@ -242,7 +245,6 @@ describe("MeetingMinutesPanel recording first workflow", () => {
 describe("meeting content preservation", () => {
   const historic = { id: "historic", title: "历史会议", createdAt: 0, status: "completed", minutes: "# 原纪要", transcript: [{ id: 0, start: 0, end: 1, text: "原转写", speaker: "说话人1" }], chunks: [], recordedSamples: 16000, durationSeconds: 1 };
   beforeEach(() => {
-    vi.clearAllMocks();
     mocks.meetingList.mockResolvedValue([historic]);
     mocks.meetingJobActive.mockResolvedValue(false);
     vi.spyOn(window, "confirm").mockReturnValue(true);
@@ -472,13 +474,18 @@ describe("meeting content preservation", () => {
       .mockImplementationOnce(() => new Promise(resolve => { publishOlder = () => resolve([older]); }))
       .mockImplementationOnce(() => new Promise(resolve => { publishLatest = () => resolve([latest]); }));
     mocks.meetingUpdate.mockResolvedValueOnce(older).mockResolvedValueOnce(latest);
-    render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: historic.title });
+    await act(async () => { render(<MeetingMinutesPanel />); });
+    expect(screen.getByRole("heading", { name: historic.title })).toBeVisible();
     renameMeeting(older.title);
-    await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(2));
-    await screen.findByRole("button", { name: "重命名录音" });
+    await act(async () => {});
+    expect(publishOlder).toBeTypeOf("function");
     renameMeeting(latest.title);
-    await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(3));
+    await act(async () => {});
+    expect(publishLatest).toBeTypeOf("function");
+    expect(mocks.meetingUpdate.mock.calls).toEqual([
+      [historic.id, { title: older.title }],
+      [historic.id, { title: latest.title }],
+    ]);
     await act(async () => (olderFirst ? publishOlder() : publishLatest()));
     expect(screen.getByRole("button", { name: new RegExp(latest.title) })).toBeVisible();
     expect(screen.getByRole("heading", { name: latest.title })).toBeVisible();

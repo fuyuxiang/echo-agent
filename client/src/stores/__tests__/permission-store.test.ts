@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach } from "vitest";
 import {
   usePermissionStore,
   selectPermissionForSession,
-  selectPermissionHead,
 } from "../permission-store";
 import type { PermissionRequest } from "@/lib/types";
 
@@ -13,11 +12,11 @@ function makePerm(requestId: string, sessionId: string): PermissionRequest {
     requestId,
     sessionId,
     toolCallId: `tc-${requestId}`,
-    tool: "Bash",
+    toolKind: "run_terminal_command",
     title: `Run: echo ${requestId}`,
-    input: { command: `echo ${requestId}` },
-    kind: "terminal",
-  } as unknown as PermissionRequest;
+    rawInput: { command: `echo ${requestId}` },
+    options: [{ optionId: `allow-${requestId}`, kind: "allow", title: "允许一次" }],
+  };
 }
 
 describe("permission-store", () => {
@@ -155,12 +154,14 @@ describe("permission-store", () => {
 describe("selectPermissionForSession", () => {
   beforeEach(resetStore);
 
-  it("返回指定会话的第一个 pending", () => {
+  it("获取各会话自己的队首及该请求的审批选项", () => {
     const s = usePermissionStore.getState();
     s.request(makePerm("r1", "s1"));
     s.request(makePerm("r2", "s1"));
-    const selector = selectPermissionForSession("s1");
-    expect(selector(usePermissionStore.getState())?.requestId).toBe("r1");
+    s.request(makePerm("r3", "s2"));
+    const state = usePermissionStore.getState();
+    expect(selectPermissionForSession("s1")(state)).toEqual(makePerm("r1", "s1"));
+    expect(selectPermissionForSession("s2")(state)).toEqual(makePerm("r3", "s2"));
   });
 
   it("会话无 pending 返回 null", () => {
@@ -170,20 +171,5 @@ describe("selectPermissionForSession", () => {
   it("sessionId 为 null 返回 null", () => {
     usePermissionStore.getState().request(makePerm("r1", "s1"));
     expect(selectPermissionForSession(null)(usePermissionStore.getState())).toBeNull();
-  });
-});
-
-describe("selectPermissionHead", () => {
-  beforeEach(resetStore);
-
-  it("返回第一个非空队列的头部", () => {
-    const s = usePermissionStore.getState();
-    s.request(makePerm("r1", "s1"));
-    s.request(makePerm("r2", "s2"));
-    expect(selectPermissionHead(usePermissionStore.getState())?.requestId).toBe("r1");
-  });
-
-  it("所有队列为空返回 null", () => {
-    expect(selectPermissionHead(usePermissionStore.getState())).toBeNull();
   });
 });

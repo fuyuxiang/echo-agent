@@ -47,7 +47,7 @@ From the desktop repository root, use the following entry points.
 | Command | Coverage |
 | --- | --- |
 | `node scripts/verify-agent-source.mjs` | Source tree, namespace, and required vendored dependencies |
-| `pnpm test:runtime:rust` | Runtime library and integration tests, including interrupted-request persistence and provider stream termination |
+| `pnpm test:runtime:rust` | Runtime library, mixed ACP and durable session storage integration, selected Core and Tools tests, and the Sampler stream and model policy targets |
 | `pnpm test:memory:rust` | Memory crate tests in an isolated profile |
 | `pnpm test:rust` | Desktop host tests |
 | `cargo test --locked --manifest-path agent/Cargo.toml -p echo-agent-proto-build --lib` | Protobuf tool lookup and temporary output |

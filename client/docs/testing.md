@@ -18,9 +18,24 @@
 
 浏览器验收使用 Playwright。需要准备浏览器时运行 `pnpm exec playwright install chromium`。可用 `PLAYWRIGHT_MODULE` 指定独立安装的 `playwright/index.mjs`，用 `CHROME_BIN` 指定浏览器。日常 CI 的作业、平台和产物定义见 [ci.yml](../.github/workflows/ci.yml)。
 
-前端覆盖率使用 `pnpm test:coverage`。用 `AUDIT_COVERAGE_DIR` 为每次运行指定独立的输出目录，并记录 Git 版本。统计包含未被测试导入的前端 TypeScript 源码，覆盖率报告可按文件核对语句、行、函数和分支。工具配置见 [vite.config.ts](../vite.config.ts)。
+用 `pnpm exec vitest list --filesOnly` 查看实际发现的测试文件。`pnpm test` 包含 `src` 中的 Vitest 测试和 `scripts/**/*.test.mjs`。`pnpm test:scripts` 运行 `package.json` 显式列出的 Node 测试。原生驱动保护走 `pnpm test:native-guards`，依赖契约走 `pnpm test:security`，Python 测试由 CI 另行收集。`pnpm test:task-recovery` 在 `ui-checks` 作业中验证浏览器输入及受控 IPC 下的任务续做和权限回执。
+
+前端覆盖率使用 `pnpm test:coverage`，执行 Vitest 的 `ui` 项目。用 `AUDIT_COVERAGE_DIR` 为每次运行指定独立的输出目录，并记录 Git 版本。统计包含未被测试导入的前端 TypeScript 源码和 `src/experimental` 适配器，覆盖率报告可按文件核对语句、行、函数和分支。实验适配器的独立测试仅代表适配器行为。工具配置见 [vite.config.ts](../vite.config.ts)。
 
 调整对话的执行阶段或结果提示时，先用单元测试固定有重叠的状态、终态回执和旧会话回放行为，再运行 `pnpm test:ui:execution-progress` 和 `pnpm test:ui:execution-outcome`，核对受控 IPC 下的记录、提示和继续操作。
+
+### Rust 测试入口
+
+| 入口 | 执行范围 |
+| --- | --- |
+| `pnpm test:rust` | 桌面宿主的 `--lib --tests`、ONNX 库 staging，以及单独的 resident Skill 热加载。macOS 运行前核对 Cargo 声明的宿主测试目标与实际编译的测试产物。 |
+| `pnpm test:runtime:rust` | Runtime 库的全部默认单测、Runtime 会话存储集成目标、Core 的模板与 Skill、Tools 的任务提醒与特定 Skill 状态，以及 Sampler 的流终止与模型策略集成目标。 |
+| `pnpm test:memory:rust` | Memory crate 的默认库测试。离线模型资源需要通过 `pnpm test:retrieval-offline` 验证。 |
+| `pnpm test:runtime-smoke`、`pnpm test:memory-shutdown` | 通过宿主测试程序运行显式选择的真实 Runtime 场景，使用隔离配置及本机合成服务。 |
+
+用 `cargo metadata --no-deps --locked --format-version 1 --manifest-path agent/Cargo.toml` 查看 workspace 目标和 `required-features`。按功能选择 crate、目标与 feature，用 `cargo test … -- --list` 和 `cargo test … -- --ignored --list` 核对数量和运行条件。宿主启用 Runtime 的 `desktop`，发行构建另外启用 `tauri/custom-protocol`。终端 PTY、`test-support`、`loom` 及原生平台验收使用各自的入口。 [Runtime 维护说明](../agent/README.md#validation)
+
+macOS 或 Windows 在 `CARGO_NET_OFFLINE=true` 下首次构建宿主测试时，需要提前准备 ONNX Runtime。联网运行 `node scripts/setup-onnx-runtime.mjs` 校验当前平台的归档，随后将输出的归档路径设为 `ORT_ARCHIVE` 再执行宿主测试。
 
 ## 原生应用与真实模型
 

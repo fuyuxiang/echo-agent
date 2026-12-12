@@ -2,28 +2,35 @@ import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { createUiReviewServer, reviewChromium, reviewOutput } from "./ui-review-runtime.mjs";
+import { waitForVisualPolishSurface } from "./ui-review-readiness.mjs";
 
 const output = reviewOutput("/private/tmp/echo-ui-review-capture");
 const server = await createUiReviewServer();
-const browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
-const page = await browser.newPage();
+let browser;
 const evidence = [];
-let errors = [];
-page.on("pageerror", error => errors.push(error.message));
+const extensionPages = new Set(["page:技能", "page:连接器", "page:插件"]);
 try {
+  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
+  const page = await browser.newPage();
+  let errors = [];
+  page.on("pageerror", error => errors.push(error.message));
   for (const [width, height, theme] of [[1280, 800, "light"], [1024, 680, "dark"], [1920, 1080, "light"]]) {
     await page.setViewportSize({ width, height });
-    for (const spec of (process.env.UI_REVIEW_SURFACES || "home,home:unconfigured,home:loading,home:error,general,model,memory,personal-memory,security,cloud-storage,notify-channels,weixin-unconnected,personalize,data,shortcuts,usage,agent-settings,help,agent-mail,archived,capabilities,organization,meeting,conversation,automation-edit,collapsed-project,page:项目,page:自动化,page:知识库,page:技能管理,page:连接器管理,page:插件管理,modal-short,modal-long,modal-error,details:upload,details:knowledge,results:markdown,results:code,results:sheet,results:empty,results:error,trust:short,trust:long,trust:loading,trust:error,execution:running,execution:complete,execution:error,execution:empty,runtime:running,runtime:complete,runtime:error,runtime:empty").split(",")) {
+    for (const spec of (process.env.UI_REVIEW_SURFACES || "home,home:unconfigured,home:loading,home:error,general,model,memory,personal-memory,security,cloud-storage,notify-channels,weixin-unconnected,personalize,data,shortcuts,usage,agent-settings,help,agent-mail,archived,capabilities,organization,meeting,conversation,automation-edit,collapsed-project,page:项目,page:自动化,page:知识库,page:技能,page:连接器,page:插件,modal-short,modal-long,modal-error,details:upload,details:knowledge,results:markdown,results:code,results:sheet,results:empty,results:error,trust:short,trust:long,trust:loading,trust:error,execution:running,execution:complete,execution:error,execution:empty,runtime:running,runtime:complete,runtime:error,runtime:empty").split(",")) {
       errors = [];
       const [surface, variant] = spec.split(":");
       const params = new URLSearchParams({ surface, theme });
       if (variant) params.set(surface === "page" ? "label" : surface === "details" ? "detailVariant" : surface === "results" ? "resultVariant" : "state", variant);
+      const populatedExtension = extensionPages.has(spec);
+      if (populatedExtension) params.set("extensionState", "populated");
       await page.goto(`http://127.0.0.1:1439/__ui-review?${params}`, { waitUntil: "domcontentloaded", timeout: 60000 });
-      try { await page.locator("#root > *").first().waitFor({ timeout: 8000 }); }
-      catch { errors.push("Fixture did not render a visible surface"); }
+      if (populatedExtension) await waitForVisualPolishSurface(page, spec);
+      else {
+        try { await page.locator("#root > *").first().waitFor({ timeout: 8000 }); }
+        catch { errors.push("Fixture did not render a visible surface"); }
+      }
       await page.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
-      // Allow real async fixture IPC and lazy panels to finish before capturing.
-      await page.waitForTimeout(500);
+      if (!populatedExtension) await page.waitForTimeout(500);
       if (surface === "modal-error") {
         await page.getByRole("button", { name: "保存说明", exact: true }).click();
         await page.getByRole("alert").waitFor();
@@ -65,4 +72,7 @@ try {
     }
   }
   writeFileSync(join(output, process.env.UI_REVIEW_MANIFEST || "capture.json"), JSON.stringify(evidence, null, 2));
-} finally { await browser.close(); await server.close(); }
+} finally {
+  try { await browser?.close(); }
+  finally { await server.close(); }
+}

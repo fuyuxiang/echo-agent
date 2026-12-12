@@ -56,7 +56,7 @@ function imagePoint(image: HTMLImageElement, clientX: number, clientY: number) {
   return { x: (clientX - bounds.left) / bounds.width, y: (clientY - bounds.top) / bounds.height };
 }
 async function settle() {
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+  await act(async () => {});
 }
 function resize(width: number, height: number) {
   viewport = { ...viewport, width, height };
@@ -257,16 +257,18 @@ describe("图片和 Mermaid 共享预览手势", () => {
 
   it("在倍率上限和下限处停止缩放，按钮与手势保持一致", async () => {
     const { stage, image, button } = openPreview();
+    const zoomIn = button("放大图片");
+    const zoomOut = button("缩小图片");
     fireEvent.click(button("原始大小"));
-    for (let index = 0; index < 12; index++) fireEvent.click(button("放大图片"));
+    for (let index = 0; index < 12; index++) fireEvent.click(zoomIn);
     expect(scaleOf(image)).toBe(4);
-    expect(button("放大图片")).toBeDisabled();
+    expect(zoomIn).toBeDisabled();
     fireEvent.wheel(stage, { deltaY: -1000, clientX: 500, clientY: 380 });
     await settle();
     expect(scaleOf(image)).toBe(4);
-    for (let index = 0; index < 30; index++) fireEvent.click(button("缩小图片"));
+    for (let index = 0; index < 30; index++) fireEvent.click(zoomOut);
     expect(scaleOf(image)).toBe(0.02);
-    expect(button("缩小图片")).toBeDisabled();
+    expect(zoomOut).toBeDisabled();
     fireEvent.wheel(stage, { deltaY: 1000, clientX: 500, clientY: 380 });
     await settle();
     expect(scaleOf(image)).toBe(0.02);
@@ -401,6 +403,8 @@ describe("图片和 Mermaid 共享预览手势", () => {
   });
 
   it("拖拽不会误关闭预览，随后单独点击遮罩仍能关闭", async () => {
+    // Mouse-up and its synthetic click occur in the same gesture.
+    vi.spyOn(Date, "now").mockReturnValue(1_000);
     const { stage, dialog, button } = openPreview();
     fireEvent.click(button("原始大小"));
     const overlay = dialog.parentElement!;

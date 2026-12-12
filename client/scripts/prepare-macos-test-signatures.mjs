@@ -5,12 +5,15 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
-export function ownedTestExecutables(messages, workspace, targetDirectory) {
+export function ownedTestExecutables(messages, workspace, targetDirectory, expectedTargets) {
   const inside = (root, file) => {
     const rel = relative(root, file);
     return rel !== '' && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
   };
   const paths = new Set();
+  const targetKey = target => JSON.stringify([target.name, target.src_path]);
+  const expected = expectedTargets && new Map(expectedTargets.map(target => [targetKey(target), target.name]));
+  const discovered = new Set();
   for (const message of messages) {
     if (message.reason !== 'compiler-artifact' || !message.executable) continue;
     // Cargo also emits the ordinary application needed by integration tests.
@@ -36,10 +39,18 @@ export function ownedTestExecutables(messages, workspace, targetDirectory) {
       && harnessDirectory && Boolean(testHash);
     assert(message.target.kind?.some(kind => ['lib', 'rlib', 'staticlib', 'cdylib', 'test'].includes(kind)) || binaryTest,
       `Refuse application binary: ${JSON.stringify({ name: message.target.name, kind: message.target.kind, src: message.target.src_path, executable: message.executable })}`);
+    if (expected) {
+      const key = targetKey(message.target);
+      assert(expected.has(key), `Unexpected Cargo test target: ${message.target.name}`);
+      discovered.add(key);
+    }
     paths.add(message.executable);
   }
-  // Library + main harness + 15 integration harnesses, including session_continuation.
-  assert(paths.size > 0 && paths.size <= 17, `Unexpected test artifact count: ${paths.size}`);
+  if (expected) {
+    const missing = [...expected].filter(([key]) => !discovered.has(key)).map(([, name]) => name);
+    assert(missing.length === 0, `Missing Cargo test target(s): ${missing.join(', ')}`);
+  }
+  assert(paths.size > 0, 'Cargo emitted no test executables');
   return [...paths];
 }
 
@@ -48,7 +59,17 @@ export function compileDesktopTestHarnesses(env = process.env) {
   const metadata = spawnSync('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1',
     '--manifest-path', 'src-tauri/Cargo.toml'], { env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   assert.equal(metadata.status, 0, metadata.stderr || 'Cargo metadata failed');
-  const targetPath = JSON.parse(metadata.stdout).target_directory;
+  const { packages, target_directory: targetPath } = JSON.parse(metadata.stdout);
+  const host = packages.find(pkg => pkg.manifest_path === resolve(workspace, 'Cargo.toml'));
+  assert(host, 'Desktop package absent from Cargo metadata');
+  const defaultFeatures = new Set(host.features.default ? ['default'] : []);
+  for (const feature of defaultFeatures) {
+    for (const dependency of host.features[feature] ?? []) defaultFeatures.add(dependency);
+  }
+  const expected = host.targets.filter(target => target.test
+    && target.kind.some(kind => ['lib', 'rlib', 'staticlib', 'cdylib', 'bin', 'test'].includes(kind))
+    && (target['required-features'] ?? []).every(feature => defaultFeatures.has(feature)));
+  assert(expected.some(target => target.name === 'echoagent_lib'), 'Missing desktop library test target');
   const build = spawnSync('cargo', ['test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml',
     '--lib', '--tests', '-j', '2', '--no-run', '--message-format=json'],
   // Keep artifact JSON private to this parser while showing compilation and
@@ -70,7 +91,7 @@ export function compileDesktopTestHarnesses(env = process.env) {
   // A fresh checkout has no target directory until Cargo creates it.
   const target = realpathSync(targetPath);
   const messages = build.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
-  return ownedTestExecutables(messages, workspace, target);
+  return ownedTestExecutables(messages, workspace, target, expected);
 }
 
 export function prepareMacosTestSignatures(env = process.env) {

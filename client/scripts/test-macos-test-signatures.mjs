@@ -31,10 +31,14 @@ for (const [name, change] of [
   ['neighbor directory prefix', { executable: '/repo/src-tauri/target-other/bin/test' }],
 ]) test(`rejects ${name}`, () => assert.throws(() => select([{ ...base, ...change }])));
 test('does not treat absent build results as ready for signing', () => assert.throws(() => select([])));
-test('accepts the continuation integration harness within the bounded artifact count', () => {
-  const artifacts=Array.from({length:17},(_,i)=>({...base,executable:`${base.executable}-${i}`}));
-  assert.equal(select(artifacts).length,17);
-  assert.throws(()=>select([...artifacts,{...base,executable:`${base.executable}-extra`}]));
+test('requires the integration test targets declared by Cargo even when another harness exists', () => {
+  const library = { ...base, target: { ...base.target, name: 'echoagent_lib' } };
+  const integration = { ...base, executable: '/repo/src-tauri/target/debug/deps/session_continuation-abc',
+    target: { name: 'session_continuation', src_path: '/repo/src-tauri/tests/session_continuation.rs', kind: ['test'] } };
+  const expected = [library.target, integration.target];
+  const selectDesktop = values => ownedTestExecutables(values, '/repo/src-tauri', '/repo/src-tauri/target', expected);
+  assert.throws(() => selectDesktop([library]), /Missing Cargo test target.*session_continuation/);
+  assert.deepEqual(selectDesktop([library, integration, integration]), [library.executable, integration.executable]);
 });
 
 test('accepts Cargo main.rs test harness in deps, while refusing ordinary application path', () => {

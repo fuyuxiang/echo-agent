@@ -47,6 +47,15 @@ it("keeps the cache until shutdown completes and makes repeated shutdown idempot
   expect(server.closedTimes).toBe(1);
 });
 
+it("starts acceptance pages without Vite file watching or reloads", async () => {
+  const server = await start();
+  try {
+    expect(server.config.server).toMatchObject({ watch: null, hmr: false });
+  } finally {
+    await server.close();
+  }
+});
+
 for (const stage of ["create", "optimize", "listen"]) {
   it(`reclaims partial caches when ${stage} fails`, async () => {
     fail[stage] = true;

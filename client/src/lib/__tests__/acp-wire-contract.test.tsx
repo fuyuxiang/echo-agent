@@ -1,12 +1,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { subscribeAgentEvents } from "../agent-client";
 import { useSessionStore } from "@/stores/session-store";
+import { usePermissionStore } from "@/stores/permission-store";
 import { MessageItem } from "@/components/MessageItem";
+import { PermissionInlineCard } from "@/components/PermissionDialog";
 import { ThemeProvider } from "@/components/ThemeProvider";
-import type { AcpSessionUpdate } from "../types";
+import type { AcpSessionUpdate, PermissionRequest } from "../types";
 import fixture from "./fixtures/acp-wire.json";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -16,7 +18,35 @@ beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
   useSessionStore.setState(useSessionStore.getInitialState());
+  usePermissionStore.getState().clearAll();
   vi.mocked(invoke).mockResolvedValue({ permissions: [], questions: [], folderTrustRequests: [], planApprovals: [] });
+});
+
+it("Rust 序列化的权限请求经真实审批卡把选项回传给对应的原生请求", async () => {
+  let deliver!: (payload: PermissionRequest) => void;
+  vi.mocked(listen).mockImplementation(async (event, handler) => {
+    expect(event).toBe("agent://permission");
+    deliver = payload => handler({ event, id: 1, payload } as Parameters<typeof handler>[0]);
+    return () => {};
+  });
+  const options = fixture.permission.options.map<PermissionRequest["options"][number]>(({ kind, ...option }) => {
+    if (kind !== "allow" && kind !== "deny") throw new Error(`Unexpected wire permission option ${kind}`);
+    return { ...option, kind };
+  });
+  const request = { ...fixture.permission, options } satisfies PermissionRequest;
+  vi.mocked(invoke).mockResolvedValue(true);
+  const stop = await subscribeAgentEvents({ onPermission: usePermissionStore.getState().request });
+  try {
+    deliver({ ...request, requestId: "unrelated", sessionId: "other-session" });
+    deliver(request);
+    render(<PermissionInlineCard sessionId={request.sessionId} />);
+    fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "允许一次" })).not.toBeInTheDocument());
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("agent_resolve_permission", {
+      requestId: "wire-permission", optionId: "allow-wire", cancelled: false,
+    });
+    expect(usePermissionStore.getState().queues["other-session"]).toMatchObject([{ requestId: "unrelated" }]);
+  } finally { stop(); }
 });
 
 it("由 Rust ACP 与 Tauri 序列化校验的事件经过真实客户端、Store 和消息 UI", async () => {

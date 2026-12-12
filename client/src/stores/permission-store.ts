@@ -121,11 +121,3 @@ export const selectPermissionForSession =
     if (!sessionId) return null;
     return s.queues[sessionId]?.[0] ?? null;
   };
-
-/** Legacy: head of all queues (used nowhere after migration to inline). */
-export const selectPermissionHead = (s: PermissionState): PermissionRequest | null => {
-  for (const sid of Object.keys(s.queues)) {
-    if (s.queues[sid].length > 0) return s.queues[sid][0];
-  }
-  return null;
-};

@@ -5,7 +5,7 @@ vi.mock("../tauri-kb-reader", async original => ({
   ...await original<object>(), isTauriAvailable: () => true,
 }));
 import { invoke } from "@tauri-apps/api/core";
-import { agentDeleteSession, agentLoadSession, agentRecoverSession, agentReloadSession, agentSessionLoadInFlight } from "../agent-client";
+import { agentDeleteSession, agentInit, agentLoadSession, agentRecoverSession, agentReloadSession, agentSessionLoadInFlight } from "../agent-client";
 import { restoreKnowledgeTraces } from "../knowledge-traces-client";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -56,6 +56,28 @@ it("恢复加入正在进行的普通加载时仍能接收本轮活动身份", a
   await expect(load).resolves.toBe("model-a");
   await expect(recovery).resolves.toMatchObject({ modelId: "model-a", activePromptId: "running-turn" });
   expect(nativeLoads()).toHaveLength(1);
+});
+
+it("引擎重启后重新加载同一会话，旧回执无法返回旧模型或活动回合", async () => {
+  const sessionId = "restart-during-replay";
+  const cwd = "/workspace";
+  let finish!: (value: { modelId: string; activePromptId: string }) => void;
+  let attempts = 0;
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command !== "agent_recover_session") return null;
+    if (++attempts === 1) return new Promise(resolve => { finish = resolve as typeof finish; });
+    return { modelId: "new-model", activePromptId: "current-turn" };
+  });
+
+  const previous = agentLoadSession(sessionId, cwd).catch(error => error);
+  await vi.waitFor(() => expect(nativeLoads()).toHaveLength(1));
+  await agentInit();
+  const current = agentRecoverSession(sessionId, cwd);
+  finish({ modelId: "old-model", activePromptId: "retired-turn" });
+
+  expect(await current).toEqual({ modelId: "new-model", activePromptId: "current-turn" });
+  expect(await previous).toMatchObject({ message: expect.stringContaining("引擎") });
+  expect(nativeLoads()).toHaveLength(2);
 });
 
 it("历史引用读取期间重开会话会读取当前模型，引用继续使用同一请求", async () => {

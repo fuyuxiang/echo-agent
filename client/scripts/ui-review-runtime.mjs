@@ -56,7 +56,9 @@ export async function createUiReviewServer(port = 1439, {
     // Review pages navigate rapidly and deliberately abort some entry scripts.
     // Only transform requested modules: speculative warmups can outlive the
     // browser and leave Vite 5 waiting indefinitely during server.close().
-    server: { host: "127.0.0.1", port, strictPort: true, preTransformRequests: false,
+    // An acceptance run owns its page state. Workspace edits and other test
+    // runs must not reload the page while an assertion is in progress.
+    server: { host: "127.0.0.1", port, strictPort: true, preTransformRequests: false, watch: null, hmr: false,
       ...(original ? { fs: { allow: [original.root, original.directory] } } : {}),
     },
     plugins: [...(original ? [original.plugin] : []), { name: "isolated-ui-review", configureServer(server) {

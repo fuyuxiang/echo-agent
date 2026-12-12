@@ -110,12 +110,33 @@ export interface InitResult {
   logDir: string;
 }
 
+let runtimeGeneration = 0;
+
+/** Capture the Runtime that owns an action before any asynchronous preparation. */
+export function captureAgentRuntime(): () => boolean {
+  const generation = runtimeGeneration;
+  return () => generation === runtimeGeneration;
+}
+
+function requireRuntimeGeneration(generation: number) {
+  if (generation !== runtimeGeneration) throw new Error("AI 引擎已更换，请恢复会话后重试");
+}
+
+/** Retire acknowledgements and replay ownership held by the previous Runtime. */
+export function invalidateAgentRuntime() {
+  runtimeGeneration += 1;
+  invalidateAgentKnowledgeSourceSync();
+  const interrupted = [...sessionLoads.keys()];
+  sessionLoads.clear();
+  for (const id of interrupted) useSessionStore.getState().finishHistoryReplay(id, false);
+}
+
 /**
  * Initialize the in-process EchoAgent agent. If `cwd` is omitted the backend
  * uses EchoAgent's dedicated default working directory.
  */
 export async function agentInit(cwd?: string): Promise<InitResult> {
-  invalidateAgentKnowledgeSourceSync();
+  invalidateAgentRuntime();
   return invoke<InitResult>("agent_init", { cwd: cwd ?? null });
 }
 
@@ -237,8 +258,11 @@ function attachSession(sessionId: string, cwd: string): SessionLoad {
   // Register ownership before touching stores or invoking native replay. Any
   // reentrant navigation then joins the same projection and request.
   let successful = false;
+  const generation = runtimeGeneration;
   const attachment = Promise.resolve().then(async () => {
-    const result = await loadSessionHistory(sessionId, cwd);
+    requireRuntimeGeneration(generation);
+    const result = await loadSessionHistory(sessionId, cwd, generation);
+    requireRuntimeGeneration(generation);
     successful = true;
     return result;
   }).finally(() => {
@@ -261,6 +285,7 @@ function attachSession(sessionId: string, cwd: string): SessionLoad {
 /** Rewind invalidates the projection. An older replay must finish before the
  * cache is discarded, otherwise joining its promise would leave an empty chat. */
 export async function agentReloadSession(sessionId: string, cwd: string): Promise<string | null> {
+  const generation = runtimeGeneration;
   for (let pending = sessionLoads.get(sessionId); pending; pending = sessionLoads.get(sessionId)) {
     if (pending.cwd !== cwd) throw new Error("会话正在加载，请使用该会话绑定的工作目录重试");
     try {
@@ -268,13 +293,14 @@ export async function agentReloadSession(sessionId: string, cwd: string): Promis
     } catch {
       // A failed old snapshot does not prevent reading the rewritten history.
     }
+    requireRuntimeGeneration(generation);
   }
   invalidateKnowledgeTraceLoad(sessionId);
   useSessionStore.getState().dropSessionCache(sessionId);
   return agentLoadSession(sessionId, cwd);
 }
 
-async function loadSessionHistory(sessionId: string, cwd: string): Promise<SessionAttachment> {
+async function loadSessionHistory(sessionId: string, cwd: string, generation: number): Promise<SessionAttachment> {
   useSessionStore.getState().beginHistoryReplay(sessionId);
   const transcript = useSessionStore.getState().transcripts[sessionId];
   const cursor = transcript?.incompleteReplay || transcript?.pendingSendNowPromptId ? undefined : transcript?.completionCursor;
@@ -286,7 +312,13 @@ async function loadSessionHistory(sessionId: string, cwd: string): Promise<Sessi
   invalidateAgentKnowledgeSourceSync(sessionId);
   // Share the full attachment across callers. Recovery can join an ordinary
   // load after IPC dispatch and still needs the resident turn identity.
-  const result = await invoke<SessionAttachment>("agent_recover_session", { sessionId, cwd, ...(cursor ? { cursor } : {}) });
+  const recover = async (replayCursor?: string) => {
+    requireRuntimeGeneration(generation);
+    const result = await invoke<SessionAttachment>("agent_recover_session", { sessionId, cwd, ...(replayCursor ? { cursor: replayCursor } : {}) });
+    requireRuntimeGeneration(generation);
+    return result;
+  };
+  const result = await recover(cursor);
   if (cursor && result.cursorRejected) {
     // A rewind or missing record can invalidate an otherwise complete cache.
     // Rebuild the projection only if no new local turn claimed it meanwhile.
@@ -295,7 +327,7 @@ async function loadSessionHistory(sessionId: string, cwd: string): Promise<Sessi
     if (!latest?.control && !latest?.pendingSendNowPromptId && (!live || live.replayed)) {
       useSessionStore.getState().dropSessionCache(sessionId, { preservePlanInteractions: true });
       useSubagentStore.getState().clearSession(sessionId);
-      return invoke<SessionAttachment>("agent_recover_session", { sessionId, cwd });
+      return recover();
     }
   }
   return result;
@@ -468,11 +500,13 @@ export async function agentSetKnowledgeSources(
   sources: KnowledgeSource[],
   organizationScopeIds: string[] = [],
 ): Promise<AgentKnowledgeSourcesResult> {
+  const generation = runtimeGeneration;
   const personal = sources.includes("personal");
   const organization = sources.includes("organization");
   const configurationKey = knowledgeConfigurationKey(sources, organizationScopeIds);
   const expectedGeneration = useOrgSessionStore.getState().session?.accountGeneration;
-  const requireCurrentOrganization = () => {
+  const requireCurrentBoundary = () => {
+    requireRuntimeGeneration(generation);
     if (configurationKey !== knowledgeConfigurationKey(sources, organizationScopeIds)) {
       throw new Error("组织账号或权限已改变，请重新选择知识来源后重试");
     }
@@ -480,7 +514,7 @@ export async function agentSetKnowledgeSources(
   const organizationError = organization
     ? await organizationSelectionError(sessionId, organizationScopeIds)
     : undefined;
-  requireCurrentOrganization();
+  requireCurrentBoundary();
   if (organizationError) {
     invalidateAgentKnowledgeSourceSync(sessionId);
     throw new Error(`组织知识库不可用：${organizationError}`);
@@ -495,7 +529,7 @@ export async function agentSetKnowledgeSources(
     organizationScopeIds: organization ? organizationScopeIds : [],
     ...(organization && { expectedGeneration }),
   });
-  requireCurrentOrganization();
+  requireCurrentBoundary();
   const mismatches = [
     result.personalSelected !== personal ? "个人知识选择状态" : null,
     result.organizationSelected !== organization ? "组织知识选择状态" : null,
@@ -516,6 +550,7 @@ async function synchronizeKnowledgeSources(
   sessionId: string,
   promptId?: string,
 ): Promise<KnowledgeSource[]> {
+  const generation = runtimeGeneration;
   const store = useKnowledgeStore.getState();
   const sources = store.bindSessionSources(sessionId);
   const organizationScopeIds = organizationScopeIdsForSession(sessionId);
@@ -523,6 +558,7 @@ async function synchronizeKnowledgeSources(
   const organizationPrerequisiteError = sources.includes("organization")
     ? await organizationSelectionError(sessionId, organizationScopeIds)
     : undefined;
+  requireRuntimeGeneration(generation);
   let result = !organizationPrerequisiteError && appliedKnowledgeSources.get(sessionId)?.key === key
     ? appliedKnowledgeSources.get(sessionId)?.result
     : undefined;
@@ -535,6 +571,7 @@ async function synchronizeKnowledgeSources(
       console.warn("[EchoAgent] Knowledge source synchronization failed:", error);
     }
   }
+  requireRuntimeGeneration(generation);
   const unavailableLabels = [
     sources.includes("personal") && !result?.personalAttached ? "个人知识库" : null,
     sources.includes("organization") && !result?.organizationAttached ? "组织知识库" : null,
@@ -583,8 +620,11 @@ async function synchronizeKnowledgeSources(
 /** Validate all selected Runtime knowledge integrations before a destructive
  * conversation replacement. The subsequent send reuses this acknowledgement. */
 export async function agentPrepareSend(sessionId: string, cwd: string): Promise<void> {
+  const generation = runtimeGeneration;
   await synchronizeKnowledgeSources(sessionId);
+  requireRuntimeGeneration(generation);
   const workspace = await agentSessionWorkspaceStatus(sessionId, cwd);
+  requireRuntimeGeneration(generation);
   if (workspace?.status !== "ready" || workspace.loaded !== true) {
     throw new Error(workspace?.message || "请先恢复本任务的工作目录并重新加载会话，原回复已保留");
   }
@@ -645,6 +685,7 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
   options?: AgentTurnOptions;
   sendNow: boolean;
 }): Promise<void> {
+  const generation = runtimeGeneration;
   const key = promptId ? `${sessionId}\0${promptId}` : undefined;
   const submission: { phase: "preparing" | "posted" | "withdrawn" } = { phase: "preparing" };
   if (key && pendingPromptSubmissions.has(key)) throw new Error("该消息正在处理，请等待当前发送结束");
@@ -654,6 +695,7 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
     const assertKnowledgeBoundary = guardKnowledgeSend(sessionId, promptId);
     const privateLookup = await isPrivateMemoryLookup(displayText);
     if (withdrawn()) return;
+    requireRuntimeGeneration(generation);
     if (!privateLookup) assertKnowledgeBoundary();
     let promptText = text;
     if (privateLookup) {
@@ -661,12 +703,15 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
     } else {
       await synchronizeKnowledgeSources(sessionId, promptId);
       if (withdrawn()) return;
+      requireRuntimeGeneration(generation);
       assertKnowledgeBoundary();
       ({ promptText } = await preparePromptWithPersonalKnowledge(sessionId, text, displayText, promptId));
       if (withdrawn()) return;
+      requireRuntimeGeneration(generation);
       assertKnowledgeBoundary();
       await persistKnowledgeTrace(sessionId, promptId);
       if (withdrawn()) return;
+      requireRuntimeGeneration(generation);
       assertKnowledgeBoundary();
     }
     submission.phase = "posted";
@@ -725,7 +770,7 @@ export async function agentCancel(
 
 /** Cleanly shut down the agent so `agentInit` can be called again to restart. */
 export async function agentShutdown(): Promise<void> {
-  invalidateAgentKnowledgeSourceSync();
+  invalidateAgentRuntime();
   await invoke<void>("agent_shutdown");
 }
 

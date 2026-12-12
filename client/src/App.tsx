@@ -63,6 +63,8 @@ import { usePendingExpertStore } from "./stores/pending-expert-store";
 
 import {
   agentInit,
+  captureAgentRuntime,
+  invalidateAgentRuntime,
   agentNewSession,
   agentSessionInfo,
   type PermissionMode,
@@ -1299,6 +1301,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             // Invalidate this subscription and any startup or model work
             // already waiting for a receipt from the retired Runtime.
             subscription.abort();
+            invalidateAgentRuntime();
+            setSessionRestore(null);
             modelCatalogGenerationRef.current += 1;
             setModelCatalogLoading(false);
             console.error('[EchoAgent] Agent thread died:', reason);
@@ -1624,6 +1628,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       listen<DesktopExitFailure>("desktop://exit-failed", ({ payload }) => exit.fail(payload)),
       listen("desktop://runtime-restart-required", () => {
         if (!disposed) {
+          invalidateAgentRuntime();
+          setSessionRestore(null);
           runtimeRecoveryRequested.current = true;
           authReadyRef.current = false;
           sessionStore.getState().failAllStreaming("error", "更新未完成，本地 Agent 正在恢复，请稍候重试。");
@@ -1950,6 +1956,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     }
     if (!ensureQuotaAllowsSend()) return false;
     if (preparingProjectTurns.current.has(sessionId)) return false;
+    const isCurrentRuntime = captureAgentRuntime();
     const queuePromptId = queueItemId ? createAgentPromptId() : undefined;
     let sendText = text;
     let sendAttachments = attachments;
@@ -1974,7 +1981,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const candidate = prepareExistingProjectTurn(sessionId, promptTextOverride ?? sendText);
       const prepared = candidate instanceof Promise ? await candidate : candidate;
       const current = sessionStore.getState();
-      if (current.sessionId !== sessionId || current.streaming || hasPendingQuestionForSession(sessionId)
+      if (!isCurrentRuntime() || current.sessionId !== sessionId || current.streaming || hasPendingQuestionForSession(sessionId)
         || useContinuationStore.getState().pending[sessionId]) {
         retry();
         return false;
@@ -1995,6 +2002,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       else retry();
       return accepted;
     } catch (error) {
+      if (!isCurrentRuntime()) {
+        retry();
+        return false;
+      }
       if (queuedDocument && queuePromptId) {
         const detail = friendlyError(error);
         useMessageQueueStore.getState().holdSending(sessionId, queuePromptId, false, detail);
@@ -2056,6 +2067,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     if (request.kind !== "edit") {
       return beginAgentTurn({ sessionId, promptText, displayText, attachments, allowBackgroundSession: true });
     }
+    const isCurrentRuntime = captureAgentRuntime();
     const queue = useMessageQueueStore.getState();
     const promptId = createAgentPromptId();
     const claimed = queue.claimById(sessionId, request.recoveryQueueItemId, promptId, "paused");
@@ -2070,7 +2082,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         ? documentEditPrompt(await refreshDocumentEdit(claimed.documentEdit), claimed.text)
         : claimed.text;
       const prepared = await prepareExistingProjectTurn(sessionId, body);
-      if (blocked(true)) {
+      if (!isCurrentRuntime() || blocked(true)) {
         queue.holdSending(sessionId, promptId, false);
         return false;
       }

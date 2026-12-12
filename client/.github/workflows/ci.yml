@@ -238,6 +238,8 @@ jobs:
             command: pnpm test:ui:select
           - suite: capability-catalog
             command: pnpm test:ui:capability-catalog
+          - suite: task-recovery
+            command: pnpm test:task-recovery
           - suite: themes
             command: pnpm test:ui:theme-states
           - suite: theme-lifecycle

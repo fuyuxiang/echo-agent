@@ -31,6 +31,7 @@ test("visual sampling waits for real lazy pages and populated IPC lists", { time
     const scenarios = [
       { label: "技能", theme: "light", module: "experts-panel/index", command: "skills_list", content: ".sk-inst-row" },
       { label: "连接器", theme: "dark", module: "experts-panel/index", command: "mcp_list", content: ".mcp-item" },
+      { label: "插件", theme: "light", module: "PluginsPanel", command: "plugins_list", content: ".plugins-panel__item" },
     ];
     for (const scenario of scenarios) await t.test(scenario.label, async () => {
       const page = await browser.newPage({ viewport: { width: 1024, height: 680 }, colorScheme: scenario.theme });

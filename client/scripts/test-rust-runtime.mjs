@@ -1,4 +1,4 @@
-// Include tests owned by the embedded Runtime, Tools and Sampler crates.
+// Include tests owned by the embedded Runtime, Core, Tools and Sampler crates.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdtempSync, realpathSync } from 'node:fs';
@@ -76,7 +76,16 @@ assert(listed.stdout.includes(interruptedRequest), 'Refuse zero-test success or 
 const ignored = spawnSync(program, ['--ignored', '--list'], discoveryOptions);
 assert.equal(ignored.status, 0, ignored.error?.message || ignored.stderr);
 assert(!ignored.stdout.includes(interruptedRequest), 'The interrupted-request regression must execute, not remain ignored');
-const testNames = output => output.split('\n').filter(line => line.endsWith(': test')).map(line => line.slice(0, -6));
+const testNames = output => output.split(/\r?\n/).filter(line => line.endsWith(': test')).map(line => line.slice(0, -6));
+
+function listTests(program, filters, options) {
+  const command = { ...options, encoding: 'utf8' };
+  const all = spawnSync(program, [...filters, '--list'], command);
+  const ignored = spawnSync(program, [...filters, '--list', '--ignored'], command);
+  for (const listing of [all, ignored]) assert.equal(listing.status, 0, listing.error?.message || listing.stderr);
+  const ignoredNames = new Set(testNames(ignored.stdout));
+  return { active: new Set(testNames(all.stdout).filter(name => !ignoredNames.has(name))), ignored: ignoredNames.size };
+}
 const allTests = new Set(testNames(listed.stdout));
 const ignoredTests = new Set(testNames(ignored.stdout));
 const actorFilter = 'session::acp_session::';
@@ -119,22 +128,20 @@ const coreWorkspace = realpathSync(join(root, 'agent/crates/echo-agent-core'));
 const coreProgram = buildHarness('echo-agent-core', coreWorkspace);
 const templateFilter = 'prompt::template::tests::';
 const coreOptions = { cwd: coreWorkspace, env: groupEnvironment('prompt-templates') };
-const templates = spawnSync(coreProgram, [templateFilter, '--list'], { ...coreOptions, encoding: 'utf8' });
-assert.equal(templates.status, 0, templates.error?.message || templates.stderr);
+const templates = listTests(coreProgram, [templateFilter], coreOptions);
 for (const name of ['test_encrypted_templates_not_stale', 'test_base_template_renders',
     'test_apply_patch_template_renders', 'test_subagent_template_deterministic_across_renders']) {
-  assert(templates.stdout.includes(`${templateFilter}${name}: test`), `Missing real prompt template test: ${name}`);
+  assert(templates.active.has(`${templateFilter}${name}`), `Missing active prompt template test: ${name}`);
 }
 const coreStatus = await runNativeTestProcess(coreProgram, [templateFilter, '--test-threads=2'], coreOptions);
 if (coreStatus !== 0) status = coreStatus;
 const skillPromptFilter = 'prompt::skills::tests::';
-const skillPromptTests = spawnSync(coreProgram, [skillPromptFilter, '--list'], coreOptions);
-assert.equal(skillPromptTests.status, 0, skillPromptTests.stderr);
+const skillPromptTests = listTests(coreProgram, [skillPromptFilter], coreOptions);
 for (const name of [
   'disabled_bundled_skill_is_not_loaded_by_an_expert',
   'preloaded_skill_reconciliation_preserves_session_instructions_and_migrates_legacy',
 ]) {
-  assert(skillPromptTests.stdout.includes(`${skillPromptFilter}${name}: test`), `Missing expert skill prompt regression: ${name}`);
+  assert(skillPromptTests.active.has(`${skillPromptFilter}${name}`), `Missing active expert skill prompt regression: ${name}`);
 }
 const skillPromptStatus = await runNativeTestProcess(coreProgram, [skillPromptFilter, '--test-threads=1'], coreOptions);
 if (skillPromptStatus !== 0) status = skillPromptStatus;
@@ -143,35 +150,38 @@ const toolsProgram = buildHarness('echo-agent-tools', toolsWorkspace);
 const reminderFilter = 'reminders::task_completion::tests::';
 const toolsEnv = groupEnvironment('tool-reminders');
 const toolsOptions = { cwd: toolsWorkspace, env: toolsEnv };
-const reminderTests = spawnSync(toolsProgram, [reminderFilter, '--list'], { ...toolsOptions, encoding: 'utf8' });
-const ignoredReminders = spawnSync(toolsProgram, [reminderFilter, '--ignored', '--list'], { ...toolsOptions, encoding: 'utf8' });
-assert.equal(reminderTests.status, 0, reminderTests.error?.message || reminderTests.stderr);
-assert.equal(ignoredReminders.status, 0, ignoredReminders.error?.message || ignoredReminders.stderr);
+const reminderTests = listTests(toolsProgram, [reminderFilter], toolsOptions);
 for (const name of ['format_bash_completion_pointer_form_is_small', 'format_between_turn_bash_completions_uses_pointer',
   'format_bash_completion_reconciles_existing_work_with_latest_state']) {
-  const test = `${reminderFilter}${name}: test`;
-  assert(reminderTests.stdout.includes(test), `Missing tool reminder regression: ${name}`);
-  assert(!ignoredReminders.stdout.includes(test), `Tool reminder regression must execute: ${name}`);
+  assert(reminderTests.active.has(`${reminderFilter}${name}`), `Missing active tool reminder regression: ${name}`);
 }
-console.log(`Running tool reminder contracts: ${testNames(reminderTests.stdout).length} discovered`);
+console.log(`Running tool reminder contracts: ${reminderTests.active.size} active, ${reminderTests.ignored} ignored`);
 const toolsStatus = await runNativeTestProcess(toolsProgram, [reminderFilter, '--test-threads=2'], toolsOptions);
 if (toolsStatus !== 0) status = toolsStatus;
 const skillTrackerTest = 'types::skill_discovery_tracker::tests::update_startup_baseline_reconciles_enablement_for_a_discovered_copy';
-const skillTrackerList = spawnSync(toolsProgram, [skillTrackerTest, '--list'], toolsOptions);
-assert.equal(skillTrackerList.status, 0, skillTrackerList.stderr);
-assert(skillTrackerList.stdout.includes(`${skillTrackerTest}: test`));
+const skillTracker = listTests(toolsProgram, ['--exact', skillTrackerTest], toolsOptions);
+assert(skillTracker.active.has(skillTrackerTest), `Missing active Skill discovery regression: ${skillTrackerTest}`);
 const skillTrackerStatus = await runNativeTestProcess(toolsProgram, ['--exact', skillTrackerTest], toolsOptions);
 if (skillTrackerStatus !== 0) status = skillTrackerStatus;
-const samplerWorkspace = realpathSync(join(root, 'agent/crates/echo-agent-sampler'));
-for (const [target, description] of [
-  ['chat_stream_termination', 'Chat Completions, Messages and Responses stream contracts'],
-  ['model_dispatch_policy', 'live model dispatch policy'],
+for (const [packageName, directory, target, criticalTests] of [
+  ['echo-agent-runtime', workspace, 'test_echo_agent_session_update', [
+    'test_echo_agent_session_notification_storage_roundtrip', 'test_turn_completed_round_trips_through_storage',
+  ]],
+  ['echo-agent-sampler', realpathSync(join(root, 'agent/crates/echo-agent-sampler')), 'chat_stream_termination', [
+    'guard_partial_text_never_retries_or_completes', 'messages_truncation_after_visible_output_fails_without_retry',
+    'responses_truncation_after_a_tool_call_fails_without_dispatchable_output',
+    'cancellation_stops_a_model_request_waiting_for_headers',
+  ]],
+  ['echo-agent-sampler', realpathSync(join(root, 'agent/crates/echo-agent-sampler')), 'model_dispatch_policy', [
+    'current_policy_guards_the_wire_model_for_each_backend_and_attempt',
+  ]],
 ]) {
-  const program = buildHarness('echo-agent-sampler', samplerWorkspace, target);
-  console.log(`Running ${description}`);
-  const result = await runNativeTestProcess(program, ['--test-threads=1'], {
-    cwd: samplerWorkspace, env: groupEnvironment(target),
-  });
+  const program = buildHarness(packageName, directory, target);
+  const options = { cwd: directory, env: groupEnvironment(target) };
+  const tests = listTests(program, [], options);
+  for (const name of criticalTests) assert(tests.active.has(name), `Missing active ${target} test: ${name}`);
+  console.log(`Running ${target}: ${tests.active.size} active, ${tests.ignored} ignored`);
+  const result = await runNativeTestProcess(program, ['--test-threads=1'], options);
   if (result !== 0) status = result;
 }
 process.exitCode = status;

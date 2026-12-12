@@ -255,7 +255,9 @@ esac`);
     const result = spawnSync("bash", args, {
       cwd: root, env: { ...env, ...extraEnv }, encoding: "utf8", timeout: 30_000,
     });
-    if (result.error) throw result.error;
+    if (result.error) {
+      throw new Error([result.error.message, result.stdout, result.stderr].filter(Boolean).join("\n"), { cause: result.error });
+    }
     return result;
   };
   return { root, bin, scripts, run, commands: () => fs.readFileSync(env.ECHO_TEST_PACKAGE_COMMANDS, "utf8").trim().split("\n").filter(line => line.startsWith("tauri ")) };

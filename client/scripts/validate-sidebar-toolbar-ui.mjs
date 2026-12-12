@@ -362,7 +362,13 @@ try {
       const overlap = geometry.sidebar.right - bounds.x;
       assert.ok(overlap >= 40 && overlap <= 48, `${name}: filter menu should overlap only the sidebar edge`);
       const triggerBounds = await filter.boundingBox();
-      assert.ok(Math.abs(bounds.y - (triggerBounds.y + triggerBounds.height + 4)) <= 1, `${name}: filter menu should sit below its trigger`);
+      const belowTrigger = triggerBounds.y + triggerBounds.height + 4;
+      if (belowTrigger + bounds.height <= height - 8) {
+        assert.ok(Math.abs(bounds.y - belowTrigger) <= 1, `${name}: filter menu should sit below its trigger when it fits`);
+      } else {
+        assert.ok(Math.abs(bounds.y + bounds.height - (height - 8)) <= 1,
+          `${name}: a tall side menu should move up only far enough to clear the bottom viewport margin`);
+      }
       assert.ok(await menu.getByRole("menuitemradio").first().evaluate(element => element === document.activeElement), `${name}: filter keyboard entry`);
       if (width === 1280 && theme === "light" && platform === "mac") {
         await filter.click({ trial: true });

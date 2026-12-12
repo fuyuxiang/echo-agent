@@ -3225,6 +3225,18 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(serde_json::json!(emitted), fixture["updates"]);
+        let mut permission = permission_request(
+            "wire-permission",
+            vec![
+                permission_option("allow-wire", "allow"),
+                permission_option("deny-wire", "deny"),
+            ],
+        );
+        permission.raw_input = Some(serde_json::json!({"path":"/工作区/待审批 文件.md"}));
+        assert_eq!(
+            serde_json::to_value(permission).unwrap(),
+            fixture["permission"]
+        );
         for (name, raw) in [
             (
                 "complete",

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { agentCancel, agentSend, agentSendNow, invalidateAgentKnowledgeSourceSync } from "../agent-client";
+import { agentCancel, agentInit, agentSend, agentSendNow, agentSetKnowledgeSources, invalidateAgentKnowledgeSourceSync } from "../agent-client";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
 import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 import type { OrgSession } from "../org-client";
@@ -102,6 +102,34 @@ it("暂停立即发送也撤回仍在前端预处理的上一条消息", async (
   trace.resolve(undefined);
   await Promise.all([first, replacement]);
   expect(invoke).not.toHaveBeenCalledWith("agent_send", expect.anything());
+});
+
+it.each([["普通发送", agentSend], ["立即发送", agentSendNow]] as const)("重启期间撤回仍在准备的%s", async (_label, send) => {
+  const trace = deferred<void>();
+  preparation.trace.mockReturnValueOnce(trace.promise);
+  const previous = send("task", "旧代次消息", [], "旧代次消息", "retired-turn");
+  const settled = previous.catch(error => error);
+  await vi.waitFor(() => expect(preparation.trace).toHaveBeenCalledTimes(1));
+  await agentInit();
+  trace.resolve();
+  expect(await settled).toMatchObject({ message: expect.stringContaining("引擎") });
+  await send("task", "新代次消息", [], "新代次消息", "current-turn");
+  expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "agent_send")).toEqual([
+    ["agent_send", expect.objectContaining({ sessionId: "task", promptId: "current-turn" })],
+  ]);
+});
+
+it("旧代次回执不能被新回合当作知识来源确认", async () => {
+  const acknowledgement = deferred<typeof attached>();
+  vi.mocked(invoke).mockImplementationOnce(() => acknowledgement.promise);
+  const previous = agentSetKnowledgeSources("task", ["organization"]);
+  const settled = previous.catch(error => error);
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_set_knowledge_sources", expect.anything()));
+  await agentInit();
+  acknowledgement.resolve(attached);
+  expect(await settled).toMatchObject({ message: expect.stringContaining("引擎") });
+  await agentSend("task", "新的知识任务", [], "新的知识任务", "new-knowledge-turn");
+  expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "agent_set_knowledge_sources")).toHaveLength(2);
 });
 
 describe.each([["普通发送", agentSend], ["立即发送", agentSendNow]] as const)("%s 的组织身份边界", (_label, send) => {

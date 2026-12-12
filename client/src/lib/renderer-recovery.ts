@@ -12,6 +12,7 @@ export interface RendererRecoveryStatus {
 let snapshot: RendererRecoveryStatus | null = null;
 const listeners = new Set<() => void>();
 function publish(next: RendererRecoveryStatus) {
+  if (snapshot && next.windowGeneration < snapshot.windowGeneration) return;
   if (snapshot && JSON.stringify(next) === JSON.stringify(snapshot)) return;
   snapshot = next;
   for (const listener of listeners) listener();
