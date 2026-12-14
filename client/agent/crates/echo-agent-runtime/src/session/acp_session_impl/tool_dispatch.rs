@@ -20,6 +20,33 @@ pub(super) async fn dispatch_tool(
         session = %session_id,
         "dispatch_tool"
     );
+    if let Some(op) = &prepared.office {
+        use echo_agent_tools::types::output::{MCPOutput, ToolOutput};
+        if op.session != session_id {
+            return Err(echo_agent_tool_runtime::ToolError::invalid_arguments(
+                "办公操作会话不匹配",
+            ));
+        }
+        let target = format!("echoagent-office__{}", op.name);
+        let (output, prompt_text) = match op.clone().execute().await {
+            Ok(value) => {
+                let text = value.to_string();
+                (
+                    MCPOutput::okay_output(target.clone(), "echoagent-office".into(), text.clone()),
+                    text,
+                )
+            }
+            Err(reason) => (
+                MCPOutput::errored(target.clone(), "echoagent-office".into(), reason.clone()),
+                reason,
+            ),
+        };
+        return Ok(ToolRunResult {
+            output: ToolOutput::MCP(output),
+            prompt_text,
+            effective_tool_name: Some(target),
+        });
+    }
     let dispatch = workspace_ops.call_tool(
         &prepared.tool_name,
         prepared.parsed_args.clone(),

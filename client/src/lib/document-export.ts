@@ -13,6 +13,8 @@ export interface DocumentExportReceipt {
 
 const OFFICE_CREATE_TOOL = "echoagent-office__office_create";
 const OFFICE_UPDATE_TOOL = "echoagent-office__office_document_update";
+const OFFICE_REVISE_TOOL = "echoagent-office__office_revise_docx";
+const OFFICE_OUTPUT_TOOLS = [OFFICE_CREATE_TOOL, OFFICE_UPDATE_TOOL, OFFICE_REVISE_TOOL];
 
 function recordInput(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -21,15 +23,15 @@ function recordInput(value: unknown): Record<string, unknown> | null {
 
 export function isOfficeCreateTool(toolCall: ToolCallView): boolean {
   return toolCall.officeReceipt != null
-    || [OFFICE_CREATE_TOOL, OFFICE_UPDATE_TOOL].includes(String(recordInput(toolCall.rawInput)?.tool_name))
-    || /echoagent-office__(?:office_create|office_document_update)/i.test(`${toolCall.kind} ${toolCall.title}`);
+    || OFFICE_OUTPUT_TOOLS.includes(String(recordInput(toolCall.rawInput)?.tool_name))
+    || /echoagent-office__(?:office_create|office_document_update|office_revise_docx)/i.test(`${toolCall.kind} ${toolCall.title}`);
 }
 
 /** Runtime discovery wraps an Office call in use_tool; direct MCP calls stay flat. */
 export function officeInputFromToolCall(toolCall: ToolCallView): Record<string, unknown> | null {
   if (!isOfficeCreateTool(toolCall)) return null;
   const input = recordInput(toolCall.rawInput);
-  return [OFFICE_CREATE_TOOL, OFFICE_UPDATE_TOOL].includes(String(input?.tool_name)) ? recordInput(input?.tool_input) : input;
+  return OFFICE_OUTPUT_TOOLS.includes(String(input?.tool_name)) ? recordInput(input?.tool_input) : input;
 }
 
 function validReceipt(value: unknown): DocumentExportReceipt | null {
@@ -63,6 +65,8 @@ export function officeReceiptFromRawOutput(raw: unknown): DocumentExportReceipt 
     || (output.tool_name !== "office_create"
       && output.tool_name !== "echoagent-office__office_create"
       && output.tool_name !== "office_document_update"
+      && output.tool_name !== "office_revise_docx"
+      && output.tool_name !== OFFICE_REVISE_TOOL
       && output.tool_name !== OFFICE_UPDATE_TOOL)) return null;
   const details = output.output;
   if (!details || typeof details !== "object") return null;

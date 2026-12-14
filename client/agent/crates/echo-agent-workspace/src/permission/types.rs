@@ -279,6 +279,8 @@ pub struct RequestPathContext {
     pub real_cwd: std::path::PathBuf,
     pub display_cwd: Option<std::path::PathBuf>,
     pub edit: Option<WorkspaceEditRequest>,
+    /// Host-pinned call, never derived from MCP annotations or request metadata.
+    pub office: Option<echo_agent_tools::desktop_office::OfficeCall>,
 }
 
 /// Actual destinations from a typed desktop file tool. A guarded request

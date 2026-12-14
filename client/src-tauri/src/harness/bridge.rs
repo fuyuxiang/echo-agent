@@ -640,10 +640,56 @@ fn capped_json_for_frontend(value: Option<&Value>) -> Option<Value> {
             }
         }
     }
-    Some(serde_json::json!({
-        "_truncated": true,
-        "message": "Permission input omitted because it exceeded the UI safety limit"
-    }))
+    // Keep complete, bounded identifiers only. A clipped path or command
+    // could lead the reader to approve a different operation.
+    let mut summary = serde_json::json!({"_truncated":true});
+    let input = value
+        .get("tool_input")
+        .filter(|v| v.is_object())
+        .unwrap_or(value);
+    for key in ["variant", "tool_name"] {
+        if let Some(s) = value[key]
+            .as_str()
+            .filter(|s| s.len() <= 128 && !s.chars().any(char::is_control))
+        {
+            summary[key] = Value::String(s.into());
+        }
+    }
+    let mut fields = serde_json::json!({});
+    for key in [
+        "operation",
+        "format",
+        "path",
+        "source",
+        "outputPath",
+        "file_path",
+        "filePath",
+        "cwd",
+    ] {
+        if let Some(s) = input[key]
+            .as_str()
+            .filter(|s| s.len() <= 1024 && !s.chars().any(char::is_control))
+        {
+            fields[key] = Value::String(s.into());
+        }
+    }
+    if let Some(overwrite) = input["overwrite"].as_bool() {
+        fields["overwrite"] = Value::Bool(overwrite);
+    }
+    for key in [
+        "replacements",
+        "values",
+        "batch",
+        "pdfPages",
+        "rows",
+        "cells",
+    ] {
+        if let Some(items) = input[key].as_array() {
+            fields[format!("{key}Count")] = items.len().into();
+        }
+    }
+    summary["summary"] = fields;
+    Some(summary)
 }
 
 fn bounded_json_value(
@@ -2815,6 +2861,12 @@ mod tests {
         });
         let bounded = capped_json_for_frontend(Some(&raw)).expect("bounded value");
         assert_eq!(bounded["_truncated"], true);
+        let raw = serde_json::json!({"variant":"UseTool","tool_name":"echoagent-office__office_create",
+            "tool_input":{"outputPath":"库存.xlsx","format":"xlsx","rows":vec!["sensitive-row";100],"token":"sensitive-token"}});
+        let summary = capped_json_for_frontend(Some(&raw)).unwrap();
+        assert_eq!(summary["summary"]["outputPath"], "库存.xlsx");
+        assert_eq!(summary["summary"]["rowsCount"], 100);
+        assert!(!summary.to_string().contains("sensitive"));
     }
 
     #[test]

@@ -16,7 +16,14 @@ pub(crate) fn prepare_task_directory(base: &Path, request_id: &str) -> Result<Pa
     if id.to_string() != request_id {
         return Err("任务目录请求 ID 无效".into());
     }
-    prepare_workspace_directory(base, "Tasks", request_id, "任务")
+    let root = prepare_workspace_directory(base, "Tasks", request_id, "任务")?;
+    for path in [root.join(".echoagent"), root.join(".echoagent/tmp")] {
+        create_owned_directory(&path, "临时")?;
+        if path.canonicalize().map_err(|e| e.to_string())? != path {
+            return Err("任务内部目录不能是链接".into());
+        }
+    }
+    Ok(root)
 }
 
 pub(crate) fn prepare_project_directory(base: &Path, project_id: &str) -> Result<PathBuf, String> {
@@ -84,6 +91,8 @@ mod tests {
             &base.path().join("Tasks/my-project")
         ));
         assert!(!second.join("result.txt").exists());
+        assert!(first.join(".echoagent/tmp").is_dir());
+        assert!(second.join(".echoagent/tmp").is_dir());
         assert_eq!(
             std::fs::read_to_string(first.join("result.txt")).unwrap(),
             "kept"

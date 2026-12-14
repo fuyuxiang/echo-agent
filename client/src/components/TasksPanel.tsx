@@ -28,10 +28,11 @@ interface TasksPanelProps {
   onOpen?: () => void;
   visible?: boolean;
   onAvailabilityChange?: (sessionId: string, available: boolean) => void;
+  onRunningChange?: (sessionId: string, running: boolean) => void;
   renderSubagents?: (tasks: RunningTask[], stop: (task: RunningTask) => void, isStopping: (task: RunningTask) => boolean) => ReactNode;
 }
 
-export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "details", onOpen, visible = true, onAvailabilityChange, renderSubagents }: TasksPanelProps) {
+export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "details", onOpen, visible = true, onAvailabilityChange, onRunningChange, renderSubagents }: TasksPanelProps) {
   const [tasks, setTasks] = useState<RunningTask[]>([]);
   const [tasksSessionId, setTasksSessionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -52,7 +53,7 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
     onToastRef.current = onToast;
   }, [onToast]);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (quiet = false) => {
     const generation = ++reloadGenerationRef.current;
     if (!sessionId) return;
     setLoading(true);
@@ -68,7 +69,7 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
       // removes the user's only way to terminate background work.
       const message = String(cause).replace(/^Error:\s*/, "");
       setError(message);
-      if (visibleRef.current) onToastRef.current?.(`加载运行中任务失败：${message}`);
+      if (!quiet && visibleRef.current) onToastRef.current?.(`加载运行中任务失败：${message}`);
     } finally {
       if (reloadGenerationRef.current === generation) setLoading(false);
     }
@@ -102,6 +103,22 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
   }, [refreshSignal, reload, sessionId]);
 
   const ownsTasks = tasksSessionId === sessionId;
+  const running = ownsTasks && tasks.some(task => !task.status || ["running","working","pending","in_progress"].includes(task.status));
+  useEffect(() => {
+    if (sessionId) onRunningChange?.(sessionId, Boolean(running && !error));
+  }, [sessionId, running, error, onRunningChange]);
+  useEffect(() => {
+    if (!sessionId || !running || loading) return;
+    const refresh = () => {
+      if (document.visibilityState !== "hidden") void reload(true);
+    };
+    const timer = window.setTimeout(refresh, error ? 15000 : 6000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [sessionId, running, loading, tasks, error, reload]);
   const hasTasksOrError = Boolean(error) || ownsTasks && tasks.length > 0;
   useEffect(() => {
     if (sessionId) onAvailabilityChange?.(sessionId, hasTasksOrError);
@@ -159,7 +176,7 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
           {!collapsed && (
             <button
               className="tasks-panel__control"
-              onClick={reload}
+              onClick={() => void reload()}
               disabled={loading}
               title="刷新"
               aria-label={error ? "重试加载运行中任务" : "刷新运行中任务"}

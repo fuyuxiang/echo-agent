@@ -1,4 +1,5 @@
 import type { ChatMessage, MessagePart, ToolCallView } from "@/stores/session-store";
+import { executionToolInput } from "./execution-activity";
 import { detectToolCallRenderer, isToolDiscovery } from "@/lib/tool-renderers";
 import { findToolRecoveries, type ToolRecovery } from "@/lib/tool-recovery";
 import { executionToolStates, type ToolExecutionState } from "./tool-execution-state";
@@ -280,6 +281,23 @@ function toolDiffPaths(tool: ToolCallView): string[] {
 }
 
 export function activeToolLabel(tool: ToolCallView): string {
+  const name = String((tool.rawInput as { tool_name?: string } | undefined)?.tool_name ?? tool.toolName ?? tool.kind)
+    .replace(/^echoagent-office__/, "");
+  switch (name) {
+    case "memory_search": return "正在检索已保存的记忆";
+    case "memory_get": return "正在读取已保存的记忆";
+    case "conversation_history": return "正在查找历史对话";
+    case "office_create": {
+      const format = String(executionToolInput(tool)?.format ?? "");
+      const label = ({ docx: "Word 文档", xlsx: "Excel 工作簿", pptx: "演示文稿", pdf: "PDF 文档" } as Record<string, string>)[format];
+      return typeof label === "string" ? "正在生成 " + label : "正在生成文件";
+    }
+    case "office_document_update":
+    case "office_revise_docx": return "正在修订文档";
+    case "office_calculate": return "正在核算数据";
+    case "office_check_invoice_amounts": return "正在核对金额";
+    case "office_verify": return "正在核对文件内容";
+  }
   if (isToolDiscovery(tool)) return "查找可用工具";
   switch (detectToolCallRenderer(tool)) {
     case "command":

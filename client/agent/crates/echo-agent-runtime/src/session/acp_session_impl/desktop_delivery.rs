@@ -4,15 +4,72 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct DesktopDelivery {
+    /// Inferred filenames are hints for observing changes, never file grants.
     pub paths: Vec<PathBuf>,
+    /// Only a successful host-bound operation supplies a digest. A journal
+    /// can require verification on resume, but never authorize another write.
+    receipts: std::collections::BTreeMap<PathBuf, String>,
     #[serde(skip)]
-    pub repairs: u8,
+    pub desktop: bool,
+    pub declined: Option<String>,
+    #[serde(skip)]
+    pub verification_error: Option<String>,
+    prompt_id: String,
+    pub operation_scope: String,
     pub json_shape: Option<String>,
     workspace: PathBuf,
     completed: bool,
 }
 
 impl DesktopDelivery {
+    pub(super) fn begin_turn(
+        mut self,
+        objective: &str,
+        cwd: &Path,
+        id: &str,
+        parent: Option<&str>,
+    ) -> Self {
+        if self.completed
+            || self.workspace != dunce::simplified(cwd)
+            || self.prompt_id.is_empty()
+            || parent != Some(self.prompt_id.as_str())
+        {
+            // Only a continuation explicitly bound to the preceding request
+            // can carry completed writes. A new prompt must not be blocked by
+            // a file the user edited or removed after an interruption.
+            self.receipts.clear();
+            self = self.begin(objective, cwd);
+            self.operation_scope = id.to_owned();
+        } else if self.operation_scope.is_empty() {
+            self.operation_scope = self.prompt_id.clone();
+        }
+        self.prompt_id = id.to_owned();
+        self.verification_error = None;
+        self.desktop = true;
+        self
+    }
+
+    pub(super) fn record_receipt(&mut self, path: &Path, result: &str) -> Result<(), &'static str> {
+        let receipt: serde_json::Value =
+            serde_json::from_str(result).map_err(|_| "无效的文件回执")?;
+        let saved = Path::new(receipt["path"].as_str().ok_or("缺少文件路径")?);
+        let digest = receipt["sha256"].as_str().ok_or("缺少文件摘要")?;
+        if !path.starts_with(&self.workspace)
+            || dunce::simplified(saved) != path
+            || digest.len() != 64
+            || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("文件回执与实际操作不匹配");
+        }
+        self.receipts
+            .insert(path.into(), digest.to_ascii_lowercase());
+        Ok(())
+    }
+
+    pub(super) fn has_receipts(&self) -> bool {
+        !self.receipts.is_empty()
+    }
+
     /// An ordinary follow-up updates an unfinished task rather than erasing it.
     /// Explicit replacement outputs replace the old list; completed tasks expire.
     pub(super) fn begin(mut self, objective: &str, cwd: &Path) -> Self {
@@ -40,7 +97,8 @@ impl DesktopDelivery {
             self = Self::default();
         }
         self.workspace = cwd.to_path_buf();
-        self.repairs = 0;
+        self.desktop = true;
+        self.declined = None;
         self.completed = false;
         let paths = requested_paths(objective, cwd);
         if !paths.is_empty() {
@@ -49,6 +107,9 @@ impl DesktopDelivery {
                     .iter()
                     .any(|prefix| clause.starts_with(prefix))
             });
+            if !append {
+                self.receipts.clear();
+            }
             if append {
                 for path in paths {
                     if !self.paths.contains(&path) {
@@ -74,6 +135,7 @@ impl DesktopDelivery {
             .any(|prefix| clause.starts_with(prefix))
         }) {
             self.paths.clear();
+            self.receipts.clear();
         }
         if let Some(shape) = requested_json(objective) {
             self.json_shape = Some(shape);
@@ -202,130 +264,129 @@ pub(super) fn valid_json(text: &str, shape: &str) -> bool {
     })
 }
 
-/// Only explicit delivery clauses with path-shaped filenames are eligible.
-/// Bare filenames, source references, examples and negative clauses remain
-/// ordinary model instructions rather than inferred hard requirements.
+/// Hints for the output panel in shared workspaces. Only scan a file list
+/// immediately following an export instruction, never later source references.
+/// These hints never enter permissions, completion gates or tool selection.
 pub(super) fn requested_paths(objective: &str, cwd: &Path) -> Vec<PathBuf> {
+    use std::sync::LazyLock;
+    static ACTION: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+        r"(?ix)^\s*(?:[-*]\s*|[0-9]+[.)、]\s*)?(?:请|最终|必须|最后|完成后|并且|同时|另外|追加|然后|并|且|再|please\s+|also\s+)?\s*
+        (?:(?:在|到)?(?:当前|本次|本)?(?:工作目录|工作区|任务目录|目录)(?:下|中|内)?\s*)?
+        (?:交付|生成(?:文件)?|另存为?|输出(?:文件)?|保存为|导出为?|deliver\s+|save\s+as\s+|create\s+file\s+)\s*[:：]?\s*"
+    ).unwrap()
+    });
+    static SAVE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^\s*(?:请)?将(?:可编辑的)?(《[^《》]+》)保存到当前(?:工作目录|工作区)")
+            .unwrap()
+    });
+    static FILE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?ix)^(?:《([^《》]+)》|“([^“”]+)”|"([^"]+)"|'([^']+)'|\x60([^\x60]+)\x60|
+        ([^\s"'《》“”\x60，,、；;。]+?\.(?:docx|xlsx|pptx|pdf|csv|tsv|json|txt|md|html|png|zip)))"#,
+        )
+        .unwrap()
+    });
+    static JOIN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^\s*(?:[,，、&]|和|以及|与|及|\band\b)\s*").unwrap()
+    });
     let cwd = dunce::simplified(cwd);
-    static PATHS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let pattern = PATHS.get_or_init(|| regex::Regex::new(
-        r#"(?i)"([^"\r\n]+\.(?:docx|xlsx|pptx|pdf|csv|json|txt|md))"|'([^'\r\n]+\.(?:docx|xlsx|pptx|pdf|csv|json|txt|md))'|((?:output|outputs|输出|成果)/[^\s"'\x60，,、；;。]+\.(?:docx|xlsx|pptx|pdf|csv|json|txt|md))"#
-    ).expect("fixed delivery path expression"));
-    let mut result = Vec::new();
+    let mut paths = Vec::new();
     let instructions = instruction_text(objective);
     for clause in instructions.split(['\n', '。', '；', ';']) {
-        let lower = clause.trim().to_lowercase();
-        if [
-            "示例",
-            "例如",
-            "example",
-            "不要",
-            "无需",
-            "不需要",
-            "don't",
-            "do not",
-        ]
-        .iter()
-        .any(|word| lower.contains(word))
-        {
-            continue;
-        }
-        static ACTION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        let action = ACTION.get_or_init(|| {
-            regex::Regex::new(r"(?i)^\s*(?:[-*]\s*|[0-9]+[.)、]\s*)?(?:请|最终|必须|最后|完成后|并且|同时|另外|追加|然后|并|且|再|please\s+|also\s+)?\s*(?:交付|生成文件|输出文件|保存为|deliver\s+|save\s+as\s+|create\s+file)")
-                .expect("fixed delivery action expression")
-        });
-        let Some(found) = action.find(clause) else {
+        let mut rest = if let Some(action) = ACTION.find(clause) {
+            &clause[action.end()..]
+        } else if let Some(name) = SAVE.captures(clause).and_then(|c| c.get(1)) {
+            name.as_str()
+        } else {
             continue;
         };
-        let targets = &clause[found.end()..];
-        let mut end = 0;
-        static SEPARATOR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        let separator = SEPARATOR.get_or_init(|| {
-            regex::Regex::new(r"(?i)^[\s:：,，、]*(?:(?:和|及|以及|与|and|&)[\s,，、]*)?$")
-                .expect("fixed delivery list separator")
-        });
-        for captures in pattern.captures_iter(targets) {
-            let whole = captures.get(0).expect("matched delivery path");
-            // Stop at prose such as “参考/输入/from/using”, rather than treating
-            // every later source path as another deliverable.
-            if !separator.is_match(&targets[end..whole.start()]) {
+        while let Some(file) = FILE.captures(rest) {
+            let Some(name) = file.iter().skip(1).flatten().next() else {
+                break;
+            };
+            let raw = name.as_str();
+            rest = &rest[file.get(0).unwrap().end()..];
+            let join = JOIN.find(rest);
+            if file.get(6).is_some()
+                && join.is_none()
+                && rest.starts_with(|c: char| !c.is_whitespace())
+            {
                 break;
             }
-            end = whole.end();
-            // An unquoted prefix of a longer filename is not a requested file.
-            if let Some(unquoted) = captures.get(3) {
-                let suffix = &targets[unquoted.end()..];
-                if suffix.chars().next().is_some_and(|c| {
-                    !c.is_whitespace()
-                        && !['，', ',', '；', ';', '。', '、', ')', '）'].contains(&c)
-                }) {
-                    break;
-                }
-            }
-            let Some(raw) = captures.iter().skip(1).flatten().next() else {
-                continue;
+            let path = cwd.join(dunce::simplified(Path::new(raw)));
+            let Ok(rel) = path.strip_prefix(cwd) else {
+                break;
             };
-            if raw.as_str().contains(['*', '?', '[', ']']) {
+            let extension = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if raw.len() > 4096 || raw.contains(['*','?','[',']']) || raw.chars().any(char::is_control)
+                || rel.components().any(|c| !matches!(c, Component::Normal(s) if !s.to_string_lossy().starts_with(['.','~'])))
+                || !matches!(extension.as_str(), "docx"|"xlsx"|"pptx"|"pdf"|"csv"|"tsv"|"json"|"txt"|"md"|"html"|"png"|"zip")
+            {
                 break;
             }
-            let path = Path::new(raw.as_str());
-            if path.components().any(|c| matches!(c, Component::ParentDir)) {
-                continue;
+            if !paths.contains(&path) {
+                paths.push(path);
             }
-            let path = if path.is_absolute() {
-                dunce::simplified(path).to_path_buf()
-            } else {
-                cwd.join(path)
-            };
-            if path.starts_with(cwd) && !result.contains(&path) {
-                result.push(path);
+            if paths.len() == 20 {
+                return paths;
             }
-            if result.len() == 20 {
-                return result;
-            }
+            let Some(separator) = join else { break };
+            rest = &rest[separator.end()..];
         }
     }
-    result
+    paths
 }
 
-pub(super) async fn missing_outputs(paths: &[PathBuf], cwd: &Path) -> Vec<String> {
-    use tokio::io::AsyncReadExt;
+/// Verify only actual host receipts. Other files are checked by Observation
+/// before publication, with no assumption that a mentioned name is mandatory.
+pub(super) async fn missing_outputs(delivery: &DesktopDelivery, cwd: &Path) -> Vec<String> {
     let root = match tokio::fs::canonicalize(cwd).await {
         Ok(root) => root,
         Err(_) => {
-            return paths
-                .iter()
+            return delivery
+                .receipts
+                .keys()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect();
         }
     };
     let mut missing = Vec::new();
-    for path in paths {
+    for (path, expected) in &delivery.receipts {
         let checked = async {
             let canonical = tokio::fs::canonicalize(path).await.ok()?;
-            if !canonical.starts_with(&root) {
+            if !canonical.starts_with(&root)
+                || dunce::simplified(&canonical) != dunce::simplified(path)
+            {
                 return None;
             }
             let metadata = tokio::fs::symlink_metadata(path).await.ok()?;
             if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
                 return None;
             }
-            let mut file = tokio::fs::File::open(&canonical).await.ok()?;
-            let mut head = [0u8; 5];
-            let size = metadata.len().min(5) as usize;
-            file.read_exact(&mut head[..size]).await.ok()?;
-            let valid = match path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "docx" | "xlsx" | "pptx" => size >= 4 && head[..4] == [b'P', b'K', 3, 4],
-                "pdf" => size == 5 && &head == b"%PDF-",
-                _ => true,
-            };
+            let expected = expected.clone();
+            let valid = tokio::task::spawn_blocking(move || {
+                use sha2::{Digest, Sha256};
+                use std::io::Read;
+                let Ok(file) = std::fs::File::open(&canonical) else {
+                    return false;
+                };
+                let mut digest = Sha256::new();
+                if metadata.len() > 128 * 1024 * 1024
+                    || std::io::copy(&mut file.take(metadata.len() + 1), &mut digest).ok()
+                        != Some(metadata.len())
+                    || format!("{:x}", digest.finalize()) != expected
+                {
+                    return false;
+                }
+                echo_agent_tools::desktop_outputs::readable(&canonical)
+            })
+            .await
+            .ok()?;
             valid.then_some(())
         };
         if !matches!(
@@ -338,9 +399,193 @@ pub(super) async fn missing_outputs(paths: &[PathBuf], cwd: &Path) -> Vec<String
     missing
 }
 
+pub(super) const JSON_PREFIX: &str = "desktop-json-";
+
+pub(super) fn memory_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "memory_search" | "memory_get" | "memory_manage" | "memory_list" | "conversation_history"
+    )
+}
+
+/// The user declined one action. Limit subsequent calls to local reading and
+/// arithmetic, never let a tool alias retry the rejected side effect.
+pub(super) fn safe_after_rejection(name: &str, denied: &str) -> bool {
+    name != denied
+        && matches!(
+            name,
+            "read_file"
+                | "list_directory"
+                | "office_calculate"
+                | "echoagent-office__office_calculate"
+                | "search_tool"
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn missing_outputs(paths: &[PathBuf], cwd: &Path) -> Vec<String> {
+        use sha2::{Digest, Sha256};
+        let mut delivery = DesktopDelivery::default();
+        for p in paths {
+            delivery.receipts.insert(
+                p.clone(),
+                format!("{:x}", Sha256::digest(std::fs::read(p).unwrap_or_default())),
+            );
+        }
+        super::missing_outputs(&delivery, cwd).await
+    }
+
+    #[tokio::test]
+    async fn old_file_does_not_count_as_a_new_delivery_after_recovery() {
+        use echo_agent_tools::desktop_outputs::{Observation, list};
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("总结.txt");
+        std::fs::write(&out, "旧版").unwrap();
+        let task = DesktopDelivery::default().begin("请生成总结.txt", root.path());
+        task.save(root.path()).unwrap();
+        let resumed = DesktopDelivery::load(root.path())
+            .unwrap()
+            .begin("请继续", root.path());
+        let observe = || Observation::begin(root.path(), &resumed.paths).unwrap();
+        observe().publish(root.path(), "initial").unwrap();
+        assert!(list(root.path(), root.path()).unwrap().is_empty());
+        let before = observe();
+        std::fs::write(&out, "已经修订").unwrap();
+        before.publish(root.path(), "revision").unwrap();
+        assert_eq!(
+            list(root.path(), root.path()).unwrap()[0].prompt_id,
+            "revision"
+        );
+    }
+
+    #[test]
+    fn accepts_desktop_save_instructions_without_promoting_inputs() {
+        let root = Path::new("/project");
+        for (task, name) in [
+            (
+                "对比《原文.docx》。请在当前工作目录生成项目报告.docx，给出入口。",
+                "项目报告.docx",
+            ),
+            (
+                "在当前工作目录另存《交接修订.docx》，给出入口。",
+                "交接修订.docx",
+            ),
+            ("另存《交接终稿.docx》并给出入口。", "交接终稿.docx"),
+            (
+                "将可编辑的《退换SOP.docx》保存到当前工作目录，给出打开入口。",
+                "退换SOP.docx",
+            ),
+        ] {
+            assert_eq!(requested_paths(task, root), vec![root.join(name)]);
+        }
+        assert_eq!(
+            requested_paths("生成《成本与收入.xlsx》和《方案.docx》", root),
+            vec![root.join("成本与收入.xlsx"), root.join("方案.docx")]
+        );
+        assert_eq!(
+            requested_paths("生成《a.docx和b.xlsx》", root),
+            vec![root.join("a.docx和b.xlsx")]
+        );
+        for task in [
+            "不要生成报告.docx",
+            "分析《名单.xlsx》",
+            "另存为《../资料.txt》",
+            "如果另存，生成报告.docx",
+            "请解释如何生成报告.docx",
+        ] {
+            assert!(requested_paths(task, root).is_empty(), "{task}");
+        }
+    }
+
+    #[test]
+    fn ordinary_prose_has_no_runtime_decisions() {
+        for query in [
+            "解释内存缓冲区",
+            "关于增长的文案，100字内",
+            "两组工时缺口分别为 2 和 5 小时",
+            "Draft a customer email about the budget",
+        ] {
+            let task = DesktopDelivery::default().begin(query, Path::new("/work"));
+            assert!(task.paths.is_empty() && task.json_shape.is_none() && !task.has_receipts());
+        }
+    }
+
+    #[test]
+    fn filenames_do_not_require_execution_and_refusal_survives_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let mut d = DesktopDelivery::default().begin_turn(
+            "生成报告.docx和成本与收入.xlsx，先给出方案，等我确认。",
+            &root,
+            "a",
+            None,
+        );
+        assert_eq!(
+            d.paths,
+            vec![root.join("报告.docx"), root.join("成本与收入.xlsx")]
+        );
+        assert!(!d.has_receipts());
+        d.declined = Some("bash".into());
+        d.save(&root).unwrap();
+        let resumed =
+            DesktopDelivery::load(&root)
+                .unwrap()
+                .begin_turn("继续", &root, "b", Some("a"));
+        assert_eq!(resumed.declined.as_deref(), Some("bash"));
+        assert!(resumed.desktop);
+        assert_eq!(resumed.operation_scope, "a");
+        for name in [
+            "bash",
+            "write_file",
+            "echoagent-office__office_revise_docx",
+            "echoagent-office__office_create",
+        ] {
+            assert!(!safe_after_rejection(name, "bash"));
+        }
+        assert!(safe_after_rejection("read_file", "bash"));
+        assert!(!safe_after_rejection("read_file", "read_file"));
+        assert!(
+            resumed
+                .begin_turn("开始新任务", &root, "c", None)
+                .declined
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn verify_each_receipt_independently_across_resume() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let mut d = DesktopDelivery::default().begin_turn("请整理资料", &root, "a", None);
+        d.paths.push(root.join("future.txt"));
+        for name in ["original.txt", "summary.txt"] {
+            let path = root.join(name);
+            std::fs::write(&path, name).unwrap();
+            let receipt =
+                serde_json::json!({"path":path,"sha256":format!("{:x}", Sha256::digest(name))})
+                    .to_string();
+            assert!(d.record_receipt(&root.join("other.txt"), &receipt).is_err());
+            d.record_receipt(&path, &receipt).unwrap();
+        }
+        d.save(&root).unwrap();
+        let d = DesktopDelivery::load(&root)
+            .unwrap()
+            .begin_turn("继续", &root, "b", Some("a"));
+        assert!(super::missing_outputs(&d, &root).await.is_empty());
+        std::fs::write(root.join("summary.txt"), "changed.txt").unwrap();
+        let next = d.clone().begin_turn("请解释文中的定义", &root, "c", None);
+        assert!(!next.has_receipts());
+        assert_eq!(next.operation_scope, "c");
+        assert_eq!(
+            super::missing_outputs(&d, &root).await,
+            vec![root.join("summary.txt").to_string_lossy()]
+        );
+    }
+
     #[test]
     fn extracts_only_explicit_delivery_paths() {
         let cwd = Path::new("/task");
@@ -404,16 +649,14 @@ mod tests {
     fn continuation_and_restart_preserve_unfinished_requirements() {
         let folder = tempfile::tempdir().unwrap();
         let cwd = folder.path();
-        let mut delivery =
+        let delivery =
             DesktopDelivery::default().begin("交付 output/report.xlsx。仅输出JSON对象。", cwd);
-        delivery.repairs = 2;
         delivery.save(folder.path()).unwrap();
         let restarted = DesktopDelivery::load(folder.path())
             .unwrap()
             .begin("请继续。", cwd);
         assert_eq!(restarted.paths, vec![cwd.join("output/report.xlsx")]);
         assert_eq!(restarted.json_shape.as_deref(), Some("object"));
-        assert_eq!(restarted.repairs, 0);
         let steered = restarted.begin("保留已有成果，把第四列改为百分比。", cwd);
         assert_eq!(steered.paths, delivery.paths);
         assert_eq!(steered.json_shape, delivery.json_shape);
@@ -471,10 +714,12 @@ mod tests {
     fn corrupt_delivery_journal_is_reported_and_preserved() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("desktop-delivery.json");
-        assert!(DesktopDelivery::load(folder.path())
-            .unwrap()
-            .paths
-            .is_empty());
+        assert!(
+            DesktopDelivery::load(folder.path())
+                .unwrap()
+                .paths
+                .is_empty()
+        );
         std::fs::write(&path, b"broken").unwrap();
         assert!(DesktopDelivery::load(folder.path()).is_err());
         assert_eq!(std::fs::read(path).unwrap(), b"broken");
@@ -499,27 +744,28 @@ mod tests {
     }
     #[tokio::test]
     async fn checks_regular_nonempty_outputs_and_office_signatures() {
-        let root = tempfile::tempdir().unwrap();
-        let a = root.path().join("a.xlsx");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let a = root.join("a.xlsx");
         assert_eq!(
-            missing_outputs(std::slice::from_ref(&a), root.path())
-                .await
-                .len(),
+            missing_outputs(std::slice::from_ref(&a), &root).await.len(),
             1
         );
         tokio::fs::write(&a, b"not an office file").await.unwrap();
         assert_eq!(
-            missing_outputs(std::slice::from_ref(&a), root.path())
-                .await
-                .len(),
+            missing_outputs(std::slice::from_ref(&a), &root).await.len(),
             1
         );
         tokio::fs::write(&a, b"PK\x03\x04header").await.unwrap();
-        assert!(missing_outputs(std::slice::from_ref(&a), root.path())
-            .await
-            .is_empty());
+        assert_eq!(
+            missing_outputs(std::slice::from_ref(&a), &root).await.len(),
+            1
+        );
+        let txt = root.join("交接记录.txt");
+        tokio::fs::write(&txt, "内容").await.unwrap();
+        assert!(missing_outputs(&[txt], &root).await.is_empty());
         tokio::fs::remove_file(&a).await.unwrap();
         tokio::fs::create_dir(&a).await.unwrap();
-        assert_eq!(missing_outputs(&[a], root.path()).await.len(), 1);
+        assert_eq!(missing_outputs(&[a], &root).await.len(), 1);
     }
 }

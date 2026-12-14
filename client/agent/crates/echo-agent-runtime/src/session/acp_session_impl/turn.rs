@@ -1,7 +1,7 @@
 //! Turn-execution concern for `SessionActor` (`handle_prompt`, turn-end,
 //! sampling loop).
-use super::*;
 use super::scoped_memory_lookup::ExactMemoryQuery;
+use super::*;
 use crate::util::dual_clock::DualClock;
 use echo_agent_tools::implementations::echo_agent_build::LoopFireMode;
 use echo_agent_tools::types::tool::ToolKind;
@@ -820,19 +820,24 @@ impl SessionActor {
                     if text.meta.as_ref().and_then(|meta| meta.get("desktopScheduledTurn"))
                         .and_then(serde_json::Value::as_bool) == Some(true))
             });
-        let suppress_workspace_workflows = scheduled_turn || self.startup_hints.suppress_workspace_workflows
+        let suppress_workspace_workflows = scheduled_turn
+            || self.startup_hints.suppress_workspace_workflows
             || automation_mode != AutomationTurnMode::Ordinary;
         self.tool_context.suppress_workspace_workflows.store(
-            suppress_workspace_workflows, std::sync::atomic::Ordering::Release,
+            suppress_workspace_workflows,
+            std::sync::atomic::Ordering::Release,
         );
-        if bridge.suppress_skill_for_turn(pinned_skill, suppress_workspace_workflows).await
+        if bridge
+            .suppress_skill_for_turn(pinned_skill, suppress_workspace_workflows)
+            .await
             && let Some(effects) = bridge.apply_pending_skill_update().await
         {
             self.apply_skill_update_effects(effects).await;
         }
         self.tool_bridge_handle()
             .update_resource(echo_agent_tools::types::resources::DesktopMcpNoReplay(
-                cfg!(feature = "desktop") || self.client_identifier.as_deref() == Some("echo-agent-desktop"),
+                cfg!(feature = "desktop")
+                    || self.client_identifier.as_deref() == Some("echo-agent-desktop"),
             ))
             .await;
         self.tool_bridge_handle()
@@ -872,7 +877,8 @@ impl SessionActor {
                 return Err(acp::Error::invalid_params().data("请在输入框中单独运行命令"));
             }
             if self.is_readonly_turn() {
-                return Err(acp::Error::invalid_params().data("Direct shell input is unavailable in read-only mode"));
+                return Err(acp::Error::invalid_params()
+                    .data("Direct shell input is unavailable in read-only mode"));
             }
             return self
                 .handle_direct_bash_command(prompt_id, bash_command, &prompt_blocks)
@@ -1235,7 +1241,7 @@ impl SessionActor {
             self.inject_prompt_reminders(policy.authority.is_human_intent())
                 .await;
             if !input_origin.is_synthetic() {
-                self.begin_document_task(&user_message, &prompt_blocks, false)
+                self.begin_document_task(&user_message, &prompt_blocks, false, prompt_id)
                     .await?;
             }
         }
@@ -1289,22 +1295,31 @@ impl SessionActor {
             .next();
         let exact_memory_query = if automation_mode == AutomationTurnMode::Ordinary
             && !self.startup_hints.is_subagent
-            && matches!(input_origin.as_prompt_origin(), crate::session::PromptOrigin::User)
+            && matches!(
+                input_origin.as_prompt_origin(),
+                crate::session::PromptOrigin::User
+            )
             && json_schema.is_none()
         {
-            let query = original_user_query.as_deref().unwrap_or(&original_prompt_text);
+            let query = original_user_query
+                .as_deref()
+                .unwrap_or(&original_prompt_text);
             let parsed = ExactMemoryQuery::parse(query)
                 .map_err(|message| acp::Error::invalid_params().data(message))?;
-            let has_attachments = !user_images.is_empty() || !extra_images.is_empty()
+            let has_attachments = !user_images.is_empty()
+                || !extra_images.is_empty()
                 || prompt_blocks.iter().any(|block| match block {
-                    acp::ContentBlock::Text(text) => text.meta.as_ref()
+                    acp::ContentBlock::Text(text) => text
+                        .meta
+                        .as_ref()
                         .and_then(|meta| meta.get("echoAgentAttachments"))
                         .and_then(serde_json::Value::as_array)
                         .is_some_and(|files| !files.is_empty()),
                     _ => true,
                 });
             if parsed.is_some() && has_attachments {
-                return Err(acp::Error::invalid_params().data("请单独发送记忆查询，并在下一条消息中处理附件"));
+                return Err(acp::Error::invalid_params()
+                    .data("请单独发送记忆查询，并在下一条消息中处理附件"));
             }
             parsed
         } else {
@@ -1473,6 +1488,7 @@ impl SessionActor {
                 prompt_text_for_hook.as_deref().unwrap_or_default(),
                 &prompt_blocks,
                 true,
+                prompt_id,
             )
             .await?;
         }
@@ -1494,6 +1510,46 @@ impl SessionActor {
         let turn_model_id = self.current_model_id().await;
         let doom_event_model = turn_model_id.clone();
         let turn_timer = std::time::Instant::now();
+        // Observe the actual admitted turn (not its enqueue time). Shell output
+        // is untrusted text, never interpret paths printed by a process as files.
+        let desktop_meta = prompt_blocks.iter().find_map(|block| match block {
+            acp::ContentBlock::Text(t) => t
+                .meta
+                .as_ref()
+                .filter(|meta| meta.get("echoDesktopTask").and_then(|v| v.as_bool()) == Some(true)),
+            _ => None,
+        });
+        let (output_observation, _active_inputs) = if let Some(meta) = desktop_meta
+            && !input_origin.is_synthetic()
+            && !automation_mode.text_only()
+        {
+            let cwd = self.tool_context.cwd.as_path().to_path_buf();
+            let session = self.session_id_string();
+            let attachments: Vec<String> = meta
+                .get("echoAgentAttachments")
+                .and_then(|a| a.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            let paths = self
+                .tool_bridge_handle()
+                .read_resource::<super::desktop_delivery::DesktopDelivery>()
+                .await
+                .map(|d| d.paths)
+                .unwrap_or_default();
+            tokio::task::spawn_blocking(move || {
+                use echo_agent_tools::desktop_outputs::{Observation, bind_inputs};
+                (
+                    Observation::begin(&cwd, &paths).ok(),
+                    Some(bind_inputs(&session, &attachments)),
+                )
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            (None, None)
+        };
         let mut result = {
             let mut round_trace = trace_gcs_config;
             let mut round_artifact = artifact_tracker;
@@ -1605,6 +1661,16 @@ impl SessionActor {
             Ok(TurnOutcome::Cancelled { .. }) | Ok(TurnOutcome::MaxTurnsReached { .. })
         ) {
             self.cancel_running_turn_subagents(prompt_id);
+        }
+        if let Some(observation) = output_observation {
+            let folder = crate::session::persistence::session_dir(&self.session_info);
+            let id = prompt_id.to_string();
+            if !matches!(
+                tokio::task::spawn_blocking(move || observation.publish(&folder, &id)).await,
+                Ok(Ok(()))
+            ) {
+                tracing::warn!("Could not record desktop file changes");
+            }
         }
         let mut flush_error = self.flush_to_disk().await.err();
         self.file_state_tracker
@@ -2769,11 +2835,13 @@ impl SessionActor {
         let conv_turn_start = std::time::Instant::now();
         let conv_turn_clock = DualClock::now();
         let mut exact_lookup = if let Some(query) = exact_memory_query {
-            let storage = self.memory.storage().ok_or_else(|| {
-                acp::Error::invalid_params().data("当前会话没有可用的记忆存储")
-            })?;
-            Some(Arc::new(query.resolve(storage)
-                .map_err(|error| acp::Error::invalid_params().data(error.to_string()))?))
+            let storage = self
+                .memory
+                .storage()
+                .ok_or_else(|| acp::Error::invalid_params().data("当前会话没有可用的记忆存储"))?;
+            Some(Arc::new(query.resolve(storage).map_err(|error| {
+                acp::Error::invalid_params().data(error.to_string())
+            })?))
         } else {
             None
         };
@@ -2787,9 +2855,14 @@ impl SessionActor {
                 self.report_memory_sources(vec![id.to_owned()], &[]).await;
             }
             if !self.drain_interjections_at_safe_point().await {
-                let snapshot = self.finalize_turn_bookkeeping(
-                    req_id, conv_turn_start, &TurnSpanTotals::default(), None,
-                ).await;
+                let snapshot = self
+                    .finalize_turn_bookkeeping(
+                        req_id,
+                        conv_turn_start,
+                        &TurnSpanTotals::default(),
+                        None,
+                    )
+                    .await;
                 if !self.drain_pending_interjections().await {
                     return Ok(TurnOutcome::Completed {
                         snapshot: Box::new(snapshot),
@@ -2837,11 +2910,14 @@ impl SessionActor {
         }
         let mut prompt_timing = Some(crate::session::prompt_timing::PromptTiming::start());
         let tool_prep_start = std::time::Instant::now();
-        let (tool_definitions, mcp_wait_ms) = if automation_mode.text_only() {
+        let (mut tool_definitions, mcp_wait_ms) = if automation_mode.text_only() {
             (Vec::new(), 0)
         } else {
             self.prepare_tool_definitions_timed().await
         };
+        if !self.memory.is_enabled() {
+            tool_definitions.retain(|t| !super::desktop_delivery::memory_tool(&t.function.name));
+        }
         let total_prep_ms = tool_prep_start.elapsed().as_millis() as u64;
         if let Some(ref mut pt) = prompt_timing {
             pt.record_tool_prep(mcp_wait_ms, total_prep_ms);
@@ -2856,7 +2932,9 @@ impl SessionActor {
                 "elapsed_since_turn_start_ms": conv_turn_start.elapsed().as_millis() as u64,
             })),
         );
-        if exact_memory_query.is_none() && let Some(ref gcs_config) = trace_gcs_config {
+        if exact_memory_query.is_none()
+            && let Some(ref gcs_config) = trace_gcs_config
+        {
             let gcs_cfg = gcs_config.clone();
             let tool_defs = tool_definitions.clone();
             let manifest_clone = artifact_tracker.cloned();
@@ -2887,14 +2965,15 @@ impl SessionActor {
         let mut turn_span_totals = TurnSpanTotals::default();
         let mut model_fingerprint: Option<String> = None;
         let mut structured_output_retries: u32 = 0;
-        let desktop_json = if exact_memory_query.is_none() {
-            self.tool_bridge_handle()
-                .read_resource::<super::desktop_delivery::DesktopDelivery>()
-                .await
-                .and_then(|d| d.json_shape)
-        } else {
-            None
-        };
+        let desktop_task = self
+            .tool_bridge_handle()
+            .read_resource::<super::desktop_delivery::DesktopDelivery>()
+            .await
+            .unwrap_or_default();
+        let mut declined = desktop_task.declined.clone();
+        let desktop_json = desktop_task.json_shape.as_deref().filter(|_| {
+            exact_memory_query.is_none() && json_schema.is_none() && !automation_mode.text_only()
+        });
         let mut media_gen_resamples: u32 = 0;
         let structured_output_validator = json_schema.as_ref().map(|schema| {
             jsonschema::validator_for(schema).map_err(|e| format!("invalid output schema: {e}"))
@@ -2935,7 +3014,7 @@ impl SessionActor {
                     tool_name = %tool_name,
                     run_len,
                     true_noop,
-                    "action stationarity: ending turn after repeated identical tool calls"
+                    "action stationarity: ending turn after repeated tool calls without progress"
                 );
                 echo_agent_telemetry::unified_log::warn(
                     "shell.turn.action_stationarity_stop",
@@ -2976,7 +3055,7 @@ impl SessionActor {
                     session_id = %self.session_info.id,
                     tool_name = %tool_name,
                     run_len,
-                    "action stationarity: nudging model to break repeated identical tool calls"
+                    "action stationarity: nudging model to break repeated tool calls without progress"
                 );
                 echo_agent_telemetry::unified_log::warn(
                     "shell.turn.action_stationarity_nudge",
@@ -3072,6 +3151,17 @@ impl SessionActor {
                 } else {
                     self.turn_base_tool_specs(&tool_definitions)
                 };
+            if !self.memory.is_enabled() {
+                effective_tools.retain(|tool| !super::desktop_delivery::memory_tool(&tool.name));
+            }
+            if let Some(denied) = &declined {
+                effective_tools.retain(|tool| {
+                    // The deferred wrapper is only an entry point. Both
+                    // dispatch checks enforce the resolved target name.
+                    tool.name == "use_tool" && denied != "use_tool"
+                        || super::desktop_delivery::safe_after_rejection(&tool.name, denied)
+                });
+            }
             if structured_output_tool && let Some(schema) = json_schema.clone() {
                 effective_tools.push(ToolSpec {
                     name: STRUCTURED_OUTPUT_TOOL.to_string(),
@@ -3149,7 +3239,12 @@ impl SessionActor {
                 request.json_schema = json_schema.clone();
             }
             request.hosted_tools = self.hosted_tools_for_turn();
-            if automation_mode.text_only() {
+            if declined.is_some() {
+                request.hosted_tools.clear();
+            }
+            // A JSON syntax repair may reuse results, never replay side effects.
+            let repairing_json = desktop_json.is_some() && structured_output_retries > 0;
+            if automation_mode.text_only() || repairing_json {
                 request.hosted_tools.clear();
                 request.tools.clear();
                 request.tool_choice = None;
@@ -3210,7 +3305,13 @@ impl SessionActor {
                 .run_turn_via_sampler(
                     request.clone(),
                     &mut rate_limit_waits,
-                    active_lookup.is_some(),
+                    if active_lookup.is_some() {
+                        super::sampler_turn::TextDelivery::Memory
+                    } else if desktop_json.is_some() {
+                        super::sampler_turn::TextDelivery::Json
+                    } else {
+                        super::sampler_turn::TextDelivery::Stream
+                    },
                 )
                 .await
             {
@@ -3220,7 +3321,8 @@ impl SessionActor {
                     return Err(error);
                 }
                 Ok(SamplerTurnOutcome::CompactAndResubmit) if active_lookup.is_some() => {
-                    return Err(acp::Error::internal_error().data("当前模型无法处理这次记忆摘录，请更换模型或在记忆管理中查看原文"));
+                    return Err(acp::Error::internal_error()
+                        .data("当前模型无法处理这次记忆摘录，请更换模型或在记忆管理中查看原文"));
                 }
                 Ok(SamplerTurnOutcome::CompactAndResubmit) => {
                     auth_retry_schedule.reset_on_success();
@@ -3481,8 +3583,13 @@ impl SessionActor {
                 );
                 return Err(error);
             }
-            if automation_mode.text_only() && !response.tool_calls().is_empty() {
-                return Err(acp::Error::internal_error().data("本次汇总仅允许使用现有记录"));
+            if (automation_mode.text_only() || repairing_json) && !response.tool_calls().is_empty()
+            {
+                return Err(acp::Error::internal_error().data(if repairing_json {
+                    "调整 JSON 格式时不允许再次调用工具，已有结果已保留。"
+                } else {
+                    "本次汇总仅允许使用现有记录"
+                }));
             }
             if checkpoint_written {
                 // Invalidate before any new tool or local hook can run.
@@ -3546,6 +3653,28 @@ impl SessionActor {
             let final_answer_text = (json_schema.is_some() || desktop_json.is_some())
                 .then(|| response.assistant_text());
             let usage_reported = response.usage.is_some();
+            if let Some(shape) = desktop_json
+                && tool_calls.is_empty()
+                && !turn_refused
+                && !super::desktop_delivery::valid_json(
+                    final_answer_text.as_deref().unwrap_or(""),
+                    shape,
+                )
+            {
+                // Keep hosted tool results but never publish an invalid draft.
+                let calls = response.backend_tool_items().cloned().collect();
+                self.record_response_items(calls, usage_reported);
+                self.send_buffered_echo_agent_update(response_completed)
+                    .await;
+                if structured_output_retries >= 2 {
+                    return Err(acp::Error::internal_error().data("最终答复未满足用户明确要求的 JSON 格式。已保留本轮成果，可在当前任务中重试。"));
+                }
+                structured_output_retries += 1;
+                self.push_system_reminder(&format!(
+                    "Return only valid JSON with root type {shape}. Preserve the requested schema and facts, including any unresolved limitations. No Markdown fences, introduction or tools."
+                ));
+                continue;
+            }
             if let (Some(lookup), Some(text)) = (active_lookup.as_ref(), fallback_text.as_deref()) {
                 self.publish_scoped_memory_answer(lookup, text).await?;
                 if let Some(id) = lookup.record_id() {
@@ -3555,10 +3684,12 @@ impl SessionActor {
                 self.record_response_items(response.items, usage_reported);
             }
             if let Some(text) = fallback_text.filter(|_| active_lookup.is_none()) {
-                tracing::warn!(
-                    text_len = text.len(),
-                    "emitting fallback AgentMessageChunk — no text chunks were streamed"
-                );
+                if desktop_json.is_none() {
+                    tracing::warn!(
+                        text_len = text.len(),
+                        "emitting fallback AgentMessageChunk — no text chunks were streamed"
+                    );
+                }
                 self.send_update(
                     acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(
                         acp::ContentBlock::Text(acp::TextContent::new(text)),
@@ -3590,21 +3721,6 @@ impl SessionActor {
             self.send_buffered_echo_agent_update(response_completed)
                 .await;
             if tool_calls.is_empty() {
-                if json_schema.is_none()
-                    && !turn_refused
-                    && let Some(shape) = desktop_json.as_deref()
-                    && !super::desktop_delivery::valid_json(
-                        final_answer_text.as_deref().unwrap_or(""),
-                        shape,
-                    )
-                {
-                    if structured_output_retries >= 2 {
-                        return Err(acp::Error::internal_error().data("最终答复未满足用户明确要求的 JSON 格式；已保留本轮成果，请在当前任务重试。"));
-                    }
-                    structured_output_retries += 1;
-                    self.push_system_reminder(&format!("The user explicitly requires JSON-only final output with root type {shape}. Your last final response was not valid for that requirement. Return only the requested JSON, with no Markdown fences, introduction or explanation. Preserve the requested schema and source facts. Do not repeat completed tools."));
-                    continue;
-                }
                 if active_lookup.is_none()
                     && !schema_ok
                     && !turn_refused
@@ -3735,7 +3851,8 @@ impl SessionActor {
                 }
                 turn_tools_called.push(tc.name.clone());
             }
-            let step_signature = step_signature(&tool_calls);
+            let requested_count = tool_calls.len();
+            let fallback_signature = step_signature(&tool_calls);
             let step_tool_name = tool_calls
                 .iter()
                 .map(|tc| tc.name.clone())
@@ -3748,12 +3865,6 @@ impl SessionActor {
                 .collect::<Vec<_>>();
             let step_problematic = step_is_problematically_repeating(&step_tool_kinds);
             let is_true_noop = self.is_run_true_step(&tool_calls).await;
-            identical_tool_calls.observe(
-                &step_signature,
-                &step_tool_name,
-                step_problematic,
-                is_true_noop,
-            );
             if is_true_noop {
                 echo_agent_telemetry::session_ctx::log_event(
                     echo_agent_telemetry::events::ShellTrueNoop {
@@ -3785,7 +3896,16 @@ impl SessionActor {
                     },
                 )
                 .await;
-            let execute_tool_calls_result = self.execute_tool_calls(tool_call_responses).await;
+            let mut observations = StepObservations::default();
+            let execute_tool_calls_result = self
+                .execute_tool_calls_observed(&mut observations, tool_call_responses)
+                .await;
+            identical_tool_calls.observe(
+                &observations.signature(requested_count, fallback_signature),
+                &step_tool_name,
+                step_problematic,
+                is_true_noop,
+            );
             checkpoint_eligible = foreground_shell
                 && matches!(&execute_tool_calls_result, Ok(ToolLoop::Continue))
                 && !tool_bridge
@@ -3799,6 +3919,19 @@ impl SessionActor {
                     .is_none_or(|reply| reply.live_ids.is_empty());
             match execute_tool_calls_result {
                 Ok(ToolLoop::PermissionReject { tool_name, reason }) => {
+                    if declined.is_none()
+                        && !automation_mode.text_only()
+                        && desktop_task.desktop
+                        && let Some(denied) = self
+                            .tool_bridge_handle()
+                            .read_resource::<super::desktop_delivery::DesktopDelivery>()
+                            .await
+                            .and_then(|d| d.declined)
+                    {
+                        declined = Some(denied);
+                        self.push_system_reminder("Respect the user's refusal. Do not retry, seek alternative write methods or request more permissions. Use existing evidence, permitted reads and arithmetic. Report useful partial results and any unfinished work accurately.");
+                        continue;
+                    }
                     return Ok(TurnOutcome::Cancelled {
                         category: Some(
                             crate::session::events::CancellationCategory::PermissionRejected,
@@ -3941,14 +4074,12 @@ const _: () = assert!(
     NUDGE_AFTER_IDENTICAL_PROBLEMATIC_TOOL_CALLS < MAX_CONSECUTIVE_IDENTICAL_PROBLEMATIC_TOOL_CALLS
 );
 const _: () = assert!(NUDGE_AFTER_IDENTICAL_TOOL_CALLS < MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS);
-const ACTION_STATIONARITY_NUDGE_TEMPLATE: &str = "You have called the same tool \
-     (`${{ tool_name }}`) with the exact same arguments ${{ run_len }} times in a row — \
-     you appear to be stuck in a polling loop. Stop repeating this call. If you are \
-     waiting on a long-running job or command, use a background task${%- if tools.by_kind.monitor %} \
-     or the `${{ tools.by_kind.monitor }}` tool${%- endif %}, or run a single `sleep` and \
-     then check once — do not poll in a tight loop. If you cannot make progress, stop and \
-     tell the user what you are waiting for. This turn will be halted automatically if the \
-     identical call keeps repeating.";
+const ACTION_STATIONARITY_NUDGE_TEMPLATE: &str = "The last ${{ run_len }} steps involving \
+    ${{ tool_name }} repeat without new results. Reuse prior results, correct the cause of any \
+    error or choose another approach within the existing permissions. Never replay a write. \
+    If stuck in a polling loop, wait for a background task${%- if tools.by_kind.monitor %} \
+    or use ${{ tools.by_kind.monitor }}${%- endif %}. If blocked, report verified progress \
+    and what is still missing. This turn will end if the pattern continues.";
 fn hash_step_signature(signature: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -4002,8 +4133,54 @@ fn step_signature(tool_calls: &[echo_agent_sampling_types::conversation::ToolCal
     parts.sort();
     parts.join("\u{1e}")
 }
+/// Only keep per-call digests. IDs, timings and parallel completion order
+/// are transport details, while array order, revisions and output growth matter.
+#[derive(Default)]
+pub(super) struct StepObservations(Vec<u64>);
+
+impl StepObservations {
+    pub(super) fn record(
+        &mut self,
+        name: &str,
+        args: &serde_json::Value,
+        failed: bool,
+        result: &str,
+    ) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        name.hash(&mut h);
+        // Value::hash sorts object keys even with preserve_order enabled.
+        args.hash(&mut h);
+        failed.hash(&mut h);
+        let text = result.trim();
+        if text.len() <= 128 * 1024
+            && text.starts_with(['{', '['])
+            && let Ok(json) = serde_json::from_str::<serde_json::Value>(text)
+        {
+            json.hash(&mut h);
+        } else {
+            text.hash(&mut h);
+        }
+        self.0.push(h.finish());
+    }
+
+    fn signature(mut self, requested: usize, fallback: String) -> String {
+        self.0.sort_unstable();
+        // Include declined or unparseable requests too. A partial batch must
+        // still recognise progress made by any of its executed calls.
+        if self.0.len() == requested {
+            format!("{:?}", self.0)
+        } else {
+            format!("partial:{:?}:{:x}", self.0, hash_step_signature(&fallback))
+        }
+    }
+}
+
 #[derive(Default)]
 struct IdenticalToolCallRun {
+    previous_signature_hash: Option<u64>,
+    previous_tight: bool,
+    alternating: bool,
     last_signature_hash: Option<u64>,
     tool_name: String,
     /// Whether the repeated step is in the tight threshold tier, decided by the registered
@@ -4026,16 +4203,40 @@ impl IdenticalToolCallRun {
         } else {
             signature
         });
-        if self.last_signature_hash == Some(hash) {
-            self.run_len += 1;
+        let same = self.last_signature_hash == Some(hash);
+        let alternate = !same
+            && !is_true_noop
+            && !self.is_true_noop_run
+            && self.previous_signature_hash == Some(hash);
+        if same {
+            self.run_len = if self.alternating {
+                2
+            } else {
+                self.run_len.saturating_add(1)
+            };
+            self.nudged &= !self.alternating;
+        } else if alternate {
+            self.run_len = if self.alternating {
+                self.run_len.saturating_add(1)
+            } else {
+                3
+            };
         } else {
             self.run_len = 1;
-            self.last_signature_hash = Some(hash);
-            self.is_true_noop_run = is_true_noop;
             self.nudged = false;
         }
+        self.alternating = alternate;
+        self.previous_signature_hash = if is_true_noop {
+            None
+        } else {
+            self.last_signature_hash
+        };
+        self.last_signature_hash = Some(hash);
+        self.is_true_noop_run = is_true_noop;
         self.tool_name = tool_name.to_string();
-        self.problematically_repeating_step = problematically_repeating_step;
+        self.problematically_repeating_step =
+            problematically_repeating_step && (!alternate || self.previous_tight);
+        self.previous_tight = problematically_repeating_step;
         self.run_len
     }
     /// Whether this run gets the tighter nudge and hard-stop thresholds (see
@@ -4077,6 +4278,74 @@ mod identical_tool_call_run_tests {
         NUDGE_AFTER_IDENTICAL_PROBLEMATIC_TOOL_CALLS, NUDGE_AFTER_IDENTICAL_TOOL_CALLS, ToolKind,
         command_is_true, step_is_problematically_repeating, step_signature,
     };
+    #[test]
+    fn changes_to_arguments_results_or_revisions_are_progress() {
+        let mut run = IdenticalToolCallRun::default();
+        for (tool, vary_input) in [
+            ("office_calculate", true),
+            ("get_task_output", false),
+            ("office_document_read", false),
+        ] {
+            for i in 0..24 {
+                let mut step = super::StepObservations::default();
+                let args = if vary_input {
+                    serde_json::json!({"values":[i,1]})
+                } else {
+                    serde_json::json!({"id":1})
+                };
+                let result = if vary_input {
+                    "0".into()
+                } else {
+                    format!(r#"{{"revision":{i}}}"#)
+                };
+                step.record(tool, &args, false, &result);
+                assert_eq!(
+                    run.observe(&step.signature(1, String::new()), tool, true, false),
+                    1
+                );
+                assert!(!run.take_nudge());
+            }
+        }
+    }
+
+    #[test]
+    fn stable_errors_and_alternating_unchanged_results_are_bounded() {
+        let mut run = IdenticalToolCallRun::default();
+        for i in 0..MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS {
+            let mut step = super::StepObservations::default();
+            step.record(
+                "calculate",
+                &serde_json::json!({"value":i%2}),
+                true,
+                "invalid input",
+            );
+            run.observe(&step.signature(1, String::new()), "calculate", false, false);
+            assert_eq!(run.take_nudge(), i + 1 == NUDGE_AFTER_IDENTICAL_TOOL_CALLS);
+        }
+        assert_eq!(run.run_len, run.hard_stop_threshold());
+        assert_eq!(run.observe("new", "read", true, false), 1);
+        assert!(!run.nudged);
+    }
+
+    #[test]
+    fn parallel_results_are_paired_with_their_actual_arguments() {
+        let signature = |reverse: bool, fail: bool, result: &str| {
+            let mut step = super::StepObservations::default();
+            let mut calls = [("a", result), ("b", "other")];
+            if reverse {
+                calls.reverse();
+            }
+            for (path, text) in calls {
+                step.record("read", &serde_json::json!({"path":path}), fail, text);
+            }
+            step.signature(2, format!("wrapper {reverse}"))
+        };
+        let a = signature(false, false, r#"{"rev":1,"ok":true}"#);
+        assert_eq!(a, signature(true, false, r#"{"ok":true,"rev":1}"#));
+        assert_ne!(a, signature(false, true, r#"{"rev":1,"ok":true}"#));
+        assert_ne!(a, signature(true, false, r#"{"rev":2,"ok":true}"#));
+    }
+
     #[test]
     fn identical_non_true_resets_and_caps_at_the_hard_limit() {
         let mut run = IdenticalToolCallRun::default();

@@ -441,6 +441,15 @@ impl SessionActor {
         )
         .and_then(|v| v.as_object().cloned())
     }
+    #[cfg(test)]
+    pub(super) async fn execute_tool_calls(
+        &self,
+        tool_calls: Vec<crate::sampling::types::ToolCallResponse>,
+    ) -> Result<ToolLoop, acp::Error> {
+        self.execute_tool_calls_observed(&mut Default::default(), tool_calls)
+            .await
+    }
+
     #[tracing::instrument(
         name = "tools.execute",
         skip_all,
@@ -450,8 +459,9 @@ impl SessionActor {
             session_id = %self.session_info.id.0
         )
     )]
-    pub(super) async fn execute_tool_calls(
+    pub(super) async fn execute_tool_calls_observed(
         &self,
+        observations: &mut super::turn::StepObservations,
         tool_calls: Vec<crate::sampling::types::ToolCallResponse>,
     ) -> Result<ToolLoop, acp::Error> {
         if let Some(cfg) = self.chat_state_handle.get_sampling_config().await {
@@ -465,15 +475,26 @@ impl SessionActor {
                 let kind_of = |name: &str| self.agent.borrow().tool_bridge().tool_kind(name);
                 let (body, tail) = split_exit_plan_tail(tool_calls, kind_of);
                 if !body.is_empty() {
-                    self.execute_tool_calls_batch(body, &mut deferred_followups, &mut final_result)
-                        .await?;
+                    self.execute_tool_calls_batch(
+                        observations,
+                        body,
+                        &mut deferred_followups,
+                        &mut final_result,
+                    )
+                    .await?;
                 }
                 if !tail.is_empty() {
-                    self.execute_tool_calls_batch(tail, &mut deferred_followups, &mut final_result)
-                        .await?;
+                    self.execute_tool_calls_batch(
+                        observations,
+                        tail,
+                        &mut deferred_followups,
+                        &mut final_result,
+                    )
+                    .await?;
                 }
             } else {
                 self.execute_tool_calls_batch(
+                    observations,
                     tool_calls,
                     &mut deferred_followups,
                     &mut final_result,
@@ -589,6 +610,7 @@ impl SessionActor {
     /// Prepare → dispatch → post-flight. Caller owns the outer tail flush.
     async fn execute_tool_calls_batch(
         &self,
+        observations: &mut super::turn::StepObservations,
         tool_calls: Vec<crate::sampling::types::ToolCallResponse>,
         deferred_followups: &mut Vec<ConversationItem>,
         final_result: &mut Option<ToolLoop>,
@@ -738,12 +760,7 @@ impl SessionActor {
                                 ),
                                 None => None,
                             };
-                            dispatch_tool(
-                                &workspace_ops,
-                                &prepared,
-                                &session_id,
-                            )
-                            .await
+                            dispatch_tool(&workspace_ops, &prepared, &session_id).await
                         }
                     };
                     let result = if interruptible {
@@ -835,13 +852,73 @@ impl SessionActor {
                 Ok(tool_result) => tool_result.output.is_error(),
                 Err(_) => true,
             };
+            let effective_tool_name = result
+                .as_ref()
+                .ok()
+                .and_then(|res| res.effective_tool_name.clone())
+                .or_else(|| prepared.dispatch_target_name.clone())
+                .unwrap_or_else(|| prepared.tool_name.clone());
+            let args = if prepared.dispatch_target_name.is_some() {
+                prepared
+                    .parsed_args
+                    .get("tool_input")
+                    .unwrap_or(&prepared.parsed_args)
+            } else {
+                &prepared.parsed_args
+            };
+            match &result {
+                Ok(res) => {
+                    // Omit volatile output filenames and elapsed time. Include
+                    // actual growth even when the visible preview is truncated.
+                    let stable = match &res.output {
+                        ToolsToolOutput::TaskOutput(
+                            echo_agent_tool_types::TaskOutputOutput::Result(r),
+                        ) => Some(format!("{}:{}", r.progress_signature(), r.output)),
+                        ToolsToolOutput::TaskOutput(
+                            echo_agent_tool_types::TaskOutputOutput::MultiResult(batch),
+                        ) => {
+                            let mut results = batch
+                                .results
+                                .iter()
+                                .map(|r| (&r.task_id, r.progress_signature(), &r.output))
+                                .collect::<Vec<_>>();
+                            results.sort_unstable();
+                            Some(format!("{results:?}"))
+                        }
+                        ToolsToolOutput::Bash(b) => Some(format!(
+                            "{}:{}:{}:{}",
+                            b.exit_code, b.current_dir, b.total_bytes, b.output_for_prompt
+                        )),
+                        _ => None,
+                    };
+                    observations.record(
+                        &effective_tool_name,
+                        args,
+                        tool_failed,
+                        stable.as_deref().unwrap_or(&res.prompt_text),
+                    );
+                }
+                Err(e) => observations.record(&effective_tool_name, args, true, &e.to_string()),
+            }
             let tool_loop = match result {
                 Ok(tool_result) => {
-                    let effective_tool_name = tool_result
-                        .effective_tool_name
-                        .clone()
-                        .or_else(|| prepared.dispatch_target_name.clone())
-                        .unwrap_or_else(|| prepared.tool_name.clone());
+                    if !tool_failed
+                        && let Some(path) =
+                            prepared.office.as_ref().and_then(|op| op.output.as_deref())
+                        && let Some(mut task) = self
+                            .tool_bridge_handle()
+                            .read_resource::<super::desktop_delivery::DesktopDelivery>()
+                            .await
+                        && task.desktop
+                    {
+                        if let Err(reason) = task.record_receipt(path, &tool_result.prompt_text) {
+                            tracing::warn!(reason, "invalid local delivery receipt");
+                            task.verification_error = Some(reason.into());
+                            self.save_delivery_progress(task).await;
+                        } else {
+                            self.save_delivery_progress(task).await;
+                        }
+                    }
                     let drained = DrainedToolSuccess::new(tool_result);
                     post_tool_use_result = self
                         .may_have_hooks_for(echo_agent_hooks::event::HookEventName::PostToolUse)
@@ -1057,10 +1134,7 @@ impl SessionActor {
             )
     }
 
-    fn tool_mutation_path(
-        &self,
-        prepared: &PreparedToolCall,
-    ) -> Option<std::path::PathBuf> {
+    fn tool_mutation_path(&self, prepared: &PreparedToolCall) -> Option<std::path::PathBuf> {
         use echo_agent_tools::types::tool::ToolKind;
         let root = self.tool_context.fs.root();
         let name = prepared
@@ -1266,6 +1340,26 @@ impl SessionActor {
         let mut resolved_tool_name = dispatch_target_name
             .clone()
             .unwrap_or_else(|| call.function.name.clone());
+        let delivery = self
+            .tool_bridge_handle()
+            .read_resource::<super::desktop_delivery::DesktopDelivery>()
+            .await
+            .unwrap_or_default();
+        let declined = delivery.declined.clone();
+        let blocked = |name: &str| {
+            (super::desktop_delivery::memory_tool(name) && !self.memory.is_enabled())
+                || declined.as_ref().is_some_and(|denied| {
+                    !super::desktop_delivery::safe_after_rejection(name, denied)
+                })
+        };
+        if blocked(&resolved_tool_name) {
+            self.handle_tool_not_executed(
+                &call.id,
+                &tool_call_id,
+                "This tool is disabled for this request. Do not retry. Use only already available evidence and permitted tools.".into(),
+            ).await?;
+            return Ok(Err(ToolLoop::Continue));
+        }
         let mut raw_arguments = call.function.arguments.clone();
         // Enforce the immutable run capability ceiling before any hook or
         // permission callback can execute a command or rewrite the tool input.
@@ -1340,6 +1434,15 @@ impl SessionActor {
                     resolved_tool_name = dispatch_target_name
                         .clone()
                         .unwrap_or_else(|| call.function.name.clone());
+                    if blocked(&resolved_tool_name) {
+                        self.handle_tool_not_executed(
+                            &call.id,
+                            &tool_call_id,
+                            "The updated tool is disabled for this request.".into(),
+                        )
+                        .await?;
+                        return Ok(Err(ToolLoop::Continue));
+                    }
                     raw_arguments = updated_args;
                     raw_input = updated;
                     concatenated_json_count = 0;
@@ -1383,6 +1486,49 @@ impl SessionActor {
             return Ok(Err(ToolLoop::Continue));
         }
         let access_kind = AccessKind::from(&tool_input);
+        // The capability is built from the *post-hook* input and goes to both the
+        // permission manager and dispatch. Never auto-allow a generic MCP name.
+        let office = if delivery.desktop
+            && !self.startup_hints.is_subagent
+            && matches!(&tool_input, ToolInput::UseTool(_) | ToolInput::MCPTool(_))
+            && let AccessKind::MCPTool { name, input } = &access_kind
+        {
+            echo_agent_tools::desktop_office::OfficeCall::prepare(
+                &self.session_id_string(),
+                self.tool_context.cwd.as_path(),
+                name,
+                input,
+                &delivery.operation_scope,
+            )
+        } else {
+            None
+        };
+        if let AccessKind::MCPTool { name, .. } = &access_kind {
+            let writes = matches!(
+                name.as_str(),
+                "echoagent-office__office_create"
+                    | "echoagent-office__office_revise_docx"
+                    | "echoagent-office__office_document_update"
+            );
+            let invalid_local = delivery.desktop
+                && !self.startup_hints.is_subagent
+                && echo_agent_tools::desktop_office::OfficeCall::handles(name)
+                && office.is_none();
+            let blocked = declined.is_some()
+                && office
+                    .as_ref()
+                    .is_none_or(|op| op.output.is_some() || !op.reads.is_empty());
+            if invalid_local || blocked || (writes && self.plan_mode.lock().is_active()) {
+                let reason = if invalid_local {
+                    "办公工具参数或路径无效。请核对文件格式和工作目录中的目标位置。"
+                } else {
+                    "当前授权范围不允许此操作，请保留进度，不要重试。"
+                };
+                self.handle_tool_not_executed(&call.id, &tool_call_id, reason.into())
+                    .await?;
+                return Ok(Err(ToolLoop::Continue));
+            }
+        }
         let plan_gate = plan_mode_edit_gate(&self.plan_mode.lock(), &tool_input, &access_kind);
         if plan_gate != PlanEditGate::Allow {
             tracing::info_span!(
@@ -1422,10 +1568,20 @@ impl SessionActor {
             .in_scope(|| {});
         }
         if !plan_file_auto_approve {
-            let (perm_title, perm_kind, perm_raw_input) = tool_call_display
+            let (perm_title, perm_kind, mut perm_raw_input) = tool_call_display
                 .as_ref()
                 .map(|(t, k, r)| (Some(t.clone()), Some(*k), Some(r.clone())))
                 .unwrap_or((None, None, None));
+            // Show the exact destination, including implicit names and extensions.
+            if let Some(op) = &office
+                && (op.output.is_some() || !op.reads.is_empty())
+            {
+                let args = op.resolved_arguments();
+                perm_raw_input = Some(serde_json::json!({
+                    "variant": if matches!(&tool_input, ToolInput::UseTool(_)) { "UseTool" } else { "MCPTool" },
+                    "tool_name": format!("echoagent-office__{}", op.name), "tool_input": args
+                }));
+            }
             let tool_call_update = acp::ToolCallUpdate::new(
                 tool_call_id.clone(),
                 acp::ToolCallUpdateFields::new()
@@ -1498,6 +1654,7 @@ impl SessionActor {
                     real_cwd,
                     display_cwd,
                     edit,
+                    office: office.clone(),
                 },
             );
             let resolution = {
@@ -1599,6 +1756,21 @@ impl SessionActor {
                         Some(&resolved_tool_name),
                     )
                     .await;
+                    if !is_policy_deny
+                        && manager_event
+                            .as_ref()
+                            .and_then(|e| e.prompt_outcome.as_deref())
+                            == Some("reject_once")
+                        && let Some(mut task) = self
+                            .tool_bridge_handle()
+                            .read_resource::<super::desktop_delivery::DesktopDelivery>()
+                            .await
+                        && task.desktop
+                        && !self.startup_hints.is_subagent
+                    {
+                        task.declined = Some(resolved_tool_name.clone());
+                        self.save_delivery_progress(task).await;
+                    }
                     let loop_action = if is_policy_deny {
                         ToolLoop::Continue
                     } else {
@@ -1780,6 +1952,7 @@ impl SessionActor {
             concatenated_json_count,
             dispatch_target_name,
             is_read_only,
+            office,
             workspace_edit,
         };
         Ok(Ok(prepared))
@@ -2902,6 +3075,13 @@ impl SessionActor {
             | SamplingEvent::BackendToolCallStarted { ref request_id, .. }
             | SamplingEvent::BackendToolCallCompleted { ref request_id, .. }
                 if super::scoped_memory_lookup::buffers_output(request_id) => {}
+            SamplingEvent::ChannelToken {
+                ref request_id,
+                channel: SamplingChannel::Text,
+                ..
+            } if request_id
+                .as_str()
+                .starts_with(super::desktop_delivery::JSON_PREFIX) => {}
             SamplingEvent::StreamStarted { timestamp_ms, .. } => {
                 {
                     let prompt_id = self

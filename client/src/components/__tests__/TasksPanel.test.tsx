@@ -18,6 +18,23 @@ beforeEach(() => {
 });
 
 describe("TasksPanel", () => {
+  it("后台任务结束后撤下进度提示，停止轮询", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(tasksList).mockResolvedValueOnce([{ id: "t", source: "task", status: "running" }]);
+      const onRunningChange = vi.fn();
+      render(<TasksPanel sessionId="background" visible={false} onRunningChange={onRunningChange} />);
+      await act(async () => { await Promise.resolve(); });
+      expect(onRunningChange).toHaveBeenLastCalledWith("background", true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+      expect(onRunningChange).toHaveBeenLastCalledWith("background", false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
+      expect(tasksList).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("查询常驻服务只更新面板，不反写会话终态或聊天执行状态", async () => {
     useSessionStore.getState().setSession("service-query");
     useSessionsStore.getState().upsert({ sessionId: "service-query", status: "completed" });

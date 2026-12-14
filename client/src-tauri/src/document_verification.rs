@@ -34,6 +34,24 @@ pub fn verify(
     args: &Value,
     extract_pdf: &dyn Fn(Vec<u8>) -> Result<String, String>,
 ) -> Result<Value, String> {
+    inspect(args, extract_pdf, false)
+}
+
+pub(crate) fn read_word(path: &Path) -> Result<Value, String> {
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("docx"))
+    {
+        return Err("只支持 DOCX".into());
+    }
+    inspect(&json!({"path":path}), &|_| Err("只支持 DOCX".into()), true)
+}
+
+fn inspect(
+    args: &Value,
+    extract_pdf: &dyn Fn(Vec<u8>) -> Result<String, String>,
+    read_word: bool,
+) -> Result<Value, String> {
     let path = args["path"].as_str().ok_or("path_required")?;
     let target = Path::new(path);
     if !target.is_absolute() || target.components().any(|c| c == Component::ParentDir) {
@@ -106,6 +124,11 @@ pub fn verify(
     } else {
         return Err("unsupported_format: use exact text verification for plain-text files".into());
     };
+    if read_word {
+        let preview = text.chars().take(24000).collect::<String>();
+        return Ok(json!({"path":path,"format":"docx","readOnly":true,
+            "truncated":preview.len()<text.len(),"text":preview}));
+    }
     let contains = args["containsText"].as_array().cloned().unwrap_or_default();
     let expected_cells = args["cells"].as_array().cloned().unwrap_or_default();
     if contains.is_empty() && expected_cells.is_empty() {

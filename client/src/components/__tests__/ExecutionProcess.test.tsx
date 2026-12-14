@@ -7,6 +7,19 @@ import type { ChatMessage, ToolCallView } from "@/stores/session-store";
 import { useKnowledgeStore, type KnowledgeRetrievalStatus } from "@/stores/knowledge-store";
 
 describe("assistant execution process", () => {
+  it("只合并连续完成的本地计算，展开可检查每次记录", () => {
+    const calls: ChatMessage["parts"] = ["a", "b", "c"].map(id => ({
+      kind: "tool_call", streamId: "1",
+      toolCall: { toolCallId: id, kind: "other", toolName: "echoagent-office__office_calculate",
+        title: id, status: id === "c" ? "in_progress" : "completed", content: [] },
+    }));
+    render(<ThemeProvider><ExecutionProcess active autoExpand parts={calls} /></ThemeProvider>);
+    const group = screen.getByText("已完成 2 次本地计算").closest("details")!;
+    expect(group.open).toBe(false);
+    fireEvent.click(group.querySelector("summary")!);
+    expect(group.open).toBe(true);
+    expect(group.querySelectorAll(".execution-process__tool")).toHaveLength(2);
+  });
   const tool = (id: string, status: ToolCallView["status"] = "completed", streamId = "1"): ChatMessage["parts"][number] => ({
     kind: "tool_call", streamId, toolCall: { toolCallId: id, kind: "read", title: id, status, content: [] },
   });

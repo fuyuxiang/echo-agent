@@ -24,6 +24,7 @@ import {
 import { Markdown, type MarkdownConfig } from "./markdown/index";
 import { LoadingRow } from "./LoadingRow";
 import { ExecutionProcess } from "./ExecutionProcess";
+import { DeliveryCards } from "./DeliveryCards";
 import { ActionMenu } from "./ActionMenu";
 import { Button } from "./Button";
 import { FeedbackDialog } from "./FeedbackDialog";
@@ -223,6 +224,7 @@ export const MessageItem = memo(function MessageItem({
   sessionId,
   onOpenTool,
   onOpenArtifact,
+  deliveryFiles,
   compactIdentity = false,
   hideIdentity = false,
   compactActions = false,
@@ -261,6 +263,7 @@ export const MessageItem = memo(function MessageItem({
   compactActions?: boolean;
   onReferenceReply?: (text: string) => void;
   onOpenArtifact?: (artifact: SessionArtifact) => void;
+  deliveryFiles?: SessionArtifact[];
   streaming: boolean;
   /** Suppress model-wait copy while a decision, cancellation or error takes priority. */
   waitingForModel?: boolean;
@@ -621,6 +624,8 @@ export const MessageItem = memo(function MessageItem({
               {part.text}
             </Markdown>
           ))}
+          {deliveryFiles && onOpenArtifact &&
+            <DeliveryCards files={deliveryFiles} cwd={cwd} onOpen={onOpenArtifact} onToast={onToast} />}
           {generatingAnswer && !generatingInProcess && (
             <LoadingRow startedAt={message.startedAt} writing />
           )}

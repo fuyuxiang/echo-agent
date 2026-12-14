@@ -1297,6 +1297,49 @@ fn write_text_file_authorized(
     Ok(final_path.to_string_lossy().to_string())
 }
 
+/// Copy only a native-authorized file to a destination picked by the user.
+#[tauri::command]
+pub async fn save_artifact_copy(
+    app: tauri::AppHandle,
+    access: State<'_, FilesystemAccess>,
+    path: String,
+    cwd: Option<String>,
+) -> Result<Option<String>, String> {
+    let original = access.is_authorized(&resolve_path(&path, cwd.as_deref()), false)?;
+    let name = original
+        .file_name()
+        .ok_or("文件名无效")?
+        .to_string_lossy()
+        .to_string();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("另存为")
+        .set_file_name(name)
+        .save_file(move |value| {
+            let _ = tx.send(value);
+        });
+    let Some(selection) = rx.await.map_err(|_| "保存对话框已关闭")? else {
+        return Ok(None);
+    };
+    let dest = selection.into_path().map_err(|e| e.to_string())?;
+    if !dest.is_absolute() {
+        return Err("无效的保存路径".into());
+    }
+    crate::legacy_workspace::ensure_workspace_available(&dest)?;
+    let source = access.is_authorized(&original, false)?;
+    tokio::task::spawn_blocking(move || {
+        if dest.canonicalize().ok() == source.canonicalize().ok() {
+            return Err("请选择不同的文件名或位置".to_string());
+        }
+        let bytes = read_regular_file_bounded(&source, 128 * 1024 * 1024)?;
+        write_text_atomically(&dest, &bytes)?;
+        Ok(Some(dest.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Export text through a native save dialog and write the exact selected path.
 /// The WebView supplies only a display filename/filter, never the destination.
 #[tauri::command]

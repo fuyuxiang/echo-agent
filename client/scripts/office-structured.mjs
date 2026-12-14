@@ -79,9 +79,9 @@ function formulaTree(formula) {
       if (peek() !== ")") do { args.push(comparison()); if (peek() !== ",") break; take(","); } while (true);
       take(")");
       const fn = token.toUpperCase();
-      ensure(["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "ROUND", "IF", "IFERROR"].includes(fn), "不支持的公式函数：" + fn);
+      ensure(["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "ROUND", "IF", "IFERROR", "ABS", "MEDIAN", "PRODUCT"].includes(fn), "不支持的公式函数：" + fn);
       ensure(fn === "IF" ? args.length >= 2 && args.length <= 3
-        : ["ROUND", "IFERROR"].includes(fn) ? args.length === 2 : args.length >= 1, fn + " 参数数量无效");
+        : fn === "ABS" ? args.length === 1 : ["ROUND", "IFERROR"].includes(fn) ? args.length === 2 : args.length >= 1, fn + " 参数数量无效");
       node = { fn, args };
     } else if (/^(TRUE|FALSE)$/i.test(token)) node = { value: token.toUpperCase() === "TRUE" };
     else {
@@ -131,6 +131,7 @@ function calculate(book) {
         if (n.fn === "IF") { const condition = scalar(evaluate(n.args[0])); ensure(["boolean", "number"].includes(typeof condition), "IF 条件必须是布尔值或数值"); return condition ? evaluate(n.args[1]) : n.args[2] ? evaluate(n.args[2]) : false; }
         if (n.fn === "IFERROR") { ensure(n.args.length === 2, "IFERROR 需要 2 个参数"); try { return evaluate(n.args[0]); } catch (e) { if (!(e instanceof FormulaValueError)) throw e; return evaluate(n.args[1]); } }
         const args = n.args.map(evaluate);
+        if (n.fn === "ABS") return Math.abs(numeric(scalar(args[0])));
         if (n.fn === "ROUND") return roundDecimal(numeric(scalar(args[0])), args[1]);
         const numbers = [];
         args.forEach((arg, i) => {
@@ -145,6 +146,12 @@ function calculate(book) {
           }
           ensure(numbers.length <= 20000, "单个公式汇总的数值超过 20000 个");
         });
+        if (n.fn === "PRODUCT") return numbers.length ? numbers.reduce((a,b) => numeric(a * b), 1) : 0;
+        if (n.fn === "MEDIAN") {
+          if (!numbers.length) throw new FormulaValueError("MEDIAN 的范围没有数字");
+          numbers.sort((a,b) => a - b);
+          return (numbers[Math.floor((numbers.length-1)/2)] + numbers[Math.floor(numbers.length/2)]) / 2;
+        }
         if (n.fn === "SUM") return numbers.reduce((a, b) => a + b, 0);
         if (n.fn === "COUNT") return numbers.length;
         if (n.fn === "AVERAGE") { if (!numbers.length) throw new FormulaValueError("AVERAGE 的范围没有数字"); return numbers.reduce((a, b) => a + b, 0) / numbers.length; }
@@ -317,7 +324,9 @@ export async function createStructuredPresentation(title, slides, output) {
     slide.background = { color: "FFFFFF" };
     const heading = text(item.title, 100);
     ensure(heading.length <= 50, "标题过长，请缩短至 50 字以内");
-    slide.addText(heading, { x: 0.65, y: 0.4, w: 12, h: 0.75, fontSize: 26, bold: true, color: "16324F" });
+    const titleUnits = [...heading].reduce((n, c) => n + (c.codePointAt(0) > 127 ? 2 : 1), 0);
+    ensure(!heading.includes("\n"), "标题应为单行，请将副标题移至正文");
+    slide.addText(heading, { x: 0.65, y: 0.4, w: 12, h: 0.75, fit: "shrink", fontSize: Math.max(16, Math.min(26, Math.floor(1550 / Math.max(1,titleUnits)))), bold: true, color: "16324F" });
     const body = item.body === undefined ? "" : text(item.body, 1400);
     ensure(!(item.table && item.chart), "每页支持一个表格或图表，可在 body 中添加简短说明");
     if (body) {

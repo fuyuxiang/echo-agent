@@ -1899,6 +1899,35 @@ fn spawn_permission_manager_with_pin(
                             }
                         }
                     }
+                    let office = path_context.as_ref().and_then(|ctx|ctx.office.as_ref())
+                        .filter(|op| matches!(&access, AccessKind::MCPTool { name, input }
+                            if op.matches(request_session_id.as_deref().unwrap_or_default(), request_cwd, name, input)));
+                    // Apply file rules to the actual paths as well as the MCP rule. Never
+                    // allow an Office call to weaken an explicit ask or deny.
+                    if let Some(op) = office {
+                        if let Some(policy) = compiled_policy.as_ref() {
+                            let reads = op
+                                .reads
+                                .iter()
+                                .map(|p| AccessKind::Read(Some(p.to_string_lossy().into_owned())));
+                            let writes = op
+                                .output
+                                .iter()
+                                .map(|p| AccessKind::Edit(p.to_string_lossy().into_owned()));
+                            for target in reads.chain(writes) {
+                                if matches!(policy_decision, Some(Decision::Reject(_))) {
+                                    break;
+                                }
+                                let verdict = policy.evaluate_with_cwd(&target, Some(request_cwd));
+                                if matches!(verdict, Some(Decision::Reject(_) | Decision::Ask)) {
+                                    policy_decision = verdict;
+                                }
+                            }
+                        }
+                        if op.output.is_some() && state.edit_policy == EditPolicy::Reject {
+                            policy_decision = Some(Decision::Reject("edits prohibited".into()));
+                        }
+                    }
                     let policy_forced_prompt = matches!(policy_decision, Some(Decision::Ask));
                     let desktop_manual_edit = desktop_edit.is_some_and(|edit| !edit.guarded);
                     // An `Ask` from either bash gate must block the YOLO/auto fast paths.
@@ -1927,7 +1956,31 @@ fn spawn_permission_manager_with_pin(
                         continue;
                     }
 
-                    if yolo_mode && !shell_forced_prompt {
+                    if let Some(op) = office
+                        && client_type == ClientType::Desktop
+                        && !policy_forced_prompt
+                        && !auto_mode
+                        && !yolo_mode
+                        && prompt_policy == crate::permission::types::PromptPolicy::Ask
+                        // Only pure calculations and host-scoped reads qualify.
+                        // Writes need the ordinary task grant or an actual approval.
+                        && op.output.is_none()
+                        && matches!(&access, AccessKind::MCPTool{name,..} if !state.disallowed_mcp_tools.contains(name))
+                    {
+                        let decision = Decision::Allow;
+                        let event =
+                            emit_event(&decision, true, false, None, Some("desktop_office"));
+                        let _ = respond_to.send(PermissionResolution {
+                            decision,
+                            event: Some(event),
+                        });
+                        continue;
+                    }
+
+                    if yolo_mode
+                        && !shell_forced_prompt
+                        && !(office.is_some() && policy_forced_prompt)
+                    {
                         tracing::debug!("YOLO mode: auto-approving permission request");
                         let decision = Decision::Allow;
                         let event = emit_event(&decision, true, false, None, Some(reasons::YOLO));
@@ -2023,7 +2076,11 @@ fn spawn_permission_manager_with_pin(
                     // routes through the classifier with typed findings as
                     // evidence; only an actual rule-match Ask (never a fail-closed
                     // one) keeps the classifier out via `admits_auto_classifier`.
-                    if auto_mode && preflight.admits_auto_classifier() {
+                    // File rules on a pinned call are evaluated after the generic MCP preflight.
+                    if auto_mode
+                        && preflight.admits_auto_classifier()
+                        && !(office.is_some() && policy_forced_prompt)
+                    {
                         use crate::permission::auto_mode::{
                             AutoFastPath, access_requires_user_interaction, auto_mode_fast_path,
                         };
@@ -2381,7 +2438,7 @@ fn spawn_permission_manager_with_pin(
                             name,
                             &state,
                             policy_forced_prompt,
-                            remember_tool_approvals,
+                            remember_tool_approvals && office.is_none(),
                         )
                         .map(|d| {
                             // A remembered "never allow" reports the same
@@ -3217,6 +3274,7 @@ mod tests {
                     real_cwd: child.path().to_path_buf(),
                     display_cwd: Some(display.path().to_path_buf()),
                     edit: None,
+                    office: None,
                 };
 
                 for displayed in [
@@ -3277,6 +3335,7 @@ mod tests {
                     real_cwd: child.path().to_path_buf(),
                     display_cwd: None,
                     edit: None,
+                    office: None,
                 };
 
                 // Absolute parent-workspace file: the rule keys on identity

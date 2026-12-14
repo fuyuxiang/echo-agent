@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const DECIMAL_PLACES: u32 = 8;
-const SCALE: i128 = 10_i128.pow(DECIMAL_PLACES);
+pub(super) const SCALE: i128 = 10_i128.pow(DECIMAL_PLACES);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,7 +102,7 @@ pub(super) fn check(args: Value) -> Result<Value, String> {
     Ok(json!({ "rows": results, "groups": groups }))
 }
 
-fn parse_amount(input: &str) -> Option<i128> {
+pub(super) fn parse_amount(input: &str) -> Option<i128> {
     let (negative, unsigned) = match input.strip_prefix('-') {
         Some(value) => (true, value),
         None => (false, input),
@@ -131,7 +131,7 @@ fn parse_amount(input: &str) -> Option<i128> {
     Some(if negative { -amount } else { amount })
 }
 
-fn format_amount(amount: i128) -> String {
+pub(super) fn format_amount(amount: i128) -> String {
     let unsigned = amount.abs();
     let integer = unsigned / SCALE;
     let fraction = unsigned % SCALE;

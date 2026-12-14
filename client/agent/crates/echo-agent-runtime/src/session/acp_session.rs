@@ -659,6 +659,7 @@ pub(crate) struct PreparedToolCall {
     dispatch_target_name: Option<String>,
     /// Read-only per `ToolKind`; decides whether the call takes the per-file lock.
     is_read_only: bool,
+    office: Option<echo_agent_tools::desktop_office::OfficeCall>,
     workspace_edit: Option<Arc<echo_agent_tools::computer::local::workspace_edit::WorkspaceEdit>>,
 }
 impl PreparedToolCall {

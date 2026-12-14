@@ -2,6 +2,15 @@
 //! facts/gates and retry, sampler config reconstruction, sampling-failure
 //! recovery, and per-response usage recording.
 use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TextDelivery {
+    #[default]
+    Stream,
+    Memory,
+    Json,
+}
+
 const CLASSIFIER_REQUEST_TOKEN_RESERVE: u64 = 16_384;
 fn classifier_request_fits_context(input_tokens: u64, context_window: u64) -> bool {
     input_tokens <= context_window.saturating_sub(CLASSIFIER_REQUEST_TOKEN_RESERVE)
@@ -872,7 +881,8 @@ impl SessionActor {
         error: echo_agent_sampler::SamplingErrorInfo,
         rate_limit_waits: u32,
     ) -> Result<SamplerFailureRecovery, acp::Error> {
-        self.handle_turn_sampling_failure(error, rate_limit_waits, true).await
+        self.handle_turn_sampling_failure(error, rate_limit_waits, true)
+            .await
     }
 
     async fn handle_turn_sampling_failure(
@@ -907,8 +917,9 @@ impl SessionActor {
             );
             return Err(acp::Error::internal_error().data(message));
         }
-        if allow_compaction && (self.should_compact_on_error(&error).await
-            || echo_agent_sampling_types::is_context_length_error(&error.message))
+        if allow_compaction
+            && (self.should_compact_on_error(&error).await
+                || echo_agent_sampling_types::is_context_length_error(&error.message))
             && self.claim_context_recovery().await
         {
             let configured = self.chat_state_handle.get_sampling_config().await;
@@ -1212,11 +1223,13 @@ impl SessionActor {
         self: &Arc<Self>,
         mut request: ConversationRequest,
         budget: &mut RateLimitWaitBudget,
-        buffer_memory_lookup: bool,
+        delivery: TextDelivery,
     ) -> Result<SamplerTurnOutcome, acp::Error> {
+        let buffer_memory_lookup = delivery == TextDelivery::Memory;
         self.prepare_sampler_for_turn().await;
         if let Err(error) = self.bound_request(&mut request).await {
-            if !buffer_memory_lookup && matches!(error, super::document_tasks::RequestBudgetError::Exceeded)
+            if !buffer_memory_lookup
+                && matches!(error, super::document_tasks::RequestBudgetError::Exceeded)
                 && self.tool_context.task_output_token_budget.is_none()
                 && self.claim_context_recovery().await
                 && let Some(config) = self.chat_state_handle.get_sampling_config().await
@@ -1237,13 +1250,16 @@ impl SessionActor {
             return Err(error.into_acp_error());
         }
         if !budget.can_wait() {
-            return match self.submit_turn_request(request, buffer_memory_lookup).await {
+            return match self.submit_turn_request(request, delivery).await {
                 Ok(outcome) => Ok(outcome),
-                Err(info) => self.recover_from_sampling_failure(info, budget, !buffer_memory_lookup).await,
+                Err(info) => {
+                    self.recover_from_sampling_failure(info, budget, !buffer_memory_lookup)
+                        .await
+                }
             };
         }
         loop {
-            match self.submit_turn_request(request.clone(), buffer_memory_lookup).await {
+            match self.submit_turn_request(request.clone(), delivery).await {
                 Ok(outcome) => {
                     budget.record_submission_accepted();
                     return Ok(outcome);
@@ -1252,7 +1268,9 @@ impl SessionActor {
                     let decision = budget.decide(&info);
                     let RateLimitWaitDecision::Wait { attempt, backoff } = decision else {
                         self.log_rate_limit_budget_spent(decision, &info);
-                        return self.recover_from_sampling_failure(info, budget, !buffer_memory_lookup).await;
+                        return self
+                            .recover_from_sampling_failure(info, budget, !buffer_memory_lookup)
+                            .await;
                     };
                     self.notify_rate_limit_wait(attempt, budget, backoff).await;
                     sleep(backoff).await;
@@ -1264,7 +1282,7 @@ impl SessionActor {
     async fn submit_turn_request(
         self: &Arc<Self>,
         mut request: ConversationRequest,
-        buffer_memory_lookup: bool,
+        delivery: TextDelivery,
     ) -> Result<SamplerTurnOutcome, echo_agent_sampler::SamplingErrorInfo> {
         struct DrainBarrier<'a> {
             drain: &'a parking_lot::Mutex<Option<TurnStreamDrain>>,
@@ -1277,8 +1295,16 @@ impl SessionActor {
                     .take_if(|pending| pending.request_id == *self.request_id);
             }
         }
+        let buffer_memory_lookup = delivery == TextDelivery::Memory;
         let request_id = if buffer_memory_lookup {
             super::scoped_memory_lookup::request_id()
+        } else if delivery == TextDelivery::Json {
+            format!(
+                "{}{}",
+                super::desktop_delivery::JSON_PREFIX,
+                echo_agent_sampler::RequestId::random()
+            )
+            .into()
         } else {
             echo_agent_sampler::RequestId::random()
         };
@@ -1291,7 +1317,9 @@ impl SessionActor {
             drain: &self.turn_stream_drained,
             request_id: &request_id,
         };
-        if request.preflight.is_none() && let Some(storage) = self.memory.storage() {
+        if request.preflight.is_none()
+            && let Some(storage) = self.memory.storage()
+        {
             request.preflight = Some(Arc::new(
                 crate::session::memory_state::MemoryRequestPolicy {
                     storage,
@@ -1306,7 +1334,19 @@ impl SessionActor {
                 .await
         };
         match submit_outcome {
-            Ok((response, metrics)) => {
+            Ok((mut response, metrics)) => {
+                // No text has reached the client yet. Use the normal single
+                // answer emission path after validating the JSON response.
+                if delivery == TextDelivery::Json {
+                    // Drop interim prose while keeping the tool calls and their
+                    // IDs in history. Only the final JSON reaches the client.
+                    if let Some(assistant) = response.assistant_mut()
+                        && !assistant.tool_calls.is_empty()
+                    {
+                        assistant.content = "".into();
+                    }
+                    response.message_chunks_emitted = 0;
+                }
                 // Cap consecutive failed recoveries, not the number of
                 // successful compactions in a long document task.
                 self.reset_context_recovery().await;
@@ -1619,11 +1659,7 @@ impl SessionActor {
     }
     /// Persist one response's items without re-estimating model output when
     /// provider usage already includes it.
-    pub(super) fn record_response_items(
-        &self,
-        items: Vec<ConversationItem>,
-        usage_reported: bool,
-    ) {
+    pub(super) fn record_response_items(&self, items: Vec<ConversationItem>, usage_reported: bool) {
         for item in items {
             match item {
                 ConversationItem::Assistant(_) => {

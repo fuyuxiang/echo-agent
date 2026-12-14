@@ -25,7 +25,8 @@ import {
   type SessionArtifact,
 } from "@/lib/session-artifacts";
 import { artifactFileKey } from "@/lib/artifact-file-key";
-import { ARTIFACT_CATALOG_EVENT, loadSessionDocumentArtifacts, loadTaskArtifacts } from "@/lib/artifact-catalog";
+import { ARTIFACT_CATALOG_EVENT, loadSessionDocumentArtifacts, loadTaskArtifacts, loadObservedOutputs } from "@/lib/artifact-catalog";
+import { groupDeliveries } from "./DeliveryCards";
 import { MessageItem } from "./MessageItem";
 import { Composer } from "./Composer";
 import { PlanPanel } from "./PlanPanel";
@@ -338,6 +339,10 @@ export function ChatView({
   const visitedChanges = useRef<string | null>(null);
   if (workspaceView === "changes") visitedChanges.current = sessionId;
   const [requestedTaskView, setTaskView] = useState<TaskProgressView | null>(null);
+  const [activeBackgroundOwner, setActiveBackgroundOwner] = useState<string>();
+  const updateRunningTasks = useCallback((owner: string, running: boolean) => {
+    setActiveBackgroundOwner(previous => running ? owner : previous === owner ? undefined : previous);
+  }, []);
   const [backgroundTaskOwner, setBackgroundTaskOwner] = useState<string>();
   const updateBackgroundAvailability = useCallback((owner: string, available: boolean) => {
     setBackgroundTaskOwner(previous => available ? owner : previous === owner ? undefined : previous);
@@ -712,6 +717,8 @@ export function ChatView({
   const [workspaceNavigationId, setWorkspaceNavigationId] = useState(0);
   const previewPath = previewRequest?.sessionId === sessionId ? previewRequest?.path ?? null : null;
 
+  const lastMessage = messages[messages.length - 1];
+  const completedReply = !streaming && lastMessage?.complete ? lastMessage.id : undefined;
   const [exportArtifacts, setExportArtifacts] = useState<{ sessionId: string; items: SessionArtifact[] } | null>(null);
   const restoredArtifacts = useMemo(() => sessionId
     ? loadTaskArtifacts().filter(item => item.sessionId === sessionId && item.restoredCopy)
@@ -726,16 +733,26 @@ export function ChatView({
       if (event && ((event as CustomEvent).detail?.source !== "document-export"
         || (event as CustomEvent).detail?.sessionId !== sessionId)) return;
       const request = ++generation;
-      void loadSessionDocumentArtifacts(sessionId).then(items => {
-        if (active && request === generation) setExportArtifacts({ sessionId, items });
-      }).catch(error => {
-        if (active && request === generation) onToast?.(`无法加载会话成果：${String(error).replace(/^Error:\s*/, "")}`);
+      void Promise.allSettled([
+        loadSessionDocumentArtifacts(sessionId),
+        loadObservedOutputs(sessionId),
+      ]).then(([receipts, changes]) => {
+        if (!active || request !== generation) return;
+        if (receipts.status === "rejected") onToast?.(`无法加载会话成果：${String(receipts.reason).replace(/^Error:\s*/, "")}`);
+        if (changes.status === "rejected") console.warn("无法读取文件变更", changes.reason);
+        setExportArtifacts(previous => {
+          const cached = previous?.sessionId === sessionId ? previous.items : [];
+          return { sessionId, items: [
+            ...(receipts.status === "fulfilled" ? receipts.value : cached.filter(item => item.kind === "document_export")),
+            ...(changes.status === "fulfilled" ? changes.value : cached.filter(item => item.kind === "observed_output")),
+          ] };
+        });
       });
     };
     load();
     window.addEventListener(ARTIFACT_CATALOG_EVENT, load);
     return () => { active = false; window.removeEventListener(ARTIFACT_CATALOG_EVENT, load); };
-  }, [sessionId, modelLoading, streaming, onToast]);
+  }, [sessionId, modelLoading, streaming, completedReply, onToast]);
   const artifacts = useMemo(() => {
     const registered = exportArtifacts?.sessionId === sessionId ? exportArtifacts.items : [];
     const justExported = previewRequest?.sessionId === sessionId && previewRequest.artifact?.verifiedOutput ? [previewRequest.artifact] : [];
@@ -743,9 +760,10 @@ export function ChatView({
   }, [messages, exportArtifacts, restoredArtifacts, sessionId, cwd, previewRequest]);
   const deliverables = useMemo(() => {
     const outputs = exportArtifacts?.sessionId === sessionId ? exportArtifacts?.items ?? [] : [];
-    return listSessionDeliverables(artifacts, new Set(outputs.map(item => artifactFileKey(item.path, cwd))), cwd);
+    return listSessionDeliverables(artifacts, new Set(outputs.filter(item => item.kind === 'document_export').map(item => artifactFileKey(item.path, cwd))), cwd).sort((a,b) => (b.producedAt ?? 0) - (a.producedAt ?? 0));
   }, [artifacts, cwd, exportArtifacts, sessionId]);
 
+  const deliveryCards = useMemo(() => groupDeliveries(deliverables, messages, cwd), [deliverables, messages, cwd]);
   const artifactCatalogRef = useRef(artifacts);
   artifactCatalogRef.current = artifacts;
   // Keep existing Markdown renders stable while a reply streams without changing its outputs.
@@ -1317,6 +1335,7 @@ export function ChatView({
                   <div key={`${sessionId}:${m.id}`} className={"msg-wrap" + findCls + (m.id === jumpTargetId ? " msg-wrap--jump-target" : "")} data-msg-id={m.id} tabIndex={-1}>
                     <MessageItem
                       message={m}
+                      deliveryFiles={sessionId && !inheritedIds.has(m.id) ? deliveryCards.get(m.id) : undefined}
                       messageDay={messageDay}
                       executionLabel={execution?.label}
                       executionDescription={execution?.description}
@@ -1435,7 +1454,7 @@ export function ChatView({
             </section>}
             <section hidden={taskView !== "subagents"}>
               <TasksPanel sessionId={!modelLoading ? sessionId ?? undefined : undefined} refreshSignal={taskRefreshSignal}
-                visible={taskView === "subagents"} onAvailabilityChange={updateBackgroundAvailability} onToast={onToast}
+                visible={taskView === "subagents"} onRunningChange={updateRunningTasks} onAvailabilityChange={updateBackgroundAvailability} onToast={onToast}
                 renderSubagents={(runningTasks, stop, isStopping) => (hasSubagentProgress || runningTasks.length > 0)
                   && visitedTaskViews.current.views.has("subagents") && <SubagentPanel messages={messages} cwd={cwd}
                     onOpenSession={onOpenSubagentSession ? openSubagentSession : undefined}
@@ -1504,6 +1523,10 @@ export function ChatView({
                 {buildTimeline(messages.filter(message => !inheritedIds.has(message.id))).map(renderTimelineNode)}
               </> : timeline.map(renderTimelineNode)}
               {!feedbackTarget && taskFeedback}
+              {!streaming && sessionId && activeBackgroundOwner === sessionId && hasExecutionProgress && taskView !== "subagents" &&
+                <button type="button" className="btn btn--ghost" onClick={() => openTaskProgress("subagents")}>
+                  仍有后台任务在运行，查看进度
+                </button>}
               {automation.error && automationMode !== "default" && <div className="chatview__error-banner" role="alert">
                 <span>任务状态暂时无法同步：{automation.error}</span>
                 <button type="button" onClick={automation.reconnect}>重新连接</button>

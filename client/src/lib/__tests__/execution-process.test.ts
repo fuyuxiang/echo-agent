@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  activeToolLabel,
   formatProcessDuration,
   partitionAssistantParts,
   summarizeExecutionProcess,
@@ -21,6 +22,16 @@ const tool = (
       diff: { path: "src/App.tsx", old: "a", new: "b" },
     }],
   },
+});
+
+it("区分本地核算、文件生成和记忆检索的真实操作", () => {
+  const part = tool("in_progress", "use_tool");
+  if (part.kind !== "tool_call") throw new Error("tool fixture expected");
+  const label = (tool_name: string) => activeToolLabel({ ...part.toolCall, rawInput: { tool_name, tool_input: { format: "xlsx" } } });
+  expect(label("echoagent-office__office_create")).toBe("正在生成 Excel 工作簿");
+  expect(label("echoagent-office__office_calculate")).toBe("正在核算数据");
+  expect(label("memory_search")).toBe("正在检索已保存的记忆");
+  expect(label("conversation_history")).toBe("正在查找历史对话");
 });
 
 describe("partitionAssistantParts", () => {

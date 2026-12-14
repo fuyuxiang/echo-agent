@@ -20,7 +20,107 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
+mod calculate;
 mod invoice_amounts;
+mod revise;
+
+fn input_path(
+    access: &crate::shell_fs::FilesystemAccess,
+    session: &str,
+    workspace: &Path,
+    raw: &str,
+) -> Result<PathBuf, String> {
+    if let Ok(path) = crate::document_verification::workspace_path(workspace, raw) {
+        return access.require_authorized_file(&path);
+    }
+    let path = Path::new(raw);
+    if !path.is_absolute()
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+        || !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+    {
+        return Err("仅支持当前工作区文件或本次已提交的附件".into());
+    }
+    let canonical = dunce::canonicalize(path).map_err(|e| e.to_string())?;
+    if !echo_agent_tools::desktop_outputs::is_input(session, &canonical) {
+        return Err("文件未随当前任务提交".into());
+    }
+    access.require_authorized_file(&canonical)
+}
+
+async fn revise_word(app: &AppHandle, session: &str, args: &Value) -> Result<Value, String> {
+    let request: revise::Revision =
+        serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+    let session_cwd = app
+        .state::<crate::harness::state::HarnessState>()
+        .session_workspace(session)?;
+    let access = app.state::<crate::shell_fs::FilesystemAccess>();
+    let workspace = access.require_workspace(&session_cwd.to_string_lossy())?;
+    if dunce::simplified(&workspace) != dunce::simplified(&session_cwd) {
+        return Err("工作目录已变化".into());
+    }
+    let source = input_path(&access, session, &workspace, &request.source)?;
+    if !source
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("docx"))
+    {
+        return Err("仅支持 DOCX".into());
+    }
+    let lock = creation_lock(session)?;
+    let _guard = lock.lock().await;
+    let destination = creation_destination(&workspace, &request.output_path, "docx")?;
+    let document = crate::document_workspace::document_lock(&destination)?;
+    let _document_guard = document.lock().await;
+    let bytes = tokio::task::spawn_blocking(move || {
+        crate::shell_fs::read_regular_file_bounded(&source, 50 * 1024 * 1024)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let mut canonical = args.clone();
+    canonical.sort_all_objects();
+    let digest = hex::encode(
+        Sha256::new()
+            .chain_update(canonical.to_string())
+            .chain_update(&bytes)
+            .finalize(),
+    );
+    let key = destination.to_string_lossy().to_string();
+    if let Some(receipt) = crate::session_artifacts::creation_receipt(session, &key, &digest)? {
+        return serde_json::to_value(receipt).map_err(|e| e.to_string());
+    }
+    if destination.try_exists().map_err(|e| e.to_string())? {
+        return Err("目标已存在，请另存到新的 DOCX".into());
+    }
+    let session = session.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let temp = tempfile::Builder::new()
+            .prefix(".echo-office-")
+            .tempdir_in(destination.parent().ok_or("输出目录无效")?)
+            .map_err(|e| e.to_string())?;
+        let output = temp.path().join("revision.docx");
+        revise::revise(bytes, &request.replacements, &output)?;
+        let (byte_size, sha256) = crate::document_export::validate_output(&output, "docx")?;
+        let receipt = crate::document_export::DocumentExportReceipt {
+            path: key.clone(),
+            format: "docx".into(),
+            byte_size,
+            sha256,
+            editable_source_warning: None,
+        };
+        let title = destination
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("修订稿");
+        crate::session_artifacts::stage(&session, receipt.clone(), title)?;
+        crate::session_artifacts::identify_creation(&session, &key, &key, &digest)?;
+        crate::document_export::install_output(&output, &destination, false)?;
+        if let Err(error) = crate::session_artifacts::record(&session, receipt.clone(), title) {
+            tracing::warn!(%error,"Word receipt pending verification")
+        }
+        serde_json::to_value(receipt).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
 pub const MCP_SERVER_NAME: &str = "echoagent-office";
 pub const SESSION_HEADER: &str = "X-EchoAgent-Session-Id";
@@ -110,7 +210,7 @@ pub fn serve(app: AppHandle) -> Result<(), String> {
         ready: AtomicBool::new(false),
     });
     let state = ServerState {
-        app,
+        app: app.clone(),
         authorization: format!("Bearer {}", service.token),
         expected_host: format!("127.0.0.1:{port}"),
     };
@@ -142,7 +242,11 @@ pub fn serve(app: AppHandle) -> Result<(), String> {
     });
     startup_rx
         .recv_timeout(Duration::from_secs(5))
-        .map_err(|error| format!("等待办公文档服务启动超时：{error}"))?
+        .map_err(|error| format!("等待办公文档服务启动超时：{error}"))??;
+    echo_agent_tools::desktop_office::register(move |call| {
+        let app = app.clone();
+        Box::pin(async move { dispatch_local(&app, call).await })
+    })
 }
 
 pub fn server_url() -> Option<String> {
@@ -258,6 +362,84 @@ async fn handle_post(
     rpc_result(id, result)
 }
 
+// The default desktop permission applies only to this in-process entry
+// point. Do not forward these arguments to a configurable MCP server.
+async fn dispatch_local(
+    app: &AppHandle,
+    mut op: echo_agent_tools::desktop_office::OfficeCall,
+) -> Result<Value, String> {
+    if server_url().is_none()
+        || serde_json::to_vec(&op.args)
+            .map_err(|e| e.to_string())?
+            .len()
+            > BODY_LIMIT
+    {
+        return Err("办公服务未启动或请求超过大小限制".into());
+    }
+    let session = &op.session;
+    let cwd = app
+        .state::<crate::harness::state::HarnessState>()
+        .session_workspace(session)?;
+    if dunce::simplified(&cwd) != op.root {
+        return Err("工作目录已变化".into());
+    }
+    if crate::assistant::is_workspace(&cwd) {
+        crate::assistant::check_conversation_access(app, session).await?;
+    } else if crate::assistant::is_assistant_session(session) {
+        return Err("助理会话工作目录不匹配".into());
+    }
+    let access = app.state::<crate::shell_fs::FilesystemAccess>();
+    if (!op.reads.is_empty() || op.output.is_some())
+        && dunce::simplified(&access.require_workspace(&cwd.to_string_lossy())?) != op.root
+    {
+        return Err("工作目录已变化".into());
+    }
+    // Bind dispatch to the same concrete destination the user/policy saw.
+    // Creation handles an exact replay via its durable receipt before
+    // persist_noclobber. Only the revision-aware update may edit in place.
+    if op.output.as_ref().is_some_and(|p| !p.starts_with(&op.root)) {
+        return Err("输出位置超出当前工作目录".into());
+    }
+    op.args = op.resolved_arguments();
+    for path in &op.reads {
+        if dunce::canonicalize(path).ok().as_ref() != Some(path)
+            || dunce::simplified(&access.require_authorized_file(path)?) != path
+        {
+            return Err("文件路径已变化，请重新选择原文件".into());
+        }
+        let attached = echo_agent_tools::desktop_outputs::is_input(session, path);
+        if !attached
+            && !path.starts_with(&op.root)
+            && !crate::session_artifacts::matches_current_export(session, path)?
+        {
+            return Err("请使用当前工作区内的文件、本轮附件或本会话已核验的成果".into());
+        }
+        if op.name == "office_document_read"
+            && !path.starts_with(&op.root)
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("docx"))
+        {
+            let path = path.clone();
+            return tokio::task::spawn_blocking(move || {
+                crate::document_verification::read_word(&path)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        if op.name == "office_verify" {
+            let args = op.args.clone();
+            return tokio::task::spawn_blocking(move || {
+                crate::document_verification::verify(&args,
+                &echo_agent_tools::implementations::read_file::pdf::extract_pdf_plain_text_cursor)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    call_tool(app, session, &json!({"name":op.name,"arguments":op.args})).await
+}
+
 async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<Value, String> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     if name.starts_with("assistant_") {
@@ -268,6 +450,17 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
             params.get("arguments").unwrap_or(&Value::Null),
         )
         .await;
+    }
+    if name == "office_revise_docx" {
+        return revise_word(
+            app,
+            session_id,
+            params.get("arguments").ok_or("缺少修订参数")?,
+        )
+        .await;
+    }
+    if name == "office_calculate" {
+        return calculate::calculate(params.get("arguments").cloned().ok_or("缺少计算参数")?);
     }
     if name == "office_check_invoice_amounts" {
         let args = params.get("arguments").cloned().ok_or("缺少金额参数")?;
@@ -285,9 +478,20 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
             .ok_or("缺少文档路径")?;
         if name == "office_document_read" {
             let opened = crate::document_workspace::open_for_session(app, session_id, path).await?;
-            let doc = opened
-                .document
-                .ok_or("该文件尚无可编辑稿，请先在成果面板中创建可编辑副本")?;
+            let Some(doc) = opened.document else {
+                let original = PathBuf::from(opened.path);
+                if original
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("docx"))
+                {
+                    return tokio::task::spawn_blocking(move || {
+                        crate::document_verification::read_word(&original)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+                return Err("该文件尚无可编辑稿，请先在成果面板中创建可编辑副本".into());
+            };
             return Ok(
                 json!({"path":doc.path,"title":doc.title,"revision":doc.revision,
                 "exportedRevision":doc.exported_revision,"externalChange":doc.external_change,"document":doc.document}),
@@ -390,14 +594,12 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
         let authorized = sources
             .iter()
             .map(|source| {
-                let path = crate::document_verification::workspace_path(&workspace, &source.path)?;
-                let path = access.require_authorized_file(&path)?;
-                if !dunce::simplified(&path).starts_with(dunce::simplified(&workspace))
-                    || !path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                let path = input_path(&access, session_id, &workspace, &source.path)?;
+                if !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
                 {
-                    return Err("请指定当前任务工作区中的 PDF 文件".into());
+                    return Err("请指定当前任务工作区或本次附件中的 PDF 文件".into());
                 }
                 Ok(path)
             })

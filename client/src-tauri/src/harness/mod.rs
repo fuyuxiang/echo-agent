@@ -6,6 +6,7 @@ pub(crate) mod bridge;
 pub(crate) mod commands;
 pub(crate) mod permission_config;
 pub(crate) mod policy;
+mod recovery;
 pub(crate) mod session_creation;
 pub(crate) mod skills;
 pub(crate) mod state;

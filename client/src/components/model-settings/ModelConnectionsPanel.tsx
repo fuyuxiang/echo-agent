@@ -185,7 +185,8 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
     const label = modelName(model);
     requestConfirmation({
       title: `删除模型“${label}”？`,
-      description: defaultModel?.saved === model.modelId
+      description: catalog.models.length === 1 ? "这是最后一个模型。删除后需添加模型才能继续对话。"
+        : defaultModel?.saved === model.modelId
         ? "删除后应用将自动选择默认模型。已引用此模型的任务可能需要重新选模。"
         : "该模型将从当前连接中移除，且不再可用于新对话。",
       confirmLabel: "删除模型",

@@ -63,6 +63,8 @@ pub struct HarnessState {
     /// the current Runtime generation. Renderer-provided session ids and paths
     /// are never sufficient to authorize attachment reads.
     pub(super) session_workspaces: Mutex<HashMap<String, PathBuf>>,
+    /// Latest local prompt inputs, valid only while the workspace stays bound.
+    pub(super) recovery_inputs: Mutex<HashMap<String, super::recovery::Inputs>>,
 }
 
 /// A fully prepared Runtime session that has not been claimed by a caller.
@@ -160,10 +162,14 @@ impl HarnessState {
 
     /// Publish a scope already persisted by the caller to the live binding map.
     pub(super) fn remember_bound_session_workspace(&self, session_id: &str, cwd: &Path) {
-        self.session_workspaces
+        let previous = self
+            .session_workspaces
             .lock()
             .unwrap()
             .insert(session_id.to_string(), cwd.to_path_buf());
+        if previous.is_some_and(|old| old != cwd) {
+            self.recovery_inputs.lock().unwrap().remove(session_id);
+        }
     }
 
     pub(crate) fn session_workspace(&self, session_id: &str) -> Result<PathBuf, String> {
@@ -185,11 +191,13 @@ impl HarnessState {
     }
 
     pub(crate) fn forget_session_workspace(&self, session_id: &str) {
+        self.recovery_inputs.lock().unwrap().remove(session_id);
         self.session_workspaces.lock().unwrap().remove(session_id);
         crate::session_workspace_tools::forget_workspace_tools(session_id);
     }
 
     pub(crate) fn clear_session_workspaces(&self) {
+        self.recovery_inputs.lock().unwrap().clear();
         self.session_workspaces.lock().unwrap().clear();
         crate::session_workspace_tools::close_terminals();
     }
@@ -215,7 +223,7 @@ impl HarnessState {
         let runtime = self.runtime_models.lock().unwrap();
         runtime.initialized
             && runtime.last_error.is_none()
-            && runtime.auth_method_id.is_some()
+            && (runtime.auth_method_id.is_some() || runtime.model_ids.is_empty())
             && runtime.revision.as_deref() == Some(revision.as_str())
             && sender.as_ref().is_some_and(|sender| {
                 runtime
@@ -245,7 +253,7 @@ impl HarnessState {
         sender: &echo_agent_acp::AcpAgentTx,
         revision: String,
         model_ids: Vec<String>,
-        auth_method_id: String,
+        auth_method_id: Option<String>,
     ) -> bool {
         let current_sender = self.tx.lock().unwrap();
         if !current_sender
@@ -258,7 +266,7 @@ impl HarnessState {
             initialized: true,
             revision: Some(revision),
             model_ids,
-            auth_method_id: Some(auth_method_id),
+            auth_method_id,
             last_error: None,
             sender: Some(sender.clone()),
         };

@@ -32,6 +32,7 @@ export interface DocumentWorkbenchProps {
   onEditModeChange?: (editing:boolean)=>void;
   onSourceMissingChange?: (missing:boolean)=>void;
   onReload?: ()=>void;
+  sourceRevision?: number;
   agentDisabled?: boolean;
   previewActions?: readonly FilePreviewAction[];
 }
@@ -54,7 +55,7 @@ function documentStatus(state:DocumentSnapshot):string {
   return state.record.revision===state.record.exportedRevision?'已保存 · Word 已同步':'编辑稿已保存 · Word 待同步';
 }
 
-export default function DocumentWorkbench({path,sessionId,cwd,content,active=true,compactHeader=false,onToast,onAskAgent,onOpenArtifact,onEditModeChange,onSourceMissingChange,onReload,agentDisabled,previewActions}:DocumentWorkbenchProps) {
+export default function DocumentWorkbench({path,sessionId,cwd,content,active=true,compactHeader=false,onToast,onAskAgent,onOpenArtifact,onEditModeChange,onSourceMissingChange,onReload,sourceRevision,agentDisabled,previewActions}:DocumentWorkbenchProps) {
   const recoverMissingOnly=content===undefined;
   const session=useMemo(()=>documentSession(sessionId,path,recoverMissingOnly),[sessionId,path,recoverMissingOnly]);
   const state=useSyncExternalStore(session.subscribe,session.snapshot,session.snapshot);
@@ -75,6 +76,15 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
   useLayoutEffect(()=>{onSourceMissingChange?.(sourceMissing);},[onSourceMissingChange,sourceMissing]);
   const record=sourceMissing ? (state.failure==='read'?null:state.opened?.document) : state.record;
   const editingDocument=editing && !sourceMissing;
+  const seenRevision = useRef(sourceRevision);
+  useEffect(() => {
+    if (seenRevision.current === sourceRevision || !active || locked || editingDocument ||
+        state.hasUnsavedChanges || state.phase === 'conflict' || state.phase === 'loading') return;
+    seenRevision.current = sourceRevision;
+    // Existing editable drafts use the normal external-change/conflict path.
+    if (record) void session.refresh();
+    else onReload?.();
+  }, [active, locked, editingDocument, record, state.hasUnsavedChanges, state.phase, onReload, sourceRevision, session]);
   const initial=useMemo(()=>{
     if (content===undefined) return null;
     try {

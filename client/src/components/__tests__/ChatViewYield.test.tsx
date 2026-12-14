@@ -22,7 +22,10 @@ vi.mock("@/lib/use-session-automation", () => ({ useSessionAutomation: (id: stri
 beforeEach(() => { automationState.status = null; automationState.approvals = []; automationState.error = null; });
 beforeEach(() => useContinuationStore.setState({pending:{}}));
 beforeEach(() => localStorage.removeItem("echoagent.workspace-presentation.v1"));
-const artifactMocks = vi.hoisted(() => ({ load: vi.fn(async () => [] as import("@/lib/session-artifacts").SessionArtifact[]) }));
+const artifactMocks = vi.hoisted(() => ({
+  load: vi.fn(async () => [] as import("@/lib/session-artifacts").SessionArtifact[]),
+  changes: vi.fn(async () => [] as import("@/lib/session-artifacts").SessionArtifact[]),
+}));
 const workspaceMock = vi.hoisted(() => ({ missing: false }));
 vi.mock("@/lib/use-session-workspace", async original => {
   const actual = await original<typeof import("@/lib/use-session-workspace")>();
@@ -34,6 +37,7 @@ vi.mock("@/lib/use-session-workspace", async original => {
 vi.mock("@/lib/artifact-catalog", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/artifact-catalog")>(),
   loadSessionDocumentArtifacts: artifactMocks.load,
+  loadObservedOutputs: artifactMocks.changes,
 }));
 
 // session-store mock:可控的 streaming / sessionId / messages。
@@ -142,6 +146,7 @@ vi.mock("@/lib/agent-client", async () => {
   mod.tasksList = asyncArr;
   mod.commandsList = vi.fn(asyncArr);
   mod.promptHistory = asyncArr;
+  mod.agentSuggestPrompt = async (_session: string, generation: number) => ({ generation, suggestion: null });
   mod.onQuestionClosedEvent = async () => () => {};
   mod.agentListPendingInteractions = async (sessionId: string) => ({
     questions: useQuestionStore.getState().queues[sessionId] ?? [],
@@ -1495,6 +1500,31 @@ describe("ChatView pause/yield/resume 闭环", () => {
       kind: "reexecute",
     });
   });
+});
+
+it("同会话追改后直接显示终稿，首轮文件仍在原回复下，无需离开会话", async () => {
+  const pair = (promptId: string) => [
+    { id: "u-" + promptId, role: "user", promptId, complete: true, parts: [{ kind: "text", text: "请另存" }] },
+    { id: "a-" + promptId, role: "assistant", promptId, complete: true, parts: [{ kind: "text", text: "已生成" }] },
+  ];
+  const file = (promptId: string, name: string, producedAt: number) => ({
+    id: name, path: "/bound/" + name, title: name, kind: "observed_output", status: "completed" as const,
+    toolCallId: "output:" + promptId, promptId, verifiedOutput: true as const, producedAt, size: 3421,
+  });
+  const first = file("first", "交接修订.docx", 100);
+  const final = file("edit", "交接终稿.docx", 200);
+  storeState = { ...storeState, sessionId: "two-versions", messages: pair("first"), streaming: false, error: null, plan: null };
+  artifactMocks.load.mockReset().mockResolvedValue([]);
+  artifactMocks.changes.mockResolvedValueOnce([first]);
+  const { rerender } = renderChat();
+  await screen.findByRole("button", { name: "预览 交接修订.docx" });
+  artifactMocks.changes.mockResolvedValueOnce([first, final]);
+  storeState = { ...storeState, messages: [...pair("first"), ...pair("edit")] };
+  rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
+  const open = await screen.findByRole("button", { name: "预览 交接终稿.docx" });
+  expect(screen.getAllByRole("group", { name: "本次交付的文件" })).toHaveLength(2);
+  fireEvent.click(open);
+  expect(screen.getAllByText("交接终稿.docx").length).toBeGreaterThan(1);
 });
 
 it("restored native export receipts become reachable after history loading binds the session", async () => {

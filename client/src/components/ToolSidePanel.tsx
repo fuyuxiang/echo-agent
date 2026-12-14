@@ -208,6 +208,11 @@ export function ToolSidePanel({
   useEffect(() => { if (mode !== "tool") setView(mode); }, [mode]);
   const browserVisited = useRef(false);
   if (open && view === "browser") browserVisited.current = true;
+  const [treeRevision, refreshTree] = useState(0);
+  const outputRevision = artifacts.map(a => [a.id, a.producedAt, a.toolCallId].join(":")).join("\n");
+  useEffect(() => {
+    if (!turnPending || (open && view === "fileTree")) refreshTree(n => n + 1);
+  }, [turnPending, open, view, outputRevision]);
   const fileTreeVisit = useRef({ sessionId, visited: false });
   if (fileTreeVisit.current.sessionId !== sessionId) fileTreeVisit.current = { sessionId, visited: false };
   if (open && view === "fileTree") fileTreeVisit.current.visited = true;
@@ -633,7 +638,7 @@ export function ToolSidePanel({
       selectedArtifactId={selectedArtifactId}
       onArtifactSelect={handleArtifactSelect} />}
     {fileTreeVisit.current.visited && <div hidden={view !== "fileTree"} className="task-details__file-tree">
-      {workspaceAvailable ? <FileTreeView key={`${sessionId}:${cwd}`} rootPath={cwd} selectedPath={selectedFilePath} showRootInEmptyState={false} viewportRef={listRef}
+      {workspaceAvailable ? <FileTreeView key={`${sessionId}:${cwd}`} rootPath={cwd} refreshKey={treeRevision} selectedPath={selectedFilePath} showRootInEmptyState={false} viewportRef={listRef}
         onFileSelect={handleFileSelect} onToast={onToast}
         initialExpandedPaths={selectionRef.current.value.fileTree?.root === cwd ? selectionRef.current.value.fileTree?.expandedPaths ?? [] : []}
         onExpandedPathsChange={expandedPaths => {
@@ -1083,7 +1088,7 @@ function ArtifactFilePreview({
     return () => {
       cancelled = true;
     };
-  }, [path, cwd, kind, isDocument, retry, sessionId, sessionId && isDocument ? undefined : artifact?.kind, sessionId && isDocument ? undefined : artifact?.toolCallId]);
+  }, [path, cwd, kind, isDocument, retry, sessionId, sessionId && isDocument ? undefined : artifact?.producedAt, sessionId && isDocument ? undefined : artifact?.kind, sessionId && isDocument ? undefined : artifact?.toolCallId]);
 
   const authorize = async () => {
     setAuthorizing(true);
@@ -1172,7 +1177,7 @@ function ArtifactFilePreview({
       )}
       {documentOpen && sessionId ? (
         <Suspense fallback={<p className="tool-side-panel__empty">正在打开文档工作区…</p>}>
-          <DocumentWorkbench active={active} compactHeader key={`${sessionId}:${path}:${retry}`} path={path} sessionId={sessionId} cwd={cwd} content={state.type === "ready" ? state.content : undefined}
+          <DocumentWorkbench active={active} sourceRevision={artifact?.producedAt} compactHeader key={`${sessionId}:${path}:${retry}`} path={path} sessionId={sessionId} cwd={cwd} content={state.type === "ready" ? state.content : undefined}
             onToast={onToast} onAskAgent={onEditDocument} agentDisabled={documentAgentDisabled} onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} onSourceMissingChange={setSourceMissing} previewActions={originalActions} onReload={reloadPreview} />
         </Suspense>
       ) : state.type === "ready" && (

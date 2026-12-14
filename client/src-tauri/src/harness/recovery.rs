@@ -1,0 +1,165 @@
+//! Latest admitted local attachments. A continuation id is not a filesystem grant.
+use super::state::HarnessState;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone)]
+pub(super) struct Inputs {
+    prompt: String,
+    root: PathBuf,
+    paths: Vec<String>,
+    digests: Vec<[u8; 32]>,
+}
+
+fn fingerprint(path: &Path) -> Result<[u8; 32], String> {
+    use std::io::Read;
+    let file = crate::shell_fs::open_regular_file_no_follow(path)?;
+    let limit = crate::shell_fs::MAX_ATTACHMENT_FILE_BYTES;
+    let mut hash = Sha256::new();
+    let bytes = std::io::copy(&mut file.take(limit + 1), &mut hash).map_err(|e| e.to_string())?;
+    if bytes > limit {
+        return Err("附件已超出大小限制".into());
+    }
+    Ok(hash.finalize().into())
+}
+
+impl HarnessState {
+    pub(super) async fn prepare_inputs(
+        &self,
+        access: &crate::shell_fs::FilesystemAccess,
+        session: &str,
+        root: &Path,
+        parent: Option<&str>,
+        mut paths: Vec<String>,
+    ) -> Result<Option<Inputs>, String> {
+        let prior = if let Some(id) = parent {
+            if !paths.is_empty() {
+                return Err("续做时请沿用原附件，如需替换请发送新消息".into());
+            }
+            self.recovery_inputs
+                .lock()
+                .map_err(|_| "无法核对原附件")?
+                .get(session)
+                .filter(|v| v.prompt == id && v.root == root)
+                .cloned()
+        } else {
+            None
+        };
+        if let Some(old) = &prior {
+            paths = old.paths.clone();
+        }
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        let paths = access
+            .validate_session_attachments(root, &paths)
+            .map_err(|e| {
+                if prior.is_some() {
+                    format!("无法重新核对原附件，请重新选择。{e}")
+                } else {
+                    e
+                }
+            })?;
+        let files = paths.clone();
+        let digests = tokio::task::spawn_blocking(move || {
+            files
+                .iter()
+                .map(|p| fingerprint(Path::new(p)))
+                .collect::<Result<Vec<_>, String>>()
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        if prior
+            .as_ref()
+            .is_some_and(|v| v.paths != paths || v.digests != digests)
+        {
+            return Err("原附件已更改，已停止续做。请重新选择文件后发送。".into());
+        }
+        Ok(Some(Inputs {
+            prompt: String::new(),
+            root: root.into(),
+            paths,
+            digests,
+        }))
+    }
+
+    pub(super) fn remember_inputs(&self, session: &str, id: &str, inputs: Option<Inputs>) {
+        let mut entries = self
+            .recovery_inputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        entries.remove(session);
+        if let Some(mut inputs) = inputs {
+            inputs.prompt = id.into();
+            entries.insert(session.into(), inputs);
+        }
+    }
+}
+impl Inputs {
+    pub(super) fn paths(&self) -> Vec<String> {
+        self.paths.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn recovery_requires_live_parent_workspace_and_identical_content() {
+        let state = HarnessState::default();
+        let access = crate::shell_fs::FilesystemAccess::new();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        access.authorize_workspace(root.to_str().unwrap()).unwrap();
+        let p = root.join("input.docx");
+        std::fs::write(&p, "first").unwrap();
+        let original = vec![p.to_string_lossy().into_owned()];
+        let inputs = state
+            .prepare_inputs(&access, "s", &root, None, original.clone())
+            .await
+            .unwrap();
+        state.remember_inputs("s", "a", inputs);
+        let resumed = state
+            .prepare_inputs(&access, "s", &root, Some("a"), vec![])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed.paths(), original);
+        assert!(state
+            .prepare_inputs(&access, "other", &root, Some("a"), vec![])
+            .await
+            .unwrap()
+            .is_none());
+        assert!(state
+            .prepare_inputs(&access, "s", &root, Some("wrong"), vec![])
+            .await
+            .unwrap()
+            .is_none());
+        assert!(state
+            .prepare_inputs(&access, "s", root.join("sub").as_path(), Some("a"), vec![])
+            .await
+            .unwrap()
+            .is_none());
+        std::fs::write(&p, "other").unwrap();
+        assert!(state
+            .prepare_inputs(&access, "s", &root, Some("a"), vec![])
+            .await
+            .is_err());
+        state.forget_session_workspace("s");
+        assert!(state
+            .prepare_inputs(&access, "s", &root, Some("a"), vec![])
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn equal_length_replacement_is_detected() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("input.docx");
+        std::fs::write(&p, "first").unwrap();
+        let original = fingerprint(&p).unwrap();
+        std::fs::write(&p, "other").unwrap();
+        assert_ne!(original, fingerprint(&p).unwrap());
+    }
+}

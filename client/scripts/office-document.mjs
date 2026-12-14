@@ -19,13 +19,14 @@ export async function renderDocument(model, title, output) {
   function blocks(nodes, depth = 0, prefix = '') {
     return nodes.flatMap((node, index) => {
       if (node.type === 'table') return [new Table({ width: { size: 100, type: WidthType.PERCENTAGE },
-        rows: node.content.map(row => new TableRow({ tableHeader: row.content.every(cell => cell.type === 'tableHeader'),
+        rows: node.content.map(row => new TableRow({ cantSplit: true, tableHeader: row.content.every(cell => cell.type === 'tableHeader'),
           children: row.content.map(cell => new TableCell({ columnSpan: cell.attrs?.colspan ?? 1,
             children: blocks(cell.content.map(child => cell.type === 'tableHeader' ? { ...child, content: (child.content ?? []).map(inline => inline.type === 'text' ? { ...inline, marks: [...(inline.marks ?? []), { type: 'bold' }] } : inline) } : child)) })) })) })];
       if (node.type === 'bulletList' || node.type === 'orderedList') return node.content.flatMap((item, itemIndex) => blocks(item.content, depth + 1, node.type === 'bulletList' ? '• ' : `${Number(node.attrs?.start ?? 1) + itemIndex}. `));
       if (node.type === 'blockquote') return blocks(node.content, depth + 1);
       if (node.type === 'horizontalRule') return [new Paragraph({ text: '────────────────────' })];
       return [new Paragraph({
+        keepNext: node.type === 'heading', widowControl: true,
         heading: node.type === 'heading' ? [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3][Number(node.attrs?.level ?? 1) - 1] : undefined,
         children: [...(prefix && index === 0 ? [new TextRun(prefix)] : []), ...runs(node)],
         indent: depth ? { left: depth * 420 } : undefined,

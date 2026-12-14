@@ -181,6 +181,17 @@ export interface DurableSessionExport {
   createdAt: number;
 }
 
+export async function loadObservedOutputs(sessionId: string): Promise<SessionArtifact[]> {
+  if (!("__TAURI_INTERNALS__" in window)) return [];
+  const changes = await invoke<{ path: string; promptId: string; size: number; producedAt: number; removed: boolean }[]>(
+    "session_output_changes", { sessionId });
+  return (changes ?? []).map(row => ({
+    ...row, id: row.path, title: row.path.split(/[\\/]/).pop() ?? row.path,
+    kind: "observed_output", status: "completed", verifiedOutput: true,
+    toolCallId: "output:" + row.promptId,
+  }));
+}
+
 /** Read the native session history; the local catalog is a search cache only. */
 export async function loadSessionDocumentArtifacts(sessionId: string): Promise<SessionArtifact[]> {
   const entries = await invoke<DurableSessionExport[]>("session_exports_list", { sessionId });

@@ -20,6 +20,8 @@ pub mod attribution;
 
 pub mod bridge;
 pub mod computer;
+pub mod desktop_office;
+pub mod desktop_outputs;
 pub mod gitignore;
 pub mod implementations;
 pub mod mcp_elicitation;

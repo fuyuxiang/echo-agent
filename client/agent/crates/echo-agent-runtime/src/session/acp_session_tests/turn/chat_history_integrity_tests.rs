@@ -94,6 +94,93 @@ fn tool_results_by_call_id(conv: &[ConversationItem]) -> HashMap<String, Vec<Str
     by_id
 }
 
+async fn desktop_actor(
+    server: &MockInferenceServer,
+    existing_system_prompt: &str,
+) -> (
+    Arc<SessionActor>,
+    tokio::sync::mpsc::UnboundedReceiver<SessionEvent>,
+) {
+    let sampling_cfg = echo_agent_sampler::SamplerConfig {
+        api_key: Some("test-key".to_string()),
+        base_url: server.url(),
+        model: "test".to_string(),
+        api_backend: echo_agent_sampler::ApiBackend::Responses,
+        context_window: 256_000,
+        max_retries: Some(0),
+        idle_timeout_secs: Some(30),
+        ..Default::default()
+    };
+
+    let (sampler_event_tx, sampler_event_rx) =
+        tokio::sync::mpsc::unbounded_channel::<echo_agent_sampler::SamplingEvent>();
+    let sampler_handle = echo_agent_sampler::SamplerActor::spawn(
+        sampling_cfg,
+        echo_agent_sampler::RetryPolicy {
+            max_retries: 0,
+            rate_limit_retry_threshold: 0,
+            ..Default::default()
+        },
+        sampler_event_tx,
+    );
+
+    let (gateway_tx, gateway_rx) =
+        tokio::sync::mpsc::unbounded_channel::<echo_agent_acp::AcpClientMessage>();
+    drain_gateway(gateway_rx);
+    let (persistence_tx, persistence_rx) = tokio::sync::mpsc::unbounded_channel::<PersistenceMsg>();
+    drain_persistence(persistence_rx);
+
+    let (mut actor, events) =
+        create_test_actor_ex(0, 256_000, 85, gateway_tx, persistence_tx).await;
+    actor.sampler_handle = sampler_handle;
+    actor.client_identifier = Some("echo-agent-desktop".to_string());
+    *actor.agent.borrow_mut() = test_echo_agent_build_agent_with_todo().await;
+    assert_eq!(
+        actor
+            .chat_state_handle
+            .replace_system_head(existing_system_prompt)
+            .await,
+        Some(true)
+    );
+
+    let mut cfg = actor
+        .chat_state_handle
+        .get_sampling_config()
+        .await
+        .expect("test actor has sampling config");
+    cfg.base_url = server.url();
+    cfg.api_backend = echo_agent_sampling_types::ApiBackend::Responses;
+    cfg.model = "test".to_string();
+    actor.chat_state_handle.update_sampling_config(cfg);
+    let mut creds = actor.chat_state_handle.get_credentials().await;
+    creds.api_key = Some("test-key".to_string());
+    actor.chat_state_handle.update_credentials(creds);
+
+    actor
+        .workspace_ops
+        .bind_local_session(
+            &actor.session_id_string(),
+            actor.tool_context.cwd.as_path().to_path_buf(),
+            actor.tool_context.hunk_tracker_handle.clone(),
+            actor.agent.borrow().tool_bridge().toolset(),
+            None,
+        )
+        .expect("bind_local_session");
+
+    let actor = Arc::new(actor);
+    {
+        let drainer = actor.clone();
+        let mut sampler_event_rx = sampler_event_rx;
+        tokio::task::spawn_local(async move {
+            while let Some(event) = sampler_event_rx.recv().await {
+                drainer.handle_sampling_event(event).await;
+            }
+        });
+    }
+
+    (actor, events)
+}
+
 /// Mid-turn system reminder (stationarity nudge after 8 identical tool calls)
 /// must not fabricate a phantom cancel that duplicates a live tool's result.
 ///
@@ -117,83 +204,8 @@ async fn mid_turn_user_injection_must_not_duplicate_tool_results_for_one_tool_us
                 ScriptedResponse::sse(responses_api_script_exact("done", "test")),
             );
 
-            let sampling_cfg = echo_agent_sampler::SamplerConfig {
-                api_key: Some("test-key".to_string()),
-                base_url: server.url(),
-                model: "test".to_string(),
-                api_backend: echo_agent_sampler::ApiBackend::Responses,
-                context_window: 256_000,
-                max_retries: Some(0),
-                idle_timeout_secs: Some(30),
-                ..Default::default()
-            };
-
-            let (sampler_event_tx, sampler_event_rx) =
-                tokio::sync::mpsc::unbounded_channel::<echo_agent_sampler::SamplingEvent>();
-            let sampler_handle = echo_agent_sampler::SamplerActor::spawn(
-                sampling_cfg,
-                echo_agent_sampler::RetryPolicy {
-                    max_retries: 0,
-                    rate_limit_retry_threshold: 0,
-                    ..Default::default()
-                },
-                sampler_event_tx,
-            );
-
-            let (gateway_tx, gateway_rx) =
-                tokio::sync::mpsc::unbounded_channel::<echo_agent_acp::AcpClientMessage>();
-            drain_gateway(gateway_rx);
-            let (persistence_tx, persistence_rx) =
-                tokio::sync::mpsc::unbounded_channel::<PersistenceMsg>();
-            drain_persistence(persistence_rx);
-
-            let mut actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
-            actor.sampler_handle = sampler_handle;
-            actor.client_identifier = Some("echo-agent-desktop".to_string());
-            *actor.agent.borrow_mut() = test_echo_agent_build_agent_with_todo().await;
             let existing_system_prompt = "Existing desktop session instructions.";
-            assert_eq!(
-                actor
-                    .chat_state_handle
-                    .replace_system_head(existing_system_prompt)
-                    .await,
-                Some(true)
-            );
-
-            let mut cfg = actor
-                .chat_state_handle
-                .get_sampling_config()
-                .await
-                .expect("test actor has sampling config");
-            cfg.base_url = server.url();
-            cfg.api_backend = echo_agent_sampling_types::ApiBackend::Responses;
-            cfg.model = "test".to_string();
-            actor.chat_state_handle.update_sampling_config(cfg);
-            let mut creds = actor.chat_state_handle.get_credentials().await;
-            creds.api_key = Some("test-key".to_string());
-            actor.chat_state_handle.update_credentials(creds);
-
-            actor
-                .workspace_ops
-                .bind_local_session(
-                    &actor.session_id_string(),
-                    actor.tool_context.cwd.as_path().to_path_buf(),
-                    actor.tool_context.hunk_tracker_handle.clone(),
-                    actor.agent.borrow().tool_bridge().toolset(),
-                    None,
-                )
-                .expect("bind_local_session");
-
-            let actor = Arc::new(actor);
-            {
-                let drainer = actor.clone();
-                let mut sampler_event_rx = sampler_event_rx;
-                tokio::task::spawn_local(async move {
-                    while let Some(event) = sampler_event_rx.recv().await {
-                        drainer.handle_sampling_event(event).await;
-                    }
-                });
-            }
+            let (actor, _) = desktop_actor(&server, existing_system_prompt).await;
 
             let prompt_blocks = vec![acp::ContentBlock::Text(acp::TextContent::new(
                 "keep polling the same todo".to_string(),
@@ -295,6 +307,104 @@ async fn mid_turn_user_injection_must_not_duplicate_tool_results_for_one_tool_us
                  run; deleting the nudge is not a valid fix for chat-history corruption. \
                  conversation={conv:#?}"
             );
+        })
+        .await;
+}
+
+/// The ordinary chat path must finish after one response even when a future
+/// filename or a business term is present. Strict JSON repairs are text only.
+#[tokio::test(flavor = "current_thread")]
+async fn desktop_text_is_streamed_once_and_json_repairs_never_repeat_tools() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let server = MockInferenceServer::start().await.unwrap();
+            let (actor, mut events) = desktop_actor(&server, "Desktop test").await;
+            let answer = "先核对口径，等你确认再创建文件。";
+            let invalid = "invalid-json-draft";
+            let valid = r#"{"status":"pending"}"#;
+            for response in [answer, invalid, valid] {
+                server.enqueue_response(
+                    "/v1/responses",
+                    ScriptedResponse::sse(responses_api_script_exact(response, "test")),
+                );
+            }
+            for (id, prompt, expected) in [
+                (
+                    "chat-plan",
+                    "生成报告.docx和汇总.xlsx，涉及增长、预算和缓冲。先给方案，等我确认再执行。",
+                    1,
+                ),
+                ("chat-json", "说明当前状态，仅输出JSON对象。", 3),
+            ] {
+                let mut block = acp::TextContent::new(prompt.to_string());
+                let mut meta = acp::Meta::new();
+                meta.insert("echoDesktopTask".into(), serde_json::json!(true));
+                meta.insert("displayText".into(), serde_json::json!(prompt));
+                block.meta = Some(meta);
+                tokio::time::timeout(
+                    Duration::from_secs(60),
+                    actor.handle_prompt(
+                        id,
+                        vec![acp::ContentBlock::Text(block)],
+                        PromptMode::Agent,
+                        None,
+                        None,
+                        None,
+                        None,
+                        true,
+                        false,
+                        None,
+                        None,
+                        None,
+                    ),
+                )
+                .await
+                .expect("prompt timeout")
+                .expect("desktop prompt failed");
+                let requests = server
+                    .requests()
+                    .into_iter()
+                    .filter(|r| r.header("x-echo-agent-turn-idx").is_some())
+                    .collect::<Vec<_>>();
+                assert_eq!(requests.len(), expected);
+                if id == "chat-json" {
+                    let repair = requests.last().unwrap().body.as_ref().unwrap();
+                    assert!(repair["tools"].as_array().is_none_or(Vec::is_empty));
+                }
+            }
+            // send_update enqueues chunks for the replay buffer. The unit test
+            // has no gateway forwarder, so observe that queue directly.
+            let mut streamed = String::new();
+            let mut indexed = String::new();
+            while let Ok(event) = events.try_recv() {
+                if let SessionEvent::Notification(SessionNotification::Acp(n)) = event
+                    && let acp::SessionUpdate::AgentMessageChunk(chunk) = &n.update
+                    && let acp::ContentBlock::Text(text) = &chunk.content
+                {
+                    streamed.push_str(&text.text);
+                    if n.meta
+                        .as_ref()
+                        .is_some_and(|meta| meta.contains_key("chunkId"))
+                    {
+                        indexed.push_str(&text.text);
+                    }
+                }
+            }
+            assert_eq!(indexed, answer, "only ordinary prose should stream");
+            assert_eq!(streamed.matches(answer).count(), 1, "{streamed}");
+            assert_eq!(streamed.matches(valid).count(), 1, "{streamed}");
+            assert!(!streamed.contains(invalid));
+            let history = actor.chat_state_handle.get_conversation().await;
+            let texts = history.iter().map(|i| i.text_content()).collect::<Vec<_>>();
+            assert_eq!(
+                texts.iter().filter(|text| text.as_str() == answer).count(),
+                1
+            );
+            assert_eq!(
+                texts.iter().filter(|text| text.as_str() == valid).count(),
+                1
+            );
+            assert!(texts.iter().all(|text| !text.contains(invalid)));
         })
         .await;
 }

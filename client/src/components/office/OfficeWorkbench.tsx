@@ -132,7 +132,23 @@ export default function OfficeWorkbench({ filename, content, path, active = true
   }, [model, query]);
   useEffect(() => { if (copyStatus !== 'copied' && copyStatus !== 'failed') return; const timer = setTimeout(() => setCopyStatus('idle'), 2400); return () => clearTimeout(timer); }, [copyStatus]);
   const metadata = model?.pages[page];
-  const fit = kind === 'sheet' ? 1 : metadata ? Math.min(1, Math.max(0.1, (dimensions.width - 48) / metadata.width), kind === 'pptx' ? Math.max(0.1, (dimensions.height - 48) / metadata.height) : 10) : 1;
+  const sheet = model?.kind === 'sheet' ? model.sheets?.[page] : undefined;
+  const sheetWidth = useMemo(() => {
+    if (!sheet) return 0;
+    // The virtual grid pads every sheet to at least twelve columns. Fitting
+    // that padding makes even a small table unnecessarily hard to read.
+    let last = 0;
+    sheet.cells.forEach(cell => {
+      if (cell.text || cell.formula) last = Math.max(last, cell.column);
+    });
+    for (const range of sheet.merges) last = Math.max(last, range.right);
+    return sheet.columnWidths.slice(0, last).reduce((n, width) => n + width, 46);
+  }, [sheet]);
+  // Fit compact tables in the side panel. Large workbooks retain readable
+  // glyphs, horizontal scrolling and the user's explicit zoom setting.
+  const sheetFit = sheetWidth > 0 && dimensions.width > 48
+    ? Math.max(0.75, Math.min(1, (dimensions.width - 14) / sheetWidth)) : 1;
+  const fit = kind === 'sheet' ? sheetFit : metadata ? Math.min(1, Math.max(0.1, (dimensions.width - 48) / metadata.width), kind === 'pptx' ? Math.max(0.1, (dimensions.height - 48) / metadata.height) : 10) : 1;
   const zoom = manualZoom ?? fit;
   const total = model?.pages.length ?? 0;
   const changePage = (value: number) => { if (total) setPage(Math.max(0, Math.min(total - 1, value))); };

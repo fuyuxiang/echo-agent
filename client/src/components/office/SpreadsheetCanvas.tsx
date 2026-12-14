@@ -11,6 +11,17 @@ function upperBound(values: number[], target: number): number {
 export default function SpreadsheetCanvas({ sheet, zoom, target }: { sheet: SpreadsheetSheet; zoom: number; target?: { address: string; request: number } }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [scroll, setScroll] = useState({ left: 0, top: 0, width: 900, height: 600 });
+  const previousZoom = useRef(zoom);
+  useLayoutEffect(() => {
+    const ratio = zoom / previousZoom.current;
+    previousZoom.current = zoom;
+    const grid = viewport.current;
+    if (grid && ratio !== 1) {
+      grid.scrollLeft *= ratio;
+      grid.scrollTop *= ratio;
+      setScroll(s => ({ ...s, left: grid.scrollLeft, top: grid.scrollTop }));
+    }
+  }, [zoom]);
   const [selected, setSelected] = useState({ row: 1, column: 1 });
   const [addressInput, setAddressInput] = useState('A1');
   const [invalidAddress, setInvalidAddress] = useState(false);

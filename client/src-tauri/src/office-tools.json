@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "office_create",
-      "description": "Create real docx/pdf/xlsx/pptx using the bundled local generator; do not install Python or converters. Supply title and format at the top level. Use markdown for basic exports, workbook for Excel formulas/charts, slides for PPTX with an exact page count, or pdfPages for merging, splitting or reordering existing PDF pages without reflow. PDF example: {\"title\":\"Selected pages\",\"format\":\"pdf\",\"pdfPages\":[{\"path\":\"report.pdf\",\"pages\":[[2,4],[1,1]]}]}. To split into several files, use one call per output. PPTX example: {\"title\":\"Overview\",\"format\":\"pptx\",\"slides\":[{\"title\":\"Cover\",\"body\":\"Summary\"}]}. Put the cover and all other pages in slides. outputPath is relative to the task workspace, or an absolute path inside it; honor the user's output directory/name. Never overwrites existing files. Reuse requestId for retries. Returns a verified file receipt. Formulas: arithmetic, comparisons, SUM/AVERAGE/MIN/MAX/COUNT/ROUND/IF/IFERROR, local/cross-sheet references. No external workbooks. For content checks use office_verify. These are file operations and need no desktop mode.",
+      "description": "Create real docx/pdf/xlsx/pptx using the bundled local generator; do not install Python or converters. Supply title and format at the top level. Use markdown for basic exports, workbook for Excel formulas/charts, slides for PPTX with an exact page count, or pdfPages for merging, splitting or reordering existing PDF pages without reflow. PDF example: {\"title\":\"Selected pages\",\"format\":\"pdf\",\"pdfPages\":[{\"path\":\"report.pdf\",\"pages\":[[2,4],[1,1]]}]}. To split into several files, use one call per output. PPTX example: {\"title\":\"Overview\",\"format\":\"pptx\",\"slides\":[{\"title\":\"Cover\",\"body\":\"Summary\"}]}. Put the cover and all other pages in slides. outputPath is relative to the task workspace, or an absolute path inside it; honor the user's output directory/name. Never overwrites existing files. Reuse requestId for retries. Returns a verified file receipt. Formulas: arithmetic, comparisons, SUM/AVERAGE/MIN/MAX/COUNT/ROUND/ABS/PRODUCT/MEDIAN/IF/IFERROR, local/cross-sheet references. No external workbooks. For content checks use office_verify. These are file operations and need no desktop mode.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -33,7 +33,7 @@
             "maxLength": 128
           },
           "pdfPages": {
-            "description": "Ordered PDF sources in the current workspace. Use only with format pdf and omit markdown, document, workbook and slides. Omit pages to copy the whole source. Each pair gives inclusive, 1-based physical page numbers. One output supports at most 1000 pages and 128 MiB total input.",
+            "description": "Ordered PDF sources in the current workspace or exact PDF attachments submitted with this prompt. Use only with format pdf and omit markdown, document, workbook and slides. Omit pages to copy the whole source. Each pair gives inclusive, 1-based physical page numbers. One output supports at most 1000 pages and 128 MiB total input.",
             "type": "array",
             "minItems": 1,
             "maxItems": 32,
@@ -310,6 +310,40 @@
       }
     },
     {
+      "name": "office_revise_docx",
+      "description": "Save a separate DOCX copy with precise literal text replacements. Use for filling a template and local edits while preserving existing styles, page breaks, headers, footers and other parts. Source must be a current attachment or task workspace DOCX. Output must be a new workspace path. Match unique original text inside one paragraph per change. For repeated text use paragraph (1-based document XML paragraph number including blanks and table cells). All changes must match or no file is created. For follow-ups use the latest saved version as source.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "required": ["source","outputPath","replacements"],
+        "properties": {
+          "source": {"type":"string"}, "outputPath":{"type":"string"},
+          "replacements": {"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","additionalProperties":false,
+            "required":["find","replace"],"properties":{"find":{"type":"string","minLength":1},"replace":{"type":"string"},"paragraph":{"type":"integer","minimum":1}}}}
+        }
+      }
+    },
+    {
+      "name": "office_calculate",
+      "description": "Calculate business metrics locally without shell, files or network. Prefer a single batch of independent requests (up to 64 operations, 10000 total values), results returned in order. Otherwise provide operation and values directly. Reuse unchanged results. Dependent steps can use earlier results as inputs. Use decimal strings without thousands separators or units. For growth use [current,previous], margin [revenue,cost], percent [part,total]. Funnel takes nonincreasing cumulative stage counts. For groups supply parallel labels. Dates use YYYY-MM-DD; overlap takes pairs of HH:MM on one day. Undefined ratios return null, never infinity. Return only supported conclusions using the given scope.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "batch": {"type":"array","minItems":1,"maxItems":64,"items":{
+            "type":"object","additionalProperties":false,"required":["operation","values"],
+            "properties":{
+              "operation":{"type":"string","enum":["sum","difference","product","divide","average","percent","growth","margin","funnel","rank","unique","group_sum","days_between","overlap"]},
+              "values":{"type":"array","minItems":1,"maxItems":10000,"items":{"type":"string","maxLength":256}},
+              "labels":{"type":"array","maxItems":10000,"items":{"type":"string","maxLength":128}},
+              "places":{"type":"integer","minimum":0,"maximum":8}
+            }
+          }},
+          "operation": {"type":"string","enum":["sum","difference","product","divide","average","percent","growth","margin","funnel","rank","unique","group_sum","days_between","overlap"]},
+          "values": {"type":"array","minItems":1,"maxItems":10000,"items":{"type":"string","maxLength":256}},
+          "labels": {"type":"array","items":{"type":"string","maxLength":128},"maxItems":10000},
+          "places": {"type":"integer","minimum":0,"maximum":8,"description":"Decimal places, rounded half away from zero. Default 2."}
+        }
+      }
+    },
+    {
       "name": "office_check_invoice_amounts",
       "description": "Check invoice or receipt amounts locally, including for text-only reports. No file, terminal, or network access. Supply only net, tax and statedTotal as exact decimal strings. The tool returns expectedTotal (net + tax), difference (statedTotal - expectedTotal) and matches for each row in input order. For requested aggregates, pass groups as arrays of 1-based row numbers in this call, one group per currency or requested subtotal. For each group, read the named fields net, tax, statedTotal, expectedTotal and difference. All five use the same included rows. Exclude missing or ambiguous amounts and report them as unverified.",
       "inputSchema": {
@@ -414,7 +448,7 @@
     },
     {
       "name": "office_document_read",
-      "description": "Read the latest editable source and revision of a Word document in this task. Use this before editing a document opened in the document workspace. Preserve all unrequested structure and formatting. External documents must first be converted to an editable copy in the UI.",
+      "description": "Read the latest editable source and revision of a Word document in this task. Use this before editing a document opened in the document workspace. Preserve all unrequested structure and formatting. A DOCX attachment or workspace file without a saved editable draft can return readOnly text instead. Check truncated, use read_file for missing ranges and office_revise_docx to save a new copy. Never pass a readOnly response to office_document_update.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,

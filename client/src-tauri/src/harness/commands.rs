@@ -671,15 +671,13 @@ async fn sync_runtime_models(
                                 Ok(Ok(mut runtime_model_ids)) => {
                                     runtime_model_ids.sort();
                                     runtime_model_ids.dedup();
-                                    // An empty catalog is the one unrecoverable
-                                    // outcome: it means the Runtime rejected the
-                                    // reload (invalid model filters are dropped
-                                    // silently by `apply_config`, which still
-                                    // answers success) or every model was
-                                    // filtered out. Retrying cannot fix a
-                                    // configuration error, so fail with an
-                                    // actionable reason instead of looping.
-                                    if runtime_model_ids.is_empty() {
+                                    // Deleting the last model can legitimately leave both
+                                    // the catalog and the credential empty. Require all
+                                    // three sources to agree before clearing stale state.
+                                    let cleared = runtime_model_ids.is_empty()
+                                        && ack.model_count == 0
+                                        && crate::providers::configuration_has_no_models(&revision);
+                                    if runtime_model_ids.is_empty() && !cleared {
                                         let error = "Agent Runtime 未加载任何可用模型；请检查 config.toml 中 [models] 的 allowed_models / hidden_models / disabled_models 配置。".to_string();
                                         tracing::error!(attempt, %error, "Runtime model catalog is empty after reload");
                                         state.mark_runtime_models_failed_if_current(
@@ -688,7 +686,7 @@ async fn sync_runtime_models(
                                         );
                                         return Err(error);
                                     }
-                                    let Some(auth_method_id) = ack.auth_method_id else {
+                                    if !cleared && ack.auth_method_id.is_none() {
                                         let error = "Agent Runtime 已加载模型，但尚未完成凭证认证同步；请刷新模型配置后重试。".to_string();
                                         tracing::error!(
                                             attempt,
@@ -707,7 +705,7 @@ async fn sync_runtime_models(
                                         tx,
                                         revision,
                                         runtime_model_ids,
-                                        auth_method_id,
+                                        if cleared { None } else { ack.auth_method_id },
                                     );
                                     if !committed {
                                         return Err(
@@ -1974,13 +1972,18 @@ async fn agent_send_impl(
                 .map_err(|_| "助理正在处理上一条消息，请稍候")
         })
         .transpose()?;
-    let attachments = attachments.unwrap_or_default();
-    let attachments = if attachments.is_empty() {
-        Vec::new()
-    } else {
-        app.state::<crate::shell_fs::FilesystemAccess>()
-            .validate_session_attachments(&workspace, &attachments)?
-    };
+    let local_inputs = state
+        .prepare_inputs(
+            &app.state::<crate::shell_fs::FilesystemAccess>(),
+            &session_id,
+            &workspace,
+            continuation_of
+                .as_deref()
+                .filter(|_| !assistant_workspace && weixin.is_none()),
+            attachments.unwrap_or_default(),
+        )
+        .await?;
+    let attachments = local_inputs.as_ref().map(|v| v.paths()).unwrap_or_default();
     let tx = state
         .tx
         .lock()
@@ -2121,6 +2124,9 @@ async fn agent_send_impl(
         let response = agent_runtime::enqueue_prepared_prompt(&tx, prepared_prompt)
             .map_err(|error| error.to_string())?;
         if let Some(id) = admitted_prompt_id.as_deref() {
+            if !assistant_workspace && weixin.is_none() {
+                state.remember_inputs(&session_id, id, local_inputs);
+            }
             if weixin.is_some() {
                 crate::weixin::admit_assistant_turn(&app, &session_id, id);
             }
@@ -3375,6 +3381,26 @@ mod tests {
     }
 
     #[test]
+    fn acknowledged_empty_catalog_clears_previous_model_without_enabling_chat() {
+        let state = HarnessState::default();
+        let (client, _agent) = echo_agent_acp::acp_channels();
+        *state.tx.lock().unwrap() = Some(client.tx.clone());
+        assert!(state.mark_runtime_models_synced(
+            &client.tx,
+            "old".into(),
+            vec!["previous".into()],
+            Some("key".into())
+        ));
+        assert!(state.mark_runtime_models_synced(&client.tx, "new".into(), vec![], None));
+        let snapshot = state.runtime_models.lock().unwrap().clone();
+        let status =
+            auth_status_from_snapshots(vec![], Some("请添加模型".into()), "new", snapshot, true);
+        assert!(status.synchronized && status.runtime_models.is_empty());
+        assert!(!status.ready && !status.runtime_auth_ready);
+        assert!(status.last_runtime_error.is_none());
+    }
+
+    #[test]
     fn automatic_model_resolution_uses_only_configured_live_models() {
         let configured = vec!["model-a".to_string(), "model-b".to_string()];
         let runtime = vec![
@@ -4125,7 +4151,7 @@ mod tests {
             &tx,
             "rev-a".into(),
             vec!["model-a".into()],
-            "echoagent.api_key".into(),
+            Some("echoagent.api_key".into()),
         );
         clear_runtime_after_init_failure(&state, first, "old initialization timed out");
         assert!(state.runtime_models.lock().unwrap().initialized);
@@ -4153,7 +4179,7 @@ mod tests {
             &channels.tx,
             "revision-before-expiry".into(),
             vec!["managed-model".into()],
-            "echoagent.api_key".into(),
+            Some("echoagent.api_key".into()),
         );
 
         state.mark_runtime_model_reload_pending();
@@ -4171,7 +4197,7 @@ mod tests {
             &client.tx,
             crate::providers::model_config_revision(),
             vec!["old-managed-model".into()],
-            "echoagent.api_key".into(),
+            Some("echoagent.api_key".into()),
         );
         sync_runtime_models(None, &state, &client.tx, ModelReloadMode::IfChanged)
             .await
@@ -4243,7 +4269,7 @@ mod tests {
             &current.tx,
             "rev-a".into(),
             vec!["model-a".into()],
-            "echoagent.api_key".into(),
+            Some("echoagent.api_key".into()),
         );
 
         assert!(!state.mark_runtime_dead_if_current(&retired.tx, "old thread exited"));

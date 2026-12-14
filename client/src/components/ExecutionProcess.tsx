@@ -58,6 +58,7 @@ type ToolPart = Extract<MessagePart, { kind: "tool_call" }>;
 type ProcessRow =
   | { kind: "thought"; parts: ReasoningPart[]; index: number }
   | { kind: "tool"; toolCall: ToolCallView; anchor: string }
+  | { kind: "calculations"; calls: ToolCallView[]; anchor: string }
   | { kind: "part"; part: Extract<MessagePart, { kind: "text" }>; index: number };
 
 /** Preserve actual event order, including commentary between retries. */
@@ -164,9 +165,28 @@ function recordStageRows(parts: MessagePart[], active: boolean, recovered: Reado
     visible.push({ part, index });
   }
   const updates = new Map([...receipts.values()].map(({ first, latest }) => [first, latest]));
-  return groupStageRows(visible.map(({ part, index }) => part.kind === "tool_call"
+  const events = groupStageRows(visible.map(({ part, index }) => part.kind === "tool_call"
     ? { part: updates.get(part) ?? part, index, toolAnchor: part.toolCall.toolCallId }
     : { part, index }));
+  const rows: ProcessRow[] = [];
+  const completedCalculation = (tool: ToolCallView) =>
+    (execution.get(tool.toolCallId)?.state ?? tool.status) === "completed"
+    && ((tool.rawInput as { tool_name?: string } | undefined)?.tool_name ?? tool.toolName ?? tool.kind) === "echoagent-office__office_calculate";
+  for (const row of events) {
+    const prev = rows[rows.length - 1];
+    if (row.kind === "tool" && completedCalculation(row.toolCall)) {
+      if (prev?.kind === "calculations") {
+        prev.calls.push(row.toolCall);
+        continue;
+      }
+      if (prev?.kind === "tool" && completedCalculation(prev.toolCall)) {
+        rows[rows.length - 1] = { kind: "calculations", calls: [prev.toolCall, row.toolCall], anchor: prev.anchor };
+        continue;
+      }
+    }
+    rows.push(row);
+  }
+  return rows;
 }
 
 function hasRecordSelection(body: HTMLDivElement): boolean {
@@ -268,6 +288,7 @@ export function ExecutionProcess({
       for (const row of rows) {
         if (row.kind === "part") return executionOpeningDescription(openingTools);
         if (row.kind === "tool") openingTools.push(row.toolCall);
+        if (row.kind === "calculations") openingTools.push(...row.calls);
       }
     }
     return executionOpeningDescription(openingTools);
@@ -293,7 +314,8 @@ export function ExecutionProcess({
   else if (automationStatus && showNativeStatus) title = computerTaskLabel(automationStatus);
   else if (active) {
     if (finalAnswerStarted) title = generatingAnswer ? "正在生成回复" : "正在整理结果";
-    else if (longWait) title = `正在等待${waitingFor}返回`;
+    else if (longWait) title = idleMs >= 90_000 && waitingFor === "模型"
+      ? "模型暂未响应，可停止后继续" : `正在等待${waitingFor}返回`;
     else if (knowledgeTrace?.personal?.state === "searching") title = "正在检索个人知识库";
     else if (currentTool) {
       title = activeToolLabel(currentTool);
@@ -370,6 +392,12 @@ export function ExecutionProcess({
                     markdownConfig={markdownConfig} theme={theme} savedChoice={reasoningChoices?.get(rowId)}
                     onChange={choice => rememberExecutionReasoningChoice(sessionId, messageId, rowId, choice)} />;
                 }
+                if (row.kind === "calculations") return <details key={row.anchor} className="execution-process__reasoning">
+                  <summary>已完成 {row.calls.length} 次本地计算</summary>
+                  {row.calls.map(call => <ExecutionTool key={call.toolCallId} tool={call}
+                    executionState={toolStates.get(call.toolCallId)} onOpenTool={onOpenTool}
+                    onOpenToolPath={onOpenToolPath} cwd={cwd} />)}
+                </details>;
                 if (row.kind === "tool") return <ExecutionTool key={row.anchor} tool={row.toolCall}
                   executionState={toolStates.get(row.toolCall.toolCallId)} onOpenTool={onOpenTool}
                   onOpenToolPath={onOpenToolPath} cwd={cwd} />;

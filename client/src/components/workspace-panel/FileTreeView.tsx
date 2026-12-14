@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { listDir, type DirEntry } from "@/lib/agent-client";
+import { detectPreviewKind } from "@/lib/file-kind";
 import { formatFileSize } from "@/lib/file-utils";
 import { ChevronRightIcon } from "@/foundation/components/Icon/icons";
 import { InlineRenameField } from "./InlineRenameField";
@@ -760,7 +761,9 @@ function TreeNode({
   // and the dimmed title both see a single source of truth.
   const tip = (() => {
     if (isSymlink) return `符号链接：${entry.path}`;
-    if (entry.isBinary) return `二进制文件（${entry.size} 字节），双击将无法打开`;
+    if (entry.isBinary) return detectPreviewKind(entry.path) === "binary"
+      ? `二进制文件（${formatFileSize(entry.size)}），可尝试用系统应用打开`
+      : `预览 ${entry.name}（${formatFileSize(entry.size)}）`;
     if (entry.isLarge) return `大文件：${formatFileSize(entry.size)}，超过 2 MB`;
     return entry.path;
   })();

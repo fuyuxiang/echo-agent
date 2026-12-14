@@ -70,54 +70,7 @@ fn valid_format(format: &str) -> bool {
     matches!(format, "docx" | "pdf" | "xlsx" | "pptx")
 }
 
-pub(crate) fn safe_file_title(title: &str) -> String {
-    let mut name: String = title
-        .chars()
-        .map(|character| match character {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
-            value if value.is_control() => ' ',
-            value => value,
-        })
-        .take(80)
-        .collect();
-    // Leave room for the UUID and extension on filesystems with a 255-byte
-    // filename limit, including Chinese and other multibyte titles.
-    while name.len() > 200 {
-        name.pop();
-    }
-    let name = name.trim().trim_end_matches(['.', ' ']);
-    if name.is_empty() {
-        "办公文档".to_string()
-    } else if matches!(
-        name.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    ) {
-        format!("_{name}")
-    } else {
-        name.to_string()
-    }
-}
+pub(crate) use echo_agent_tools::desktop_office::safe_file_title;
 
 fn office_resource(app: &AppHandle, relative: &str) -> Result<PathBuf, String> {
     #[cfg(debug_assertions)]
@@ -545,6 +498,13 @@ async fn export_to_path_for_session(
     .map_err(|error| format!("无法创建文档临时目录：{error}"))?;
     let output = temp.path().join(format!("output.{}", request.format));
     generate(app, &request, &output).await?;
+    let generated = output.clone();
+    if !tokio::task::spawn_blocking(move || echo_agent_tools::desktop_outputs::readable(&generated))
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Err("生成的文件结构不完整，未保存。请检查内容后重试。".into());
+    }
     let (mut receipt, editable_source) =
         prepare_generated_export(&output, destination, request.format, session_id.is_some())?;
     if let OutputPolicy::Recover { original } = policy {

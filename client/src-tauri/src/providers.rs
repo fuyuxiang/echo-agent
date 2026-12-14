@@ -3058,6 +3058,19 @@ async fn test_model_inference(access: &ConfiguredModelAccess) -> Result<(), Stri
     })
 }
 
+fn retry_model_list_status(status: u16) -> bool {
+    matches!(status, 502..=504)
+}
+
+pub(crate) fn configuration_has_no_models(revision: &str) -> bool {
+    read_config_snapshot().is_ok_and(|config| {
+        model_config_revision_of(&config) == revision
+            && config
+                .get("model")
+                .is_none_or(|models| models.as_table().is_some_and(|table| table.is_empty()))
+    })
+}
+
 async fn fetch_models(
     provider_kind: &str,
     api_key: &str,
@@ -3093,8 +3106,22 @@ async fn fetch_models(
         };
     }
 
-    let resp = req.send().await.map_err(|e| format!("请求失败：{e}"))?;
-
+    // Retry only this idempotent GET. Keep the same endpoint and auth
+    // scheme. Never replay an inference or retry credentials/validation.
+    let retry = req.try_clone();
+    let mut result = req.send().await;
+    let transient = match &result {
+        Ok(response) => retry_model_list_status(response.status().as_u16()),
+        Err(error) => error.is_timeout() || error.is_connect(),
+    };
+    if transient {
+        if let Some(retry) = retry {
+            drop(result);
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            result = retry.send().await;
+        }
+    }
+    let resp = result.map_err(|e| format!("请求失败：{}", e.without_url()))?;
     let status = resp.status();
     if !status.is_success() {
         let (body, truncated) = provider_response_bytes(resp, MAX_PROVIDER_ERROR_BYTES)
@@ -3153,6 +3180,16 @@ fn parse_fetched_models(json: &serde_json::Value) -> Result<Vec<FetchedModel>, S
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retry_only_transient_model_catalog_errors() {
+        for status in [401, 403, 404, 422, 429, 500] {
+            assert!(!super::retry_model_list_status(status));
+        }
+        for status in [502, 503, 504] {
+            assert!(super::retry_model_list_status(status));
+        }
+    }
+
     use super::*;
 
     #[test]

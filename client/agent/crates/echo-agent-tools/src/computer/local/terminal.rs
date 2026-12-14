@@ -3252,6 +3252,39 @@ fn layer_login_env_vars(
     }
 }
 
+/// Only use pre-existing task scratch space. Shell policy and explicit
+/// per-command settings still take precedence.
+fn layer_task_temp(
+    cmd: &mut tokio::process::Command,
+    policy: Option<&crate::util::ShellEnvironmentPolicy>,
+) {
+    let Some(root) = cmd.as_std().get_current_dir() else {
+        return;
+    };
+    if !root
+        .parent()
+        .and_then(std::path::Path::file_name)
+        .is_some_and(|n| n == "Tasks")
+        || !root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| uuid::Uuid::parse_str(n).is_ok())
+    {
+        return;
+    }
+    let scratch = root.join(".echoagent/tmp");
+    if !scratch.is_dir()
+        || dunce::canonicalize(&scratch).ok().as_deref() != Some(dunce::simplified(&scratch))
+    {
+        return;
+    }
+    for name in ["TMPDIR", "TEMP", "TMP"] {
+        if policy.is_none_or(|p| p.allows_with_inherit(name)) {
+            cmd.env(name, &scratch);
+        }
+    }
+}
+
 /// Layer per-request env (`.envrc`, ACP, session settings) onto `cmd`, dropping
 /// names the active policy excludes so a request-supplied secret cannot bypass
 /// it. Honors `exclude`/`include_only`/default excludes, not `inherit`, since
@@ -3314,6 +3347,7 @@ fn apply_child_env(
     // (filtered). 5. Pager vars. 6. Login PATH last. 7. Agent marker wins.
     layer_login_env_vars(cmd, login_env, active_policy);
     cmd.envs(shell_state::shell_env_overrides());
+    layer_task_temp(cmd, active_policy);
     layer_request_env(cmd, request_env, active_policy);
     cmd.envs(crate::util::pager_env());
     layer_login_path(cmd, login_env, active_policy);
@@ -3404,6 +3438,7 @@ fn spawn_shell_command(
         let active_policy = shell_env_policy.filter(|p| !p.is_noop());
         crate::util::shell_env_policy::install_policy_base_env(&mut cmd, active_policy);
         cmd.envs(inv.env);
+        layer_task_temp(&mut cmd, active_policy);
         layer_request_env(&mut cmd, env, active_policy);
         cmd.envs(crate::util::pager_env());
         crate::util::apply_echo_agent_agent_marker(&mut cmd);

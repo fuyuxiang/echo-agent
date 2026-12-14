@@ -21,6 +21,9 @@ export interface SessionArtifact {
   authorizationPath?: string;
   /** Native export time or tool completion time, in Unix milliseconds. */
   producedAt?: number;
+  promptId?: string;
+  size?: number;
+  removed?: boolean;
 }
 
 /** Keep the session menu focused on handoff files. All collected paths remain available to previews and change history. */
@@ -84,6 +87,8 @@ export function collectSessionArtifacts(messages: ChatMessage[], cwd?: string, c
           kind: tc.kind,
           title: tc.title,
           toolCallId: tc.toolCallId,
+          promptId: msg.promptId,
+          ...(tc.officeReceipt && { size: officeReceiptFromToolCall(tc)?.byteSize }),
           status: tc.status,
           verifiedOutput: true,
           producedAt,
@@ -92,6 +97,23 @@ export function collectSessionArtifacts(messages: ChatMessage[], cwd?: string, c
     }
   }
 
+  for (const item of catalog) {
+    if (item.kind !== "observed_output") continue;
+    const key = artifactFileKey(item.path, cwd);
+    const old = byPath.get(key);
+    if (old?.restoredCopy) continue;
+    if (item.removed) {
+      // A deleted file invalidates the previous receipt too. A later manual
+      // export can replace an obsolete observation of the same path.
+      if (!item.size || old?.kind !== "document_export" || (old.producedAt ?? 0) < (item.producedAt ?? 0)) {
+        byPath.delete(key);
+      }
+    } else if (old?.kind === "document_export" && old.path === item.path) {
+      byPath.set(key, { ...old, promptId: item.promptId, size: item.size });
+    } else {
+      byPath.set(key, { ...item, id: key });
+    }
+  }
   return Array.from(byPath.values());
 }
 

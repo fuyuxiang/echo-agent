@@ -8,6 +8,32 @@ const request: PermissionRequest = {
 };
 
 describe("permission presentation", () => {
+  it.each(["UseTool", "MCPTool"])("显示 %s 最终写入路径、修订来源和覆盖范围", variant => {
+    const view = (name: string, args: Record<string, unknown>) => permissionPresentation({
+      ...request, title: name, toolKind: "other",
+      rawInput: { variant, tool_name: "echoagent-office__office_" + name, tool_input: args },
+    });
+    const outputPath = "/project/EchoAgent成果/报告-123.docx";
+    const create = view("create", { outputPath, format: "docx", command: "unrelated" });
+    expect(create.preview).toBe(outputPath);
+    expect(create.purpose).toContain("不会覆盖");
+    expect(create.category).toBe("file");
+    const revise = view("revise_docx", { source: "原件.docx", outputPath });
+    expect(revise.preview).toBe(outputPath);
+    expect(revise.purpose).toContain("原件.docx");
+    const update = view("document_update", { path: outputPath, expectedRevision: 7 });
+    expect(update.preview).toBe(outputPath);
+    expect(update.purpose).toContain("第 7 版");
+  });
+  it("长请求只展示已知字段和核对提示，不展示截断标记", () => {
+    const view = permissionPresentation({ ...request, rawInput: { _truncated: true, tool_name: "echoagent-office__office_create",
+      summary: { outputPath: "库存.xlsx", format: "xlsx", rowsCount: 480, overwrite: false } } });
+    expect(view.preview).toContain("库存.xlsx");
+    expect(view.preview).toContain("480");
+    expect(view.preview).toContain("禁止覆盖");
+    expect(view.purpose).toContain("拒绝");
+    expect(JSON.stringify(view)).not.toContain("_truncated");
+  });
   it("命令仅展示一次，标题本地化，原始请求不会被改写", () => {
     const snapshot = JSON.stringify(request);
     const result = permissionPresentation(request);

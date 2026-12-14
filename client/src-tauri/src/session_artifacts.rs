@@ -309,6 +309,23 @@ fn published_entries(
 }
 
 #[tauri::command]
+pub async fn session_output_changes(
+    state: State<'_, crate::harness::state::HarnessState>,
+    session_id: String,
+) -> Result<Vec<echo_agent_tools::desktop_outputs::Output>, String> {
+    let cwd = crate::harness::commands::trusted_session_history_cwd(&state, &session_id, None)?;
+    if session_id.contains(['/', '\\', ':']) || matches!(session_id.as_str(), "." | "..") {
+        return Err("无效的会话目录".into());
+    }
+    let folder = echo_agent_tools::util::echo_agent_home::sessions_cwd_dir(&cwd.to_string_lossy())
+        .join(session_id);
+    tokio::task::spawn_blocking(move || echo_agent_tools::desktop_outputs::list(&folder, &cwd))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn session_exports_list(
     state: State<'_, crate::harness::state::HarnessState>,
     session_id: String,
@@ -470,6 +487,16 @@ fn verified_receipt_at(
     sha256: &str,
 ) -> Result<DocumentExportReceipt, String> {
     verify_receipt(receipt_for_open_at(home, session, path, sha256)?.receipt)
+}
+
+/// A historical path alone must never make a replacement file trusted.
+pub(crate) fn matches_current_export(session: &str, path: &Path) -> Result<bool, String> {
+    Ok(read_at(&crate::paths::echo_agent_home_dir(), session)?
+        .iter()
+        .any(|entry| {
+            receipt_path(&entry.receipt.path) == dunce::simplified(path)
+                && staged_receipt_matches(&entry.receipt)
+        }))
 }
 
 pub(crate) fn has_export_path(session: &str, path: &Path) -> Result<bool, String> {
