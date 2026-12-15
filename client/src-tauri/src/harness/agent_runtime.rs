@@ -951,7 +951,7 @@ pub(crate) fn build_prompt_blocks(
         text.to_string()
     } else {
         format!(
-            "{text}\n\n附件（图片已作为多模态内容附加；其他文件请使用 read_file 读取）：\n{}",
+            "{text}\n\n附件（图片已随消息提供，其他文件可按本次请求的范围按需查阅）：\n{}",
             referenced.join("\n")
         )
     };

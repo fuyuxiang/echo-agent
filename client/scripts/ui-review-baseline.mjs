@@ -65,15 +65,16 @@ export function createUiReviewBaseline(checkout = process.cwd(), { currentFixtur
         resolveId(source, importer, options) {
           const [file] = source.split("?", 1);
           const stylesheet = file.endsWith(".css");
-          if (!stylesheet && viteAssetQuery.test(source)) return null;
+          const json = file.endsWith(".json");
+          if (!stylesheet && !json && viteAssetQuery.test(source)) return null;
           const importerPath = file.startsWith(".") && importer && requestPath(importer.split("?", 1)[0]);
           const path = requestPath(file) ?? (importerPath ? resolve(dirname(importerPath), file) : null);
           const name = path && sourcePath(path);
           if (!name) return null;
           const original = normalizePath(join(directory, name));
           const query = source.slice(file.length);
-          if (stylesheet) {
-            if (!existsSync(original)) throw new Error(`Baseline stylesheet is absent from ${revision}: ${name}`);
+          if (stylesheet || json) {
+            if (!existsSync(original)) throw new Error(`Baseline asset is absent from ${revision}: ${name}`);
             return original + query;
           }
           if (typescriptFile.test(name) && statSync(original, { throwIfNoEntry: false })?.isFile()) {

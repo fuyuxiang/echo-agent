@@ -352,7 +352,7 @@ fn followups_join_current_request_and_survive_the_final_token_race() {
     assert_eq!(g.works.len(), 2);
     assert!(g.works.iter().all(Work::terminal));
     let mut stop = input();
-    stop.text = "停止全部！".into();
+    stop.text = "/stop-all".into();
     send(&mut g, &stop).unwrap();
     assert!(g.paused);
     assert_eq!(g.works.len(), 2);
@@ -2014,7 +2014,7 @@ fn current_task_stop_respects_reference_and_ambiguity_without_stopping_other_req
     g.works[1].status = "running".into();
     g.works[1].session_id = Some("b".into());
     let mut stop = input();
-    stop.text = "停止当前任务".into();
+    stop.text = "/stop".into();
     assert!(send(&mut g, &stop).is_err());
     let mut scoped = g.clone();
     let mut selected_stop = input();
@@ -2036,7 +2036,7 @@ fn current_task_stop_respects_reference_and_ambiguity_without_stopping_other_req
     send(&mut g, &stop).unwrap();
     assert_eq!(g.epoch, epoch);
     let mut all = input();
-    all.text = "停止全部".into();
+    all.text = "/stop-all".into();
     send(&mut g, &all).unwrap();
     assert!(g.paused);
     assert!(g.works.iter().all(|w| w.status == "stopping"));
@@ -2156,7 +2156,7 @@ fn duplicate_stop_retries_pending_cancellations_without_repeating_state_changes(
     g.works[0].status = "running".into();
     g.works[0].session_id = Some("pending-stop".into());
     let mut stop = input();
-    stop.text = "停止全部".into();
+    stop.text = "/stop-all".into();
     send(&mut g, &stop).unwrap();
     let epoch = g.epoch;
     let count = g.messages.len();
@@ -2210,7 +2210,7 @@ fn stopping_a_partially_completed_multi_member_request_never_starts_a_summary() 
     g.works[1].session_id = Some("still-running".into());
     let running = g.works[1].id.clone();
     let mut stop = input();
-    stop.text = "停止当前任务".into();
+    stop.text = "/stop".into();
     stop.reply_to = Some(i.id.clone());
     send(&mut g, &stop).unwrap();
     assert!(!g.paused);
@@ -2700,14 +2700,13 @@ fn all_member_mentions_are_unambiguous_even_when_member_names_are_duplicated() {
 }
 
 #[test]
-fn explicit_discussion_is_read_only_even_when_the_caller_sends_execution_mode() {
+fn explicit_discussion_is_read_only_regardless_of_message_text() {
     let mut g = group();
     let mut request = input();
-    request.text = "先回答，不要修改代码，给我方案".into();
-    request.discussion = false;
+    request.text = "实现并测试".into();
+    request.discussion = true;
     send(&mut g, &request).unwrap();
     assert!(g.works.iter().all(|work| work.discussion));
-    assert!(!discussion_only_request("请展示 `不要修改代码` 这段文本"));
 }
 
 #[test]
@@ -2854,20 +2853,11 @@ fn unconfirmed_writes_keep_the_workspace_busy_until_checked() {
 }
 
 #[test]
-fn discussion_intent_matches_the_shared_frontend_contract() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!(
-        "../../../src/features/groups/__tests__/group-intent-cases.json"
-    ))
-    .unwrap();
-    for case in cases {
-        let text = case["text"].as_str().unwrap();
-        assert_eq!(
-            discussion_only_request(text),
-            case["discussion"].as_bool().unwrap(),
-            "{text}"
-        );
-    }
+fn ordinary_group_messages_do_not_change_the_selected_mode() {
     for text in [
+        "先回答我的问题，再把结果写入文件",
+        "仅讨论",
+        "停止",
         "不要修改后端接口，请实现前端登录页面",
         "请先给出方案，然后直接实现并测试",
     ] {

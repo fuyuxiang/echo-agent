@@ -193,6 +193,21 @@ describe("Composer", () => {
     expect(screen.getByRole("button", {name:"停止任务"})).toBeEnabled();
   });
 
+  it("选择全文核对后按 Enter 提交正文和附件", async () => {
+    const onSend = vi.fn(async () => true);
+    const attachments = ["/tmp/样本.csv"];
+    render(<Composer {...base} onSend={onSend} externalText="核对所有行"
+      externalAttachments={attachments} externalTextNonce={1} />);
+    const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+    await screen.findByRole("button", { name: "全文核对附件" });
+    fireEvent.click(screen.getByRole("button", { name: "全文核对附件" }));
+    const request = "/read-all 核对所有行";
+    await waitFor(() => expect(input.selectionStart).toBe(request.length));
+    expect(input).toHaveValue(request);
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith(request, attachments));
+  });
+
   it("空文本且无附件时不可发送", () => {
     const onSend = vi.fn();
     render(<Composer {...base} onSend={onSend} />);
@@ -313,7 +328,7 @@ describe("Composer", () => {
     expect(screen.getByRole("textbox")).toHaveValue("");
   });
 
-  it("streaming 时输入“中止”会执行本地停止，不会作为新 prompt 发送", async () => {
+  it.each(["Enter", "click"])("运行中用 %s 提交 /stop 会停止并清除命令草稿", async (method) => {
     const onControl = vi.fn().mockResolvedValue(true);
     const onEnqueue = vi.fn();
     render(
@@ -325,11 +340,24 @@ describe("Composer", () => {
       />,
     );
     const input = screen.getByRole("textbox");
-    fireEvent.change(input, { target: { value: "中止" } });
-    fireEvent.keyDown(input, { key: "Enter", shiftKey: false });
+    fireEvent.change(input, { target: { value: "/stop" } });
+    if (method === "Enter") fireEvent.keyDown(input, { key: "Enter", shiftKey: false });
+    else fireEvent.click(screen.getByRole("button", { name: "停止任务" }));
     await waitFor(() => expect(onControl).toHaveBeenCalledWith("stop"));
     expect(onEnqueue).not.toHaveBeenCalled();
     expect((input as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("运行中输入普通短句仍按消息排队，不取消任务", async () => {
+    const onControl = vi.fn();
+    const onEnqueue = vi.fn().mockResolvedValue(true);
+    render(<Composer {...base} streaming onControl={onControl} onEnqueue={onEnqueue} />);
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "停一下" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(onEnqueue).toHaveBeenCalledOnce());
+    expect(onEnqueue.mock.calls[0][0]).toBe("停一下");
+    expect(onControl).not.toHaveBeenCalled();
   });
 
   it("缺少队列能力时保留草稿，不能退回隐式中断发送", () => {

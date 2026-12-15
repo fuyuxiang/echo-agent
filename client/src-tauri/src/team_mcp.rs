@@ -147,131 +147,6 @@ fn team_key(session_id: Option<&str>, team_id: &str) -> String {
         .unwrap_or_else(|| team_id.to_string())
 }
 
-/// Register unambiguous requests before model execution, then bind the selected
-/// team's tasks to the authoritative prompt id supplied by the desktop.
-#[cfg(test)]
-pub(crate) fn prepare_prompt(
-    session_id: &str,
-    prompt_id: &str,
-    visible_text: &str,
-) -> Result<String, String> {
-    validate_session_id(session_id)?;
-    validate_session_id(prompt_id)?;
-    use crate::harness::team_orchestration::{explicit_team_request, referenced_team};
-
-    let mut teams = team_snapshot(session_id.to_string())?;
-    let mentions_team = ["任务编组", "专家团", "团队"]
-        .iter()
-        .any(|word| visible_text.contains(word))
-        || visible_text.to_ascii_lowercase().contains("team");
-    let mut selected_id = None;
-    if !mentions_team {
-        selected_id = referenced_team(
-            visible_text,
-            &teams
-                .iter()
-                .map(|team| team.team_id.clone())
-                .collect::<Vec<_>>(),
-        )?;
-        if selected_id.is_none() {
-            return Ok(String::new());
-        }
-    }
-    let agents = crate::agents_store::team_agents()?;
-    let names = agents
-        .iter()
-        .map(|agent| agent.name.clone())
-        .collect::<Vec<_>>();
-    if let Some(request) = if mentions_team {
-        explicit_team_request(visible_text, &names)?
-    } else {
-        None
-    } {
-        selected_id = Some(request.name.clone());
-        create_team_from_catalog(
-            CreateTeamInput {
-                team_id: request.name,
-                members: request
-                    .members
-                    .into_iter()
-                    .map(|name| CreateTeamMember {
-                        role: agents
-                            .iter()
-                            .find(|agent| agent.name == name)
-                            .and_then(|agent| agent.description.clone())
-                            .unwrap_or_default(),
-                        name,
-                    })
-                    .collect(),
-                description: None,
-            },
-            Some(session_id),
-            &agents,
-        )?;
-        teams = team_snapshot(session_id.to_string())?;
-    }
-    if mentions_team && selected_id.is_none() {
-        selected_id = referenced_team(
-            visible_text,
-            &teams
-                .iter()
-                .map(|team| team.team_id.clone())
-                .collect::<Vec<_>>(),
-        )?;
-    }
-    if let Some(id) = selected_id.as_deref() {
-        if let Some(cwd) = team_workspace(Some(session_id))? {
-            let all = read_teams_from_disk()?;
-            let team = all
-                .get(&team_key(Some(session_id), id))
-                .ok_or("团队已失效，请重新选择")?;
-            for member in &team.members {
-                crate::agents_store::require_runtime_identity(
-                    &member.name,
-                    Path::new(&member.file),
-                    &cwd,
-                )?;
-            }
-        }
-        if let Some(team) = teams.iter().find(|team| team.team_id == id) {
-            let missing = team
-                .members
-                .iter()
-                .filter(|member| !names.contains(member))
-                .cloned()
-                .collect::<Vec<_>>();
-            if !missing.is_empty() {
-                return Err(format!(
-                    "团队“{id}”的专家已不可用：{}。请在专家页面恢复，或重新创建团队。",
-                    missing.join("、")
-                ));
-            }
-        }
-        update_teams(|all| {
-            let team = all
-                .get_mut(&team_key(Some(session_id), id))
-                .ok_or("团队已被解散，请重新选择团队")?;
-            if !team.prompt_ids.iter().any(|value| value == prompt_id) {
-                if team.prompt_ids.len() == 128 {
-                    team.prompt_ids.remove(0);
-                }
-                team.prompt_ids.push(prompt_id.to_string());
-            }
-            Ok(())
-        })?;
-        teams = team_snapshot(session_id.to_string())?;
-        notify_changed(session_id);
-    }
-    let catalog = agents
-        .iter()
-        .map(|agent| serde_json::json!({ "name": agent.name, "role": agent.description }))
-        .collect::<Vec<_>>();
-    Ok(format!(
-        "\n\n<system-reminder>\n<echoagent_team_context>\n{}\nTeams listed here are already registered in this session. In the desktop UI these session-scoped assignments are called 团队; 专家团 is a separate persistent group chat. Creating or disbanding a session team does not create or delete an independent group chat. Use the selected team description as its goal and its roles as member assignments. Only when the user requests team execution, actually delegate relevant work for the selected team to its exact member names using the task/spawn_subagent tool; respect dependencies, retrieve results, and consolidate the deliverables. Creating a directory or describing roles does not create a team. If the user explicitly asks to create a different team, first discover create_team with search_tool, invoke it with use_tool, and confirm success before dispatching members. Never claim a team or a task exists without a successful tool result. Do not create additional teams unless requested.\n</echoagent_team_context>\n</system-reminder>",
-        serde_json::json!({ "selectedTeam": selected_id, "teams": teams, "availableExperts": catalog })
-    ))
-}
-
 /// `~/.echo-agent/echoagent-teams.json` —— 与 EchoAgent 配置同目录，方便用户备份。
 fn teams_file() -> PathBuf {
     crate::paths::echo_agent_home_dir().join("echoagent-teams.json")
@@ -1591,7 +1466,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_team_preflight_resolves_packaged_experts_without_a_user_copy() {
+    fn explicit_team_creation_resolves_packaged_experts_without_a_user_copy() {
         const MARKER: &str = "ECHO_REVIEW_PACKAGED_TEAM_CHILD";
         if std::env::var_os(MARKER).is_none() {
             let home = tempfile::tempdir().unwrap();
@@ -1599,7 +1474,7 @@ mod tests {
                 .env("ECHO_AGENT_HOME", home.path())
                 .env("ECHO_AGENT_REVIEW_ISOLATED", "1")
                 .env(MARKER, "1")
-                .args(["--exact", "team_mcp::tests::explicit_team_preflight_resolves_packaged_experts_without_a_user_copy"])
+                .args(["--exact", "team_mcp::tests::explicit_team_creation_resolves_packaged_experts_without_a_user_copy"])
                 .output()
                 .unwrap();
             assert!(
@@ -1612,17 +1487,18 @@ mod tests {
         let app_resources =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/desktop-capabilities");
         echo_agent_core::discovery::set_desktop_capabilities_root(app_resources.clone());
-        let user = crate::agents_store::user_agents_dir_pub();
-        std::fs::write(&user, "unreadable as a directory").unwrap();
-        assert_eq!(
-            prepare_prompt("session", "plain", "请分析这份数据").unwrap(),
-            ""
-        );
-        std::fs::remove_file(user).unwrap();
-
-        let context =
-            prepare_prompt("session", "team", "请用汇报 PPT 制作创建团队「复盘」").unwrap();
-        assert!(context.contains("汇报 PPT 制作"));
+        create_team_for_session(
+            CreateTeamInput {
+                team_id: "复盘".into(),
+                members: vec![CreateTeamMember {
+                    name: "汇报 PPT 制作".into(),
+                    role: "制作".into(),
+                }],
+                description: None,
+            },
+            Some("session"),
+        )
+        .unwrap();
         let stored = read_teams_from_disk().unwrap();
         let member = &stored[&team_key(Some("session"), "复盘")].members[0];
         assert_eq!(
@@ -1642,13 +1518,13 @@ mod tests {
     }
 
     #[test]
-    fn explicit_team_preflight_persists_scopes_and_prompt_bindings() {
+    fn only_structured_team_creation_persists_session_scopes() {
         if std::env::var_os("ECHOAGENT_TEAM_PREFLIGHT_TEST").is_none() {
             let home = tempfile::tempdir().unwrap();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "team_mcp::tests::explicit_team_preflight_persists_scopes_and_prompt_bindings",
+                    "team_mcp::tests::only_structured_team_creation_persists_session_scopes",
                     "--nocapture",
                 ])
                 .env("ECHO_AGENT_HOME", home.path())
@@ -1668,8 +1544,24 @@ mod tests {
             .unwrap();
         }
         let text = "请使用已经有的业务分析师、代码专家、文档助手创建团队123，分别分析需求并生成代码和需求文档";
-        let context = prepare_prompt("session-a", "prompt-a", text).unwrap();
-        assert!(context.contains("<echoagent_team_context>"));
+        let register = |session, names: &[&str]| {
+            create_team_for_session(
+                CreateTeamInput {
+                    team_id: "123".into(),
+                    members: names
+                        .iter()
+                        .map(|name| CreateTeamMember {
+                            name: (*name).into(),
+                            role: "专家分工".into(),
+                        })
+                        .collect(),
+                    description: None,
+                },
+                Some(session),
+            )
+        };
+        let names = ["业务分析师", "代码专家", "文档助手"];
+        register("session-a", &names).unwrap();
         let blocks = crate::harness::agent_runtime::build_session_prompt_blocks(
             "runtime-session",
             text,
@@ -1696,17 +1588,12 @@ mod tests {
         let snapshot = team_snapshot("session-a".into()).unwrap();
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot[0].members.len(), 3);
-        assert_eq!(snapshot[0].prompt_ids, ["prompt-a"]);
+        assert!(snapshot[0].prompt_ids.is_empty());
         assert_eq!(snapshot[0].roles["代码专家"], "专家分工");
         assert!(team_snapshot("session-b".into()).unwrap().is_empty());
-        prepare_prompt("session-a", "prompt-a", text).unwrap();
-        assert_eq!(
-            team_snapshot("session-a".into()).unwrap()[0]
-                .prompt_ids
-                .len(),
-            1
-        );
-        prepare_prompt("session-b", "prompt-b", text).unwrap();
+        register("session-a", &names).unwrap();
+        assert_eq!(team_snapshot("session-a".into()).unwrap().len(), 1);
+        register("session-b", &names).unwrap();
         assert_eq!(team_snapshot("session-b".into()).unwrap().len(), 1);
         team_delete_for_session(
             TeamDeleteInput {
@@ -1719,12 +1606,7 @@ mod tests {
         assert!(team_snapshot("session-a".into()).unwrap().is_empty());
         assert_eq!(team_snapshot("session-b".into()).unwrap().len(), 1);
         assert!(agents.join("代码专家.md").exists());
-        assert!(prepare_prompt(
-            "session-c",
-            "prompt-c",
-            "请用代码专家、缺失专家创建团队123，完成任务"
-        )
-        .is_err());
+        assert!(register("session-c", &["代码专家", "缺失专家"]).is_err());
         assert!(team_snapshot("session-c".into()).unwrap().is_empty());
         std::fs::write(
             agents.join("code-expert.md"),

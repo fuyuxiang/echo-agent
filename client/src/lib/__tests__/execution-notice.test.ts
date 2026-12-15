@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, MessagePart, ToolCallView } from "@/stores/session-store";
-import { executionContinuationPrompt, getExecutionNotice } from "../execution-notice";
+import { getExecutionNotice } from "../execution-notice";
 
 const tool = (kind: string, status: ToolCallView["status"], extra: Partial<ToolCallView> = {}): MessagePart => ({
   kind: "tool_call", toolCall: { toolCallId: "operation", kind, title: "操作", status, content: [], ...extra },
@@ -142,14 +142,6 @@ describe("execution notices are about observable impact", () => {
   it("运行中、立即发送替换旧轮次时不展示终态提示", () => {
     expect(getExecutionNotice(message([tool("write_file", "failed")]), true)).toBeNull();
     expect(getExecutionNotice(message([tool("write_file", "failed")], { stopReason: "cancelled", cancelTrigger: "send_now" }))).toBeNull();
-  });
-  it("检查并继续保留原轮次，使用易懂的动作名称，不转发内部标识、敏感参数或输出", () => {
-    const notice = getExecutionNotice(message([tool("send_email", "in_progress", { rawInput: { token: "private-token" }, content: [{ type: "text", text: "private-error" }] })]))!;
-    const prompt = executionContinuationPrompt(notice);
-    expect(prompt).toContain("重点核对消息发送");
-    expect(prompt).toContain("不要重复执行已完成的操作");
-    expect(prompt).toContain("不要直接重新提交");
-    expect(prompt).not.toMatch(/private-token|private-error|operation/);
   });
   it("实际电脑操作缺权限时给出设置入口，不用模型正文或普通查询错误推断", () => {
     const failed = tool("other", "failed", { rawInput: { tool_name: "echoagent-browser__computer_screenshot" }, content: [{ type: "text", text: "尚未授予屏幕录制权限，请在自动化面板中完成授权" }] });

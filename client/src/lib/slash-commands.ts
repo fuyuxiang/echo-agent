@@ -145,7 +145,17 @@ export function parseRememberArguments(args: string): RememberArguments | null {
 }
 
 export function availableClientSlashCommands(hasSession: boolean): SlashCommand[] {
-  return CLIENT_SLASH_COMMANDS.filter((command) => hasSession || !command.requiresSession);
+  const commands: SlashCommand[] = CLIENT_SLASH_COMMANDS.filter((command) => hasSession || !command.requiresSession);
+  commands.push(
+    { name: "json", description: "严格返回一个 JSON 对象", argumentHint: "<请求>", source: "builtin" },
+    { name: "read-all", description: "逐份核对附件的完整内容", argumentHint: "[核对要求]", source: "builtin" },
+    { name: "memory-get", description: "按范围和键名查询一条记忆", argumentHint: 'workspace|global "键名" ["字段"]', source: "builtin" },
+  );
+  if (hasSession) commands.push(
+    { name: "pause", description: "暂停当前任务，稍后可继续", source: "builtin" },
+    { name: "stop", description: "停止当前任务", source: "builtin" },
+  );
+  return commands;
 }
 
 /** Client commands take precedence; duplicate backend names are removed. */

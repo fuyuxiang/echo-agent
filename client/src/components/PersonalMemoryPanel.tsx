@@ -155,7 +155,7 @@ export function PersonalMemoryPanel({ cwd, sessionId, initialView = "overview", 
     catch { setCopyFallback({ label, text }); }
   };
   const copyLookup = (record: PersonalMemoryRecord) => copy(
-    `查记忆 ${record.scope}${/[「」\r\n]/.test(record.key) ? ` ${JSON.stringify(record.key)}` : `「${record.key}」`}`,
+    `/memory-get ${record.scope} ${JSON.stringify(record.key)}`,
     "查询指令", "已复制，可粘贴到个人会话中查询",
   );
   const importRecords = async () => {

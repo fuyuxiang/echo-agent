@@ -157,6 +157,7 @@ export interface SessionTranscript {
    *  soon as the runtime echoes the replacement turn. */
   pendingSendNowPromptId: string | null;
   usage: Usage;
+  goal?: { id: string; promptId?: string; objective: string; status: string; tokenBudget?: number };
   plan: Plan | null;
   /** Active stage for this turn; older plans remain available for editing. */
   executionStageTitle?: string;
@@ -1657,6 +1658,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
         "tool_call_update",
         "usage_update",
         "plan",
+        "goal_updated",
         "turn_completed",
       ]);
       const CONTROL_SUPPRESSED = new Set([
@@ -2033,6 +2035,26 @@ export const useSessionStore = create<SessionState>((set, get) => {
             const messages = [...tr.messages];
             messages[index] = { ...messages[index], memorySources: sources };
             return { ...tr, messages };
+          }
+          case "goal_updated": {
+            if (u.sessionUpdate !== "goal_updated") return tr;
+            const { goal_id: id, status, objective } = u;
+            if (typeof id !== "string" || typeof status !== "string") return tr;
+            const tokenBudget = typeof u.token_budget === "number" && Number.isSafeInteger(u.token_budget) && u.token_budget > 0
+              ? u.token_budget : undefined;
+            if (status === "cleared" || status === "complete") {
+              // Clearing removes the tracker before notification, so its ID may be empty.
+              if (!tr.goal || (id ? tr.goal.id !== id : status !== "cleared")) return tr;
+              return { ...tr, goal: undefined };
+            }
+            if (!id || typeof objective !== "string" || !objective.trim()
+              || !["active", "user_paused", "back_off_paused", "no_progress_paused", "infra_paused", "blocked", "budget_limited"].includes(status)) return tr;
+            const previousPrompt = tr.goal?.id === id ? tr.goal.promptId : undefined;
+            const promptId = status === "active"
+              ? updatePromptId ?? previousPrompt
+              : previousPrompt ?? updatePromptId;
+            if (tr.goal?.id === id && tr.goal.promptId === promptId && tr.goal.status === status && tr.goal.objective === objective && tr.goal.tokenBudget === tokenBudget) return tr;
+            return { ...tr, goal: { id, promptId, status, objective, tokenBudget } };
           }
           case "plan": {
             const uu = u as unknown as PlanUpdate;

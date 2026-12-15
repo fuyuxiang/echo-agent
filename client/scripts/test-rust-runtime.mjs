@@ -163,6 +163,16 @@ const skillTracker = listTests(toolsProgram, ['--exact', skillTrackerTest], tool
 assert(skillTracker.active.has(skillTrackerTest), `Missing active Skill discovery regression: ${skillTrackerTest}`);
 const skillTrackerStatus = await runNativeTestProcess(toolsProgram, ['--exact', skillTrackerTest], toolsOptions);
 if (skillTrackerStatus !== 0) status = skillTrackerStatus;
+const desktopToolFilters = ['desktop_outputs::tests::', 'implementations::read_file::document::tests::',
+  'implementations::echo_agent_build::todo::tests::', 'implementations::echo_agent_build::read_file::tests::'];
+const desktopTools = listTests(toolsProgram, desktopToolFilters, toolsOptions);
+assert([...desktopTools.active].some(name => name.endsWith('::explicit_full_coverage_requires_every_attachment_and_survives_resume')),
+  'Missing the full attachment coverage regression test');
+console.log(`Running desktop file and plan tools: ${desktopTools.active.size} active, ${desktopTools.ignored} ignored`);
+const desktopToolsStatus = await runNativeTestProcess(toolsProgram, [...desktopToolFilters, '--test-threads=1'], {
+  ...toolsOptions, env: groupEnvironment('desktop-file-and-plan-tools'),
+});
+if (desktopToolsStatus !== 0) status = desktopToolsStatus;
 for (const [packageName, directory, target, criticalTests] of [
   ['echo-agent-runtime', workspace, 'test_echo_agent_session_update', [
     'test_echo_agent_session_notification_storage_roundtrip', 'test_turn_completed_round_trips_through_storage',

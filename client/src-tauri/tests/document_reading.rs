@@ -48,6 +48,13 @@ fn workbook(rows: usize) -> Vec<u8> {
     ])
 }
 
+fn exhaustive() -> DocumentOptions {
+    DocumentOptions {
+        exhaustive: Some(true),
+        ..Default::default()
+    }
+}
+
 async fn read(
     res: &SharedResources,
     path: &Path,
@@ -80,15 +87,21 @@ async fn large_workbook_reads_through_last_contestant_without_overflow_or_gaps()
     let res = resources(root.path());
     let path = root.path().join("比赛.xlsx");
     std::fs::write(&path, workbook(2000)).unwrap();
-    document::begin_task(&res, "每位选手生成两道来自不同数据集的问题")
-        .await
-        .unwrap();
+    document::begin_task(
+        &res,
+        "每位选手生成两道来自不同数据集的问题",
+        "task",
+        false,
+        false,
+    )
+    .await
+    .unwrap();
     let mut offset = None;
     let mut returned = 0;
     let mut saw_last = false;
     let mut pages = 0;
     loop {
-        let fc = read(&res, &path, offset, None).await;
+        let fc = read(&res, &path, offset, offset.is_none().then(exhaustive)).await;
         let wire = serde_json::to_value(echo_agent_tools::types::output::ToolOutput::ReadFile(
             ReadFileOutput::FileContent(fc.clone()),
         ))
@@ -120,7 +133,7 @@ async fn sections_and_search_use_stable_source_cells_and_do_not_fake_full_covera
     let res = resources(root.path());
     let path = root.path().join("比赛.xlsx");
     std::fs::write(&path, workbook(300)).unwrap();
-    document::begin_task(&res, "每位选手都要分析")
+    document::begin_task(&res, "每位选手都要分析", "task", false, false)
         .await
         .unwrap();
     let overview = read(
@@ -129,7 +142,7 @@ async fn sections_and_search_use_stable_source_cells_and_do_not_fake_full_covera
         None,
         Some(DocumentOptions {
             mode: DocumentMode::Overview,
-            ..Default::default()
+            ..exhaustive()
         }),
     )
     .await;
@@ -162,10 +175,10 @@ async fn checkpoint_and_missing_ranges_survive_restart_and_new_source_resets_cov
     let res = resources(root.path());
     let path = root.path().join("比赛.xlsx");
     std::fs::write(&path, workbook(300)).unwrap();
-    document::begin_task(&res, "每位选手都要分析")
+    document::begin_task(&res, "每位选手都要分析", "task", false, false)
         .await
         .unwrap();
-    let first = read(&res, &path, None, None).await;
+    let first = read(&res, &path, None, Some(exhaustive())).await;
     let completed = first.document_progress.unwrap()["readRecords"]
         .as_u64()
         .unwrap();
@@ -181,17 +194,27 @@ async fn checkpoint_and_missing_ranges_survive_restart_and_new_source_resets_cov
     )
     .await;
     let restored = resources(root.path());
-    document::begin_task(&restored, "继续处理剩下的选手")
+    document::begin_task(&restored, "继续处理剩下的选手", "task", true, false)
         .await
         .unwrap();
     let task = document::task_snapshot(&restored).await;
     let coverage = task.documents.values().next().unwrap();
     assert_eq!(coverage.covered() as u64, completed);
     assert_eq!(coverage.checkpoints.len(), 1);
-    assert!(task
-        .pending_feedback()
-        .unwrap()
-        .contains(&format!("offset={}", completed + 1)));
+    let feedback = task.pending_feedback().unwrap();
+    let args: serde_json::Value = serde_json::from_str(
+        feedback
+            .lines()
+            .last()
+            .unwrap()
+            .strip_prefix("read_file ")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(args["document"]["section"], "今年选手");
+    // The reference sheet contributes one record to global coverage.
+    assert_eq!(args["offset"], completed);
+    assert_eq!(coverage.next_missing(), Some(completed as usize));
     std::fs::write(&path, workbook(400)).unwrap();
     let fc = read(
         &restored,
@@ -305,7 +328,7 @@ async fn reading_checkpoint_journal_does_not_change_its_own_source_or_add_obliga
     let res = resources(root.path());
     let path = root.path().join("book.xlsx");
     std::fs::write(&path, workbook(100)).unwrap();
-    document::begin_task(&res, "每位选手都要分析")
+    document::begin_task(&res, "每位选手都要分析", "task", false, false)
         .await
         .unwrap();
     read(&res, &path, None, None).await;
@@ -318,31 +341,19 @@ async fn reading_checkpoint_journal_does_not_change_its_own_source_or_add_obliga
 }
 
 #[tokio::test]
-async fn unread_attachment_and_corrupt_resume_are_not_reported_as_complete() {
+async fn ordinary_words_do_not_require_unread_sources_and_corrupt_resume_fails_closed() {
     let root = tempfile::tempdir().unwrap();
     let res = resources(root.path());
-    document::begin_task(&res, "每位选手生成问题")
+    document::begin_task(&res, "每位选手生成问题", "task", false, false)
         .await
         .unwrap();
-    document::expect_sources(
-        &res,
-        vec![root
-            .path()
-            .join("unread.xlsx")
-            .to_string_lossy()
-            .into_owned()],
-    )
-    .await
-    .unwrap();
-    assert!(document::task_snapshot(&res)
-        .await
-        .pending_feedback()
-        .unwrap()
-        .contains("not been inspected"));
+    let task = document::task_snapshot(&res).await;
+    assert!(task.documents.is_empty());
+    assert!(task.pending_feedback().is_none());
     let journal = root.path().join("session/documents/task.json");
     std::fs::write(&journal, "broken JSON").unwrap();
     let restored = resources(root.path());
-    assert!(document::begin_task(&restored, "继续")
+    assert!(document::begin_task(&restored, "继续", "task", true, false)
         .await
         .unwrap_err()
         .contains("无法恢复"));
@@ -355,7 +366,7 @@ async fn reference_scope_policy_survives_subsequent_reads() {
     let res = resources(root.path());
     let path = root.path().join("reference.xlsx");
     std::fs::write(&path, workbook(300)).unwrap();
-    document::begin_task(&res, "每位选手都要分析")
+    document::begin_task(&res, "每位选手都要分析", "task", false, false)
         .await
         .unwrap();
     read(
@@ -401,11 +412,10 @@ async fn scanned_pdf_text_does_not_claim_visual_pages_were_read() {
         echo_agent_tools::implementations::read_file::make_test_pdf(&["", ""]),
     )
     .unwrap();
-    document::begin_task(&res, "全文分析").await.unwrap();
-    document::expect_sources(&res, vec![path.to_string_lossy().to_string()])
+    document::begin_task(&res, "全文分析", "task", false, false)
         .await
         .unwrap();
-    let fc = read(&res, &path, None, None).await;
+    let fc = read(&res, &path, None, Some(exhaustive())).await;
     assert!(fc.content.contains("Inspect this page visually"));
     assert_eq!(fc.document_progress.unwrap()["readRecords"], 0);
     assert!(document::task_snapshot(&res)
@@ -452,12 +462,12 @@ async fn scanned_pdf_text_does_not_claim_visual_pages_were_read() {
 }
 
 #[tokio::test]
-async fn ordinary_followup_preserves_unfinished_scope_and_findings_across_restart() {
+async fn bound_continuation_preserves_unfinished_scope_and_findings_across_restart() {
     let root = tempfile::tempdir().unwrap();
     let res = resources(root.path());
     let path = root.path().join("book.xlsx");
     std::fs::write(&path, workbook(300)).unwrap();
-    document::begin_task(&res, "每位选手都要分析")
+    document::begin_task(&res, "每位选手都要分析", "task", false, false)
         .await
         .unwrap();
     read(
@@ -466,13 +476,13 @@ async fn ordinary_followup_preserves_unfinished_scope_and_findings_across_restar
         None,
         Some(DocumentOptions {
             checkpoint: Some("选手1已完成，依据 '今年选手'!B1".into()),
-            ..Default::default()
+            ..exhaustive()
         }),
     )
     .await;
     let before = document::task_snapshot(&res).await;
     let restored = resources(root.path());
-    document::begin_task(&restored, "把剩下的条目也补齐")
+    document::begin_task(&restored, "把剩下的条目也补齐", "task", true, false)
         .await
         .unwrap();
     let after = document::task_snapshot(&restored).await;
@@ -490,29 +500,37 @@ async fn completed_scope_expires_without_deleting_evidence_and_findings_are_open
     let res = resources(root.path());
     let path = root.path().join("small.txt");
     std::fs::write(&path, "one\ntwo").unwrap();
-    document::begin_task(&res, "全文分析").await.unwrap();
+    document::begin_task(&res, "全文分析", "task", false, false)
+        .await
+        .unwrap();
     let first = read(
         &res,
         &path,
         None,
         Some(DocumentOptions {
             checkpoint: Some("已核对 one 和 two".into()),
-            ..Default::default()
+            ..exhaustive()
         }),
     )
     .await;
     let progress = first.document_progress.unwrap();
     let findings = std::fs::read_to_string(progress["checkpointPath"].as_str().unwrap()).unwrap();
     assert!(findings.contains("已核对 one 和 two") && findings.contains("small.txt"));
+    let completed = document::task_snapshot(&res).await;
+    let coverage = completed.documents.values().next().unwrap();
+    assert_eq!(coverage.covered(), 2);
+    assert_eq!(coverage.checkpoints.len(), 1);
     document::finish_task(&res).await.unwrap();
-    document::begin_task(&res, "解释其中的第一条")
+    document::begin_task(&res, "解释其中的第一条", "new-task", false, false)
         .await
         .unwrap();
     let task = document::task_snapshot(&res).await;
-    let coverage = task.documents.values().next().unwrap();
-    assert_eq!(coverage.covered(), 2);
-    assert_eq!(coverage.checkpoints.len(), 1);
-    assert!(!task.exhaustive && task.pending_feedback().is_none());
+    assert!(task.documents.is_empty());
+    assert!(task.pending_feedback().is_none());
+    assert_eq!(
+        std::fs::read_to_string(progress["checkpointPath"].as_str().unwrap()).unwrap(),
+        findings
+    );
 }
 
 #[tokio::test]
@@ -565,6 +583,62 @@ async fn literal_search_crosses_unicode_chunk_boundaries_without_joining_unrelat
 }
 
 #[tokio::test]
+async fn scoped_pdf_feedback_runs_as_written_without_reading_neighbors() {
+    let root = tempfile::tempdir().unwrap();
+    let res = resources(root.path());
+    let path = root.path().join("scoped.pdf");
+    std::fs::write(
+        &path,
+        echo_agent_tools::implementations::read_file::make_test_pdf(&[
+            "first-marker",
+            "second-marker",
+            "third-marker",
+        ]),
+    )
+    .unwrap();
+    document::begin_task(&res, "只核对第二页", "task", false, false)
+        .await
+        .unwrap();
+    let overview: ReadFileInput = serde_json::from_value(serde_json::json!({
+        "target_file": path, "pages": "2", "document": {"mode":"overview", "exhaustive":true}
+    }))
+    .unwrap();
+    ReadFileTool
+        .run(test_ctx(res.clone()), overview)
+        .await
+        .unwrap();
+    let feedback = document::task_snapshot(&res)
+        .await
+        .pending_feedback()
+        .unwrap();
+    let input: ReadFileInput = serde_json::from_str(
+        feedback
+            .lines()
+            .last()
+            .unwrap()
+            .strip_prefix("read_file ")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(input.pages.as_deref(), Some("2"));
+    assert_eq!(input.limit, Some(1));
+    let ReadFileOutput::FileContent(fc) = ReadFileTool
+        .run(test_ctx(res.clone()), input)
+        .await
+        .unwrap()
+    else {
+        panic!("The suggested read should return text");
+    };
+    assert!(fc.content.contains("second-marker"));
+    assert!(!fc.content.contains("first-marker") && !fc.content.contains("third-marker"));
+    assert_eq!(fc.document_progress.unwrap()["readPages"], 1);
+    assert!(document::task_snapshot(&res)
+        .await
+        .pending_feedback()
+        .is_none());
+}
+
+#[tokio::test]
 async fn paged_pdf_text_tracks_only_returned_pages_and_finishes_without_repeated_reads() {
     let root = tempfile::tempdir().unwrap();
     let res = resources(root.path());
@@ -574,10 +648,23 @@ async fn paged_pdf_text_tracks_only_returned_pages_and_finishes_without_repeated
         echo_agent_tools::implementations::read_file::make_test_pdf(&["first", "second"]),
     )
     .unwrap();
-    document::begin_task(&res, "全文分析").await.unwrap();
-    document::expect_sources(&res, vec![path.to_string_lossy().into_owned()])
+    document::begin_task(&res, "全文分析", "task", false, false)
         .await
         .unwrap();
+    read(
+        &res,
+        &path,
+        None,
+        Some(DocumentOptions {
+            mode: DocumentMode::Overview,
+            ..exhaustive()
+        }),
+    )
+    .await;
+    assert!(document::task_snapshot(&res)
+        .await
+        .pending_feedback()
+        .is_some());
     for (page, label) in [(1, "first"), (2, "second")] {
         let output = ReadFileTool
             .run(
@@ -618,7 +705,7 @@ async fn visually_reading_reference_pdf_preserves_document_and_page_policies() {
         echo_agent_tools::implementations::read_file::make_test_pdf(&["reference", "required"]),
     )
     .unwrap();
-    document::begin_task(&res, "每位选手都要分析")
+    document::begin_task(&res, "每位选手都要分析", "task", false, false)
         .await
         .unwrap();
     read(

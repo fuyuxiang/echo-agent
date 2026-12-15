@@ -63,7 +63,7 @@
 .perm-inline--tool .perm-inline__head > svg { align-self: flex-start; margin-top: 3px; }
 .perm-inline--tool .perm-inline__title { flex: 1; min-width: 0; }
 .perm-inline--tool .perm-inline__count { flex: none; white-space: nowrap; }
-.perm-inline--tool .perm-inline__footer { margin-top: 12px; }
+.perm-inline--tool .perm-inline__footer { margin-top: 8px; }
 .perm-inline__count { margin-left: auto; font-size: var(--echo-caption-compact-size); }
 .perm-inline__body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .perm-inline__title { margin: 0; color: var(--echo-text-strong); font-size: var(--echo-ui-text-size); font-weight: 500; line-height: 1.55; overflow-wrap: anywhere; }

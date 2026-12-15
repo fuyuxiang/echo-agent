@@ -1,8 +1,21 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { createUiReviewBaseline } from "./ui-review-baseline.mjs";
 import { createUiReviewServer } from "./ui-review-runtime.mjs";
+
+test("baseline JSON imports resolve inside the archive", () => {
+  const baseline = createUiReviewBaseline();
+  try {
+    const importer = join(baseline.root, "src", "lib", "slash-commands.ts");
+    const resolved = baseline.plugin.resolveId("./builtin-capabilities.json", importer);
+    assert.equal(resolved, join(baseline.directory, "src", "lib", "builtin-capabilities.json").replaceAll("\\", "/"));
+    assert.ok(JSON.parse(readFileSync(resolved, "utf8")).skills);
+  } finally {
+    baseline.close();
+  }
+});
 
 for (const baseline of [false, true]) {
   test(`UI review releases its listener when crawl idle never arrives (baseline=${baseline})`, { timeout: 60_000 }, async () => {

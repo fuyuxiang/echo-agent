@@ -129,7 +129,7 @@ try {
     emit("turn_completed", { prompt_id: "failed-latest", stop_reason: "error" });
   });
   await page.getByRole("button", { name: "任务操作", exact: true }).click();
-  await page.getByRole("menuitem", { name: "从当前进度继续", exact: true }).click();
+  await page.getByRole("menuitem", { name: "从这里新建对话", exact: true }).click();
   await page.waitForFunction(async () => {
     const { useSessionStore } = await import("/src/stores/session-store.ts");
     return useSessionStore.getState().sessionId !== window.backgroundReview.sessionId;

@@ -208,6 +208,23 @@ fn parse_slash_prefix_ignores_non_leading_slash() {
 }
 
 #[test]
+fn desktop_goal_uses_original_command_when_attachments_follow() {
+    let mut meta = acp::Meta::new();
+    meta.insert("echoDesktopTask".into(), true.into());
+    meta.insert(
+        "echoAgentUserInput".into(),
+        "/goal 分析表格 --budget 10000".into(),
+    );
+    let blocks = vec![acp::ContentBlock::Text(
+        acp::TextContent::new("/goal 分析表格 --budget 10000\n\n附件：\n- @/tmp/example.xlsx")
+            .meta(meta),
+    )];
+    let (name, args) = parse_slash_prefix(&blocks).unwrap();
+    assert_eq!(name, "goal");
+    assert_eq!(parse_goal_budget(args), ("分析表格".into(), Some(10000)));
+}
+
+#[test]
 fn parse_slash_prefix_trims_whitespace() {
     assert_eq!(
         parse_slash_prefix(&[text_block("  /commit fix typo  ")]),

@@ -431,7 +431,8 @@ export function ProjectDetailView({
     const attachmentRevision = draftRevision(chatAttachmentsKey);
     let previous: { fingerprint?: string; id?: string; draft?: ProjectChatDraft; composition?: string } = {};
     try { previous = JSON.parse(store.drafts[key] ?? "{}"); } catch { /* Replace invalid cached request data. */ }
-    if (previous.draft && previous.draft.text === draft.text && previous.draft.replyTo === draft.replyTo
+    if (previous.draft && previous.draft.text === draft.text && previous.draft.collaborate === draft.collaborate
+      && JSON.stringify(previous.draft.mentionIds) === JSON.stringify(draft.mentionIds) && previous.draft.replyTo === draft.replyTo
       && JSON.stringify(previous.draft.attachmentIds) === JSON.stringify(draft.attachmentIds) && previous.composition === composition) {
       draft = previous.draft;
     }

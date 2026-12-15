@@ -68,10 +68,14 @@ import {
 } from "@/lib/clipboard-paste";
 import { AttachmentKind, classifyAttachment } from "@/lib/user-message";
 import {
-  parseSessionControlIntent,
+  parseSessionControlCommand,
   type SessionControlAction,
 } from "@/lib/session-control";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+
+function canReadAllAttachments(paths: readonly string[]): boolean {
+  return paths.length > 0 && paths.every(path => /\.(pdf|docx|xlsx|pptx|txt|csv|tsv|md|json|jsonl|log)$/i.test(path));
+}
 
 const ImportSkillModal = lazy(() => import("./experts-panel/skills/ImportSkillModal")
   .then(({ ImportSkillModal }) => ({ default: ImportSkillModal })));
@@ -1170,10 +1174,10 @@ export function Composer({
     onClearSceneTag?.();
   };
 
-  const dispatchControlIntent = async (submittedText: string): Promise<boolean> => {
+  const dispatchControlCommand = async (submittedText: string): Promise<boolean> => {
     if (submissionLock.current === scopeEpochRef.current || awaitingQuestion || disabled || sendDisabled || cancelling || stopPendingRef.current !== null || workspacePickingRef.current) return false;
     if (attachmentsRef.current.length > 0 || !onControl) return false;
-    const action = parseSessionControlIntent(submittedText);
+    const action = parseSessionControlCommand(submittedText);
     if (!action) return false;
     submissionLock.current = scopeEpochRef.current;
     setSending(true);
@@ -1204,8 +1208,8 @@ export function Composer({
     // A scene tag is contextual metadata, not a user prompt. Require actual
     // text or at least one attachment for every submission path.
     if ((!t && attachmentsRef.current.length === 0) || sending || disabled || sendDisabled || cancelling || stopPendingRef.current !== null || workspacePickingRef.current || awaitingQuestion || submissionLock.current === scopeEpochRef.current) return;
-    if (t && attachmentsRef.current.length === 0 && onControl && parseSessionControlIntent(t)) {
-      await dispatchControlIntent(t);
+    if (t && attachmentsRef.current.length === 0 && onControl && parseSessionControlCommand(t)) {
+      await dispatchControlCommand(t);
       return;
     }
     if (streaming || !apiReady) return;
@@ -1213,6 +1217,14 @@ export function Composer({
     // Desktop-owned slash commands never enter the model transcript. The
     // Runtime receives the canonical Skill command through onSend/ACP.
     const invocation = parseSlashInvocation(t);
+    if (slashCommandsEnabled && invocation?.name === "json" && !invocation.args) {
+      onToast?.("请在 /json 后说明要输出的内容");
+      return;
+    }
+    if (slashCommandsEnabled && invocation?.name === "read-all" && !canReadAllAttachments(attachmentsRef.current)) {
+      onToast?.("请先选择可全文核对的文档或纯文本附件");
+      return;
+    }
     if (slashCommandsEnabled && invocation && isClientSlashCommand(invocation.name)) {
       if (!onClientSlashCommand) {
         onToast?.(`当前页面无法执行 /${invocation.name}`);
@@ -1267,8 +1279,17 @@ export function Composer({
   const enqueue = async () => {
     const t = textRef.current.trim();
     if ((!t && attachmentsRef.current.length === 0) || sending || disabled || sendDisabled || cancelling || stopPendingRef.current !== null || workspacePickingRef.current || awaitingQuestion || submissionLock.current === scopeEpochRef.current) return;
-    if (t && attachmentsRef.current.length === 0 && onControl && parseSessionControlIntent(t)) {
-      await dispatchControlIntent(t);
+    if (t && attachmentsRef.current.length === 0 && onControl && parseSessionControlCommand(t)) {
+      await dispatchControlCommand(t);
+      return;
+    }
+    const invocation = parseSlashInvocation(t);
+    if (slashCommandsEnabled && invocation?.name === "read-all" && !canReadAllAttachments(attachmentsRef.current)) {
+      onToast?.("请先选择可全文核对的文档或纯文本附件");
+      return;
+    }
+    if (slashCommandsEnabled && invocation?.name === "json" && !invocation.args) {
+      onToast?.("请在 /json 后说明要输出的内容");
       return;
     }
     if (
@@ -1392,18 +1413,18 @@ export function Composer({
   } else if (voiceBinding === "Alt") {
     voiceTitle = `${shortcutHint("长按开始语音输入", voiceBinding)}，松开结束`;
   }
-  const controlIntent = attachments.length === 0 && onControl && parseSessionControlIntent(text);
-  const stopAction = streaming && (!hasDraft || controlIntent === "stop");
+  const controlCommand = attachments.length === 0 && onControl && parseSessionControlCommand(text);
+  const stopAction = streaming && (!hasDraft || controlCommand === "stop");
   const stopBusy = cancelling || stopping;
   const stopDisabled = Boolean(disabled || workspacePicking || sendNowPending || sending || stopBusy);
   const primaryLabel = stopAction ? stopBusy ? "正在停止" : "停止任务"
-    : controlIntent ? `${controlIntent === "pause" ? "暂停" : "停止"}任务` : streaming ? "加入队列" : "发送";
+    : controlCommand ? `${controlCommand === "pause" ? "暂停" : "停止"}任务` : streaming ? "加入队列" : "发送";
   const primaryDisabled = stopAction
     ? stopDisabled
-    : Boolean(disabled || sendDisabled || workspacePicking || !apiReady || sending || stopBusy || awaitingQuestion || sendNowPending || !hasDraft || streaming && !onEnqueue && !controlIntent);
-  const primaryTitle = stopAction ? "停止当前执行，保留会话记录"
+    : Boolean(disabled || sendDisabled || workspacePicking || !apiReady || sending || stopBusy || awaitingQuestion || sendNowPending || !hasDraft || streaming && !onEnqueue && !controlCommand);
+  const primaryTitle = stopAction ? (onControl ? "停止当前执行，保留会话记录。输入 /pause 可暂停任务" : "停止当前执行，保留会话记录")
     : !apiReady ? setupHint
-    : controlIntent ? `${controlIntent === "pause" ? "暂停" : "停止"}当前执行`
+    : controlCommand ? `${controlCommand === "pause" ? "暂停" : "停止"}当前执行`
     : streaming ? "加入队列，当前任务完成后发送（Enter）"
     : sending ? "正在发送" : "发送消息";
 
@@ -1495,6 +1516,20 @@ export function Composer({
             updateAttachments(prev => prev.filter(item => item !== path));
             if (attachments.length === 1) ref.current?.focus({ preventScroll: true });
           }} />
+        {slashCommandsEnabled && canReadAllAttachments(attachments) && (!text.trimStart().startsWith("/") ||
+          parseSlashInvocation(text)?.name === "read-all") && <div className="composer-blocks">
+          <Button type="button" size="compact" variant="ghost" disabled={disabled || sending}
+            aria-pressed={parseSlashInvocation(text)?.name === "read-all"}
+            title="核对每份附件的全部内容，结束时显示核对范围"
+            onClick={() => {
+              const current = textRef.current;
+              const command = parseSlashInvocation(current);
+              const next = command?.name === "read-all"
+                ? current.replace(/^\s*\/read-all(?:\s|$)/i, "")
+                : `/read-all ${current}`;
+              updateTextAndCaret(next, next.length);
+            }}>全文核对附件</Button>
+        </div>}
 
         {/* "操作类型"黑色标签(首页选中能力分类后插入,× 可删除) */}
         {sceneTag && (
@@ -1853,6 +1888,10 @@ export function Composer({
               title="停止当前执行，保留草稿和附件">
               <Square size={13} fill="currentColor" />
             </button>}
+            {streaming && onControl && !controlCommand && <button type="button"
+              className="echo-composer__tool" disabled={stopDisabled} aria-label="暂停当前任务"
+              title="暂停当前任务，稍后可继续"
+              onClick={() => void onControl("pause")}><Pause size={16} /></button>}
             <button type="button"
               className={"echo-composer__send" + (stopAction ? " echo-composer__send--stop" : streaming ? " echo-composer__send--queue" : !hasDraft ? " echo-composer__send--empty" : "")}
               onClick={event => {
@@ -1860,14 +1899,14 @@ export function Composer({
                 // A double-click must not enqueue and then stop the active turn
                 // when this same button switches back to its empty-draft action.
                 if (event.detail > 1) return;
-                if (stopAction) void stop();
+                if (stopAction && !controlCommand) void stop();
                 else if (streaming) void enqueue();
                 else void send();
               }}
               disabled={primaryDisabled} aria-label={primaryLabel} aria-busy={sending || stopBusy || sendNowPending}
               title={primaryTitle}>
-              {stopAction || controlIntent === "stop" ? <Square size={13} fill="currentColor" />
-                : controlIntent === "pause" ? <Pause size={16} />
+              {stopAction || controlCommand === "stop" ? <Square size={13} fill="currentColor" />
+                : controlCommand === "pause" ? <Pause size={16} />
                 : streaming ? <ListPlus size={18} /> : <ArrowUp size={19} />}
             </button>
           </div>

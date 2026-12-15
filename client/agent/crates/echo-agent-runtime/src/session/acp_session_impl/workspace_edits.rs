@@ -75,6 +75,13 @@ fn edit_targets(input: &ToolInput, cwd: &Path, display: Option<&Path>) -> Vec<(P
     }
 }
 
+pub(super) fn write_paths(input: &ToolInput, cwd: &Path, display: Option<&Path>) -> Vec<PathBuf> {
+    edit_targets(input, cwd, display)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect()
+}
+
 impl SessionActor {
     pub(super) async fn workspace_edit_request(
         &self,

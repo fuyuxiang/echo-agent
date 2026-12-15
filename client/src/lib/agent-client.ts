@@ -633,6 +633,7 @@ export async function agentPrepareSend(sessionId: string, cwd: string): Promise<
 export interface AgentTurnOptions {
   mode?: "ask" | "plan" | "agent";
   continuationOf?: string;
+  expectedGoalId?: string;
   editTarget?: ConversationEditTarget;
 }
 
@@ -724,6 +725,7 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
       sendNow,
       ...(options?.mode ? { mode: options.mode } : {}),
       ...(options?.continuationOf ? { continuationOf: options.continuationOf } : {}),
+      ...(options?.expectedGoalId ? { expectedGoalId: options.expectedGoalId } : {}),
       ...(options?.editTarget ? { editTarget: {
         sourcePromptIndex: options.editTarget.targetPromptIndex,
         sourcePromptId: options.editTarget.sourcePromptId,

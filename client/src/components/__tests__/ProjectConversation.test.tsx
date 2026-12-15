@@ -25,6 +25,15 @@ function Conversation(props: Partial<ProjectConversationProps>) {
     draft={draft} onDraftChange={setDraft} />;
 }
 
+it.each([false, true])("多位专家仅在明确发起协作时派工 %s", async collaborate => {
+  const onSend = vi.fn().mockResolvedValue(undefined);
+  const members = [{ id: "a", name: "小张", kind: "expert" as const }, { id: "b", name: "小李", kind: "expert" as const }];
+  const text = "@小张 @小李 请检查清单，有什么问题？";
+  render(<Conversation members={members} collaborationEnabled onSend={onSend} draft={text} />);
+  fireEvent.click(screen.getByRole("button", {name: collaborate ? "发起协作" : "发送项目消息"}));
+  await waitFor(() => expect(onSend).toHaveBeenCalledWith({text, mentionIds:["a","b"], ...(collaborate ? {collaborate:true} : {})}));
+});
+
 it("shows the group approval and eventual result under the message that launched it", async () => {
   const assignment: ProjectChatMessage = {
     ...origin,

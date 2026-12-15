@@ -1,7 +1,6 @@
 import type { AutomationStatus } from "@/lib/automation-client";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, type ReactNode } from "react";
 import {
-  ArrowRight,
   Check,
   CircleAlert,
   Pencil,
@@ -44,7 +43,7 @@ import { exportOfficeDocument, type OfficeFormat } from "@/lib/document-export";
 import type { SessionArtifact } from "@/lib/session-artifacts";
 import { registerDocumentArtifact } from "@/lib/artifact-catalog";
 import { partitionAssistantParts } from "@/lib/execution-process";
-import { executionContinuationPrompt, getExecutionNotice } from "@/lib/execution-notice";
+import { canReexecuteTurn, getExecutionNotice } from "@/lib/execution-notice";
 import { executionToolStates } from "@/lib/tool-execution-state";
 import { computerTaskRunning } from "@/lib/computer-task";
 import { formatMessageTime } from "@/lib/message-time";
@@ -247,7 +246,7 @@ export const MessageItem = memo(function MessageItem({
   currentStageTitle,
   runtimeError,
   suppressStoppedNotice = false,
-  onContinueExecution,
+  onContinueInterruptedTurn,
   onOpenModelSettings,
   onOpenSecuritySettings,
   turnFeedback,
@@ -273,7 +272,7 @@ export const MessageItem = memo(function MessageItem({
   currentStageTitle?: string | null;
   runtimeError?: string;
   suppressStoppedNotice?: boolean;
-  onContinueExecution?: (prompt: string) => boolean | void | Promise<boolean | void>;
+  onContinueInterruptedTurn?: () => void;
   onOpenModelSettings?: () => void;
   onOpenSecuritySettings?: () => void;
   turnFeedback?: ReactNode;
@@ -324,9 +323,6 @@ export const MessageItem = memo(function MessageItem({
   const [exportedArtifact, setExportedArtifact] = useState<SessionArtifact | null>(null);
   const [exporting, setExporting] = useState<OfficeFormat | null>(null);
   const [processReveal, setProcessReveal] = useState(0);
-  const [continuingExecution, setContinuingExecution] = useState(false);
-  const continueGuard = useRef(false);
-  const [continueError, setContinueError] = useState<string | null>(null);
   const outcome = useMemo(() => getExecutionNotice(message, streaming, runtimeError), [message, streaming, runtimeError]);
   const desktopWaiting = automationStatus?.task?.phase === "waiting_user" && !automationStatus.task.authorized && automationStatus.task.outcome;
   const notice = desktopWaiting || (outcome?.kind === "stopped" && suppressStoppedNotice)
@@ -335,24 +331,11 @@ export const MessageItem = memo(function MessageItem({
   const executionResult = [...new Set([message.agentResult, runtimeError].filter(Boolean))].join("\n") || undefined;
   const NoticeIcon = notice?.tone === "neutral" ? Info : CircleAlert;
   const hasToolWork = message.parts.some((part) => part.kind === "tool_call");
-  const continueAction = Boolean(notice && notice.kind !== "environment" && !notice.modelSettings && onContinueExecution && hasToolWork);
-  const retryAction = Boolean(notice && notice.kind !== "environment" && !notice.modelSettings && !hasToolWork && onRetry);
-  const continueExecution = async () => {
-    if (!notice || !onContinueExecution || continueGuard.current || retryDisabled) return;
-    continueGuard.current = true;
-    setContinuingExecution(true);
-    setContinueError(null);
-    try {
-      if (await onContinueExecution(executionContinuationPrompt(notice)) === false) {
-        setContinueError("暂时无法继续，请检查当前任务状态后重试。");
-      }
-    } catch {
-      setContinueError("暂时无法继续，已有内容已保留，请稍后重试。");
-    } finally {
-      continueGuard.current = false;
-      setContinuingExecution(false);
-    }
-  };
+  // Never replay a failed or uncertain tool call from an error notice.
+  // A confirmed, successful turn still has the explicit re-execution dialog.
+  const retryAction = Boolean(onRetry && !hasToolWork && !message.cancellationCategory
+    && !notice?.modelSettings && (notice?.kind === "empty" || (notice?.kind === "runtime"
+      && (message.stopReason === "error" || message.stopReason === "rate_limit" || message.stopReason === "rate_limited"))));
   const knowledgeTrace = useKnowledgeStore((state) => (
     sessionId && message.promptId
       ? state.turnTraces[sessionId]?.[message.promptId]
@@ -559,7 +542,7 @@ export const MessageItem = memo(function MessageItem({
   }
 
   const endTime = message.complete ? formatMessageTime(message.endedAt, messageDay) : undefined;
-  const showReplyRetry = onRetry && !continueAction && !retryAction && !notice?.modelSettings && notice?.kind !== "environment";
+  const showReplyRetry = onRetry && !outcome && !message.cancellationCategory && message.stopReason !== "cancelled" && canReexecuteTurn(message);
   const showReplyActions = message.complete && (hasAnswerText || showReplyRetry || onLearnWorkflow);
 
   return (
@@ -643,15 +626,12 @@ export const MessageItem = memo(function MessageItem({
                 }}>详情</Button>}
                 {notice.modelSettings && onOpenModelSettings && <Button size="compact" variant="ghost" className="execution-notice__recovery" onClick={onOpenModelSettings}>模型设置</Button>}
                 {notice.securitySettings && onOpenSecuritySettings && <Button size="compact" variant="ghost" className="execution-notice__recovery" onClick={onOpenSecuritySettings}>打开权限设置</Button>}
-                {continueAction && <Button size="compact" variant="ghost" className="execution-notice__recovery" onClick={() => void continueExecution()}
-                  disabled={continuingExecution || retrying || retryDisabled} aria-busy={continuingExecution}
-                  title={retryDisabledReason ?? "先核对已有结果，再继续未完成的工作"}>
-                  {continuingExecution ? "正在继续…" : <>检查并继续<ArrowRight aria-hidden="true" /></>}
-                </Button>}
+                {onContinueInterruptedTurn && !notice.modelSettings && !notice.securitySettings && <Button size="compact"
+                  variant="ghost" className="execution-notice__recovery" onClick={onContinueInterruptedTurn}
+                  disabled={retryDisabled || retrying}>从已保存进度继续</Button>}
                 {retryAction && <Button size="compact" variant="ghost" className="execution-notice__recovery" onClick={() => onRetry?.(retryKind)}
                   disabled={retrying || retryDisabled} aria-busy={retrying} title={retryDisabledReason}>{retryLabel}</Button>}
               </div>
-              {continueError && <p className="execution-notice__action-error">{continueError}</p>}
             </div>
           </div>}
           {turnFeedback}

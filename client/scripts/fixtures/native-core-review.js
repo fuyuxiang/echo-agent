@@ -436,7 +436,7 @@ window.__echoNativeCoreReview = async function ({ home, nonce } = {}) {
           return visible(control) && !control.disabled ? control : null;
         }, 'conversation actions')).click();
         (await wait(() => [...document.querySelectorAll('[role="menuitem"]')]
-          .find(el => visible(el) && !el.disabled && el.textContent.trim() === '从当前进度继续'), 'continue conversation')).click();
+          .find(el => visible(el) && !el.disabled && el.textContent.trim() === '从这里新建对话'), 'continue conversation')).click();
         const next = await wait(async () => (await catalog()).find((item) => !old.has(item.sessionId) && !item.hidden), 'real fork ID');
         assert(next.sessionId !== e.sessionId && next.cwd === scope.cwd, 'Fork ID/workspace invalid'); e.ownedSessionIds.push(next.sessionId);
         await wait(() => selected() === next.sessionId, 'actual fork selection');

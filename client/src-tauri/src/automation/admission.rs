@@ -127,10 +127,11 @@ mod tests {
         turn.stage_task(&mut task);
         let checkpoint: super::super::task::TaskExecution =
             serde_json::from_value(serde_json::to_value(&task).unwrap()).unwrap();
-        assert!(
-            super::super::policy::effect_allowed(checkpoint.scope.as_deref().unwrap(), "send")
-                .is_err()
-        );
+        assert!(super::super::policy::check_prohibition(
+            checkpoint.scope.as_deref().unwrap(),
+            "send"
+        )
+        .is_err());
         assert!(!checkpoint.authorized);
         assert_eq!(turn.previous_scope.as_deref(), Some("在微信发送报告"));
         assert!(turn.validate(&turn.id, 7).is_err());

@@ -1695,6 +1695,29 @@ impl SessionActor {
     /// orchestrator task).
     pub(crate) fn goal_notify_sender(&self) -> crate::session::goal_orchestrator::GoalNotifySender {
         crate::session::goal_orchestrator::GoalNotifySender::new(
+            None,
+            self.session_info.id.clone(),
+            self.notifications.gateway.clone(),
+            self.notifications.persistence_tx.clone(),
+        )
+    }
+
+    pub(super) fn goal_turn_notify_sender(
+        &self,
+    ) -> crate::session::goal_orchestrator::GoalNotifySender {
+        let prompt_id = self
+            .current_prompt_id
+            .lock()
+            .expect("current_prompt_id mutex poisoned")
+            .clone();
+        if self.client_identifier.as_deref() == Some("echo-agent-desktop")
+            && let Some(prompt_id) = &prompt_id
+            && let Some(goal) = self.goal_tracker.lock().snapshot()
+        {
+            *self.desktop_goal_owner.lock() = Some((goal.goal_id.clone(), prompt_id.clone()));
+        }
+        crate::session::goal_orchestrator::GoalNotifySender::new(
+            prompt_id,
             self.session_info.id.clone(),
             self.notifications.gateway.clone(),
             self.notifications.persistence_tx.clone(),

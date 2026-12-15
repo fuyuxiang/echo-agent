@@ -1,10 +1,5 @@
 import { expect, it } from "vitest";
-import cases from "./group-intent-cases.json";
-import { groupDiscussionOnly, groupRecipients, groupSourceAttachments, type Group, type GroupMessage } from "../group-client";
-
-it.each(cases)("只读语义：$text", ({ text, discussion }) => {
-  expect(groupDiscussionOnly(text)).toBe(discussion);
-});
+import { groupRecipients, groupSourceAttachments, type Group, type GroupMessage } from "../group-client";
 
 it("明确收件人优先于通知关键词，默认通知仍交给协调员", () => {
   const group = { coordinatorId: "c", members: [{ id: "c", name: "协调员", expert: null }, { id: "a", name: "专家A", expert: "A" }, { id: "b", name: "专家B", expert: "B" }], messages: [] } as unknown as Group;

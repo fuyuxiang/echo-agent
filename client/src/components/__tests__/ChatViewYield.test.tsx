@@ -51,7 +51,7 @@ let storeState: {
   plan: Plan | null;
   planRevisionDirty?: boolean;
   planApproval?: {requestId: string; sessionId: string; toolCallId: string; planContent?: string};
-  transcripts: Record<string, { planRevisionDirty: boolean }>;
+  transcripts: Record<string, { planRevisionDirty: boolean; goal?: { id: string; promptId?: string; objective: string; status: string } }>;
   sessionId: string | null;
   agentMode: "default" | "browser_use" | "computer_use";
   control?: SessionControl;
@@ -742,14 +742,14 @@ describe("ChatView pause/yield/resume 闭环", () => {
     expect(container.querySelector(".chatview__error-banner")).toHaveTextContent("old failure");
   });
 
-  it("检查并继续保留当前草稿与原记录，不走回溯或重新执行路径", async () => {
+  it("发送回执不明保留当前草稿与原记录，不提供自动重放入口", () => {
     setStore({ messages: [...storeState.messages, { id: "delivery-followup", role: "assistant", complete: true,
       stopReason: "end_turn", parts: [{ kind: "tool_call", toolCall: { toolCallId: "send-result-unknown",
         kind: "send_message", title: "发送结果", status: "in_progress", content: [] } }, { kind: "text", text: "阶段结果" }] }] });
     renderChat();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "尚未发送的补充要求" } });
-    fireEvent.click(screen.getByRole("button", { name: "检查并继续" }));
-    await waitFor(() => expect(baseProps.onSend).toHaveBeenCalledWith("核对并继续", [], undefined, expect.stringContaining("不要直接重新提交"), undefined));
+    expect(screen.queryByRole("button", { name: /检查并继续|重新执行|重试/ })).toBeNull();
+    expect(baseProps.onSend).not.toHaveBeenCalled();
     expect(baseProps.onRetrySend).not.toHaveBeenCalled();
     expect(rewindExecute).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox")).toHaveValue("尚未发送的补充要求");
@@ -1047,11 +1047,60 @@ describe("ChatView pause/yield/resume 闭环", () => {
     expect(screen.getByRole("menuitem", { name: "查找当前会话" })).toBeVisible();
   });
 
+  it("只有运行时目标事件能显示目标栏，暂停目标不会变成普通续做", async () => {
+    const goal = { id: "g1", promptId:"gp", status: "active", objective: "整理资料" };
+    setStore({ streaming: true, streamingMessageId: "a1",
+      messages: [{ id: "a1", role: "assistant", promptId: "gp", complete: false, parts: [] }],
+      transcripts: { s1: { goal, planRevisionDirty: false } } });
+    const view = renderChat();
+    fireEvent.click(screen.getByRole("button", {name:"暂停目标"}));
+    await waitFor(() => expect(baseProps.onCancel).toHaveBeenCalledExactlyOnceWith("pause", "gp"));
+    setStore({streaming:false, streamingMessageId:null, control:{action:"pause",phase:"paused",promptId:"gp",requestedAt:1},
+      transcripts:{s1:{planRevisionDirty:false, goal:{...goal,status:"user_paused"}}}});
+    view.rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
+    expect(screen.queryByRole("button", { name: "继续任务" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "恢复目标" }));
+    expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith("/goal resume", [], undefined, undefined, undefined, "g1");
+  });
+
+  it("已有暂停目标不隐藏无关任务的继续入口", () => {
+    setStore({streaming:false, streamingMessageId:null, control:{action:"pause",phase:"paused",promptId:"p",requestedAt:1},
+      messages:[{id:"a1",role:"assistant",promptId:"p",complete:true,parts:[]}],
+      transcripts:{s1:{planRevisionDirty:false, goal:{id:"g1",promptId:"gp",objective:"整理资料",status:"user_paused"}}}});
+    renderChat();
+    expect(screen.getByRole("button",{name:"继续任务"})).toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"恢复目标"})).toBeDisabled();
+  });
+
+  it("普通回合正在执行时，目标按钮不会取消该回合", () => {
+    setStore({ streaming: true, streamingMessageId: "a1",
+      messages: [{ id: "a1", role: "assistant", promptId: "ordinary", complete: false, parts: [] }],
+      transcripts: { s1: { planRevisionDirty: false, goal: { id: "g1", promptId: "gp", status: "active", objective: "整理资料" } } } });
+    renderChat();
+    expect(screen.getByRole("button", { name: "暂停目标" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "暂停当前任务" })).toBeEnabled();
+    expect(baseProps.onCancel).not.toHaveBeenCalled();
+  });
+
+  it("只读工具中断后从原任务安全续做", async () => {
+    setStore({ messages: [
+      { id: "u1", role: "user", promptId: "p-read", complete: true, parts: [{kind:"text", text:"逐行核对表格"}] },
+      { id: "a1", role: "assistant", promptId: "p-read", complete: true, stopReason: "error", parts: [
+        { kind: "tool_call", toolCall: {toolCallId: "read", title: "读取表格", kind: "read_file", status: "completed", content: []} },
+      ] },
+    ] });
+    renderChat();
+    fireEvent.click(screen.getByRole("button", { name: "从已保存进度继续" }));
+    await waitFor(() => expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith(
+      "续做原任务", [], undefined, expect.stringContaining("避免重复执行"), "p-read",
+    ));
+  });
+
   it("运行中输入暂停指令走可信取消路径，不发送模型消息", async () => {
     setStore({ streaming: true, streamingMessageId: "a1" });
     renderChat();
     const input = screen.getByRole("textbox");
-    fireEvent.change(input, {target:{value:"暂停"}});
+    fireEvent.change(input, {target:{value:"/pause"}});
     fireEvent.keyDown(input, {key:"Enter"});
     await waitFor(() => expect(baseProps.onCancel).toHaveBeenCalledExactlyOnceWith("pause"));
     expect(baseProps.onSend).not.toHaveBeenCalled();
@@ -1079,7 +1128,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     setStore({ streaming: true, streamingMessageId: "a1" });
     const { rerender } = renderChat();
     const input = screen.getByRole("textbox");
-    fireEvent.change(input, {target:{value:"暂停"}});
+    fireEvent.change(input, {target:{value:"/pause"}});
     fireEvent.keyDown(input, {key:"Enter"});
     await waitFor(() => expect(baseProps.onCancel).toHaveBeenCalledWith("pause"));
     setStore({
@@ -1251,7 +1300,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     }
     setStore({ messages: [
       { id: "user", role: "user", complete: true, promptIndex: 0, parts: [{ kind: "text", text: "原任务" }] },
-      { id: "answer", role: "assistant", complete: true, stopReason: "cancelled", parts: [] },
+      { id: "answer", role: "assistant", complete: true, stopReason: "error", parts: [] },
     ] });
     const view = renderChat();
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
@@ -1267,16 +1316,16 @@ describe("ChatView pause/yield/resume 闭环", () => {
   it("跨任务重试分别保留发送屏障，另一任务完成不会解锁原任务", async () => {
     const pending = new Map<string, (points: import("@/lib/types").RewindPoint[]) => void>();
     vi.mocked(rewindPoints).mockImplementation(sid => new Promise(resolve => { pending.set(sid, resolve); }));
-    const cancelled = (sid: string) => [
+    const failed = (sid: string) => [
       {id:`${sid}-user`,role:"user",complete:true,parts:[{kind:"text",text:`${sid} 的请求`}]},
-      {id:`${sid}-answer`,role:"assistant",complete:true,stopReason:"cancelled",parts:[]},
+      {id:`${sid}-answer`,role:"assistant",complete:true,stopReason:"error",parts:[]},
     ];
-    const aMessages = cancelled("s1");
+    const aMessages = failed("s1");
     setStore({messages:aMessages});
     const view = renderChat();
     fireEvent.click(screen.getByRole("button",{name:"重试"}));
     await waitFor(() => expect(pending.has("s1")).toBe(true));
-    setStore({sessionId:"s2",messages:cancelled("s2")});
+    setStore({sessionId:"s2",messages:failed("s2")});
     view.rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
     fireEvent.click(screen.getByRole("button",{name:"重试"}));
     await waitFor(() => expect(pending.has("s2")).toBe(true));
@@ -1361,7 +1410,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     baseProps.onCancel.mockResolvedValueOnce(false);
     const { rerender } = renderChat();
     const input = screen.getByRole("textbox");
-    fireEvent.change(input, {target:{value:"暂停"}});
+    fireEvent.change(input, {target:{value:"/pause"}});
     fireEvent.keyDown(input, {key:"Enter"});
     await waitFor(() => expect(baseProps.onCancel).toHaveBeenCalledWith("pause"));
     setStore({ streaming: true, streamingMessageId: "a1", control: undefined });
@@ -1371,7 +1420,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
       </ThemeProvider>,
     );
     expect(screen.queryByText("任务已暂停，可继续执行")).toBeNull();
-    expect(input).toHaveValue("暂停");
+    expect(input).toHaveValue("/pause");
   });
 
   it("请求未进入 Runtime 时，原位清理失败轮次后重试", async () => {
@@ -1648,11 +1697,15 @@ it("原生任务在模型文字结束后仍使用现有停止按钮，过程只�
   fireEvent.click(screen.getByRole("button",{name:/停止任务|停止任务|停止执行/}));
   await waitFor(()=>expect(baseProps.onCancel).toHaveBeenCalledWith("stop"));
 });
-it("两轮模型调用之间仍能通过停一下撤销电脑执行", async () => {
+it("两轮模型调用之间仍能通过 /pause 撤销电脑执行", async () => {
   setStore({agentMode:"computer_use",streaming:false,control:undefined});
+  automationState.status={sessionId:"s1",mode:"computer_use",paused:false,
+    task:{phase:"running",reason:null,scope:"整理文稿",authorized:true,generation:1,promptId:"p"},
+    allowPrivateNetwork:false,browser:{available:true},browserRunning:false,browserHasData:false,
+    computer:{available:true,platform:"macOS",screenCapture:true,inputControl:true}};
   renderChat();
   const input=screen.getByRole("textbox");
-  fireEvent.change(input,{target:{value:"停一下"}});
+  fireEvent.change(input,{target:{value:"/pause"}});
   fireEvent.keyDown(input,{key:"Enter",code:"Enter"});
   await waitFor(()=>expect(baseProps.onCancel).toHaveBeenCalledWith("pause"));
   expect(baseProps.onSend).not.toHaveBeenCalled();
@@ -1805,7 +1858,7 @@ describe("session workbench entry paths", () => {
   it("接续直接创建并沿用原目录，不需要重复确认", async () => {
     const onForked=vi.fn();
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound/workspace" onForked={onForked} /></ThemeProvider>);
-    sessionItem("从当前进度继续");
+    sessionItem("从这里新建对话");
     expect(screen.queryByRole("dialog",{name:"分叉此会话？"})).toBeNull();
     await waitFor(()=>expect(onForked).toHaveBeenCalledWith("new-fork","workbench","/bound/workspace", expect.objectContaining({sessionId:"new-fork"})));
     expect(sessionContinue).toHaveBeenCalledWith("workbench","/bound/workspace", expect.objectContaining({requestId:expect.any(String)}));
@@ -1819,7 +1872,7 @@ describe("session workbench entry paths", () => {
       { id: "a1", role: "assistant", complete: true, promptId: "p1", promptIndex: 1, stopReason: "error", parts: [] },
     ] });
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound/workspace" /></ThemeProvider>);
-    sessionItem("从当前进度继续");
+    sessionItem("从这里新建对话");
     await waitFor(() => expect(sessionContinue).toHaveBeenCalledWith("workbench", "/bound/workspace",
       expect.objectContaining({ targetPromptIndex: 1, sourcePromptId: "p1" })));
   });
@@ -1827,7 +1880,7 @@ describe("session workbench entry paths", () => {
   it("接续创建失败后重试复用请求标识，避免重复会话", async () => {
     vi.mocked(sessionContinue).mockRejectedValueOnce(new Error("暂时不可用"));
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound/workspace" /></ThemeProvider>);
-    sessionItem("从当前进度继续");
+    sessionItem("从这里新建对话");
     expect(await screen.findByRole("alert")).toHaveTextContent("暂时不可用");
     const first = vi.mocked(sessionContinue).mock.calls[vi.mocked(sessionContinue).mock.calls.length - 1]?.[2];
     fireEvent.click(screen.getByRole("button", {name:"重试创建"}));
@@ -1840,7 +1893,7 @@ describe("session workbench entry paths", () => {
     let finish!: () => void;
     const onRewound = vi.fn(() => new Promise<void>(resolve => {finish = resolve;}));
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound/workspace" onRewound={onRewound} /></ThemeProvider>);
-    sessionItem("从当前进度继续");
+    sessionItem("从这里新建对话");
     await screen.findByRole("button", {name:"刷新原对话"});
     const requests = vi.mocked(sessionContinue).mock.calls;
     const firstRequest = requests[requests.length - 1]?.[2];
@@ -1857,7 +1910,7 @@ describe("session workbench entry paths", () => {
     expect(useContinuationStore.getState().pending.workbench).toBeUndefined();
     expect(input).toHaveValue("保留的草稿");
     expect(screen.queryByRole("alert")).toBeNull();
-    sessionItem("从当前进度继续");
+    sessionItem("从这里新建对话");
     await waitFor(()=>expect(baseProps.onForked).toHaveBeenCalled());
     expect(requests[requests.length - 1]?.[2].requestId).not.toBe(firstRequest?.requestId);
   });
@@ -1866,7 +1919,7 @@ describe("session workbench entry paths", () => {
     vi.mocked(sessionContinue).mockRejectedValueOnce(new Error("接续位置失效"));
     const onRewound = vi.fn().mockRejectedValueOnce(new Error("读取历史失败")).mockResolvedValueOnce(undefined);
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound/workspace" onRewound={onRewound} /></ThemeProvider>);
-    sessionItem("从当前进度继续");
+    sessionItem("从这里新建对话");
     fireEvent.click(await screen.findByRole("button",{name:"刷新原对话"}));
     expect(await screen.findByRole("alert")).toHaveTextContent("刷新原对话失败：读取历史失败");
     expect(useContinuationStore.getState().pending.workbench).toBeUndefined();
@@ -1905,7 +1958,7 @@ describe("session workbench entry paths", () => {
     it.each(busyStates)("%s 时立即关闭，任务稳定后也不复活旧确认", async (_label, patch, loading) => {
       vi.mocked(rewindPoints).mockResolvedValue([{ promptIndex: 0, promptPreview: "待回溯步骤" }]);
       const view = renderChat();
-      sessionItem(action === "rewind" ? "回溯…" : "从当前进度继续");
+      sessionItem(action === "rewind" ? "回溯…" : "从这里新建对话");
       if (action === "rewind") fireEvent.click(await screen.findByRole("button", { name: /回到此步执行前|恢复从此步起修改的文件/ }));
       expect(await screen.findByRole("button", { name: action === "rewind" ? "确认回溯" : "创建分叉" })).toBeEnabled();
       setStore(patch);
@@ -1914,7 +1967,7 @@ describe("session workbench entry paths", () => {
       expect(screen.queryByRole("button", { name: "创建分叉" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
       expect(screen.getByRole("menuitem", { name: "回溯…" })).toBeDisabled();
-      expect(screen.getByRole("menuitem", { name: "从当前进度继续" })).toBeDisabled();
+      expect(screen.getByRole("menuitem", { name: "从这里新建对话" })).toBeDisabled();
       setStore({ streaming: false, sendNowPending: false, control: undefined });
       view.rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
       await act(async () => {});
@@ -1984,9 +2037,10 @@ describe("所有工具模式统一使用会话交互", () => {
   it.each(["browser_use", "computer_use"] as const)("Runtime 默认模式不覆盖原生 %s 状态，空闲回合也能暂停", async mode => {
     setStore({agentMode:"default",streaming:false,streamingMessageId:null});
     automationState.status={sessionId:"unified",mode,paused:false,allowPrivateNetwork:false,
+      task:{phase:"running",reason:null,scope:"整理资料",authorized:true,generation:1,promptId:"p"},
       browser:{available:true},browserRunning:true,browserHasData:true,computer:{available:true,platform:"macOS",screenCapture:true,inputControl:true}};
     baseProps.onCancel.mockResolvedValue(true);
-    renderChat();fireEvent.change(screen.getByRole("textbox"),{target:{value:"停一下"}});
+    renderChat();fireEvent.change(screen.getByRole("textbox", {name:"输入问题或任务"}),{target:{value:"/pause"}});
     fireEvent.click(screen.getByRole("button",{name:"暂停任务"}));
     await waitFor(()=>expect(baseProps.onCancel).toHaveBeenCalledWith("pause"));
     expect(baseProps.onSend).not.toHaveBeenCalled();
@@ -1995,9 +2049,10 @@ describe("所有工具模式统一使用会话交互", () => {
     setStore({agentMode:"browser_use",streaming:false,streamingMessageId:null});
     automationState.status={sessionId:"unified",mode:"default",paused:false,allowPrivateNetwork:false,
       browser:{available:true},browserRunning:false,browserHasData:false,computer:{available:true,platform:"macOS",screenCapture:true,inputControl:true}};
-    renderChat();fireEvent.change(screen.getByRole("textbox"),{target:{value:"停一下"}});
-    fireEvent.click(screen.getByRole("button",{name:"暂停任务"}));
-    await waitFor(()=>expect(baseProps.onToast).toHaveBeenCalledWith("当前任务没有正在运行的内容"));
+    renderChat();fireEvent.change(screen.getByRole("textbox", {name:"输入问题或任务"}),{target:{value:"停一下"}});
+    fireEvent.click(screen.getByRole("button",{name:"发送"}));
+    await waitFor(()=>expect(baseProps.onSend).toHaveBeenCalled());
+    expect(baseProps.onSend.mock.calls[0][0]).toBe("停一下");
     expect(baseProps.onCancel).not.toHaveBeenCalled();
   });
   it("原生浏览器中断后保留普通对话，不显示继续按钮", () => {

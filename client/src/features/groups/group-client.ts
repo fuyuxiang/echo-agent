@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { isQuotaBlocking, loadQuotaConfig, loadUsage } from "@/lib/usage-quota";
 import { listen } from "@tauri-apps/api/event";
 import type { PermissionMode, PermissionModeStatus, PermissionModeSetResult } from "@/lib/agent-client";
-export { groupDiscussionOnly } from "./group-intent";
 
 export interface GroupMember { removed?: boolean; id: string; name: string; expert: string | null; role: string; modelId: string; sessionId: string | null; discussionSessionId: string | null; generation: number }
 export interface GroupKnowledge { personal: boolean; organization: boolean; organizationScopeIds: string[]; context: string }
@@ -26,7 +25,7 @@ export async function resolveGroupForSession(sessionId: string, groups: Group[])
   return owner?.id ?? await groupOwner(sessionId) ?? null;
 }
 export const groupCreate = (input: CreateGroupInput) => invoke<Group>("group_create", { input });
-export const isGroupStopRequest = (input: SendGroupInput) => !input.attachments.length && ["停止", "停止全部", "停止任务", "停止当前任务", "取消任务", "stop"].includes(input.text.trim().replace(/[。！!]+$/, "").toLowerCase());
+export const isGroupStopRequest = (input: SendGroupInput) => !input.attachments.length && ["/stop", "/stop-all"].includes(input.text.trim());
 export async function groupSend(groupId: string, input: SendGroupInput): Promise<void> {
   if (!isGroupStopRequest(input) && isQuotaBlocking(loadUsage(), loadQuotaConfig())) throw new Error("已达到 Token 配额，请先在“用量统计”中调整上限或策略");
   await invoke<void>("group_send", { groupId, input });

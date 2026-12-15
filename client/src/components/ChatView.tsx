@@ -9,7 +9,7 @@ import { TasksPanel } from "./TasksPanel";
 import { executionSource, resolveExecutionTurn, turnPresentation, validPromptIndex } from "@/lib/execution-turn";
 import { useSessionStore, type ChatMessage, type ToolCallView } from "@/stores/session-store";
 import { usePromptPrediction } from "@/lib/use-prompt-prediction";
-import { executionContinuationPrompt, getExecutionNotice } from "@/lib/execution-notice";
+import { canContinueInterruptedTurn, getExecutionNotice } from "@/lib/execution-notice";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useContinuationStore } from "@/stores/continuation-store";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
@@ -162,6 +162,7 @@ export function ChatView({
     queueItemId?: string,
     promptTextOverride?: string,
     continuationOf?: string,
+    expectedGoalId?: string,
   ) => boolean | void | Promise<boolean | void>;
   /** Atomically replace the active turn with this user message. */
   onSendNow?: (
@@ -169,7 +170,7 @@ export function ChatView({
     attachments?: string[],
     queueItemId?: string,
   ) => boolean | void | Promise<boolean | void>;
-  onCancel: (action?: SessionControlAction) => boolean | void | Promise<boolean | void>;
+  onCancel: (action?: SessionControlAction, expectedPromptId?: string) => boolean | void | Promise<boolean | void>;
   modelId?: string;
   modelLoading?: boolean;
   models?: ModelOption[];
@@ -258,6 +259,7 @@ export function ChatView({
     }
   };
   const hasVisiblePlan = Boolean(plan && (plan.entries.length > 0 || planRevisionDirty) || planApproval?.sessionId === sessionId && planApproval);
+  const goal = useSessionStore(s => sessionId ? s.transcripts[sessionId]?.goal : undefined);
   const currentStageTitle = useSessionStore(s => sessionId ? s.transcripts[sessionId]?.executionStageTitle : undefined);
   const traceLoadError = useKnowledgeStore(state => sessionId ? state.traceLoadErrors[sessionId] : undefined);
   const agentMode = useSessionStore((s) => s.agentMode);
@@ -385,13 +387,13 @@ export function ChatView({
   const [cancellingSessions, setCancellingSessions] = useState(new Set<string>());
   const cancellationPending = cancelling || Boolean(sessionId && cancellingSessions.has(sessionId))
     || control?.phase === "pausing" || control?.phase === "stopping";
-  const cancelTask = useCallback(async (action: SessionControlAction = "stop") => {
+  const cancelTask = useCallback(async (action: SessionControlAction = "stop", expectedPromptId?: string) => {
     if (!sessionId || cancelling || cancelRequests.current.has(sessionId)
       || control?.phase === "pausing" || control?.phase === "stopping") return false;
     cancelRequests.current.add(sessionId);
     setCancellingSessions(new Set(cancelRequests.current));
     try {
-      return await onCancel(action);
+      return await (expectedPromptId ? onCancel(action, expectedPromptId) : onCancel(action));
     } catch (cause) {
       if (activeSessionRef.current === sessionId) onToast?.(`${action === "pause" ? "暂停" : "停止"}失败：${friendlyError(cause)}`);
       return false;
@@ -400,11 +402,16 @@ export function ChatView({
       setCancellingSessions(new Set(cancelRequests.current));
     }
   }, [sessionId, cancelling, control?.phase, onCancel, onToast]);
-  const continueTask = async () => {
+  const continueTask = async (interrupted?: ChatMessage) => {
     if (sessionId && useContinuationStore.getState().pending[sessionId]) return;
     if (!sessionId || streaming || sendNowPending || replacingTurn || cancellationPending || !workspace.available || workspace.busy || continuingRef.current.has(sessionId) || !apiReady || modelLoading || awaitingQuestion || awaitingDecision || awaitingPlan) return;
     if (automationMode === "computer_use" && automation.status && !automation.status.task?.scope) return;
-    if (control?.promptId && !terminalMessage) {
+    if (interrupted) {
+      const live = useSessionStore.getState();
+      const lastReply = [...live.messages].reverse().find(message => message.role === "assistant");
+      if (live.sessionId !== sessionId || live.streaming || lastReply?.id !== interrupted.id ||
+        !canContinueInterruptedTurn(lastReply)) return;
+    } else if (control?.promptId && !terminalMessage) {
       onToast?.("暂时无法定位暂停的回合，请重新打开当前任务后再试");
       return;
     }
@@ -412,16 +419,14 @@ export function ChatView({
     continuingRef.current.add(sessionId);
     setContinuingSessions(new Set(continuingRef.current));
     try {
-      const previous = terminalMessage;
+      const previous = interrupted ?? terminalMessage;
       // Retry targets the last user request, so it is only safe when the
       // controlled turn is also the last turn shown in the transcript.
-      if (automationMode === "default" && previous === messages[messages.length - 1] && pausedTurnNeedsOriginalPrompt(messages, previous)) {
+      if (!interrupted && automationMode === "default" && previous === messages[messages.length - 1] && pausedTurnNeedsOriginalPrompt(messages, previous)) {
         await performRetry("retry");
         return;
       }
-      const notice = previous && getExecutionNotice(previous);
-      let instruction = notice ? executionContinuationPrompt(notice)
-        : "从上一轮已确认的进度继续，只处理尚未完成的工作。先核对已有结果，避免重复执行操作。";
+      let instruction = "从上一轮已确认的进度继续，只处理尚未完成的工作。先核对已有结果，避免重复执行已经完成的操作。";
       if (previous?.promptId) {
         const root = executionSource(previous, messages, liveSubagents).rootPromptId ?? previous.promptId;
         const request = questions.find(question => messages[messageIndices.get(question.id) ?? -1]?.promptId === root)?.text;
@@ -533,7 +538,7 @@ export function ChatView({
       || useContinuationStore.getState().pending[sessionId]) return;
     const lastReply = [...messages].reverse().find(message => message.role === "assistant");
     if (lastReply && resolveExecutionTurn(lastReply).origin !== "user") {
-      onToast?.("这是后台接续处理，请在任务操作中选择“从当前进度继续”，或发送消息说明需要核对的内容");
+      onToast?.("这是后台接续处理，请在任务操作中选择“从这里新建对话”，或发送消息说明需要核对的内容");
       return;
     }
     const targetSessionId = sessionId;
@@ -1259,7 +1264,35 @@ export function ChatView({
   }, [workflowSources, messages, inheritedIds]);
   const desktopBlocker = automation.status?.task?.phase === "waiting_user" && !automation.status.task.authorized
     ? automation.status.task.outcome : null;
-  const taskFeedback = desktopBlocker ? <div className="yield-banner session-turn-feedback" role="status"><span>{desktopBlocker}</span></div> : controlPhase && !inlineRuntimeError && !error && (!blockingNotice || blockingNotice.kind === "stopped") ? (
+  const visibleGoal = automationMode === "default" ? goal : undefined;
+  const goalObjective = visibleGoal?.objective.split(/\n\n附件（(?:图片已随消息|图片已作为多模态)/, 1)[0];
+  const goalOwnsPause = !!visibleGoal?.promptId && visibleGoal.promptId === (control?.promptId ?? terminalMessage?.promptId);
+  const runningPromptId = messages.find(message => message.id === streamingMessageId)?.promptId;
+  const goalOwnsRunningTurn = !sendNowPending && !!visibleGoal?.promptId && visibleGoal.promptId === runningPromptId;
+  const anotherTaskPaused = controlPhase === "paused" && !goalOwnsPause;
+  const goalBusy = retryBlocked || !apiReady || modelLoading || replacingTurn || sendNowPending || continuationPending
+    || awaitingDecision || awaitingQuestion || awaitingPlan || !workspace.available || workspace.busy;
+  const controlGoal = async (action: "pause" | "resume" | "clear" | "edit") => {
+    const live = useSessionStore.getState();
+    if (!visibleGoal || !sessionId || live.sessionId !== sessionId || live.transcripts[sessionId]?.goal !== visibleGoal) return;
+    if (action === "pause" && live.streaming) {
+      const transcript = live.transcripts[sessionId];
+      const active = live.messages.find(message => message.id === live.streamingMessageId)?.promptId;
+      if (active && active === visibleGoal.promptId && !transcript?.pendingSendNowPromptId) {
+        await cancelTask("pause", active);
+      }
+      return;
+    }
+    if (live.streaming || goalBusy || ((action === "resume" || action === "clear") && anotherTaskPaused)) return;
+    if (action === "edit") {
+      if (useSessionsStore.getState().drafts[sessionId]?.trim() || activeDocumentEdit) return;
+      const budget = visibleGoal.tokenBudget ? ' --budget ' + visibleGoal.tokenBudget : '';
+      appendWorkspaceContext('/goal ' + goalObjective + budget);
+      return;
+    }
+    await onSend('/goal ' + action, [], undefined, undefined, undefined, visibleGoal.id);
+  };
+  const taskFeedback = desktopBlocker ? <div className="yield-banner session-turn-feedback" role="status"><span>{desktopBlocker}</span></div> : !goalOwnsPause && controlPhase && !inlineRuntimeError && !error && (!blockingNotice || blockingNotice.kind === "stopped") ? (
     <div className="yield-banner session-turn-feedback" role="status">
       <span>
         {controlPhase === "pausing" && "正在暂停任务…"}
@@ -1272,7 +1305,7 @@ export function ChatView({
       {controlPhase === "paused" && pausedByAccessSwitch && onOpenSecuritySettings &&
         <button type="button" className="btn btn--ghost" onClick={onOpenSecuritySettings}>查看操作权限</button>}
       {controlPhase === "paused" && !continuationNeedsScope && automationMode==="default" && <button type="button" className="btn btn--ghost" disabled={continuing || streaming || sendNowPending || replacingTurn || continuationPending || !workspace.available || workspace.busy || !apiReady || modelLoading || awaitingQuestion || awaitingDecision || awaitingPlan}
-        onClick={() => void continueTask()}><Play size={14} />{continuing ? "正在继续…" : "继续任务"}</button>}
+        aria-label={continuing ? "正在继续…" : "继续任务"} onClick={() => void continueTask()}><Play size={14} />{continuing ? "正在继续…" : "继续"}</button>}
     </div>
   ) : null;
   useEffect(() => {
@@ -1379,14 +1412,9 @@ export function ChatView({
                       turnFeedback={m.id === feedbackTarget ? taskFeedback : undefined}
                       onOpenModelSettings={onOpenSettings}
                       onOpenSecuritySettings={onOpenSecuritySettings}
-                      onContinueExecution={automationMode === "default" && isLastAssistant && !inheritedIds.has(m.id) ? async (prompt) => {
-                        const live = useSessionStore.getState();
-                        if (!sessionId || live.sessionId !== sessionId || live.messages[live.messages.length - 1]?.id !== m.id || live.streaming || retryBlockedRef.current || modelLoading
-                          || !apiReady || !workspace.available || workspace.busy || replacingTurn || sendNowPending
-                          || live.control?.phase === "pausing" || live.control?.phase === "stopping"
-                          || awaitingDecision || awaitingQuestion || awaitingPlan) return false;
-                        return onSend("核对并继续", [], undefined, prompt, m.promptId);
-                      } : undefined}
+                      onContinueInterruptedTurn={automationMode === "default" && isLastAssistant && !execution &&
+                        !inheritedIds.has(m.id) && !streaming && !controlPhase && canContinueInterruptedTurn(m)
+                        ? () => void continueTask(m) : undefined}
                       compactIdentity={m.role === "assistant" && messages[idx - 1]?.role === "assistant" && !execution}
                       latest={isLastAssistant || idx > latestQuestionIndex && forkTargets.has(m.id)}
                       retrying={isLastAssistant && Boolean(sessionId && retryingSessions.has(sessionId))}
@@ -1582,6 +1610,27 @@ export function ChatView({
             <span title={activeDocumentEdit.path}>正在修改：{activeDocumentEdit.title}{activeDocumentEdit.selectedText ? " · 已选中部分内容" : " · 全文"}</span>
             <button type="button" onClick={() => { handleSelectArtifact({id:activeDocumentEdit.path,path:activeDocumentEdit.path,kind:"file",title:activeDocumentEdit.title,toolCallId:"",status:"completed"}); }}>查看文档</button>
             <button type="button" aria-label="取消文档修改上下文" onClick={() => setDocumentEdit(null)}>取消</button>
+          </div>}
+          {visibleGoal && <div className="chatview__goal" role="group" aria-label="长期目标">
+            <span title={goalObjective}>
+              {visibleGoal.status === "active" ? "目标进行中" : visibleGoal.status === "budget_limited" ? "目标预算已用尽" : visibleGoal.status === "blocked" ? "目标受阻" : "目标已暂停"}
+              {" · "}{goalObjective}
+            </span>
+            {visibleGoal.status === "active" ?
+              <button type="button" className="btn btn--ghost"
+                disabled={cancellationPending || (streaming ? !goalOwnsRunningTurn : goalBusy)}
+                title={streaming && !goalOwnsRunningTurn ? "当前正在处理另一项任务" : undefined}
+                onClick={() => void controlGoal("pause")}>暂停目标</button>
+              : <>
+                {visibleGoal.status !== "budget_limited" && <button type="button" className="btn btn--ghost"
+                  disabled={goalBusy || anotherTaskPaused} title={anotherTaskPaused ? "请先处理已暂停的普通任务" : undefined}
+                  onClick={() => void controlGoal("resume")}>恢复目标</button>}
+                <button type="button" className="btn btn--ghost" disabled={goalBusy || Boolean(draft?.trim()) || Boolean(activeDocumentEdit)}
+                  title="在输入框中修改，发送后将开始新目标" onClick={() => void controlGoal("edit")}>编辑</button>
+                <button type="button" className="btn btn--ghost" disabled={goalBusy || anotherTaskPaused}
+                  title={anotherTaskPaused ? "请先处理已暂停的普通任务" : undefined}
+                  onClick={() => void controlGoal("clear")}>清除目标</button>
+              </>}
           </div>}
           <Composer
             streaming={taskRunning}

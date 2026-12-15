@@ -322,7 +322,9 @@ async fn desktop_text_is_streamed_once_and_json_repairs_never_repeat_tools() {
             let answer = "先核对口径，等你确认再创建文件。";
             let invalid = "invalid-json-draft";
             let valid = r#"{"status":"pending"}"#;
-            for response in [answer, invalid, valid] {
+            let explain = "这是对输出格式的说明。";
+            let rows = "{\"id\":1}\n{\"id\":2}";
+            for response in [answer, explain, rows, invalid, valid, invalid, invalid, invalid, invalid, "普通回答"] {
                 server.enqueue_response(
                     "/v1/responses",
                     ScriptedResponse::sse(responses_api_script_exact(response, "test")),
@@ -334,13 +336,21 @@ async fn desktop_text_is_streamed_once_and_json_repairs_never_repeat_tools() {
                     "生成报告.docx和汇总.xlsx，涉及增长、预算和缓冲。先给方案，等我确认再执行。",
                     1,
                 ),
-                ("chat-json", "说明当前状态，仅输出JSON对象。", 3),
+                ("chat-explain","仅输出JSON是什么意思？不要读全文，只给我处理思路",2),
+                ("chat-jsonl","只返回JSONL，每行一条记录",3),
+                ("chat-json", "说明当前状态", 5),
+                ("json-exhausted", "再次说明状态", 9),
+                ("ordinary", "查找工作区「报价」", 10),
             ] {
                 let mut block = acp::TextContent::new(prompt.to_string());
                 let mut meta = acp::Meta::new();
                 meta.insert("echoDesktopTask".into(), serde_json::json!(true));
                 meta.insert("displayText".into(), serde_json::json!(prompt));
+                if matches!(id, "chat-explain" | "ordinary") {
+                    meta.insert("echoAgentAttachments".into(),serde_json::json!(["unread.xlsx"]));
+                }
                 block.meta = Some(meta);
+                let schema = matches!(id, "chat-json" | "json-exhausted").then(|| serde_json::json!({"type":"object","required":["status"],"properties":{"status":{"type":"string"}}}));
                 tokio::time::timeout(
                     Duration::from_secs(60),
                     actor.handle_prompt(
@@ -353,7 +363,7 @@ async fn desktop_text_is_streamed_once_and_json_repairs_never_repeat_tools() {
                         None,
                         true,
                         false,
-                        None,
+                        schema,
                         None,
                         None,
                     ),
@@ -367,9 +377,15 @@ async fn desktop_text_is_streamed_once_and_json_repairs_never_repeat_tools() {
                     .filter(|r| r.header("x-echo-agent-turn-idx").is_some())
                     .collect::<Vec<_>>();
                 assert_eq!(requests.len(), expected);
+                if id == "ordinary" {
+                    let body = requests.last().unwrap().body.as_ref().unwrap().to_string();
+                    assert!(!body.contains("Correct the final output"));
+                    assert!(!body.contains(invalid));
+                    assert_eq!(body.matches("Neither filenames nor plans").count(), 1);
+                }
                 if id == "chat-json" {
                     let repair = requests.last().unwrap().body.as_ref().unwrap();
-                    assert!(repair["tools"].as_array().is_none_or(Vec::is_empty));
+                    assert!(repair["tools"].as_array().is_none_or(|tools| tools.iter().all(|t|t["name"] == "StructuredOutput")));
                 }
             }
             // send_update enqueues chunks for the replay buffer. The unit test
@@ -390,7 +406,7 @@ async fn desktop_text_is_streamed_once_and_json_repairs_never_repeat_tools() {
                     }
                 }
             }
-            assert_eq!(indexed, answer, "only ordinary prose should stream");
+            assert_eq!(indexed, format!("{answer}{explain}{rows}普通回答"), "only ordinary prose should stream");
             assert_eq!(streamed.matches(answer).count(), 1, "{streamed}");
             assert_eq!(streamed.matches(valid).count(), 1, "{streamed}");
             assert!(!streamed.contains(invalid));
@@ -405,6 +421,95 @@ async fn desktop_text_is_streamed_once_and_json_repairs_never_repeat_tools() {
                 1
             );
             assert!(texts.iter().all(|text| !text.contains(invalid)));
+            assert!(texts.iter().all(|text| !text.contains("Correct the final output") && !text.contains("Neither filenames nor plans")));
+
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_active_outputs_without_writes_are_disclosed_once_without_retrying() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let server = MockInferenceServer::start().await.unwrap();
+            let (actor, mut events) = desktop_actor(&server, "Desktop test").await;
+            let mut args: serde_json::Value = serde_json::from_str(TODO_ARGS).unwrap();
+            args["expectedOutputs"] = serde_json::json!(["report.docx", "summary.xlsx"]);
+            for (status, answer) in [("pending", "已登记。"), ("completed", "已生成。")] {
+                args["todos"][0]["status"] = serde_json::json!(status);
+                server.enqueue_response(
+                    "/v1/responses",
+                    ScriptedResponse::sse(responses_api_reasoning_then_tool_call_events(
+                        "plan",
+                        status,
+                        "todo_write",
+                        &args.to_string(),
+                        "test",
+                    )),
+                );
+                server.enqueue_response(
+                    "/v1/responses",
+                    ScriptedResponse::sse(responses_api_script_exact(answer, "test")),
+                );
+            }
+            server.enqueue_response(
+                "/v1/responses",
+                ScriptedResponse::sse(responses_api_script_exact("请假邮件正文。", "test")),
+            );
+            for (id, prompt) in [
+                ("pending", "仅登记待办"),
+                ("export", "生成两份文件"),
+                ("mail", "写请假邮件"),
+            ] {
+                let mut block = acp::TextContent::new(prompt.to_owned());
+                let mut meta = acp::Meta::new();
+                meta.insert("echoDesktopTask".into(), serde_json::json!(true));
+                block.meta = Some(meta);
+                tokio::time::timeout(
+                    Duration::from_secs(60),
+                    actor.handle_prompt(
+                        id,
+                        vec![acp::ContentBlock::Text(block)],
+                        PromptMode::Agent,
+                        None,
+                        None,
+                        None,
+                        None,
+                        true,
+                        false,
+                        None,
+                        None,
+                        None,
+                    ),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let mut text = String::new();
+                while let Ok(event) = events.try_recv() {
+                    if let SessionEvent::Notification(SessionNotification::Acp(n)) = event
+                        && let acp::SessionUpdate::AgentMessageChunk(chunk) = &n.update
+                        && let acp::ContentBlock::Text(item) = &chunk.content
+                    {
+                        text.push_str(&item.text);
+                    }
+                }
+                for path in ["report.docx", "summary.xlsx"] {
+                    assert_eq!(
+                        text.matches(path).count(),
+                        usize::from(id == "export"),
+                        "{text}"
+                    );
+                }
+            }
+            assert_eq!(
+                server
+                    .requests()
+                    .iter()
+                    .filter(|r| r.header("x-echo-agent-turn-idx").is_some())
+                    .count(),
+                5
+            );
         })
         .await;
 }

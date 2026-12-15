@@ -13,6 +13,7 @@ use crate::session::persistence::PersistenceMsg;
 
 /// Lightweight notification sender for goal progress updates.
 pub(crate) struct GoalNotifySender {
+    prompt_id: Option<String>,
     session_id: agent_client_protocol::SessionId,
     gateway: echo_agent_acp::AcpAgentGatewaySender,
     persistence_tx: tokio::sync::mpsc::UnboundedSender<PersistenceMsg>,
@@ -20,11 +21,13 @@ pub(crate) struct GoalNotifySender {
 
 impl GoalNotifySender {
     pub(crate) fn new(
+        prompt_id: Option<String>,
         session_id: agent_client_protocol::SessionId,
         gateway: echo_agent_acp::AcpAgentGatewaySender,
         persistence_tx: tokio::sync::mpsc::UnboundedSender<PersistenceMsg>,
     ) -> Self {
         Self {
+            prompt_id,
             session_id,
             gateway,
             persistence_tx,
@@ -95,6 +98,14 @@ impl GoalNotifySender {
         // Stamped before the persist/broadcast fork — see `ensure_event_id_meta`.
         let mut meta = None;
         crate::util::event_id::ensure_event_id_meta(&self.session_id.0, &mut meta);
+        // Persist the owning turn with the live event so replay can distinguish
+        // a suspended goal from a later, unrelated pause in this session.
+        if let Some(id) = &self.prompt_id
+            && matches!(&update, EchoAgentSessionUpdate::GoalUpdated {status, ..} if status == "active")
+        {
+            meta.get_or_insert_with(Default::default)
+                .insert("promptId".into(), id.clone().into());
+        }
         let notification = EchoAgentSessionNotification {
             session_id: self.session_id.clone(),
             update,

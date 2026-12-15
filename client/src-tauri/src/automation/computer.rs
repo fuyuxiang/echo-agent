@@ -2169,10 +2169,10 @@ mod window_frame_tests {
         let bounds = [-200., 10., 640., 400.];
         let frame = c.window_frame(&data, bounds, "canvas").unwrap();
         let id = &frame.meta.frame_id;
-        assert!(c
-            .validate_visual_point(id, 70., 70.)
-            .unwrap_err()
-            .starts_with("stale_frame"));
+        // Isolate the witness check from desktop focus changes during the test.
+        c.last_frame.as_mut().unwrap().foreground_target = None;
+        let error = c.validate_visual_point(id, 70., 70.).unwrap_err();
+        assert!(error.starts_with("stale_frame"), "{error}");
         assert!(c
             .verify_window_frame(id, &data, [0., 10., 640., 400.], Some((70., 70.)))
             .is_err());

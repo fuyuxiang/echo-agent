@@ -1370,16 +1370,21 @@ pub(super) async fn run_session(
                             // that prior success. Cancel targets the current turn;
                             // under show-until-replaced the prior line should still
                             // finish. New real prompts and rewind abort separately.
+                            let desktop = session.client_identifier.as_deref() == Some("echo-agent-desktop");
+                            let owning_goal = if desktop {
+                                let active_prompt = session.state.lock().await.running_prompt_id().map(str::to_owned);
+                                session.desktop_goal_owner.lock().as_ref()
+                                    .filter(|(_, prompt)| Some(prompt.as_str()) == active_prompt.as_deref())
+                                    .map(|(goal, _)| goal.clone())
+                            } else { None };
                             let cancel = session.cancel_running_task(options).await;
-                            // Auto-pause the active goal on any cancel so timers stop
-                            // and the pager shows "paused" instead of "active".
-                            // Shared with the doom-loop and back-off paths via
-                            // `auto_pause_goal_if_active`.
-                            session
-                                .auto_pause_goal_if_active(
-                                    crate::session::goal_tracker::GoalPauseReason::User,
-                                )
-                                .await;
+                            if let Some(id) = owning_goal {
+                                session.auto_pause_goal_if_matches_with_message(
+                                    &id, crate::session::goal_tracker::GoalPauseReason::User, String::new(),
+                                ).await;
+                            } else if !desktop {
+                                session.auto_pause_goal_if_active(crate::session::goal_tracker::GoalPauseReason::User).await;
+                            }
 
                             // Kick any already-queued prompt so it doesn't sit
                             // waiting for a completion message that will never

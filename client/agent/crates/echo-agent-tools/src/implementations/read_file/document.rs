@@ -127,6 +127,9 @@ pub struct DocumentCoverage {
     pub section_policies: BTreeMap<String, bool>,
     #[serde(default)]
     pub update_sequence: u64,
+    /// Section-relative cursor for the first gap. Older journals use a bounded absolute range.
+    #[serde(default)]
+    next_section: Option<(String, usize, bool)>,
 }
 
 impl DocumentCoverage {
@@ -138,7 +141,7 @@ impl DocumentCoverage {
         self.read.get(pos).is_some_and(|r| r[0] <= index)
     }
 
-    fn refresh_required(&mut self, records: &[DocumentRecord], exhaustive: bool) {
+    fn refresh_required(&mut self, records: &[DocumentRecord]) {
         self.required.clear();
         for (i, record) in records.iter().enumerate() {
             if self
@@ -146,12 +149,54 @@ impl DocumentCoverage {
                 .get(&record.section)
                 .copied()
                 .or(self.exhaustive_default)
-                .unwrap_or(exhaustive)
+                .unwrap_or(false)
             {
                 insert_range(&mut self.required, i, i + 1);
             }
         }
     }
+    fn update_cursor(&mut self, records: &[DocumentRecord]) {
+        self.next_section = self.next_missing().and_then(|i| {
+            let record = records.get(i)?;
+            let offset = records[..i]
+                .iter()
+                .filter(|r| r.section == record.section)
+                .count()
+                + 1;
+            Some((record.section.clone(), offset, record.requires_visual))
+        });
+    }
+
+    fn next_read(&self, path: &str) -> Option<serde_json::Value> {
+        let next = self.next_missing()?;
+        let end = self.required.iter().find(|r| r[0] <= next && next < r[1])?[1];
+        let end = self
+            .read
+            .iter()
+            .find(|r| r[0] > next)
+            .map_or(end, |r| end.min(r[0]));
+        let mut args = serde_json::json!({
+            "target_file": path, "document": {"mode":"read"},
+            "offset": next + 1, "limit": (end - next).min(100)
+        });
+        if let Some((section, offset, visual)) = &self.next_section {
+            args["document"]["section"] = section.clone().into();
+            args["offset"] = (*offset).into();
+            if path.to_ascii_lowercase().ends_with(".pdf")
+                && let Some(page) = section.strip_prefix("Page ")
+                && page.parse::<usize>().is_ok()
+            {
+                args["pages"] = page.into();
+                if *visual {
+                    return Some(
+                        serde_json::json!({"target_file":path, "pages":page, "format":"image"}),
+                    );
+                }
+            }
+        }
+        Some(args)
+    }
+
     pub fn next_missing(&self) -> Option<usize> {
         for required in &self.required {
             let mut next = required[0];
@@ -193,10 +238,11 @@ fn insert_range(ranges: &mut Vec<[usize; 2]>, start: usize, end: usize) {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DocumentTask {
     pub objective: String,
-    pub exhaustive: bool,
-    pub documents: BTreeMap<String, DocumentCoverage>,
     #[serde(default)]
-    pub expected_sources: Vec<String>,
+    pub operation_scope: String,
+    pub documents: BTreeMap<String, DocumentCoverage>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub required_sources: std::collections::BTreeSet<String>,
     /// Set only by a successful runtime turn, never inferred from user wording.
     #[serde(default)]
     pub completed: bool,
@@ -205,21 +251,37 @@ pub struct DocumentTask {
 }
 
 impl DocumentTask {
+    pub fn required_coverage_summary(&self) -> Option<String> {
+        if self.required_sources.is_empty() {
+            return None;
+        }
+        let mut summary = String::from("附件核对进度");
+        for path in &self.required_sources {
+            let name = Path::new(path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .replace(['\r', '\n'], " ");
+            let status = match self.documents.get(path) {
+                Some(source) => format!("已读取 {}/{} 条", source.covered(), source.total),
+                None => "尚未读取".to_owned(),
+            };
+            summary.push_str(&format!("\n- {name} · {status}"));
+        }
+        Some(summary)
+    }
+
     pub fn pending_feedback(&self) -> Option<String> {
         let mut pending = Vec::new();
-        if self.exhaustive {
-            for source in &self.expected_sources {
-                if !self.documents.contains_key(source) {
-                    pending.push(format!(
-                        "Attached source has not been inspected: read_file target_file={}",
-                        serde_json::to_string(source).unwrap_or_default()
-                    ));
-                }
+        for path in &self.required_sources {
+            if !self.documents.contains_key(path) {
+                let args = serde_json::json!({"target_file":path,"document":{"mode":"read","exhaustive":true}});
+                pending.push(format!("read_file {args}"));
             }
         }
         for (path, coverage) in &self.documents {
-            if let Some(next) = coverage.next_missing() {
-                pending.push(format!("{}: read_file target_file={}, document.mode=read, offset={} (indexed records), limit=100; read {}/{} records", Path::new(path).file_name().unwrap_or_default().to_string_lossy(), serde_json::to_string(path).unwrap_or_default(), next + 1, coverage.covered(), coverage.total));
+            if let Some(args) = coverage.next_read(path) {
+                pending.push(format!("read_file {args}"));
             }
         }
         if pending.is_empty() {
@@ -234,6 +296,12 @@ impl DocumentTask {
 
 #[derive(Clone)]
 pub struct DocumentSession(pub Arc<Mutex<DocumentTask>>);
+
+// There is at most one long-running goal per session. It shares the immutable
+// extraction cache, but not coverage, checkpoints or the ordinary task journal.
+#[derive(Clone)]
+struct GoalDocuments(DocumentSession);
+struct ReadingGoal(bool);
 
 #[derive(Clone, Default)]
 struct DocumentCache(Arc<Mutex<BTreeMap<String, Arc<Vec<DocumentRecord>>>>>);
@@ -304,11 +372,17 @@ pub async fn extract_cached(
 
 async fn session(resources: &SharedResources) -> (DocumentSession, Option<PathBuf>) {
     let mut res = resources.lock().await;
+    let goal = res.get::<ReadingGoal>().is_some_and(|m| m.0);
     let folder = res.get::<SessionFolder>().map(|s| {
         let root = dunce::canonicalize(&s.0).unwrap_or_else(|_| s.0.clone());
-        root.join("documents")
+        root.join(if goal { "documents/goal" } else { "documents" })
     });
-    let state = res.get::<DocumentSession>().cloned().unwrap_or_else(|| {
+    let current = if goal {
+        res.get::<GoalDocuments>().map(|m| m.0.clone())
+    } else {
+        res.get::<DocumentSession>().cloned()
+    };
+    let state = current.unwrap_or_else(|| {
         let restored = folder
             .as_ref()
             .map(|folder| {
@@ -333,7 +407,11 @@ async fn session(resources: &SharedResources) -> (DocumentSession, Option<PathBu
             })
             .unwrap_or_default();
         let state = DocumentSession(Arc::new(Mutex::new(restored)));
-        res.insert(state.clone());
+        if goal {
+            res.insert(GoalDocuments(state.clone()));
+        } else {
+            res.insert(state.clone());
+        }
         state
     });
     (state, folder)
@@ -357,48 +435,56 @@ fn persist(folder: Option<&Path>, task: &DocumentTask) -> Result<(), String> {
     Ok(())
 }
 
-pub fn requires_complete_read(objective: &str) -> bool {
-    let text = objective.to_lowercase();
-    [
-        "每个",
-        "每位",
-        "逐个",
-        "逐项",
-        "逐一",
-        "全文",
-        "完整分析",
-        "全部分析",
-        "所有选手",
-        "each participant",
-        "each candidate",
-        "every row",
-        "all rows",
-        "entire document",
-        "entire workbook",
-        "all participants",
-    ]
-    .iter()
-    .any(|word| text.contains(word))
-}
-
-pub async fn begin_task(resources: &SharedResources, objective: &str) -> Result<(), String> {
-    begin_task_scope(resources, objective, false).await
-}
-
-/// A replaced conversation suffix no longer sets the required reading scope.
-/// Keep the existing document evidence so the revised turn can reuse it.
-pub async fn begin_revised_task(
+/// Only a matching, unfinished execution can retain its explicit read policy.
+/// An ordinary message never carries a requirement inferred from its text.
+pub async fn begin_task(
     resources: &SharedResources,
     objective: &str,
+    operation_scope: &str,
+    continuing: bool,
+    goal: bool,
 ) -> Result<(), String> {
-    begin_task_scope(resources, objective, true).await
+    begin_task_with_required_sources(
+        resources,
+        objective,
+        operation_scope,
+        continuing,
+        goal,
+        Vec::new(),
+    )
+    .await
 }
 
-async fn begin_task_scope(
+pub fn supports_full_coverage(path: &Path) -> bool {
+    path.extension()
+        .and_then(|v| v.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "pdf"
+                    | "docx"
+                    | "xlsx"
+                    | "pptx"
+                    | "txt"
+                    | "csv"
+                    | "tsv"
+                    | "md"
+                    | "json"
+                    | "jsonl"
+                    | "log"
+            )
+        })
+}
+
+pub async fn begin_task_with_required_sources(
     resources: &SharedResources,
     objective: &str,
-    replace_scope: bool,
+    operation_scope: &str,
+    continuing: bool,
+    goal: bool,
+    required_sources: Vec<String>,
 ) -> Result<(), String> {
+    resources.lock().await.insert(ReadingGoal(goal));
     let (session, folder) = session(resources).await;
     let mut state = session.0.lock().await;
     if let Some(error) = &state.recovery_error {
@@ -406,22 +492,20 @@ async fn begin_task_scope(
             "无法恢复资料任务进度：{error}。原文件和记录仍保留。"
         ));
     }
-    // The session owns durable evidence. A follow-up is never permission to
-    // delete it. Completed scopes expire at the next user turn; unfinished
-    // scopes survive ordinary steering, cancellation and process restarts.
     let mut task = state.clone();
-    if task.completed || replace_scope {
-        task.exhaustive = false;
-        task.expected_sources.clear();
-        for coverage in task.documents.values_mut() {
-            coverage.required.clear();
-            coverage.exhaustive_default = None;
-            coverage.section_policies.clear();
-        }
+    if !continuing
+        || task.completed
+        || operation_scope.is_empty()
+        || task.operation_scope != operation_scope
+    {
+        // The extraction cache survives. A new task needs its own evidence.
+        task.documents.clear();
+        task.required_sources.clear();
+        task.objective = objective.trim().chars().take(8000).collect();
     }
-    task.objective = objective.trim().chars().take(8000).collect();
+    task.required_sources.extend(required_sources);
+    task.operation_scope = operation_scope.to_owned();
     task.completed = false;
-    task.exhaustive |= requires_complete_read(objective);
     persist(folder.as_deref(), &task)?;
     *state = task;
     Ok(())
@@ -439,34 +523,6 @@ pub async fn finish_task(resources: &SharedResources) -> Result<(), String> {
     }
     let mut task = state.clone();
     task.completed = true;
-    persist(folder.as_deref(), &task)?;
-    *state = task;
-    Ok(())
-}
-
-pub async fn expect_sources(
-    resources: &SharedResources,
-    sources: Vec<String>,
-) -> Result<(), String> {
-    if sources.len() > MAX_DOCUMENTS {
-        return Err("One task supports at most 128 attached documents".into());
-    }
-    let (session, folder) = session(resources).await;
-    let mut state = session.0.lock().await;
-    let mut task = state.clone();
-    for source in sources {
-        let source = crate::util::fs::try_canonicalize(Path::new(&source))
-            .await
-            .unwrap_or_else(|_| PathBuf::from(source))
-            .to_string_lossy()
-            .to_string();
-        if !task.expected_sources.contains(&source) {
-            if task.expected_sources.len() >= MAX_DOCUMENTS {
-                return Err("One task supports at most 128 attached documents".into());
-            }
-            task.expected_sources.push(source);
-        }
-    }
     persist(folder.as_deref(), &task)?;
     *state = task;
     Ok(())
@@ -517,7 +573,14 @@ pub async fn read_document_pages(
     // Journals and snapshots are working references, never new obligations in
     // their own journal. Otherwise reading task.json changes its own revision
     // on every page and can never finish after a restart.
-    let internal = folder.as_ref().is_some_and(|p| {
+    let root = folder.as_deref().map(|p| {
+        if p.ends_with("goal") {
+            p.parent().unwrap_or(p)
+        } else {
+            p
+        }
+    });
+    let internal = root.is_some_and(|p| {
         source.starts_with(p)
             || p.parent()
                 .is_some_and(|root| source.starts_with(root.join("tool-results")))
@@ -531,7 +594,7 @@ pub async fn read_document_pages(
     if limit == Some(0) {
         return Err("Document limit must be greater than zero".into());
     }
-    let task_exhaustive = task.exhaustive && !internal;
+    let required_by_user = !internal && task.required_sources.contains(&key);
     let mut reference = DocumentCoverage::default();
     let coverage = if internal {
         &mut reference
@@ -546,14 +609,6 @@ pub async fn read_document_pages(
             ..Default::default()
         };
     }
-    if let Some(policy) = options.exhaustive {
-        if let Some(section) = &options.section {
-            coverage.section_policies.insert(section.clone(), policy);
-        } else {
-            coverage.exhaustive_default = Some(policy);
-            coverage.section_policies.clear();
-        }
-    }
     let mut indices: Vec<usize> = records
         .iter()
         .enumerate()
@@ -565,7 +620,6 @@ pub async fn read_document_pages(
             "Section not found. Read document.mode=overview to see exact section names".into(),
         );
     }
-    coverage.refresh_required(records, task_exhaustive);
     if let Some(pages) = pages {
         indices.retain(|&i| {
             pages
@@ -576,6 +630,22 @@ pub async fn read_document_pages(
             return Err("Selected pages do not intersect document.section".into());
         }
     }
+    if required_by_user {
+        coverage.exhaustive_default = Some(true);
+        coverage.section_policies.clear();
+    } else if let Some(policy) = options.exhaustive {
+        if options.section.is_some() || pages.is_some() {
+            for &index in &indices {
+                coverage
+                    .section_policies
+                    .insert(records[index].section.clone(), policy);
+            }
+        } else {
+            coverage.exhaustive_default = Some(policy);
+            coverage.section_policies.clear();
+        }
+    }
+    coverage.refresh_required(records);
     if let Some(note) = &options.checkpoint {
         if note.len() > 12 * 1024 {
             return Err(
@@ -614,7 +684,7 @@ pub async fn read_document_pages(
         if let Some(folder) = &folder
             && !internal
         {
-            content.push_str(&format!("Source snapshot: {}. Analysis journal: {}. Both survive context compaction and restart.\n", folder.join("indices").join(format!("{revision}.txt")).display(), folder.join("task.json").display()));
+            content.push_str(&format!("Source snapshot: {}. Analysis journal: {}. Both survive context compaction and restart.\n", root.unwrap_or(folder).join("indices").join(format!("{revision}.txt")).display(), folder.join("task.json").display()));
         }
         content.push_str("Sections (exact names / indexed records):\n");
         for (name, count) in sections.iter().take(100) {
@@ -674,6 +744,7 @@ pub async fn read_document_pages(
         }
     }
     let next_offset = (start + taken < candidates.len()).then_some(start + taken + 1);
+    coverage.update_cursor(records);
     coverage.update_sequence = coverage.update_sequence.saturating_add(1);
     let mut progress = document_progress(source, coverage, records, folder.as_deref())?;
     progress["nextOffset"] = serde_json::json!(next_offset);
@@ -702,7 +773,7 @@ pub async fn read_document_pages(
         } else {
             "read"
         };
-        content.push_str(&format!("Continue automatically with document.mode={mode}, offset={next}, preserving pages and document.section/query if used. More source content remains.\n"));
+        content.push_str(&format!("More records available if needed: document.mode={mode}, offset={next}, preserving pages and document.section/query if used.\n"));
     }
     if matches!(options.mode, DocumentMode::Checkpoint) {
         for note in &coverage.checkpoints {
@@ -852,7 +923,6 @@ pub async fn mark_visual_pages(
     let (session, folder) = session(resources).await;
     let mut state = session.0.lock().await;
     let mut task = state.clone();
-    let exhaustive = task.exhaustive;
     if let Some(error) = &task.recovery_error {
         return Err(format!(
             "Cannot update an unreadable document journal: {error}"
@@ -877,12 +947,13 @@ pub async fn mark_visual_pages(
             ..Default::default()
         };
     }
-    coverage.refresh_required(records, exhaustive);
+    coverage.refresh_required(records);
     for (i, record) in records.iter().enumerate() {
         if pages.iter().any(|n| record.section == format!("Page {n}")) {
             insert_range(&mut coverage.read, i, i + 1);
         }
     }
+    coverage.update_cursor(records);
     coverage.update_sequence = coverage.update_sequence.saturating_add(1);
     let mut progress = document_progress(source, coverage, records, folder.as_deref())?;
     progress["scope"] = serde_json::json!(format!(
@@ -901,6 +972,58 @@ pub async fn mark_visual_pages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn explicit_full_coverage_requires_every_attachment_and_survives_resume() {
+        let resources = Resources::new().into_shared();
+        begin_task_with_required_sources(
+            &resources,
+            "核对",
+            "task",
+            false,
+            false,
+            vec!["a.txt".into(), "b.txt".into()],
+        )
+        .await
+        .unwrap();
+        let records = text_records("one\ntwo").unwrap();
+        let opts = DocumentOptions {
+            exhaustive: Some(false),
+            ..Default::default()
+        };
+        read_document(
+            &records,
+            Path::new("a.txt"),
+            "v1",
+            None,
+            Some(1),
+            &opts,
+            &resources,
+        )
+        .await
+        .unwrap();
+        begin_task(&resources, "续做", "task", true, false)
+            .await
+            .unwrap();
+        let task = task_snapshot(&resources).await;
+        assert_eq!(task.documents["a.txt"].next_missing(), Some(1));
+        assert!(task.pending_feedback().unwrap().contains("b.txt"));
+        assert!(task.required_coverage_summary().unwrap().contains("1/2"));
+        for (file, offset) in [("a.txt", Some(2)), ("b.txt", None)] {
+            read_document(
+                &records,
+                Path::new(file),
+                "v1",
+                offset,
+                Some(2),
+                &opts,
+                &resources,
+            )
+            .await
+            .unwrap();
+        }
+        assert!(finish_task(&resources).await.is_ok());
+    }
     use crate::types::resources::Resources;
     #[test]
     fn coverage_merges_overlap_and_preserves_gaps() {
@@ -933,12 +1056,198 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn read_requirements_are_explicit_scoped_and_bound_to_the_operation() {
+        let resources = Resources::new().into_shared();
+        let source = Path::new("a.docx");
+        let records = text_records("one\ntwo\nthree").unwrap();
+        for prompt in [
+            "不用逐项分析，只解释第一行",
+            "不要读全文，只给我处理思路",
+            "每个文件都先不要打开",
+            "all rows",
+        ] {
+            begin_task(&resources, prompt, "a", false, false)
+                .await
+                .unwrap();
+            let ReadFileOutput::FileContent(page) = read_document(
+                &records,
+                source,
+                "v1",
+                None,
+                Some(1),
+                &DocumentOptions::default(),
+                &resources,
+            )
+            .await
+            .unwrap() else {
+                panic!()
+            };
+            assert!(!page.content.contains("Continue automatically"));
+            assert!(task_snapshot(&resources).await.pending_feedback().is_none());
+        }
+        let options = DocumentOptions {
+            exhaustive: Some(true),
+            mode: DocumentMode::Overview,
+            ..Default::default()
+        };
+        read_document(&records, source, "v1", None, None, &options, &resources)
+            .await
+            .unwrap();
+        begin_task(&resources, "continue", "a", true, false)
+            .await
+            .unwrap();
+        let task = task_snapshot(&resources).await;
+        assert!(task.pending_feedback().is_some());
+        assert_eq!(task.documents["a.docx"].next_missing(), Some(1));
+        begin_task(&resources, "new", "b", true, false)
+            .await
+            .unwrap();
+        assert!(task_snapshot(&resources).await.pending_feedback().is_none());
+        read_document(&records, source, "v1", None, None, &options, &resources)
+            .await
+            .unwrap();
+        begin_task(&resources, "edit", "b", false, false)
+            .await
+            .unwrap();
+        assert!(task_snapshot(&resources).await.pending_feedback().is_none());
+    }
+
+    #[tokio::test]
+    async fn interrupted_goal_and_fresh_tasks_use_independent_page_coverage() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            let mut res = Resources::new();
+            res.insert(SessionFolder(dir.path().to_owned()));
+            res.into_shared()
+        };
+        let resources = open();
+        let source = Path::new("sample.pdf");
+        let mut records = text_records("first\nsecond\nthird\nfourth").unwrap();
+        for (i, record) in records.iter_mut().enumerate() {
+            record.section = format!("Page {}", i + 1);
+        }
+        let overview = DocumentOptions {
+            mode: DocumentMode::Overview,
+            exhaustive: Some(true),
+            ..Default::default()
+        };
+        begin_task(&resources, "goal", "a", false, true)
+            .await
+            .unwrap();
+        read_document_pages(
+            &records,
+            source,
+            "v1",
+            None,
+            None,
+            &overview,
+            Some(&[2]),
+            &resources,
+        )
+        .await
+        .unwrap();
+        begin_task(&resources, "other", "b", false, false)
+            .await
+            .unwrap();
+        assert!(task_snapshot(&resources).await.documents.is_empty());
+        read_document(
+            &records,
+            source,
+            "v1",
+            None,
+            None,
+            &DocumentOptions::default(),
+            &resources,
+        )
+        .await
+        .unwrap();
+        begin_task(&resources, "fresh", "c", false, false)
+            .await
+            .unwrap();
+        read_document_pages(
+            &records,
+            source,
+            "v1",
+            None,
+            None,
+            &overview,
+            Some(&[3]),
+            &resources,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            task_snapshot(&resources).await.documents["sample.pdf"].next_missing(),
+            Some(2)
+        );
+        let resources = open();
+        begin_task(&resources, "resume", "a", true, true)
+            .await
+            .unwrap();
+        let state = task_snapshot(&resources).await;
+        let args = state.documents["sample.pdf"]
+            .next_read("sample.pdf")
+            .unwrap();
+        assert_eq!(args["pages"], "2");
+        assert_eq!(args["document"]["section"], "Page 2");
+        assert_eq!(args["offset"], 1);
+        assert_eq!(args["limit"], 1);
+        let opts = serde_json::from_value(args["document"].clone()).unwrap();
+        let ReadFileOutput::FileContent(result) = read_document_pages(
+            &records,
+            source,
+            "v1",
+            args["offset"].as_i64(),
+            Some(1),
+            &opts,
+            Some(&[2]),
+            &resources,
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(result.raw_output, "second\n");
+        assert!(task_snapshot(&resources).await.pending_feedback().is_none());
+    }
+
+    #[tokio::test]
+    async fn requested_pages_do_not_require_other_pages() {
+        let resources = Resources::new().into_shared();
+        let mut records = text_records("one\ntwo\nthree").unwrap();
+        for (i, record) in records.iter_mut().enumerate() {
+            record.section = format!("Page {}", i + 1);
+        }
+        let options = DocumentOptions {
+            exhaustive: Some(true),
+            ..Default::default()
+        };
+        read_document_pages(
+            &records,
+            Path::new("a.pdf"),
+            "v1",
+            None,
+            None,
+            &options,
+            Some(&[2]),
+            &resources,
+        )
+        .await
+        .unwrap();
+        let task = task_snapshot(&resources).await;
+        assert_eq!(task.documents["a.pdf"].required, vec![[1, 2]]);
+        assert!(task.pending_feedback().is_none());
+    }
+
+    #[tokio::test]
     async fn pages_cover_every_record_and_restore_after_restart() {
         let temp = tempfile::tempdir().unwrap();
         let mut res = Resources::new();
         res.insert(SessionFolder(temp.path().to_path_buf()));
         let resources = res.into_shared();
-        begin_task(&resources, "逐项分析全部内容").await.unwrap();
+        begin_task(&resources, "逐项分析全部内容", "a", false, false)
+            .await
+            .unwrap();
         let text = (0..1200)
             .map(|i| format!("row {i} {}", "代码".repeat(60)))
             .collect::<Vec<_>>()
@@ -978,10 +1287,13 @@ mod tests {
     #[tokio::test]
     async fn overview_does_not_claim_content_read_and_revision_invalidates_coverage() {
         let resources = Resources::new().into_shared();
-        begin_task(&resources, "每位选手").await.unwrap();
+        begin_task(&resources, "每位选手", "a", false, false)
+            .await
+            .unwrap();
         let records = text_records("one\ntwo\nthree").unwrap();
         let overview = DocumentOptions {
             mode: DocumentMode::Overview,
+            exhaustive: Some(true),
             ..Default::default()
         };
         read_document(

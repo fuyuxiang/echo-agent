@@ -51,7 +51,7 @@ describe("记忆设置与二级管理", () => {
       id: record.id, key: rename, keyIsCustom: true, expectedRevision: record.revision,
     }), "/project-a"));
     fireEvent.click(await screen.findByRole("button", { name: "复制查询指令" }));
-    expect(await screen.findByLabelText("查询指令（可复制）")).toHaveValue(`查记忆 global ${JSON.stringify(rename)}`);
+    expect(await screen.findByLabelText("查询指令（可复制）")).toHaveValue(`/memory-get global ${JSON.stringify(rename)}`);
   });
   it("编辑旧 /remember 的 80 字标题时不会保留过时事实", async () => {
     const original = "周报使用中文并先给结论。".repeat(10);

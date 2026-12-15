@@ -1636,7 +1636,19 @@ pub(super) fn resolve(
 fn parse_slash_prefix(prompt_blocks: &[acp::ContentBlock]) -> Option<(&str, &str)> {
     let text = prompt_blocks.iter().find_map(|b| {
         if let acp::ContentBlock::Text(t) = b {
-            Some(t.text.as_str())
+            let desktop_goal = t.meta.as_ref().and_then(|meta| {
+                if meta.get("echoDesktopTask")?.as_bool() != Some(true) {
+                    return None;
+                }
+                let original = meta.get("echoAgentUserInput")?.as_str()?;
+                original
+                    .trim()
+                    .split_whitespace()
+                    .next()
+                    .filter(|command| command.eq_ignore_ascii_case("/goal"))
+                    .map(|_| original)
+            });
+            Some(desktop_goal.unwrap_or(t.text.as_str()))
         } else {
             None
         }

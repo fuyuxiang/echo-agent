@@ -94,6 +94,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+num-bigint = "0.4"
 # Local avatar/chat-attachment thumbnails (PNG/JPEG/GIF/WebP decode + JPEG encode).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 base64 = "0.22"

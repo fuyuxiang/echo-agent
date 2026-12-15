@@ -877,6 +877,14 @@ pub fn run() {
 
     let app = builder
         .setup(move |app| {
+            let attachment_host = app.handle().clone();
+            echo_agent_tools::desktop_outputs::install_attachment_validator(move |root, inputs| {
+                harness::validate_goal_attachments(
+                    &attachment_host.state::<shell_fs::FilesystemAccess>(),
+                    root,
+                    inputs,
+                )
+            });
             #[cfg(target_os = "macos")]
             {
                 let handle = app.handle().clone();

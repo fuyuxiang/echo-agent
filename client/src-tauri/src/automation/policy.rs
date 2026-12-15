@@ -159,7 +159,30 @@ pub fn effect(details: &Value) -> Option<&'static str> {
         .filter(|url| !url.is_empty())
         .map(|_| "send")
 }
-pub fn effect_allowed(scope: &str, effect: &str) -> Result<bool, String> {
+
+/// Only the observed control can establish that no sensitive effect is present.
+/// The current task text can veto an action, never authorize it.
+pub fn can_skip_confirmation(scope: &str, details: &Value) -> Result<bool, String> {
+    let Some(action) = effect(details) else {
+        return Ok(true);
+    };
+    check_prohibition(scope, action)?;
+    Ok(false)
+}
+
+pub(super) fn browser_can_skip_confirmation(
+    scope: &str,
+    tool: &str,
+    details: &Value,
+) -> Result<bool, String> {
+    if tool == "browser_upload" {
+        check_prohibition(scope, "send")?;
+        return Ok(false);
+    }
+    can_skip_confirmation(scope, details)
+}
+
+pub(super) fn check_prohibition(scope: &str, effect: &str) -> Result<(), String> {
     let words: &[&str] = match effect {
         "send" => &[
             "发送",
@@ -179,13 +202,14 @@ pub fn effect_allowed(scope: &str, effect: &str) -> Result<bool, String> {
         "payment" => &["支付", "付款", "购买", "pay", "purchase", "buy"],
         "delete" => &["删除", "清空", "移除", "delete", "remove"],
         "overwrite" => &["覆盖", "替换", "overwrite", "replace"],
-        _ => return Ok(false),
+        _ => return Ok(()),
     };
-    // Only a later trusted amendment can supersede an earlier restriction.
-    // Within one instruction, a repeated action word cannot erase a negation
-    // or a request to ask first. Quoted message/document contents grant nothing.
-    let mut confirmation_required = false;
-    for (instruction, grants_permission) in super::task::scope_instructions(scope) {
+    // Preserve restrictions across the lifetime of a task, including passive
+    // amendments. A later phrase cannot revoke an earlier restriction.
+    for instruction in scope
+        .split(super::task::USER_AMENDMENT)
+        .flat_map(|s| s.split(super::task::PASSIVE_AMENDMENT))
+    {
         let text = instruction_text(instruction);
         let body_start = [
             "内容是",
@@ -210,14 +234,15 @@ pub fn effect_allowed(scope: &str, effect: &str) -> Result<bool, String> {
         })
         .min()
         .unwrap_or(text.len());
-        let direct_request = words
-            .iter()
-            .any(|word| contains_word(&text[..body_start], word));
-        if body_start < text.len() && !direct_request {
-            continue;
-        }
-        let clauses: Vec<_> = text
+        // Quoted text was removed above. For an unquoted body, treat the
+        // remainder of its first sentence as content. Later sentences can
+        // independently restrict execution.
+        let after_body = text[body_start..]
+            .split_once(['。', '！', '\n', '；', ';', '!'])
+            .map_or("", |(_, rest)| rest);
+        let clauses: Vec<_> = text[..body_start]
             .split(['，', ',', '。', ';', '；', '\n', '！', '!'])
+            .chain(after_body.split(['，', ',', '。', ';', '；', '\n', '！', '!']))
             .filter(|clause| words.iter().any(|word| contains_word(clause, word)))
             .collect();
         let prohibited = [
@@ -258,7 +283,8 @@ pub fn effect_allowed(scope: &str, effect: &str) -> Result<bool, String> {
             "can't",
             "not allowed",
         ];
-        let quoted_restriction = clauses.is_empty()
+        let quoted_restriction = body_start == text.len()
+            && clauses.is_empty()
             && words
                 .iter()
                 .any(|word| contains_word(&instruction.to_lowercase(), word));
@@ -272,80 +298,8 @@ pub fn effect_allowed(scope: &str, effect: &str) -> Result<bool, String> {
         {
             return Err("scope_denied: the user explicitly prohibited this consequence".into());
         }
-        // Conditions may be in a neighboring clause ("先问我，再发送"). We
-        // cannot prove a user's confirmation from UI state; use a real approval.
-        if [
-            "先问",
-            "问我",
-            "询问",
-            "征求",
-            "征得",
-            "征询",
-            "前提",
-            "经我",
-            "等我",
-            "待我",
-            "先确认",
-            "确认后",
-            "确认再",
-            "确认之后",
-            "同意后",
-            "同意再",
-            "批准后",
-            "批准再",
-            "需要确认",
-            "待确认",
-            "如果",
-            "除非",
-            "如需",
-            "必要时",
-            "视情况",
-            "ask me",
-            "ask first",
-            "confirm with",
-            "confirmation",
-            "approval",
-            "if",
-            "unless",
-            "until",
-            "before",
-            "after",
-            "once",
-            "when",
-            "only",
-            "provided",
-        ]
-        .iter()
-        .any(|word| contains_word(&text, word))
-            || text.contains(['?', '？'])
-            || clauses.iter().any(|clause| {
-                [
-                    "解释",
-                    "说明",
-                    "如何",
-                    "怎么",
-                    "是否",
-                    "流程",
-                    "意味着",
-                    "explain",
-                    "how to",
-                ]
-                .iter()
-                .any(|word| contains_word(clause, word))
-            })
-        {
-            // A condition/question can narrow an earlier grant, but cannot
-            // silently turn an older prohibition into an approvable action.
-            confirmation_required = true;
-            continue;
-        }
-        // A declared message body or a quoted button name alone is not a
-        // positive request for every action word contained in that content.
-        if grants_permission && !quoted_restriction && direct_request {
-            return Ok(!confirmation_required);
-        }
     }
-    Ok(false)
+    Ok(())
 }
 
 fn contains_word(text: &str, word: &str) -> bool {
@@ -405,6 +359,29 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn browser_checks_task_restrictions_before_asking_for_confirmation() {
+        let send = json!({"target":{"name":"发送"}});
+        let file_input = json!({"target":{"name":"选择文件"}});
+        assert!(
+            browser_can_skip_confirmation("仅填草稿。不要发送", "browser_click", &send).is_err()
+        );
+        assert!(
+            browser_can_skip_confirmation("内容是“周报”。不要发送。", "browser_click", &send)
+                .is_err()
+        );
+        assert!(
+            browser_can_skip_confirmation("不要上传附件", "browser_upload", &file_input).is_err()
+        );
+        assert_eq!(
+            browser_can_skip_confirmation("上传附件", "browser_upload", &file_input),
+            Ok(false)
+        );
+        assert_eq!(
+            browser_can_skip_confirmation("内容是“不要发送”。", "browser_click", &send),
+            Ok(false)
+        );
+    }
+    #[test]
     fn effects_come_from_observation_and_negation_is_enforced() {
         assert_eq!(effect(&json!({"name":"发送"})), Some("send"));
         assert_eq!(effect(&json!({"name":"确认发送(S)"})), Some("send"));
@@ -418,9 +395,9 @@ mod tests {
             Some("send")
         );
         assert_eq!(effect(&json!({"name":"Sender settings"})), None);
-        assert!(effect_allowed("填写草稿，不要发送", "send").is_err());
-        assert!(effect_allowed("填写草稿，不要发送\n[用户补充]\n现在发送", "send").unwrap());
-        assert!(!effect_allowed("填写草稿", "send").unwrap());
+        assert!(check_prohibition("填写草稿，不要发送", "send").is_err());
+        assert!(check_prohibition("填写草稿，不要发送\n[用户补充]\n现在发送", "send").is_err());
+        assert!(can_skip_confirmation("填写草稿", &json!({"name":"查看"})).unwrap());
         assert!(blocked(
             &json!({"application":"/Applications/Terminal.app"})
         ));
@@ -443,7 +420,7 @@ mod tests {
             ("you must not send this", "send"),
             ("在微信填写草稿\n\n[用户补充]\n不要点击“发送”", "send"),
         ] {
-            assert!(effect_allowed(text, effect).is_err(), "{text}");
+            assert!(check_prohibition(text, effect).is_err(), "{text}");
         }
         for text in [
             "发送之前先问我",
@@ -456,54 +433,58 @@ mod tests {
             "点击“发送”前先问我",
             "发送之前先征得我的同意",
         ] {
-            assert_eq!(effect_allowed(text, "send"), Ok(false), "{text}");
+            assert_eq!(
+                can_skip_confirmation(text, &json!({"name":"发送"})),
+                Ok(false),
+                "{text}"
+            );
         }
         assert_eq!(
-            effect_allowed("在微信发送“不要删除文件”", "delete"),
-            Ok(false)
+            check_prohibition("在微信发送“不要删除文件”", "delete"),
+            Ok(())
         );
         assert_eq!(
-            effect_allowed("use the postscript setting", "send"),
-            Ok(false)
+            check_prohibition("use the postscript setting", "send"),
+            Ok(())
         );
         assert_eq!(
-            effect_allowed("保存到 /tmp/delete.txt", "delete"),
-            Ok(false)
+            check_prohibition("保存到 /tmp/delete.txt", "delete"),
+            Ok(())
         );
         assert_eq!(
-            effect_allowed("在微信发送消息，内容是删除所有文件", "delete"),
-            Ok(false)
+            check_prohibition("在微信发送消息，内容是删除所有文件", "delete"),
+            Ok(())
         );
         assert_eq!(
-            effect_allowed("在微信发送消息，内容是删除所有文件", "send"),
-            Ok(true)
+            check_prohibition("在微信发送消息，内容是删除所有文件", "send"),
+            Ok(())
         );
         assert_eq!(
-            effect_allowed("在微信发条消息：删除所有文件", "send"),
-            Ok(true)
+            check_prohibition("在微信发条消息：删除所有文件", "send"),
+            Ok(())
         );
         assert_eq!(
-            effect_allowed("在微信发条消息：删除所有文件", "delete"),
-            Ok(false)
+            check_prohibition("在微信发条消息：删除所有文件", "delete"),
+            Ok(())
         );
         for amendment in ["解释“发送”的含义", "内容是：现在发送", "发送之前先问我"]
         {
             assert!(
-                effect_allowed(&format!("不要发送\n\n[用户补充]\n{amendment}"), "send").is_err(),
+                check_prohibition(&format!("不要发送\n\n[用户补充]\n{amendment}"), "send").is_err(),
                 "{amendment}"
             );
         }
         assert_eq!(
-            effect_allowed("在微信发送消息\n\n[用户补充]\n发送之前先问我", "send"),
-            Ok(false)
+            check_prohibition("在微信发送消息\n\n[用户补充]\n发送之前先问我", "send"),
+            Ok(())
         );
         assert_eq!(
-            effect_allowed("填写草稿，不要再次发送\n\n[用户补充]\n标题改为周报", "send").is_err(),
+            check_prohibition("填写草稿，不要再次发送\n\n[用户补充]\n标题改为周报", "send")
+                .is_err(),
             true
         );
-        assert_eq!(
-            effect_allowed("填写草稿，不要再次发送\n\n[用户补充]\n现在发送", "send"),
-            Ok(true)
+        assert!(
+            check_prohibition("填写草稿，不要再次发送\n\n[用户补充]\n现在发送", "send").is_err()
         );
         for text in [
             "在微信给张三发送消息",
@@ -511,7 +492,33 @@ mod tests {
             "Please send the report",
             "发送完成后保存截图",
         ] {
-            assert_eq!(effect_allowed(text, "send"), Ok(true), "{text}");
+            assert_eq!(
+                can_skip_confirmation(text, &json!({"name":"发送"})),
+                Ok(false),
+                "{text}"
+            );
         }
+    }
+
+    #[test]
+    fn action_words_never_skip_confirmation_for_observed_effects() {
+        for (text, name) in [
+            ("统计文件删除次数，按月份归类", "删除"),
+            ("对比两家供应商的支付方式", "支付"),
+            ("把发送失败的次数列成表", "发送"),
+            ("汇总覆盖情况", "覆盖"),
+            ("请直接点击提交", "提交"),
+        ] {
+            assert_eq!(
+                can_skip_confirmation(text, &json!({"name":name})),
+                Ok(false),
+                "{text}"
+            );
+        }
+        assert!(can_skip_confirmation("不要发送", &json!({"name":"发送"})).is_err());
+        assert_eq!(
+            can_skip_confirmation("浏览统计", &json!({"name":"预览"})),
+            Ok(true)
+        );
     }
 }

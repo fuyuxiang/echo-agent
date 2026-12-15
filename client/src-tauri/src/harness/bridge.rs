@@ -2286,7 +2286,7 @@ async fn handle_session_notification(app: &AppHandle, params: &Value) {
         "subagent_spawned" | "subagent_progress" | "subagent_finished" => {
             emit_subagent_event(app, session_id, kind, update, params);
         }
-        "task_backgrounded" | "memory_context_used" => {
+        "task_backgrounded" | "memory_context_used" | "goal_updated" => {
             let _ = app.emit(
                 "agent://update",
                 durable_completion_update_event(session_id, params, update),

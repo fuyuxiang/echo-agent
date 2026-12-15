@@ -420,11 +420,16 @@ pub(crate) async fn run_read_file(
         }
         Err(_) => (joined_path, None),
     };
-    if is_skill_markdown && resources.lock().await.get::<SkillManager>()
-        .is_some_and(|manager| manager.is_suppressed_path(&path))
+    if is_skill_markdown
+        && resources
+            .lock()
+            .await
+            .get::<SkillManager>()
+            .is_some_and(|manager| manager.is_suppressed_path(&path))
     {
         return Ok(ReadFileOutput::FileReadError(
-            "This automation uses the fixed workflow instructions already supplied in the task.".to_string(),
+            "This automation uses the fixed workflow instructions already supplied in the task."
+                .to_string(),
         ));
     }
     let version = ReadFileVersion::from_contract(contract_version);
@@ -517,11 +522,8 @@ pub(crate) async fn run_read_file(
         let task = document::task_snapshot(&resources).await;
         let tracked = task
             .documents
-            .contains_key(&path.to_string_lossy().to_string())
-            || (task.exhaustive
-                && task
-                    .expected_sources
-                    .contains(&path.to_string_lossy().to_string()));
+            .get(path.to_string_lossy().as_ref())
+            .is_some_and(|d| !d.required.is_empty());
         if input.format.as_deref() != Some("image")
             && (input.document.is_some()
                 || input.format.as_deref() == Some("text")
@@ -547,29 +549,32 @@ pub(crate) async fn run_read_file(
             Ok(index) => index,
             Err(error) => return Ok(ReadFileOutput::FileReadError(error)),
         };
-        if let Some(options) = &input.document {
-            let mut policy = options.clone();
-            policy.mode = document::DocumentMode::Overview;
-            if let Err(error) =
-                document::read_document(&records, &path, &revision, None, None, &policy, &resources)
-                    .await
-            {
-                return Ok(ReadFileOutput::FileReadError(error));
-            }
-        }
+        let scoped_pages = input.pages.is_some();
         let mut output =
             handle_pdf(file_bytes, &path, input.pages, input.format.as_deref()).await?;
         if let ReadFileOutput::PdfPageImages(pdf) = &mut output {
-            pdf.document_progress = Some(
-                document::mark_visual_pages(
-                    &resources,
+            let pages = pdf.pages.iter().map(|p| p.page_number).collect::<Vec<_>>();
+            if let Some(mut policy) = input.document.clone() {
+                policy.mode = document::DocumentMode::Overview;
+                if let Err(error) = document::read_document_pages(
+                    &records,
                     &path,
                     &revision,
-                    &records,
-                    &pdf.pages.iter().map(|p| p.page_number).collect::<Vec<_>>(),
+                    None,
+                    None,
+                    &policy,
+                    scoped_pages.then_some(pages.as_slice()),
+                    &resources,
                 )
                 .await
-                .map_err(echo_agent_tool_runtime::ToolError::invalid_arguments)?,
+                {
+                    return Ok(ReadFileOutput::FileReadError(error));
+                }
+            }
+            pdf.document_progress = Some(
+                document::mark_visual_pages(&resources, &path, &revision, &records, &pages)
+                    .await
+                    .map_err(echo_agent_tool_runtime::ToolError::invalid_arguments)?,
             );
         }
         if let ReadFileOutput::FileContent(ref mut fc) = output {
@@ -658,10 +663,10 @@ pub(crate) async fn run_read_file(
     }
     let file_content = String::from_utf8_lossy(&file_bytes).into_owned();
     let task = crate::implementations::read_file::document::task_snapshot(&resources).await;
-    let tracked_attachment = task.exhaustive
-        && task
-            .expected_sources
-            .contains(&path.to_string_lossy().to_string());
+    let tracked_attachment = task
+        .documents
+        .get(path.to_string_lossy().as_ref())
+        .is_some_and(|d| !d.required.is_empty());
     if (input.document.is_some() || tracked_attachment) && !is_skill_markdown {
         use crate::implementations::read_file::document;
         let result = async {

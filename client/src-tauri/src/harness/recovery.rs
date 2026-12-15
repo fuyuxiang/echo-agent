@@ -1,5 +1,6 @@
 //! Latest admitted local attachments. A continuation id is not a filesystem grant.
 use super::state::HarnessState;
+use echo_agent_tools::desktop_outputs::AttachmentSnapshot;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -99,6 +100,37 @@ impl Inputs {
     pub(super) fn paths(&self) -> Vec<String> {
         self.paths.clone()
     }
+
+    pub(super) fn snapshots(&self) -> Vec<AttachmentSnapshot> {
+        self.paths
+            .iter()
+            .zip(&self.digests)
+            .map(|(path, sha256)| AttachmentSnapshot {
+                path: path.clone(),
+                sha256: *sha256,
+            })
+            .collect()
+    }
+}
+
+pub(crate) fn validate_goal_attachments(
+    access: &crate::shell_fs::FilesystemAccess,
+    workspace: &Path,
+    snapshots: &[AttachmentSnapshot],
+) -> Result<(), String> {
+    let expected = snapshots.iter().map(|s| s.path.clone()).collect::<Vec<_>>();
+    let paths = access
+        .validate_session_attachments(workspace, &expected)
+        .map_err(|e| format!("无法访问目标的原附件。请重新选择原文件后恢复目标。{e}"))?;
+    if paths != expected {
+        return Err("目标附件的路径已变化，请重新选择原文件。使用其他文件时请创建新目标".into());
+    }
+    for snapshot in snapshots {
+        if fingerprint(Path::new(&snapshot.path))? != snapshot.sha256 {
+            return Err("目标附件内容已变化。请使用原版本恢复，或用当前文件创建新目标".into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -161,5 +193,28 @@ mod tests {
         let original = fingerprint(&p).unwrap();
         std::fs::write(&p, "other").unwrap();
         assert_ne!(original, fingerprint(&p).unwrap());
+    }
+
+    #[test]
+    fn goal_snapshot_needs_current_file_grant_and_matching_bytes() {
+        let workspace = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let file = other.path().join("goal.txt");
+        std::fs::write(&file, "first").unwrap();
+        let access = crate::shell_fs::FilesystemAccess::new();
+        let root = access
+            .authorize_workspace(&workspace.path().to_string_lossy())
+            .unwrap();
+        let path = access.authorize_file(&file).unwrap();
+        let inputs = [AttachmentSnapshot {
+            path: path.to_string_lossy().into_owned(),
+            sha256: fingerprint(&path).unwrap(),
+        }];
+        validate_goal_attachments(&access, &root, &inputs).unwrap();
+        access.revoke_authorized_file(&path).unwrap();
+        assert!(validate_goal_attachments(&access, &root, &inputs).is_err());
+        access.authorize_file(&path).unwrap();
+        std::fs::write(&path, "other").unwrap();
+        assert!(validate_goal_attachments(&access, &root, &inputs).is_err());
     }
 }

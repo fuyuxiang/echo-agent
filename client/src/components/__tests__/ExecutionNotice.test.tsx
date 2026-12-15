@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MessageItem } from "../MessageItem";
 import { ThemeProvider } from "../ThemeProvider";
@@ -30,22 +30,29 @@ describe("compact process and actionable result notices", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText("这里是已经整理好的报告。")).toBeVisible();
   });
-  it("检查并继续防重复提交，查看操作直达原记录，原有重新执行不重复展示", async () => {
-    let finish!: (value: boolean) => void;
-    const onContinue = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+  it("上传失败保留详情，不能在错误提示或回复栏重复执行", () => {
     const onRetry = vi.fn(), onOpen = vi.fn();
-    render(<ThemeProvider><MessageItem message={failed} streaming={false} onContinueExecution={onContinue} onRetry={onRetry} onOpenTool={onOpen} /></ThemeProvider>);
+    render(<ThemeProvider><MessageItem message={failed} streaming={false} onRetry={onRetry} onOpenTool={onOpen} /></ThemeProvider>);
     fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ toolCallId: "upload-one" }));
-    const button = screen.getByRole("button", { name: "检查并继续" });
-    fireEvent.click(button); fireEvent.click(button);
-    expect(onContinue).toHaveBeenCalledTimes(1);
-    expect(onContinue.mock.calls[0]).toEqual([expect.stringContaining("先核对文件")]);
-    expect(screen.queryByRole("button", { name: "重新执行" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /检查并继续|重新执行|重试/ })).toBeNull();
     expect(onRetry).not.toHaveBeenCalled();
-    await act(async () => finish(false));
-    expect(screen.getByText("暂时无法继续，请检查当前任务状态后重试。")).toBeVisible();
-    expect(screen.getByRole("button", { name: "检查并继续" })).toBeEnabled();
+  });
+  it.each(["cancelled", "refusal", "content_filter"])("%s 不提供重放操作", (stopReason) => {
+    render(<ThemeProvider><MessageItem message={{ ...failed, stopReason, parts: [] }} streaming={false} onRetry={vi.fn()} /></ThemeProvider>);
+    expect(screen.queryByRole("button", { name: /重试|重新执行|重新生成/ })).toBeNull();
+  });
+  it("未确认的工具结果不允许通过重试重放", () => {
+    const call: ChatMessage["parts"][number] = {kind:"tool_call", toolCall:{toolCallId:"1",kind:"send_message",title:"发送",status:"in_progress",content:[]}};
+    render(<ThemeProvider><MessageItem message={{ ...failed, stopReason: "error", parts: [call] }} streaming={false} onRetry={vi.fn()} /></ThemeProvider>);
+    expect(screen.getByRole("alert")).toHaveTextContent("避免重复操作");
+    expect(screen.queryByRole("button", {name:/重试|重新执行|检查并继续/})).toBeNull();
+  });
+  it("工具执行前的网络错误只提供一次重试入口", () => {
+    const onRetry = vi.fn();
+    render(<ThemeProvider><MessageItem message={{ ...failed, stopReason: "error", parts: [] }} streaming={false} onRetry={onRetry} /></ThemeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(onRetry).toHaveBeenCalledExactlyOnceWith("retry");
   });
   it("额度错误只有一条明确提示，查看原因可展开原始记录", async () => {
     const settings = vi.fn();

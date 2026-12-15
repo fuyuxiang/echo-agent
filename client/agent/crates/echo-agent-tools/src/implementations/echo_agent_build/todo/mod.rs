@@ -250,6 +250,12 @@ pub struct TodoWriteInput {
 
     #[schemars(description = "Array of todo items to write to the workspace")]
     pub todos: Vec<TodoUpdate>,
+
+    /// Complete list of files to deliver in the current task, relative to the workspace.
+    /// Exclude suggestions and future plans. Omit to keep the list or pass [] to clear it.
+    /// This declaration never grants access or proves that a file was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_outputs: Option<Vec<String>>,
 }
 
 /// New-architecture `TodoWrite` tool.
@@ -405,6 +411,7 @@ mod tests {
         let resources = Resources::new();
 
         let input = TodoWriteInput {
+            expected_outputs: None,
             merge: false,
             todos: vec![
                 make_update("1", Some("Task A"), Some(TodoStatus::Pending)),
@@ -436,6 +443,7 @@ mod tests {
 
         // Seed initial state
         let input1 = TodoWriteInput {
+            expected_outputs: None,
             merge: false,
             todos: vec![make_update(
                 "old",
@@ -449,6 +457,7 @@ mod tests {
 
         // Replace with new
         let input2 = TodoWriteInput {
+            expected_outputs: None,
             merge: false,
             todos: vec![make_update(
                 "new",
@@ -474,6 +483,7 @@ mod tests {
 
         // Create initial items
         let input1 = TodoWriteInput {
+            expected_outputs: None,
             merge: false,
             todos: vec![
                 make_update("1", Some("Build project"), Some(TodoStatus::InProgress)),
@@ -486,6 +496,7 @@ mod tests {
 
         // Merge: mark item 1 completed (no content), add item 3
         let input2 = TodoWriteInput {
+            expected_outputs: None,
             merge: true,
             todos: vec![
                 make_update("1", None, Some(TodoStatus::Completed)),
@@ -515,6 +526,7 @@ mod tests {
 
         // Merge into empty state — should not error
         let input = TodoWriteInput {
+            expected_outputs: None,
             merge: true,
             todos: vec![make_update("explore", None, Some(TodoStatus::Completed))],
         };
@@ -535,6 +547,7 @@ mod tests {
         let resources = Resources::new();
 
         let input = TodoWriteInput {
+            expected_outputs: None,
             merge: false,
             todos: vec![
                 make_update("dup", Some("A"), Some(TodoStatus::Pending)),
@@ -557,6 +570,7 @@ mod tests {
         let resources = Resources::new();
 
         let input = TodoWriteInput {
+            expected_outputs: None,
             merge: false,
             todos: vec![],
         };
@@ -575,6 +589,7 @@ mod tests {
         let resources = Resources::new();
 
         let input = TodoWriteInput {
+            expected_outputs: None,
             merge: false,
             todos: vec![make_update("1", Some("Task"), Some(TodoStatus::Pending))],
         };
@@ -597,6 +612,7 @@ mod tests {
 
         // Create some state
         let input = TodoWriteInput {
+            expected_outputs: None,
             merge: false,
             todos: vec![
                 make_update("1", Some("First"), Some(TodoStatus::Completed)),
@@ -851,6 +867,7 @@ mod tests {
 
         // Create todos with content
         let input1 = TodoWriteInput {
+            expected_outputs: None,
             merge: false,
             todos: vec![
                 make_update("1", Some("Explore codebase"), Some(TodoStatus::InProgress)),
@@ -864,6 +881,7 @@ mod tests {
 
         // Status-only update without merge=true
         let input2 = TodoWriteInput {
+            expected_outputs: None,
             merge: false, // model forgot merge: true
             todos: vec![
                 make_update("1", None, Some(TodoStatus::Completed)),

@@ -1924,6 +1924,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     queueItemId?: string,
     promptTextOverride?: string,
     continuationOf?: string,
+    expectedGoalId?: string,
   ): Promise<boolean> => {
     if (!text.trim() && attachments.length === 0) return false;
     if (!currentSessionId) return handleSendNew(text, attachments);
@@ -1991,7 +1992,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         promptText: prepared.promptText,
         displayText: sendText,
         attachments: sendAttachments,
-        ...(continuationOf ? { options: { continuationOf } } : {}),
+        ...(continuationOf || expectedGoalId ? { options: { continuationOf, expectedGoalId } } : {}),
         promptId: queuePromptId,
         onRejected: () => {
           prepared.setPending(true);
@@ -2252,6 +2253,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
 
   const handleCancel = async (
     action: SessionControlAction = "stop",
+    expectedPromptId?: string,
   ): Promise<boolean> => {
     if (!currentSessionId || cancellingSessionId) return false;
     const sessionId = currentSessionId;
@@ -2260,6 +2262,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       (message) => message.id === beforeCancel.streamingMessageId,
     );
     const activePromptId = beforeCancel?.pendingSendNowPromptId ?? activeMessage?.promptId;
+    if (expectedPromptId && (activePromptId !== expectedPromptId || beforeCancel?.pendingSendNowPromptId)) return false;
     // ChatView uses native tool status to reject ordinary idle chat controls.
     // Once requested, always apply the native execution fence: Runtime's
     // The agent mode can be default while a browser/computer session is live.

@@ -127,11 +127,8 @@ it("恢复旧草稿时引用优先于过时的任务选择，新话题仍保持�
   expect(groupRequestTarget(current,requests,"other-request",true,"reply")).toBeNull();
 });
 
-it("明确只讨论约束和群通知具有确定的发送行为", async () => {
-  const { groupDiscussionOnly, groupRecipients } = await import("../group-client");
-  expect(groupDiscussionOnly("先回答，不要修改代码")).toBe(true);
-  expect(groupDiscussionOnly("discussion only: review this plan")).toBe(true);
-  expect(groupDiscussionOnly("请展示 `不要修改代码` 这段示例")).toBe(false);
+it("群通知遵循显式的接收人选择", async () => {
+  const { groupRecipients } = await import("../group-client");
   const second = {...member,id:"other",name:"架构专家"};
   const current = group({coordinatorId:"c",members:[{...member,id:"c",expert:null},member,second]});
   expect(groupRecipients(current,"@全体 通知：交付日期改到周五",[member.id,second.id],null)).toEqual([member.id,second.id]);

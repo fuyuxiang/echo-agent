@@ -5,7 +5,59 @@
 //! `#[path]` child of `acp_session` (see the module comments there) so this
 //! `impl SessionActor` block retains access to the actor's private fields and
 //! the parent module's private helpers.
+use super::desktop_delivery::Refusal;
 use super::*;
+use echo_agent_tools::desktop_office::OfficeCall;
+
+fn desktop_action(
+    input: &ToolInput,
+    office: Option<&OfficeCall>,
+    cwd: &std::path::Path,
+    display: Option<&std::path::Path>,
+) -> Refusal {
+    use echo_agent_tools::types::resources::resolve_model_path;
+    let read = |raw: &str| Refusal::Read(resolve_model_path(cwd, display, raw));
+    if let Some(op) = office {
+        if let Some(path) = &op.output {
+            return Refusal::Write(vec![path.clone()]);
+        }
+        return match op.reads.as_slice() {
+            [] => Refusal::Local(op.name.clone()),
+            [path] => Refusal::Read(path.clone()),
+            paths => Refusal::Reads(paths.to_vec()),
+        };
+    }
+    match input {
+        ToolInput::ReadFile(r) => read(&r.path),
+        ToolInput::CodexReadFile(r) => read(&r.file_path),
+        ToolInput::ListDir(r) => read(&r.target_directory),
+        ToolInput::CodexListDir(r) => read(&r.dir_path),
+        ToolInput::Grep(r) => read(r.path.as_deref().unwrap_or(".")),
+        ToolInput::CodexGrepFiles(r) => read(r.path.as_deref().unwrap_or(".")),
+        ToolInput::WebSearch(_) | ToolInput::WebFetch(_) => Refusal::Web,
+        ToolInput::TodoWrite(_) => Refusal::Local("todo_write".into()),
+        ToolInput::AskUserQuestion(_) => Refusal::Local("ask_user_question".into()),
+        ToolInput::MemorySearch(_) | ToolInput::MemoryGet(_) => Refusal::Local("memory".into()),
+        ToolInput::EnterPlanMode(_) | ToolInput::ExitPlanMode(_) => {
+            Refusal::Local("plan_mode".into())
+        }
+        ToolInput::TaskOutput(_) | ToolInput::WaitTasks(_) => Refusal::Local("task_status".into()),
+        ToolInput::SearchTool(_) => Refusal::Local("search_tool".into()),
+        ToolInput::Write(_)
+        | ToolInput::SearchReplace(_)
+        | ToolInput::HashlineEdit(_)
+        | ToolInput::ApplyPatch(_) => {
+            let paths = super::workspace_edits::write_paths(input, cwd, display);
+            if paths.is_empty() {
+                Refusal::Unknown
+            } else {
+                Refusal::Write(paths)
+            }
+        }
+        _ => Refusal::Unknown,
+    }
+}
+
 use futures::StreamExt;
 use tracing::Instrument;
 /// Whether a tool name is an MCP `create_pull_request` (qualified
@@ -619,6 +671,7 @@ impl SessionActor {
             let conversation = self.chat_state_handle.get_conversation().await;
             super::refresh_classifier_transcript(&self.permissions, &conversation);
         }
+        let requested_in_batch = tool_calls.len();
         let mut approved: Vec<PreparedToolCall> = Vec::new();
         for call in tool_calls.into_iter() {
             if final_result.is_some() {
@@ -706,6 +759,39 @@ impl SessionActor {
                     }
                 }
             }
+        }
+        // A later rejection in this batch can invalidate an earlier approval.
+        // Recheck the final (post-hook) targets before starting any dispatch.
+        if approved.len() < requested_in_batch
+            && let Some(task) = self
+                .tool_bridge_handle()
+                .read_resource::<super::desktop_delivery::DesktopDelivery>()
+                .await
+            && task.has_refusal()
+        {
+            let mut permitted = Vec::new();
+            for prepared in approved {
+                if prepared
+                    .desktop_action
+                    .as_ref()
+                    .is_some_and(|action| task.blocks(action))
+                    || prepared
+                        .office
+                        .as_ref()
+                        .is_some_and(|op| op.reads.iter().any(|p| task.blocks_read(p)))
+                {
+                    self.handle_tool_not_executed(
+                        &prepared.call_id,
+                        &prepared.tool_call_id,
+                        "This operation overlaps a declined action. Do not repeat it.".into(),
+                    )
+                    .await?;
+                    self.events.tool_finished();
+                } else {
+                    permitted.push(prepared);
+                }
+            }
+            approved = permitted;
         }
         if approved.iter().any(|p| p.tool_name == "search_tool") {
             self.retry_auth_required_servers().await;
@@ -902,22 +988,36 @@ impl SessionActor {
             }
             let tool_loop = match result {
                 Ok(tool_result) => {
+                    let office_output =
+                        prepared.office.as_ref().and_then(|op| op.output.as_deref());
+                    let plan = prepared.hook_tool_name() == "todo_write";
                     if !tool_failed
-                        && let Some(path) =
-                            prepared.office.as_ref().and_then(|op| op.output.as_deref())
+                        && (office_output.is_some() || plan || !prepared.output_targets.is_empty())
                         && let Some(mut task) = self
                             .tool_bridge_handle()
                             .read_resource::<super::desktop_delivery::DesktopDelivery>()
                             .await
                         && task.desktop
                     {
-                        if let Err(reason) = task.record_receipt(path, &tool_result.prompt_text) {
-                            tracing::warn!(reason, "invalid local delivery receipt");
-                            task.verification_error = Some(reason.into());
-                            self.save_delivery_progress(task).await;
-                        } else {
-                            self.save_delivery_progress(task).await;
+                        if let ToolsToolOutput::Todo(echo_agent_tools::types::output::TodoWriteOutput::TodosUpdated(plan)) = &tool_result.output
+                            && let Err(reason) = task.update_plan(args, plan.todos.iter().any(|item| {
+                                use echo_agent_tools::implementations::echo_agent_build::todo::TodoStatus;
+                                matches!(item.status, TodoStatus::InProgress | TodoStatus::Completed)
+                            }))
+                        {
+                            self.push_system_reminder(reason);
                         }
+                        for path in &prepared.output_targets {
+                            task.record_write(path);
+                        }
+                        if let Some(path) = office_output {
+                            if let Err(reason) = task.record_receipt(path, &tool_result.prompt_text)
+                            {
+                                tracing::warn!(reason, "invalid local delivery receipt");
+                                task.verification_error = Some(reason.into());
+                            }
+                        }
+                        self.save_delivery_progress(task).await;
                     }
                     let drained = DrainedToolSuccess::new(tool_result);
                     post_tool_use_result = self
@@ -1345,18 +1445,42 @@ impl SessionActor {
             .read_resource::<super::desktop_delivery::DesktopDelivery>()
             .await
             .unwrap_or_default();
-        let declined = delivery.declined.clone();
-        let blocked = |name: &str| {
-            (super::desktop_delivery::memory_tool(name) && !self.memory.is_enabled())
-                || declined.as_ref().is_some_and(|denied| {
-                    !super::desktop_delivery::safe_after_rejection(name, denied)
-                })
+        let cwd = self.tool_context.cwd.as_path();
+        let display = self
+            .display_cwd
+            .get()
+            .map(|cwd| std::path::Path::new(cwd.as_str()));
+        // Check both the original and post-hook target, including use_tool.
+        let resolve_office = |input: &ToolInput| {
+            if delivery.desktop
+                && !self.startup_hints.is_subagent
+                && matches!(input, ToolInput::UseTool(_) | ToolInput::MCPTool(_))
+                && let AccessKind::MCPTool { name, input } = AccessKind::from(input)
+            {
+                OfficeCall::prepare(
+                    &self.session_id_string(),
+                    cwd,
+                    &name,
+                    &input,
+                    &delivery.operation_scope,
+                )
+            } else {
+                None
+            }
         };
-        if blocked(&resolved_tool_name) {
+        let blocked = |name: &str, input: &ToolInput, office: Option<&OfficeCall>| {
+            (super::desktop_delivery::memory_tool(name) && !self.memory.is_enabled())
+                || (delivery.has_refusal()
+                    && (delivery.blocks(&desktop_action(input, office, cwd, display))
+                        || office
+                            .is_some_and(|op| op.reads.iter().any(|p| delivery.blocks_read(p)))))
+        };
+        let mut office = resolve_office(&tool_input);
+        if blocked(&resolved_tool_name, &tool_input, office.as_ref()) {
             self.handle_tool_not_executed(
                 &call.id,
                 &tool_call_id,
-                "This tool is disabled for this request. Do not retry. Use only already available evidence and permitted tools.".into(),
+                "This action is unavailable or overlaps a declined operation. Do not retry. Continue independent permitted work.".into(),
             ).await?;
             return Ok(Err(ToolLoop::Continue));
         }
@@ -1434,7 +1558,8 @@ impl SessionActor {
                     resolved_tool_name = dispatch_target_name
                         .clone()
                         .unwrap_or_else(|| call.function.name.clone());
-                    if blocked(&resolved_tool_name) {
+                    office = resolve_office(&tool_input);
+                    if blocked(&resolved_tool_name, &tool_input, office.as_ref()) {
                         self.handle_tool_not_executed(
                             &call.id,
                             &tool_call_id,
@@ -1486,23 +1611,7 @@ impl SessionActor {
             return Ok(Err(ToolLoop::Continue));
         }
         let access_kind = AccessKind::from(&tool_input);
-        // The capability is built from the *post-hook* input and goes to both the
-        // permission manager and dispatch. Never auto-allow a generic MCP name.
-        let office = if delivery.desktop
-            && !self.startup_hints.is_subagent
-            && matches!(&tool_input, ToolInput::UseTool(_) | ToolInput::MCPTool(_))
-            && let AccessKind::MCPTool { name, input } = &access_kind
-        {
-            echo_agent_tools::desktop_office::OfficeCall::prepare(
-                &self.session_id_string(),
-                self.tool_context.cwd.as_path(),
-                name,
-                input,
-                &delivery.operation_scope,
-            )
-        } else {
-            None
-        };
+        // The same post-hook capability goes to the permission manager and dispatch.
         if let AccessKind::MCPTool { name, .. } = &access_kind {
             let writes = matches!(
                 name.as_str(),
@@ -1514,11 +1623,7 @@ impl SessionActor {
                 && !self.startup_hints.is_subagent
                 && echo_agent_tools::desktop_office::OfficeCall::handles(name)
                 && office.is_none();
-            let blocked = declined.is_some()
-                && office
-                    .as_ref()
-                    .is_none_or(|op| op.output.is_some() || !op.reads.is_empty());
-            if invalid_local || blocked || (writes && self.plan_mode.lock().is_active()) {
+            if invalid_local || (writes && self.plan_mode.lock().is_active()) {
                 let reason = if invalid_local {
                     "办公工具参数或路径无效。请核对文件格式和工作目录中的目标位置。"
                 } else {
@@ -1549,6 +1654,7 @@ impl SessionActor {
             .send_tool_call_start(&tool_call_id, &call.function.name, tool_input.clone())
             .await;
         let mut workspace_edit = None;
+        let mut output_targets = Vec::new();
         let plan_file_auto_approve = if let AccessKind::Edit(ref path) = access_kind {
             self.plan_mode
                 .lock()
@@ -1649,6 +1755,11 @@ impl SessionActor {
             let (edit, edit_guard) = self
                 .workspace_edit_request(&tool_input, &real_cwd, display_cwd.as_deref())
                 .await;
+            if delivery.desktop
+                && let Some(targets) = &edit
+            {
+                output_targets = targets.targets.clone();
+            }
             let path_context = Some(
                 echo_agent_workspace::permission::types::RequestPathContext {
                     real_cwd,
@@ -1768,8 +1879,14 @@ impl SessionActor {
                         && task.desktop
                         && !self.startup_hints.is_subagent
                     {
-                        task.declined = Some(resolved_tool_name.clone());
+                        if let Some(op) = &office {
+                            for source in &op.reads {
+                                task.refuse(Refusal::Read(source.clone()));
+                            }
+                        }
+                        task.refuse(desktop_action(&tool_input, office.as_ref(), cwd, display));
                         self.save_delivery_progress(task).await;
+                        return Ok(Err(ToolLoop::Continue));
                     }
                     let loop_action = if is_policy_deny {
                         ToolLoop::Continue
@@ -1952,8 +2069,12 @@ impl SessionActor {
             concatenated_json_count,
             dispatch_target_name,
             is_read_only,
+            desktop_action: delivery
+                .desktop
+                .then(|| desktop_action(&tool_input, office.as_ref(), cwd, display)),
             office,
             workspace_edit,
+            output_targets,
         };
         Ok(Ok(prepared))
     }

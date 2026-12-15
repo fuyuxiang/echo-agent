@@ -1565,6 +1565,21 @@ body:has([aria-modal="true"]) .global-tooltip:not(.global-tooltip--dialog) {
   background: var(--echo-border-default);
   margin: 4px 0;
 }
+.chatview__goal {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  color: var(--echo-text-medium);
+  font-size: 13px;
+}
+.chatview__goal > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chatview__goal > button { flex: none; }
+@media (max-width: 600px) {
+  .chatview__goal { flex-wrap: wrap; }
+  .chatview__goal > span { flex-basis: 100%; }
+}
+
 /* Session-scoped pause/stop banner. */
 .yield-banner {
   display: flex;
@@ -2229,13 +2244,12 @@ body:has([aria-modal="true"]) .global-tooltip:not(.global-tooltip--dialog) {
 .execution-notice__content { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-width: 0; }
 .execution-notice__copy { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; min-width: 0; padding-block: 3px; }
 .execution-notice__copy strong { font-weight: 550; }
-.execution-notice__copy p, .execution-notice__action-error { margin: 0; color: var(--echo-text-medium); }
+.execution-notice__copy p { margin: 0; color: var(--echo-text-medium); }
 .execution-notice__actions { display: flex; flex-wrap: wrap; gap: 2px; }
 .execution-notice__actions .echo-button { --button-fg: var(--echo-text-medium); padding-inline: 6px; font-weight: 400; }
 .execution-notice__actions .execution-notice__recovery { --button-fg: var(--echo-text-strong); font-weight: 550; }
 .execution-notice__recovery .echo-button__content { gap: 4px; }
 .execution-notice__recovery .echo-button__content > svg { width: 13px; height: 13px; }
-.execution-notice__action-error { flex-basis: 100%; }
 .execution-process__reasoning-body .markdown-body > :last-child {
   margin-bottom: 0;
 }

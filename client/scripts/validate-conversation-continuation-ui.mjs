@@ -109,7 +109,7 @@ try {
   await page.setViewportSize({width:1280,height:860});
   await page.goto(`${base}&state=complete&rejectContinuation=1`);
   await page.getByRole("button",{name:"任务操作",exact:true}).click();
-  await page.getByRole("menuitem",{name:"从当前进度继续",exact:true}).click();
+  await page.getByRole("menuitem",{name:"从这里新建对话",exact:true}).click();
   await page.getByRole("button",{name:"重试创建"}).waitFor();
   await page.getByRole("button",{name:"重试创建"}).click();
   await page.locator(".conversation-origin__source").waitFor();
@@ -118,7 +118,7 @@ try {
   await page.goto(`${base}&state=complete&rejectContinuation=1&delayRefresh=1`);
   await composer.fill("刷新历史时仍需保留的草稿");
   await page.getByRole("button",{name:"任务操作",exact:true}).click();
-  await page.getByRole("menuitem",{name:"从当前进度继续",exact:true}).click();
+  await page.getByRole("menuitem",{name:"从这里新建对话",exact:true}).click();
   await page.getByRole("button",{name:"刷新原对话",exact:true}).click();
   await page.getByText("正在刷新原对话…",{exact:true}).waitFor();
   assert.equal(await composer.isDisabled(),false);
@@ -129,14 +129,14 @@ try {
   assert.equal(await composer.inputValue(),"刷新历史时仍需保留的草稿");
   assert.equal(await page.locator(".msg-wrap").count(),6);
   await page.getByRole("button",{name:"任务操作",exact:true}).click();
-  await page.getByRole("menuitem",{name:"从当前进度继续",exact:true}).click();
+  await page.getByRole("menuitem",{name:"从这里新建对话",exact:true}).click();
   await page.locator(".conversation-origin__source").waitFor();
   const refreshed = await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "session_continue"));
   assert.equal(refreshed.length,2);
   assert.notEqual(refreshed[0].args.requestId,refreshed[1].args.requestId);
   await page.goto(`${base}&state=complete&delayContinuation=1`);
   await page.getByRole("button",{name:"任务操作",exact:true}).click();
-  await page.getByRole("menuitem",{name:"从当前进度继续",exact:true}).click();
+  await page.getByRole("menuitem",{name:"从这里新建对话",exact:true}).click();
   await page.getByText("正在创建新对话…",{exact:true}).waitFor();
   assert.equal(await page.getByRole("button",{name:"重新生成",exact:true}).isDisabled(),true);
   assert.equal(await composer.isDisabled(),false,"the draft remains editable while creation is pending");
@@ -145,7 +145,7 @@ try {
   await page.locator(".conversation-origin__source").waitFor();
   await page.goto(`${base}&state=running`);
   await page.getByRole("button",{name:"任务操作",exact:true}).click();
-  assert.equal(await page.getByRole("menuitem",{name:"从当前进度继续",exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole("menuitem",{name:"从这里新建对话",exact:true}).isDisabled(),true);
   assert.deepEqual(errors,[]);
   writeFileSync(join(output,"evidence.json"),JSON.stringify({geometry,errors,checks:["inclusive history cut","collapsed inheritance","source navigation","both drafts preserved","child navigation","source rename and deletion","retry request identity","stale source refresh preserves draft and allows a new target","busy guard","pending copy excludes regeneration","collapsed search has no invisible hits"]},null,2));
   console.log(`Passed conversation continuation interactions and layout; evidence: ${output}`);

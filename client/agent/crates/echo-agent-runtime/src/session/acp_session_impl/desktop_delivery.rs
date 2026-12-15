@@ -4,49 +4,257 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct DesktopDelivery {
-    /// Inferred filenames are hints for observing changes, never file grants.
-    pub paths: Vec<PathBuf>,
+    /// A plan may declare expected files. This never grants filesystem access.
+    pub expected_outputs: Vec<PathBuf>,
+    // A pending-only plan is not yet an active delivery.
+    #[serde(default)]
+    plan_only: bool,
+    // A successful workspace write can be checked against the existing output
+    // journal on resume. The mapping alone never proves that a file exists.
+    written_by: std::collections::BTreeMap<PathBuf, String>,
+    // Writes can finish before a declaration in the same turn. Keep unrelated
+    // edits out of the persistent delivery journal.
+    #[serde(skip)]
+    recent_writes: std::collections::BTreeSet<PathBuf>,
+    #[serde(skip)]
+    pub continuing: bool,
     /// Only a successful host-bound operation supplies a digest. A journal
     /// can require verification on resume, but never authorize another write.
     receipts: std::collections::BTreeMap<PathBuf, String>,
     #[serde(skip)]
     pub desktop: bool,
-    pub declined: Option<String>,
+    // Older journals stored just the tool name. Keep them conservative.
+    declined: Option<String>,
+    refusals: Vec<Refusal>,
     #[serde(skip)]
     pub verification_error: Option<String>,
     prompt_id: String,
+    pub(super) goal_id: Option<String>,
+    // Only one goal can be suspended. Ordinary turns must not inherit its
+    // permissions, refusals, or file receipts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parked_goal: Option<Box<DesktopDelivery>>,
     pub operation_scope: String,
-    pub json_shape: Option<String>,
     workspace: PathBuf,
     completed: bool,
 }
 
 impl DesktopDelivery {
-    pub(super) fn begin_turn(
-        mut self,
-        objective: &str,
-        cwd: &Path,
-        id: &str,
-        parent: Option<&str>,
-    ) -> Self {
-        if self.completed
-            || self.workspace != dunce::simplified(cwd)
-            || self.prompt_id.is_empty()
-            || parent != Some(self.prompt_id.as_str())
-        {
-            // Only a continuation explicitly bound to the preceding request
-            // can carry completed writes. A new prompt must not be blocked by
-            // a file the user edited or removed after an interruption.
-            self.receipts.clear();
-            self = self.begin(objective, cwd);
-            self.operation_scope = id.to_owned();
+    pub(super) fn begin_turn(mut self, cwd: &Path, id: &str, parent: Option<&str>) -> Self {
+        self.recent_writes.clear();
+        let workspace = dunce::simplified(cwd);
+        if self.goal_id.is_some() {
+            self.parked_goal = None;
+            let parked_goal =
+                (!self.completed && self.workspace == workspace).then(|| Box::new(self));
+            self = Self {
+                parked_goal,
+                ..Self::default()
+            };
+        }
+        let continuing = !self.completed
+            && self.workspace == workspace
+            && !self.prompt_id.is_empty()
+            && id != self.prompt_id
+            && parent == Some(self.prompt_id.as_str());
+        if !continuing {
+            self = Self {
+                parked_goal: self.parked_goal.filter(|p| p.workspace == workspace),
+                workspace: workspace.to_owned(),
+                operation_scope: id.into(),
+                ..Self::default()
+            };
         } else if self.operation_scope.is_empty() {
             self.operation_scope = self.prompt_id.clone();
         }
+        self.continuing = continuing;
         self.prompt_id = id.to_owned();
-        self.verification_error = None;
         self.desktop = true;
         self
+    }
+
+    /// Only a resolved built-in goal command supplies this runtime-owned ID.
+    pub(super) fn begin_goal(mut self, cwd: &Path, id: &str, goal_id: String) -> Self {
+        if let Some(saved) = self.parked_goal.take() {
+            self = *saved;
+        }
+        let parent =
+            (self.goal_id.take().as_ref() == Some(&goal_id)).then(|| self.prompt_id.clone());
+        let mut next = self.begin_turn(cwd, id, parent.as_deref());
+        next.goal_id = Some(goal_id);
+        next
+    }
+
+    pub(super) fn retain_goal(&mut self, current: Option<&str>) {
+        if self
+            .parked_goal
+            .as_ref()
+            .is_some_and(|p| p.goal_id.as_deref() != current)
+        {
+            self.parked_goal = None;
+        }
+    }
+
+    pub(super) fn has_refusal(&self) -> bool {
+        self.declined.is_some() || !self.refusals.is_empty()
+    }
+
+    pub(super) fn refuse(&mut self, action: Refusal) {
+        if let Refusal::Reads(paths) = action {
+            for path in paths {
+                self.refuse(Refusal::Read(path));
+            }
+            return;
+        }
+        if !self.refusals.contains(&action) {
+            self.refusals.push(action);
+        }
+    }
+
+    pub(super) fn blocks_read(&self, path: &Path) -> bool {
+        self.declined.as_deref() == Some("read_file")
+            || self
+                .refusals
+                .iter()
+                .any(|r| matches!(r, Refusal::Read(p) if overlaps(p,path)))
+    }
+
+    /// Recheck at dispatch even for deferred calls and rewritten inputs.
+    /// Unknown effects cannot be proven independent of a refused operation.
+    pub(super) fn blocks(&self, action: &Refusal) -> bool {
+        if !self.has_refusal() {
+            return false;
+        }
+        match action {
+            Refusal::Read(p) => self.blocks_read(p),
+            Refusal::Reads(paths) => paths.iter().any(|p| self.blocks_read(p)),
+            Refusal::Write(paths) => {
+                self.declined.is_some()
+                    || paths.is_empty()
+                    || self.refusals.iter().any(|r| match r {
+                        Refusal::Write(denied) | Refusal::Reads(denied) => {
+                            paths.iter().any(|p| denied.iter().any(|d| overlaps(p, d)))
+                        }
+                        Refusal::Read(d) => paths.iter().any(|p| overlaps(p, d)),
+                        Refusal::Unknown => true,
+                        Refusal::Local(_) | Refusal::Web => false,
+                    })
+            }
+            Refusal::Local(name) => {
+                self.declined.as_ref() == Some(name) || self.refusals.contains(action)
+            }
+            Refusal::Web => {
+                self.declined.is_some()
+                    || self
+                        .refusals
+                        .iter()
+                        .any(|r| matches!(r, Refusal::Web | Refusal::Unknown))
+            }
+            Refusal::Unknown => true,
+        }
+    }
+
+    pub(super) fn declare_outputs(&mut self, names: &[String]) -> Result<(), &'static str> {
+        if names.len() > 20 {
+            return Err("交付清单最多支持 20 个文件");
+        }
+        let mut paths = Vec::new();
+        for raw in names {
+            let rel = Path::new(raw);
+            if raw.is_empty() || raw.len() > 1024 || raw.contains(['*','?','[',']'])
+                || raw.chars().any(char::is_control)
+                || rel.components().any(|c| !matches!(c, Component::Normal(s) if !s.to_string_lossy().starts_with(['.','~']))) {
+                return Err("交付清单须使用工作区内的相对文件路径");
+            }
+            let path = self.workspace.join(rel);
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        self.plan_only = false;
+        self.written_by
+            .retain(|p, _| paths.contains(p) || self.receipts.contains_key(p));
+        for p in &paths {
+            if self.recent_writes.contains(p) {
+                self.written_by.insert(p.clone(), self.prompt_id.clone());
+            }
+        }
+        self.expected_outputs = paths;
+        Ok(())
+    }
+
+    pub(super) fn update_plan(
+        &mut self,
+        args: &serde_json::Value,
+        started: bool,
+    ) -> Result<(), &'static str> {
+        if !args["expectedOutputs"].is_null() {
+            let names = serde_json::from_value::<Vec<String>>(args["expectedOutputs"].clone())
+                .map_err(|_| "交付清单必须是相对路径数组")?;
+            self.declare_outputs(&names)?;
+        }
+        self.plan_only = !started;
+        Ok(())
+    }
+
+    pub(super) fn record_write(&mut self, path: &Path) {
+        if path.starts_with(&self.workspace) {
+            self.recent_writes.insert(path.to_owned());
+        }
+        if self.receipts.contains_key(path) || self.expected_outputs.iter().any(|p| p == path) {
+            self.written_by
+                .insert(path.to_path_buf(), self.prompt_id.clone());
+        }
+    }
+
+    pub(super) fn publish_outputs(
+        &self,
+        observation: echo_agent_tools::desktop_outputs::Observation,
+        folder: &Path,
+    ) -> std::io::Result<Vec<PathBuf>> {
+        use echo_agent_tools::desktop_outputs;
+        let current = self
+            .written_by
+            .iter()
+            .filter(|(path, id)| **id == self.prompt_id && !self.blocks_read(path))
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>();
+        let mut verified = observation.publish_written(folder, &self.prompt_id, &current)?;
+        if self.continuing && !self.written_by.is_empty() {
+            for row in desktop_outputs::list(folder, &self.workspace)? {
+                if !row.removed
+                    && row.prompt_id != self.prompt_id
+                    && self.written_by.get(&row.path) == Some(&row.prompt_id)
+                    && self.expected_outputs.contains(&row.path)
+                    && !self.blocks_read(&row.path)
+                    && desktop_outputs::readable(&row.path)
+                {
+                    verified.push(row.path);
+                }
+            }
+        }
+        Ok(verified)
+    }
+
+    pub(super) fn unverified(&self, verified: &[PathBuf]) -> Vec<String> {
+        if self.plan_only
+            && !self
+                .expected_outputs
+                .iter()
+                .any(|p| self.written_by.contains_key(p) || verified.contains(p))
+        {
+            return Vec::new();
+        }
+        self.expected_outputs
+            .iter()
+            .filter(|p| !self.receipts.contains_key(*p) && !verified.contains(p))
+            .map(|p| {
+                p.strip_prefix(&self.workspace)
+                    .unwrap_or(p)
+                    .display()
+                    .to_string()
+            })
+            .collect()
     }
 
     pub(super) fn record_receipt(&mut self, path: &Path, result: &str) -> Result<(), &'static str> {
@@ -63,6 +271,7 @@ impl DesktopDelivery {
         }
         self.receipts
             .insert(path.into(), digest.to_ascii_lowercase());
+        self.record_write(path);
         Ok(())
     }
 
@@ -70,99 +279,8 @@ impl DesktopDelivery {
         !self.receipts.is_empty()
     }
 
-    /// An ordinary follow-up updates an unfinished task rather than erasing it.
-    /// Explicit replacement outputs replace the old list; completed tasks expire.
-    pub(super) fn begin(mut self, objective: &str, cwd: &Path) -> Self {
-        let cwd = dunce::simplified(cwd);
-        let instructions = instruction_text(objective).to_lowercase();
-        let clauses: Vec<_> = instructions
-            .split(['\n', '。', '；', ';', '，', ','])
-            .map(str::trim)
-            .collect();
-        let reset = clauses.iter().any(|clause| {
-            [
-                "取消之前的任务",
-                "取消原任务",
-                "开始新任务",
-                "新任务：",
-                "新任务:",
-                "cancel the previous task",
-                "start a new task",
-                "new task:",
-            ]
-            .iter()
-            .any(|prefix| clause.starts_with(prefix))
-        });
-        if self.completed || self.workspace != cwd || reset {
-            self = Self::default();
-        }
-        self.workspace = cwd.to_path_buf();
-        self.desktop = true;
-        self.declined = None;
-        self.completed = false;
-        let paths = requested_paths(objective, cwd);
-        if !paths.is_empty() {
-            let append = clauses.iter().any(|clause| {
-                ["再交付", "同时交付", "另外交付", "追加交付", "also deliver"]
-                    .iter()
-                    .any(|prefix| clause.starts_with(prefix))
-            });
-            if !append {
-                self.receipts.clear();
-            }
-            if append {
-                for path in paths {
-                    if !self.paths.contains(&path) {
-                        self.paths.push(path);
-                    }
-                }
-            } else {
-                self.paths = paths;
-            }
-        } else if clauses.iter().any(|clause| {
-            [
-                "取消文件交付",
-                "不再需要交付文件",
-                "不再生成文件",
-                "不用生成文件",
-                "不要生成文件",
-                "无需生成文件",
-                "do not create files",
-                "don't create files",
-                "no files needed",
-            ]
-            .iter()
-            .any(|prefix| clause.starts_with(prefix))
-        }) {
-            self.paths.clear();
-            self.receipts.clear();
-        }
-        if let Some(shape) = requested_json(objective) {
-            self.json_shape = Some(shape);
-        } else if clauses.iter().any(|clause| {
-            [
-                "不再要求json",
-                "不用json",
-                "不要json",
-                "改用自然语言",
-                "改为自然语言",
-                "无需json",
-                "do not use json",
-                "don't use json",
-                "no json needed",
-                "use plain text instead",
-            ]
-            .iter()
-            .any(|prefix| clause.starts_with(prefix))
-        }) {
-            self.json_shape = None;
-        }
-        self
-    }
-
     pub(super) fn complete(&mut self) {
         self.completed = true;
-        self.json_shape = None;
     }
 
     pub(super) fn load(folder: &Path) -> Result<Self, String> {
@@ -194,152 +312,43 @@ impl DesktopDelivery {
     }
 }
 
-// Pasted examples and quoted source material must not become host-enforced
-// delivery requirements. Only inspect the user's ordinary instruction lines.
-fn instruction_text(objective: &str) -> String {
-    let mut fence: Option<char> = None;
-    objective
-        .lines()
-        .filter_map(|line| {
-            let trimmed = line.trim_start();
-            let marker = if trimmed.starts_with("```") {
-                Some('`')
-            } else if trimmed.starts_with("~~~") {
-                Some('~')
-            } else {
-                None
-            };
-            if let Some(marker) = marker {
-                if fence == Some(marker) {
-                    fence = None;
-                } else if fence.is_none() {
-                    fence = Some(marker);
-                }
-                return None;
-            }
-            (fence.is_none() && !trimmed.starts_with('>')).then_some(line)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) enum Refusal {
+    Read(PathBuf),
+    Reads(Vec<PathBuf>),
+    Write(Vec<PathBuf>),
+    Local(String),
+    Web,
+    Unknown,
 }
 
-pub(super) fn requested_json(objective: &str) -> Option<String> {
-    static JSON: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let pattern = JSON.get_or_init(|| regex::Regex::new(
-        r"(?i)^\s*(?:请|必须)?(?:仅|只)(?:输出|返回)(?:一个)?\s*JSON\s*(数组|对象)?|^\s*(?:please\s+)?(?:output|return)\s+only\s+(?:a\s+)?JSON\s*(array|object)?"
-    ).expect("fixed strict JSON expression"));
-    let instructions = instruction_text(objective);
-    for clause in instructions.split(['\n', '。', '；', ';', '，']) {
-        if let Some(capture) = pattern.captures(clause) {
-            let suffix = &clause[capture.get(0).expect("matched JSON clause").end()..];
-            if ["文件", "格式的文件", "file"]
-                .iter()
-                .any(|word| suffix.trim_start().to_lowercase().starts_with(word))
-            {
-                continue;
-            }
-            let shape = capture
-                .get(1)
-                .or_else(|| capture.get(2))
-                .map(|m| m.as_str().to_lowercase())
-                .unwrap_or_default();
-            return Some(
-                match shape.as_str() {
-                    "数组" | "array" => "array",
-                    "对象" | "object" => "object",
-                    _ => "value",
-                }
-                .into(),
-            );
+fn overlaps(a: &Path, b: &Path) -> bool {
+    // Compare the normalized destination, including through symlinked parents
+    // for files that have not been created yet. Unknown paths fail closed.
+    let normalize = |p: &Path| {
+        let ancestor = p.ancestors().find(|a| a.exists())?;
+        let canonical = dunce::canonicalize(ancestor).ok()?;
+        let rest = p.strip_prefix(ancestor).ok()?;
+        // Joining an empty suffix adds a trailing separator. On a regular file
+        // that makes metadata() fail, losing its device/inode identity.
+        if rest.as_os_str().is_empty() {
+            return Some(canonical);
+        }
+        rest.components()
+            .all(|c| matches!(c, Component::Normal(_)))
+            .then(|| canonical.join(rest))
+    };
+    let (Some(a), Some(b)) = (normalize(a), normalize(b)) else {
+        return true;
+    };
+    #[cfg(unix)]
+    if let (Ok(left), Ok(right)) = (a.metadata(), b.metadata()) {
+        use std::os::unix::fs::MetadataExt;
+        if left.dev() == right.dev() && left.ino() == right.ino() {
+            return true;
         }
     }
-    None
-}
-
-pub(super) fn valid_json(text: &str, shape: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| match shape {
-        "array" => v.is_array(),
-        "object" => v.is_object(),
-        _ => true,
-    })
-}
-
-/// Hints for the output panel in shared workspaces. Only scan a file list
-/// immediately following an export instruction, never later source references.
-/// These hints never enter permissions, completion gates or tool selection.
-pub(super) fn requested_paths(objective: &str, cwd: &Path) -> Vec<PathBuf> {
-    use std::sync::LazyLock;
-    static ACTION: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(
-        r"(?ix)^\s*(?:[-*]\s*|[0-9]+[.)、]\s*)?(?:请|最终|必须|最后|完成后|并且|同时|另外|追加|然后|并|且|再|please\s+|also\s+)?\s*
-        (?:(?:在|到)?(?:当前|本次|本)?(?:工作目录|工作区|任务目录|目录)(?:下|中|内)?\s*)?
-        (?:交付|生成(?:文件)?|另存为?|输出(?:文件)?|保存为|导出为?|deliver\s+|save\s+as\s+|create\s+file\s+)\s*[:：]?\s*"
-    ).unwrap()
-    });
-    static SAVE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"^\s*(?:请)?将(?:可编辑的)?(《[^《》]+》)保存到当前(?:工作目录|工作区)")
-            .unwrap()
-    });
-    static FILE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(
-            r#"(?ix)^(?:《([^《》]+)》|“([^“”]+)”|"([^"]+)"|'([^']+)'|\x60([^\x60]+)\x60|
-        ([^\s"'《》“”\x60，,、；;。]+?\.(?:docx|xlsx|pptx|pdf|csv|tsv|json|txt|md|html|png|zip)))"#,
-        )
-        .unwrap()
-    });
-    static JOIN: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^\s*(?:[,，、&]|和|以及|与|及|\band\b)\s*").unwrap()
-    });
-    let cwd = dunce::simplified(cwd);
-    let mut paths = Vec::new();
-    let instructions = instruction_text(objective);
-    for clause in instructions.split(['\n', '。', '；', ';']) {
-        let mut rest = if let Some(action) = ACTION.find(clause) {
-            &clause[action.end()..]
-        } else if let Some(name) = SAVE.captures(clause).and_then(|c| c.get(1)) {
-            name.as_str()
-        } else {
-            continue;
-        };
-        while let Some(file) = FILE.captures(rest) {
-            let Some(name) = file.iter().skip(1).flatten().next() else {
-                break;
-            };
-            let raw = name.as_str();
-            rest = &rest[file.get(0).unwrap().end()..];
-            let join = JOIN.find(rest);
-            if file.get(6).is_some()
-                && join.is_none()
-                && rest.starts_with(|c: char| !c.is_whitespace())
-            {
-                break;
-            }
-            let path = cwd.join(dunce::simplified(Path::new(raw)));
-            let Ok(rel) = path.strip_prefix(cwd) else {
-                break;
-            };
-            let extension = path
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if raw.len() > 4096 || raw.contains(['*','?','[',']']) || raw.chars().any(char::is_control)
-                || rel.components().any(|c| !matches!(c, Component::Normal(s) if !s.to_string_lossy().starts_with(['.','~'])))
-                || !matches!(extension.as_str(), "docx"|"xlsx"|"pptx"|"pdf"|"csv"|"tsv"|"json"|"txt"|"md"|"html"|"png"|"zip")
-            {
-                break;
-            }
-            if !paths.contains(&path) {
-                paths.push(path);
-            }
-            if paths.len() == 20 {
-                return paths;
-            }
-            let Some(separator) = join else { break };
-            rest = &rest[separator.end()..];
-        }
-    }
-    paths
+    a.starts_with(&b) || b.starts_with(&a)
 }
 
 /// Verify only actual host receipts. Other files are checked by Observation
@@ -357,6 +366,10 @@ pub(super) async fn missing_outputs(delivery: &DesktopDelivery, cwd: &Path) -> V
     };
     let mut missing = Vec::new();
     for (path, expected) in &delivery.receipts {
+        if delivery.blocks_read(path) {
+            missing.push(path.to_string_lossy().into_owned());
+            continue;
+        }
         let checked = async {
             let canonical = tokio::fs::canonicalize(path).await.ok()?;
             if !canonical.starts_with(&root)
@@ -408,20 +421,6 @@ pub(super) fn memory_tool(name: &str) -> bool {
     )
 }
 
-/// The user declined one action. Limit subsequent calls to local reading and
-/// arithmetic, never let a tool alias retry the rejected side effect.
-pub(super) fn safe_after_rejection(name: &str, denied: &str) -> bool {
-    name != denied
-        && matches!(
-            name,
-            "read_file"
-                | "list_directory"
-                | "office_calculate"
-                | "echoagent-office__office_calculate"
-                | "search_tool"
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,121 +437,203 @@ mod tests {
         super::missing_outputs(&delivery, cwd).await
     }
 
-    #[tokio::test]
-    async fn old_file_does_not_count_as_a_new_delivery_after_recovery() {
-        use echo_agent_tools::desktop_outputs::{Observation, list};
-        let root = tempfile::tempdir().unwrap();
-        let out = root.path().join("总结.txt");
-        std::fs::write(&out, "旧版").unwrap();
-        let task = DesktopDelivery::default().begin("请生成总结.txt", root.path());
-        task.save(root.path()).unwrap();
-        let resumed = DesktopDelivery::load(root.path())
-            .unwrap()
-            .begin("请继续", root.path());
-        let observe = || Observation::begin(root.path(), &resumed.paths).unwrap();
-        observe().publish(root.path(), "initial").unwrap();
-        assert!(list(root.path(), root.path()).unwrap().is_empty());
-        let before = observe();
-        std::fs::write(&out, "已经修订").unwrap();
-        before.publish(root.path(), "revision").unwrap();
-        assert_eq!(
-            list(root.path(), root.path()).unwrap()[0].prompt_id,
-            "revision"
-        );
-    }
-
     #[test]
-    fn accepts_desktop_save_instructions_without_promoting_inputs() {
-        let root = Path::new("/project");
-        for (task, name) in [
-            (
-                "对比《原文.docx》。请在当前工作目录生成项目报告.docx，给出入口。",
-                "项目报告.docx",
-            ),
-            (
-                "在当前工作目录另存《交接修订.docx》，给出入口。",
-                "交接修订.docx",
-            ),
-            ("另存《交接终稿.docx》并给出入口。", "交接终稿.docx"),
-            (
-                "将可编辑的《退换SOP.docx》保存到当前工作目录，给出打开入口。",
-                "退换SOP.docx",
-            ),
-        ] {
-            assert_eq!(requested_paths(task, root), vec![root.join(name)]);
-        }
-        assert_eq!(
-            requested_paths("生成《成本与收入.xlsx》和《方案.docx》", root),
-            vec![root.join("成本与收入.xlsx"), root.join("方案.docx")]
-        );
-        assert_eq!(
-            requested_paths("生成《a.docx和b.xlsx》", root),
-            vec![root.join("a.docx和b.xlsx")]
-        );
-        for task in [
-            "不要生成报告.docx",
-            "分析《名单.xlsx》",
-            "另存为《../资料.txt》",
-            "如果另存，生成报告.docx",
-            "请解释如何生成报告.docx",
-        ] {
-            assert!(requested_paths(task, root).is_empty(), "{task}");
-        }
-    }
-
-    #[test]
-    fn ordinary_prose_has_no_runtime_decisions() {
-        for query in [
-            "解释内存缓冲区",
-            "关于增长的文案，100字内",
-            "两组工时缺口分别为 2 和 5 小时",
-            "Draft a customer email about the budget",
-        ] {
-            let task = DesktopDelivery::default().begin(query, Path::new("/work"));
-            assert!(task.paths.is_empty() && task.json_shape.is_none() && !task.has_receipts());
-        }
-    }
-
-    #[test]
-    fn filenames_do_not_require_execution_and_refusal_survives_resume() {
+    fn only_a_bound_unfinished_turn_can_reuse_state() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
-        let mut d = DesktopDelivery::default().begin_turn(
-            "生成报告.docx和成本与收入.xlsx，先给出方案，等我确认。",
-            &root,
-            "a",
-            None,
-        );
-        assert_eq!(
-            d.paths,
-            vec![root.join("报告.docx"), root.join("成本与收入.xlsx")]
-        );
-        assert!(!d.has_receipts());
-        d.declined = Some("bash".into());
-        d.save(&root).unwrap();
-        let resumed =
-            DesktopDelivery::load(&root)
-                .unwrap()
-                .begin_turn("继续", &root, "b", Some("a"));
-        assert_eq!(resumed.declined.as_deref(), Some("bash"));
-        assert!(resumed.desktop);
+        let root = dir.path();
+        let mut d = DesktopDelivery::default().begin_turn(root, "a", None);
+        d.declare_outputs(&["summary.txt".into(), "report.xlsx".into()])
+            .unwrap();
+        d.refuse(Refusal::Unknown);
+        d.save(root).unwrap();
+        let prev = DesktopDelivery::load(root).unwrap();
+        let resumed = prev.clone().begin_turn(root, "b", Some("a"));
+        assert!(resumed.continuing && resumed.has_refusal());
         assert_eq!(resumed.operation_scope, "a");
-        for name in [
-            "bash",
-            "write_file",
-            "echoagent-office__office_revise_docx",
-            "echoagent-office__office_create",
-        ] {
-            assert!(!safe_after_rejection(name, "bash"));
-        }
-        assert!(safe_after_rejection("read_file", "bash"));
-        assert!(!safe_after_rejection("read_file", "read_file"));
-        assert!(
-            resumed
-                .begin_turn("开始新任务", &root, "c", None)
-                .declined
-                .is_none()
+        assert_eq!(
+            resumed.unverified(&[root.join("summary.txt")]),
+            vec!["report.xlsx"]
         );
+        let mut completed = prev.clone();
+        completed.complete();
+        for fresh in [
+            prev.clone().begin_turn(root, "b", None),
+            prev.clone().begin_turn(root, "b", Some("stale")),
+            prev.begin_turn(&root.join("other"), "b", Some("a")),
+            completed.begin_turn(root, "b", Some("a")),
+        ] {
+            assert!(!fresh.continuing && !fresh.has_refusal());
+            assert!(fresh.expected_outputs.is_empty());
+            assert_eq!(fresh.operation_scope, "b");
+        }
+    }
+
+    #[test]
+    fn goal_resume_reuses_only_its_own_unfinished_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut d = DesktopDelivery::default().begin_goal(root, "a", "goal-1".into());
+        d.refuse(Refusal::Read(root.join("data")));
+        d.save(root).unwrap();
+        let d = DesktopDelivery::load(root).unwrap();
+        assert!(d
+            .clone()
+            .begin_goal(root, "b", "goal-1".into())
+            .has_refusal());
+        assert!(!d
+            .clone()
+            .begin_goal(root, "b", "goal-2".into())
+            .has_refusal());
+        let mut d = d;
+        d.declare_outputs(&["report.txt".into()]).unwrap();
+        let mut other = d.begin_turn(root, "b", Some("a"));
+        assert!(!other.has_refusal() && other.expected_outputs.is_empty());
+        other.complete();
+        other.begin_turn(root, "c", None).save(root).unwrap();
+        let restored = DesktopDelivery::load(root).unwrap();
+        let resumed = restored.clone().begin_goal(root, "d", "goal-1".into());
+        assert!(resumed.has_refusal() && resumed.continuing);
+        assert_eq!(resumed.operation_scope, "a");
+        assert_eq!(resumed.expected_outputs, [root.join("report.txt")]);
+        assert!(!restored.begin_goal(root, "d", "other".into()).has_refusal());
+    }
+
+    #[test]
+    fn only_unchanged_outputs_from_this_task_survive_a_pause() {
+        use echo_agent_tools::desktop_outputs::Observation;
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let path = root.join("verified.txt");
+        let mut d = DesktopDelivery::default().begin_turn(&root, "a", None);
+        d.declare_outputs(&["verified.txt".into(), "pending.txt".into()])
+            .unwrap();
+        let observe = || Observation::begin(&root, &[]).unwrap();
+        let before = observe();
+        std::fs::write(&path, "hello").unwrap();
+        d.record_write(&path);
+        assert_eq!(
+            d.publish_outputs(before, &root).unwrap(),
+            vec![path.clone()]
+        );
+        d.save(&root).unwrap();
+        let resumed = DesktopDelivery::load(&root)
+            .unwrap()
+            .begin_turn(&root, "b", Some("a"));
+        let verified = resumed.publish_outputs(observe(), &root).unwrap();
+        assert_eq!(resumed.unverified(&verified), vec!["pending.txt"]);
+        std::fs::write(path, "edited elsewhere").unwrap();
+        assert!(resumed
+            .publish_outputs(observe(), &root)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn legacy_inferred_requirements_are_never_restored() {
+        let d: DesktopDelivery = serde_json::from_value(serde_json::json!({
+            "json_shape":"array", "paths":["unrequested.docx"], "declined":"read_file"
+        }))
+        .unwrap();
+        assert!(d.expected_outputs.is_empty());
+        assert!(d.blocks_read(Path::new("file")));
+        let serialized = serde_json::to_value(d).unwrap();
+        assert!(serialized.get("paths").is_none() && serialized.get("json_shape").is_none());
+    }
+
+    #[test]
+    fn pending_plans_require_progress_or_matching_writes_before_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut task = DesktopDelivery::default().begin_turn(root, "first", None);
+        let pending = serde_json::json!({"todos":[{"id":"a","status":"pending"}], "expectedOutputs":["a.txt", "b.txt"]});
+        task.update_plan(&pending, false).unwrap();
+        task.record_write(&root.join("unrelated.txt"));
+        assert!(!serde_json::to_string(&task)
+            .unwrap()
+            .contains("unrelated.txt"));
+        assert!(task.unverified(&[]).is_empty());
+        let mut started = task.clone();
+        started
+            .update_plan(
+                &serde_json::json!({"todos":[{"id":"a","status":"completed"}]}),
+                true,
+            )
+            .unwrap();
+        assert_eq!(started.unverified(&[]), ["a.txt", "b.txt"]);
+        started.update_plan(&pending, true).unwrap();
+        assert_eq!(started.unverified(&[]), ["a.txt", "b.txt"]);
+        task.declare_outputs(&[]).unwrap();
+        task.record_write(&root.join("a.txt"));
+        task.update_plan(&pending, false).unwrap();
+        assert_eq!(task.unverified(&[root.join("a.txt")]), ["b.txt"]);
+    }
+
+    #[test]
+    fn declared_list_is_replaceable_and_never_counts_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("old.txt"), "old").unwrap();
+        let mut d = DesktopDelivery::default().begin_turn(root, "a", None);
+        d.declare_outputs(&["old.txt".into(), "nested/new.txt".into()])
+            .unwrap();
+        assert_eq!(d.unverified(&[]), vec!["old.txt", "nested/new.txt"]);
+        for raw in ["", "../outside", "/tmp/a", "out/*", ".secret"] {
+            assert!(d.declare_outputs(&[raw.into()]).is_err());
+        }
+        assert_eq!(d.expected_outputs.len(), 2);
+        d.declare_outputs(&[]).unwrap();
+        assert!(d.unverified(&[]).is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn refusal_covers_aliases_and_new_files_under_symlinked_parents() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("actual")).unwrap();
+        std::fs::write(root.join("actual/data"), "abc").unwrap();
+        std::fs::hard_link(root.join("actual/data"), root.join("copy")).unwrap();
+        std::os::unix::fs::symlink(root.join("actual"), root.join("alias")).unwrap();
+        let mut d = DesktopDelivery::default().begin_turn(root, "a", None);
+        d.refuse(Refusal::Read(root.join("actual/data")));
+        d.refuse(Refusal::Write(vec![root.join("actual/new")]));
+        assert!(d.blocks_read(&root.join("copy")));
+        assert!(d.blocks_read(&root.join("alias/data")));
+        assert!(d.blocks(&Refusal::Write(vec![root.join("alias/new")])));
+    }
+
+    #[test]
+    fn refusals_block_equivalent_targets_and_unknown_effects_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("nested")).unwrap();
+        let mut d = DesktopDelivery::default().begin_turn(root, "a", None);
+        d.refuse(Refusal::Write(vec![root.join("a")]));
+        assert!(d.blocks(&Refusal::Write(vec![root.join("nested/../a")])));
+        assert!(!d.blocks(&Refusal::Read(root.join("a"))));
+        assert!(!d.blocks(&Refusal::Write(vec![root.join("b")])));
+        assert!(d.blocks(&Refusal::Unknown));
+        d.refuse(Refusal::Read(root.join("nested")));
+        assert!(d.blocks_read(&root.join("nested/secret.txt")));
+        assert!(!d.blocks_read(&root.join("other.txt")));
+        assert!(!d.blocks(&Refusal::Local("office_calculate".into())));
+        assert!(!d.blocks(&Refusal::Web));
+        d.refuse(Refusal::Reads(vec![
+            root.join("docs/one"),
+            root.join("docs/two"),
+        ]));
+        assert!(d.blocks_read(&root.join("docs/two")));
+        assert!(d.blocks(&Refusal::Reads(vec![
+            root.join("docs/one"),
+            root.join("unrelated")
+        ])));
+        assert!(!d.blocks(&Refusal::Write(vec![root.join("independent")])));
+        assert!(!d.blocks(&Refusal::Web));
+        d.refuse(Refusal::Web);
+        assert!(d.blocks(&Refusal::Web));
+        assert!(!d.blocks(&Refusal::Write(vec![root.join("b")])));
+        d.refuse(Refusal::Unknown);
+        assert!(d.blocks(&Refusal::Write(vec![root.join("b")])));
     }
 
     #[tokio::test]
@@ -560,8 +641,9 @@ mod tests {
         use sha2::{Digest, Sha256};
         let dir = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
-        let mut d = DesktopDelivery::default().begin_turn("请整理资料", &root, "a", None);
-        d.paths.push(root.join("future.txt"));
+        let mut d = DesktopDelivery::default().begin_turn(&root, "a", None);
+        d.declare_outputs(&["future.txt".into(), "summary.txt".into()])
+            .unwrap();
         for name in ["original.txt", "summary.txt"] {
             let path = root.join(name);
             std::fs::write(&path, name).unwrap();
@@ -574,10 +656,11 @@ mod tests {
         d.save(&root).unwrap();
         let d = DesktopDelivery::load(&root)
             .unwrap()
-            .begin_turn("继续", &root, "b", Some("a"));
+            .begin_turn(&root, "b", Some("a"));
         assert!(super::missing_outputs(&d, &root).await.is_empty());
+        assert_eq!(d.unverified(&[]), vec!["future.txt"]);
         std::fs::write(root.join("summary.txt"), "changed.txt").unwrap();
-        let next = d.clone().begin_turn("请解释文中的定义", &root, "c", None);
+        let next = d.clone().begin_turn(&root, "c", None);
         assert!(!next.has_receipts());
         assert_eq!(next.operation_scope, "c");
         assert_eq!(
@@ -587,160 +670,16 @@ mod tests {
     }
 
     #[test]
-    fn extracts_only_explicit_delivery_paths() {
-        let cwd = Path::new("/task");
-        assert_eq!(
-            requested_paths(
-                "阅读 input/a.csv。交付 output/analysis.xlsx 和 output/report.docx。",
-                cwd
-            ),
-            vec![
-                cwd.join("output/analysis.xlsx"),
-                cwd.join("output/report.docx")
-            ]
-        );
-        for prompt in [
-            "请解释 output/example.xlsx",
-            "示例：交付 output/example.xlsx",
-            "不要交付 output/a.xlsx",
-            "交付 output/../../other/a.xlsx",
-            "交付 \"/other/private.xlsx\"",
-            "交付 output/report.xlsx.tmp",
-            "```text\n交付 output/example.xlsx\n```",
-            "> 交付 output/source.xlsx",
-            "如果交付 output/report.xlsx，需要什么条件？",
-            "请解释脚本如何交付 output/report.xlsx",
-        ] {
-            assert!(requested_paths(prompt, cwd).is_empty(), "{prompt}");
-        }
-        assert_eq!(
-            requested_paths("Save as \"outputs/quarter report.xlsx\"", cwd),
-            vec![cwd.join("outputs/quarter report.xlsx")]
-        );
-        for prompt in [
-            "保存为 output/report.xlsx，参考 output/template.xlsx",
-            "保存为 output/report.xlsx，输入来自 \"input/*.csv\"",
-            "Save as output/report.xlsx using \"input/source.csv\"",
-            "交付 output/report.xlsx 和 output/summary.docx，数据来源 output/source.csv",
-        ] {
-            let expected = if prompt.contains("summary.docx") {
-                vec![
-                    cwd.join("output/report.xlsx"),
-                    cwd.join("output/summary.docx"),
-                ]
-            } else {
-                vec![cwd.join("output/report.xlsx")]
-            };
-            assert_eq!(requested_paths(prompt, cwd), expected, "{prompt}");
-        }
-        assert_eq!(
-            requested_paths("交付 output/a.xlsx、output/b.docx 以及 output/c.pdf", cwd),
-            vec![
-                cwd.join("output/a.xlsx"),
-                cwd.join("output/b.docx"),
-                cwd.join("output/c.pdf")
-            ]
-        );
-        assert!(requested_paths("交付所需文件，参考 output/template.xlsx", cwd).is_empty());
-        assert!(requested_paths("交付 \"output/*.xlsx\"", cwd).is_empty());
-    }
-
-    #[test]
-    fn continuation_and_restart_preserve_unfinished_requirements() {
-        let folder = tempfile::tempdir().unwrap();
-        let cwd = folder.path();
-        let delivery =
-            DesktopDelivery::default().begin("交付 output/report.xlsx。仅输出JSON对象。", cwd);
-        delivery.save(folder.path()).unwrap();
-        let restarted = DesktopDelivery::load(folder.path())
-            .unwrap()
-            .begin("请继续。", cwd);
-        assert_eq!(restarted.paths, vec![cwd.join("output/report.xlsx")]);
-        assert_eq!(restarted.json_shape.as_deref(), Some("object"));
-        let steered = restarted.begin("保留已有成果，把第四列改为百分比。", cwd);
-        assert_eq!(steered.paths, delivery.paths);
-        assert_eq!(steered.json_shape, delivery.json_shape);
-        let expanded = steered.clone().begin("另外交付 output/summary.docx", cwd);
-        assert_eq!(
-            expanded.paths,
-            vec![
-                cwd.join("output/report.xlsx"),
-                cwd.join("output/summary.docx")
-            ]
-        );
-        let changed = steered.begin("保存为 output/revised.xlsx。只返回JSON数组", cwd);
-        assert_eq!(changed.paths, vec![cwd.join("output/revised.xlsx")]);
-        assert_eq!(changed.json_shape.as_deref(), Some("array"));
-        let mut completed = changed;
-        completed.complete();
-        completed.save(folder.path()).unwrap();
-        let next = DesktopDelivery::load(folder.path())
-            .unwrap()
-            .begin("请介绍项目", cwd);
-        assert!(next.paths.is_empty());
-        assert!(next.json_shape.is_none());
-    }
-
-    #[test]
-    fn explicit_cancellation_and_new_workspace_release_old_requirements() {
-        let cwd = Path::new("/task");
-        let original =
-            DesktopDelivery::default().begin("交付 output/report.xlsx。仅输出JSON对象", cwd);
-        let text_only = original
-            .clone()
-            .begin("不用生成文件，改用自然语言说明结果", cwd);
-        assert!(text_only.paths.is_empty());
-        assert!(text_only.json_shape.is_none());
-        assert_eq!(
-            original.clone().begin("不要JSON，说明结果", cwd).paths,
-            original.paths
-        );
-        assert_eq!(
-            original.clone().begin("不再生成文件", cwd).json_shape,
-            original.json_shape
-        );
-        let new_task = original.clone().begin("新任务：解释代码", cwd);
-        assert!(new_task.paths.is_empty());
-        assert!(new_task.json_shape.is_none());
-        let elsewhere = original.clone().begin("请继续", Path::new("/other"));
-        assert!(elsewhere.paths.is_empty());
-        assert!(elsewhere.json_shape.is_none());
-        let quoted = original.begin("> 不用生成文件，改用自然语言说明结果", cwd);
-        assert_eq!(quoted.paths, vec![cwd.join("output/report.xlsx")]);
-        assert_eq!(quoted.json_shape.as_deref(), Some("object"));
-    }
-
-    #[test]
     fn corrupt_delivery_journal_is_reported_and_preserved() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("desktop-delivery.json");
-        assert!(
-            DesktopDelivery::load(folder.path())
-                .unwrap()
-                .paths
-                .is_empty()
-        );
+        assert!(DesktopDelivery::load(folder.path())
+            .unwrap()
+            .expected_outputs
+            .is_empty());
         std::fs::write(&path, b"broken").unwrap();
         assert!(DesktopDelivery::load(folder.path()).is_err());
         assert_eq!(std::fs::read(path).unwrap(), b"broken");
-    }
-    #[test]
-    fn strict_json_checks_final_text_without_stripping_explanations() {
-        assert_eq!(
-            requested_json("提取字段，仅输出一个JSON数组。").as_deref(),
-            Some("array")
-        );
-        assert_eq!(
-            requested_json("Return only a JSON object").as_deref(),
-            Some("object")
-        );
-        assert!(requested_json("解释“仅输出JSON”是什么意思").is_none());
-        assert!(requested_json("```\n仅输出JSON数组\n```\n解释这个示例").is_none());
-        assert!(requested_json("> Return only JSON object").is_none());
-        assert!(requested_json("仅输出JSON文件到目录").is_none());
-        assert!(valid_json("[{\"id\":\"001\"}]", "array"));
-        assert!(!valid_json("结果如下：[1]", "array"));
-        assert!(!valid_json("{\"id\":1}", "array"));
     }
     #[tokio::test]
     async fn checks_regular_nonempty_outputs_and_office_signatures() {

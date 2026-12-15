@@ -53,6 +53,7 @@ export interface ProjectChatExpert {
 }
 
 export interface ProjectChatDraft {
+  collaborate?: boolean;
   text: string;
   mentionIds: string[];
   replyTo?: string;

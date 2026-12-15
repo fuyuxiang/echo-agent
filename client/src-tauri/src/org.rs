@@ -7021,8 +7021,8 @@ mod tests {
     #[test]
     fn shared_project_prompts_cannot_run_isolated_private_memory_queries() {
         for query in [
-            "查记忆 global「报告语言」",
-            "查记忆 workspace「项目代号」。提取〈代号〉。",
+            r#"/memory-get global "报告语言""#,
+            r#"/memory-get workspace "项目代号" "代号""#,
         ] {
             assert!(require_shared_project_prompt(query).is_err());
         }

@@ -1810,6 +1810,7 @@ pub async fn agent_send(
     send_now: Option<bool>,
     mode: Option<String>,
     continuation_of: Option<String>,
+    expected_goal_id: Option<String>,
     edit_target: Option<HostPromptEdit>,
 ) -> Result<(), String> {
     if prompt_id.as_deref().is_some_and(|id| !valid_session_id(id))
@@ -1832,6 +1833,7 @@ pub async fn agent_send(
         send_now,
         mode,
         continuation_of,
+        expected_goal_id,
         edit_target,
         None,
         admission.as_ref(),
@@ -1871,6 +1873,7 @@ pub(crate) async fn agent_send_from_weixin(
         None,
         None,
         None,
+        None,
         Some(authorization),
         Some(&admission),
     )
@@ -1894,6 +1897,7 @@ async fn agent_send_impl(
     send_now: Option<bool>,
     mode: Option<String>,
     continuation_of: Option<String>,
+    expected_goal_id: Option<String>,
     edit_target: Option<HostPromptEdit>,
     weixin: Option<&crate::weixin::PromptAuthorization>,
     admission: Option<&HostPromptAdmission>,
@@ -1984,6 +1988,28 @@ async fn agent_send_impl(
         )
         .await?;
     let attachments = local_inputs.as_ref().map(|v| v.paths()).unwrap_or_default();
+    let display = display_text.as_deref().unwrap_or(&text).trim();
+    if expected_goal_id.as_deref().is_some_and(|id| {
+        !valid_session_id(id) || !matches!(display, "/goal pause" | "/goal resume" | "/goal clear")
+    }) {
+        return Err("目标控制请求无效".into());
+    }
+    let selected_command = display.split_whitespace().next().unwrap_or_default();
+    let strict_json = selected_command == "/json";
+    let exhaustive_attachments = selected_command == "/read-all";
+    if strict_json && display["/json".len()..].trim().is_empty() {
+        return Err("请在 /json 后说明要输出的内容".into());
+    }
+    if exhaustive_attachments
+        && (attachments.is_empty()
+            || attachments.iter().any(|path| {
+                !echo_agent_tools::implementations::read_file::document::supports_full_coverage(
+                    Path::new(path),
+                )
+            }))
+    {
+        return Err("全文核对需要 PDF、Word、Excel、PowerPoint 或纯文本附件".into());
+    }
     let tx = state
         .tx
         .lock()
@@ -2056,6 +2082,52 @@ async fn agent_send_impl(
         mode.as_deref(),
     )
     .map_err(|error| error.to_string())?;
+    if strict_json {
+        prepared_prompt
+            .meta
+            .get_or_insert_with(Default::default)
+            .insert(
+                "outputSchema".into(),
+                serde_json::json!({"type":"object", "additionalProperties":true}),
+            );
+    }
+    if let Some(agent_client_protocol::ContentBlock::Text(block)) =
+        prepared_prompt.prompt.first_mut()
+    {
+        if strict_json || exhaustive_attachments {
+            let instruction = if strict_json {
+                "按用户要求返回一个 JSON 对象。"
+            } else {
+                "核对每份所附文档的全部内容。请逐个用 read_file 的 document 模式读取，直到所有附件的读取进度完整。"
+            };
+            let command = if strict_json { "/json" } else { "/read-all" };
+            let content = block
+                .text
+                .trim_start()
+                .strip_prefix(command)
+                .unwrap_or(&block.text);
+            block.text = format!("{instruction}\n\n{}", content.trim_start());
+        }
+        block.meta.get_or_insert_with(Default::default).insert(
+            "echoDesktopAttachmentSnapshots".into(),
+            serde_json::json!(local_inputs
+                .as_ref()
+                .map(|inputs| inputs.snapshots())
+                .unwrap_or_default()),
+        );
+        if exhaustive_attachments {
+            block.meta.get_or_insert_with(Default::default).insert(
+                "echoDesktopFullCoverage".into(),
+                serde_json::json!(attachments),
+            );
+        }
+        if let Some(id) = expected_goal_id {
+            block
+                .meta
+                .get_or_insert_with(Default::default)
+                .insert("echoDesktopExpectedGoal".into(), id.into());
+        }
+    }
     if let (Some(previous), Some(agent_client_protocol::ContentBlock::Text(block))) =
         (continuation_of, prepared_prompt.prompt.first_mut())
     {

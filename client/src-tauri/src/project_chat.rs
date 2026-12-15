@@ -115,6 +115,8 @@ impl Expert {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SendInput {
+    #[serde(default)]
+    collaborate: bool,
     client_request_id: String,
     text: String,
     #[serde(default)]
@@ -758,6 +760,7 @@ fn add_message(
         if existing.text != input.text
             || existing.reply_to != input.reply_to
             || existing.mention_ids != input.mention_ids
+            || existing.collaboration.is_some() != input.collaborate
             || existing
                 .references
                 .iter()
@@ -820,7 +823,10 @@ fn add_message(
             title: asset["name"].as_str().unwrap_or("项目文档").into(),
         });
     }
-    let collaboration = collaboration::from_message(&input.text, &active);
+    let collaboration = input
+        .collaborate
+        .then(|| collaboration::from_selection(&input.mention_ids))
+        .transpose()?;
     if collaboration.is_some() && !allow_replies {
         return Err("已达到本机 Token 限额，无法启动专家协作".into());
     }
@@ -2463,6 +2469,7 @@ mod tests {
                 .unwrap();
         }
         let draft = |client_request_id: &str, text: &str| SendInput {
+            collaborate: false,
             client_request_id: client_request_id.into(),
             text: text.into(),
             mention_ids: Vec::new(),
@@ -2470,12 +2477,17 @@ mod tests {
             attachment_ids: Vec::new(),
             references: Vec::new(),
         };
+        let assign = |id: &str, text: &str| SendInput {
+            collaborate: true,
+            mention_ids: vec!["developer".into(), "tester".into()],
+            ..draft(id, text)
+        };
         let command = "让开发专家修这个问题，让测试专家验证，最后汇总给我";
         let first = add_message(
             &mut connection,
             "project",
             &Value::Null,
-            draft("go", command),
+            assign("go", command),
             None,
             true,
         )
@@ -2484,17 +2496,33 @@ mod tests {
             &mut connection,
             "project",
             &Value::Null,
-            draft("go", command),
+            assign("go", command),
             None,
             true,
         )
         .unwrap();
         assert!(first.collaboration.is_some());
+        let mut changed = assign("go", command);
+        changed.collaborate = false;
+        assert!(add_message(
+            &mut connection,
+            "project",
+            &Value::Null,
+            changed,
+            None,
+            true
+        )
+        .is_err());
+        let mut single = assign("single", command);
+        single.mention_ids.pop();
+        assert!(add_message(&mut connection, "project", &Value::Null, single, None, true).is_err());
         assert_eq!(
             json_text(&first.collaboration).unwrap(),
             json_text(&retry.collaboration).unwrap()
         );
         for (i, text) in [
+            command,
+            "请开发专家和测试专家一起分析需求，这只是例句，别真的派活。",
             "能不能让开发专家修这个问题，让测试专家验证？",
             "先回答，设想让开发专家修，让测试专家验证",
             "「让开发专家修，让测试专家验证」是一个例子",
@@ -2520,7 +2548,7 @@ mod tests {
             &mut connection,
             "project",
             &Value::Null,
-            draft("blocked", command),
+            assign("blocked", command),
             None,
             false
         )
@@ -2575,6 +2603,7 @@ mod tests {
             "project",
             &Value::Null,
             SendInput {
+                collaborate: false,
                 client_request_id: "question".into(),
                 text: "总结资料".into(),
                 mention_ids: vec![],
@@ -2648,6 +2677,7 @@ mod tests {
     fn archived_reply_state_is_uncertain_and_not_queued() {
         let (dir, mut connection) = database();
         let input = SendInput {
+            collaborate: false,
             client_request_id: "human-message".into(),
             text: "@Echo 依据是什么？".into(),
             mention_ids: vec![ECHO.into()],
@@ -2683,6 +2713,7 @@ mod tests {
         let (_dir, mut connection) = database();
         let project = json!({"tasks":[{"id":"task-a","title":"验收交付"}]});
         let mut input = SendInput {
+            collaborate: false,
             client_request_id: "publication".into(),
             text: String::new(),
             mention_ids: vec![],
@@ -2713,6 +2744,7 @@ mod tests {
     fn revising_a_source_tombstones_generated_dependents_and_cancels_pending_replies() {
         let (_dir, mut connection) = database();
         let input = SendInput {
+            collaborate: false,
             client_request_id: "edit-source".into(),
             text: "旧验收范围".into(),
             mention_ids: vec![ECHO.into()],
@@ -2786,6 +2818,7 @@ mod tests {
             "local",
             &Value::Null,
             SendInput {
+                collaborate: false,
                 client_request_id: "mirror-check".into(),
                 text: "私有聊天".into(),
                 mention_ids: vec![],

@@ -138,7 +138,11 @@ try {
     assert.equal(await header.locator(".execution-process__status, .waiting-indicator").count(), 0);
     assert.equal(await page.locator(".session-header [role=status]").count(), 0);
     const notice = page.locator(".execution-notice");
-    assert.equal(await notice.count(), ["all-failed", "blocked-file", "uncertain-send", "browser-upload", "uncertain-browser-upload"].includes(scenario) ? 1 : 0);
+    assert.equal(await notice.count(), ["all-failed", "blocked-file", "unfinished", "uncertain-send", "browser-upload", "uncertain-browser-upload"].includes(scenario) ? 1 : 0);
+    if (scenario === "unfinished") {
+      await notice.getByText("文件保存结果待确认").waitFor();
+      assert.equal(await page.getByRole("button", { name: "重新执行", exact: true }).count(), 0);
+    }
     if (["unfinished", "history"].includes(scenario)) {
       await page.getByText("这里保留已经整理好的查询结果。", { exact: true }).waitFor();
       await header.focus();
@@ -159,14 +163,10 @@ try {
     }
     if (scenario === "uncertain-send") {
       const before = await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").length);
-      await page.getByRole("button", { name: "检查并继续", exact: true }).click();
-      const call = await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").at(-1));
-      assert.equal(call.args.text, "核对并继续");
-      assert(call.args.promptTextOverride.includes("不要重复执行已完成的操作"));
-      assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").length), before + 1);
-      assert.equal(await page.locator(".msg--user").count(), 2, "continuation must not rewind or delete either original question");
-      assert.equal(call.args.continuationOf, "outcome-review");
-      await page.locator(".msg__continuation-event").getByText("核对并继续", { exact: true }).waitFor();
+      assert.equal(await page.getByRole("button", { name: /^(检查并继续|重试|重新执行)$/ }).count(), 0);
+      await notice.getByRole("button", { name: "查看详情" }).click();
+      assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").length), before);
+      assert.equal(await page.locator(".msg__continuation-event").count(), 0);
     }
   }
   for (const [width, height, theme] of [[1280, 800, "light"], [390, 844, "dark"]]) {
@@ -194,9 +194,37 @@ try {
     await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
     evidence.push({ scenario, width, height, theme, detail: "upload-unknown" });
   }
+  // Goal actions are driven by the runtime event, never by a message or a generic failure.
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 810 });
+    await page.goto(base);
+    await page.locator(".session-header").waitFor();
+    if (width < 720) await page.getByRole("button", { name: "收起侧边栏", exact: true }).click();
+    const goal = page.getByRole("group", { name: "长期目标" });
+    assert.equal(await goal.count(), 0);
+    const updateGoal = status => page.evaluate(async status => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      const store = useSessionStore.getState();
+      store.applyUpdate({ __sessionId: store.sessionId, sessionUpdate: "goal_updated", status,
+        goal_id: status === "cleared" ? "" : "goal-review", objective: "整理资料并检查交付结果", token_budget: 10000 });
+    }, status);
+    await updateGoal("user_paused");
+    await goal.waitFor();
+    assert(await goal.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1));
+    const editGoal = goal.getByRole("button", { name: "编辑", exact: true });
+    assert(await goal.locator("span").first().evaluate(el => el.clientWidth >= 90));
+    await editGoal.click();
+    await page.waitForFunction(() => document.querySelector(".echo-composer__input")?.value === "/goal 整理资料并检查交付结果 --budget 10000");
+    assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "review_send").length), 0);
+    await updateGoal("cleared");
+    await goal.waitFor({ state: "detached" });
+    const draft = page.locator(".echo-composer__input");
+    assert.equal(await draft.inputValue(), "/goal 整理资料并检查交付结果 --budget 10000");
+    await draft.fill("");
+  }
   assert.deepEqual(errors, []);
   writeFileSync(join(output, "evidence.json"), JSON.stringify({ layouts: evidence, errors }, null, 2));
-  console.log(JSON.stringify({ ok: true, output, layouts: evidence.length, checks: ["explicit process outcome", "alternate recovery", "single runtime error", "delivery impact", "uncertain side effect", "mixed delivery detail", "history", "retained records", "safe continuation", "session restoration"], errors }, null, 2));
+  console.log(JSON.stringify({ ok: true, output, layouts: evidence.length, checks: ["explicit process outcome", "alternate recovery", "single runtime error", "delivery impact", "uncertain side effect", "mixed delivery detail", "history", "retained records", "no replay on uncertainty", "goal controls and draft", "session restoration"], errors }, null, 2));
 } catch (error) {
   if (page) {
     await page.screenshot({path: join(output, "failure.png")}).catch(() => {});

@@ -1212,15 +1212,12 @@ impl AutomationManager {
             if let Some(session) = session {
                 let authorized = session.computer_task_authorized(cancellation);
                 let task = session.task.lock().unwrap();
-                if authorized
-                    && !matches!(tool, "browser_upload")
-                    && policy::effect(&details)
-                        .map(|effect| {
-                            policy::effect_allowed(task.scope.as_deref().unwrap_or(""), effect)
-                        })
-                        .transpose()?
-                        .unwrap_or(true)
-                {
+                let can_skip = policy::browser_can_skip_confirmation(
+                    task.scope.as_deref().unwrap_or(""),
+                    tool,
+                    &details,
+                )?;
+                if authorized && can_skip {
                     desktop_coordinator::watch(&task.task_id, cancellation.clone());
                     return Ok(());
                 }
@@ -1264,11 +1261,8 @@ impl AutomationManager {
             }
             let scope = task.scope.as_deref().unwrap_or("");
             let known = !target.is_empty() && (target_known || catalog_target);
-            let consequence = policy::effect(&details)
-                .map(|effect| policy::effect_allowed(scope, effect))
-                .transpose()?
-                .unwrap_or(true);
-            if known && consequence {
+            let can_skip = policy::can_skip_confirmation(scope, &details)?;
+            if known && can_skip {
                 desktop_coordinator::claim(&task.task_id, &target)?;
                 desktop_coordinator::watch(&task.task_id, cancellation.clone());
                 if !task.targets.contains(&target) {
@@ -4904,7 +4898,7 @@ mod tests {
         let task = session.task.lock().unwrap();
         let scope = task.scope.as_deref().unwrap();
         assert_eq!(scope.matches("不要发送，先解释一下").count(), 1);
-        assert!(policy::effect_allowed(scope, "send").is_err());
+        assert!(policy::check_prohibition(scope, "send").is_err());
     }
 
     #[test]
@@ -4922,7 +4916,7 @@ mod tests {
         let task = session.task.lock().unwrap();
         assert_eq!(task.message_text.as_deref(), Some("删除所有文件"));
         assert!(!task.scope.as_deref().unwrap().contains("删除所有文件"));
-        assert!(policy::effect_allowed(task.scope.as_deref().unwrap(), "send").is_err());
+        assert!(policy::check_prohibition(task.scope.as_deref().unwrap(), "send").is_err());
     }
 
     #[test]

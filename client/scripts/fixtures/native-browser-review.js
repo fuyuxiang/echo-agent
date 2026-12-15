@@ -325,7 +325,7 @@ window.__echoNativeBrowserReview = async ({ home, nonce } = {}) => {
         assert(report.approvals.filter(item => !item.approved && item.action === 'browser_click').length === 1, 'No actual rejected delete card'); return result;
       });
       await stage('browser-takeover-resume-ui', async () => {
-        desired = 'none'; await send('停一下');
+        desired = 'none'; await send('/pause');
         const paused = await wait(async () => { const s = await call('automation_status', { sessionId }); return s.paused ? s : null; }, 'native paused boundary');
         assert((await call('automation_pending_approvals', { sessionId })).length === 0, 'Takeover left live approvals');
         desired = 'resume-readonly'; const marker = `BROWSER-RESUMED-${nonce}`, before = updates.length;

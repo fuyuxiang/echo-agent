@@ -1,6 +1,7 @@
 //! Small, deterministic local operations. Does not evaluate model code.
 use super::invoice_amounts::{format_amount, parse_amount, SCALE};
 use chrono::{NaiveDate, NaiveTime};
+use num_bigint::BigInt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -14,23 +15,22 @@ struct Request {
     places: Option<u32>,
 }
 
-fn ratio(a: i128, b: i128, places: u32) -> Result<Value, String> {
+fn ratio(a: impl Into<BigInt>, b: i128, places: u32) -> Result<Value, String> {
     if b == 0 {
         return Ok(Value::Null);
     }
     let units = 10i128.pow(places);
-    let numerator = a.abs().checked_mul(units).ok_or("数值超出计算范围")?;
-    let denominator = b.abs();
-    let scaled =
-        numerator / denominator + i128::from(numerator % denominator >= (denominator + 1) / 2);
-    let value = scaled
-        .checked_mul(SCALE / units)
+    // The product and decimal shift can exceed i128 even for a small final
+    // amount. Round once, half away from zero, before narrowing the magnitude.
+    let numerator = a.into();
+    let negative = (numerator.sign() == num_bigint::Sign::Minus) != (b < 0);
+    let denominator = b.unsigned_abs();
+    let rounded = (numerator.magnitude() * units as u128 + denominator / 2) / denominator;
+    let value = i128::try_from(rounded)
+        .ok()
+        .and_then(|n| n.checked_mul(SCALE / units))
         .ok_or("数值超出计算范围")?;
-    Ok(json!(format_amount(if (a < 0) != (b < 0) {
-        -value
-    } else {
-        value
-    })))
+    Ok(json!(format_amount(if negative { -value } else { value })))
 }
 
 pub(super) fn calculate(mut args: Value) -> Result<Value, String> {
@@ -97,15 +97,16 @@ fn calculate_one(mut args: Value) -> Result<Value, String> {
             );
         }
         "overlap" => {
-            if n % 2 != 0 {
+            let (pairs, remainder) = values.as_chunks::<2>();
+            if !remainder.is_empty() {
                 return Err("时间须为开始和结束成对给出".into());
             }
             let time =
                 |s: &str| NaiveTime::parse_from_str(s, "%H:%M").map_err(|_| "时间须为 HH:MM");
             let mut start = NaiveTime::MIN;
             let mut end = NaiveTime::from_hms_opt(23, 59, 59).unwrap();
-            for slot in values.chunks_exact(2) {
-                let (a, b) = (time(&slot[0])?, time(&slot[1])?);
+            for [begin, finish] in pairs {
+                let (a, b) = (time(begin)?, time(finish)?);
                 if a >= b {
                     return Err("仅支持同一天且结束晚于开始".into());
                 }
@@ -180,11 +181,7 @@ fn calculate_one(mut args: Value) -> Result<Value, String> {
             let (a, b) = (nums[0], nums[1]);
             match op {
                 "difference" => ratio(a - b, SCALE, places)?,
-                "product" => ratio(
-                    a.checked_mul(b).ok_or("乘积超出范围")?,
-                    SCALE * SCALE,
-                    places,
-                )?,
+                "product" => ratio(BigInt::from(a) * b, SCALE * SCALE, places)?,
                 "divide" => ratio(a, b, places)?,
                 "percent" => ratio(a * 100, b, places)?,
                 "growth" => ratio((a - b) * 100, b, places)?,
@@ -193,11 +190,60 @@ fn calculate_one(mut args: Value) -> Result<Value, String> {
             }
         }
     };
-    Ok(json!({"operation":operation,"count":n,"result":result,"undefined":result.is_null()}))
+    let undefined =
+        result.is_null() || (operation == "funnel" && result["overallPercent"].is_null());
+    let mut answer = json!({"operation":operation,"count":n,"result":result,"undefined":undefined});
+    if operation == "funnel" {
+        answer["partiallyUndefined"] = json!(
+            !undefined
+                && result["stepPercent"]
+                    .as_array()
+                    .is_some_and(|steps| steps.iter().any(Value::is_null))
+        );
+    }
+    Ok(answer)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn round_only_after_exact_product_and_scaling() {
+        let product = |a: &str, b: &str, places: u32| {
+            calculate(json!({"operation":"product","values":[a,b],"places":places}))
+        };
+        for places in [2, 8] {
+            assert_eq!(
+                product("100000000", "10000000", places).unwrap()["result"],
+                "1000000000000000"
+            );
+            assert_eq!(
+                product("1000000000000000", "1000000000", places).unwrap()["result"],
+                "1000000000000000000000000"
+            );
+        }
+        assert_eq!(
+            product("-0.00000001", "0.5", 8).unwrap()["result"],
+            "-0.00000001"
+        );
+        assert!(product("999999999999999999", "999999999999999999", 8).is_err());
+        assert_eq!(ratio(1, -8, 2).unwrap(), "-0.13");
+    }
+
+    #[test]
+    fn funnel_distinguishes_zero_from_missing_denominators() {
+        let funnel =
+            |values: &[i32]| calculate(json!({"operation":"funnel","values":values})).unwrap();
+        let all = funnel(&[0, 0]);
+        assert_eq!(all["undefined"], true);
+        assert_eq!(all["partiallyUndefined"], false);
+        assert_eq!(all["result"]["stepPercent"], json!([null]));
+        let mixed = funnel(&[10, 0, 0]);
+        assert_eq!(mixed["undefined"], false);
+        assert_eq!(mixed["partiallyUndefined"], true);
+        assert_eq!(mixed["result"]["overallPercent"], "0");
+        assert_eq!(mixed["result"]["stepPercent"], json!(["0", null]));
+        assert_eq!(funnel(&[10, 0])["partiallyUndefined"], false);
+    }
     #[test]
     fn accepts_exact_integers_but_never_rounds_json_fractions() {
         assert_eq!(

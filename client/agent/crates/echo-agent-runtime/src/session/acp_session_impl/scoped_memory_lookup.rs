@@ -11,21 +11,15 @@ use std::{
 
 const UNKNOWN: &str = "UNKNOWN";
 const CHANGED: &str = "记忆在查询期间已变更，请重试";
-const USAGE: &str = "请单独输入查询，例如 查记忆 global「键名」，或在末尾加上「。提取〈字段〉」。";
+const USAGE: &str =
+    r#"请使用 /memory-get global "键名" 或 /memory-get workspace "键名" "字段名"。"#;
 const UNVERIFIED: &str = "无法从这条记忆中核实所需摘录。可在记忆管理中查看原文。";
 const REQUEST_PREFIX: &str = "scoped-memory-lookup-";
 
-// Require an explicit lookup, a scope and a quoted key. Ordinary questions
-// and memory mutations continue through the general conversation path.
+// Only the explicit command can bypass ordinary conversation and isolate a record.
 static QUERY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"^(?:请\s*)?(?:查记忆\s+|(?:仅检查|只检查|只查|查询|查找)\s*)",
-        r"(?P<scope>workspace|global|当前工作目录|工作目录|工作区|个人全局|全局)",
-        r"(?:范围内)?\s*(?:有效)?(?:记忆)?(?:中)?(?:是否有一条)?",
-        r#"(?:键名(?:为|是)?\s*[：:]?)?\s*(?P<key>「[^「」\r\n]*」|"(?:[^"\\\r\n]|\\.)*")"#,
-        r"(?:的(?:有效)?(?:记忆|条目))?(?P<tail>.*)$"
-    ))
-    .expect("valid scoped memory syntax")
+    Regex::new(r#"^/memory-get\s+(workspace|global)\s+("(?:[^"\\\r\n]|\\.)*")(?:\s+("(?:[^"\\\r\n]|\\.)*"))?$"#)
+        .expect("valid scoped memory command")
 });
 
 pub(super) struct ExactMemoryQuery {
@@ -35,58 +29,35 @@ pub(super) struct ExactMemoryQuery {
 }
 
 impl ExactMemoryQuery {
+    pub(super) fn is_command(text: &str) -> bool {
+        text.split_whitespace().next() == Some("/memory-get")
+    }
+
     pub(super) fn parse(text: &str) -> Result<Option<Self>, &'static str> {
         let text = text.trim();
-        let explicit = text
-            .strip_prefix("请")
-            .unwrap_or(text)
-            .trim_start()
-            .split_whitespace()
-            .next()
-            == Some("查记忆");
-        let Some(captures) = QUERY.captures(text) else {
-            return if explicit { Err(USAGE) } else { Ok(None) };
-        };
-        let quoted = &captures["key"];
-        let key = if let Some(key) = quoted.strip_prefix('「').and_then(|s| s.strip_suffix('」'))
-        {
-            key.to_owned()
-        } else {
-            serde_json::from_str::<String>(quoted).map_err(|_| USAGE)?
-        };
-        let key = key.trim();
-        if key.is_empty() || key.chars().count() > 160 {
-            return Err(USAGE);
+        if !Self::is_command(text) {
+            return Ok(None);
         }
-        let tail = captures["tail"].trim();
-        let field = match tail.trim_end_matches(['。', '.', '？', '?', '！', '!']) {
-            "" | "。无匹配回复 UNKNOWN" => None,
-            "。只回复代号" | "。只答代号" | "。仅回复该条目里的代号" => {
-                Some("代号".to_owned())
+        let captures = QUERY.captures(text).ok_or(USAGE)?;
+        let decode = |raw: &str, max| {
+            let value = serde_json::from_str::<String>(raw).map_err(|_| USAGE)?;
+            let value = value.trim();
+            if value.is_empty() || value.chars().count() > max {
+                return Err(USAGE);
             }
-            suffix => match suffix
-                .strip_prefix("。提取〈")
-                .and_then(|s| s.strip_suffix('〉'))
-            {
-                Some(field)
-                    if !field.trim().is_empty()
-                        && field.chars().count() <= 80
-                        && !field.contains(['〈', '〉']) =>
-                {
-                    Some(field.trim().to_owned())
-                }
-                _ if explicit => return Err(USAGE),
-                _ => return Ok(None),
-            },
-        };
-        let scope = match &captures["scope"] {
-            "workspace" | "当前工作目录" | "工作目录" | "工作区" => "workspace",
-            _ => "global",
+            Ok(value.to_owned())
         };
         Ok(Some(Self {
-            scope,
-            key: key.to_owned(),
-            field,
+            scope: if &captures[1] == "workspace" {
+                "workspace"
+            } else {
+                "global"
+            },
+            key: decode(&captures[2], 160)?,
+            field: captures
+                .get(3)
+                .map(|m| decode(m.as_str(), 80))
+                .transpose()?,
         }))
     }
 
@@ -163,7 +134,9 @@ fn read_match(
         return Err(io::Error::other("记忆已关闭，请先在设置中开启"));
     }
     if scope == "workspace" && storage.is_ephemeral() {
-        return Err(io::Error::other("当前会话使用临时工作目录，请查询个人记忆或切换到持久工作目录"));
+        return Err(io::Error::other(
+            "当前会话使用临时工作目录，请查询个人记忆或切换到持久工作目录",
+        ));
     }
     records::lookup_active_exact(storage, scope, key)
 }
@@ -298,21 +271,16 @@ mod tests {
 
     #[test]
     fn requires_a_lookup_scope_and_quoted_key() {
-        for input in [
-            "查记忆 workspace「验收方案代号」",
-            "仅检查工作目录范围内是否有一条键名为「验收方案代号」的有效记忆。无匹配回复 UNKNOWN。",
-            "只查工作目录有效记忆中键名为「验收方案代号」的条目。仅回复该条目里的代号。",
-        ] {
-            let query = ExactMemoryQuery::parse(input).unwrap().unwrap();
-            assert_eq!(query.scope, "workspace");
-            assert_eq!(query.key, "验收方案代号");
-        }
-        let global = ExactMemoryQuery::parse("查询个人全局记忆「  工作约定  」")
+        let global = ExactMemoryQuery::parse(r#"/memory-get global "  工作约定  ""#)
             .unwrap()
             .unwrap();
         assert_eq!(global.scope, "global");
         assert_eq!(global.key, "工作约定");
         for input in [
+            "查记忆 是什么意思？",
+            "查找工作区「报价」",
+            "查记忆 workspace「验收方案代号」",
+            "只查工作目录有效记忆中键名为「验收方案代号」的条目。仅回复该条目里的代号。",
             "本工作目录的验收方案代号是什么？",
             "请在工作目录记忆中更正「验收方案代号」",
             "查询工作目录记忆「验收方案代号」，然后写入文件",
@@ -320,9 +288,9 @@ mod tests {
             assert!(ExactMemoryQuery::parse(input).unwrap().is_none(), "{input}");
         }
         for input in [
-            "查记忆 organization「验收方案代号」",
-            "查记忆 global「验收方案代号」。然后写入文件。",
-            "查询工作目录记忆「 」",
+            r#"/memory-get organization "键名""#,
+            r#"/memory-get global "键名" 然后写入文件"#,
+            r#"/memory-get workspace " ""#,
         ] {
             assert_eq!(ExactMemoryQuery::parse(input).err(), Some(USAGE));
         }
@@ -332,7 +300,7 @@ mod tests {
     fn json_quoted_keys_round_trip_quotes_and_line_breaks() {
         let key = "年度「预算」\n说明 \"最终版\"";
         let query = ExactMemoryQuery::parse(&format!(
-            "查记忆 global {}。提取〈项目代号〉。",
+            r#"/memory-get global {} "项目代号""#,
             serde_json::to_string(key).unwrap(),
         ))
         .unwrap()
@@ -357,7 +325,7 @@ mod tests {
             "key",
             "Current code: CORRECT-CODE",
         );
-        let query = ExactMemoryQuery::parse("查记忆 workspace「key」。只答代号。")
+        let query = ExactMemoryQuery::parse(r#"/memory-get workspace "key" "代号""#)
             .unwrap()
             .unwrap();
 
@@ -386,7 +354,7 @@ mod tests {
         let hit = Arc::new(query.resolve(b).unwrap());
         assert_eq!(hit.record_id(), Some(current.id.as_str()));
         assert!(query.local_answer(&hit).is_none());
-        let local_query = ExactMemoryQuery::parse("查记忆 workspace「key」")
+        let local_query = ExactMemoryQuery::parse(r#"/memory-get workspace "key""#)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -434,7 +402,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let storage = MemoryStorage::new("/synthetic/workspace".as_ref(), Some(home.path()));
         let current = save(&storage, "workspace", "project", "key", "CORRECT-CODE");
-        let query = ExactMemoryQuery::parse("查记忆 workspace「key」")
+        let query = ExactMemoryQuery::parse(r#"/memory-get workspace "key""#)
             .unwrap()
             .unwrap();
         let lookup = query.resolve(storage.clone()).unwrap();

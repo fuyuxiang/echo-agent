@@ -419,9 +419,18 @@ pub(crate) fn skeptic_scratch_dir(verifier_id: &str, idx: u32) -> PathBuf {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DesktopGoalInputs {
+    pub session_id: String,
+    pub workspace: PathBuf,
+    pub attachments: Vec<echo_agent_tools::desktop_outputs::AttachmentSnapshot>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GoalOrchestration {
     pub goal_id: String,
     pub objective: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) desktop_inputs: Option<DesktopGoalInputs>,
     pub status: GoalStatus,
     pub phase: GoalPhase,
     pub token_budget: Option<i64>,
@@ -974,6 +983,7 @@ impl GoalTracker {
         self.orchestration = Some(GoalOrchestration {
             goal_id,
             objective,
+            desktop_inputs: None,
             status: GoalStatus::Active,
             phase: GoalPhase::Executing,
             token_budget,
@@ -1398,6 +1408,7 @@ pub(crate) fn make_base_orchestration() -> GoalOrchestration {
     GoalOrchestration {
         goal_id: "g-test".into(),
         objective: "test objective".into(),
+        desktop_inputs: None,
         status: GoalStatus::Active,
         phase: GoalPhase::Idle,
         token_budget: None,

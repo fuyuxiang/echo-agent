@@ -30,7 +30,7 @@ import { activeRequest, followupReceipt, groupActivity, groupPublicSeq, groupReq
 import { groupMessageView } from "./group-message-view";
 import { useGroupStore } from "./group-store";
 import { GroupActionButton } from "./GroupActions";
-import { groupControl, groupSend, groupSettings, groupDecision, groupStatus, groupRecipients, groupDiscussionOnly, groupSourceAttachments, mentionedMembers, hasAllMemberMention, groupWorkAutoBlocked, latestGroupRequestId, isGroupStopRequest, terminalWork, workLabels, type Group } from "./group-client";
+import { groupControl, groupSend, groupSettings, groupDecision, groupStatus, groupRecipients, groupSourceAttachments, mentionedMembers, hasAllMemberMention, groupWorkAutoBlocked, latestGroupRequestId, isGroupStopRequest, terminalWork, workLabels, type Group } from "./group-client";
 
 const errorText = (error: unknown) => String(error).replace(/^Error:\s*/, "");
 type DetailTab = "work" | "results" | "settings";
@@ -71,8 +71,7 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
   const mounted = useRef(true), controlPending = useRef(false);
   const worksById = useMemo(() => new Map(group.works.map(work => [work.id, work])), [group.works]);
   const requests = useMemo(() => groupRequests(group), [group]);
-  const effectiveDiscussion = discussion || groupDiscussionOnly(draft);
-  const requestTarget = newRound ? null : groupRequestTarget(group, requests, selectedRequest, newTopic, reply, effectiveDiscussion);
+  const requestTarget = newRound ? null : groupRequestTarget(group, requests, selectedRequest, newTopic, reply, discussion);
   const quoted = group.messages.find(message => message.id === reply);
   const quotedRequest = quoted ? messageRequestId(group, quoted) : null;
   const focused = requests.find(request => request.id === (quotedRequest ?? selectedRequest ?? requestTarget)) ?? requests[requests.length - 1];
@@ -189,19 +188,21 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
     let submitted = false;
     const submissionIntent = selectionIntent.current;
     try {
-      const stopIntent = isGroupStopRequest({ id: "control", text, attachments, memberIds: recipients, discussion: effectiveDiscussion, replyTo: reply });
+      const stop = isGroupStopRequest({ id: "control", text, attachments, memberIds: recipients, discussion, replyTo: reply });
+      const stopTarget = stop && text.trim() === "/stop"
+        ? (reply ? quotedRequest : newTopic ? null : selectedRequest)
+        : null;
       const previousAttachments = requestTarget ? groupSourceAttachments(group, requestTarget) : sourceAttachments;
-      if (!stopIntent && new Set([...attachments, ...previousAttachments]).size > 20) throw new Error("新附件与沿用的历史附件合计最多 20 个，请调整附件选择后发送。输入内容已保留。");
+      if (!stop && new Set([...attachments, ...previousAttachments]).size > 20) throw new Error("新附件与沿用的历史附件合计最多 20 个，请调整附件选择后发送。输入内容已保留。");
       if (!targets.length && !hasAllMemberMention(text) && mentionedMembers(text, members).some(id => members.filter(member => member.name === members.find(item => item.id === id)?.name).length > 1)) throw new Error("成员名称重复，请通过 @菜单选择具体成员后发送");
       const scope = `group:${group.id}`;
       const submittedRevision = draftRevision(scope);
       const sources = knowledgeSourcesForSession(scope), scopes = organizationScopeIdsForSession(scope);
-      const id = useGroupStore.getState().requestId(group.id, JSON.stringify({ text, attachments, recipients, discussion: effectiveDiscussion, reply, sources, scopes, newTopic, selectedRequest, sourceRequestId, ...(sourceRequestId ? { sourceAttachmentPaths: sourceAttachments } : {}) }));
-      const stop = isGroupStopRequest({ id, text, attachments, memberIds: recipients, discussion: effectiveDiscussion, replyTo: reply });
+      const id = useGroupStore.getState().requestId(group.id, JSON.stringify({ text, attachments, recipients, discussion, reply, sources, scopes, newTopic, selectedRequest, sourceRequestId, ...(sourceRequestId ? { sourceAttachmentPaths: sourceAttachments } : {}) }));
       const prepared = stop ? { promptText: text } : await preparePromptWithPersonalKnowledge(scope, text, text, id);
       submitted = true;
-      await groupSend(group.id, { id, text, memberIds: recipients, discussion: effectiveDiscussion, attachments, replyTo: reply,
-        newRequest: !requestTarget, requestId: requestTarget, sourceRequestId: stop ? null : sourceRequestId,
+      await groupSend(group.id, { id, text, memberIds: recipients, discussion, attachments, replyTo: reply,
+        newRequest: stop ? false : !requestTarget, requestId: stop ? stopTarget : requestTarget, sourceRequestId: stop ? null : sourceRequestId,
         ...(!stop && sourceRequestId ? { sourceAttachmentPaths: sourceAttachments } : {}),
         knowledge: { personal: sources.includes("personal"), organization: sources.includes("organization"), organizationScopeIds: scopes,
           context: prepared.promptText === text ? "" : prepared.promptText.slice(0, -text.length).trim() } });
@@ -214,11 +215,12 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
         setRefreshingSend(true);
         setError(null);
         if (!settled) onToast("消息已发送，草稿清理待本机存储恢复");
-        else if (group.paused) onToast("补充已保存，未处理的内容会在恢复派发后继续");
+        else if (!stop && group.paused) onToast("补充已保存，未处理的内容会在恢复派发后继续");
       }
       void refresh().then(() => {
         if (settled && isCurrent() && selectionIntent.current === submissionIntent) {
-          setReply(null); setTargets([]); mentionSelections.current.clear(); setSelectedRequest(requestTarget ?? id); setNewTopic(false); setNewRound(false); setAttachmentSelection(undefined);
+          setReply(null); setTargets([]); mentionSelections.current.clear();
+          if (!stop) { setSelectedRequest(requestTarget ?? id); setNewTopic(false); setNewRound(false); setAttachmentSelection(undefined); }
         }
       }).finally(() => { if (mounted.current) setRefreshingSend(false); });
       return true;
@@ -322,9 +324,8 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
           {(targets.length > 0 || reply || mentionedMembers(draft, members).length > 0) && <><span>发送给</span>{recipients.map(id => <button type="button" className="group-recipient" key={id} onClick={() => removeRecipient(id)} aria-label={`发送给${members.find(member => member.id === id)?.name}，点击移除`}>{members.find(member => member.id === id)?.name}{id !== group.coordinatorId && <X size={11} />}</button>)}</>}
           <details className="group-recipient-picker"><summary><AtSign size={14} />选择成员</summary><div className="group-recipient-options"><button type="button" onClick={() => setTargets([group.coordinatorId])}>交给协调员</button>{members.filter(member => member.id !== group.coordinatorId).map(member => <button type="button" key={member.id} onClick={() => setTargets([member.id])}>{member.name}</button>)}<button type="button" onClick={() => setTargets(members.filter(member => member.expert !== null).map(member => member.id))}>@全体</button></div></details>
           <label className="group-mode-select"><span className="sr-only">处理方式</span><Select aria-label="处理方式" value={discussion ? "discussion" : "execute"} onChange={event => setDiscussion(event.target.value === "discussion")}><option value="execute">执行</option><option value="discussion">只讨论</option></Select></label>
-          {!discussion && effectiveDiscussion && <small>已识别只读要求</small>}
         </div>
-        {active.length > 0 && effectiveDiscussion && <p className="group-mode-notice">下一条消息只讨论，正在执行的工作保持原状态。</p>}
+        {active.length > 0 && discussion && <p className="group-mode-notice">下一条消息只讨论，正在执行的工作保持原状态。</p>}
         {reply && <div className="group-reply">回复：{quoted?.text.slice(0, 120)}<button type="button" aria-label="取消回复" onClick={() => { setReply(null); setTargets([]); }}><X size={13} /></button></div>}
         </div>
         <Composer slashCommandsEnabled={false} permissionInline permissionControl={<PermissionPicker groupId={group.id} groupPermissionMode={group.permissionMode} compact={chatWidth !== null && chatWidth < 520} disabled={group.archived} onToast={onToast} />} modelSummary="成员模型" onOpenKnowledgeBase={onOpenKnowledgeBase} onOpenOrganization={onOpenOrganization} streaming={false} disabled={group.archived} sendDisabled={refreshingSend} apiReady models={models} cwd={group.cwd} filePaths={mentions.filePaths} filePathsLoading={mentions.loading}

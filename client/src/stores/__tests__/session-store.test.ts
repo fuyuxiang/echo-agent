@@ -1814,3 +1814,21 @@ describe("tool_call content 归一化 (normalizeToolCallContent)", () => {
     expect(out[255]).toEqual({ type: "text", text: "255" });
   });
 });
+
+it("目标状态按会话隔离，清除事件不改变普通会话和流式状态", () => {
+  resetStore();
+  const store = useSessionStore.getState();
+  store.setSession("A");
+  const update = { __sessionId: "A", sessionUpdate: "goal_updated", goal_id: "g", status: "active", objective: "整理资料" } as const;
+  store.applyUpdate({ ...update, _meta: { promptId: "goal-prompt" } });
+  store.setSession("B");
+  store.applyUpdate({ ...update, status: "user_paused" });
+  expect(useSessionStore.getState().transcripts.A.goal?.promptId).toBe("goal-prompt");
+  expect(useSessionStore.getState().transcripts.A.goal?.status).toBe("user_paused");
+  expect(useSessionStore.getState().transcripts.B.goal).toBeUndefined();
+  expect(useSessionStore.getState().streaming).toBe(false);
+  store.applyUpdate({ ...update, status: "complete", goal_id: "old" });
+  expect(useSessionStore.getState().transcripts.A.goal?.id).toBe("g");
+  store.applyUpdate({ ...update, status: "cleared", goal_id: "", objective: "" });
+  expect(useSessionStore.getState().transcripts.A.goal).toBeUndefined();
+});

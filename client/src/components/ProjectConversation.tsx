@@ -317,7 +317,14 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
     return undefined;
   };
 
-  const send = async () => {
+  const canCollaborate = (ids: string[]) => ids.length >= 2 &&
+    ids.every(id => recipients.some(member => member.id === id && member.kind === "expert"));
+  let showCollaboration = false;
+  if (collaborationEnabled && draft.includes("@")) {
+    try { showCollaboration = canCollaborate(mentionRecipients(draft, recipients, mentions.current)); }
+    catch { /* Ambiguous names are reported on send. */ }
+  }
+  const send = async (collaborate = false) => {
     if (!canSend || inFlight.current || composing.current || (!draft.trim() && !selectedAttachments.length)) return;
     const submitting = draft;
     const target = replyTo;
@@ -327,7 +334,8 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
     try {
       if (target && history.get(target)?.retracted) throw new Error("原消息已撤回，请取消引用后发送。");
       const mentionIds = mentionRecipients(submitting, recipients, mentions.current);
-      await onSend({ text: submitting.trim(), mentionIds, ...(target ? { replyTo: target } : {}),
+      if (collaborate && (!collaborationEnabled || !canCollaborate(mentionIds))) throw new Error("请重新选择协作专家");
+      await onSend({ text: submitting.trim(), mentionIds, ...(collaborate ? { collaborate: true } : {}), ...(target ? { replyTo: target } : {}),
         ...(selectedAttachments.length ? { attachmentIds: selectedAttachments.map(file => file.id) } : {}) });
       if (!mounted.current || contextRef.current !== scope) return;
       if (draftRef.current === submitting) updateText("", 0);
@@ -474,7 +482,7 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
           {selectedAttachments.map(file => <div key={file.id}><Paperclip size={13} aria-hidden="true" /><span>{file.title}</span>{onRemoveAttachment && <IconButton label={`移除附件 ${file.title}`} disabled={pending} onClick={() => onRemoveAttachment(file.id)}><X size={14} aria-hidden="true" /></IconButton>}</div>)}
         </div>}
         <label className="project-conversation__sr" id={composerLabel} htmlFor={`${composerLabel}-field`}>项目消息</label>
-        <textarea id={`${composerLabel}-field`} ref={textarea} value={draft} rows={2} maxLength={MAX_MESSAGE_LENGTH} placeholder={collaborationEnabled ? "输入消息，或请几位专家分工执行" : "输入消息，或用 @ 提及成员和专家"}
+        <textarea id={`${composerLabel}-field`} ref={textarea} value={draft} rows={2} maxLength={MAX_MESSAGE_LENGTH} placeholder={collaborationEnabled ? "输入消息，@ 两位或更多专家可发起协作" : "输入消息，或用 @ 提及成员和专家"}
           aria-autocomplete="list" aria-controls={options.length ? menuId : undefined} aria-activedescendant={options.length ? `${menuId}-${activeIndex}` : undefined}
           onChange={event => updateText(event.target.value, event.target.selectionStart)}
           onFocus={event => { setFocused(true); setCaret(event.target.selectionStart); }}
@@ -483,7 +491,9 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
         <div className="project-conversation__tools">
           {onAddFiles && <IconButton label="添加项目资料" disabled={pending} onClick={onAddFiles}><Paperclip size={17} aria-hidden="true" /></IconButton>}
           {recipients.length > 0 && <IconButton label="提及成员" onClick={insertMention}><AtSign size={17} aria-hidden="true" /></IconButton>}
-          <span className="project-conversation__keyhint">Enter 发送 · Shift + Enter 换行</span>
+          <span className="project-conversation__keyhint">{showCollaboration ? "Enter 普通发送" : "Enter 发送 · Shift + Enter 换行"}</span>
+          {showCollaboration && <Button type="button" size="compact" disabled={pending}
+            title="发送并启动选中的专家协作" onClick={() => void send(true)}>发起协作</Button>}
           <IconButton label="发送项目消息" type="submit" variant="primary" loading={pending} disabled={!draft.trim() && !selectedAttachments.length}><Send size={16} aria-hidden="true" /></IconButton>
         </div>
       </form>}

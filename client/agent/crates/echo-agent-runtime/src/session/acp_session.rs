@@ -188,7 +188,7 @@ mod scoped_memory_lookup;
 
 /// Decide whether a displayed prompt requests an isolated personal-memory read.
 pub fn is_private_memory_query(text: &str) -> bool {
-    scoped_memory_lookup::ExactMemoryQuery::parse(text).is_ok_and(|query| query.is_some())
+    scoped_memory_lookup::ExactMemoryQuery::is_command(text)
 }
 pub(crate) use goal_support::*;
 #[path = "acp_session_impl/hook_dispatch.rs"]
@@ -661,6 +661,8 @@ pub(crate) struct PreparedToolCall {
     is_read_only: bool,
     office: Option<echo_agent_tools::desktop_office::OfficeCall>,
     workspace_edit: Option<Arc<echo_agent_tools::computer::local::workspace_edit::WorkspaceEdit>>,
+    output_targets: Vec<std::path::PathBuf>,
+    desktop_action: Option<desktop_delivery::Refusal>,
 }
 impl PreparedToolCall {
     /// The tool name hooks see: the resolved dispatch target, else the wire name.
@@ -932,6 +934,7 @@ pub(crate) struct SessionActor {
     /// Goal mode orchestration tracker. Session-scoped state for the
     /// Design-Execute-Verify loop. Modeled after `plan_mode` above.
     pub(crate) goal_tracker: Arc<parking_lot::Mutex<crate::session::goal_tracker::GoalTracker>>,
+    desktop_goal_owner: parking_lot::Mutex<Option<(String, String)>>,
     /// `task_id`s of background tasks (and monitors) that originated during
     /// the goal turn — either spawned by the goal model itself or reparented
     /// from a harness verifier/planner subagent on its exit. Their late

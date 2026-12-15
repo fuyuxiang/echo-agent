@@ -29,6 +29,34 @@ pub struct Output {
 // an input. No files, permissions or absolute attachment paths are persisted.
 type InputMap = HashMap<(String, PathBuf), usize>;
 static INPUTS: OnceLock<Mutex<InputMap>> = OnceLock::new();
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentSnapshot {
+    pub path: String,
+    pub sha256: [u8; 32],
+}
+
+type AttachmentValidator = dyn Fn(&Path, &[AttachmentSnapshot]) -> Result<(), String> + Send + Sync;
+static ATTACHMENT_VALIDATOR: OnceLock<Box<AttachmentValidator>> = OnceLock::new();
+
+/// The desktop host owns file picker grants and safe file opening.
+pub fn install_attachment_validator(
+    validator: impl Fn(&Path, &[AttachmentSnapshot]) -> Result<(), String> + Send + Sync + 'static,
+) {
+    let _ = ATTACHMENT_VALIDATOR.set(Box::new(validator));
+}
+
+pub fn validate_attachments(root: &Path, attachments: &[AttachmentSnapshot]) -> Result<(), String> {
+    if attachments.is_empty() {
+        return Ok(());
+    }
+    ATTACHMENT_VALIDATOR
+        .get()
+        .ok_or("无法核对原附件，请重新选择原文件后恢复目标")?(
+        root,
+        attachments,
+    )
+}
 pub struct Inputs(Vec<(String, PathBuf)>);
 impl Drop for Inputs {
     fn drop(&mut self) {
@@ -339,6 +367,22 @@ impl Observation {
         })
     }
     pub fn publish(self, folder: &Path, prompt: &str) -> io::Result<()> {
+        self.publish_written(folder, prompt, &[]).map(|_| ())
+    }
+
+    /// Only the runtime supplies successfully executed workspace write targets.
+    /// A proposed plan or a path appearing in conversation is not evidence.
+    pub fn publish_written(
+        mut self,
+        folder: &Path,
+        prompt: &str,
+        written: &[PathBuf],
+    ) -> io::Result<Vec<PathBuf>> {
+        for path in written {
+            if path.starts_with(&self.root) && !self.declared.contains(path) {
+                self.declared.push(path.clone());
+            }
+        }
         let after = snapshot(&self.root, &self.declared);
         let mut changes = Vec::new();
         for (path, &(size, time)) in &after {
@@ -363,8 +407,13 @@ impl Observation {
             });
         }
         if changes.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
+        let verified = changes
+            .iter()
+            .filter(|row| !row.removed)
+            .map(|row| row.path.clone())
+            .collect();
         let mut rows = load(folder)?;
         rows.retain(|r| !changes.iter().any(|other| other.path == r.path));
         rows.extend(changes);
@@ -375,7 +424,7 @@ impl Observation {
             return Err(io::Error::other("交付记录过大"));
         }
         temp.persist(folder.join(JOURNAL))?;
-        Ok(())
+        Ok(verified)
     }
 }
 

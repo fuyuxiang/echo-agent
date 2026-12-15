@@ -39,7 +39,7 @@ beforeEach(() => {
 });
 
 it("isolates a native-confirmed memory lookup from the session's organization knowledge connector", async () => {
-  const text = "查记忆 global「工作约定」";
+  const text = '/memory-get global "工作约定"';
   vi.mocked(invoke).mockImplementation(async command => {
     if (command === "agent_is_private_memory_query") return true;
     if (command === "agent_set_knowledge_sources") throw new Error("组织离线");

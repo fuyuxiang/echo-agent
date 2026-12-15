@@ -1,5 +1,4 @@
 //! Persistent multi-expert conversations, executed exclusively by Agent Runtime.
-mod intent;
 pub(crate) mod management;
 mod mcp;
 mod model;
@@ -10,7 +9,6 @@ mod runtime;
 mod store;
 #[cfg(test)]
 mod tests;
-pub(crate) use intent::discussion_only_request;
 pub use model::*;
 pub(crate) use permissions::set_permission_mode;
 use serde::Deserialize;
@@ -474,7 +472,7 @@ fn send(g: &mut Group, input: &SendInput) -> Result<(), String> {
     if g.archived {
         return Err("请先恢复专家团协作".into());
     }
-    let discussion = input.discussion || discussion_only_request(&input.text);
+    let discussion = input.discussion;
     if let Some(source) = &input.source_request_id {
         if input.request_id.is_some()
             || !g.works.iter().any(|w| &w.root_id == source)
@@ -726,8 +724,7 @@ fn send(g: &mut Group, input: &SendInput) -> Result<(), String> {
 }
 
 fn stop_request_root(g: &Group, input: &SendInput) -> Result<Option<String>, String> {
-    let text = input.text.trim().trim_end_matches(['。', '！', '!']);
-    if !matches!(text, "停止当前任务" | "停止任务" | "取消任务") {
+    if input.text.trim() == "/stop-all" {
         return Ok(None);
     }
     let active = g
@@ -758,7 +755,7 @@ fn stop_request_root(g: &Group, input: &SendInput) -> Result<Option<String>, Str
         Err(if active.is_empty() {
             "当前没有进行中的任务"
         } else {
-            "有多个进行中的任务，请回复要停止的任务，或发送“停止全部”"
+            "有多个进行中的任务，请回复要停止的任务，或发送 /stop-all"
         }
         .into())
     }
@@ -768,13 +765,7 @@ fn is_stop_request(input: &SendInput) -> bool {
     input.attachments.is_empty() && is_stop_text(&input.text)
 }
 fn is_stop_text(text: &str) -> bool {
-    matches!(
-        text.trim()
-            .trim_end_matches(['。', '！', '!'])
-            .to_lowercase()
-            .as_str(),
-        "停止" | "停止全部" | "停止任务" | "停止当前任务" | "取消任务" | "stop"
-    )
+    matches!(text.trim(), "/stop" | "/stop-all")
 }
 
 fn all_member_mention(body: &str) -> bool {

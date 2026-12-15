@@ -815,21 +815,39 @@ impl SessionActor {
         )
     }
 
+    #[cfg(test)]
     pub(super) async fn setup_goal(&self, objective: &str, token_budget: Option<i64>) -> String {
+        self.setup_goal_with_inputs(objective, token_budget, None)
+            .await
+    }
+
+    pub(super) async fn setup_goal_with_inputs(
+        &self,
+        objective: &str,
+        token_budget: Option<i64>,
+        inputs: Option<Vec<echo_agent_tools::desktop_outputs::AttachmentSnapshot>>,
+    ) -> String {
         let goal_id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().to_rfc3339();
         let token_baseline = self.chat_state_handle.get_total_tokens().await as i64;
         let baseline_commit =
             crate::session::goal_classifier::capture_git_baseline(self.tool_context.cwd.as_path())
                 .await;
-        self.goal_tracker.lock().create_goal(
-            goal_id,
-            objective.to_owned(),
-            token_budget,
-            token_baseline,
-            created_at,
-            baseline_commit,
-        );
+        {
+            let mut tracker = self.goal_tracker.lock();
+            tracker.create_goal(
+                goal_id,
+                objective.to_owned(),
+                token_budget,
+                token_baseline,
+                created_at,
+                baseline_commit,
+            );
+            if let Some(attachments) = inputs {
+                tracker.snapshot_mut().expect("goal created").desktop_inputs =
+                    Some(self.desktop_goal_inputs(attachments));
+            }
+        }
         self.goal_turn_task_ids.lock().clear();
         self.clear_pending_classifier_completions();
         self.goal_continuation_streak
@@ -839,7 +857,7 @@ impl SessionActor {
 
         {
             let (tokens_used, finished_marginal) = self.goal_tokens(token_baseline);
-            let notify = self.goal_notify_sender();
+            let notify = self.goal_turn_notify_sender();
             notify.emit_goal_updated(
                 &mut self.goal_tracker.lock(),
                 tokens_used,
@@ -882,6 +900,17 @@ impl SessionActor {
             }
         };
         format!("<system-reminder>\n{body}\nStart now.\n</system-reminder>\n\n")
+    }
+
+    pub(super) fn desktop_goal_inputs(
+        &self,
+        attachments: Vec<echo_agent_tools::desktop_outputs::AttachmentSnapshot>,
+    ) -> crate::session::goal_tracker::DesktopGoalInputs {
+        crate::session::goal_tracker::DesktopGoalInputs {
+            session_id: self.session_id_string(),
+            workspace: dunce::simplified(self.tool_context.cwd.as_path()).to_path_buf(),
+            attachments,
+        }
     }
 
     pub(super) async fn resume_goal(&self) -> GoalResumeOutcome {
@@ -988,7 +1017,7 @@ impl SessionActor {
         let (tokens_used, finished_marginal) = self.goal_tokens(current_tokens);
 
         {
-            let notify = self.goal_notify_sender();
+            let notify = self.goal_turn_notify_sender();
             notify.emit_goal_updated(
                 &mut self.goal_tracker.lock(),
                 tokens_used,
@@ -1396,6 +1425,11 @@ impl SessionActor {
     }
 
     pub(super) async fn maybe_queue_goal_continuation(&self) {
+        let goal_id = self
+            .goal_tracker
+            .lock()
+            .snapshot()
+            .map(|goal| goal.goal_id.clone());
         let current_tokens = self.chat_state_handle.get_total_tokens().await as i64;
         let Some(plan) = self.prepare_goal_continuation(current_tokens).await else {
             return;
@@ -1430,9 +1464,13 @@ impl SessionActor {
             }
             state.pending_inputs.push_back(InputItem {
                 prompt_id,
-                prompt_blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(
-                    plan.directive,
-                ))],
+                prompt_blocks: vec![acp::ContentBlock::Text(
+                    acp::TextContent::new(plan.directive).meta(goal_id.map(|id| {
+                        let mut meta = acp::Meta::new();
+                        meta.insert("echoGoalWakeId".into(), id.into());
+                        meta
+                    })),
+                )],
                 prompt_mode: crate::session::plan_mode::PromptMode::Agent,
                 trace_gcs_config: None,
                 artifact_tracker: None,

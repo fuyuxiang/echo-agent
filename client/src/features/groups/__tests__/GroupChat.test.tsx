@@ -218,6 +218,28 @@ it("同名成员必须明确选择，反复发送不会静默选择第一个成�
   expect(groupSend).not.toHaveBeenCalled();
 });
 
+it("选中已结束任务时，停止命令仍携带该任务 ID", async () => {
+  const current = structuredClone(group);
+  current.works = [
+    { id: "work-a", rootId: "request-a", parentId: null, continuationOf: null, memberId: "e", prompt: "A",
+      status: "completed", discussion: false, sessionId: null, output: "完成", error: null, createdAt: 1, tokens: 0 },
+    { id: "work-b", rootId: "request-b", parentId: null, continuationOf: null, memberId: "e", prompt: "B",
+      status: "running", discussion: false, sessionId: null, output: "", error: null, createdAt: 2, tokens: 0 },
+  ];
+  current.messages = [
+    { ...current.messages[0], id: "request-a", kind: "user", memberId: null, text: "任务 A", workId: null },
+    { ...current.messages[0], id: "request-b", seq: 2, kind: "user", memberId: null, text: "任务 B", workId: null },
+  ];
+  useGroupStore.setState({ current, drafts: {}, outbox: {} });
+  render(<ProjectGroup />);
+  fireEvent.change(screen.getByRole("combobox", { name: "消息归属" }), { target: { value: "request-a" } });
+  fireEvent.change(screen.getByPlaceholderText(/说明目标，或输入 @选择成员/), { target: { value: "/stop" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(groupSend).toHaveBeenCalledWith(group.id, expect.objectContaining({
+    text: "/stop", requestId: "request-a", newRequest: false,
+  })));
+});
+
 it("选择任务 A 后回复任务 B，同步切换归属并保留指定收件人", async () => {
   const current = structuredClone(group);
   const work = (id: string, rootId: string, memberId: string) => ({id, rootId, memberId, parentId:null, continuationOf:null, prompt:rootId, status:"running", discussion:false, sessionId:null, output:"", error:null, createdAt:1, tokens:0});
@@ -272,16 +294,22 @@ it("已结束任务的追问保留关联，另起任务明确脱离旧任务", a
   await waitFor(()=>expect(groupSend).toHaveBeenLastCalledWith(group.id,expect.objectContaining({sourceRequestId:null,requestId:null,newRequest:true,text:"另做一个报表"})));
 });
 
-it("明确先回答的消息使用只读新一轮，原执行任务保持运行", async () => {
+it.each([
+  { text: "先回答，不要修改代码，这个方案有什么风险？", discussion: true },
+  { text: "先回答我的问题，再把结果写入文件", discussion: false },
+  { text: "停止全部", discussion: false },
+])("群聊按选定模式发送原文，普通消息不切换或停止任务 $text", async ({ text, discussion }) => {
   const current = structuredClone(group);
   current.messages = [{...current.messages[0],id:"original",kind:"user",memberId:null,text:"交付原型"}];
   current.works = [{id:"working",rootId:"original",memberId:"c",parentId:null,continuationOf:null,prompt:"交付原型",status:"running",discussion:false,sessionId:null,output:"",error:null,createdAt:1,tokens:0}];
   useGroupStore.setState({current,drafts:{},outbox:{}});
   render(<ProjectGroup />);
-  fireEvent.change(screen.getByPlaceholderText(/说明目标/),{target:{value:"先回答，不要修改代码，这个方案有什么风险？"}});
-  expect(screen.getByText("已识别只读要求")).toBeInTheDocument();
+  fireEvent.change(screen.getByPlaceholderText(/说明目标/),{target:{value:text}});
+  expect(screen.queryByText("已识别只读要求")).not.toBeInTheDocument();
+  if (discussion) fireEvent.change(screen.getByLabelText("处理方式"), { target: { value: "discussion" } });
   fireEvent.click(screen.getByRole("button",{name:"发送"}));
-  await waitFor(()=>expect(groupSend).toHaveBeenCalledWith(group.id,expect.objectContaining({discussion:true,newRequest:true,sourceRequestId:"original"})));
+  const target = discussion ? { newRequest: true, sourceRequestId: "original" } : { requestId: "original" };
+  await waitFor(()=>expect(groupSend).toHaveBeenCalledWith(group.id,expect.objectContaining({text,discussion,...target})));
   expect(current.works[0].status).toBe("running");
   expect(groupControl).not.toHaveBeenCalled();
 });

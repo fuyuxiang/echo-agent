@@ -80,7 +80,7 @@ export function getExecutionNotice(message: ChatMessage, active = false, runtime
     const pending = execution.state === "pending";
     // Legacy incomplete replays may say failed without a terminal receipt.
     const confirmedFailure = execution.state === "failed" && (!historyIncomplete || tool.finishedAt !== undefined);
-    const showDelivery = delivery && (confirmedFailure || !hasAnswer || (delivery !== "file" && pending));
+    const showDelivery = delivery && (confirmedFailure || !hasAnswer || pending);
     if (!showDelivery && !execution.outcome?.pendingVerification) continue;
 
     const kind = delivery ?? "computer";
@@ -153,9 +153,29 @@ export function getExecutionNotice(message: ChatMessage, active = false, runtime
   return null;
 }
 
-/** Continue within the existing conversation. The visible follow-up uses plain
- * action names; IDs, sensitive arguments, and outputs stay in the original log. */
-export function executionContinuationPrompt(notice: ExecutionNotice): string {
-  const actions = [...new Set(notice.tools.map(deliveryKind).filter((kind): kind is Delivery => Boolean(kind)))].map((kind) => deliveryLabels[kind].action);
-  return `请检查上一轮已有结果${actions.length ? `，重点核对${actions.join("、")}` : ""}，只继续尚未完成的工作。先核对文件、上传结果、消息回执或发布状态，确认是否已经成功；不要重复执行已完成的操作。对于结果不明的发送、上传或发布，无法确认时先说明情况并询问我，不要直接重新提交。`;
+function turnTools(message: ChatMessage): ToolCallView[] {
+  return message.parts.flatMap(part => part.kind === "tool_call" ? [part.toolCall] : []);
+}
+
+function isReadOnlyTool(tool: ToolCallView): boolean {
+  return ["read", "read_file", "grep", "glob", "list_directory", "list_files", "web_fetch", "web_search",
+    "office_document_read", "office_verify", "office_calculate", "todo_write"].includes(toolIdentity(tool));
+}
+
+export function canReexecuteTurn(message: ChatMessage): boolean {
+  const tools = turnTools(message);
+  const states = executionToolStates(tools, true);
+  const recovered = new Set(findToolRecoveries(message.parts).map(item => item.failedToolCallId));
+  return tools.every(tool => states.get(tool.toolCallId)?.state === "completed" || recovered.has(tool.toolCallId));
+}
+
+export function canContinueInterruptedTurn(message: ChatMessage): boolean {
+  if (!message.complete || !message.promptId || message.cancellationCategory ||
+    !["error", "rate_limit", "rate_limited", "max_tokens", "max_turns"].includes(message.stopReason ?? "")) return false;
+  const tools = turnTools(message);
+  const states = executionToolStates(tools, true);
+  return tools.length > 0 && tools.every(tool => {
+    const state = states.get(tool.toolCallId);
+    return !state?.outcome?.pendingVerification && (isReadOnlyTool(tool) || state?.state === "completed");
+  });
 }
