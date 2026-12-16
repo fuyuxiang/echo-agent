@@ -192,14 +192,15 @@ fn test_single_pass_thought_chunk_does_not_flush_assistant() {
 fn test_single_pass_empty_file() {
     let f = write_updates_jsonl(&[]);
     let (content, bytes) = collect_all_indexable_content_single_pass(f.path()).unwrap();
-    assert!(content.is_empty() || content.trim().is_empty());
+    assert!(content.is_empty());
     assert_eq!(bytes, 0, "empty file should report 0 bytes read");
 }
 
 #[test]
 fn test_single_pass_nonexistent_file() {
+    let dir = tempfile::tempdir().unwrap();
     let (content, bytes) =
-        collect_all_indexable_content_single_pass(Path::new("/nonexistent/updates.jsonl")).unwrap();
+        collect_all_indexable_content_single_pass(&dir.path().join("updates.jsonl")).unwrap();
     assert!(content.is_empty());
     assert_eq!(bytes, 0, "nonexistent file should report 0 bytes read");
 }

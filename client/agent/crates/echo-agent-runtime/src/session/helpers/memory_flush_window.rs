@@ -1,6 +1,6 @@
 //! Shell-specific memory flush conversation window selection.
 
-use echo_agent_sampling_types::ConversationItem;
+use echo_agent_sampling_types::{ConversationItem, SyntheticReason};
 
 pub const MAX_FLUSH_MESSAGES: usize = 80;
 pub const MAX_FLUSH_BYTES: usize = 256 * 1024;
@@ -23,9 +23,13 @@ pub fn select_flush_window(
         echo_agent_chat_state::compaction_utils::prepare_conversation_for_summarization(
             echo_agent_chat_state::compaction_utils::personal_memory_conversation(messages)
                 .into_iter()
-                .filter(|item| {
-                    !matches!(item, ConversationItem::User(_))
-                        || echo_agent_chat_state::compaction_utils::is_real_user_turn(item)
+                .filter(|item| match item {
+                    // Keep agent context typed until ModelRequestHistory labels its author.
+                    ConversationItem::User(user) => {
+                        user.synthetic_reason == Some(SyntheticReason::AgentMessage)
+                            || echo_agent_chat_state::compaction_utils::is_real_user_turn(item)
+                    }
+                    _ => true,
                 })
                 .collect(),
         )
@@ -171,6 +175,9 @@ mod tests {
         let human = ConversationItem::user("human request");
         let agent = ConversationItem::agent_message("agent context");
         let window = select_flush_window(vec![human.clone(), agent], 20);
+        assert_eq!(window.len(), 2);
+        assert!(matches!(&window[1], ConversationItem::User(user)
+            if user.synthetic_reason == Some(SyntheticReason::AgentMessage)));
         let projected =
             echo_agent_chat_state::compaction_utils::ModelRequestHistory::from_raw(window)
                 .into_items();

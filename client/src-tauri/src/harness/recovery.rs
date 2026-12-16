@@ -155,7 +155,7 @@ mod tests {
         std::fs::write(&p, "first").unwrap();
         let original = vec![p.to_string_lossy().into_owned()];
         let inputs = state
-            .prepare_inputs(&access, "s", &root, None, original.clone())
+            .prepare_inputs(&access, "s", &root, None, original)
             .await
             .unwrap();
         state.input_commit("s", "a", inputs)();
@@ -167,7 +167,11 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(resumed.paths(), original);
+        // Validation stores the native canonical spelling, including Windows verbatim paths.
+        assert_eq!(
+            resumed.paths(),
+            vec![p.canonicalize().unwrap().to_string_lossy().into_owned()]
+        );
         assert!(state
             .prepare_inputs(&access, "other", &root, Some("a"), vec![])
             .await

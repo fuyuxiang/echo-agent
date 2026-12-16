@@ -3560,10 +3560,17 @@ fn enable_product_telemetry(agent: &MvpAgent) {
 }
 /// Enable trace uploads via config so only the auth-level privacy gate
 /// can disable collection in the tests below.
-fn enable_trace_upload_config(agent: &MvpAgent) {
+fn enable_trace_upload_config(agent: &MvpAgent) -> [echo_agent_test_support::EnvGuard; 2] {
+    use echo_agent_test_support::EnvGuard;
+    // Exercise the test config even when the isolated runner disables uploads by default.
+    let guards = [
+        EnvGuard::unset("ECHO_AGENT_TELEMETRY_ENABLED"),
+        EnvGuard::unset("ECHO_AGENT_TELEMETRY_TRACE_UPLOAD"),
+    ];
     let mut cfg = agent.cfg.borrow_mut();
     cfg.features.telemetry = Some(crate::agent::config::TelemetryMode::Enabled);
     cfg.telemetry.trace_upload = Some(true);
+    guards
 }
 #[tokio::test]
 async fn product_analytics_enabled_for_normal_user_with_telemetry_on() {
@@ -3620,18 +3627,21 @@ async fn spawn_counting_storage_stub() -> (String, std::sync::Arc<std::sync::ato
 /// trace-upload config switch; it must also honor ZDR / retention
 /// opt-out, checked at invocation time.
 #[tokio::test]
+#[serial_test::serial]
 async fn diagnostic_upload_skipped_for_opted_out_user() {
     let (stub_url, count) = spawn_counting_storage_stub().await;
-    let agent = build_agent_with_auth(crate::auth::EchoAgentAuth {
+    let auth = crate::auth::EchoAgentAuth {
         coding_data_retention_opt_out: true,
         ..crate::auth::EchoAgentAuth::test_default()
-    });
-    enable_trace_upload_config(&agent);
+    };
+    let user_id = auth.user_id.clone();
+    let agent = build_agent_with_auth(auth);
+    let _env = enable_trace_upload_config(&agent);
     agent.cfg.borrow_mut().endpoints.trace_upload_url = Some(stub_url);
     let uploader = agent
         .diagnostic_upload_config()
         .expect("uploader is wired whenever trace upload config is on");
-    uploader(b"log".to_vec(), "tok".into(), "user-id-1".into()).await;
+    uploader(b"log".to_vec(), "tok".into(), user_id).await;
     assert_eq!(
         count.load(std::sync::atomic::Ordering::SeqCst),
         0,
@@ -3639,15 +3649,20 @@ async fn diagnostic_upload_skipped_for_opted_out_user() {
     );
 }
 #[tokio::test]
+#[serial_test::serial]
 async fn diagnostic_upload_sent_for_normal_user() {
     let (stub_url, count) = spawn_counting_storage_stub().await;
-    let agent = build_agent_with_auth(crate::auth::EchoAgentAuth::test_default());
-    enable_trace_upload_config(&agent);
+    let auth = crate::auth::EchoAgentAuth::test_default();
+    let user_id = auth.user_id.clone();
+    let agent = build_agent_with_auth(auth);
+    let _env = enable_trace_upload_config(&agent);
     agent.cfg.borrow_mut().endpoints.trace_upload_url = Some(stub_url);
     let uploader = agent
         .diagnostic_upload_config()
         .expect("uploader is wired whenever trace upload config is on");
-    uploader(b"log".to_vec(), "tok".into(), "user-id-1".into()).await;
+    uploader(b"log".to_vec(), "tok".into(), "other-user".into()).await;
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
+    uploader(b"log".to_vec(), "tok".into(), user_id).await;
     assert!(
         count.load(std::sync::atomic::Ordering::SeqCst) >= 1,
         "positive control: diagnostics upload reaches the proxy for a \
@@ -3658,10 +3673,11 @@ async fn diagnostic_upload_sent_for_normal_user() {
 /// `AuthManager` (e.g. a mid-session `/logout` raced the refresh failure
 /// that triggers the upload), nothing may leave the machine.
 #[tokio::test]
+#[serial_test::serial]
 async fn diagnostic_upload_skipped_without_credentials() {
     let (stub_url, count) = spawn_counting_storage_stub().await;
     let agent = build_minimal_agent_for_tests();
-    enable_trace_upload_config(&agent);
+    let _env = enable_trace_upload_config(&agent);
     agent.cfg.borrow_mut().endpoints.trace_upload_url = Some(stub_url);
     let uploader = agent
         .diagnostic_upload_config()
@@ -3677,10 +3693,13 @@ async fn diagnostic_upload_skipped_without_credentials() {
 /// must re-check the live trace-upload mirror at invocation time: a
 /// mid-session config-level kill switch stops diagnostics uploads too.
 #[tokio::test]
+#[serial_test::serial]
 async fn diagnostic_upload_skipped_after_mid_session_trace_upload_kill_switch() {
     let (stub_url, count) = spawn_counting_storage_stub().await;
-    let agent = build_agent_with_auth(crate::auth::EchoAgentAuth::test_default());
-    enable_trace_upload_config(&agent);
+    let auth = crate::auth::EchoAgentAuth::test_default();
+    let user_id = auth.user_id.clone();
+    let agent = build_agent_with_auth(auth);
+    let _env = enable_trace_upload_config(&agent);
     agent.cfg.borrow_mut().endpoints.trace_upload_url = Some(stub_url);
     agent.sync_collection_config_gate();
     let uploader = agent
@@ -3692,7 +3711,7 @@ async fn diagnostic_upload_skipped_after_mid_session_trace_upload_kill_switch() 
         cfg.telemetry.trace_upload = Some(false);
     }
     agent.sync_collection_config_gate();
-    uploader(b"log".to_vec(), "tok".into(), "user-id-1".into()).await;
+    uploader(b"log".to_vec(), "tok".into(), user_id).await;
     assert_eq!(
         count.load(std::sync::atomic::Ordering::SeqCst),
         0,
@@ -3911,9 +3930,10 @@ async fn session_opened_before_the_decision_sees_it_land() {
 /// current so a mid-session remote-settings flip (kill switch) stops
 /// collection without a new session.
 #[tokio::test]
+#[serial_test::serial]
 async fn collection_config_gate_mirror_follows_trace_upload_flip() {
     let agent = build_agent_with_auth(crate::auth::EchoAgentAuth::test_default());
-    enable_trace_upload_config(&agent);
+    let _env = enable_trace_upload_config(&agent);
     agent.sync_collection_config_gate();
     assert!(
         agent

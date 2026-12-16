@@ -719,14 +719,21 @@ async fn checkpoint_record_with_non_checkpoint_path_is_not_copied() {
     assert_eq!(result.compaction_checkpoints_copied, 0);
     // The target updates must keep the transformed record (session id
     // rewritten to the fork), not the source file's raw bytes.
-    let loaded = adapter.load_session(&target_info).await.unwrap();
-    assert_eq!(loaded.updates.len(), 1);
-    match &loaded.updates[0] {
+    let updates = adapter
+        .read_updates_jsonl(adapter.updates_file(&target_info))
+        .unwrap();
+    assert_eq!(updates.len(), 1);
+    match &updates[0] {
         SessionUpdate::EchoAgent(notification) => {
             assert_eq!(notification.session_id.0.as_ref(), "ckpt-dst");
         }
         other => panic!("Expected EchoAgent update, got {other:?}"),
     }
+    // A cold load must still refuse to replay the invalid checkpoint.
+    assert!(matches!(
+        adapter.load_session(&target_info).await,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData
+    ));
 }
 
 #[cfg(unix)]

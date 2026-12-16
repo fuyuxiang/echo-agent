@@ -7005,9 +7005,10 @@ mod tests {
         std::fs::create_dir_all(&trusted).unwrap();
         std::fs::create_dir_all(&forged).unwrap();
         let filesystem = crate::shell_fs::FilesystemAccess::default();
-        filesystem
+        let trusted = filesystem
             .authorize_workspace(&trusted.to_string_lossy())
             .unwrap();
+        let forged = forged.canonicalize().unwrap();
         let forged_task = Automation {
             cwds: vec![forged.to_string_lossy().into_owned()],
             permission_mode: "fullAccess".into(),
@@ -7022,7 +7023,7 @@ mod tests {
         };
         assert_eq!(
             require_automation_cwd(&filesystem, &trusted_task, &forged).unwrap(),
-            trusted.canonicalize().unwrap()
+            trusted
         );
     }
 

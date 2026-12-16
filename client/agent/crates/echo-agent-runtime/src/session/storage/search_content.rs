@@ -257,6 +257,10 @@ pub(super) fn collect_all_indexable_content_single_pass(
         Ok(())
     })?;
 
+    if bytes_read == 0 {
+        return Ok((String::new(), 0));
+    }
+
     if !current_assistant.is_empty() {
         let t = current_assistant.trim().to_string();
         if !t.is_empty() {

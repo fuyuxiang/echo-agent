@@ -63,7 +63,9 @@ it("compiles nested CSS imports from HEAD and preserves the HEAD fixture entry o
   expect(code).toContain(".head-nested"); expect(code).toContain(".head-entry");
   expect(code).not.toContain("working");
   expect(baseline.plugin.resolveId("/src/styles/index.css?inline")).toBe(`${stylesheet}?inline`);
-  expect(() => baseline.plugin.resolveId("/src/styles/new.css")).toThrow("Baseline stylesheet is absent");
+  for (const name of ["src/styles/new.css", "src/new.json"]) {
+    expect(() => baseline.plugin.resolveId(`/${name}`)).toThrow(`Baseline asset is absent from ${originalRevision}: ${name}`);
+  }
   expect(() => baseline.plugin.load(join(root,"src/new-feature.tsx"))).toThrow("Baseline source is absent");
   expect(baseline.plugin.resolveId("some-package/styles.css")).toBeNull();
   const sharedFixture = createUiReviewBaseline(root, { currentFixtures: true });

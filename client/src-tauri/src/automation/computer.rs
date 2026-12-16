@@ -108,7 +108,14 @@ struct StoredFrame {
     foreground_target: Option<ForegroundTarget>,
     pixels: Option<image::GrayImage>,
     native_window: bool,
-    native_witness: Option<(std::time::Instant, Option<(f64, f64)>, Option<(f64, f64)>)>,
+    native_witness: Option<NativeWitness>,
+}
+
+#[derive(Debug)]
+struct NativeWitness {
+    verified_at: std::time::Instant,
+    point: Option<(f64, f64)>,
+    endpoint: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -219,8 +226,11 @@ impl ComputerController {
         if !matched {
             return Err("target_changed: target window pixels changed; capture this window again before input".into());
         }
-        self.last_frame.as_mut().unwrap().native_witness =
-            Some((std::time::Instant::now(), point, endpoint));
+        self.last_frame.as_mut().unwrap().native_witness = Some(NativeWitness {
+            verified_at: std::time::Instant::now(),
+            point,
+            endpoint,
+        });
         Ok(())
     }
 
@@ -582,15 +592,11 @@ impl ComputerController {
             }
         }
         if stored.native_window {
-            if stored
-                .native_witness
-                .as_ref()
-                .is_some_and(|(at, verified_point, verified_end)| {
-                    at.elapsed() < Duration::from_secs(2)
-                        && *verified_point == point
-                        && *verified_end == endpoint
-                })
-            {
+            if stored.native_witness.as_ref().is_some_and(|witness| {
+                witness.verified_at.elapsed() < Duration::from_secs(2)
+                    && witness.point == point
+                    && witness.endpoint == endpoint
+            }) {
                 return Ok(());
             }
             return Err(
