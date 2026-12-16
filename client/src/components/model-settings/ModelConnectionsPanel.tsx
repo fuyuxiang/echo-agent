@@ -23,15 +23,19 @@ import { Button, IconButton } from "../Button";
 import { Select } from "../Select";
 import { ConnectionEditor } from "./ConnectionEditor";
 import { ProviderCard } from "./ProviderCard";
+import { ProviderLogo } from "./ProviderLogo";
 import {
   connectionName,
   connectionOrigin,
   modelName,
   modelRemoteId,
   providerDisplayName,
+  serviceKind,
   type ModelMutation,
   type PanelMessage,
 } from "./provider-presets";
+
+const ADDED_MESSAGE = "模型已添加。";
 
 interface ModelConnectionsPanelProps {
   onModelsChanged?: () => void | Promise<void>;
@@ -54,6 +58,7 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<PanelMessage | null>(null);
   const [addingModel, setAddingModel] = useState(false);
+  const [addedIds, setAddedIds] = useState<string[]>([]);
   const [modelEditor, setModelEditor] = useState<{ provider: ModelProviderEntry; model: ModelEntry } | null>(null);
   const [query, setQuery] = useState("");
   const [syncingOrganization, setSyncingOrganization] = useState(false);
@@ -87,6 +92,7 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
     if (previousReset.current === resetRequest) return;
     previousReset.current = resetRequest;
     setAddingModel(false);
+    setAddedIds([]);
     setModelEditor(null);
     setQuery("");
   }, [resetRequest]);
@@ -140,6 +146,7 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
     if (previousOrganizationBoundary.current === organizationBoundary) return;
     previousOrganizationBoundary.current = organizationBoundary;
     setOrgSyncState("unknown"); setCatalog({ providers: [], models: [] }); setReadiness(null); setDefaultModel(null);
+    setAddedIds([]);
     setQuery("");
     pendingModelFocus.current = initialModelId;
     void reload();
@@ -270,7 +277,9 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
   const effectiveDefault = catalog.models.find(model => model.modelId === defaultModel?.effective);
   const reusableProviders = personalProviders.filter(provider => !provider.managed && provider.credentialConfigured !== false);
   const organizationAction = organizationSession?.loggedIn && !organizationExpired
-    ? <Button size="compact" disabled={busy || syncingOrganization} onClick={() => void handleOrganizationSync()}><RefreshCw size={14} />{syncingOrganization ? "刷新中…" : "刷新组织模型"}</Button>
+    ? <Button variant="ghost" size="compact" aria-label="刷新组织模型" disabled={busy || syncingOrganization} onClick={() => void handleOrganizationSync()}>
+      <RefreshCw size={14} aria-hidden="true" className={syncingOrganization ? "models-settings-panel__spin" : undefined} />{syncingOrganization ? "刷新中…" : "刷新"}
+    </Button>
     : onOpenOrganization ? <Button size="compact" disabled={busy} onClick={onOpenOrganization}>前往组织登录</Button> : <span>请在“组织”页面重新登录</span>;
   const registerRow = (modelId: string, element: HTMLLIElement | null) => {
     if (element) modelRowsRef.current.set(modelId, element);
@@ -287,6 +296,17 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
     const matches = models.filter(model => [modelName(model), modelRemoteId(model)].some(value => value.toLowerCase().includes(search)));
     return matches.length ? [{ provider, models: matches }] : [];
   });
+  const personalGroups = visibleGroups.filter(group => group.provider.source !== "organization");
+  const organizationGroups = visibleGroups.filter(group => group.provider.source === "organization");
+  // Keep the new rows in place for this visit even after the highlight fades.
+  if (addedIds.length) {
+    const index = personalGroups.findIndex(group => group.models.some(model => addedIds.includes(model.modelId)));
+    if (index >= 0) {
+      const [group] = personalGroups.splice(index, 1);
+      const isNew = (model: ModelEntry) => addedIds.includes(model.modelId);
+      personalGroups.unshift({ ...group, models: [...group.models.filter(isNew), ...group.models.filter(model => !isNew(model))] });
+    }
+  }
   const canChooseDefault = (model: ModelEntry) => !readiness?.allowedModels || readiness.allowedModels.has(model.modelId);
   const defaultGroups = [...personalProviders, ...organizationProviders]
     .filter(provider => provider.credentialConfigured !== false && !(provider.source === "organization" && organizationExpired))
@@ -294,7 +314,6 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
       const models = modelsByService.get(provider.id)?.filter(canChooseDefault);
       return models?.length ? [{ provider, models }] : [];
     });
-  const hasDefaultChoices = !loading && !loadError && Boolean(defaultModel && catalog.models.length);
   const unavailableDefault = Boolean(defaultModel?.saved && !defaultGroups.some(group =>
     group.models.some(model => model.modelId === defaultModel.saved)));
   const defaultUnavailable = Boolean(defaultModel?.saved && (unavailableDefault ||
@@ -303,68 +322,92 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
     ? effectiveDefault ? `原默认模型不可用，当前使用 ${modelName(effectiveDefault)}。` : "原默认模型当前不可用。"
     : !defaultModel?.saved && effectiveDefault ? `当前自动选用 ${modelName(effectiveDefault)}。` : null;
 
+  const defaultProvider = savedDefault && catalog.providers.find(provider => provider.id === savedDefault.providerId);
+  const highlightAdded = message?.kind === "ok" && message.text === ADDED_MESSAGE;
   const renderProvider = ({ provider, models }: typeof visibleGroups[number]) => <ProviderCard key={provider.id} provider={provider}
+    defaultId={defaultUnavailable ? undefined : savedDefault?.modelId} addedIds={highlightAdded ? addedIds : []}
     models={models} tests={modelTests} busy={busy} organizationExpired={organizationExpired} registerRow={registerRow}
     onTest={model => void testModel(model)} onEditModel={model => setModelEditor({ provider, model })}
     onDeleteModel={handleDeleteModel} />;
+  const countModels = (groups: typeof visibleGroups) => groups.reduce((count, group) => count + group.models.length, 0);
+  const hasPersonalModels = personalProviders.some(provider => modelsByService.has(provider.id));
+  const hasModels = catalog.models.length > 0;
+  const addButton = <Button className="model-catalog__add" variant="primary" disabled={busy} onClick={() => setAddingModel(true)}>
+    <Plus size={16} aria-hidden="true" />添加模型
+  </Button>;
+  const searchField = showSearch && <div className="model-catalog__search">
+    <Search size={15} aria-hidden="true" />
+    <input className="form-control" type="search" aria-label="搜索模型" placeholder="搜索模型或服务商"
+      value={query} onChange={event => setQuery(event.target.value)} />
+    {query && <IconButton label="清除筛选" onClick={() => setQuery("")}><X size={14} aria-hidden="true" /></IconButton>}
+  </div>;
 
   return <section className="model-connections" data-setting-id="model-settings" aria-label={!loading && !loadError ? "模型目录" : undefined}>
       <header className="model-connections__header">
-        <PageHeading title="模型" description="配置模型连接，选择应用默认模型。" level={2} />
-        {!loading && !loadError && <Button variant="primary" disabled={busy} onClick={() => setAddingModel(true)}>
-          <Plus size={16} aria-hidden="true" />添加模型
-        </Button>}
+        <PageHeading title="模型" level={2} />
+        {!loading && !loadError && hasModels && addButton}
       </header>
-      {message && <div className={`model-connections__message model-connections__message--${message.kind}`} role={message.kind === "err" ? "alert" : "status"}>{message.text}{message.retry === "load" && <Button size="compact" disabled={busy} onClick={retryRefresh}>重试加载</Button>}{message.retry === "organization" && <Button size="compact" disabled={busy} onClick={() => void handleOrganizationSync()}>重试获取</Button>}</div>}
-      <div className="model-catalog__default" data-setting-id="default-model">
+      {message && <div className={highlightAdded ? "sr-only" : `model-connections__message model-connections__message--${message.kind}`} role={message.kind === "err" ? "alert" : "status"}>{message.text}{message.retry === "load" && <Button size="compact" disabled={busy} onClick={retryRefresh}>重试加载</Button>}{message.retry === "organization" && <Button size="compact" disabled={busy} onClick={() => void handleOrganizationSync()}>重试获取</Button>}</div>}
+      {loading ? <div className="model-catalog__default" data-setting-id="default-model">
+        <p className="model-settings__hint" role="status">正在读取模型配置…</p>
+      </div> : !loadError && hasModels && <div className="model-catalog__default" data-setting-id="default-model">
         <div className="model-catalog__default-copy">
-          <label htmlFor={hasDefaultChoices ? defaultModelFieldId : undefined}>应用默认模型</label>
-          <p id={`${defaultModelFieldId}-hint`}>用于跟随应用默认的任务。项目和任务单独选用的模型继续按各自设置运行。</p>
-          {!loading && (savingDefault || effectiveCopy) && <p aria-live="polite">{savingDefault ? "正在保存并应用默认模型…" : effectiveCopy}</p>}
-          {loading && <p>正在读取默认模型…</p>}
-          {!loading && !loadError && !catalog.models.length && <p>添加模型后可选择默认值。</p>}
-          {!loading && !loadError && catalog.models.length > 0 && !defaultModel && <p role="alert">无法读取应用默认模型。</p>}
+          <label htmlFor={defaultModel ? defaultModelFieldId : undefined}>默认模型</label>
+          <p id={`${defaultModelFieldId}-hint`}>项目或任务未指定模型时使用。</p>
+          {(savingDefault || effectiveCopy) && <p aria-live="polite">{savingDefault ? "正在保存并应用默认模型…" : effectiveCopy}</p>}
+          {!defaultModel && <p role="alert">无法读取应用默认模型。</p>}
         </div>
-        {hasDefaultChoices && defaultModel && <Select id={defaultModelFieldId} data-settings-focus
-          className="form-control model-catalog__default-select" aria-describedby={`${defaultModelFieldId}-hint`}
-          value={defaultModel.saved} aria-busy={savingDefault} disabled={busy} onChange={event => {
-            const id = event.target.value;
-            const model = catalog.models.find(item => item.modelId === id);
-            if (!id || (model && canChooseDefault(model))) void changeDefault(model);
-          }}>
+        {defaultModel ? <div className="model-catalog__default-field">
+          {defaultProvider && <span className="model-catalog__default-logo"><ProviderLogo kind={serviceKind(defaultProvider)} size={20} /></span>}
+          <Select id={defaultModelFieldId} data-settings-focus aria-label="应用默认模型"
+            className="form-control model-catalog__default-select" aria-describedby={`${defaultModelFieldId}-hint`}
+            value={defaultModel.saved} aria-busy={savingDefault} disabled={busy} onChange={event => {
+              const id = event.target.value;
+              const model = catalog.models.find(item => item.modelId === id);
+              if (!id || (model && canChooseDefault(model))) void changeDefault(model);
+            }}>
             <option value="">自动选择</option>
             {unavailableDefault && <option value={defaultModel.saved} disabled>{savedDefault ? modelName(savedDefault) : defaultModel.saved}（当前不可选）</option>}
             {defaultGroups.map(({ provider, models }) => <optgroup key={provider.id} label={providerDisplayName(provider)}>
               {models.map(model => <option key={model.modelId} value={model.modelId}>{modelName(model)}</option>)}
             </optgroup>)}
-          </Select>}
-        {!loading && !loadError && catalog.models.length > 0 && !defaultModel && <Button size="compact" disabled={busy} onClick={() => void reload(true)}>重试读取</Button>}
-      </div>
-      {loading ? <p className="model-settings__hint" role="status">正在读取模型配置…</p>
-        : loadError ? <div className="panel-inline-error" role="alert">
+          </Select>
+        </div> : <Button size="compact" disabled={busy} onClick={() => void reload(true)}>重试读取</Button>}
+      </div>}
+      {!loading && (loadError ? <div className="panel-inline-error" role="alert">
           <span>{loadError}</span><Button size="compact" disabled={busy} onClick={() => void reload()}>重新读取</Button>
         </div> : <div className="model-catalog">
-          <div className="model-catalog__toolbar">
-            <h3 className="settings-group__title">模型目录</h3>
-            {showSearch && <div className="model-catalog__search">
-              <Search size={15} aria-hidden="true" />
-              <input className="form-control" type="search" aria-label="搜索模型"
-                placeholder="搜索模型名称、ID 或服务"
-                value={query} onChange={event => setQuery(event.target.value)} />
-              {query && <IconButton label="清除筛选" onClick={() => setQuery("")}><X size={14} aria-hidden="true" /></IconButton>}
-            </div>}
-          </div>
+          {!hasModels && <div className="model-catalog__empty" data-setting-id="default-model">
+            <div className="model-catalog__logos" aria-hidden="true">
+              {(["openai", "deepseek", "qwen", "anthropic"] as const).map(kind =>
+                <span key={kind}><ProviderLogo kind={kind} size={28} /></span>)}
+            </div>
+            <h3>还没有可用模型</h3>
+            <p>连接你的模型服务商，或使用自定义接口。</p>
+            {addButton}
+          </div>}
           {readiness?.ready === false && catalog.models.length > 0 && <div className="model-catalog__notice model-catalog__notice--error" role="alert">
             <span>模型暂未就绪。{readiness.reason || "请检查服务连接或重试加载。"}</span>
             <Button size="compact" disabled={busy} onClick={retryRefresh}>重试加载</Button>
           </div>}
-          {showOrganization && <div className="model-catalog__notice">
-            <div className={`model-settings__organization${organizationExpired ? " model-settings__organization--warning" : ""}`}
-              role="status" aria-label="组织模型状态">{organizationCopy}</div>
-            {organizationAction}
+          {hasPersonalModels && <div className="model-catalog__group">
+            <div className="model-catalog__toolbar">
+              <h3>{showOrganization ? "个人模型" : "模型列表"}<span>{countModels(personalGroups)}</span></h3>
+              {searchField}
+            </div>
+            {personalGroups.map(renderProvider)}
           </div>}
-          {visibleGroups.length ? <div className="model-catalog__groups">{visibleGroups.map(renderProvider)}</div>
-            : <p className="model-catalog__no-results" role={search ? "status" : undefined}>{search ? "没有匹配的结果" : "还没有可用模型"}</p>}
+          {showOrganization && <div className="model-catalog__group">
+            <div className="model-catalog__toolbar">
+              <h3>组织模型<span>{countModels(organizationGroups)}</span></h3>
+              {!hasPersonalModels && searchField}
+              {organizationAction}
+            </div>
+            <div className={organizationExpired || !organizationProviders.length || orgSyncState === "error" ? "model-catalog__notice" : "sr-only"}
+              role="status" aria-label="组织模型状态">{organizationCopy}</div>
+            {organizationGroups.map(renderProvider)}
+          </div>}
+          {search && !visibleGroups.length && <p className="model-catalog__no-results" role="status">没有匹配的结果</p>}
           {emptyProviders.length > 0 && <details className="model-catalog__empty-connections">
             <summary>无模型的连接（{emptyProviders.length}）</summary>
             <ul>{emptyProviders.map(provider => <li key={provider.id}>
@@ -373,7 +416,7 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
                 onClick={() => deleteEmptyConnection(provider)}>删除连接</Button>
             </li>)}</ul>
           </details>}
-      </div>}
+      </div>)}
       {addingModel && (
         <ConnectionEditor
           providerCapabilities={catalog.providerCapabilities}
@@ -383,9 +426,10 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
           onCancel={() => setAddingModel(false)}
           onSaved={async modelIds => {
             pendingModelFocus.current = modelIds[0];
+            setAddedIds(modelIds);
             setQuery("");
             setAddingModel(false);
-            await finishMutation("模型已添加。");
+            await finishMutation(ADDED_MESSAGE);
           }}
         />
       )}

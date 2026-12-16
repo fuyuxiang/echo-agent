@@ -21,8 +21,9 @@ async function capture(page, name) {
       const body = dialog.querySelector(".model-connection-editor__body");
       const header = dialog.querySelector("header");
       const footer = dialog.querySelector("footer");
+      const choosing = !!dialog.querySelector("[data-service-kind]");
       const originalScroll = body.scrollTop;
-      const footerTop = footer.getBoundingClientRect().top;
+      const footerTop = footer?.getBoundingClientRect().top ?? dialog.getBoundingClientRect().bottom;
       body.scrollTop = body.scrollHeight;
       const scrolls = body.scrollHeight > body.clientHeight + 1;
       const bodyScrolled = body.scrollTop > 0;
@@ -30,8 +31,8 @@ async function capture(page, name) {
       return {
         separated: header.getBoundingClientRect().bottom <= body.getBoundingClientRect().top + 1
           && body.getBoundingClientRect().bottom <= footerTop + 1,
-        footerVisible: footer.getBoundingClientRect().bottom <= innerHeight + 1,
-        footerFixed: footer.getBoundingClientRect().top === footerTop,
+        footerVisible: footer ? footer.getBoundingClientRect().bottom <= innerHeight + 1 : choosing,
+        footerFixed: footer ? footer.getBoundingClientRect().top === footerTop : choosing,
         scrollsWhenNeeded: !scrolls || bodyScrolled,
       };
     });
@@ -70,13 +71,20 @@ try {
     const open = catalog.getByRole("button", { name: "添加模型", exact: true });
     await open.click();
     const add = page.getByRole("dialog", { name: "添加模型", exact: true });
-    const provider = add.getByLabel("供应商", { exact: true });
-    assert(await provider.evaluate(el => el === document.activeElement));
-    await provider.selectOption("kimi");
-    const key = add.getByLabel("API Key", { exact: true });
-    const modelName = add.getByLabel("模型名称", { exact: true });
-    const action = add.getByRole("button", { name: "测试连接", exact: true });
-    assert(await key.isVisible() && await modelName.isVisible());
+    const key = add.getByLabel("API 密钥", { exact: true });
+    const modelId = add.getByLabel("模型 ID", { exact: true });
+    const action = add.getByRole("button", { name: "获取模型", exact: true });
+    const save = add.getByRole("button", { name: "保存模型", exact: true });
+    const choicesByKind = add.locator("button[data-service-kind]");
+    await choicesByKind.first().waitFor();
+    assert.deepEqual(await choicesByKind.evaluateAll(buttons => buttons.map(button => button.dataset.serviceKind).sort()),
+      ["anthropic", "custom", "deepseek", "kimi", "minimax", "openai", "qwen", "zhipu"]);
+    assert(await add.locator("[data-service-kind]:focus,[data-connection-id]:focus").isVisible());
+    assert.equal(await key.count(), 0);
+    assert.equal(await modelId.count(), 0);
+    await capture(page, `add-choose-${width}-${theme}`);
+    await add.locator('[data-service-kind="kimi"]').click();
+    assert(await key.isVisible() && await modelId.isVisible());
     assert.equal(await add.locator("#model-base-url").isVisible(), false);
     await page.evaluate(() => document.activeElement?.blur());
     await capture(page, `add-preset-${width}-${theme}`);
@@ -85,29 +93,38 @@ try {
     await key.fill("isolated-review-key");
     await action.click();
     await add.getByRole("radio", { name: "new-model", exact: true }).check();
-    assert.equal(await modelName.inputValue(), "new-model");
-    await provider.selectOption("custom");
+    assert.equal(await modelId.inputValue(), "new-model");
+    await add.getByRole("button", { name: "收起模型列表", exact: true }).click();
+    assert.equal(await key.getAttribute("type"), "password");
+    assert(await save.isEnabled());
+    await capture(page, `add-ready-${width}-${theme}`);
+    await add.getByRole("button", { name: "切换", exact: true }).click();
+    await add.getByRole("button", { name: "自定义接口", exact: true }).click();
     assert.equal(await key.inputValue(), "", "Switching origin clears the previous credential");
-    assert.equal(await modelName.inputValue(), "new-model");
-    await add.getByRole("radio").first().waitFor({ state: "hidden" });
+    assert.equal(await modelId.inputValue(), "new-model");
+    assert.equal(await add.getByRole("button", { name: "展开模型列表", exact: true }).count(), 0);
+    const protocol = add.locator("#model-api-backend");
+    assert.equal(await protocol.inputValue(), "chat_completions");
     const address = add.getByLabel("接口地址", { exact: true });
-    const [providerBox, addressBox, keyBox, modelBox, actionBox] = await Promise.all([provider, address, key, modelName, action].map(field => field.boundingBox()));
-    assert(providerBox.y < addressBox.y && addressBox.y < keyBox.y && keyBox.y < modelBox.y);
-    assert(Math.abs(actionBox.y - keyBox.y) <= 2 && actionBox.x > keyBox.x);
-    await modelName.fill("");
+    const [addressBox, keyBox, modelBox, actionBox] = await Promise.all([address, key, modelId, action].map(field => field.boundingBox()));
+    assert(addressBox.y < keyBox.y && keyBox.y < modelBox.y);
+    if (width >= 768) assert(Math.abs(actionBox.y - modelBox.y) <= 2 && actionBox.x > modelBox.x);
+    await modelId.fill("");
     await page.evaluate(() => document.activeElement?.blur());
     await add.locator(".model-connection-editor__body").evaluate(body => { body.scrollTop = 0; });
     await capture(page, `add-custom-${width}-${theme}`);
     await address.fill("https://isolated-review.test/v1");
     await key.fill("isolated-review-key");
-    await add.getByRole("button", { name: "保存模型", exact: true }).click();
-    assert.equal(await modelName.getAttribute("aria-invalid"), "true");
-    await modelName.fill("review-custom");
+    assert(await save.isDisabled());
+    await modelId.fill("review-custom");
+    assert(await save.isEnabled());
+    assert.equal(await add.getByRole("checkbox", { name: "工具调用", exact: true }).isVisible(), false);
+    await add.getByText("高级配置", { exact: true }).click();
     await add.getByRole("checkbox", { name: "工具调用", exact: true }).check();
     const context = add.getByRole("group", { name: "常用上下文窗口" });
     await context.getByRole("button", { name: "64K", exact: true }).click();
     await capture(page, `add-custom-options-${width}-${theme}`);
-    await add.getByRole("button", { name: "保存模型", exact: true }).click();
+    await save.click();
     const customGroup = catalog.getByRole("region", { name: "OpenAI 兼容", exact: true });
     await customGroup.getByRole("button", { name: "测试模型 review-custom", exact: true }).waitFor();
     assert.doesNotMatch(await customGroup.textContent(), /isolated-review\.test/);
@@ -127,21 +144,16 @@ try {
     assert.equal(await defaultField.inputValue(), "review-personal/main");
     assert.equal(await page.evaluate(() => window.modelSettingsReviewCalls.defaults), 2);
 
-
-    const editModel = personal.getByRole("button", { name: "编辑模型 工作模型", exact: true });
-    if (await editModel.isVisible()) await editModel.click();
-    else {
-      await personal.getByRole("button", { name: "模型操作 工作模型", exact: true }).click();
-      await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
-    }
+    await personal.getByRole("button", { name: "模型操作 工作模型", exact: true }).click();
+    await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
     const edit = page.getByRole("dialog", { name: "编辑模型", exact: true });
-    const keyField = edit.getByLabel("API Key", { exact: true });
+    const keyField = edit.getByLabel("API 密钥", { exact: true });
     assert.equal(await keyField.inputValue(), "");
     const shared = edit.getByRole("note");
-    assert.match(await shared.textContent(), /此连接由 2 个模型共用.*API Key.*同时影响/);
+    assert.match(await shared.textContent(), /此连接由 2 个模型共用.*API 密钥.*同时影响/);
     assert.equal(await keyField.getAttribute("aria-describedby"), await shared.getAttribute("id"));
     assert.equal(await edit.getByLabel("接口地址", { exact: true }).getAttribute("aria-describedby"), await shared.getAttribute("id"));
-    assert.equal(await edit.getByLabel("模型名称", { exact: true }).getAttribute("aria-describedby"), null);
+    assert.equal(await edit.getByLabel("模型 ID", { exact: true }).getAttribute("aria-describedby"), null);
     assert(await edit.getByRole("checkbox", { name: "图片输入", exact: true }).isChecked());
     await capture(page, `edit-model-${width}-${theme}`);
     await edit.getByRole("button", { name: "测试连接", exact: true }).click();
@@ -152,18 +164,18 @@ try {
     await page.getByRole("status").filter({ hasText: "模型已更新。" }).waitFor();
 
     await open.click();
-    await provider.selectOption("saved:review-personal");
-    assert.equal(await add.getByLabel("API Key", { exact: true }).count(), 0);
-    await add.getByRole("button", { name: "从服务获取模型", exact: true }).click();
+    await add.locator('[data-connection-id="review-personal"]').click();
+    assert.equal(await key.count(), 0);
+    await action.click();
     await add.getByRole("radio", { name: "new-model", exact: true }).check();
-    assert.equal(await modelName.inputValue(), "new-model");
-    await add.getByRole("button", { name: "保存模型", exact: true }).click();
+    assert.equal(await modelId.inputValue(), "new-model");
+    await save.click();
     await personal.getByRole("button", { name: "测试模型 new-model", exact: true }).waitFor();
 
     if (width === 1440 || width === 390) {
       await open.click();
-      await provider.selectOption("minimax");
-      await modelName.fill("MiniMax-M3.1-Flash");
+      await add.getByRole("button", { name: "MiniMax", exact: true }).click();
+      await modelId.fill("MiniMax-M3.1-Flash");
       await add.getByText("高级配置", { exact: true }).click();
       const thinking = add.getByRole("checkbox", { name: "调节思考强度", exact: true });
       const effort = add.getByLabel("默认思考强度", { exact: true });
@@ -207,9 +219,10 @@ try {
       await catalog.getByText("还没有可用模型").waitFor();
       await page.getByRole("button", { name: "添加模型", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "添加模型", exact: true });
-      await dialog.getByLabel("供应商", { exact: true }).selectOption("deepseek");
-      await dialog.getByLabel("API Key", { exact: true }).fill("isolated-review-key");
-      await dialog.getByLabel("模型名称", { exact: true }).fill("review-first-model");
+      assert.equal(await dialog.locator("[data-connection-id]").count(), 0);
+      await dialog.getByRole("button", { name: "DeepSeek", exact: true }).click();
+      await dialog.getByLabel("API 密钥", { exact: true }).fill("isolated-review-key");
+      await dialog.getByLabel("模型 ID", { exact: true }).fill("review-first-model");
       await dialog.getByRole("button", { name: "保存模型", exact: true }).click();
       await page.getByRole("region", { name: "DeepSeek", exact: true }).getByText("review-first-model", { exact: true }).waitFor();
       await page.getByRole("button", { name: "编辑模型 review-first-model", exact: true }).click();
@@ -223,7 +236,13 @@ try {
     }
     if (account === "mixed") {
       const team = catalog.getByRole("region", { name: "团队模型服务", exact: true });
+      assert(await team.isVisible());
       assert.equal(await team.getByRole("button", { name: "编辑模型 团队模型", exact: true }).count(), 0);
+      assert.equal(await team.getByRole("button", { name: "模型操作 团队模型", exact: true }).count(), 0);
+      await catalog.getByRole("button", { name: "添加模型", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "添加模型", exact: true });
+      await dialog.locator('[data-connection-id="review-personal"]').waitFor();
+      assert.equal(await dialog.locator('[data-connection-id="review-organization"]').count(), 0);
     }
     if (account === "expired") {
       await page.getByRole("button", { name: "前往组织登录", exact: true }).click();

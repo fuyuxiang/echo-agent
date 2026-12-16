@@ -763,12 +763,12 @@ describe("SettingsPanel", () => {
   it("点击模型导航返回首页前保护连接草稿", async () => {
     render(<ThemeProvider><SettingsPanel open initialSection="model" onClose={() => {}} /></ThemeProvider>);
     fireEvent.click(await screen.findByRole("button", { name: "添加模型" }));
-    fireEvent.change(screen.getByLabelText("供应商"), { target: { value: "deepseek" } });
-    fireEvent.change(screen.getByLabelText("模型名称"), { target: { value: "keep-draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "DeepSeek" }));
+    fireEvent.change(screen.getByLabelText("模型 ID"), { target: { value: "keep-draft" } });
     fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "模型" }));
     const warning = await screen.findByRole("alertdialog", { name: "舍弃未保存的修改？" });
     fireEvent.click(within(warning).getByRole("button", { name: "取消" }));
-    expect(screen.getByLabelText("模型名称")).toHaveValue("keep-draft");
+    expect(screen.getByLabelText("模型 ID")).toHaveValue("keep-draft");
     fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "模型" }));
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "舍弃修改" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加模型" })).toBeNull());

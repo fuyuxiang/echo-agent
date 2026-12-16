@@ -1,6 +1,6 @@
 import { Select } from "@/components/Select";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Eye, EyeOff, X } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Eye, EyeOff, RefreshCw, X } from "lucide-react";
 import {
   openExternalUrl,
   providersFetchModelsForProvider,
@@ -18,13 +18,13 @@ import {
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { useUnsavedClose } from "@/lib/use-unsaved-close";
 import { Button, IconButton } from "../Button";
+import { ProviderPicker, SelectedProvider } from "./ProviderPicker";
 import { effortOptionsForProtocol, modelCapabilityProfile, REASONING_EFFORT_LABELS } from "./model-capabilities";
 import {
   PROVIDER_PRESETS,
   SERVICE_GROUPS,
   ModelLimitFields,
   connectionBaseUrlError,
-  connectionName,
   connectionOrigin,
   draftProvider,
   isCustomConnection,
@@ -84,7 +84,7 @@ export function ConnectionEditor({
   const provider = original ?? reused;
   const existingModels = provider ? catalogModels.filter(model => model.providerId === provider.id) : [];
   const initialKind = original ? serviceKind(original) : "custom";
-  const [serviceChosen, setServiceChosen] = useState(Boolean(original));
+  const [choosing, setChoosing] = useState(!original);
   const initialPreset = PROVIDER_PRESETS[initialKind];
   const [draft, setDraft] = useState<ConnectionDraft>({
     label: original ? savedConnectionName(original) : "",
@@ -105,6 +105,7 @@ export function ConnectionEditor({
   const [discovering, setDiscovering] = useState(false);
   const [saving, setSaving] = useState(false);
   const [discovered, setDiscovered] = useState<FetchedModel[]>([]);
+  const [choicesOpen, setChoicesOpen] = useState(false);
   const modelIds = existingModels.map(modelRemoteId);
   const [search, setSearch] = useState("");
   const [modelInput, setModelInput] = useState(() => editedModel ? modelRemoteId(editedModel) : "");
@@ -118,24 +119,33 @@ export function ConnectionEditor({
   const [invalidField, setInvalidField] = useState<string>();
   const [discoveryMessage, setDiscoveryMessage] = useState<PanelMessage | null>(null);
   const preset = PROVIDER_PRESETS[draft.service];
-  const formSnapshot = JSON.stringify({ draft, modelInput, modelName, modelLimits });
-  const initialDraft = useRef(formSnapshot);
+  const initialDraft = useRef(draft);
+  const modelSnapshot = JSON.stringify({ modelInput, modelName, modelLimits });
+  const initialModel = useRef(modelSnapshot);
   const editingModel = Boolean(editedModel);
   const sharedConnection = editingModel && existingModels.length > 1;
   const operationRef = useRef(false);
   const originChanged = Boolean(original && connectionOrigin(original.baseUrl) !== connectionOrigin(draft.baseUrl));
   const canReuseKey = original?.credentialConfigured && !originChanged;
   const { requestClose, closeDialog } = useUnsavedClose({
-    dirty: formSnapshot !== initialDraft.current || Object.values(capabilityOverrides).some(value => value !== undefined),
+    dirty: JSON.stringify(draft) !== JSON.stringify(initialDraft.current) || modelSnapshot !== initialModel.current
+      || Object.values(capabilityOverrides).some(value => value !== undefined),
     busy: saving || discovering,
     onClose: onCancel,
   });
   const cancel = () => { if (!operationRef.current) requestClose(); };
   const dialogRef = useModalFocus<HTMLDivElement>(true, cancel);
-  const showFields = Boolean(original || serviceChosen || reused);
   const presetAddress = !isCustomConnection(draft.service);
-  const expandable = !editingModel && (presetAddress || Boolean(reused));
+  const customSetup = !original && !reused && !presetAddress;
+  const expandable = !editingModel;
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const pointerOnBackdrop = useRef(false);
+  useEffect(() => {
+    if (original) return;
+    const selector = choosing ? "[data-modal-initial-focus]"
+      : reused ? "#model-id-input" : customSetup ? "#model-base-url" : "#model-api-key";
+    dialogRef.current?.querySelector<HTMLElement>(selector)?.focus();
+  }, [choosing, original, customSetup, reused, dialogRef]);
 
   const backend = reused?.apiBackend ?? (reused ? PROVIDER_PRESETS[serviceKind(reused)].apiBackend : draft.apiBackend);
   const baseUrl = reused?.baseUrl ?? draft.baseUrl;
@@ -203,26 +213,27 @@ export function ConnectionEditor({
   const handleKindChange = (service: ServiceKind) => {
     const next = PROVIDER_PRESETS[service];
     const defaultName = isCustomConnection(service) ? "" : next.shortLabel;
-    setServiceChosen(true); setError(null); setShowKey(false);
+    setError(null); setShowKey(false);
     setShowProtocol(false);
-    setDraft((current) => ({
-      ...current,
+    const updated: ConnectionDraft = {
+      ...draft,
       service,
       providerKind: service === "kimi" || service === "zhipu" ? "custom" : service,
-      label: !current.label || current.label === PROVIDER_PRESETS[current.service].shortLabel ? defaultName : current.label,
+      label: !draft.label || draft.label === preset.shortLabel ? defaultName : draft.label,
       baseUrl: next.baseUrl,
-      apiKey: connectionOrigin(next.baseUrl) === connectionOrigin(current.baseUrl) ? current.apiKey : "",
+      apiKey: connectionOrigin(next.baseUrl) === connectionOrigin(draft.baseUrl) ? draft.apiKey : "",
       allowInsecureHttp: false,
       apiBackend: next.apiBackend,
       authScheme: next.authScheme,
-    }));
+    };
+    if (!original) initialDraft.current = { ...updated, apiKey: "" };
+    setDraft(updated);
   };
 
   const validate = (): string | null => {
     setInvalidField(undefined);
     if (reused) return null;
     const fail = (field: string, text: string) => { setInvalidField(field); return text; };
-    if (!serviceChosen) return fail("model-provider-kind", "请选择模型服务商。");
     const baseUrlError = connectionBaseUrlError(draft.baseUrl, draft.allowInsecureHttp);
     if (baseUrlError) return fail("model-base-url", baseUrlError);
     if ((!original || originChanged || original.credentialConfigured === false) && (!draft.apiKey.trim() || draft.apiKey.trim().startsWith("•"))) {
@@ -243,7 +254,7 @@ export function ConnectionEditor({
     if (validation) { setDiscoveryMessage(null); setError(validation); return; }
     if (editingModel && !modelInput.trim()) {
       setInvalidField("model-id-input");
-      setError("请填写模型名称（上游模型 ID）。");
+      setError("请填写模型 ID。");
       return;
     }
     operationRef.current = true;
@@ -258,7 +269,9 @@ export function ConnectionEditor({
         const found = reused ? await providersFetchModelsForProvider(reused.id) : await providersTestConnection(connectionForRequest());
         const models = found.filter(model => !modelIds.includes(model.id));
         setDiscovered(models);
-        setDiscoveryMessage({ kind: models.length ? "ok" : "warn", text: models.length ? `找到 ${models.length} 个模型，可选择或手动填写。` : "服务未返回可添加的模型，可手动填写模型 ID。" });
+        setChoicesOpen(models.length > 0);
+        setSearch("");
+        if (!models.length) setDiscoveryMessage({ kind: "warn", text: "服务未返回可添加的模型，可手动填写模型 ID。" });
       }
     } catch (requestError) {
       setDiscovered([]);
@@ -281,7 +294,7 @@ export function ConnectionEditor({
     const remoteIdChanged = !editedModel || remoteModelId !== modelRemoteId(editedModel);
     if (!remoteModelId || (remoteIdChanged && modelIds.includes(remoteModelId))) {
       setInvalidField("model-id-input");
-      setError(remoteModelId ? "此模型已添加到这个连接。" : editingModel ? "请填写模型名称（上游模型 ID）。" : "请填写模型 ID。");
+      setError(remoteModelId ? "此模型已添加到这个连接。" : "请填写模型 ID。");
       return;
     }
     const limits = parseModelLimits(modelLimits, reused?.contextWindow ?? original?.contextWindow);
@@ -363,29 +376,36 @@ export function ConnectionEditor({
   useEffect(() => {
     if (error && invalidField && invalidFieldVisible) dialogRef.current?.querySelector<HTMLElement>(`#${invalidField}`)?.focus();
   }, [error, invalidField, invalidFieldVisible, dialogRef]);
-  const chooseProvider = (value: string) => {
-    if (value.startsWith("saved:")) {
-      const id = value.slice("saved:".length);
-      if (id === connectionId) return;
-      setConnectionId(id);
-      setModelInput("");
-      setError(null);
-      setInvalidField(undefined);
-      setShowKey(false);
-      return;
-    }
-    if (!reused && serviceChosen && value === draft.service) return;
-    setConnectionId("");
+  const chooseConnection = (savedId: string) => {
+    setChoosing(false);
+    if (savedId === connectionId) return;
+    // A model chosen for a saved connection and its overrides belong together.
+    setModelInput("");
+    setModelName("");
+    setModelLimits({ contextWindow: "", maxOutputTokens: "" });
+    setCapabilityOverrides({});
+    setCapabilityNotice(false);
+    if (savedId) setDraft(initialDraft.current);
+    setConnectionId(savedId);
+  };
+  const chooseProvider = (service: ServiceKind) => {
+    chooseConnection("");
+    if (!reused && (service === draft.service || (customSetup && service === "custom"))) return;
+    handleKindChange(service);
+  };
+  const showPicker = () => {
+    setShowKey(false);
+    setAdvancedOpen(false);
     setInvalidField(undefined);
-    if (reused) setModelInput("");
-    handleKindChange(value as ServiceKind);
+    setError(null);
+    setChoosing(true);
   };
 
   const keyAction = <Button onClick={() => void handleDiscover()}
-    data-tip={editingModel ? "用当前表单配置发送一条文本请求，可能消耗少量额度" : "读取服务的模型列表以检查连接"}
+    data-tip="用当前表单配置发送一条文本请求，可能消耗少量额度"
     disabled={disabled}>{discovering ? "测试中…" : "测试连接"}</Button>;
-  const discoverButton = <Button aria-label="从服务获取模型" onClick={() => void handleDiscover()} disabled={disabled}>
-    {discovering ? "获取中…" : "获取模型"}
+  const discoverButton = <Button aria-label="获取模型" onClick={() => void handleDiscover()} disabled={disabled}>
+    <RefreshCw size={14} aria-hidden="true" />{discovering ? "获取中…" : "获取模型"}
   </Button>;
 
   const baseUrlField = <div className="models-settings-panel__field">
@@ -401,13 +421,16 @@ export function ConnectionEditor({
 
   const apiKeyField = <div className="models-settings-panel__field">
     <div className="model-connection-editor__row-heading">
-      <label className="models-settings-panel__label" htmlFor="model-api-key">API Key</label>
+      <label className="models-settings-panel__label" htmlFor="model-api-key">API 密钥</label>
+      {!editingModel && preset.keyUrl && <Button variant="ghost" size="compact" onClick={() => void openKeyHelp()}>
+        获取密钥<ArrowUpRight size={14} aria-hidden="true" />
+      </Button>}
       {editingModel && canReuseKey && <span className="model-connection-editor__help">已保存，留空沿用</span>}
     </div>
     <div className="model-connection-editor__input-action">
       <div className="models-settings-panel__input-shell">
         <input id="model-api-key" {...fieldA11y("model-api-key", true)}
-          className={`form-control models-settings-panel__input${draft.apiKey ? " models-settings-panel__input--with-trailing-icon" : ""}`}
+          className="form-control models-settings-panel__input models-settings-panel__input--with-trailing-icon"
           type={showKey ? "text" : "password"} value={draft.apiKey}
           onChange={event => {
             const apiKey = event.target.value;
@@ -416,16 +439,16 @@ export function ConnectionEditor({
             setDraft(current => ({ ...current, apiKey }));
           }}
           placeholder={canReuseKey ? "••••••••••••••••••••" : preset.placeholderKey} autoComplete="off" />
-        {draft.apiKey && <IconButton className="models-settings-panel__input-toggle" onClick={() => setShowKey(value => !value)}
+        <IconButton className="models-settings-panel__input-toggle" onClick={() => setShowKey(value => !value)}
           label={showKey ? "隐藏 API 密钥" : "显示 API 密钥"}>
-          {showKey ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
-        </IconButton>}
+          {showKey ? <Eye size={16} aria-hidden="true" /> : <EyeOff size={16} aria-hidden="true" />}
+        </IconButton>
       </div>
-      {keyAction}
+      {editingModel && keyAction}
     </div>
     {fieldError("model-api-key")}
     {originChanged && <span className="model-connection-editor__help">服务已变更，请填写新服务的密钥。</span>}
-    {discoveryMessage && <p className={`model-connections__message model-connections__message--${discoveryMessage.kind}`} role="status">{discoveryMessage.text}</p>}
+    {editingModel && discoveryMessage && <p className={`model-connections__message model-connections__message--${discoveryMessage.kind}`} role="status">{discoveryMessage.text}</p>}
   </div>;
 
   const protocolField = <div className="models-settings-panel__field">
@@ -433,7 +456,12 @@ export function ConnectionEditor({
     <Select id="model-api-backend" {...fieldA11y("model-api-backend", true)} className="form-control models-settings-panel__select" value={draft.apiBackend}
       onChange={event => {
         const apiBackend = event.target.value as ApiBackend;
-        setDraft(current => changeProtocol(current, apiBackend));
+        if (customSetup) {
+          const service = apiBackend === "messages" ? "custom_anthropic" : "custom";
+          setDraft(current => ({ ...current, service, providerKind: service, apiBackend, authScheme: PROVIDER_PRESETS[service].authScheme }));
+        } else {
+          setDraft(current => changeProtocol(current, apiBackend));
+        }
       }}>
       <option value="chat_completions">Chat Completions</option>
       <option value="responses">Responses</option>
@@ -450,32 +478,53 @@ export function ConnectionEditor({
     </Select>
   </div>;
 
-  const modelField = <>
-    <div className="models-settings-panel__field">
-      <div className="model-connection-editor__row-heading">
-        <label className="models-settings-panel__label" htmlFor="model-id-input">模型名称</label>
-      </div>
-      <div className="model-connection-editor__input-action">
-        <input id="model-id-input" {...fieldA11y("model-id-input")} className="form-control models-settings-panel__input"
+  const modelField = <div className="models-settings-panel__field">
+    <label className="models-settings-panel__label" htmlFor="model-id-input">模型 ID</label>
+    <div className="model-connection-editor__input-action">
+      <div className="models-settings-panel__input-shell">
+        <input id="model-id-input" {...fieldA11y("model-id-input")}
+          className={`form-control models-settings-panel__input${discovered.length ? " models-settings-panel__input--with-trailing-icon" : ""}`}
           value={modelInput} onChange={event => { setModelInput(event.target.value); setError(null); }}
-          placeholder="服务商的模型 ID" autoComplete="off" />
-        {reused && discoverButton}
+          placeholder={editingModel ? "服务商的模型 ID" : "手动填写或从服务商获取"} autoComplete="off" />
+        {discovered.length > 0 && <IconButton className="models-settings-panel__input-toggle"
+          aria-expanded={choicesOpen} aria-controls={choicesOpen ? "model-id-choices" : undefined} label={choicesOpen ? "收起模型列表" : "展开模型列表"}
+          onClick={() => setChoicesOpen(open => !open)}>
+          <ChevronDown size={16} aria-hidden="true" />
+        </IconButton>}
       </div>
-      {fieldError("model-id-input")}
-      {reused && discoveryMessage && <p className={`model-connections__message model-connections__message--${discoveryMessage.kind}`} role="status">{discoveryMessage.text}</p>}
+      {!editingModel && discoverButton}
     </div>
-    {discovered.length > 0 && <div className="model-connection-editor__discovered">
+    {fieldError("model-id-input")}
+    {discovered.length > 0 && !discovering && <span className="sr-only" role="status">
+      找到 {discovered.length} 个模型，可选择或手动填写。
+    </span>}
+    {!editingModel && discoveryMessage && <p className={`model-connections__message model-connections__message--${discoveryMessage.kind}`} role="status">{discoveryMessage.text}</p>}
+    {choicesOpen && discovered.length > 0 && <div id="model-id-choices" className="model-connection-editor__discovered">
       {discovered.length > 8 && <input className="form-control models-settings-panel__input" type="search" value={search} onChange={event => setSearch(event.target.value)} aria-label="筛选已获取的模型" placeholder="查找模型" />}
       <div className="model-connection-editor__model-picker" role="group" aria-label="从服务选择模型">
-        {visibleModels.map(model => <label key={model.id}><input type="radio" name="discovered-model" checked={modelInput.trim() === model.id}
-          onChange={() => { setModelInput(model.id); setError(null); }} /><span><strong>{model.id}</strong></span></label>)}
+        {visibleModels.map(model => <label key={model.id}>
+          <input type="radio" name="discovered-model" checked={modelInput.trim() === model.id}
+            onChange={() => { setModelInput(model.id); setError(null); }} />
+          <span>{model.id}</span>
+        </label>)}
       </div>
       {visibleModels.length === 0 && <p className="model-settings__hint">没有找到匹配的模型，可直接填写模型 ID。</p>}
     </div>}
-  </>;
+  </div>;
+
 
   const modelAdvanced = <section className="model-connection-editor__advanced-section" aria-labelledby="model-editor-advanced">
     {!expandable && <h3 id="model-editor-advanced" className="models-settings-panel__label">高级配置</h3>}
+    <div className="models-settings-panel__field-row">
+      <div className="models-settings-panel__field">
+        <label className="models-settings-panel__label" htmlFor="model-display-name">显示名称（可选）</label>
+        <input id="model-display-name" aria-label="模型显示名称" className="form-control models-settings-panel__input" value={modelName}
+          placeholder="默认使用模型 ID" onChange={event => setModelName(event.target.value)} />
+      </div>
+      {customSetup ? authField : !original && !reused && baseUrlField}
+    </div>
+    <ModelLimitFields draft={modelLimits} onChange={setModelLimits} connectionContextWindow={provider?.contextWindow}
+      fieldA11y={fieldA11y} fieldError={fieldError} layout="directions" />
     {capabilityNotice && <p className="model-settings__hint" role="status">模型或连接已更换，请重新检查能力与思考档位。</p>}
     <div className="model-editor-capabilities" role="group" aria-label="能力与协议">
       {CAPABILITY_FIELDS.map(([key, label]) => {
@@ -492,14 +541,14 @@ export function ConnectionEditor({
           {key === "reasoning" && defaultProfile?.alwaysThinks ? "调节思考强度" : label}
         </label>;
       })}
-      {!reused && <label><input type="checkbox" checked={showProtocol} onChange={event => {
+      {!reused && !customSetup && <label><input type="checkbox" checked={showProtocol} onChange={event => {
         setShowProtocol(event.target.checked);
         if (!event.target.checked) {
           setDraft(current => ({ ...changeProtocol(current, preset.apiBackend), authScheme: preset.authScheme }));
         }
       }} />自定义协议</label>}
     </div>
-    {!reused && showProtocol && <div className="models-settings-panel__field-row">{protocolField}{authField}</div>}
+    {!reused && !customSetup && showProtocol && <div className="models-settings-panel__field-row">{protocolField}{authField}</div>}
     {CAPABILITY_FIELDS.some(([key]) => (capabilityOverrides[key] ?? capabilityDefaults[key]) === undefined) &&
       <p className="model-settings__hint">带横线的选项表示模型配置未声明该能力。</p>}
     {reasoningEnabled && <div className="model-editor-reasoning">
@@ -530,70 +579,53 @@ export function ConnectionEditor({
     {(capabilityOverrides.reasoning ?? capabilityDefaults.reasoning) === false && <p className="model-settings__hint">
       {defaultProfile?.alwaysThinks ? "该模型始终开启思考，当前由服务商决定强度。" : "已关闭强度调节，思考行为由服务商决定。"}
     </p>}
-    <ModelLimitFields draft={modelLimits} onChange={setModelLimits} connectionContextWindow={provider?.contextWindow}
-      fieldA11y={fieldA11y} fieldError={fieldError} layout="directions" />
-    <details className="model-editor-display-name">
-      <summary>显示名称（可选）</summary>
-      <input aria-label="模型显示名称" className="form-control models-settings-panel__input" value={modelName}
-        placeholder="用于模型列表和选择器" onChange={event => setModelName(event.target.value)} />
-    </details>
   </section>;
   const title = editingModel ? "编辑模型" : "添加模型";
 
-  return <div ref={dialogRef} className="models-settings-panel__editor-overlay" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
+  return <div ref={dialogRef} className="models-settings-panel__editor-overlay" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
+    onPointerDown={event => { pointerOnBackdrop.current = event.target === event.currentTarget; }}
+    onClick={event => { if (pointerOnBackdrop.current && event.target === event.currentTarget) cancel(); }}>
     <div className="model-connection-editor model-connection-editor--model">
       <header className="models-settings-panel__editor-header">
         <h2 className="models-settings-panel__editor-title">{title}</h2>
         <IconButton label="关闭" onClick={cancel} disabled={disabled} data-modal-initial-focus={editingModel || undefined}><X size={18} aria-hidden="true" /></IconButton>
       </header>
-      <div className="model-connection-editor__body">
-        <fieldset className="model-connection-editor__fields" disabled={disabled}>
-          <div className="models-settings-panel__field">
-            <div className="model-connection-editor__row-heading">
-              <label className="models-settings-panel__label" htmlFor="model-provider-kind">供应商</label>
-              {showFields && !reused && !editingModel && preset.keyUrl && <Button variant="ghost" size="compact" onClick={() => void openKeyHelp()}>
-                获取密钥<ChevronRight size={12} aria-hidden="true" />
-              </Button>}
-            </div>
+      <div className="model-connection-editor__body" key={choosing ? "picker" : "form"}>
+        {choosing ? <ProviderPicker providers={reusableProviders} onSelect={chooseProvider}
+          onReuse={chooseConnection} /> : <fieldset className="model-connection-editor__fields" disabled={disabled}>
+          {original ? <div className="models-settings-panel__field">
+            <label className="models-settings-panel__label" htmlFor="model-provider-kind">供应商</label>
             <Select id="model-provider-kind" className="form-control models-settings-panel__select"
-              value={reused ? `saved:${reused.id}` : serviceChosen ? draft.service : ""}
-              data-modal-initial-focus={!editingModel || undefined}
-              {...fieldA11y("model-provider-kind", true)}
-              onChange={event => chooseProvider(event.target.value)}>
-              <option value="" disabled>选择供应商</option>
+              value={draft.service} {...fieldA11y("model-provider-kind", true)}
+              onChange={event => handleKindChange(event.target.value as ServiceKind)}>
               {SERVICE_GROUPS.map(group => <optgroup key={group.label} label={group.label}>
                 {group.kinds.map(kind => <option key={kind} value={kind}>{PROVIDER_PRESETS[kind].label}</option>)}
               </optgroup>)}
-              {!original && reusableProviders.length > 0 && <optgroup label="已保存的连接">
-                {reusableProviders.map(saved => <option key={saved.id} value={`saved:${saved.id}`}>{connectionName(saved)}</option>)}
-              </optgroup>}
             </Select>
             {sharedConnection && <p id="model-shared-connection" className="model-editor-shared" role="note">
-              此连接由 {existingModels.length} 个模型共用。修改供应商、接口地址、API Key 或协议与认证设置会同时影响这些模型。
+              此连接由 {existingModels.length} 个模型共用。修改供应商、接口地址、API 密钥或协议与认证设置会同时影响这些模型。
             </p>}
-          </div>
-          {showFields && <>
-            {!reused && <>
-              {(editingModel || !presetAddress) && baseUrlField}
-              {apiKeyField}
-            </>}
-            {modelField}
-            {!expandable ? modelAdvanced : <details className="model-connection-editor__advanced" open={advancedOpen}>
-              <summary id="model-editor-advanced" onClick={event => { event.preventDefault(); setAdvancedOpen(open => !open); }}>高级配置</summary>
-              <div className="model-connection-editor__advanced-body">
-                {!reused && presetAddress && baseUrlField}
-                {modelAdvanced}
-              </div>
-            </details>}
+          </div> : <SelectedProvider provider={reused} kind={draft.service} baseUrl={baseUrl} onSwitch={showPicker} />}
+          {!reused && <>
+            {editingModel && baseUrlField}
+            {customSetup && <div className="models-settings-panel__field-row model-connection-editor__custom">{baseUrlField}{protocolField}</div>}
+            {apiKeyField}
           </>}
+          {modelField}
+          {expandable ? <details className="model-connection-editor__advanced" open={advancedOpen}>
+            <summary id="model-editor-advanced" onClick={event => { event.preventDefault(); setAdvancedOpen(open => !open); }}>
+              <ChevronDown size={16} aria-hidden="true" />高级配置
+            </summary>
+            {modelAdvanced}
+          </details> : modelAdvanced}
           {error && !invalidField && <div className="models-settings-panel__editor-error" role="alert">{error}</div>}
-        </fieldset>
+        </fieldset>}
       </div>
-      <footer className="models-settings-panel__editor-footer">
+      {!choosing && <footer className="models-settings-panel__editor-footer">
         <Button onClick={cancel} disabled={disabled}>取消</Button>
         <Button variant="primary" aria-label="保存模型" onClick={() => void handleSave()}
-          disabled={disabled || !showFields}>{saving ? "保存中…" : "保存"}</Button>
-      </footer>
+          disabled={disabled || (!editingModel && !modelInput.trim())}>{saving ? "保存中…" : editingModel ? "保存" : "添加模型"}</Button>
+      </footer>}
     </div>
     {closeDialog}
   </div>;

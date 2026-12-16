@@ -537,7 +537,7 @@ window.__echoNativeCoreReview = async function ({ home, nonce } = {}) {
         (await wait(() => [...document.querySelectorAll('.settings-navigation__item')].find((el) => el.textContent.trim() === '模型'), 'model settings')).click();
         (await wait(() => button(document, '添加模型'), 'add personal model')).click();
         const editor = await wait(() => document.querySelector('[role="dialog"][aria-label="添加模型"]'), 'personal model editor');
-        set(await wait(() => editor.querySelector("#model-provider-kind"), "explicit custom service"), "custom");
+        (await wait(() => editor.querySelector('[data-service-kind="custom"]'), 'explicit custom service')).click();
         set(await wait(() => editor.querySelector('#model-base-url'), 'custom service address'), binding.baseUrl);
         if (http) {
           const consent = await wait(() => editor.querySelector('.model-connection-editor__http-consent input'), 'actual HTTP consent');
@@ -548,7 +548,7 @@ window.__echoNativeCoreReview = async function ({ home, nonce } = {}) {
         if (binding.apiKey) set(editor.querySelector('#model-api-key'), binding.apiKey);
         set(editor.querySelector('#model-id-input'), binding.model);
         await delay(150);
-        const save = button(editor, '保存'); assert(save, 'Actual model save action missing'); save.click();
+        const save = button(editor, '添加模型'); assert(save, 'Actual model save action missing'); save.click();
         const entry = await wait(async () => {
           const alert = editor.querySelector('.models-settings-panel__error, [role="alert"]');
           if (visible(alert)) throw new Error(`Actual connection test/save failed: ${alert.textContent.slice(0, 500)}`);

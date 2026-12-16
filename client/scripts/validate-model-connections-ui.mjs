@@ -37,7 +37,10 @@ try {
       outlineWidth: getComputedStyle(element).outlineWidth,
     })), { focused: true, outline: "solid", outlineWidth: "2px" });
     const test = detail.getByRole("button", { name: "测试模型 备用模型", exact: true });
-    // The first keyboard stop in the row is the test action.
+    // The model name opens the editor. The next stop tests the same model.
+    await page.keyboard.press("Tab");
+    const edit = row.getByRole("button", { name: "编辑模型 备用模型", exact: true });
+    assert.equal(await edit.evaluate(element => element.matches(":focus-visible")), true);
     await page.keyboard.press("Tab");
     assert.equal(await test.evaluate(element => element.matches(":focus-visible")), true);
     await row.hover();
@@ -54,6 +57,7 @@ try {
     await test.click();
     await row.getByRole("status").filter({ hasText: /[0-9]+\.[0-9] 秒/ }).waitFor();
     const success = await row.getByRole("status").textContent();
+    assert.match(await test.innerText(), /\d+ ms/);
     assert.match(success, /([0-9]+\.[0-9]) 秒/);
     assert.ok(Number(success.match(/([0-9]+\.[0-9]) 秒/)[1]) >= 1.1);
     assert.doesNotMatch(await row.textContent(), /429/);
@@ -63,6 +67,7 @@ try {
       await team.getByRole("button", { name: `测试模型 ${name}`, exact: true }).click();
       await team.getByRole("status").filter({ hasText: /[0-9]+\.[0-9] 秒/ }).waitFor();
       assert.equal(await team.getByRole("button", { name: `编辑模型 ${name}`, exact: true }).count(), 0);
+      assert.equal(await team.getByRole("button", { name: `模型操作 ${name}`, exact: true }).count(), 0);
       assert.ok(await page.evaluate(id => window.modelTestCalls.includes(id), modelId));
     }
     assert.match(await row.getByRole("status").textContent(), /[0-9]+\.[0-9] 秒/);

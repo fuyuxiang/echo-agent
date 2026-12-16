@@ -45,11 +45,13 @@ function openMenu(scope: ReturnType<typeof within> | typeof screen, trigger: str
   return within(screen.getByRole("menu"));
 }
 
-function chooseService(dialog: HTMLElement, label: string) {
-  const select = within(dialog).getByLabelText("供应商") as HTMLSelectElement;
-  const option = Array.from(select.options).find(option => option.label === label);
-  if (!option) throw new Error(`找不到供应商 ${label}`);
-  fireEvent.change(select, { target: { value: option.value } });
+function chooseService(dialog: HTMLElement, name: string | RegExp) {
+  fireEvent.click(within(dialog).getByRole("button", { name }));
+}
+
+function switchService(dialog: HTMLElement, name: string) {
+  fireEvent.click(within(dialog).getByRole("button", { name: "切换" }));
+  chooseService(dialog, name);
 }
 
 function addModelButton() {
@@ -168,8 +170,8 @@ describe("ModelConnectionsPanel", () => {
     opener.focus();
     fireEvent.click(opener);
     const dialog = screen.getByRole("dialog", { name: "添加模型" });
-    chooseService(dialog, "自定义（OpenAI 兼容）");
-    const input = within(dialog).getByLabelText("模型名称");
+    chooseService(dialog, "自定义接口");
+    const input = within(dialog).getByLabelText("模型 ID");
     fireEvent.change(input, { target: { value: "候选模型" } });
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
     expect(input).toHaveValue("候选模型");
@@ -195,8 +197,12 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(await addModelButton());
     const element = screen.getByRole("dialog", { name: "添加模型" });
     const dialog = within(element);
-    chooseService(element, "工作连接");
-    const discover = dialog.getByRole("button", { name: "从服务获取模型" });
+    const saved = dialog.getByRole("button", { name: /工作连接/ });
+    expect(saved).toHaveFocus();
+    fireEvent.click(saved);
+    expect(dialog.getByLabelText("模型 ID")).toHaveFocus();
+    expect(mocks.providersFetchModelsForProvider).not.toHaveBeenCalled();
+    const discover = dialog.getByRole("button", { name: "获取模型" });
     fireEvent.click(discover);
     expect(await dialog.findByRole("status")).toHaveTextContent("连接中断");
     fireEvent.click(discover);
@@ -206,7 +212,7 @@ describe("ModelConnectionsPanel", () => {
     expect(mocks.providersSaveConnection).not.toHaveBeenCalled();
     await act(async () => resolveModels([{ id: "model-a" }]));
     fireEvent.click(await dialog.findByRole("radio", { name: "model-a" }));
-    expect(dialog.getByLabelText("模型名称")).toHaveValue("model-a");
+    expect(dialog.getByLabelText("模型 ID")).toHaveValue("model-a");
   });
 
   it("明确展示组织托管来源且不提供编辑或删除入口", async () => {
@@ -318,14 +324,14 @@ describe("ModelConnectionsPanel", () => {
     const editor = within(dialog);
     const sharedNote = editor.getByRole("note");
     expect(sharedNote).toHaveTextContent("此连接由 2 个模型共用");
-    expect(sharedNote).toHaveTextContent(/API Key.*会同时影响这些模型/);
+    expect(sharedNote).toHaveTextContent(/API 密钥.*会同时影响这些模型/);
     expect(editor.getByLabelText("接口地址")).toHaveAccessibleDescription(sharedNote.textContent?.trim());
-    expect(editor.getByLabelText("API Key")).toHaveAccessibleDescription(sharedNote.textContent?.trim());
-    expect(editor.getByLabelText("模型名称")).not.toHaveAccessibleDescription();
+    expect(editor.getByLabelText("API 密钥")).toHaveAccessibleDescription(sharedNote.textContent?.trim());
+    expect(editor.getByLabelText("模型 ID")).not.toHaveAccessibleDescription();
     const maxOutput = editor.getByLabelText("输出，最大输出（tokens）");
     expect(within(dialog).getByLabelText("供应商")).toHaveValue("custom");
-    expect(within(dialog).getByLabelText("模型名称")).toHaveValue("model-a");
-    expect(within(dialog).getByLabelText("API Key")).toHaveValue("");
+    expect(within(dialog).getByLabelText("模型 ID")).toHaveValue("model-a");
+    expect(within(dialog).getByLabelText("API 密钥")).toHaveValue("");
     fireEvent.change(within(dialog).getByLabelText("接口地址"), { target: { value: "https://example.com/v2" } });
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "图片输入" }));
     expect(maxOutput).toHaveValue(8192);
@@ -441,13 +447,14 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(await addModelButton());
     const editor = screen.getByRole("dialog", { name: "添加模型" });
     const dialog = within(editor);
-    fireEvent.change(dialog.getByLabelText("供应商"), { target: { value: "custom" } });
-    fireEvent.change(dialog.getByLabelText("模型名称"), { target: { value: "MiniMax-M3.1-Flash" } });
+    chooseService(editor, "自定义接口");
+    openAdvanced(editor);
+    fireEvent.change(dialog.getByLabelText("模型 ID"), { target: { value: "MiniMax-M3.1-Flash" } });
     fireEvent.click(dialog.getByRole("checkbox", { name: "思考模式" }));
     fireEvent.click(dialog.getByRole("checkbox", { name: "关闭" }));
     fireEvent.change(dialog.getByLabelText("默认思考强度"), { target: { value: "none" } });
-    fireEvent.change(dialog.getByLabelText("供应商"), { target: { value: "minimax" } });
-    fireEvent.change(dialog.getByLabelText("API Key"), { target: { value: "isolated-test-key" } });
+    switchService(editor, "MiniMax");
+    fireEvent.change(dialog.getByLabelText("API 密钥"), { target: { value: "isolated-test-key" } });
     openAdvanced(editor);
     expect(dialog.getByText("模型或连接已更换，请重新检查能力与思考档位。")).toBeVisible();
     expect(dialog.getByLabelText("默认思考强度")).toHaveValue("");
@@ -463,8 +470,8 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(await addModelButton());
     const editor = screen.getByRole("dialog", { name: "添加模型" });
     const dialog = within(editor);
-    fireEvent.change(dialog.getByLabelText("供应商"), { target: { value: "minimax" } });
-    fireEvent.change(dialog.getByLabelText("模型名称"), { target: { value: "MiniMax-M3.1-Flash" } });
+    chooseService(editor, "MiniMax");
+    fireEvent.change(dialog.getByLabelText("模型 ID"), { target: { value: "MiniMax-M3.1-Flash" } });
     openAdvanced(editor);
     fireEvent.click(dialog.getByRole("checkbox", { name: "自定义协议" }));
     fireEvent.change(dialog.getByLabelText("请求协议"), { target: { value: "messages" } });
@@ -488,8 +495,8 @@ describe("ModelConnectionsPanel", () => {
     const dialogEl = screen.getByRole("dialog", { name: "添加模型" });
     const dialog = within(dialogEl);
     chooseService(dialogEl, "example.com");
-    expect(dialog.queryByLabelText("API Key")).not.toBeInTheDocument();
-    fireEvent.click(dialog.getByRole("button", { name: "从服务获取模型" }));
+    expect(dialog.queryByLabelText("API 密钥")).not.toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: "获取模型" }));
     fireEvent.click(await dialog.findByRole("radio", { name: "model-a" }));
     expect(dialog.queryByRole("radio", { name: "existing-model" })).not.toBeInTheDocument();
     expect(mocks.providersFetchModelsForProvider).toHaveBeenCalledWith("custom");
@@ -543,15 +550,14 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(await addModelButton());
 
     const dialog = screen.getByRole("dialog", { name: "添加模型" });
-    chooseService(dialog, "自定义（OpenAI 兼容）");
-    expect(within(dialog).getByLabelText("供应商")).toHaveFocus();
-    expect(within(dialog).queryByLabelText("请求协议")).toBeNull();
-    fireEvent.click(within(dialog).getByRole("checkbox", { name: "自定义协议" }));
+    chooseService(dialog, "自定义接口");
+    expect(within(dialog).getByLabelText("接口地址")).toHaveFocus();
+    expect(within(dialog).queryByRole("button", { name: "测试连接" })).toBeNull();
     expect(within(dialog).getByLabelText("请求协议")).toBeVisible();
     fireEvent.change(within(dialog).getByLabelText("请求协议"), { target: { value: "responses" } });
     fireEvent.change(within(dialog).getByLabelText("接口地址"), { target: { value: "https://api.minimaxi.com/v1" } });
-    fireEvent.change(within(dialog).getByLabelText("API Key"), { target: { value: "sk-test" } });
-    fireEvent.change(within(dialog).getByLabelText("模型名称"), { target: { value: "MiniMax-M3" } });
+    fireEvent.change(within(dialog).getByLabelText("API 密钥"), { target: { value: "sk-test" } });
+    fireEvent.change(within(dialog).getByLabelText("模型 ID"), { target: { value: "MiniMax-M3" } });
     expect(within(dialog).queryByRole("button", { name: "测试此模型" })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "添加更多模型" })).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "保存模型" }));
@@ -573,15 +579,39 @@ describe("ModelConnectionsPanel", () => {
     expect(mocks.internalReload).toHaveBeenCalledWith("models");
   });
 
+  it("自定义接口切换到 Messages 时自动选择 X-API-Key，保存为 Anthropic 兼容连接", async () => {
+    mocks.providersSaveConnection.mockResolvedValue({ providerId: "custom_anthropic", modelIds: ["test-model"] });
+    render(<ModelConnectionsPanel />);
+    fireEvent.click(await addModelButton());
+    const element = screen.getByRole("dialog", { name: "添加模型" });
+    const dialog = within(element);
+    chooseService(element, "自定义接口");
+    const protocol = dialog.getByLabelText("请求协议");
+    expect(protocol).toHaveValue("chat_completions");
+    expect(dialog.getByLabelText("认证方式")).not.toBeVisible();
+    fireEvent.change(protocol, { target: { value: "messages" } });
+    openAdvanced(element);
+    expect(dialog.queryByRole("checkbox", { name: "自定义协议" })).toBeNull();
+    expect(dialog.getByLabelText("认证方式")).toHaveValue("x_api_key");
+    fireEvent.change(dialog.getByLabelText("接口地址"), { target: { value: "https://example.test/v1" } });
+    fireEvent.change(dialog.getByLabelText("API 密钥"), { target: { value: "fixture-key" } });
+    fireEvent.change(dialog.getByLabelText("模型 ID"), { target: { value: "test-model" } });
+    fireEvent.click(dialog.getByRole("button", { name: "保存模型" }));
+    await waitFor(() => expect(mocks.providersSaveConnection).toHaveBeenCalledWith(
+      expect.objectContaining({ providerKind: "custom_anthropic", apiBackend: "messages", authScheme: "x_api_key" }),
+      [expect.objectContaining({ remoteModelId: "test-model" })], true,
+    ));
+  });
+
   it("原内置服务地址作为个人连接时也必须明确配置凭据", async () => {
     render(<ModelConnectionsPanel />);
     await screen.findByRole("region", { name: "模型目录" });
     fireEvent.click(await addModelButton());
     const dialog = screen.getByRole("dialog", { name: "添加模型" });
-    chooseService(dialog, "自定义（OpenAI 兼容）");
+    chooseService(dialog, "自定义接口");
     fireEvent.change(within(dialog).getByLabelText("接口地址"), { target: { value: "http://123.56.188.16:8088/v1" } });
-    fireEvent.change(within(dialog).getByLabelText("模型名称"), { target: { value: "my-model" } });
-    expect(within(dialog).getByLabelText("API Key")).toBeEnabled();
+    fireEvent.change(within(dialog).getByLabelText("模型 ID"), { target: { value: "my-model" } });
+    expect(within(dialog).getByLabelText("API 密钥")).toBeEnabled();
     fireEvent.click(within(dialog).getByLabelText(/允许此个人连接使用 HTTP/));
     fireEvent.click(within(dialog).getByRole("button", { name: "保存模型" }));
     expect(await within(dialog).findByText("请填写 API 密钥。")).toBeInTheDocument();
@@ -595,14 +625,14 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(await addModelButton());
 
     const dialog = screen.getByRole("dialog", { name: "添加模型" });
-    chooseService(dialog, "自定义（OpenAI 兼容）");
-    chooseService(dialog, "OpenAI");
+    chooseService(dialog, "自定义接口");
+    switchService(dialog, "OpenAI");
     openAdvanced(dialog);
     expect(within(dialog).getByLabelText("接口地址")).toHaveValue("https://api.openai.com/v1");
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "自定义协议" }));
     expect(within(dialog).getByLabelText("请求协议")).toHaveValue("responses");
-    fireEvent.change(within(dialog).getByLabelText("API Key"), { target: { value: "fixture-key" } });
-    fireEvent.change(within(dialog).getByLabelText("模型名称"), { target: { value: "review-model" } });
+    fireEvent.change(within(dialog).getByLabelText("API 密钥"), { target: { value: "fixture-key" } });
+    fireEvent.change(within(dialog).getByLabelText("模型 ID"), { target: { value: "review-model" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "保存模型" }));
     await waitFor(() => expect(mocks.providersSaveConnection).toHaveBeenCalledWith(
       expect.objectContaining({ apiBackend: "responses", authScheme: "bearer" }),
@@ -618,8 +648,8 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(opener);
 
     const dialog = screen.getByRole("dialog", { name: "添加模型" });
-    expect(within(dialog).getByLabelText("供应商")).toHaveFocus();
-    const last = within(dialog).getByRole("button", { name: "取消" });
+    expect(within(dialog).getByRole("button", { name: "DeepSeek" })).toHaveFocus();
+    const last = within(dialog).getByRole("button", { name: "自定义接口" });
     last.focus();
     fireEvent.keyDown(document, { key: "Tab" });
     expect(within(dialog).getByRole("button", { name: "关闭" })).toHaveFocus();
@@ -647,10 +677,10 @@ describe("ModelConnectionsPanel", () => {
     await screen.findByRole("region", { name: "模型目录" });
     fireEvent.click(await addModelButton());
     const dialog = screen.getByRole("dialog", { name: "添加模型" });
-    chooseService(dialog, "自定义（OpenAI 兼容）");
+    chooseService(dialog, "自定义接口");
     fireEvent.change(within(dialog).getByLabelText("接口地址"), { target: { value: "https://api.example.com/v1" } });
-    fireEvent.change(within(dialog).getByLabelText("API Key"), { target: { value: "sk-test" } });
-    fireEvent.change(within(dialog).getByLabelText("模型名称"), { target: { value: "model-a" } });
+    fireEvent.change(within(dialog).getByLabelText("API 密钥"), { target: { value: "sk-test" } });
+    fireEvent.change(within(dialog).getByLabelText("模型 ID"), { target: { value: "model-a" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "保存模型" }));
 
     await waitFor(() => expect(mocks.internalReload).toHaveBeenCalledWith("models"));
@@ -687,7 +717,8 @@ describe("ModelConnectionsPanel", () => {
     await screen.findByRole("region", { name: "现有连接" });
     fireEvent.click(screen.getByRole("button", { name: "编辑模型 model-a" }));
     const dialog = screen.getByRole("dialog", { name: "编辑模型" });
-    expect(within(dialog).getByLabelText("API Key")).toHaveValue("");
+    expect(within(dialog).getByLabelText("API 密钥")).toHaveValue("");
+    expect(within(dialog).getByRole("button", { name: "测试连接" })).toBeEnabled();
     expect(within(dialog).queryByRole("note")).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "保存模型" }));
     await waitFor(() => expect(mocks.providersSaveConnection).toHaveBeenCalledWith(
@@ -708,12 +739,12 @@ describe("ModelConnectionsPanel", () => {
     await screen.findByRole("region", { name: "模型目录" });
     fireEvent.click(await addModelButton());
     const dialog = screen.getByRole("dialog", { name: "添加模型" });
-    chooseService(dialog, "自定义（OpenAI 兼容）");
+    chooseService(dialog, "自定义接口");
     fireEvent.change(within(dialog).getByLabelText("接口地址"), { target: { value: "https://private.example/v1" } });
-    fireEvent.change(within(dialog).getByLabelText("API Key"), { target: { value: "private-key" } });
-    fireEvent.change(within(dialog).getByLabelText("模型名称"), { target: { value: "private-model-v2" } });
+    fireEvent.change(within(dialog).getByLabelText("API 密钥"), { target: { value: "private-key" } });
+    fireEvent.change(within(dialog).getByLabelText("模型 ID"), { target: { value: "private-model-v2" } });
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "测试连接" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "获取模型" }));
     expect(await within(dialog).findByText(/可手动填写模型 ID 后保存/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "保存模型" }));
 
@@ -736,42 +767,42 @@ describe("ModelConnectionsPanel", () => {
     await screen.findByRole("region", { name: "模型目录" });
     fireEvent.click(await addModelButton());
     const dialog = screen.getByRole("dialog", { name: "添加模型" });
-    chooseService(dialog, "自定义（OpenAI 兼容）");
+    chooseService(dialog, "自定义接口");
     const baseUrl = within(dialog).getByLabelText("接口地址");
     fireEvent.change(baseUrl, { target: { value: "http://example.com/:60100/v1" } });
-    fireEvent.change(within(dialog).getByLabelText("API Key"), { target: { value: "test-key" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "测试连接" }));
+    fireEvent.change(within(dialog).getByLabelText("API 密钥"), { target: { value: "test-key" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "获取模型" }));
     expect(within(dialog).getByText(/端口号位置不对/)).toBeInTheDocument();
     expect(mocks.providersTestConnection).not.toHaveBeenCalled();
 
     fireEvent.change(baseUrl, { target: { value: "http://example.com:60100/v1" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "测试连接" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "获取模型" }));
     expect(within(dialog).getByText(/使用 HTTP 前，请确认/)).toBeInTheDocument();
     expect(mocks.providersTestConnection).not.toHaveBeenCalled();
 
     fireEvent.click(within(dialog).getByLabelText(/允许此个人连接使用 HTTP/));
-    fireEvent.change(within(dialog).getByLabelText("API Key"), { target: { value: "test-key" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "测试连接" }));
+    fireEvent.change(within(dialog).getByLabelText("API 密钥"), { target: { value: "test-key" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "获取模型" }));
     await waitFor(() => expect(mocks.providersTestConnection).toHaveBeenCalledWith(
       expect.objectContaining({ baseUrl: "http://example.com:60100/v1", allowInsecureHttp: true }),
     ));
 
     fireEvent.change(baseUrl, { target: { value: "http://123.56.188.16:8088/v1" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "测试连接" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "获取模型" }));
     expect(within(dialog).getByText(/使用 HTTP 前，请确认/)).toBeInTheDocument();
     expect(mocks.providersTestConnection).toHaveBeenCalledTimes(1);
     fireEvent.click(within(dialog).getByLabelText(/允许此个人连接使用 HTTP/));
-    fireEvent.change(within(dialog).getByLabelText("API Key"), { target: { value: "test-key" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "测试连接" }));
+    fireEvent.change(within(dialog).getByLabelText("API 密钥"), { target: { value: "test-key" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "获取模型" }));
     await waitFor(() => expect(mocks.providersTestConnection).toHaveBeenCalledTimes(2));
     expect(mocks.providersTestConnection).toHaveBeenLastCalledWith(
       expect.objectContaining({ baseUrl: "http://123.56.188.16:8088/v1", allowInsecureHttp: true }),
     );
 
     fireEvent.change(baseUrl, { target: { value: "https://secure.example.com/v1" } });
-    fireEvent.change(within(dialog).getByLabelText("API Key"), { target: { value: "test-key" } });
+    fireEvent.change(within(dialog).getByLabelText("API 密钥"), { target: { value: "test-key" } });
     expect(within(dialog).queryByLabelText(/允许此个人连接使用 HTTP/)).not.toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "测试连接" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "获取模型" }));
     await waitFor(() => expect(mocks.providersTestConnection).toHaveBeenCalledTimes(3));
     expect(mocks.providersTestConnection).toHaveBeenLastCalledWith(
       expect.objectContaining({ baseUrl: "https://secure.example.com/v1", allowInsecureHttp: false }),
@@ -784,23 +815,24 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(await addModelButton());
     const dialogEl = screen.getByRole("dialog", { name: "添加模型" });
     const dialog = within(dialogEl);
-    chooseService(dialogEl, "自定义（OpenAI 兼容）");
+    chooseService(dialogEl, "自定义接口");
     const address = dialog.getByLabelText("接口地址");
-    const key = dialog.getByLabelText("API Key");
+    const key = dialog.getByLabelText("API 密钥");
     fireEvent.change(address, { target: { value: "https://first.example/v1" } });
     fireEvent.change(key, { target: { value: "first-key" } });
     fireEvent.change(address, { target: { value: "https://first.example/compatible/v1" } });
     expect(key).toHaveValue("first-key");
     fireEvent.change(address, { target: { value: "https://second.example/v1" } });
     expect(key).toHaveValue("");
-    fireEvent.click(dialog.getByRole("button", { name: "测试连接" }));
+    fireEvent.click(dialog.getByRole("button", { name: "获取模型" }));
     expect(dialog.getByText("请填写 API 密钥。")).toBeInTheDocument();
+    fireEvent.change(dialog.getByLabelText("模型 ID"), { target: { value: "test-model" } });
     fireEvent.click(dialog.getByRole("button", { name: "保存模型" }));
     expect(mocks.providersTestConnection).not.toHaveBeenCalled();
     expect(mocks.providersSaveConnection).not.toHaveBeenCalled();
     fireEvent.change(key, { target: { value: "second-key" } });
-    chooseService(dialogEl, "OpenAI");
-    expect(dialog.getByLabelText("API Key")).toHaveValue("");
+    switchService(dialogEl, "OpenAI");
+    expect(dialog.getByLabelText("API 密钥")).toHaveValue("");
   });
 
   it("模型测试失败保留已保存的连接，不修改默认配置", async () => {
@@ -809,7 +841,7 @@ describe("ModelConnectionsPanel", () => {
     render(<ModelConnectionsPanel />);
     await waitForModelList();
     fireEvent.click(screen.getByRole("button", { name: "测试模型 special-model" }));
-    expect(await screen.findByRole("status")).toHaveTextContent("失败");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("失败"));
     fireEvent.click(screen.getByRole("button", { name: "查看 special-model 的测试错误" }));
     expect(screen.getByText("自定义网关需要额外参数")).toBeVisible();
     expect(screen.getByRole("button", { name: "添加模型" })).toBeEnabled();
@@ -904,8 +936,8 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(title === "添加模型" ? add : screen.getByRole("button", { name: "编辑模型 remote-a" }));
     const dialog = screen.getByRole("dialog", { name: title });
     if (title === "添加模型") {
-      chooseService(dialog, "工作连接");
-      fireEvent.change(within(dialog).getByLabelText("模型名称"), { target: { value: "remote-b" } });
+      chooseService(dialog, /工作连接/);
+      fireEvent.change(within(dialog).getByLabelText("模型 ID"), { target: { value: "remote-b" } });
     }
     const save = within(dialog).getByRole("button", { name: "保存模型" });
     fireEvent.click(save);
@@ -929,15 +961,15 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(await addModelButton());
     const dialog = screen.getByRole("dialog", { name: "添加模型" });
     chooseService(dialog, "DeepSeek");
-    fireEvent.change(within(dialog).getByLabelText("API Key"), { target: { value: "test-key" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "测试连接" }));
+    fireEvent.change(within(dialog).getByLabelText("API 密钥"), { target: { value: "test-key" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "获取模型" }));
     fireEvent.click(await within(dialog).findByRole("radio", { name: "first" }));
     fireEvent.click(within(dialog).getByRole("radio", { name: "second" }));
     expect(within(dialog).getByRole("radio", { name: "first" })).not.toBeChecked();
-    expect(within(dialog).getByLabelText("模型名称")).toHaveValue("second");
-    fireEvent.change(within(dialog).getByLabelText("API Key"), { target: { value: "another-key" } });
+    expect(within(dialog).getByLabelText("模型 ID")).toHaveValue("second");
+    fireEvent.change(within(dialog).getByLabelText("API 密钥"), { target: { value: "another-key" } });
     expect(within(dialog).queryByRole("radio")).toBeNull();
-    expect(within(dialog).getByLabelText("模型名称")).toHaveValue("second");
+    expect(within(dialog).getByLabelText("模型 ID")).toHaveValue("second");
     expect(mocks.providersSaveConnection).not.toHaveBeenCalled();
     expect(within(dialog).queryByText(/录音|语音额度/)).toBeNull();
   });
@@ -948,10 +980,10 @@ describe("ModelConnectionsPanel", () => {
     render(<ModelConnectionsPanel />);
     fireEvent.click(await addModelButton());
     const dialog = screen.getByRole("dialog", { name: "添加模型" });
-    chooseService(dialog, "自定义（OpenAI 兼容）");
+    chooseService(dialog, "自定义接口");
     fireEvent.change(within(dialog).getByLabelText("接口地址"), { target: { value: "https://test.example/v1" } });
-    fireEvent.change(within(dialog).getByLabelText("API Key"), { target: { value: "test-key" } });
-    fireEvent.change(within(dialog).getByLabelText("模型名称"), { target: { value: "a" } });
+    fireEvent.change(within(dialog).getByLabelText("API 密钥"), { target: { value: "test-key" } });
+    fireEvent.change(within(dialog).getByLabelText("模型 ID"), { target: { value: "a" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "保存模型" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("配置已保存，但暂未生效");
     fireEvent.click(screen.getByRole("button", { name: "重试加载" }));
@@ -1003,9 +1035,9 @@ describe("ModelConnectionsPanel", () => {
     render(<ModelConnectionsPanel />);
     fireEvent.click(await addModelButton());
     const dialog = screen.getByRole("dialog", { name: "添加模型" });
-    chooseService(dialog, { kimi: "Kimi（月之暗面）", zhipu: "智谱 GLM" }[service]!);
-    fireEvent.change(within(dialog).getByLabelText("API Key"), { target: { value: "isolated-test-key" } });
-    fireEvent.change(within(dialog).getByLabelText("模型名称"), { target: { value: "test-model" } });
+    chooseService(dialog, label);
+    fireEvent.change(within(dialog).getByLabelText("API 密钥"), { target: { value: "isolated-test-key" } });
+    fireEvent.change(within(dialog).getByLabelText("模型 ID"), { target: { value: "test-model" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "保存模型" }));
     await screen.findByRole("region", { name: `${label}` });
     expect(mocks.providersSaveConnection).toHaveBeenCalledExactlyOnceWith(
@@ -1016,8 +1048,8 @@ describe("ModelConnectionsPanel", () => {
     expect(mocks.agentsDefaultsSave).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "编辑模型 test-model" }));
     expect(screen.getByLabelText("供应商")).toHaveValue(service);
-    expect(screen.getByLabelText("API Key")).toHaveValue("");
-    expect(screen.getByLabelText("模型名称")).toHaveValue("test-model");
+    expect(screen.getByLabelText("API 密钥")).toHaveValue("");
+    expect(screen.getByLabelText("模型 ID")).toHaveValue("test-model");
   });
 
   it("先在表单中选择供应商，再填写密钥；密钥帮助不提交配置", async () => {
@@ -1025,16 +1057,18 @@ describe("ModelConnectionsPanel", () => {
     render(<ModelConnectionsPanel />);
     fireEvent.click(await addModelButton());
     const dialog = screen.getByRole("dialog", { name: "添加模型" });
-    expect(within(dialog).queryByLabelText("API Key")).toBeNull();
-    expect(within(dialog).getByRole("button", { name: "保存模型" })).toBeDisabled();
-    expect(within(dialog).getByLabelText("供应商")).toHaveFocus();
+    expect(within(dialog).queryByLabelText("API 密钥")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "保存模型" })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "DeepSeek" })).toHaveFocus();
     chooseService(dialog, "DeepSeek");
-    expect(within(dialog).getByLabelText("供应商")).toHaveValue("deepseek");
+    expect(within(dialog).getByLabelText("API 密钥")).toHaveFocus();
+    expect(within(dialog).getByRole("button", { name: "保存模型" })).toBeDisabled();
     fireEvent.click(within(dialog).getByRole("button", { name: "获取密钥" }));
     expect(mocks.openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://platform.deepseek.com");
+    fireEvent.change(within(dialog).getByLabelText("模型 ID"), { target: { value: "deepseek-chat" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "保存模型" }));
-    expect(within(dialog).getByLabelText("API Key")).toHaveAttribute("aria-invalid", "true");
-    expect(within(dialog).getByLabelText("API Key")).toHaveFocus();
+    expect(within(dialog).getByLabelText("API 密钥")).toHaveAttribute("aria-invalid", "true");
+    expect(within(dialog).getByLabelText("API 密钥")).toHaveFocus();
     expect(mocks.providersSaveConnection).not.toHaveBeenCalled();
   });
 
@@ -1043,13 +1077,13 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(await addModelButton());
     const dialogEl = screen.getByRole("dialog", { name: "添加模型" });
     const dialog = within(dialogEl);
-    chooseService(dialogEl, "自定义（OpenAI 兼容）");
+    chooseService(dialogEl, "自定义接口");
     fireEvent.change(dialog.getByLabelText("接口地址"), { target: { value: "https://api.deepseek.com/compat" } });
-    fireEvent.change(dialog.getByLabelText("API Key"), { target: { value: "same-origin-key" } });
-    chooseService(dialogEl, "DeepSeek");
-    expect(dialog.getByLabelText("API Key")).toHaveValue("same-origin-key");
-    chooseService(dialogEl, "OpenAI");
-    expect(dialog.getByLabelText("API Key")).toHaveValue("");
+    fireEvent.change(dialog.getByLabelText("API 密钥"), { target: { value: "same-origin-key" } });
+    switchService(dialogEl, "DeepSeek");
+    expect(dialog.getByLabelText("API 密钥")).toHaveValue("same-origin-key");
+    switchService(dialogEl, "OpenAI");
+    expect(dialog.getByLabelText("API 密钥")).toHaveValue("");
   });
 
   it("更换服务商后保留已填写的模型 ID", async () => {
@@ -1058,23 +1092,29 @@ describe("ModelConnectionsPanel", () => {
     const dialogEl = screen.getByRole("dialog", { name: "添加模型" });
     const dialog = within(dialogEl);
     chooseService(dialogEl, "DeepSeek");
-    fireEvent.change(dialog.getByLabelText("模型名称"), { target: { value: "typed-model" } });
-    chooseService(dialogEl, "Kimi（月之暗面）");
-    expect(dialog.getByLabelText("供应商")).toHaveValue("kimi");
-    expect(dialog.getByLabelText("模型名称")).toHaveValue("typed-model");
+    fireEvent.change(dialog.getByLabelText("模型 ID"), { target: { value: "typed-model" } });
+    switchService(dialogEl, "Kimi");
+    expect(dialog.getByRole("button", { name: "切换" })).toHaveTextContent("Kimi");
+    expect(dialog.getByLabelText("模型 ID")).toHaveValue("typed-model");
   });
 
-  it("从复用连接改选服务商时清空复用时选择的模型", async () => {
+  it("从复用连接改选服务商时一并清空原模型的显示名称和上限", async () => {
     mocks.providersList.mockResolvedValue({ providers: [importProvider], models: [] });
     render(<ModelConnectionsPanel />);
     await waitForModelList();
     fireEvent.click(await addModelButton());
     const dialogEl = screen.getByRole("dialog", { name: "添加模型" });
     const dialog = within(dialogEl);
-    chooseService(dialogEl, "工作连接");
-    fireEvent.change(dialog.getByLabelText("模型名称"), { target: { value: "reused-model" } });
-    chooseService(dialogEl, "DeepSeek");
-    expect(dialog.getByLabelText("模型名称")).toHaveValue("");
+    chooseService(dialogEl, /工作连接/);
+    fireEvent.change(dialog.getByLabelText("模型 ID"), { target: { value: "reused-model" } });
+    openAdvanced(dialogEl);
+    fireEvent.change(dialog.getByLabelText("模型显示名称"), { target: { value: "原模型" } });
+    fireEvent.change(dialog.getByLabelText("输入，上下文窗口（tokens）"), { target: { value: "65536" } });
+    switchService(dialogEl, "DeepSeek");
+    expect(dialog.getByLabelText("模型 ID")).toHaveValue("");
+    openAdvanced(dialogEl);
+    expect(dialog.getByLabelText("模型显示名称")).toHaveValue("");
+    expect(dialog.getByLabelText("输入，上下文窗口（tokens）")).toHaveDisplayValue("");
   });
 
   it("更换服务商后重选同一服务时保留地址、HTTP 同意和密钥", async () => {
@@ -1082,14 +1122,14 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(await addModelButton());
     const dialogEl = screen.getByRole("dialog", { name: "添加模型" });
     const dialog = within(dialogEl);
-    chooseService(dialogEl, "自定义（OpenAI 兼容）");
+    chooseService(dialogEl, "自定义接口");
     fireEvent.change(dialog.getByLabelText("接口地址"), { target: { value: "http://gateway.example.test:8080/v1" } });
     fireEvent.click(dialog.getByLabelText(/允许此个人连接使用 HTTP/));
-    fireEvent.change(dialog.getByLabelText("API Key"), { target: { value: "kept-key" } });
-    chooseService(dialogEl, "自定义（OpenAI 兼容）");
+    fireEvent.change(dialog.getByLabelText("API 密钥"), { target: { value: "kept-key" } });
+    switchService(dialogEl, "自定义接口");
     expect(dialog.getByLabelText("接口地址")).toHaveValue("http://gateway.example.test:8080/v1");
     expect(dialog.getByLabelText(/允许此个人连接使用 HTTP/)).toBeChecked();
-    expect(dialog.getByLabelText("API Key")).toHaveValue("kept-key");
+    expect(dialog.getByLabelText("API 密钥")).toHaveValue("kept-key");
   });
 
   it("高级配置默认折叠；高级字段校验失败时自动展开并聚焦", async () => {
@@ -1100,8 +1140,8 @@ describe("ModelConnectionsPanel", () => {
     chooseService(dialogEl, "DeepSeek");
     const details = dialogEl.querySelector("details.model-connection-editor__advanced") as HTMLDetailsElement;
     expect(details.open).toBe(false);
-    fireEvent.change(dialog.getByLabelText("API Key"), { target: { value: "k" } });
-    fireEvent.change(dialog.getByLabelText("模型名称"), { target: { value: "deepseek-chat" } });
+    fireEvent.change(dialog.getByLabelText("API 密钥"), { target: { value: "k" } });
+    fireEvent.change(dialog.getByLabelText("模型 ID"), { target: { value: "deepseek-chat" } });
     openAdvanced(dialogEl);
     fireEvent.change(dialog.getByLabelText("输入，上下文窗口（tokens）"), { target: { value: "0" } });
     fireEvent.click(dialog.getByText("高级配置"));
@@ -1142,7 +1182,7 @@ describe("ModelConnectionsPanel", () => {
     render(<ModelConnectionsPanel />);
     fireEvent.click(await screen.findByRole("button", { name: "未配置密钥" }));
     const dialog = within(screen.getByRole("dialog", { name: "编辑模型" }));
-    expect(dialog.getByLabelText("API Key")).toHaveValue("");
+    expect(dialog.getByLabelText("API 密钥")).toHaveValue("");
   });
 
   it("模型目录支持搜索和直达，页面无独立服务入口", async () => {

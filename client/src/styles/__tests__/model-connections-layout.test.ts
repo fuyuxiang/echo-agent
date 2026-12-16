@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const css = readFileSync(resolve(__dirname, "../model-connections.css"), "utf8");
+const css = ["model-connections", "model-catalog"]
+  .map(name => readFileSync(resolve(__dirname, `../${name}.css`), "utf8"))
+  .join("\n");
 
 function declarationBlock(selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

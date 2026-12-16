@@ -25,6 +25,7 @@ async function inspect(page, context) {
       disabledForeground: token("color", "var(--echo-control-disabled-fg)"),
       disabledBorder: token("borderTopColor", "var(--echo-border-default)"),
       primary: token("backgroundColor", "var(--echo-button-primary-bg)"),
+      modelPrimary: token("backgroundColor", "var(--echo-search-text)"),
       secondary: token("backgroundColor", "var(--echo-button-secondary-bg)"),
       border: token("borderTopColor", "var(--echo-button-secondary-border)"),
       fieldBorder: token("borderTopColor", "var(--echo-border-control)"),
@@ -33,6 +34,8 @@ async function inspect(page, context) {
       selected: token("backgroundColor", "var(--echo-brand-soft)"),
       radius: token("borderTopLeftRadius", "var(--echo-radius-control)"),
       fontSize: token("fontSize", "var(--echo-control-font-size)"),
+      bodySize: token("fontSize", "var(--echo-body-size)"),
+      captionSize: token("fontSize", "var(--echo-caption-size)"),
       fontFamily: getComputedStyle(root).fontFamily,
     };
     probe.remove();
@@ -42,16 +45,18 @@ async function inspect(page, context) {
       const primary = /(?:settings-btn|form-button|echo-button|btn)--primary/.test(element.className);
       const danger = /(?:settings-btn|form-button|echo-button|btn)--danger(?:\s|$)/.test(element.className);
       const selected = element.matches('.notify-panel__btn[aria-checked="true"]');
-      const expectedBackground = element.disabled ? palette.disabled : ghost ? "rgba(0, 0, 0, 0)" : primary ? palette.primary : selected ? palette.selected : palette.secondary;
+      const primaryColor = element.closest(".model-connections,.model-connection-editor") ? palette.modelPrimary : palette.primary;
+      const expectedBackground = element.disabled ? palette.disabled : ghost ? "rgba(0, 0, 0, 0)" : primary ? primaryColor : selected ? palette.selected : palette.secondary;
+      const expectedSize = element.matches(".provider-card__row-edit") ? palette.bodySize : element.matches(".provider-card__badge") ? palette.captionSize : palette.fontSize;
       return { name: (element.getAttribute("aria-label") || element.textContent).trim(), classes:element.className,
         background:css.backgroundColor, expectedBackground, border:css.borderTopColor,
         expectedBorder:element.disabled ? palette.disabledBorder : ghost || primary ? "rgba(0, 0, 0, 0)" : palette.border,
         color:css.color, danger, expectedDanger:palette.danger, radius:css.borderTopLeftRadius,
-        fontSize:css.fontSize, fontFamily:css.fontFamily, height:element.getBoundingClientRect().height, opacity:css.opacity, disabled:element.disabled,
+        fontSize:css.fontSize, expectedSize, fontFamily:css.fontFamily, height:element.getBoundingClientRect().height, opacity:css.opacity, disabled:element.disabled,
         clipped:element.scrollWidth > element.clientWidth + 2,
       };
     });
-    const exceptions = ".settings-search__results > button,.personal-memory__toolbar [role=tab],.settings-navigation__item,.settings-modal__close,.provider-card__badge--error,.models-settings-panel__editor-close,.model-connection-editor__chips button,.theme-toggle__btn,.resources-panel__tab,.memory-editor__close,.archived-settings__scope,.notification-filter,.notification-row__mark,.notification-row__session,.quota-panel__period-btn,.storage-panel__entry-name--button,.help-card";
+    const exceptions = ".settings-search__results > button,.personal-memory__toolbar [role=tab],.settings-navigation__item,.settings-modal__close,.provider-card__badge--error,.models-settings-panel__editor-close,.model-connection-editor__chips button,.model-provider-picker__option,.model-provider-picker__saved,.model-provider-picker__selected,.theme-toggle__btn,.resources-panel__tab,.memory-editor__close,.archived-settings__scope,.notification-filter,.notification-row__mark,.notification-row__session,.quota-panel__period-btn,.storage-panel__entry-name--button,.help-card";
     const unmanaged = [...root.querySelectorAll("button")].filter(visible).filter(element => !element.matches(`.settings-btn,.form-button,.echo-button,.btn,${exceptions}`)).map(element => ({name:element.textContent.trim(),classes:element.className}));
     const fields = [...root.querySelectorAll("input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=hidden]),select,textarea")].filter(visible).filter(element => !element.closest(".archived-settings__search")).map(element => {
       const css = getComputedStyle(element);
@@ -72,7 +77,7 @@ async function inspect(page, context) {
     assert.equal(button.background,button.expectedBackground,`${label}: background`);
     assert.equal(button.border,button.expectedBorder,`${label}: border`);
     assert.equal(button.radius,controls.palette.radius,`${label}: radius`);
-    assert.equal(button.fontSize,controls.palette.fontSize,`${label}: typography`);
+    assert.equal(button.fontSize,button.expectedSize,`${label}: typography`);
     assert.equal(button.fontFamily,controls.palette.fontFamily,`${label}: font family`);
     if(button.danger && !button.disabled) assert.equal(button.color,button.expectedDanger,`${label}: danger foreground`);
     assert(!button.clipped,`${label}: clipped label`);
@@ -137,11 +142,14 @@ try {
       if(surface==="model") {
         await page.getByRole("button",{name:"添加模型",exact:true}).click();
         const modelEditor = page.getByRole("dialog",{name:"添加模型",exact:true});
-        await modelEditor.getByLabel("供应商",{exact:true}).waitFor();
+        const custom = modelEditor.getByRole("button",{name:"自定义接口",exact:true});
+        await custom.waitFor();
         await inspect(page,{surface:"model-provider-select",width,height,theme,font});
-        await modelEditor.getByLabel("供应商",{exact:true}).selectOption("custom");
+        await custom.click();
         await modelEditor.getByLabel("接口地址",{exact:true}).waitFor();
         await inspect(page,{surface:"model-editor-new",width,height,theme,font});
+        await modelEditor.getByText("高级配置",{exact:true}).click();
+        await inspect(page,{surface:"model-editor-advanced",width,height,theme,font});
       }
       if(surface==="cloud-storage") {
         await page.getByRole("button",{name:"添加存储源",exact:true}).click();

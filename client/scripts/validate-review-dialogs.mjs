@@ -91,14 +91,15 @@ try {
       const footer = form === "model" ? ".models-settings-panel__editor-footer" : ".create-colleague-footer";
       if (form === "model" && baseline) await page.getByRole("button", { name: "更多设置", exact: true }).click();
       if (form === "model" && !baseline) {
-        await page.getByLabel("供应商", { exact: true }).selectOption("custom");
+        await page.getByRole("button", { name: "自定义接口", exact: true }).click();
+        await page.locator(shell).getByText("高级配置", { exact: true }).click();
       }
       if (form !== "model") await page.locator(`${shell} textarea`).first().fill("项目约束、结果要求与操作说明。".repeat(45));
       await inspect(`form-${form}-${width}-${theme}`, shell, header, footer, body);
       if (!baseline) {
         await page.locator(body).evaluate(el => { el.scrollTop = el.scrollHeight; });
         await inspect(`form-${form}-scrolled-${width}-${theme}`, shell, header, footer, body);
-        const field = form === "model" ? page.getByLabel("模型名称", { exact: true }) : form === "expert" ? page.getByRole("textbox", { name: "专家名称", exact: true }) : page.getByPlaceholder("请输入项目名称", { exact: true });
+        const field = form === "model" ? page.getByLabel("模型 ID", { exact: true }) : form === "expert" ? page.getByRole("textbox", { name: "专家名称", exact: true }) : page.getByPlaceholder("请输入项目名称", { exact: true });
         await field.fill("回归草稿");
         await page.keyboard.press("Escape");
         await page.getByRole("alertdialog", { name: "舍弃未保存的修改？" }).waitFor();
@@ -113,8 +114,8 @@ try {
       await page.goto(`http://127.0.0.1:1439/__ui-review?surface=model&modelState=${state}&theme=dark`);
       await page.getByRole("button", { name: "添加模型", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "添加模型", exact: true });
-      await dialog.getByLabel("供应商", { exact: true }).selectOption("saved:review-model-provider");
-      const discover = dialog.getByRole("button", { name: "从服务获取模型", exact: true });
+      await dialog.locator('[data-connection-id="review-model-provider"]').click();
+      const discover = dialog.getByRole("button", { name: "获取模型", exact: true });
       await discover.click();
       if (state === "loading") assert(await discover.isDisabled());
       if (state === "empty") await dialog.getByText("服务未返回可添加的模型，可手动填写模型 ID。").waitFor();

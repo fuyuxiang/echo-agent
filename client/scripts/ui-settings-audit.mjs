@@ -18,7 +18,7 @@ export async function assertSettingsActionsSeparated(page) {
   const editor = page.getByRole("dialog", { name: "添加模型", exact: true });
   await editor.waitFor();
   assert(await page.getByRole("dialog", { name: "设置", exact: true }).isVisible(), "Adding a model closed settings");
-  await editor.getByRole("button", { name: "取消", exact: true }).click();
+  await editor.getByRole("button", { name: "关闭", exact: true }).click();
   await editor.waitFor({ state: "hidden" });
   assert(await close.isVisible(), "Cancelling model creation must return to settings");
   return { close: closeBox, add: addBox, overlapArea: 0, cornerClickOpenedEditor: true };
