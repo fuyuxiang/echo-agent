@@ -657,20 +657,6 @@ body.vscode-dark #sidebar-task-filter-menu {
   white-space: normal;
 }
 
-.sidebar__batch-action--secondary {
-  grid-column: 1 / -1;
-}
-
-@container app-sidebar (min-width: 21rem) {
-  .sidebar__batch-actions {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .sidebar__batch-action--secondary {
-    grid-column: auto;
-  }
-}
-
 .sidebar__footer {
   margin: 0;
   height: 60px;

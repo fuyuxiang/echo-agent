@@ -54,7 +54,8 @@ try {
   for (const [width, height, theme] of [[1280, 800, "light"], [1024, 680, "dark"]]) {
     const page = await browser.newPage({ viewport: { width, height }, colorScheme: theme });
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=data&theme=${theme}&backupReview`);
-    const group = page.locator('[data-setting-id="backups"]');
+    const group = page.locator('[data-setting-id="full-backup"]');
+    await group.locator(":scope > summary").click();
     const choose = group.getByRole("button", { name: "选择成果", exact: true });
     const save = group.getByRole("button", { name: "导出备份", exact: true });
     await choose.focus();
@@ -71,6 +72,7 @@ try {
   }
   const backup = await browser.newPage({ viewport: { width: 1024, height: 680 }, colorScheme: "dark" });
   await backup.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=data&theme=dark&backupReview=many`);
+  await backup.locator('[data-setting-id="full-backup"] > summary').click();
   const saveBackup = backup.getByRole("button", { name: "导出备份", exact: true });
   await backup.getByRole("button", { name: "选择成果", exact: true }).click();
   const selection = backup.locator("summary").filter({ hasText: "已选择 64 个文件" });

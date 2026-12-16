@@ -152,6 +152,7 @@ export function Composer({
   onDismissPrediction,
   apiReady: sessionApiReady = true,
   draftOnly = false,
+  allowDraftModelSetup = false,
   setupHint = "暂无可用模型",
   onOpenSettings,
   onToast,
@@ -253,6 +254,7 @@ export function Composer({
   onDismissPrediction?: () => void;
   apiReady?: boolean;
   draftOnly?: boolean;
+  allowDraftModelSetup?: boolean;
   /** Message shown when the composer is unavailable. */
   setupHint?: string;
   onOpenSettings?: () => void;
@@ -362,7 +364,7 @@ export function Composer({
 }) {
   const apiReady = sessionApiReady && !draftOnly;
   const canEditDraft = apiReady || draftOnly;
-  const openSetup = draftOnly ? undefined : onOpenSettings;
+  const openSetup = draftOnly && !allowDraftModelSetup ? undefined : onOpenSettings;
   const storageErrors = useStorageHealth((state) => state.errors);
   const draftScopeRef = useRef(draftKey === undefined ? undefined : String(draftKey));
   const openCapability = useContext(ComposerCapabilityNavigation);
@@ -1434,7 +1436,7 @@ export function Composer({
         "echo-composer-wrap" + (homeLayout ? " echo-composer-wrap--home" : "")
       }
     >
-      {Object.keys(storageErrors).length > 0 && <div role="alert" className="composer-storage-error">本机保存失败，当前输入仍保留在窗口中。请先复制内容或到「设置 → 数据管理 → 本机数据」导出备份，再重试保存。{Object.values(storageErrors)[0]}</div>}
+      {Object.keys(storageErrors).length > 0 && <div role="alert" className="composer-storage-error">本机保存失败，当前输入仍保留在窗口中。请先复制内容或到「设置 → 数据管理 → 完整数据备份与恢复」导出备份，再重试保存。{Object.values(storageErrors)[0]}</div>}
       <section
         ref={composerRef}
         className={composerCls}

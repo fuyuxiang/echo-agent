@@ -993,6 +993,7 @@ pub fn run() {
         .manage(HarnessState::default())
         .manage(desktop_tray::DesktopTray::default())
         .manage(backup::BackupState::default())
+        .manage(backup::work::WorkState::default())
         .manage(app_updater::AppUpdateState::default())
         .manage(Permissions::new())
         .manage(Questions::new())
@@ -1043,6 +1044,12 @@ pub fn run() {
             notifications::notification_take_pending_opens,
             notifications::notification_set_visible_session,
             backup::backup_export,
+            backup::work::work_backup_catalog,
+            backup::work::work_backup_export,
+            backup::work::work_backup_inspect,
+            backup::work::work_backup_discard,
+            backup::work::work_backup_import,
+            backup::work::work_backup_link_folder,
             backup::backup_inspect,
             backup::backup_restore,
             backup::backup_restored_ui,

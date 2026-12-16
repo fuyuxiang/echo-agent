@@ -15,6 +15,8 @@ import { listen } from "@tauri-apps/api/event";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
+import { WorkFolderNotice } from "./components/WorkFolderNotice";
+import { useWorkBackup } from "./lib/work-backup";
 import { SidebarResizeHandle } from "./components/SidebarResizeHandle";
 import { SidebarLayoutContext, useAppSidebarLayout } from "./lib/sidebar-layout";
 import { HomePage } from "./components/HomePage";
@@ -138,7 +140,7 @@ import {
 } from "./lib/telemetry-contract";
 import { defaultHttpSender, exportEventsBatch, type OtlpConfig } from "./lib/otlp-exporter";
 import { IS_MACOS, IS_WINDOWS } from "./lib/platform";
-import { friendlyError, isTaskWorkspaceError } from "./lib/error-format";
+import { friendlyError, isMissingModelAuth, isTaskWorkspaceError } from "./lib/error-format";
 import { applySessionScopedFailure } from "./lib/session-scoped-failure";
 import { isGlobalShortcutBlocked } from "./lib/keyboard-scope";
 import { matchesShortcut } from "./lib/keyboard-shortcuts";
@@ -193,6 +195,7 @@ const ChatView = lazy(() => import("./components/ChatView").then((module) => ({ 
 import { GroupActionsHost } from "./features/groups/GroupActions";
 const GroupChat = lazy(() => import("./features/groups/GroupChat").then(module => ({ default: module.GroupChat })));
 const SettingsPanel = lazy(() => import("./components/SettingsPanel").then((module) => ({ default: module.SettingsPanel })));
+const WorkBackupDialog = lazy(() => import("./components/WorkBackupDialog").then(module => ({ default: module.WorkBackupDialog })));
 const ASSISTANT_WELCOME_KEY = "echoagent.assistantWelcomeSeen";
 const SearchOverlay = lazy(() => import("./components/SearchOverlay").then((module) => ({ default: module.SearchOverlay })));
 const AboutDialog = lazy(() => import("./components/AboutDialog").then((module) => ({ default: module.AboutDialog })));
@@ -204,6 +207,11 @@ type SessionSelectionIntent =
   | { kind: "subagent"; source: SubagentOpenContext }
   | { kind: "return"; point: SubagentReturnPoint }
   | { kind: "project-work-item"; projectId: string };
+
+type SessionRestore = { sessionId: string; generation: number } & (
+  | { phase: "loading" | "model-setup" }
+  | { phase: "failed"; error: string }
+);
 
 class SessionNavigationSupersededError extends TrayActionCancelled {
   constructor() {
@@ -348,6 +356,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const [runtimeAutoRetry, setRuntimeAutoRetry] = useState<number | null>(null);
   const rendererRecovery = useRendererRecoveryStatus();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const backupRequest = useWorkBackup(state => state.request);
+  const backupRevision = useWorkBackup(state => state.revision);
   const [assistantSession, setAssistantSession] = useState<{ sessionId: string; scope: AssistantSessionScope | null; name: string }>();
   const [assistantScopeRevision, setAssistantScopeRevision] = useState(0);
   const [assistantScopeError, setAssistantScopeError] = useState<{ sessionId: string; message: string }>();
@@ -366,6 +376,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   }, []);
 
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("model");
+  const [settingsRequest, setSettingsRequest] = useState(0);
   const [settingsModelId, setSettingsModelId] = useState<string>();
   const [settingsTarget, setSettingsTarget] = useState<SettingsDirectTarget>();
   const [assistantSetupOpen, setAssistantSetupOpen] = useState(false);
@@ -442,7 +453,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const [modelCatalogLoading, setModelCatalogLoading] = useState(true);
   const [modelCatalogError, setModelCatalogError] = useState<string | null>(null);
   const [modelSwitching, setModelSwitching] = useState(false);
-  const [sessionRestore, setSessionRestore] = useState<{ sessionId: string; generation: number; error?: string } | null>(null);
+  const [sessionRestore, setSessionRestore] = useState<SessionRestore | null>(null);
   const [subagentTrail, setSubagentTrail] = useState<SubagentReturnPoint[]>([]);
   const [projectWorkItemSource, setProjectWorkItemSource] = useState<{ projectId: string; sessionId: string } | null>(null);
   const [subagentScrollRestore, setSubagentScrollRestore] = useState<SubagentScrollRestore | null>(null);
@@ -497,6 +508,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const openSettings = useCallback((section: SettingsSectionId = "general", target?: SettingsDirectTarget, options?: { assistantSetup: boolean }) => {
     setSettingsModelId(undefined);
     setSettingsSection(section);
+    setSettingsRequest(value => value + 1);
     setSettingsTarget(target);
     setAssistantSetupOpen(options?.assistantSetup ?? false);
     setSearchOpen(false);
@@ -684,6 +696,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     latest.setError(failures.length > 0 ? failures.join("；") : null);
     latest.setLoading(false);
   }, [sessionsStore]);
+
+  useEffect(() => {
+    if (backupRevision) void refreshSessionCatalog(true);
+  }, [backupRevision, refreshSessionCatalog]);
 
   const loadMoreSessionHistory = useCallback(async (archived: boolean) => {
     const cursor = archived ? archiveHistoryCursor : historyCursor;
@@ -1443,7 +1459,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           const entry = sessionId ? findSessionSummary(sessionId) : undefined;
           if (entry && !sessionsStore.getState().deletedSessionIds.includes(entry.sessionId)) {
             sessionStore.getState().setSession(entry.sessionId);
-            let loadedModel: string | null;
+            let loadedModel: string | null = null;
+            let needsModel = false;
             let historyLoaded = false;
             let activePromptId: string | null | undefined;
             try {
@@ -1451,8 +1468,13 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
               loadedModel = attachment.modelId;
               activePromptId = attachment.activePromptId;
               historyLoaded = true;
-              if (!signal.aborted && rendererHistoryPending.current === entry.sessionId) rendererHistoryPending.current = null;
+            } catch (error) {
+              // History replay precedes the Runtime's authentication check.
+              if (result.auth.ready || !isMissingModelAuth(error)) throw error;
+              needsModel = true;
+              historyLoaded = true;
             } finally {
+              if (historyLoaded && !signal.aborted && rendererHistoryPending.current === entry.sessionId) rendererHistoryPending.current = null;
               if (!signal.aborted && !sessionsStore.getState().deletedSessionIds.includes(entry.sessionId)) {
                 const status = findSessionSummary(entry.sessionId)?.status;
                 const pendingInteraction = pendingSessionInteractionStatus(entry.sessionId);
@@ -1481,7 +1503,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             if (signal.aborted) return;
             if (sessionsStore.getState().currentSessionId === entry.sessionId && !sessionsStore.getState().deletedSessionIds.includes(entry.sessionId)) {
               sessionsStore.getState().upsert({ sessionId: entry.sessionId, currentModelId: loadedModel ?? entry.currentModelId });
-              setSessionRestore(pending => pending?.sessionId === entry.sessionId && pending.error !== undefined ? null : pending);
+              if (needsModel) {
+                setSessionRestore({ sessionId: entry.sessionId, generation: selectionGenerationRef.current, phase: "model-setup" });
+              } else {
+                setSessionRestore(pending => pending?.sessionId === entry.sessionId && pending.phase !== "loading" ? null : pending);
+              }
             }
           } else if (sessionId && !sessionsStore.getState().deletedSessionIds.includes(sessionId)) {
             throw new Error("无法确定当前会话的工作目录，请从任务列表重新打开会话后重试。");
@@ -1564,8 +1590,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     : resolveConfiguredModelId(models, currentModelId);
   const activeSessionModelId = resolveSessionModelId(models, currentEntry?.currentModelId);
   const currentRestore = sessionRestore?.sessionId === currentSessionId ? sessionRestore : null;
-  const sessionRestoreError = currentRestore?.error;
-  const sessionLoading = currentRestore !== null && sessionRestoreError === undefined;
+  const sessionRestoreError = currentRestore?.phase === "failed" ? currentRestore.error : undefined;
+  const sessionLoading = currentRestore?.phase === "loading";
+  const needsModelSetup = currentRestore?.phase === "model-setup";
   const sessionNotReady = currentRestore !== null;
   const modelConfigured = currentSessionId
     ? activeSessionModelId !== undefined
@@ -1576,6 +1603,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     ? (scopeError || (assistantScope?.historyOnly ? "此对话仅供查看" : "正在确认助理对话范围…"))
     : sessionLoading
     ? "正在恢复会话…"
+    : needsModelSetup
+    ? "历史记录可查看，配置模型后即可继续对话。"
     : sessionRestoreError !== undefined
     ? "会话恢复失败，可继续编辑草稿"
     : modelSwitching
@@ -2719,7 +2748,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       setSubagentTrail([]);
       setSubagentScrollRestore(null);
     }
-    setSessionRestore({ sessionId, generation });
+    setSessionRestore({ sessionId, generation, phase: "loading" });
     sessionsStore.getState().setCurrent(sessionId);
     // Reflect the model actually persisted by this session. Do not fall back to
     // the first configured model: that would only change the picker, not the
@@ -2734,7 +2763,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     // transcript. Either way the focused mirror is refreshed in one step.
     sessionStore.getState().setSession(sessionId);
     let historyLoaded = false;
-    let restoreError: string | undefined;
+    let restoreResult: SessionRestore | null = null;
     try {
       // Load with the session's own cwd. Opening history must not re-aim the
       // working directory selected for the next new task.
@@ -2770,7 +2799,15 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         );
       }
     } catch (e) {
-      if (!historyLoaded) restoreError = friendlyError(e);
+      if (!historyLoaded && !init?.auth.ready && isMissingModelAuth(e)) {
+        // Opening an archive can show its transcript even on a new computer
+        // with no provider. Keep drafts editable until a live session attaches.
+        historyLoaded = true;
+        restoreResult = { sessionId, generation, phase: "model-setup" };
+        if (strict && selectionGenerationRef.current !== generation) throw new SessionNavigationSupersededError();
+        return;
+      }
+      if (!historyLoaded) restoreResult = { sessionId, generation, phase: "failed", error: friendlyError(e) };
       else if (selectionGenerationRef.current === generation && sessionsStore.getState().currentSessionId === sessionId) {
         sessionStore.getState().setError(friendlyError(e));
       }
@@ -2786,10 +2823,17 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       // Replay window is over: a *new* turn's updates for this session must be
       // ingested again. (No-op when there was no cached transcript to suppress.)
       if (!agentSessionLoadInFlight(sessionId)) sessionStore.getState().clearReplaySuppression(sessionId);
-      setSessionRestore(pending => pending?.generation !== generation ? pending
-        : restoreError === undefined ? null : { ...pending, error: restoreError });
+      setSessionRestore(pending => pending?.generation === generation ? restoreResult : pending);
     }
   };
+
+  // The first usable catalog after setup can attach the active history. Do
+  // not reopen a previous selection or replay a prompt on the user's behalf.
+  useEffect(() => {
+    if (currentRestore?.phase !== "model-setup" || currentRestore.generation !== selectionGenerationRef.current
+        || !init?.auth.ready || !models.length || modelCatalogLoading || modelCatalogError || placeholderView) return;
+    void handleSelectSession(currentRestore.sessionId, activeSessionCwd, true);
+  }, [currentRestore, activeSessionCwd, init?.auth.ready, models.length, modelCatalogLoading, modelCatalogError, placeholderView]);
 
   const handleOpenSubagentSession = (sessionId: string, sessionCwd: string | undefined, source: SubagentOpenContext) =>
     handleSelectSession(sessionId, sessionCwd, false, false, { kind: "subagent", source });
@@ -3772,6 +3816,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   attentionRequest={trayAttention?.sessionId === currentSessionId ? trayAttention.sequence : undefined}
                   notice={<>
                     {modelCatalogNotice}
+                    {currentProject?.needsWorkspaceLink && <WorkFolderNotice project={currentProject} />}
                     {scopeError && <div className="conversation-continuation-feedback" role="status">
                       <span>{scopeError}</span><button type="button" onClick={() => setAssistantScopeRevision(revision => revision + 1)}>重新确认范围</button>
                     </div>}
@@ -3795,7 +3840,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   apiReady={chatReady}
                   setupHint={chatSetupHint}
                   onOpenSettings={() => openSettings("model")}
-                  setupRequiresSettings={!modelSwitching && (!init.auth.ready || models.length === 0)}
+                  setupRequiresSettings={!modelSwitching && !assistantSendBlocked && (needsModelSetup || (!sessionNotReady && (!init.auth.ready || models.length === 0)))}
                   draftOnly={sessionNotReady || assistantSendBlocked}
                   sessionRestoreError={sessionRestoreError}
                   onRetrySessionRestore={() => { void handleSelectSession(currentSessionId, activeSessionCwd, true); }}
@@ -3919,6 +3964,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           <SettingsPanel
             open
             initialSection={settingsSection}
+            requestRevision={settingsRequest}
             initialModelId={settingsModelId}
             initialTarget={settingsTarget}
             assistantSetup={assistantSetupOpen && settingsSection === "assistant"}
@@ -3934,6 +3980,22 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             onOpenAutomation={(automationId, recordId) => notificationAutomationNavigatorRef.current(automationId, recordId)}
             onToast={showToast}
           />
+        </Suspense>
+      )}
+      {backupRequest && (
+        <Suspense fallback={null}>
+          <WorkBackupDialog request={backupRequest}
+            onClose={() => useWorkBackup.setState({ request: null })}
+            onConfigureModel={init?.auth.ready && models.length ? undefined : () => {
+              useWorkBackup.setState({ request: null });
+              openModelManagement();
+            }}
+            onView={result => {
+              useWorkBackup.setState({ request: null });
+              setSettingsOpen(false);
+              if (result.sessionId) void openCatalogSession(result.sessionId).catch(error => showToast(friendlyError(error)));
+              else if (result.projectId) handleOpenProject(result.projectId);
+            }} />
         </Suspense>
       )}
       {aboutOpen && (

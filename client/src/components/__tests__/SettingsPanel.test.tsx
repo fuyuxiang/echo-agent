@@ -487,7 +487,7 @@ describe("SettingsPanel", () => {
     const pages = [
       ["通用", "通用"], ["通知", "通知设置"], ["微信连接", "微信连接"],
       ["模型", "模型"], ["高级设置", "高级设置"], ["记忆", "记忆"],
-      ["模型用量", "模型用量"], ["云存储", "云存储"], ["数据管理", "本机数据"],
+      ["模型用量", "模型用量"], ["云存储", "云存储"], ["数据管理", "数据管理"],
       ["安全与权限", "安全与权限"], ["帮助与更新", "帮助与更新"],
     ];
     for (const [label, heading] of pages) {
@@ -760,6 +760,19 @@ describe("SettingsPanel", () => {
     expect(screen.getByLabelText("记忆内容")).toHaveValue("不能丢失的记忆草稿");
   });
 
+  it("从模型页切到数据管理后，备份导入完成可再次直达模型页", async () => {
+    const panel = (revision: number) => (
+      <ThemeProvider><SettingsPanel open initialSection="model" requestRevision={revision} onClose={() => {}} /></ThemeProvider>
+    );
+    const view = render(panel(1));
+    await screen.findByRole("button", { name: "添加模型" });
+    fireEvent.click(screen.getByRole("button", { name: "数据管理" }));
+    view.rerender(panel(1));
+    expect(screen.getByRole("heading", { name: "数据管理", level: 2 })).toBeVisible();
+    view.rerender(panel(2));
+    expect(await screen.findByRole("button", { name: "添加模型" })).toBeVisible();
+  });
+
   it("点击模型导航返回首页前保护连接草稿", async () => {
     render(<ThemeProvider><SettingsPanel open initialSection="model" onClose={() => {}} /></ThemeProvider>);
     fireEvent.click(await screen.findByRole("button", { name: "添加模型" }));
@@ -960,8 +973,9 @@ describe("SettingsPanel", () => {
     vi.mocked(exportBackup).mockRejectedValueOnce(new Error("无法备份链接中的应用数据（projects、sessions）。"))
       .mockResolvedValueOnce("/tmp/echoagent-backup.zip");
     render(<ThemeProvider><SettingsPanel open initialSection="data" onClose={() => {}} /></ThemeProvider>);
+    fireEvent.click(screen.getByText("完整数据备份与恢复"));
     const exportButton = await screen.findByRole("button", { name: "导出备份" });
-    const backup = exportButton.closest<HTMLElement>("[data-setting-id=backups]")!;
+    const backup = exportButton.closest<HTMLElement>("[data-setting-id=full-backup]")!;
     fireEvent.click(exportButton);
     expect(await within(backup).findByRole("alert")).toHaveTextContent("备份未生成。无法备份链接中的应用数据（projects、sessions）。");
     expect(within(backup).queryByText(/备份已保存/)).not.toBeInTheDocument();
@@ -976,6 +990,7 @@ describe("SettingsPanel", () => {
       .mockResolvedValueOnce(preview).mockResolvedValueOnce(preview);
     vi.mocked(restoreBackup).mockResolvedValueOnce(undefined);
     render(<ThemeProvider><SettingsPanel open initialSection="data" onClose={() => {}} /></ThemeProvider>);
+    fireEvent.click(screen.getByText("完整数据备份与恢复"));
     const choose = screen.getByRole("button", { name: "选择备份文件" });
     fireEvent.click(choose);
     expect(await screen.findByRole("alert")).toHaveTextContent("备份校验失败：ZIP 文件无法读取");
@@ -996,7 +1011,7 @@ describe("SettingsPanel", () => {
     render(<ThemeProvider><SettingsPanel open initialSection="data" onClose={() => {}} /></ThemeProvider>);
     const storage = screen.getByText("本地数据目录", { exact: true }).closest<HTMLElement>("[data-setting-id=data-directory]")!;
     expect(await within(storage).findByRole("alert")).toHaveTextContent("目录暂不可读");
-    expect(screen.getByRole("button", { name: "导出备份" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "创建备份" })).toBeEnabled();
     fireEvent.click(within(storage).getByRole("button", { name: "重试读取" }));
     expect(await within(storage).findByText("/tmp/.echo-agent")).toBeVisible();
     fireEvent.click(within(storage).getByRole("button", { name: "打开文件夹" }));

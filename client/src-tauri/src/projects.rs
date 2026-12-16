@@ -32,7 +32,7 @@ const MAX_ASSET_NAME_CHARS: usize = 240;
 
 static ACCESS: OnceLock<Mutex<()>> = OnceLock::new();
 
-fn access() -> &'static Mutex<()> {
+pub(crate) fn access() -> &'static Mutex<()> {
     ACCESS.get_or_init(|| Mutex::new(()))
 }
 
@@ -337,7 +337,7 @@ fn validate_json_value(value: &Value, depth: usize, nodes: &mut usize) -> Result
     }
 }
 
-fn validate(projects: &[Value]) -> Result<(), String> {
+pub(crate) fn validate(projects: &[Value]) -> Result<(), String> {
     if projects.len() > MAX_PROJECTS {
         return Err(format!("项目数量不能超过 {MAX_PROJECTS} 个"));
     }
@@ -489,7 +489,7 @@ fn import_files(
     Ok(imported)
 }
 
-fn read_from(path: &std::path::Path) -> Result<Vec<Value>, String> {
+pub(crate) fn read_from(path: &std::path::Path) -> Result<Vec<Value>, String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -548,7 +548,7 @@ fn read_from(path: &std::path::Path) -> Result<Vec<Value>, String> {
     Ok(projects)
 }
 
-fn write_to(path: &std::path::Path, projects: &[Value]) -> Result<(), String> {
+pub(crate) fn write_to(path: &std::path::Path, projects: &[Value]) -> Result<(), String> {
     validate(projects)?;
     let raw = serde_json::to_vec_pretty(projects)
         .map_err(|error| format!("序列化项目数据失败：{error}"))?;
@@ -603,7 +603,10 @@ fn project_memberships(projects: &[Value]) -> HashMap<&str, Option<&str>> {
     memberships
 }
 
-fn add_unlisted_conversations(projects: &mut [Value], metadata: &crate::meta::EchoAgentState) {
+pub(crate) fn add_unlisted_conversations(
+    projects: &mut [Value],
+    metadata: &crate::meta::EchoAgentState,
+) {
     let listed: HashSet<String> = project_memberships(projects)
         .into_keys()
         .map(str::to_owned)

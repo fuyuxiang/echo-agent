@@ -177,7 +177,7 @@ fn decode<T: DeserializeOwned>(value: &str) -> Result<T, String> {
     serde_json::from_str(value).map_err(error)
 }
 
-fn open(path: &Path) -> Result<Connection, String> {
+pub(crate) fn open(path: &Path) -> Result<Connection, String> {
     let parent = path.parent().ok_or("项目对话存储目录无效")?;
     let name = path.file_name().ok_or("项目对话存储文件名无效")?;
     let path = parent.canonicalize().map_err(error)?.join(name);
@@ -554,7 +554,7 @@ fn insert_message(connection: &Connection, message: &Message, root_id: &str) -> 
     Ok(())
 }
 
-fn migrate_legacy(connection: &mut Connection, project: &Value) -> Result<(), String> {
+fn legacy_messages(project: &Value) -> Vec<Message> {
     let mut comments = items(project, "activity")
         .iter()
         .rev()
@@ -567,9 +567,7 @@ fn migrate_legacy(connection: &mut Connection, project: &Value) -> Result<(), St
                 .map(|time| time.timestamp_millis())
         })
     });
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
+    let mut messages = Vec::new();
     for entry in comments {
         let (Some(old_id), Some(content)) = (entry["id"].as_str(), entry["content"].as_str())
         else {
@@ -579,35 +577,96 @@ fn migrate_legacy(connection: &mut Connection, project: &Value) -> Result<(), St
             continue;
         }
         let message_id = format!("legacy-{old_id}");
-        if read_message(&tx, &message_id)?.is_some() {
-            continue;
-        }
         let created_at = entry["createdAt"]
             .as_str()
             .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
             .map(|time| time.timestamp_millis())
             .unwrap_or(0);
-        insert_message(
-            &tx,
-            &Message {
-                id: message_id.clone(),
-                sequence: 0,
-                author: author("legacy", "历史留言", "human"),
-                text: content.chars().take(MAX_MESSAGE).collect(),
-                created_at,
-                revision: first_revision(),
-                retracted: false,
-                edited_at: None,
-                reply_to: None,
-                references: Vec::new(),
-                attachments: Vec::new(),
-                mention_ids: Vec::new(),
-                collaboration: None,
-            },
-            &message_id,
-        )?;
+        messages.push(Message {
+            id: message_id,
+            sequence: 0,
+            author: author("legacy", "历史留言", "human"),
+            text: content.chars().take(MAX_MESSAGE).collect(),
+            created_at,
+            revision: first_revision(),
+            retracted: false,
+            edited_at: None,
+            reply_to: None,
+            references: Vec::new(),
+            attachments: Vec::new(),
+            mention_ids: Vec::new(),
+            collaboration: None,
+        });
+    }
+    messages
+}
+
+fn migrate_legacy(connection: &mut Connection, project: &Value) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(error)?;
+    for message in legacy_messages(project) {
+        if read_message(&tx, &message.id)?.is_none() {
+            insert_message(&tx, &message, &message.id)?;
+        }
     }
     tx.commit().map_err(error)
+}
+
+/// Export only the visible, personal message history. Never carry queued jobs,
+/// expert definitions, collaboration links or cached document contents.
+pub(crate) fn visit_backup_messages(
+    connection: Option<&Connection>,
+    project: &Value,
+    full_project: bool,
+    mut visit: impl FnMut(&str, &Message) -> Result<(), String>,
+) -> Result<(), String> {
+    let allowed = LocalEvidence::from_project(project);
+    let mut legacy = legacy_messages(project);
+    let mut pending: HashSet<_> = legacy.iter().map(|m| m.id.clone()).collect();
+    if let Some(db) = connection {
+        let mut stmt = db
+            .prepare("SELECT root_id,payload FROM messages ORDER BY sequence")
+            .map_err(error)?;
+        let mut rows = stmt.query([]).map_err(error)?;
+        while let Some(row) = rows.next().map_err(error)? {
+            let mut message: Message = decode(&row.get::<_, String>(1).map_err(error)?)?;
+            pending.remove(&message.id);
+            allowed.project_message(&mut message);
+            message.collaboration = None;
+            message.sequence = 0;
+            if !full_project {
+                message.references.retain(|link| link.kind == "message");
+                message.attachments.clear();
+            }
+            visit(&row.get::<_, String>(0).map_err(error)?, &message)?;
+        }
+    }
+    for message in legacy.drain(..).filter(|m| pending.remove(&m.id)) {
+        visit(&message.id, &message)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn restore_backup_message(
+    connection: &Connection,
+    root_id: &str,
+    message: &Message,
+) -> Result<(), String> {
+    if message.collaboration.is_some()
+        || message.id.is_empty()
+        || message.id.len() > 512
+        || message.text.chars().count() > MAX_MESSAGE
+        || message.text.contains('\0')
+        || message.revision == u32::MAX
+        || message.attachments.len() > MAX_ATTACHMENTS
+        || message.mention_ids.len() > MAX_EXPERTS + 1
+        || root_id.len() > 512
+        || (root_id != message.id && read_message(connection, root_id)?.is_none())
+    {
+        return Err("备份中的项目讨论消息无效".into());
+    }
+    insert_message(connection, message, root_id)
 }
 
 fn read_page(connection: &Connection, before: Option<u64>) -> Result<Snapshot, String> {

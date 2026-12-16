@@ -21,6 +21,8 @@ import { SidebarLayoutContext, useAppSidebarLayout } from "../../src/lib/sidebar
 import { SidebarResizeHandle } from "../../src/components/SidebarResizeHandle";
 import { ThemeProvider } from "../../src/components/ThemeProvider";
 import { SettingsPanel, type SettingsSectionId } from "../../src/components/SettingsPanel";
+import { WorkBackupDialog } from "../../src/components/WorkBackupDialog";
+import { useWorkBackup } from "../../src/lib/work-backup";
 import { PlaceholderPage } from "../../src/components/PlaceholderPage";
 import { ProjectDetailView } from "../../src/components/ProjectDetailView";
 import { OrganizationMemoryPanel } from "../../src/components/OrganizationMemoryPanel";
@@ -688,6 +690,33 @@ Object.assign(window, {
         case "echo_agent_data_dir": return "/Users/review/.echo-agent";
         case "open_echo_agent_data_dir": return;
         case "backup_last_error": return null;
+        case "work_backup_catalog": return {
+          excludedOrganizationTasks: 1,
+          projects: [
+            { id: "site", name: "官网改版", discussion: true, excludedOrganizationTasks: 1, sessions: [
+              { id: "copy", title: "首页文案调整" }, { id: "users", title: "整理用户访谈" },
+            ] },
+            { id: "launch", name: "产品发布会", discussion: true, sessions: [{ id: "agenda", title: "发布会流程" }] },
+          ],
+          sessions: [{ id: "week", title: "本周工作总结" }, { id: "bills", title: "整理报销单" },
+            { id: "quarter", title: "季度复盘", archived: true }],
+        };
+        case "work_backup_export":
+          if (args.selection.projectIds.join() !== "site" || args.selection.discussionIds.join() !== "site"
+            || args.selection.sessionIds.join() !== "users,week" || args.artifactPaths.length !== 1) {
+            throw new Error("Unexpected work backup selection");
+          }
+          return "/review/Echo-工作记录.zip";
+        case "work_backup_inspect": return { token: "review-work", fileName: "Echo-工作记录.zip",
+          projects: 2, conversations: 8, files: 0, added: 7, skipped: 1, missingFolders: ["官网改版"] };
+        case "work_backup_import":
+          if (args.token !== "review-work") throw new Error("Unexpected work backup token");
+          return { added: 7, skipped: 1, sessionId: "copy", pendingFolders: [{ id: "site", name: "官网改版" }] };
+        case "work_backup_discard": return;
+        case "work_backup_link_folder":
+          if (args.projectId !== "site" || args.cwd !== "/review/site") throw new Error("Incorrect project or folder");
+          return;
+        case "projects_load": return [];
         case "backup_has_deferred_ui":
         case "backup_has_legacy_ui": return false;
         case "filesystem_pick_files":
@@ -1313,4 +1342,9 @@ function Fixture() {
     onOpenSession={query.get("notificationState") === "records" ? () => {} : undefined}
     onClose={() => {}} />;
 }
-createRoot(document.getElementById("root")!).render(<ThemeProvider><Fixture /></ThemeProvider>);
+function BackupFixture() {
+  const request = useWorkBackup(state => state.request);
+  const close = () => useWorkBackup.setState({ request: null });
+  return request && <WorkBackupDialog request={request} onClose={close} onView={close} onConfigureModel={close} />;
+}
+createRoot(document.getElementById("root")!).render(<ThemeProvider><Fixture />{query.has("backupReview") && <BackupFixture />}</ThemeProvider>);

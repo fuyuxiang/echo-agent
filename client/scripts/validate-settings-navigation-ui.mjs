@@ -173,7 +173,7 @@ try {
     const pattern = page.getByPlaceholder("例如 git *");
     await pattern.fill("git status");
     await search.fill("备份");
-    await page.getByRole("option").filter({ hasText: "备份与恢复" }).click();
+    await page.getByRole("option").filter({ hasText: "备份与还原" }).click();
     const confirmation = page.getByRole("alertdialog", { name: "舍弃未保存的修改？" });
     await confirmation.getByRole("button", { name: "取消", exact: true }).click();
     assert.equal(await pattern.inputValue(), "git status");
@@ -197,7 +197,7 @@ try {
     await page.getByRole("status").filter({ hasText: "规则已保存" }).waitFor();
     await busyFeedback.waitFor({ state: "hidden" });
     await search.fill("备份");
-    await page.getByRole("option").filter({ hasText: "备份与恢复" }).click();
+    await page.getByRole("option").filter({ hasText: "完整数据备份与恢复" }).click();
     await page.getByRole("button", { name: "选择备份文件", exact: true }).waitFor();
     assert.equal(await page.getByRole("alertdialog").count(), 0);
     await page.screenshot({ path: join(output, `data-${width}-${theme}.png`) });

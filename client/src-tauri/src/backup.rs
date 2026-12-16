@@ -17,6 +17,10 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
+pub(crate) mod work;
+mod work_projects;
+mod work_sessions;
+
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_UI_BYTES: u64 = 8 * 1024 * 1024;
@@ -543,35 +547,8 @@ fn export_with_artifacts(
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or("所选成果文件名无效")?;
-        let mut name = String::from("file-");
-        let (stem, extension) = basename
-            .rsplit_once('.')
-            .filter(|(stem, ext)| {
-                !stem.is_empty()
-                    && !ext.is_empty()
-                    && ext.len() <= 32
-                    && ext.chars().all(|ch| ch.is_ascii_alphanumeric())
-            })
-            .map_or((basename, ""), |(stem, _)| (stem, &basename[stem.len()..]));
-        for ch in stem.chars() {
-            let ch = if ch.is_control()
-                || ['/', '\\', ':', '<', '>', '"', '|', '?', '*'].contains(&ch)
-            {
-                '_'
-            } else {
-                ch
-            };
-            if name.len() + ch.len_utf8() + extension.len() > 225 {
-                break;
-            }
-            name.push(ch);
-        }
-        name.push_str(extension);
-        let name = format!(
-            "{PORTABLE_ARTIFACTS}/{}/{}",
-            uuid::Uuid::now_v7(),
-            name.trim_end_matches(['.', ' '])
-        );
+        let name = portable_filename(basename);
+        let name = format!("{PORTABLE_ARTIFACTS}/{}/{}", uuid::Uuid::now_v7(), name);
         let input = crate::shell_fs::open_regular_file_no_follow(source)?;
         zip.start_file(&name, options).map_err(|e| e.to_string())?;
         let (bytes, sha256) = copy_hash(
@@ -609,6 +586,33 @@ fn export_with_artifacts(
     temporary.as_file().sync_all().map_err(|e| e.to_string())?;
     crate::paths::replace_file_atomically(temporary.path(), destination)?;
     Ok(())
+}
+
+fn portable_filename(basename: &str) -> String {
+    let mut name = String::from("file-");
+    let (stem, extension) = basename
+        .rsplit_once('.')
+        .filter(|(stem, ext)| {
+            !stem.is_empty()
+                && !ext.is_empty()
+                && ext.len() <= 32
+                && ext.chars().all(|ch| ch.is_ascii_alphanumeric())
+        })
+        .map_or((basename, ""), |(stem, _)| (stem, &basename[stem.len()..]));
+    for ch in stem.chars() {
+        let ch = if ch.is_control() || ['/', '\\', ':', '<', '>', '"', '|', '?', '*'].contains(&ch)
+        {
+            '_'
+        } else {
+            ch
+        };
+        if name.len() + ch.len_utf8() + extension.len() > 225 {
+            break;
+        }
+        name.push(ch);
+    }
+    name.push_str(extension);
+    name.trim_end_matches(['.', ' ']).to_owned()
 }
 
 fn portable_source_key(value: &str) -> Cow<'_, str> {
@@ -800,7 +804,17 @@ fn unpack(archive: &Path, staging: &Path) -> Result<Manifest, String> {
     let manifest: Manifest =
         serde_json::from_slice(&raw).map_err(|e| format!("备份清单损坏：{e}"))?;
     validate(&manifest)?;
-    if zip.len() != manifest.files.len() + 1 {
+    unpack_entries(&mut zip, &manifest.files, staging)?;
+    Ok(manifest)
+}
+
+// Only called after the format-specific path allowlist and size limits pass.
+fn unpack_entries(
+    zip: &mut ZipArchive<File>,
+    files: &[Entry],
+    staging: &Path,
+) -> Result<(), String> {
+    if zip.len() != files.len() + 1 {
         return Err("备份清单与实际文件数不符".into());
     }
     let mut names = HashSet::new();
@@ -814,7 +828,7 @@ fn unpack(archive: &Path, staging: &Path) -> Result<Manifest, String> {
             return Err("备份包含重复 ZIP 条目".into());
         }
     }
-    for entry in &manifest.files {
+    for entry in files {
         let source = zip.by_name(&entry.name).map_err(|e| e.to_string())?;
         if source.is_symlink() || source.size() != entry.bytes {
             return Err("备份文件类型或大小不符".into());
@@ -835,7 +849,7 @@ fn unpack(archive: &Path, staging: &Path) -> Result<Manifest, String> {
             return Err(format!("文件校验失败：{}", entry.name));
         }
     }
-    Ok(manifest)
+    Ok(())
 }
 fn destination(home: &Path, app_data: &Path, name: &str) -> Result<PathBuf, String> {
     // Sidecars are journal-only entries. `validate` never accepts them from an
@@ -1831,21 +1845,19 @@ pub fn apply_pending(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn backup_export(
-    app: AppHandle,
-    access: State<'_, crate::shell_fs::FilesystemAccess>,
-    ui_state: BTreeMap<String, String>,
-    artifact_paths: Option<Vec<String>>,
-) -> Result<Option<String>, String> {
-    let home = crate::paths::echo_agent_home_dir();
-    let app_data = crate::paths::desktop_data_dir(&app)?;
-    let paths = artifact_paths.unwrap_or_default();
+fn selected_artifacts(
+    home: &Path,
+    app_data: &Path,
+    access: &crate::shell_fs::FilesystemAccess,
+    paths: Vec<String>,
+) -> Result<Vec<PathBuf>, String> {
     if paths.len() > MAX_PORTABLE_ARTIFACTS {
         return Err("一次最多备份 64 个外部成果".into());
     }
-    let canonical_home = home.canonicalize().unwrap_or_else(|_| home.clone());
-    let canonical_app_data = app_data.canonicalize().unwrap_or_else(|_| app_data.clone());
+    let canonical_home = home.canonicalize().unwrap_or_else(|_| home.to_owned());
+    let canonical_app_data = app_data
+        .canonicalize()
+        .unwrap_or_else(|_| app_data.to_owned());
     let managed_workspace = crate::paths::default_workspace_dir().ok();
     let mut selected = std::collections::BTreeSet::new();
     for path in paths {
@@ -1859,6 +1871,20 @@ pub async fn backup_export(
         }
         selected.insert(path);
     }
+    Ok(selected.into_iter().collect())
+}
+
+#[tauri::command]
+pub async fn backup_export(
+    app: AppHandle,
+    access: State<'_, crate::shell_fs::FilesystemAccess>,
+    ui_state: BTreeMap<String, String>,
+    artifact_paths: Option<Vec<String>>,
+) -> Result<Option<String>, String> {
+    let home = crate::paths::echo_agent_home_dir();
+    let app_data = crate::paths::desktop_data_dir(&app)?;
+    let paths = artifact_paths.unwrap_or_default();
+    let selected = selected_artifacts(&home, &app_data, &access, paths)?;
     let (home, app_data) = tauri::async_runtime::spawn_blocking(move || {
         backup_sources(&home, &app_data)?;
         Ok::<_, String>((home, app_data))
@@ -1879,13 +1905,7 @@ pub async fn backup_export(
     };
     let path = path.into_path().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
-        export_with_artifacts(
-            &home,
-            &app_data,
-            &path,
-            ui_state,
-            &selected.into_iter().collect::<Vec<_>>(),
-        )?;
+        export_with_artifacts(&home, &app_data, &path, ui_state, &selected)?;
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await

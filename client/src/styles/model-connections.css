@@ -1,7 +1,8 @@
 @import "./model-catalog.css";
 
 /* Match the neutral controls used by the expert, skill and connector directories. */
-.settings-modal:has(.model-connections),
+.settings-modal:has(.model-connections, .data-settings),
+.work-backup,
 .model-connections,
 .model-connection-editor {
   --echo-surface-content: var(--echo-search-surface);
@@ -26,7 +27,7 @@
   --ui-line: var(--echo-search-border);
 }
 
-.settings-modal:has(.model-connections) .settings-navigation__group-label { color: var(--echo-text-medium); }
+.settings-modal:has(.model-connections, .data-settings) .settings-navigation__group-label { color: var(--echo-text-medium); }
 
 .model-settings__hint {
   margin: 0;

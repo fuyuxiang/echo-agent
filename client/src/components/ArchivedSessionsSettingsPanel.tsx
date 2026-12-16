@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ArchiveRestore,
   CheckSquare2,
+  Download,
   FolderKanban,
   ListChecks,
   Loader2,
@@ -15,6 +16,7 @@ import {
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { useSettingsDraft } from "@/lib/settings-drafts";
+import { openWorkBackup } from "@/lib/work-backup";
 import type { SessionStatus } from "@/lib/types";
 import { useAppDialog } from "./AppDialog";
 import { SettingsSection } from "./SettingsSections";
@@ -395,6 +397,10 @@ export function ArchivedSessionsSettingsPanel({
             </span>
           </div>
           <div className="archived-settings__bulk-actions">
+            <button type="button" className="settings-btn" disabled={busy || !selectedEntries.length}
+              onClick={() => openWorkBackup({ mode: "export", sessionIds: selectedEntries.map(entry => entry.sessionId) })}>
+              <Download size={15} aria-hidden="true" />备份所选
+            </button>
             <button
               type="button"
               className="settings-btn settings-btn--primary"
@@ -466,6 +472,11 @@ export function ArchivedSessionsSettingsPanel({
                   <span className="archived-settings__item-time">{formatRecentActivity(entry.updatedAt)}</span>
                 </div>
                 {!selectionMode && <div className="archived-settings__item-actions">
+                  <button type="button" className="settings-btn" disabled={busy || bulkBusy}
+                    aria-label={`备份此对话 ${entry.title}`}
+                    onClick={() => openWorkBackup({ mode: "export", sessionIds: [entry.sessionId] })}>
+                    <Download size={14} aria-hidden="true" />备份此对话
+                  </button>
                   <button
                     type="button"
                     className="settings-btn settings-btn--primary"

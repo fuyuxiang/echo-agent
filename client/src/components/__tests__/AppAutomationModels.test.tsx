@@ -112,6 +112,21 @@ import { resetOrgSessionMirror } from "@/stores/org-session-store";
 
 let handlers: Parameters<typeof client.subscribeAgentEvents>[0];
 const auth = { ready: true, runtimeReady: true, synchronized: true, providers: ["model-a", "model-b"], runtimeModels: ["model-a", "model-b"], defaultModelId: "model-b" };
+const emptyAuth = { ready: false, runtimeReady: false, synchronized: true, providers: [], runtimeModels: [] };
+const missingAuth = 'load_session: Error { code: -32000: Authentication required, data: Some(String("no auth method id provided")) }';
+function mockNoModelOnFirstLoad() {
+  vi.mocked(client.agentInit).mockResolvedValueOnce({ ok: true, cwd: "/workspace", auth: emptyAuth } as never);
+  vi.mocked(client.agentAuthStatus).mockResolvedValueOnce(emptyAuth);
+  vi.mocked(client.providersList).mockResolvedValueOnce({ providers: [], models: [] } as never);
+  vi.mocked(client.agentLoadSession).mockRejectedValueOnce(missingAuth);
+}
+async function openImportedTaskWithoutModels() {
+  mockNoModelOnFirstLoad();
+  await start();
+  act(() => useSessionsStore.getState().upsert({ sessionId: "other", cwd: "/workspace/Tasks/other", currentModelId: "" }));
+  fireEvent.click(screen.getByText("打开其他任务"));
+  expect(await screen.findByText(/历史记录可查看，配置模型后即可继续对话/)).toBeVisible();
+}
 function created(currentModelId?: string) {
   act(() => handlers.onAutomationUpdate?.({ phase: "sessionCreated", automationId: "a", automationName: "每日任务", recordId: "r", status: "running", sessionId: "auto-1", cwd: "/workspace", currentModelId }));
 }
@@ -1433,6 +1448,22 @@ describe("自动化会话模型同步", () => {
     expect(client.agentInit).toHaveBeenCalledTimes(1);
   });
 
+  it("界面重载时缺少模型凭证不阻断历史查看，配置后只恢复一次", async () => {
+    saveRecoverySessionId("other");
+    vi.mocked(invoke).mockImplementation(async command => command === "desktop_recovery_status"
+      ? { phase: "restored" } : command === "notification_take_pending_opens" ? [] : null);
+    vi.mocked(sessionCatalog).mockResolvedValue([{ sessionId: "other", cwd: "/workspace/Tasks/other", title: "已导入的任务" }]);
+    mockNoModelOnFirstLoad();
+    render(<App />);
+    expect(await screen.findByText(/历史记录可查看，配置模型后即可继续对话/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "重试初始化" })).toBeNull();
+    await act(async () => handlers.onModelsUpdate?.({}));
+    await waitFor(() => expect(screen.getByText("追问")).toBeEnabled());
+    await act(async () => handlers.onModelsUpdate?.({}));
+    expect(client.agentLoadSession).toHaveBeenCalledTimes(2);
+    expect(client.agentSend).not.toHaveBeenCalled();
+  });
+
   it("追加历史分页时保留已加载任务和请求期间发生的更新", async () => {
     const first = { sessionId: "recent", cwd: "/workspace", title: "最近的任务", status: "working" as const };
     const old = { sessionId: "old", cwd: "/workspace", title: "更早的任务" };
@@ -1830,6 +1861,46 @@ describe("自动化会话模型同步", () => {
     } finally {
       await act(async () => finishTraces?.({ traces: {}, nextCursor: null }));
     }
+  });
+
+  it("新电脑可查看导入记录并进入模型设置，配置后恢复同一会话并保留草稿", async () => {
+    chatViewHarness.actual = actualChatView;
+    await openImportedTaskWithoutModels();
+    expect(screen.queryByText(/会话恢复失败|凭证同步尚未完成|重试恢复会话/)).toBeNull();
+    const input = screen.getByRole("textbox", { name: "输入问题或任务" });
+    fireEvent.change(input, { target: { value: "继续上次的任务" } });
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "打开模型设置" }));
+    const close = await screen.findByRole("button", { name: "关闭设置" });
+    expect(await screen.findByRole("button", { name: "添加模型" })).toBeVisible();
+    fireEvent.click(close);
+    await act(async () => handlers.onModelsUpdate?.({}));
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "模型 A" })).toBeEnabled();
+    expect(client.agentLoadSession).toHaveBeenCalledTimes(2);
+    expect(client.agentLoadSession).toHaveBeenLastCalledWith("other", "/workspace/Tasks/other");
+    expect(input).toHaveValue("继续上次的任务");
+    expect(client.agentSend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(client.agentSend).toHaveBeenCalledWith("other", "继续上次的任务", [], "继续上次的任务", expect.any(String)));
+  });
+
+  it("模型配置完成时不抢回已离开的导入会话", async () => {
+    await openImportedTaskWithoutModels();
+    fireEvent.click(screen.getByText("打开项目页"));
+    await screen.findByText("执行项目任务");
+    await act(async () => handlers.onModelsUpdate?.({}));
+    expect(client.agentLoadSession).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("执行项目任务")).toBeVisible();
+  });
+
+  it("模型目录就绪后仍缺凭证时保留重试，避免循环恢复", async () => {
+    await openImportedTaskWithoutModels();
+    vi.mocked(client.agentLoadSession).mockRejectedValueOnce(new Error(missingAuth));
+    await act(async () => handlers.onModelsUpdate?.({}));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("会话恢复失败"));
+    expect(client.agentLoadSession).toHaveBeenCalledTimes(2);
+    expect(client.agentSend).not.toHaveBeenCalled();
   });
 
   it("已有摘要模型的会话恢复失败后保留草稿，重试成功前不能发送", async () => {

@@ -56,6 +56,7 @@ import type { ProjectViewSelection } from "@/lib/project-view";
 import { selectProjectPermissionMode, usePermissionModeStore } from "@/stores/permission-mode-store";
 import { flushProjectPersistence } from "@/stores/projects-store";
 import { ProjectConversation } from "./ProjectConversation";
+import { WorkFolderNotice } from "./WorkFolderNotice";
 import { ProjectConversationDetails } from "./ProjectConversationDetails";
 import { echoProjectMember, readProjectChatComposition, sendLocalProjectConversation, useProjectConversation, type ProjectChatAttachment, type ProjectChatAuthor, type ProjectChatDraft, type ProjectChatMessage, type ProjectChatReference } from "@/lib/project-conversation";
 import { withProjectAssetSharing } from "@/lib/project-asset-sharing";
@@ -738,6 +739,7 @@ export function ProjectDetailView({
             {chatSharedId && workspace.error && <ProjectConnectionNotice error={workspace.error} loading={workspace.loading} localRecord openingProject onRetry={() => void workspace.refresh()} onOpenOrganization={onOpenOrganization} />}
             {chatSharedId && capability?.error && <p className="project-inline-error" role="alert">{capability.error}<button className="pd-btn" type="button" onClick={() => setSupportAttempt(attempt => attempt + 1)}>重试</button></p>}
             {chatSharedId && !workspace.error && !capability?.error && capability?.supported === undefined && <p className="project-workspace-hint" role="status">正在连接共享项目…</p>}
+            {!chatSharedId && live.needsWorkspaceLink && <WorkFolderNotice project={live} />}
             {conversationEnabled && <ProjectConversation key={chatScope} scopeKey={chatScope} messages={chatMessages} members={chatMembers} memberDetails={memberDetails} currentUserId={chatSharedId ? actorId : "self"}
               visibilityLabel={chatSharedId ? "消息对项目成员可见" : "消息仅自己可见"} canSend={canSendChat} draft={chatDraft}
               composition={readProjectChatComposition(composition, chatDraft)}

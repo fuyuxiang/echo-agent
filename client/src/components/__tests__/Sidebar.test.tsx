@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Sidebar } from "../Sidebar";
+import { useWorkBackup } from "@/lib/work-backup";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
@@ -73,6 +74,7 @@ describe("Sidebar", () => {
   afterEach(() => vi.useRealTimers());
 
   beforeEach(() => {
+    useWorkBackup.setState({ request: null });
     sharedCatalogReview.projects = [];
     sharedCatalogReview.enabled = false;
     sharedCatalogReview.error = "";
@@ -120,6 +122,37 @@ describe("Sidebar", () => {
       .getByRole("menuitem", { name: "批量操作" }));
     return within(screen.getByRole("group", { name: "批量任务操作" }));
   }
+
+  it("项目、讨论和项目内任务右键分别预选对应备份范围", () => {
+    useProjectsStore.setState({ projects: [{
+      id: "p", name: "官网改版", createdAt: "2026-09-05T00:00:00Z",
+      connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [],
+      conversations: [{ sessionId: "one", title: "首页文案", createdAt: "2026-09-05T00:00:00Z" }],
+    }] });
+    render(<Sidebar {...base} onProjectAction={vi.fn()} />);
+    fireEvent.contextMenu(screen.getByText("官网改版"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "备份项目…" }));
+    expect(useWorkBackup.getState().request).toEqual({ mode: "export", projectId: "p" });
+    useWorkBackup.setState({ request: null });
+    fireEvent.contextMenu(screen.getByText("讨论会话"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "备份此对话…" }));
+    expect(useWorkBackup.getState().request).toEqual({ mode: "export", discussionId: "p" });
+    useWorkBackup.setState({ request: null });
+    fireEvent.contextMenu(screen.getByText("首页文案"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "备份此对话…" }));
+    expect(useWorkBackup.getState().request).toEqual({ mode: "export", sessionIds: ["one"] });
+  });
+
+  it("批量备份预选已勾选的任务，跳过未选任务", () => {
+    useSessionsStore.getState().setIndependent(["一", "二", "三"].map(n => ({
+      sessionId: n, title: "任务" + n, cwd: "/tmp",
+    })));
+    render(<Sidebar {...base} />);
+    const bar = enterBatchFromTask("任务一");
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择任务 任务三" }));
+    fireEvent.click(bar.getByRole("button", { name: "备份" }));
+    expect(useWorkBackup.getState().request).toEqual({ mode: "export", sessionIds: ["一", "三"] });
+  });
 
   it("从任务菜单进入多选，当前任务已选中，全选覆盖当前筛选中可操作的任务", async () => {
     const now = new Date().toISOString();

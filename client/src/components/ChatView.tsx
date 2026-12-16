@@ -1643,6 +1643,7 @@ export function ChatView({
             apiReady={apiReady}
             draftOnly={draftOnly}
             setupHint={setupHint}
+            allowDraftModelSetup={setupRequiresSettings}
             onOpenSettings={setupRequiresSettings ? onOpenSettings : undefined}
             onSend={sendDocumentMessage}
             sendNowPending={sendNowPending}

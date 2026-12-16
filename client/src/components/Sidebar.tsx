@@ -2,7 +2,8 @@ import { MessageCircle as AssistantNavIcon } from "lucide-react";
 import type { SessionHistoryControls } from "@/lib/types";
 import { useState, useCallback, useRef, useEffect, useMemo, useContext, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
-import { Check, FolderClosed, FolderOpen, Minus, Pencil, Settings2, SquarePen } from "lucide-react";
+import { Check, Download, FolderClosed, FolderOpen, Minus, Pencil, Settings2, SquarePen } from "lucide-react";
+import { openWorkBackup } from "@/lib/work-backup";
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
 import { useSessionsStore, selectHasFilter, type TaskStatusFilter } from "@/stores/sessions-store";
 import { useProjectsStore, type ProjectPanelRequest } from "@/stores/projects-store";
@@ -801,6 +802,9 @@ export function Sidebar({
     setFilterOpen(true);
   };
 
+  const [discussionMenu, setDiscussionMenu] = useState<{
+    projectId: string; x: number; y: number; openedFromKeyboard: boolean; returnFocus: HTMLElement;
+  } | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -861,6 +865,18 @@ export function Sidebar({
     [independent],
   );
 
+  const openDiscussionMenu = (event: SessionMenuEvent, projectId: string) => {
+    event.preventDefault();
+    const { pointer, rect, openedFromKeyboard } = getSessionMenuAnchor(event);
+    setDiscussionMenu({ projectId, x: pointer?.x ?? rect.left, y: pointer?.y ?? rect.bottom,
+      openedFromKeyboard, returnFocus: event.currentTarget });
+  };
+  const openProjectMenu = (event: SessionMenuEvent) => {
+    const trigger = event.currentTarget.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
+    if (!trigger) return;
+    event.preventDefault();
+    if (trigger.getAttribute("aria-expanded") !== "true") trigger.click();
+  };
   const openSessionMenu = useCallback((event: SessionMenuEvent, session: SessionSummary, projectId?: string) => {
     event.preventDefault();
     event.stopPropagation();
@@ -1486,6 +1502,8 @@ export function Sidebar({
                     className="sidebar__node sidebar__node--project"
                     data-catalog-project-heading
                     title={proj.name}
+                    onContextMenu={openProjectMenu}
+                    onKeyDown={event => { if (isSessionMenuShortcut(event)) openProjectMenu(event); }}
                   >
                     <button
                       type="button"
@@ -1509,6 +1527,10 @@ export function Sidebar({
                         {onOpenProject && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onOpenProject(proj.id); }}>
                           <FolderOpen size={16} />打开项目
                         </button>}
+                        <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+                          close(true);
+                          openWorkBackup({ mode: "export", projectId: proj.id });
+                        }}><Download size={16} />备份项目…</button>
                         {canRename && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onProjectAction({ kind: "rename", projectId: proj.id }); }}>
                           <Pencil size={16} />重命名
                         </button>}
@@ -1541,6 +1563,8 @@ export function Sidebar({
                         type="button"
                         className={"sidebar__project-discussion" + (selected && projectView.tab === "conversation" ? " sidebar__project-discussion--active" : "")}
                         aria-current={selected && projectView.tab === "conversation" ? "page" : undefined}
+                        onContextMenu={event => openDiscussionMenu(event, proj.id)}
+                        onKeyDown={event => { if (isSessionMenuShortcut(event)) openDiscussionMenu(event, proj.id); }}
                         onClick={() => onOpenProject?.(proj.id)}
                       >
                         讨论会话
@@ -1670,10 +1694,14 @@ export function Sidebar({
         </div>
         <div className="sidebar__batch-actions">
           <Button size="compact" className="sidebar__batch-action" disabled={!batchSelection.length || batchBusy}
+            onClick={() => openWorkBackup({ mode: "export", sessionIds: batchSelection.map(s => s.sessionId) })}>
+            <Download size={15} aria-hidden="true" />备份
+          </Button>
+          <Button size="compact" className="sidebar__batch-action" disabled={!batchSelection.length || batchBusy}
             onClick={event => requestBatchAction("archive", event.currentTarget)}><ArchiveIcon size="sm" />归档</Button>
           <Button size="compact" variant="danger" className="sidebar__batch-action" aria-label="永久删除" disabled={!batchSelection.length || batchBusy}
             onClick={event => requestBatchAction("delete", event.currentTarget)}><DeleteIcon size="sm" />删除</Button>
-          <Button size="compact" variant="ghost" className="sidebar__batch-action sidebar__batch-action--secondary"
+          <Button size="compact" variant="ghost" className="sidebar__batch-action"
             disabled={!batchSelection.length || batchBusy}
             onClick={event => setMoveDialog({ session: batchSelection[0], batch: batchSelection.map(session => session.sessionId), returnFocus: event.currentTarget })}>
             <FolderClosed size={15} aria-hidden="true" />移入项目
@@ -1685,6 +1713,14 @@ export function Sidebar({
         {compact ? [...footerTools, account] : [account, ...footerTools]}
       </div>
 
+      {discussionMenu && (
+        <SessionContextMenu {...discussionMenu} sessionId={discussionMenu.projectId} sessionTitle="讨论会话"
+          onClose={(restore = true) => {
+            if (restore) discussionMenu.returnFocus.focus({ preventScroll: true });
+            setDiscussionMenu(null);
+          }}
+          onBackup={discussionId => openWorkBackup({ mode: "export", discussionId })} />
+      )}
       {contextMenu && (
         <SessionContextMenu
           x={contextMenu.x}
@@ -1705,6 +1741,7 @@ export function Sidebar({
           onRename={handleRename}
           onDelete={requestDeleteSession}
           onPin={handlePin}
+          onBackup={sessionId => openWorkBackup({ mode: "export", sessionIds: [sessionId] })}
           onBatch={!batchMode && !contextMenu.projectId && selectableTasks.some(session => session.sessionId === contextMenu.sessionId)
             ? startBatchMode : undefined}
           onArchive={handleArchive}

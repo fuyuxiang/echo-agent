@@ -121,6 +121,7 @@ export function SettingsPanel({
   sessionId,
   cwd,
   initialSection = "general",
+  requestRevision,
   initialModelId,
   initialTarget,
   assistantSetup = false,
@@ -143,6 +144,8 @@ export function SettingsPanel({
   cwd?: string;
   /** Section selected whenever the dialog is opened. */
   initialSection?: SettingsSectionId;
+  /** Repeated links can target the same section after navigating within Settings. */
+  requestRevision?: number;
   initialModelId?: string;
   initialTarget?: SettingsDirectTarget;
   assistantSetup?: boolean;
@@ -243,7 +246,7 @@ export function SettingsPanel({
       }
     }
     wasOpen.current = open;
-  }, [initialSection, initialModelId, initialTarget, open]);
+  }, [initialSection, initialModelId, initialTarget, open, requestRevision]);
 
   useEffect(() => {
     if (!navigationTarget || !open) return;
@@ -397,7 +400,7 @@ export function SettingsPanel({
                     .catch(error => onToast?.(`无法打开任务：${friendlyError(error)}`));
                 }) : undefined} />
               ) : active === "data" ? (
-                <DataSettingsPanel actions={<Button size="compact" data-settings-page-focus onClick={() => openPage("archived")}>已归档会话<ChevronRight size={14} aria-hidden="true" /></Button>}
+                <DataSettingsPanel onOpenArchived={() => openPage("archived")} archivedCount={archivedCount}
                   recoveryRequested={navigationTarget?.target === "ui-recovery"} legacyRequested={legacyRequested} />
               ) : active === "archived" ? (
                 <ArchivedSessionsSettingsPanel

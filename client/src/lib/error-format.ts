@@ -26,6 +26,10 @@ export function isModelQuotaExhausted(message: string): boolean {
   return /insufficient_quota|quota[^\n]{0,80}(?:exhausted|depleted)|额度[^。\n]{0,40}(?:耗尽|用尽|不足)/i.test(message);
 }
 
+export function isMissingModelAuth(error: unknown): boolean {
+  return /no auth method id provided/i.test(String(error));
+}
+
 interface AgentErrorData {
   message?: string;
   error_kind?: string;
@@ -223,7 +227,7 @@ export function formatAgentError(raw: string): string | null {
   ) {
     return "⚠️ 回溯服务与当前应用版本不兼容。请重启应用或更新到最新版本后重试；本次操作未修改对话或文件。";
   }
-  if (raw.toLowerCase().includes("no auth method id provided")) {
+  if (isMissingModelAuth(raw)) {
     return "⚠️ 模型凭证同步尚未完成。请稍候后重试；若持续出现，请刷新模型配置。";
   }
   if (raw.includes("并行工具调用缺少稳定标识")) {

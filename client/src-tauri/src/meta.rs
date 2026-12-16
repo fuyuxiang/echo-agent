@@ -546,7 +546,7 @@ fn sanitize_state(mut state: EchoAgentState) -> EchoAgentState {
     state
 }
 
-fn read_state_from(path: &Path, strict: bool) -> Result<EchoAgentState, String> {
+pub(crate) fn read_state_from(path: &Path, strict: bool) -> Result<EchoAgentState, String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -655,7 +655,7 @@ fn write_state_to(path: &Path, state: &EchoAgentState) -> Result<(), String> {
     crate::paths::write_private_file(path, &body)
 }
 
-fn update_state_at<T>(
+pub(crate) fn update_state_at<T>(
     path: &Path,
     operation: impl FnOnce(&mut EchoAgentState) -> Result<(T, bool), String>,
 ) -> Result<T, String> {
@@ -883,7 +883,7 @@ fn validate_session_scope(
     Ok(())
 }
 
-fn bind_session_scope_in_state(
+pub(crate) fn bind_session_scope_in_state(
     state: &mut EchoAgentState,
     session_id: &str,
     cwd: &str,

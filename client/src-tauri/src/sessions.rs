@@ -895,6 +895,17 @@ pub(crate) fn session_is_searchable(root: &Path, id: &str, cwd: Option<&str>) ->
         .is_some_and(|(_, summary, _)| !summary_is_hidden(&summary))
 }
 
+/// Backups use the same id, cwd, title and visibility checks as history, but
+/// scan every directory instead of stopping at the renderer's page budget.
+pub(crate) fn backup_summary(
+    directory: &Path,
+    state: &crate::meta::EchoAgentState,
+) -> std::io::Result<Option<SessionSummary>> {
+    Ok(read_catalog_entry(directory, false)?.and_then(|(path, summary, cwd)| {
+        to_session_summary(&path, summary, cwd, &state.session_continuations)
+    }))
+}
+
 pub(crate) fn list_all_sessions_from_root(
     sessions_root: &Path,
 ) -> Result<Vec<SessionSummary>, String> {

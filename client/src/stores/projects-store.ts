@@ -124,6 +124,7 @@ export interface AssetItem {
 export interface ProjectMeta {
   id: string;
   name: string;
+  needsWorkspaceLink?: boolean;
   description?: string;
   decisions?: LocalProjectDecision[];
   activity?: LocalProjectActivity[];
@@ -215,6 +216,7 @@ function normalize(x: unknown): ProjectMeta | null {
     activity: Array.isArray(o.activity) ? o.activity : [],
     automationIds: Array.isArray(o.automationIds) ? o.automationIds.filter(id => typeof id === "string") : [],
     cwd: o.cwd,
+    needsWorkspaceLink: o.needsWorkspaceLink === true || undefined,
     instructions: o.instructions,
     defaultModelId: typeof o.defaultModelId === "string" && !isRemovedModelId(o.defaultModelId) ? o.defaultModelId : undefined,
     createdAt: o.createdAt ?? new Date().toISOString(),
@@ -501,7 +503,10 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
         return { draftPermissions };
       });
     },
-    updateConfig: (id, cfg) => patch(id, (p) => ({ ...p, ...cfg })),
+    updateConfig: (id, cfg) => patch(id, (p) => ({
+      ...p, ...cfg,
+      needsWorkspaceLink: cfg.cwd && cfg.cwd !== p.cwd ? undefined : p.needsWorkspaceLink,
+    })),
     recordActivity: (id, entry) => patch(id, p => entry.id && p.activity?.some(e => e.id === entry.id) ? p : ({ ...p, activity: [{ ...entry, id: entry.id ?? uid("event"), createdAt: new Date().toISOString() }, ...(p.activity ?? [])].slice(0, 500) })),
     saveDecision: (id, input, decisionId) => patch(id, p => {
       const now = new Date().toISOString();
