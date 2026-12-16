@@ -1,76 +1,22 @@
-# Integrations & Extensions
+# Integrations and extensions
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
+Runtime can receive tasks from other systems and call external tools. Pick an interface based on who initiates the request and where the work runs.
 
-Echo Agent integrates with external systems through a multi-layer extension architecture covering message channels, API gateway, skill system, plugin mechanism, and multi-agent protocols.
+| Goal | Interface | First step |
+| --- | --- | --- |
+| Receive messages in chat or email | [Channels](channels/index.md) | Choose an adapter, provide credentials, and limit senders |
+| Send messages and manage sessions from your app | [Gateway](gateway/index.md) | Review [authentication](gateway/authentication.md) and choose [HTTP](../reference/gateway-api.md) or [WebSocket](../reference/websocket-protocol.md) |
+| Call an external tool service | [MCP](mcp.md) | Configure a local command or remote endpoint in `tools.mcp_servers` |
+| Exchange text tasks with other agents | [A2A](a2a.md) | Receive tasks through Gateway or delegate from Python |
+| Reuse a procedure | [Skills](skills/using-skills.md) | Browse the [35 bundled skills](skills/catalog.md) and check dependencies |
+| Register tools or observe lifecycle events | [Plugins](plugins/using-plugins.md) | Read [plugin development](plugins/developing-plugins.md) and the [plugin API](../development/plugin-api.md) |
 
-## Architecture Overview
+## Connect a messaging platform
 
-```
-┌─────────────────────────────────────────────────┐
-│                  Echo Agent Core                  │
-├──────────┬──────────┬──────────┬────────────────┤
-│ Channels │ Gateway  │  Skills  │    Plugins     │
-│  (14)    │ HTTP/WS  │  (35)    │  plugin.yaml   │
-├──────────┴──────────┴──────────┴────────────────┤
-│       MCP (Tool Extension) │ A2A (Inbound Tasks) │
-└─────────────────────────────────────────────────┘
-```
+1. Open the platform guide in [Channels](channels/index.md) and prepare credentials. Start with a test account and limit who can send requests.
+2. Save your configuration and run `echo-agent config validate`. Start or restart the channel in the [Dashboard](../guides/dashboard.md).
+3. Send a test message and look for a reply on the same platform. If it fails, check adapter status, sender permissions, and delivery records separately.
 
-## Module Guide
+## Choose where an extension runs
 
-| Module | Description | Documentation |
-|--------|-------------|---------------|
-| [Channels](channels/index.md) | 14 platform adapters covering IM, email, webhook, CLI | Configuration & capability matrix |
-| [Gateway](gateway/index.md) | HTTP/WebSocket API gateway with auth, rate limiting, sessions | Auth modes & reverse proxy |
-| [Skills](skills/using-skills.md) | 35 built-in skills organized by category | Usage & catalog |
-| [Plugins](plugins/using-plugins.md) | Extension mechanism based on plugin.yaml | Usage & development |
-| [MCP](mcp.md) | Model Context Protocol client for external tool servers | Configuration & usage |
-| [A2A](a2a.md) | Inbound Agent-to-Agent protocol for text tasks delegated to Echo Agent by external peers | Protocol & integration |
-
-## Quick Start
-
-### Enable a Channel
-
-Enable a channel in `config.yaml`:
-
-```yaml
-channels:
-  telegram:
-    enabled: true
-    token: "YOUR_BOT_TOKEN"
-```
-
-### Connect an MCP Tool Server
-
-MCP servers are configured under `tools.mcp_servers` (not a top-level `mcp` section), keyed by server name:
-
-```yaml
-tools:
-  mcp:
-    enabled: true
-  mcp_servers:
-    filesystem:
-      enabled: true
-      command: "npx"
-      args: ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"]
-```
-
-### Enable A2A Protocol
-
-The `a2a` fields are flat — there is no `agent_card` subsection:
-Enabling it exposes the inbound `/a2a` endpoint; it does not register an outbound delegation tool.
-
-```yaml
-a2a:
-  enabled: true
-  agent_name: "my-agent"
-  agent_description: "My Echo Agent instance"
-```
-
-## Design Principles
-
-- **Unified Message Bus** — All channels communicate through `MessageBus`, fully decoupled
-- **Self-describing Capabilities** — Each channel declares its capabilities (edit, reactions, files); routing adapts accordingly
-- **Progressive Enablement** — All integrations are off by default; enable as needed. CLI mode works with zero config
-- **Explicit Security Boundaries** — Channel allowlists and Gateway tokens authenticate ingress. Plugin permission declarations govern registration admission only; Python plugins are trusted in-process code, not OS-sandboxed programs
+Skills provide instructions. MCP connects to a separate tool service. Python plugins run as trusted in-process code, so review their sources and dependencies before installation. See [Security model](../concepts/security-model.md) for isolation and authorization. For MCP or skills in Desktop, see [Desktop models and extensions](../desktop/models-extensions.md).

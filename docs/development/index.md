@@ -1,10 +1,6 @@
 # 参与开发
 
-本节主要说明 Python Runtime 开发。桌面端的构建环境与命令见 [Desktop 源码运行](../desktop/installation.md)。两端工具链不同，贡献应在实际影响的工程中验证。
-
-欢迎参与 Echo Agent 的开发！本章节覆盖从环境搭建到发布流程的完整开发指南。
-
-## 目录
+按改动内容选择开发环境。桌面端从[源码运行](../desktop/installation.md)开始，文档修改可以直接查看[预览与验证步骤](documentation.md)。下表列出 Runtime 的开发与发布指南。
 
 | 文档 | 说明 |
 |------|------|
@@ -20,15 +16,17 @@
 | [文档贡献指南](documentation.md) | 文档站架构、i18n、本地预览 |
 | [发布流程](release-process.md) | 版本号、构建、发布检查清单 |
 
-## 快速开始
+## Runtime 开发
 
 ```bash
 # 克隆仓库
 git clone https://github.com/fuyuxiang/echo-agent.git
 cd echo-agent/echo-agent-runtime
 
-# 后端：安装全部依赖（含 dev 工具）
-pip install -e ".[all,dev]"
+# 后端：安装常用依赖（含 dev 工具）
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[all,dev]"
 
 # 前端：安装 Dashboard 依赖
 cd web && pnpm install --frozen-lockfile && cd ..

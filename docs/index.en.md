@@ -1,67 +1,28 @@
 # Echo Agent documentation
 
-Echo Agent offers **EchoAgent Desktop (Client)** for interactive work on your computer and **Echo Agent Runtime** for terminal use, messaging integrations, and self-hosted services. This manual covers setup, daily use, architecture, and operations.
+Turn meeting notes into an action list on your desktop, or schedule the same task on your server. Desktop and Runtime install independently and keep separate settings, sessions, and memory.
 
-## Choose your entry point
-
-| Goal | Entry point | Start here |
+| Get started | Desktop | Runtime |
 | --- | --- | --- |
-| Work with files, code, browsers, or desktop applications in a UI | Desktop | [Desktop quickstart](desktop/quickstart.md) |
-| Use an Agent in a terminal or manage a service through a browser | Runtime | [Runtime quickstart](getting-started/quickstart.md) |
-| Connect messaging platforms, webhooks, or scheduled jobs | Runtime | [Channels](integrations/channels/index.md) and [background services](operations/background-service.md) |
-| Understand execution, memory, and tool calls | Both | [Architecture](concepts/architecture.md) |
-| Provide Agent services to an application | Runtime Gateway | [Gateway integration](integrations/gateway/index.md) |
+| Where it runs | Work with local files, browsers, and apps on macOS or Windows | Run in a terminal or use Gateway to connect a web UI, messaging channels, and your own apps |
+| What you need | [Install Desktop](desktop/installation.md), then choose a model and folder | Set up Python 3.11+ and a model service, then [choose an installation method](getting-started/installation.md) |
+| First task | [Create an action list](desktop/quickstart.md) | [Start a conversation in the Playground](getting-started/quickstart.md) |
 
-## Desktop: complete tasks in a workspace
+## Find a guide
 
-Desktop brings conversations, plans, tool activity, approvals, file changes, and deliverables into one application. Review code changes and generated office documents from the conversation. Browser and computer automation depend on device capabilities.
-
-Start by installing the application, choosing a working directory and model, submitting a task, and checking the result.
-
-- [Installation and requirements](desktop/installation.md)
-- [Your first task](desktop/quickstart.md)
-- [Tasks, sessions, and permissions](desktop/tasks-permissions.md)
-- [Code tasks and file changes](desktop/coding.md)
-- [Browser and computer automation](desktop/automation.md)
-- [Documents, knowledge, and memory](desktop/knowledge-memory.md)
-- [Models and extensions](desktop/models-extensions.md)
-- [Expert groups and scheduled tasks](desktop/collaboration-scheduling.md)
-- [Data management and troubleshooting](desktop/operations.md)
-
-## Runtime: operate your own Agent service
-
-Runtime receives requests, builds context, calls models, executes tools, and persists sessions and memory. Gateway adds Dashboard, HTTP API, and WebSocket access. Channels, knowledge indexing, MCP, and skill evolution are enabled through configuration.
-
-```bash
-pip install "echo-agent[all]"
-echo-agent setup
-echo-agent gateway
-```
-
-Open <http://127.0.0.1:58123/> after startup. See the [Runtime quickstart](getting-started/quickstart.md) for installation, verification, and terminal access.
-
-| Goal | Documentation |
+| Goal | Guides |
 | --- | --- |
-| Install dependencies and verify the environment | [Installation](getting-started/installation.md) |
-| Complete a verifiable task | [First workflow](guides/first-workflow.md) |
-| Manage sessions, knowledge, memory, and costs | [Runtime guides](guides/index.md) |
-| Operate, upgrade, or recover a service | [Operations](operations/index.md) |
-| Look up commands, configuration, and APIs | [Reference](reference/index.md) |
+| Edit project code and review changes | [Coding](desktop/coding.md) · [Tasks and permissions](desktop/tasks-permissions.md) |
+| Create documents or work with a website | [Documents and knowledge](desktop/knowledge-memory.md) · [Browser and computer automation](desktop/automation.md) |
+| Divide work among specialists or schedule reports | [Desktop collaboration](desktop/collaboration-scheduling.md) · [Runtime schedules](guides/scheduled-jobs.md) |
+| Ask Runtime to read and cite files | [First workflow](guides/first-workflow.md) · [Knowledge base](guides/knowledge-base.md) · [Memory](guides/memory-management.md) |
+| Integrate an agent with an existing system | [Channels](integrations/channels/index.md) · [Gateway](integrations/gateway/index.md) · [MCP](integrations/mcp.md) · [A2A](integrations/a2a.md) |
+| Deploy, upgrade, or diagnose problems | [Operations](operations/index.md) · [Runtime troubleshooting](operations/troubleshooting.md) · [Desktop troubleshooting](desktop/operations.md) |
 
-## How the products relate
+## Explore the project
 
-Both use a cycle of model reasoning, tool execution, and feedback, but the current source uses different runtime implementations. Desktop embeds a Rust execution engine. Standalone Runtime uses a Python engine. Desktop works independently without a Gateway deployment.
+- [Architecture](concepts/architecture.md) shows how each engine processes requests, calls tools, and stores results.
+- [Reference](reference/index.md) lists Runtime commands, configuration defaults, and APIs.
+- [Development](development/index.md) covers the repository, testing, and documentation contributions.
 
-Each product manages its model connections, permissions, memory, and plugins. Check page scope before applying instructions; configuration files are not interchangeable. See [Architecture](concepts/architecture.md).
-
-## Reading this manual
-
-**Quickstarts** provide a short working path and success criteria. **Guides** explain tasks. **Concepts** explain design, data flow, and boundaries. **Reference** provides exact parameters. **Development** covers contribution workflows.
-
-Concept pages require no source-code knowledge. Architecture diagrams show boundaries and responsibilities; sequence diagrams show interactions; flowcharts show decisions; data-flow diagrams show sources, processing, and storage.
-
-## Project status
-
-The project is in Beta, with independent releases for each product. Read release notes and back up before upgrading. Runtime requires Python 3.11+. Desktop release targets are macOS and Windows; see the installation pages for architectures and requirements.
-
-Original project code is available under the [AGPL-3.0-only](https://github.com/fuyuxiang/echo-agent/blob/master/LICENSE). Report issues through [GitHub Issues](https://github.com/fuyuxiang/echo-agent/issues).
+Desktop and Runtime ship separately. See the [changelogs](https://github.com/fuyuxiang/echo-agent/blob/master/CHANGELOG.md) or [get help](https://github.com/fuyuxiang/echo-agent/blob/master/SUPPORT.md). Echo Agent is licensed under [AGPL-3.0-only](https://github.com/fuyuxiang/echo-agent/blob/master/LICENSE).

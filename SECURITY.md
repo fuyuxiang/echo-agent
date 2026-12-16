@@ -1,4 +1,6 @@
-# Security Policy
+# 安全政策 / Security policy
+
+[English](#report-a-vulnerability)
 
 ## 支持的版本
 
@@ -33,6 +35,16 @@
 
 Echo Agent 提供多层安全控制，详见文档的[安全模型](https://fuyuxiang.github.io/echo-agent/concepts/security-model/)和[安全加固](https://fuyuxiang.github.io/echo-agent/operations/security-hardening/)章节。
 
-## Responsible Disclosure
+## 负责任的披露
 
 我们遵循负责任的漏洞披露流程。在修复发布前，请勿公开讨论漏洞细节。我们会在修复后公开致谢报告者（除非报告者要求匿名）。
+
+## Report a vulnerability
+
+Please keep vulnerability details private until a fix is released. Use [GitHub private vulnerability reporting](https://github.com/fuyuxiang/echo-agent/security/advisories/new) or contact a maintainer by email using the repository profile.
+
+Include the affected component and version, impact, steps to reproduce, and any suggested fix. The active version series is `0.3.x`. Earlier releases are no longer maintained.
+
+Maintainers acknowledge reports within 48 hours and provide an initial assessment within seven working days. Release priority depends on severity. Reporters receive public credit after the fix unless they request anonymity.
+
+For deployment guidance, see the [security model](https://fuyuxiang.github.io/echo-agent/en/concepts/security-model/) and [hardening guide](https://fuyuxiang.github.io/echo-agent/en/operations/security-hardening/).

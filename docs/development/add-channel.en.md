@@ -2,7 +2,7 @@
 
 This guide explains how to develop a new messaging channel adapter for Echo Agent to integrate with a new IM platform or communication protocol.
 
-## Architecture Overview
+## Architecture overview
 
 ```
 echo_agent/channels/
@@ -24,7 +24,7 @@ User message → Channel.start() listening
              → Channel.send(OutboundEvent) → User
 ```
 
-## BaseChannel Interface
+## BaseChannel interface
 
 ```python
 class BaseChannel(ABC):
@@ -53,9 +53,9 @@ class BaseChannel(ABC):
         """Send a message through this channel."""
 ```
 
-## Step 1: Create the Channel Adapter
+## Step 1. Create the adapter
 
-Create a new file under `echo_agent/channels/`, e.g., `line.py`:
+Create `echo_agent/channels/line.py`. This example implements the text transport and a callback handler. To receive live events you also need to mount the handler on an HTTP listener.
 
 ```python
 """LINE Messaging API channel adapter."""
@@ -78,9 +78,10 @@ from echo_agent.channels.base import BaseChannel, SendResult
 class LineChannel(BaseChannel):
     name = "line"
     supports_edit = False
-    supports_reactions = True
+    supports_reactions = False
     is_realtime = True
-    supports_files = True
+    supports_files = False
+    authenticated_ingress = True
 
     def __init__(self, config: Any, bus: MessageBus):
         super().__init__(config, bus)
@@ -90,12 +91,14 @@ class LineChannel(BaseChannel):
         self._session: aiohttp.ClientSession | None = None
 
     async def start(self) -> None:
-        """Register webhook route and start listening."""
+        """Open the outbound HTTP session."""
+        if not self._token or not self._secret:
+            raise ValueError("Configure channel_token and channel_secret")
         self._session = aiohttp.ClientSession(
             headers={"Authorization": f"Bearer {self._token}"}
         )
         self._running = True
-        logger.info("LINE channel started")
+        logger.info("LINE outbound session ready")
 
     async def stop(self) -> None:
         """Close HTTP session."""
@@ -121,6 +124,7 @@ class LineChannel(BaseChannel):
                         chat_id=event["source"]["userId"],
                         text=event["message"]["text"],
                         metadata={"message_id": event["message"]["id"]},
+                        event_id=self._native_event_id(event["source"]["userId"], event["message"]["id"]),
                     )
                 except PermissionError:
                     continue
@@ -150,12 +154,12 @@ class LineChannel(BaseChannel):
             ) as resp:
                 if resp.status == 200:
                     return SendResult(success=True)
-                else:
-                    body = await resp.text()
-                    return SendResult(success=False, error=f"LINE API {resp.status}: {body}")
-        except Exception as e:
-            logger.error("LINE send error: {}", e)
-            return SendResult(success=False, error=str(e))
+                return SendResult(
+                    success=False, error=f"LINE HTTP {resp.status}",
+                    delivery_unknown=resp.status >= 500,
+                )
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            return SendResult(success=False, error=type(exc).__name__, delivery_unknown=True)
 
     def _verify_signature(self, body: bytes, signature: str) -> bool:
         """Verify LINE Webhook signature."""
@@ -169,30 +173,102 @@ class LineChannel(BaseChannel):
         return hmac.compare_digest(signature, expected)
 ```
 
-## Step 2: Register and configure
+## Step 2. Register the channel
 
-Register the class in `_CHANNEL_REGISTRY` in `channels/manager.py`. Add a matching nested field to `ChannelsConfig`; `start_all()` looks up that exact name. There is no automatic plugin-channel discovery or flat `line_enabled` configuration.
+In `echo_agent/channels/manager.py`, add an import and a `"line": LineChannel` entry to the existing `_CHANNEL_REGISTRY`. The equivalent assignment is shown below.
+
+```python
+from echo_agent.channels.line import LineChannel
+
+_CHANNEL_REGISTRY["line"] = LineChannel
+```
+
+## Step 3. Configure the channel
+
+`start_all()` looks up the registry name in `ChannelsConfig`. Missing or disabled entries are skipped. In `echo_agent/config/schema.py`, define a configuration class and add the `line` field inside the existing `ChannelsConfig` class. Supply bilingual `json_schema_extra` metadata for each field so `echo_agent.config.docgen` can generate the [configuration reference](../reference/configuration.md).
 
 ```python
 class LineChannelConfig(_Base):
-    enabled: bool = False
-    channel_token: str = ""
-    channel_secret: str = ""
-    allow_from: list[str] = Field(default_factory=list)
+    enabled: bool = Field(default=False, json_schema_extra={
+        "status": "effective", "ref": "channels/manager.py:start_all",
+        "desc_zh": "启用 LINE 通道", "desc_en": "Enable LINE",
+    })
+    channel_token: str = Field(default="", json_schema_extra={
+        "status": "effective", "ref": "channels/line.py:LineChannel",
+        "desc_zh": "通道令牌", "desc_en": "Channel token",
+    })
+    channel_secret: str = Field(default="", json_schema_extra={
+        "status": "effective", "ref": "channels/line.py:LineChannel",
+        "desc_zh": "通道密钥", "desc_en": "Channel secret",
+    })
+    allow_from: list[str] = Field(default_factory=list, json_schema_extra={
+        "status": "effective", "ref": "channels/base.py:is_allowed",
+        "desc_zh": "允许的发送者", "desc_en": "Allowed senders",
+    })
 
-class ChannelsConfig(_Base):
-    line: LineChannelConfig = Field(default_factory=LineChannelConfig)
+
+# Inside the existing ChannelsConfig class:
+line: LineChannelConfig = Field(default_factory=LineChannelConfig)
 ```
 
-This hypothetical adapter also needs its webhook route wired to an owned aiohttp server, validated configuration, diagnostics and tests before it can be used. `start()` creating a ClientSession alone does not register an inbound HTTP endpoint.
+After adding the adapter and schema, configure a test account. LINE is an example extension.
 
-## Step 3: Optional capabilities
+```yaml
+channels:
+  line:
+    enabled: true
+    channel_token: "replace-me"
+    channel_secret: "replace-me"
+    allow_from: ["test-user-id"]
+```
 
-Declare `supports_edit` only when implementing the actual `edit_message(chat_id, message_id, text, *, metadata=None, finalize=False) -> SendResult` contract. Reactions use `send_reaction`/`remove_reaction`, not `add_reaction`. File support is implemented inside `send(event)` and declared with `supports_files`; there is no BaseChannel `send_file` method to override.
+## Step 4. Optional capabilities
 
-Keep all allocated sessions, listeners, tasks and subprocesses under explicit ownership; `stop()` cancels and joins tasks before closing their connections. A failed start must release partially allocated resources.
+Only enable features implemented by the adapter. These are method signatures for reference.
 
-## should_deliver Mechanism
+### Message edits
+
+Streaming updates require `supports_edit = True` and `edit_message`. The keyword-only `finalize` flag identifies the last edit of the turn.
+
+```python
+async def edit_message(
+    self, chat_id: str, message_id: str, text: str, *,
+    metadata: dict[str, Any] | None = None, finalize: bool = False,
+) -> SendResult: ...
+```
+
+### Reactions
+
+Set `supports_reactions = True` and implement both methods.
+
+```python
+async def send_reaction(
+    self, chat_id: str, message_id: str, emoji: str,
+    metadata: dict[str, Any] | None = None,
+) -> SendResult: ...
+
+async def remove_reaction(
+    self, chat_id: str, message_id: str, emoji: str,
+    metadata: dict[str, Any] | None = None,
+) -> SendResult: ...
+```
+
+### Other optional methods
+
+| Method | Return value |
+| --- | --- |
+| `send_typing(chat_id, metadata=None)` | `None` |
+| `stop_typing(chat_id)` | `None` |
+| `send_read_receipt(chat_id, message_id, metadata=None)` | `None` |
+| `send_poll(chat_id, poll, metadata=None)` (`PollRequest`) | `SendResult` |
+| `delete_message(chat_id, message_id, metadata=None)` | `SendResult` |
+| `send_voice(chat_id, audio_source, metadata=None)` | `SendResult` |
+
+### Files
+
+Implement file delivery in `send(event)` and set `supports_files = True`. The `send_file` tool checks this flag before delivery.
+
+## Filter outgoing messages with `should_deliver`
 
 `BaseChannel` has built-in message filtering logic:
 
@@ -201,24 +277,17 @@ Keep all allocated sessions, listeners, tasks and subprocesses under explicit ow
 
 You don't need to override this logic unless you have special requirements.
 
-## SendResult Specification
+## Delivery receipts
 
-```python
-@dataclass
-class SendResult:
-    success: bool               # Whether delivery succeeded
-    message_id: str = ""        # Platform-returned message ID (for subsequent editing)
-    error: str = ""             # Error message
-    skipped: bool = False       # Whether skipped by should_deliver
-```
+Import `SendResult` from `echo_agent.channels.base`. Return `success`, `message_id`, `error` and `skipped` as appropriate. Use `deferred` for buffered delivery, `message_ids` for confirmed parts and `delivery_unknown` for uncertain outcomes.
 
-## Step 5: Write Tests
+## Step 5. Test the adapter
 
 ```python
 """tests/test_line_channel.py"""
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 from echo_agent.channels.line import LineChannel
 from echo_agent.bus.events import OutboundEvent
@@ -253,7 +322,11 @@ async def test_send_skipped_non_final(channel):
     assert result.skipped  # supports_edit=False skips non-final
 ```
 
+Use `OutboundEvent.text_reply(...)` to construct an outgoing event and `event.text` to read it. Both `InboundEvent` and `OutboundEvent` store `content: list[ContentBlock]`. Passing `text` directly to either constructor raises `TypeError`. For incoming messages use `_build_event` to enforce `allow_from` and strip internal metadata keys such as `_cron_authorized`.
+
 ## Adapter example boundaries
+
+The example handles direct text messages. Wire the webhook route to an HTTP listener, validate configuration and test startup and shutdown. Creating a `ClientSession` only opens an outbound client. Release partially allocated resources if startup fails.
 
 Use `_build_event` for sender admission and internal-metadata stripping. Authenticated native ingress should use `_native_event_id` and declare `authenticated_ingress` so durable turns identify redelivery; acknowledge only after Runtime admission. Timeouts, server errors and missing receipts must use the existing delivery ledger's UNKNOWN/partial outcomes rather than blind replay. Keep confirmed multipart receipts. Stop cancels and joins owned tasks before closing connections.
 

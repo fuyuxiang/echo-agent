@@ -1,6 +1,6 @@
 # Desktop architecture and data flow
 
-**Scope: Desktop.** The application consists of UI, host, embedded engine, and local services. The host manages interaction and resources; the engine handles inference and the tool loop. Typed messages carry requests, state, and permission results.
+Desktop combines a user interface, a host, an embedded engine, and local services that start on demand. The host manages interaction and resources. The engine handles inference and tool calls. They exchange requests and events through typed interfaces.
 
 ## Components and process boundaries
 

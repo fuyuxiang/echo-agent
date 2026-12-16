@@ -10,7 +10,7 @@ Tools, skills, plugins, MCP, and A2A operate at different levels. Choose based o
 | Skill | Domain knowledge and workflow | Writing standards, investigation steps | Guides the model; tools perform actions |
 | Plugin | Load a set of capabilities | Register tools or event handling | Product-specific packaging and trust |
 | MCP | Connect tool services | External database tools | Service authentication and authorization still apply |
-| A2A | Receive external Agent tasks | External orchestrator submission | Runtime production support is inbound |
+| [A2A](../integrations/a2a.md) | Exchange agent tasks | Send a text task to another agent | Gateway receives tasks, Python delegates them |
 
 ## Tool execution
 
@@ -30,9 +30,7 @@ Desktop manages its own plugins and skills through the embedded engine and host,
 
 ## MCP versus A2A
 
-MCP lets the current Agent call a tool service. Runtime A2A lets external Agents submit tasks, inspect status, and cancel work. Internal Worker delegation is a separate local mechanism.
-
-There is no outbound A2A delegation entry point in the current Agent runtime. A2A intake does not automatically create a cross-service Agent network.
+Use [MCP](../integrations/mcp.md) when the model needs to call a tool. Use [A2A](../integrations/a2a.md) to assign a task to another service. Gateway accepts text tasks, queries, and cancellations. A Python application can delegate to a peer through `A2AClient.delegate_task`.
 
 ## Choosing a mechanism
 

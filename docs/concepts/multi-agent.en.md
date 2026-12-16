@@ -42,7 +42,7 @@ Groups run up to two members concurrently by default, while execution in the sam
 
 ## Internal collaboration versus A2A
 
-Workers and groups do not imply a cross-service Agent network. Runtime production A2A support is inbound, with no outbound A2A delegation entry point. External submission, lookup, and cancellation do not turn internal work into remote dispatch.
+The `delegate_task` tool assigns a subtask to a worker in the same Runtime. To work across services, a Python application calls [`A2AClient.delegate_task`](../integrations/a2a.md). The receiving Gateway handles text tasks, status queries, and cancellation requests.
 
 ## Verify collaboration
 

@@ -1,14 +1,12 @@
 # 环境变量参考
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
-
-Echo Agent 的环境变量分两类：一类是**配置覆盖变量**，由 `ECHO_AGENT_` 前缀按规则映射到配置项；另一类是少数**独立运行时变量**，由代码直接读取。本页机制与取值均以 `echo_agent/config/loader.py` 为准。
+Echo Agent 的环境变量分两类：一类是**配置覆盖变量**，由 `ECHO_AGENT_` 前缀按规则映射到配置项；另一类是少数**独立运行时变量**，由代码直接读取。配置覆盖规则见 `echo_agent/config/loader.py`。
 
 ## 配置覆盖变量
 
 ### 命名规则
 
-任何配置项都可以用环境变量覆盖，无需在代码中逐个声明。规则由 `_env_overrides()` 定义：
+`_env_overrides()` 按以下步骤将环境变量映射到配置字段。
 
 1. 以 `ECHO_AGENT_` 开头；
 2. 去掉前缀后转为小写；
@@ -27,9 +25,7 @@ export ECHO_AGENT_SECURITY__PROFILE=daemon
 
 ### 可用变量取决于 schema
 
-由于映射是机械推导的，可用变量就是配置树上的全部字段，本页不再逐一罗列 —— 请查[配置参考](configuration.md)，把其中的配置路径按上述规则转写即可。当前顶层配置字段共 35 个：
-
-`a2a`、`agent`、`artifacts`、`bus`、`channels`、`checkpoint`、`circuit_breaker`、`compression`、`cost`、`credentials`、`evaluation`、`evolution`、`execution`、`gateway`、`knowledge`、`media_understanding`、`memory`、`models`、`multi_agent`、`observability`、`permissions`、`planning`、`plugins`、`rate_limit`、`runtime`、`scheduler`、`security`、`session`、`skills`、`spill`、`storage`、`tools`、`ui`、`validation`、`workspace`
+在[配置参考](configuration.md)中查询路径，再按上面的规则转换。顶层字段包括 `attachments`、`harness`、`models` 和 `gateway` 等。以 `echo-agent config validate` 校验配置，用 `echo-agent config dump` 查看合并结果。
 
 常用示例：
 
@@ -44,13 +40,15 @@ export ECHO_AGENT_SECURITY__PROFILE=daemon
 | `execution.network_policy` | `ECHO_AGENT_EXECUTION__NETWORK_POLICY` | 出站网络策略，包内默认配置为 `allow`（schema 默认 `deny`） |
 | `models.default_model` | `ECHO_AGENT_MODELS__DEFAULT_MODEL` | 默认模型 |
 
+包内默认配置将 `execution.default_executor` 设为 `local`、`execution.network_policy` 设为 `allow`，对应的 schema 默认值是 `sandbox` 和 `deny`。`tools.exec.host` 独立设置，默认 `sandbox`。
+
 ### 类型转换
 
 标量配置项收集到的值保持字符串，类型转换交由 pydantic 在校验阶段完成。因此布尔值写 `true` / `false`，整数直接写数字即可：
 
 ```bash
 export ECHO_AGENT_GATEWAY__PORT=9000              # 转为 int
-export ECHO_AGENT_PERMISSIONS__ELEVATED__ENABLED=true  # 转为 bool
+export ECHO_AGENT_CHANNELS__TELEGRAM__ENABLED=false  # 转为 bool
 ```
 
 无法转换的值会在启动时以配置校验错误的形式报出，不会被静默忽略。
@@ -76,6 +74,7 @@ export ECHO_AGENT_MODELS__MODEL_WINDOWS='{"gpt-4": 128000}'
 `tools.mcp_servers`、`gateway.platforms` 这类「字典套子模型」的字段，既可以整体赋一个 JSON 对象，也可以按 `<字段>__<键名>__<子字段>` 单独覆盖：
 
 ```bash
+export ECHO_AGENT_TOOLS__MCP_SERVERS__MYSRV__COMMAND=python
 export ECHO_AGENT_TOOLS__MCP_SERVERS__MYSRV__ARGS='["-m", "myserver"]'
 ```
 
@@ -105,8 +104,8 @@ export ECHO_AGENT_TOOLS__MCP_SERVERS__MYSRV__ARGS='["-m", "myserver"]'
 | 变量 | 作用 |
 |------|------|
 | `ECHO_AGENT_CREDENTIAL_KEY` | 凭据加密密钥。变量名本身可通过 `credentials.encryption_key_env` 改写，此处为其默认值 |
-| `ECHO_AGENT_DISABLE_LAZY_INSTALLS` | 禁用运行时按需安装依赖 |
-| `ECHO_AGENT_SETUP_HANDLES_SERVICE` | 由安装向导设置，标记服务注册已由向导接管 |
+| `ECHO_AGENT_DISABLE_LAZY_INSTALLS` | 设为 `1` 禁用运行时按需安装依赖 |
+| `ECHO_AGENT_SETUP_HANDLES_SERVICE` | 安装脚本设为 `1`。Linux 下以 root 运行时，向导把系统服务注册交给安装脚本 |
 
 ## 凭据变量
 
@@ -131,7 +130,8 @@ export ECHO_AGENT_TOOLS__MCP_SERVERS__MYSRV__ARGS='["-m", "myserver"]'
 models:
   providers:
     - name: openai
-      apiKeyEnv: MY_HOST_INJECTED_KEY
+      api_key_env: MY_HOST_INJECTED_KEY
+      models: ["my-model-id"]
 ```
 
 解析优先级为 `apiKey`（显式配置）> `apiKeyEnv` > 上表的约定变量名。三者都没有值时，行为与此前一致：按供应商决定是报缺失密钥还是允许无密钥访问。
@@ -143,20 +143,19 @@ models:
 
 ### Docker Compose
 
+以下为[部署模板](https://github.com/fuyuxiang/echo-agent/blob/master/echo-agent-runtime/deploy/compose.yaml)的部分字段。保留模板的构建、挂载和认证配置。`${OPENAI_API_KEY}` 由 Compose 处理。容器内监听 `0.0.0.0`，宿主机只映射回环地址。对外开放前参阅[安全加固](../operations/security-hardening.md)。
+
 ```yaml
 services:
   echo-agent:
-    image: echo-agent:latest
     environment:
-      ECHO_AGENT_GATEWAY__HOST: 0.0.0.0     # 容器内需监听所有网卡
-      ECHO_AGENT_GATEWAY__PORT: 58123
+      ECHO_AGENT_GATEWAY__HOST: "0.0.0.0"
+      ECHO_AGENT_GATEWAY__PORT: "58123"
       ECHO_AGENT_SECURITY__PROFILE: public_gateway
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
     ports:
-      - "58123:58123"
+      - "127.0.0.1:58123:58123"
 ```
-
-将 `gateway.host` 改为 `0.0.0.0` 意味着对外暴露，务必同时启用鉴权并收紧来源，详见[安全加固](../operations/security-hardening.md)。
 
 ### systemd
 

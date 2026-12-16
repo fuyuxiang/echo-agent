@@ -1,15 +1,16 @@
 # 升级与数据迁移
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
-
 升级前阅读 [Changelog](https://github.com/fuyuxiang/echo-agent/blob/master/echo-agent-runtime/CHANGELOG.md)，确认兼容性变化，并备份工作区。下列命令以默认工作区 `~/.echo-agent` 和已安装的用户级 Gateway 服务为例。使用自定义 `--workspace` 或 `--config` 时，应替换为实际路径。
 
 ## 升级已安装的包
 
+保留原来使用的依赖组，以下以 `openai` 为例。停止接收新请求，等待在途任务完成后再停服务。
+
 ```bash
 echo-agent gateway stop
 tar -czf "$HOME/echo-agent-backup-$(date +%Y%m%d).tar.gz" -C "$HOME" .echo-agent
-pip install --upgrade "echo-agent[all]"
+python -m pip install --upgrade "echo-agent[openai]"
+python -m pip check
 echo-agent config validate
 echo-agent gateway start
 echo-agent gateway status
@@ -45,19 +46,18 @@ SQLite 表结构迁移由 `echo_agent/storage/sqlite.py` 在数据库连接初�
 3. 安装目标旧版本，并将其对应的完整备份恢复到原工作区。
 4. 运行 `echo-agent config validate`，启动并检查日志与关键功能。
 
-不要把 `echo-agent migrate rollback` 用作数据库回退。具体恢复命令见[备份与恢复](backup-restore.md)。跨多个 Beta 版本升级或降级时，逐版本查阅更新说明；不应假定每个数据变化都有可逆的迁移脚本。
+完整恢复步骤见[备份与恢复](backup-restore.md)。跨多个版本升级或降级时，逐版核对更新说明。
 
-## 2026-10-21 服务端修复兼容说明
+## 旧工作区升级检查
 
-升级应以实际安装包或源码提交为单位核对变更，确保相关依赖匹配。仅比较版本字符串不足以确认源码修复是否已进入某个发布包；部署前应检查对应发行内容。
+| 检查项 | 处理方法 |
+| --- | --- |
+| 备份 | 覆盖一致的 SQLite 数据、调度状态、技能及禁用记录、记忆、知识源、产物、OAuth 文件、`.credential_key` 和工作区外的存储路径。限制备份访问权限 |
+| 依赖 | 按[兼容性表](../reference/compatibility.md)核对模型依赖，单独检查目录插件需要的包 |
+| 定时任务 | 重试前核对中断记录及外部操作。手动触发时，任务不存在返回 404，状态或容量冲突返回 409。发现文件损坏时保留原文件，从可用备份恢复 |
+| 平台消息 | Runtime 用稳定的事件 ID 在重启后去重。旧版本使用随机 ID 时，平台重放的历史消息需要单独核对 |
+| MCP 授权 | OAuth 令牌绑定完整资源 URL。旧令牌缺少绑定或地址发生变化时，在同一工作区的交互式终端重新授权，再启动后台服务 |
+| Dashboard 配置 | 核对保存值、运行值和 `restart_required`。通道设置可通过启动或重启对应通道应用，其他设置重启 Runtime 后检查 |
+| 技能评测 | 查看没有明确结论的评测及留存记录。旧版 `evolution_trajectories` 可能保留明文预览，升级后仍需保护历史数据 |
 
-1. **停新入站、等待在途执行结束，再备份。** 备份配置、完整workspace、SQLite及其一致性状态、scheduler.json、用户skills/禁用状态、记忆与知识源、artifact/spill清单、OAuth token和 `.credential_key`。配置中的绝对外部目录/显式共享checkpoint目录也需独立备份。不要只复制正在写入的SQLite主文件。
-2. **模型依赖。** Gemini的`gemini`/`google`配置名、key/env和模型保持；extras和lazy安装统一为`google-genai>=2.32,<3`，不要继续只装旧google-generativeai。`cryptography`与有超时的`regex`为核心依赖；不要通过关闭加密解决缺包。PyMuPDF暂限定1.x以避开2.0发行元数据错误。重新运行`pip check`。
-3. **任务与Cron数据。** Scheduler JSON新增run身份/active_run_id等兼容字段；旧文件可读。新版本用本次run精准归属历史并在整个执行周期保持重叠/容量约束。崩溃后queued/dispatching记interrupted，不盲目再次执行外部副作用。API触发不存在为404，暂停/禁用/正在运行或容量冲突为409。损坏的权威scheduler/凭据/会话数据显式报错并保留文件，应修复或恢复备份，不写空文件“修启动”。
-4. **原生消息身份。** 新版为原生消息使用稳定ID并在准入成功后ACK/推进游标；同版本重启可用持久账本去重。旧版本随机event_id不能从既存历史推导成新映射；升级时停入站并排空在途消息，平台重放的旧消息仍需按实际历史核对，不能宣称跨旧版历史exactly-once。
-5. **OAuth。** MCP token现在绑定完整resource URL。旧未记录绑定或同server_name更换URL的token文件被保留但不再复用；需要在同一workspace的前台有TTY进程重新授权一次，再由后台服务使用绑定token/refresh。无TTY首次或失效授权立即给出操作诊断，不打开浏览器后无声等待300秒。不要把旧bearer复制到新resource。未完成MCP2026无会话协议迁移，服务器须提供受支持的legacy版本。
-6. **保存与生效。** Dashboard普通配置PATCH只保存磁盘；刷新可见运行值、待重启字段和restart_required。显式渠道生命周期可局部应用保存的渠道配置，其他Runtime设置需重启。敏感值不能用`***`占位符写回，也不能通过整段对象更新绕校验。服务停止/启用失败和重复运行/端口冲突均退出非零，应先排查日志。
-7. **评测与轨迹。** baseline/candidate在技能快照、独立会话/SQLite/临时文件工作区运行；无法隔离的外部工具/必需插件是inconclusive，不是效果提升。只有门禁通过才晋升在线技能。新版默认轨迹工具args/result/error仅存摘要哈希，但旧版已保存的明文预览不会自动删除；由管理员停服务备份后按真实敏感数据处理历史 `evolution_trajectories`，不要把含旧预览的数据库公开。
-8. **恢复与回退。** 会话SQLite写故障产生的较新原子fallback在恢复时回迁，成功保存后清理；凭据失败保存不改变内存授权值。文件checkpoint仍不包含数据库/会话/记忆，也不能撤销已发消息或shell外部作用。回退前先留存当前数据副本，安装旧代码及匹配依赖并恢复对应完整备份，特别是scheduler、OAuth和技能目录；不要让旧进程在新执行run仍活跃时接管。
-
-重启后检查 `/api/v1/health`、`/api/v1/ready`（自定义 API 前缀相应替换），再验证一个真实模型工具任务、历史查询与产物投递。就绪接口验证本地运行条件。服务进程的启动与停止检查见[部署指南](deployment.md)。
+重启后检查 `/api/v1/health` 和 `/api/v1/ready`，如有自定义 API 前缀请相应替换。执行一次[工具任务](deployment.md)，核对执行结果、历史记录和产物投递。

@@ -4,8 +4,6 @@ Report generation and delivery are tracked separately. Finalized scheduled repor
 
 Long reports enter a bounded artifact-only closing phase near the execution limit. Oversized appends are split automatically, with the complete append intent journaled so retrying after an interrupted write neither loses nor duplicates text. Unfinished drafts remain distinguishable from complete, downloadable reports.
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
 Echo Agent includes a built-in scheduling system that allows you to create, manage, and monitor periodic tasks using the cronjob tool. This guide covers the complete usage of the scheduling system.
 
 ## System Overview
@@ -140,6 +138,10 @@ Missing or rejected Weixin conversation context leaves saved results in `deliver
 releases the execution slot. Fresh inbound activity resumes the saved delivery; success is recorded
 as `delivery_recovered` with its recovery time. The agent and its tools are not re-executed. Unknown
 delivery outcomes require verification in the dashboard before retrying.
+
+Download the finalized report from run history even when Weixin delivery is pending. Follow the recovery prompt to send a new message or sign in again. You can recover the report without triggering a new run.
+
+Near the main iteration limit, Runtime restricts the remaining work to artifact tools for completing, validating, finalizing and delivering long reports. `agent.artifact_completion_iterations` allows 12 extra iterations by default. Set it to 0 to disable them. Cost limits and permission checks still apply. Long appends are split and journaled as a unit so retrying after a partial disk write preserves the text without duplicating it. An unfinished report is marked incomplete with a saved draft.
 
 An optional payload field `report_history_path`, such as `data/ai-radar/history.json`, connects a
 workspace-relative JSON report journal. The runtime maintains delivery fields in its `reports` array,

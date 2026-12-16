@@ -1,6 +1,6 @@
 # Data management and troubleshooting
 
-**Scope: Desktop.** This page lists operational data locations. Concept pages explain the design without source-code paths.
+Use these paths to locate Desktop data, plan backups, and troubleshoot startup or connection issues.
 
 ## Configuration and storage
 

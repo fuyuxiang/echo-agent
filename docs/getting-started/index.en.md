@@ -1,25 +1,17 @@
 # Getting started
 
-Choose an operating mode before preparing your environment and model. Installation, configuration, and storage are separate for the two products.
+Both products need a model. Sign in to use a model provided by your organization in Desktop. For your own model service, have the endpoint, model ID, and any required credentials ready.
 
-| Goal | Reading path |
-| --- | --- |
-| Desktop coding, documents, and automation | [Desktop installation](../desktop/installation.md) → [First task](../desktop/quickstart.md) |
-| Terminal use or self-hosting | [Runtime installation](installation.md) → [Runtime quickstart](quickstart.md) |
-| Connect your application | [Runtime quickstart](quickstart.md) → [Gateway](../integrations/gateway/index.md) |
+## Work with files on your computer
 
-## Short Runtime path
+1. [Install Desktop](../desktop/installation.md) and test your model connection.
+2. [Create an action list](../desktop/quickstart.md), review the changes, and open the file.
+3. Choose a [permission mode](../desktop/tasks-permissions.md) for your next task.
 
-Prepare Python 3.11+ and a working model service. Install, run setup, and choose terminal interaction or Gateway.
+## Run in a terminal or on a server
 
-```bash
-pip install "echo-agent[all]"
-echo-agent setup
-echo-agent gateway
-```
+1. Follow the [Runtime quickstart](quickstart.md) to start a local Gateway. For other providers or source builds, see [Installation](installation.md).
+2. Try the [first workflow](../guides/first-workflow.md) to check how the agent reads a sample file.
+3. Choose [terminal or service mode](../operations/runtime-modes.md), then connect [messaging platforms](../integrations/channels/index.md) or [your application](../integrations/gateway/index.md).
 
-Open <http://127.0.0.1:58123/>. See [Quickstart](quickstart.md) for environment preparation, model verification, and success criteria. Use `echo-agent run` for terminal-only work. Do not start two full Runtimes on one workspace.
-
-## After first use
-
-Complete a [first workflow](../guides/first-workflow.md), then configure [models](../guides/models/index.md), [channels](../integrations/channels/index.md), or [background hosting](../operations/background-service.md). Read [Upgrade and uninstall](upgrade-uninstall.md) before replacing versions or deleting data.
+For an existing installation, see [Runtime upgrades and removal](upgrade-uninstall.md) or [Desktop data management](../desktop/operations.md).

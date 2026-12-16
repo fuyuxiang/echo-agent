@@ -1,8 +1,6 @@
 # Browser & Media Capabilities
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
-Echo Agent provides browser automation, web retrieval, image understanding and generation, and text-to-speech capabilities — covering the full pipeline from information gathering to content creation.
+Use Runtime to search the web, automate a browser, analyze images, or generate speech. For browser control in the desktop app, see [Desktop automation](../desktop/automation.md).
 
 ---
 

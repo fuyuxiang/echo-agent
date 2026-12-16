@@ -1,7 +1,5 @@
 # Observability
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
 Echo Agent offers stderr logs, an in-memory Gateway log query, execution-trace files, OpenTelemetry trace providers, and cost summaries. These use different storage and query paths.
 
 ## Logs
@@ -12,8 +10,6 @@ Echo Agent offers stderr logs, an in-memory Gateway log query, execution-trace f
 ECHO_AGENT_OBSERVABILITY__LOG_LEVEL=DEBUG echo-agent run
 echo-agent gateway logs --follow
 ```
-
-There is no `echo-agent run --log-level` option or top-level `ECHO_AGENT_LOG_LEVEL` configuration override.
 
 Gateway `GET /api/v1/logs` reads the in-process buffer. It accepts `level` (exact level), `q` (message substring), `limit` (default 200), and `offset` (default 0), newest first. It requires an API token when tokens are configured:
 
@@ -36,7 +32,15 @@ observability:
   otel_export_interval_ms: 5000
 ```
 
-Current code creates spans for model calls, tool calls, and agent iterations with `gen_ai.*` and `tool.name` attributes. The telemetry module creates a `MeterProvider` and periodic reader, but it does not create instruments named `echo_agent.requests_total` or `echo_agent.cost_usd`. Do not configure alerts or Prometheus scrape jobs for those nonexistent instruments. The app does not start a Prometheus HTTP port by default.
+Use spans to inspect a single call and metrics to track trends. Select the instruments that match your workload.
+
+| Question | Metrics |
+| --- | --- |
+| How often and how long do model calls run? | `echo_agent.llm.calls`, `echo_agent.llm.duration_ms` |
+| What is the token usage and estimated cost? | `echo_agent.llm.tokens`, `echo_agent.llm.cost_usd` |
+| Which tools take time? | `echo_agent.tool.calls`, `echo_agent.tool.duration_ms` |
+
+For offline analysis, Python applications can use `echo_agent.observability.RawTraceExporter` to write redacted JSONL records. Review the output before sharing it.
 
 ## Cost and health
 
@@ -46,4 +50,4 @@ echo-agent cost --days 30 --json
 curl http://127.0.0.1:58123/api/v1/health
 ```
 
-The built-in cost tracker powers the Dashboard and `/api/v1/analytics/tokens`, `/api/v1/analytics/skills`, and `/api/v1/analytics/channels`. Health returns HTTP 200 or 503 according to status; there is no `/health/detail` route. See the [Gateway API](../reference/gateway-api.en.md) and [cost control](../guides/cost-control.en.md).
+The built-in cost tracker powers the Dashboard and `/api/v1/analytics/tokens`, `/api/v1/analytics/skills`, and `/api/v1/analytics/channels`. Health returns HTTP 200 or 503 according to status. See the [Gateway API](../reference/gateway-api.en.md) and [cost control](../guides/cost-control.en.md).

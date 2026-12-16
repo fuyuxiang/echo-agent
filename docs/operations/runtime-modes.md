@@ -1,8 +1,6 @@
 # 运行方式
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
-
-`echo-agent run` 和 `echo-agent gateway` 都启动完整 Agent 运行时。区别在于前者按 `gateway.enabled` 决定是否启动 HTTP/WebSocket Gateway；后者在本次运行中启用 Gateway，即使配置文件中未设置 `gateway.enabled: true`。两者默认都在前台运行。`echo-agent cli` 是连接已运行 Gateway 的瘦客户端。
+用 `run` 或 `gateway` 启动 Runtime，已有 Gateway 时用 `cli` 连接。
 
 | 命令 | Gateway | 进程管理 | 用途 |
 |---|---|---|---|
@@ -11,7 +9,11 @@
 | `echo-agent gateway install`、`start` | 启用 | systemd 或 launchd | 后台服务 |
 | `echo-agent cli` | 连接已有 Gateway | 当前终端 | 多终端接入 |
 
-同一工作区通常只应有一个完整 Agent 运行时写入数据；不要同时对同一工作区运行 `run` 与 `gateway`。
+## 每个工作区运行一个实例
+
+`run` 和 `gateway` 共用工作区锁，防止并发写库和重复回复。向导已经启动 Gateway 时，直接打开 [Playground](http://127.0.0.1:58123/playground) 或用 `echo-agent cli` 连接。后台服务的状态可用 `echo-agent gateway status` 查看。
+
+切换运行方式前，前台进程用 `Ctrl+C` 停止，后台服务用 `echo-agent gateway stop` 停止。需要多个实例时，[分别指定工作区和端口](deployment.md)。
 
 ## 本地运行
 
@@ -19,13 +21,14 @@
 echo-agent run
 ```
 
-运行模式由命令决定；配置 `gateway.enabled` 决定 `run` 是否同时开放 Gateway。日志级别由 `observability.log_level` 或 `ECHO_AGENT_OBSERVABILITY__LOG_LEVEL` 设置，`run` 没有 `--log-level` 选项。配置文件搜索规则见[文件系统布局](../reference/filesystem-layout.md)。
+在交互式终端看到提示符后输入任务。非交互式标准输入会停用本地 CLI 通道。日志级别由 `observability.log_level` 或 `ECHO_AGENT_OBSERVABILITY__LOG_LEVEL` 设置。配置文件搜索规则见[文件系统布局](../reference/filesystem-layout.md)。
 
 ## Gateway 服务
 
+在前台运行时执行 `echo-agent gateway`。选择后台服务时，在已激活的虚拟环境中执行以下命令。
+
 ```bash
-echo-agent gateway                 # 前台
-echo-agent gateway install         # 注册后台服务
+echo-agent gateway install
 echo-agent gateway start
 echo-agent gateway status
 echo-agent gateway logs --follow

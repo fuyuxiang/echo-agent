@@ -1,72 +1,70 @@
-[中文](CONTRIBUTING.md) · [English](CONTRIBUTING.en.md)
-
 # Contributing
 
-Thanks for taking the time to contribute to Echo Agent. Bug fixes, features and docs are all welcome.
+[中文](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md#contributor-covenant-code-of-conduct) · [Get help](SUPPORT.md)
 
-## Set up a dev environment
+We welcome fixes, examples, translations, and new features. Check [existing issues](https://github.com/fuyuxiang/echo-agent/issues) for related work and use [Discussions](https://github.com/fuyuxiang/echo-agent/discussions) for design questions. [Report vulnerabilities privately](SECURITY.md).
+
+## Choose a starting point
+
+| Goal | Guides |
+| --- | --- |
+| Improve a tutorial or translation | [Documentation](docs/development/documentation.en.md) |
+| Fix Runtime or Dashboard | [Repository map](docs/development/repository-map.en.md) · [Development setup](docs/development/setup.en.md) · [Dashboard development](docs/development/dashboard-development.en.md) |
+| Add an integration or extension | [Providers](docs/development/add-provider.en.md) · [Channels](docs/development/add-channel.en.md) · [Tools](docs/development/add-tool.en.md) · [Skills](docs/development/skill-authoring.en.md) |
+| Work on the desktop app | [Build Desktop from source](docs/desktop/installation.en.md) |
+
+## Verify your changes
+
+Clone the repository or your fork. The project also has a [Gitee mirror](https://gitee.com/fuyuxiang/echo-agent). Create a branch from `master` and give it a name that describes your change.
 
 ```bash
-git clone https://github.com/fuyuxiang/echo-agent.git   # mirror: https://gitee.com/fuyuxiang/echo-agent.git
-cd echo-agent/echo-agent-runtime
-uv venv venv --python 3.11 && source venv/bin/activate
-uv pip install -e ".[all,dev]"
+git clone https://github.com/fuyuxiang/echo-agent.git
+cd echo-agent
+git switch -c docs/quickstart
 ```
 
-No `uv`? A standard venv works too:
+Start each relevant command block at the repository root. For Python steps, activate a [Python 3.11+ virtual environment](docs/development/setup.en.md) first.
+
+### Documentation
+
+Update the relevant Chinese and English pages together. Keep both READMEs in sync when onboarding changes. Update bilingual schema descriptions for configuration changes. The configuration reference is generated.
 
 ```bash
-python3.11 -m venv venv && source venv/bin/activate
-pip install -e ".[all,dev]"
+python -m pip install -e "./echo-agent-runtime[docs,dev]"
+python -m echo_agent.config.docgen --output-dir docs/reference --lang both
+python scripts/generate-readme-diagrams.py --check
+python -m pytest scripts/tests/test_docs_structure.py echo-agent-runtime/tests/test_docs_consistency.py
+mkdocs build --strict
 ```
 
-## Pre-submit checks
+Use `mkdocs serve` to check both languages, examples, links, diagrams, and narrow layouts.
 
-From `echo-agent-runtime/`, run the lint and test commands used by CI.
+### Runtime
 
 ```bash
+cd echo-agent-runtime
+python -m pip install -e ".[all,dev]"
 ruff check . ../scripts --config pyproject.toml
 python -m pytest tests/
 ```
 
-For Runtime Dashboard changes, use Node.js 24 and run the following from the same directory. The build also checks TypeScript and bundle size.
+For critical paths, test expected results, errors, and side effects. Use local substitutes for models, messaging platforms, and external tools.
+
+### Dashboard
+
+Use Node.js 24 and the pnpm version in `web/package.json`. The build checks TypeScript and bundle size.
 
 ```bash
-(cd web && pnpm install --frozen-lockfile && pnpm build && pnpm test --run)
+cd echo-agent-runtime/web
+pnpm install --frozen-lockfile
+pnpm build
+pnpm test --run
 ```
 
-Before refactoring a critical path, use deterministic inputs and tests to capture its outputs, errors, and side effects. Use local substitutes to verify calls to models, messaging channels, and external tools. Document the compatibility impact of changes to configuration, interfaces, or defaults in the PR.
+## Open a pull request
 
-## Opening a PR
+- Focus on one problem. Describe why the change is needed, what users will see, and how you verified it.
+- For bug fixes, include reproduction steps and a regression test. Redact sensitive data in screenshots of UI changes.
+- Explain compatibility and upgrade steps for changes to configuration, APIs, or defaults. Update the [relevant component’s changelog](CHANGELOG.md).
 
-- Branch off `master` and keep each PR focused on a single topic.
-- Keep commit messages about the change itself — clean and to the point.
-- For user-facing changes, update both READMEs (`README.md` / `README.en.md`).
-- When you change config fields, run `echo-agent config gen-docs` to regenerate the config reference.
-
-## Good entry points
-
-Not sure where to start? These areas could use a hand:
-
-- **Channel adapters** — connect more messaging platforms
-- **Built-in tools** — grow the out-of-the-box toolset
-- **MCP integrations** — wire up more MCP servers
-- **Skill examples** — contribute reusable skill samples
-- **Eval datasets** — enrich the self-evolution eval cases
-- **Documentation** — tutorials, examples and guides
-- **Deployment templates** — Docker, Kubernetes, cloud providers
-
-## Community
-
-- [GitHub Discussions](https://github.com/fuyuxiang/echo-agent/discussions) — design discussion, usage questions
-- [GitHub Issues](https://github.com/fuyuxiang/echo-agent/issues) — bugs and feature requests
-- QQ group: [47572014](https://qm.qq.com/q/JWOPDBNssw)
-
-Runtime sources, Dashboard and bundled skills live in `echo-agent-runtime/`. Repository and documentation configuration stays at the root. Run documentation checks from the repository root:
-
-```bash
-python -m pip install -e "./echo-agent-runtime[docs,dev]"
-python -m pytest scripts/tests/
-python -m echo_agent.config.docgen --output-dir docs/reference --lang both
-mkdocs build --strict
-```
+You can also join [QQ group 47572014](https://qm.qq.com/q/JWOPDBNssw).

@@ -42,7 +42,7 @@ Desktop 在内嵌引擎之上，由宿主保存专家团消息、工作队列、
 
 ## 内部协作与 A2A
 
-内部 Worker 和桌面专家团不等同于跨服务 Agent 网络。Runtime 当前 A2A 生产能力是入站任务服务；当前 Agent 运行时不提供 A2A 出站委派入口。外部调用可以提交任务、查询和取消，但不会使内部委派自动改为远端派发。
+内置 `delegate_task` 工具把子任务分给同一 Runtime 的 Worker。需要跨服务协作时，Python 应用调用 [`A2AClient.delegate_task`](../integrations/a2a.md)，接收方的 Gateway 处理文本任务、状态查询和取消请求。
 
 ## 验证协作质量
 

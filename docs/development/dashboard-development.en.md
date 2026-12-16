@@ -1,17 +1,13 @@
 # Dashboard Development
 
-Commands and source paths below are relative to `echo-agent-runtime/`; enter that directory first.
-
-Frontend development guide for Echo Agent Dashboard.
-
----
+Work in `echo-agent-runtime/web/` to build and test the React dashboard. Start the commands below in `echo-agent-runtime/` with Node.js 24 and the pnpm version pinned in `web/package.json`.
 
 ## Tech Stack
 
 - React 19, TypeScript 5.7, Vite 6
 - Tailwind CSS 4, Zustand 5, React Router 8
 - i18next, Recharts, @dnd-kit
-- Vitest 3 + Testing Library
+- Vitest 4 + Testing Library
 
 ## Setup
 
@@ -21,20 +17,37 @@ pnpm install --frozen-lockfile
 pnpm dev    # Start dev server with HMR
 ```
 
-Requires Node.js 24+ and pnpm 10+.
+Open the local URL printed by Vite. The default port is `5173`. Vite proxies `/api` and `/ws` to Gateway on `http://localhost:58123` and `ws://localhost:58123`, respectively.
+
+## Directory layout
+
+```text
+web/
+├── src/
+│   ├── components/     # Shared components
+│   ├── pages/          # Route views
+│   ├── stores/         # Zustand stores
+│   ├── hooks/          # Custom React hooks
+│   ├── i18n/           # Translations
+│   └── lib/            # API client and utilities
+├── package.json
+├── pnpm-lock.yaml
+├── vite.config.ts
+└── tsconfig.json
+```
 
 ## Commands
 
 ```bash
 pnpm dev          # Dev server
-pnpm build        # Production build (tsc -b && vite build)
+pnpm build        # Production build (tsc -b && vite build && pnpm check:bundle)
 pnpm test --run   # Run tests
-pnpm preview      # Preview build output
+pnpm exec vite preview  # Preview the production build
 ```
 
-## Architecture
+## Gateway integration
 
-The Dashboard is a React SPA communicating with Gateway via:
+The Dashboard uses two Gateway endpoints.
 
 - HTTP REST API: `/api/v1/*`
 - WebSocket: `/ws/dashboard` (dashboard management stream)

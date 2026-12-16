@@ -1,8 +1,8 @@
 # Desktop 使用指南
 
-**适用范围：EchoAgent Desktop（Client）。** 本节面向桌面安装包用户。独立 Python Runtime 的命令、YAML 配置和 Dashboard 操作见 [Runtime 使用指南](../guides/index.md)。
+在 Desktop 中选择工作目录，描述任务。你可以在同一会话查看进度、确认操作、审阅文件差异并打开生成的文档。
 
-桌面端围绕“在实际工作目录中完成任务”组织功能。一个任务可以读取资料、制定计划、使用工具并生成文件；用户在执行过程中查看状态、处理权限请求，在结束后检查变更与交付物。
+[![Desktop 项目概览中的任务、参考资料与成果](../assets/readme/desktop-project.png)](../assets/readme/desktop-project.png)
 
 | 阶段 | 阅读内容 | 完成后应能做到 |
 | --- | --- | --- |

@@ -1,42 +1,41 @@
-# Deployment templates
+# Deploy Runtime with Docker Compose
 
-These templates depend only on the `echo-agent-runtime/` source tree. See the [Runtime README](../README.en.md) for direct Python deployment. Use `echo-agent gateway install` for systemd/launchd service generation.
+[中文](README.md) · [Install the Python package directly](../README.en.md)
 
-## Source installations and scheduled jobs
+The [Compose file](compose.yaml) builds an image from the Runtime sources with Dashboard and the OpenAI provider extra. Prepare Docker, Compose, and a model service. Run the commands in `echo-agent-runtime/deploy/`.
 
-The deployment example explicitly enables the scheduler and allows `cronjob`,
-`web_fetch`, and `skill_run`. The `coding` profile includes `cronjob`; approval
-and per-job unattended authorization remain required for privileged work.
-Public gateway restrictions, explicit denies, and exclusive allowlists still apply.
-After creation, verify the job ID, next run, authorization, and final delivery state.
+## 1. Prepare the configuration
 
-Run `echo-agent setup doctor --json` as the service user and check
-`df -h /actual/workspace`. On Linux, compare the disk and partition sizes with
-`lsblk`: expanding a cloud disk does not automatically expand its partition and
-filesystem. Root-reserved blocks are not available to an ordinary service user.
-Doctor warns below 512 MiB available; below 64 MiB it fails and `/api/v1/ready`
-reports not ready.
-
-Checkpoints filter runtime paths, their own store, and oversized files before
-writing Git blobs, and skip snapshots when free space is insufficient. Weixin
-state writes replace files atomically, preserving the previous complete state
-on write failure. Text/media sends accept server `message_id` receipts while
-still rejecting explicit error codes.
-
-## Container
-
-From this directory:
+For a new installation, copy the [example](echo-agent.yaml.example). Back up an existing configuration before replacing it.
 
 ```bash
 cp echo-agent.yaml.example echo-agent.yaml
-# Set the model and two random tokens; set gateway.host to 0.0.0.0.
-# Grant container UID 10001 read access to the config, e.g. chown then chmod 600.
-docker compose up --build -d
-docker compose logs -f echo-agent
 ```
 
-Supply `OPENAI_API_KEY` to the Compose process. The image installs `[openai]`; adapt the Dockerfile extra and external tools for other capabilities. The build stage compiles the Dashboard; the final image runs the installed Python Runtime without Node/pnpm, Rust or desktop sources.
+- Replace both occurrences of `YOUR_MODEL_ID`. Set `api_base` for compatible endpoints as needed. Provide `OPENAI_API_KEY` in the Compose environment.
+- Generate separate random tokens for `api_tokens` and `admin_tokens`. Adjust `allowed_users` for your callers.
+- Set `gateway.host` to `0.0.0.0` inside the container. Compose publishes the port only on the host’s `127.0.0.1` by default.
+- The configuration is mounted read-only. Grant read access to container UID 10001 and restrict other users’ access.
 
-The port binds to host loopback. Configuration is read-only and workspace data uses a separate volume. The image runs as UID 10001; bind-mounted paths need suitable permissions. Mount `/home/echoagent/.echo-agent/models` separately if model caches must persist. Back up the workspace, config and any configured external paths.
+## 2. Start and verify
 
-These deployment templates accompany the Runtime sources. Python source/package CI checks do not establish container runtime compatibility; validate on your target Docker platform.
+```bash
+docker compose config --quiet
+docker compose up --build -d
+docker compose ps
+curl --fail http://127.0.0.1:58123/api/v1/ready
+```
+
+Wait for startup and check that readiness returns HTTP 200. Open the [Playground](http://127.0.0.1:58123/playground) and send a message using an allowed identity and token to verify the model connection. If startup fails, inspect `docker compose logs -f echo-agent`.
+
+## 3. Manage jobs and data
+
+The template enables the scheduler and explicitly adds `web_fetch`, `skill_run`, and `cronjob` to the `coding` tool profile. Check the next run and unattended authorization, trigger a trial run, and verify delivery. Tool approval, explicit denies, and exclusive allowlists still apply.
+
+| Data | Location |
+| --- | --- |
+| Configuration | `./echo-agent.yaml` on the host |
+| Workspace | `echo-agent-data` volume mounted at `/data/workspace` |
+| Model cache | `/home/echoagent/.echo-agent/models` inside the container. Mount this separately to retain it across replacements |
+
+Stop writes before backing up the workspace, configuration, and external paths for an upgrade or migration. Check free space as the service user. Use `docker compose stop` to stop the service and `docker compose start` to resume. See the [deployment guide](https://fuyuxiang.github.io/echo-agent/en/operations/deployment/).

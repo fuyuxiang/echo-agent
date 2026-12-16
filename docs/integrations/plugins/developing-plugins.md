@@ -1,56 +1,55 @@
-# 开发 Plugin
+# 开发插件
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../../desktop/index.md)。
+在 Runtime 工作区创建 `plugins/my-plugin/`，添加以下两个文件，实现一个返回问候语的本地工具。
 
-Echo Agent Plugin 开发指南。
+## 插件清单
 
----
-
-## Plugin 结构
-
-```
-my-plugin/
-├── plugin.yaml          # 清单文件（必须）
-├── __init__.py          # 入口模块
-└── tools/
-    └── my_tool.py       # 自定义工具
-```
-
-## 清单文件 (plugin.yaml)
+将以下内容保存为 `plugin.yaml`。
 
 ```yaml
 name: my-plugin
 version: "1.0.0"
-description: "插件功能说明"
-author: "作者"
-requires_env: [MY_API_KEY]
+description: "Return a greeting"
 provides:
-  tools: [my_custom_tool]
-  hooks: [pre_tool_call, post_tool_call]
+  tools: [example_greet]
+  hooks: [on_agent_start]
 kind: integration
 config_key: my_plugin
 depends_on: []
-permissions:
-  - tool.register
-  - hook.register
+permissions: [tool.register, hook.register]
 ```
 
 ## 入口模块
 
+将以下内容保存为 `__init__.py`。
+
 ```python
+import logging
+
 from echo_agent.plugins import PluginContext
+from echo_agent.tools import Tool, ToolResult
+
+
+class Greeting(Tool):
+    name = "example_greet"
+    description = "Return the configured greeting."
+    parameters = {"type": "object", "properties": {}}
+    risk_level = "read_only"
+
+    def __init__(self, greeting):
+        self.greeting = greeting
+
+    async def execute(self, params, ctx=None):
+        return ToolResult(output=self.greeting)
+
+
+async def on_start(*args, **kwargs):
+    logging.getLogger(__name__).info("Greeting plugin ready")
+
 
 async def activate(ctx: PluginContext):
-    """插件加载时调用。"""
-    # 注册工具
-    ctx.register_tool(MyTool(ctx.plugin_config))
-    
-    # 注册钩子
-    ctx.register_hook("pre_tool_call", my_hook)
-
-async def deactivate(ctx: PluginContext):
-    """关闭时调用。"""
-    pass
+    ctx.register_tool(Greeting(ctx.plugin_config.get("greeting", "Hello")))
+    ctx.register_hook("on_agent_start", on_start)
 ```
 
 ## PluginContext
@@ -87,17 +86,21 @@ plugins:
 1. **本地目录** — 放置在 plugins 目录或 `plugins.extraDirs` 指定的路径
 2. **Python 包** — 通过 pyproject.toml 的 `[project.entry-points."echo_agent.plugins"]` 注册
 
-## CLI 管理
+## 验证插件
+
+使用[示例配置](using-plugins.md)，在同一个 Runtime 环境运行以下命令。
 
 ```bash
-echo-agent plugin list      # 列出已安装插件
-echo-agent plugin info <name>   # 查看插件详情
-echo-agent plugin enable <name>  # 启用
-echo-agent plugin disable <name> # 禁用
-echo-agent plugin check          # 检查所有插件状态
+echo-agent plugin list
+echo-agent plugin info my-plugin
+echo-agent plugin check
 ```
 
+激活后，请智能体调用 `example_greet`。结果应为 `Hello` 或 `plugins.config.my_plugin.greeting` 的值。使用 `echo-agent plugin disable my-plugin` 禁用插件，使用 `echo-agent plugin enable my-plugin` 重新启用。
+
 ## 生命周期
+
+Runtime 关闭时会调用插件可选的 `deactivate(ctx)`，可在其中释放插件持有的资源。
 
 ```mermaid
 flowchart TD

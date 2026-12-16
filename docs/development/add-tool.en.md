@@ -36,7 +36,7 @@ class Tool(ABC):
     max_retries: int = 0              # Automatic retry count
     stream_capable: bool = False      # Whether streaming output is supported
     capabilities: tuple[str, ...] = () # Capability tags
-    risk_level: str = "write"         # Risk level: read / write / exec
+    risk_level: str = "write"         # Risk level: read_only / write / exec / dangerous
 
     @abstractmethod
     async def execute(self, params: dict[str, Any], ctx: ToolExecutionContext | None = None) -> ToolResult:
@@ -192,6 +192,7 @@ Only `timeout`/`dependency`/`internal` are infrastructure failures that trigger 
 | `read_only` | Read-only, no side effects | Usually auto-approved |
 | `write` | Has side effects (write files, send messages) | May require approval per security policy |
 | `exec` | Executes external commands/code | Usually requires human approval |
+| `dangerous` | Creates persistent privileged state | Denied for unattended work. Interactive calls follow policy and matching grants. |
 
 ## Step 4: Write Tests
 

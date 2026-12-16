@@ -1,6 +1,6 @@
 # Context compression and output preservation
 
-**Scope: standalone Runtime.** Model windows are finite while history and tool output grow. Compression reduces active history, Spill preserves oversized outputs, and consolidation retains reusable facts.
+Runtime compresses conversation history and stores large tool outputs separately to keep requests within the model’s context window. Long-term memory retains facts for later tasks.
 
 ## Separate responsibilities
 

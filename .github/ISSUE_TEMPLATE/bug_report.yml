@@ -5,15 +5,27 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢报告问题！请尽量提供完整信息以帮助快速定位。
-        Thanks for reporting! Please provide as much detail as possible.
+        请移除密钥和个人信息。安全漏洞请按 [安全政策](https://github.com/fuyuxiang/echo-agent/blob/master/SECURITY.md) 私密报告。
+        Remove credentials and personal data. Report vulnerabilities privately through the [security policy](https://github.com/fuyuxiang/echo-agent/blob/master/SECURITY.md).
+
+  - type: dropdown
+    id: product
+    attributes:
+      label: 组件 / Component
+      options:
+        - Desktop
+        - Runtime
+        - Dashboard
+        - 文档 / Documentation
+        - 其他 / Other
+    validations:
+      required: true
 
   - type: input
     id: version
     attributes:
       label: Echo Agent 版本 / Version
-      description: "运行 `echo-agent --version`"
-      placeholder: "0.3.8"
+      description: "Desktop 应用版本 / App version, Runtime `echo-agent --version`, 或文档地址 / or documentation URL"
     validations:
       required: true
 
@@ -26,22 +38,21 @@ body:
         - macOS
         - Windows (WSL2)
         - Windows (native)
+        - 其他或不适用 / Other or not applicable
     validations:
       required: true
 
   - type: input
     id: python
     attributes:
-      label: Python 版本 / Python Version
+      label: Python 版本（Runtime）/ Python version (Runtime only)
       placeholder: "3.11.9"
-    validations:
-      required: true
 
   - type: textarea
     id: description
     attributes:
       label: 问题描述 / Description
-      description: 清晰描述遇到的问题
+      description: 请说明受影响的功能 / Describe the affected feature and problem
     validations:
       required: true
 
@@ -49,7 +60,7 @@ body:
     id: reproduce
     attributes:
       label: 复现步骤 / Steps to Reproduce
-      description: 能稳定复现的最小步骤
+      description: 能稳定复现的最小步骤 / Give the shortest steps that reproduce the problem
       value: |
         1.
         2.
@@ -75,12 +86,12 @@ body:
     id: logs
     attributes:
       label: 日志或错误信息 / Logs or Error Messages
-      description: 请移除其中的 API Key 和个人信息
+      description: 请移除密钥、令牌和个人信息 / Remove keys, tokens and personal details
       render: text
 
   - type: textarea
     id: config
     attributes:
       label: 相关配置 / Relevant Configuration
-      description: 脱敏后的 YAML 配置片段
-      render: yaml
+      description: 请移除密钥和个人信息 / Remove credentials and personal data
+      render: text

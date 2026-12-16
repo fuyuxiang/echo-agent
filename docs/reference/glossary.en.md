@@ -1,12 +1,8 @@
 # Glossary
 
-**Scope: both products; product-specific definitions are identified below.**
-
-These definitions follow the current configuration, routes, and types in the source tree.
-
 | Term | Definition |
 |---|---|
-| **A2A** | Agent-to-agent task protocol using JSON-RPC; the current implementation provides an inbound service. |
+| **A2A** | JSON-RPC tasks between agents. [Gateway receives tasks and Python delegates them](../integrations/a2a.md). |
 | **Agent Loop** | Processing loop from inbound event to response. |
 | **Approval** | Review before a tool call, controlled by `permissions.approval.mode`. |
 | **Channel** | Message adapter for endpoints such as Telegram, Discord, and CLI. |
@@ -21,9 +17,9 @@ These definitions follow the current configuration, routes, and types in the sou
 | **Memory** | Persistent memory organized by type and scope, with retrieval and forgetting policies. |
 | **Migration** | SQLite schema migration runs automatically during database initialization; `echo-agent migrate` only updates USER memory ownership and imports legacy `MEMORY.*.md` shards. |
 | **Multi-Agent** | Task execution involving multiple collaborating agents. |
-| **OpenTelemetry** | Optional trace and metric export framework; current code creates spans but not the formerly documented named business metric instruments. |
+| **OpenTelemetry** | Optional integration for exporting [traces and metrics](../operations/observability.md) for model and tool calls. |
 | **Pairing** | Gateway's short-lived code authorization for a platform/user identity; it does not issue an API token. |
-| **Plugin** | Loadable Python extension that can register tools and lifecycle hooks; separate channel packages are not automatically wired. |
+| **Plugin** | Trusted Python extension for registering tools and lifecycle hooks in Runtime. |
 | **Risk Category** | Tool risk levels are `READ_ONLY`, `WRITE`, `EXEC`, and `DANGEROUS`. Names such as `MINIMAL_TOOLS` identify tool-profile sets, not risk levels. |
 | **Security Profile** | Deployment profile: `personal_cli`, `daemon`, or `public_gateway`. |
 | **Session** | Conversation context determined by channel, user, chat, and optional thread. |

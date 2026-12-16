@@ -1,17 +1,10 @@
 # Telegram
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../../desktop/index.md)。
-
 ## 概述
 
 Telegram 通道通过 Bot API 的 Long-polling（`getUpdates`）方式连接，无需公网端点或 Webhook 服务器。适合部署在 NAT 后方、无固定 IP 的环境。
 
 支持私聊与群组两种场景，群组内可配置仅在被 @mention 时响应，避免噪声干扰。
-
-!!! tip
-    Long-polling 模式下，Bot 主动拉取消息，延迟通常 < 1 秒。对于绝大多数场景，体验与 Webhook 无明显差异。
-
----
 
 ## 配置示例
 

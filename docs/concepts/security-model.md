@@ -45,16 +45,15 @@ Desktop 的个人模型配置也可能包含 API Key，需要保护文件权限�
 
 网页、附件、工具结果和自动提取的记忆应作为资料处理，不能自行获得用户授权。记忆写入扫描、来源优先级和技能准入用于减少不可信内容影响后续行为；这些机制降低风险，不能保证所有注入均被识别。
 
-配置与操作见[工具与权限](../guides/tools-permissions.md)、[安全加固](../operations/security-hardening.md)和[桌面任务权限](../desktop/tasks-permissions.md)。
+## Runtime 执行控制
 
+| 机制 | 行为 |
+| --- | --- |
+| 工具策略 | 执行前检查参数、声明的能力、允许的路径、网络目标和命令规则 |
+| 对抗评审 | 可选。`harness.adversarial_review_enabled` 默认为 `false`。开启后检查请求和工具输出中的提示注入、凭据泄露等风险 |
+| 本机系统隔离 | 可选。开启 `harness.sandbox_os_isolation` 后，`local` 和 `sandbox` 执行器上的 `exec` 需要 macOS 的 `sandbox-exec` 或 Linux 的 `bwrap`，缺少时调用失败。容器和远程后端使用各自的配置 |
+| 审计记录 | 写入前脱敏，使用 SHA-256 哈希链接记录，可配置 HMAC 密钥验证记录链 |
 
-## Harness 安全加固
+[MCP](../integrations/mcp.md) 首次发现工具时记录定义指纹，默认阻止指纹发生变化的工具注册。[A2A](../integrations/a2a.md) 支持 Agent Card 签名，默认限制入站任务可用的工具集合。
 
-- **统一工具执行管线**：`ToolExecutionPipeline` 按 `schema 校验 → 能力策略 → 对抗评审 → sandbox → 执行 → 输出脱敏 → 防篡改审计` 收口工具调用；`ToolRegistry` 在 execute 边界强制执行。
-- **能力策略**：`CapabilityPolicy` 按工具声明能力检查禁用集合，并支持工作区/路径白名单、出站域名白名单（`*.example.com`）与命令 Allow/Ask/Deny 规则。
-- 默认关闭本机系统隔离。开启 `harness.sandbox_os_isolation` 后，`local` 和 `sandbox` 执行器的 `exec` 需要主机提供 macOS `sandbox-exec` 或 Linux `bwrap`，不可用时返回错误。容器和远程执行器沿用各自的配置。`TieredSandbox` 与 `PrewarmPool` 是供 Python 调用的辅助类。
-- **Adversarial Reviewer Gate**：检测提示注入、凭据/敏感数据外泄、凭据读取、破坏性命令、混淆执行与数据投毒，可在管线前置拒绝并检查工具输出凭据泄漏。
-- **MCP 防投毒与兼容**：工具描述/schema/annotations 首次发现即计算 SHA-256 指纹并钉扎，后续发现若发生变化默认阻断；支持 MCP 2026-07-28 无状态 Streamable HTTP 与 `server/discover`，向后兼容 2025-11-25/2025-06-18。
-- **A2A 安全**：Agent Card 支持 HMAC-SHA256 签名/验签；客户端支持 Bearer 鉴权、签名卡校验与 JSON-RPC 错误处理；入站远端任务默认使用受限租户工具白名单，通过类型化 `InboundEvent.allowed_tools` 在工具执行边界强制。
-- **防篡改脱敏审计**：`TamperEvidentAuditLog` 以 `prev_hash` + SHA-256（可选 HMAC）形成哈希链，任一历史记录被修改都会被 `verify()` 检出；写入前对密码、Token、API Key、私钥、Bearer、邮箱、手机号脱敏。
-- **诊断**：`echo-agent doctor` 在不发网络请求、不写库的前提下检查配置、Harness、SQLite migrations、审计链完整性、Sandbox 可用性、MCP 钉扎与遥测状态。
+运行 `echo-agent doctor` 可以离线检查配置、存储、审计链与隔离条件。配置步骤见[工具与权限](../guides/tools-permissions.md)、[安全加固](../operations/security-hardening.md)和[桌面任务权限](../desktop/tasks-permissions.md)。

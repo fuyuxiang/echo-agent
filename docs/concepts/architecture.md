@@ -1,6 +1,6 @@
 # 架构总览
 
-Echo Agent 包含桌面工作台与独立运行时。两者都以 Agent 循环连接模型、上下文和工具，但当前使用不同的执行引擎，分别管理配置与状态。本页从系统边界解释两端关系，再说明 Runtime 内部职责。
+Desktop 在桌面应用内执行任务，Runtime 在独立的 Python 进程中处理终端会话、通道消息和 API 请求。两端都通过 [Agent 循环](agent-loop.md)组织上下文、请求模型并调用工具。
 
 ## 系统上下文
 
@@ -17,7 +17,7 @@ Echo Agent 包含桌面工作台与独立运行时。两者都以 Agent 循环�
 | 扩展 | 内嵌工具与桌面 MCP、技能、插件 | 内置工具、MCP、技能、Python 插件 |
 | 状态 | 本机应用数据与工作目录 | 当前实例的工作区与存储 |
 
-两端没有默认的会话、记忆或配置同步链路。桌面端可以独立运行，不需要先启动 Python Gateway。通过 Gateway 开发自己的应用属于独立的服务集成方式。
+两端各自管理配置、会话和记忆。Desktop 可以单独运行。自己的应用需要调用 Runtime 时，通过 [Gateway](../integrations/gateway/index.md) 接入。
 
 ## Runtime 组件视图
 
@@ -78,14 +78,9 @@ sequenceDiagram
 
 Runtime 启动时依次准备配置、模型、存储、Agent、通道与可选服务；停止时协调取消、数据保存和资源释放。前台运行与 Gateway 服务复用这套生命周期。CLI/TUI 连接已有 Gateway，不再创建一套执行引擎。
 
-同一工作区通常只运行一个完整 Runtime，避免多个实例同时写入相同状态。扩容或服务不同信任主体时，先明确工作区、存储和凭据的边界。详见[运行方式](../operations/runtime-modes.md)与[安全模型](security-model.md)。
+每个工作区由一个完整 Runtime 写入。扩容或服务不同信任主体时，先明确工作区、存储和凭据的边界。详见[运行方式](../operations/runtime-modes.md)与[安全模型](security-model.md)。
 
-## 继续阅读
-
-[桌面端架构与数据流](desktop-architecture.md)解释宿主与本机能力的配合；[Agent 循环](agent-loop.md)说明推理如何转为行动；[事件与投递](events-delivery.md)区分执行完成与交付成功。
-
-
-## Harness Runtime 分层
+## Harness 如何记录和恢复任务
 
 Harness 在上下文装配、模型调用和工具执行时记录状态，并在下一次启动时检查尚未结束的运行。
 
@@ -99,8 +94,8 @@ flowchart TD
     C --> I[InferenceStage: LLM + Tool Loop]
     I --> P[ToolExecutionPipeline]
     P --> CAP[CapabilityPolicy: 路径/域名/命令策略]
-    P --> REV[AdversarialReviewer 对抗评审]
-    REG --> SB[exec: optional local OS isolation]
+    P -.-> REV[可选的对抗评审]
+    REG -.-> SB[exec 可选的本机系统隔离]
     P --> REG[ToolRegistry: IdempotencyGuard + RunBudget + CircuitBreaker]
     P --> AUD[TamperEvidentAuditLog 脱敏哈希链]
     I --> J[RunJournal: SQLite WAL Append-Only]
@@ -116,3 +111,7 @@ flowchart TD
 - `permissions.approval.wait_timeout_seconds` 控制本轮等待时间。`harness.approval_ttl_seconds` 控制审批有效期，0 表示不自动过期。通知发送失败时会结束该审批。
 - 预算中止和主动取消都有独立的结束状态。回放展示执行进度，预算快照只保存计数和停止原因。已有可续写草稿时可按报告提示回复“继续”。执行结果不明的写入需要先核对，由调用方明确授权重试一次。
 - `/context inspect` 展示本会话上次请求的估计值，重置后清空。计费以服务商记录为准。`echo-agent doctor` 在选定工作区离线检查配置和存储。
+
+## 继续阅读
+
+[桌面端架构与数据流](desktop-architecture.md)解释宿主与本机能力的配合；[Agent 循环](agent-loop.md)说明推理如何转为行动；[事件与投递](events-delivery.md)区分执行完成与交付成功。

@@ -1,18 +1,14 @@
 # CLI 命令参考
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
-
-本文档对应当前 `echo-agent` 参数解析器。最可靠的即时参考始终是
-`echo-agent --help` 和 `echo-agent <command> --help`。
+运行 `echo-agent --help` 查看 Runtime 命令列表，用 `echo-agent <command> --help` 查询已安装版本的参数。下文中 `[]` 表示可选项，`|` 分隔互斥选择，大写占位符需换成实际值。
 
 ## 全局用法
 
-```bash
+```text
 echo-agent [--version] [-c CONFIG] [-w WORKSPACE] <command> ...
 ```
 
 `-c/--config` 与 `-w/--workspace` 既可放在主命令前，也可放在支持它们的子命令后。
-项目没有全局 `--verbose`、`--quiet`，也没有隐式远程 CLI 连接。
 
 ## 命令总览
 
@@ -21,6 +17,7 @@ echo-agent [--version] [-c CONFIG] [-w WORKSPACE] <command> ...
 | `run` | 前台启动完整 Agent |
 | `setup` | 运行配置向导或单独配置一个区段 |
 | `status` | 查看配置与运行能力摘要 |
+| `doctor` | 离线检查工作区和 Runtime |
 | `cost` | 查看成本归因与趋势 |
 | `gateway` | 前台运行网关或管理后台服务 |
 | `cli` | 连接本机网关的交互终端 |
@@ -32,22 +29,21 @@ echo-agent [--version] [-c CONFIG] [-w WORKSPACE] <command> ...
 | `skill` | 审批暂存技能 |
 | `config` | 查看、解释、校验配置或生成文档 |
 | `checkpoint` | 查看和恢复文件检查点 |
-| `migrate` | 执行数据迁移 |
+| `migrate` | 迁移 USER 记忆归属或导入旧记忆文件 |
 | `deps` | 管理技能依赖 |
 | `service` | 已弃用的 `gateway` 兼容别名 |
 
 ## run
 
-```bash
+```text
 echo-agent run [-c CONFIG] [-w WORKSPACE] [--force]
 ```
 
-`--force` 会跳过同一 workspace 的单实例保护，可能造成重复回复和并发写库，只应在明确
-知道风险时使用。当前命令没有 `--dry-run`、`--no-gateway` 或 `--no-scheduler`。
+同一工作区运行一个完整 Runtime。`--force` 会跳过工作区锁，可能造成重复回复和并发写入。连接已有 Gateway 时使用 `echo-agent cli`。
 
 ## setup
 
-```bash
+```text
 echo-agent setup [SECTION] [-c CONFIG] [-w WORKSPACE]
                  [--lang en|zh|auto] [--flow quickstart|full] [--json]
 ```
@@ -56,32 +52,42 @@ echo-agent setup [SECTION] [-c CONFIG] [-w WORKSPACE]
 - `--flow` 跳过菜单直接执行快速或完整流程。
 - `--json` 仅用于 `doctor` 区段，输出无 ANSI 的机器可读结果。
 
+下列命令分别演示不同用法，按需选择一条运行。
+
 ```bash
 echo-agent setup
 echo-agent setup gateway --lang zh
+echo-agent setup --flow quickstart
 echo-agent setup doctor --json
 ```
 
 ## status
 
-```bash
+```text
 echo-agent status [-c CONFIG] [-w WORKSPACE] [--json]
 ```
 
-展示当前配置、网关与关键能力状态；`--json` 适合脚本和监控。当前没有 `--watch`。
+展示当前配置、网关与关键能力状态。脚本可读取 `--json` 输出。
+
+## doctor
+
+```text
+echo-agent doctor [-c CONFIG] [-w WORKSPACE] [--json]
+```
+
+离线检查选定工作区的存储、Harness、审计链和遥测等状态。检查安装向导中的配置项时，用 `echo-agent setup doctor`。
 
 ## cost
 
-```bash
+```text
 echo-agent cost [-c CONFIG] [-w WORKSPACE] [--days N] [--json]
 ```
 
-`--days` 默认 `7`。报告包含总成本、预算状态及模型/渠道归因；当前没有
-`--period`、`--by-model` 或 `--by-tool`。
+`--days` 默认 `7`。报告包含总成本、预算状态及模型和通道的费用明细。
 
 ## gateway
 
-```bash
+```text
 # 前台运行
 echo-agent gateway [-c CONFIG] [-w WORKSPACE] [--host HOST] [--port PORT]
 
@@ -98,7 +104,7 @@ echo-agent gateway install|uninstall|start|stop|restart|status|logs
 
 ## cli
 
-```bash
+```text
 echo-agent cli [--port PORT] [--token TOKEN] [--user USER]
                [-c CONFIG] [-w WORKSPACE] [--inline | --tui]
 ```
@@ -114,43 +120,43 @@ echo-agent cli [--port PORT] [--token TOKEN] [--user USER]
 
 ## dashboard
 
-```bash
+```text
 echo-agent dashboard build [--force]
 ```
 
-构建完整 SPA；已有产物有效时会复用，`--force` 强制重建。当前没有 `--output` 或
-`--dev` 参数。
+构建 Dashboard。已有有效产物时会复用，`--force` 强制重建。
 
 ## cron
 
-```bash
+```text
 echo-agent cron list [-c CONFIG] [-w WORKSPACE]
 echo-agent cron authorize JOB_ID [-y] [-c CONFIG] [-w WORKSPACE]
 echo-agent cron revoke JOB_ID [-y] [-c CONFIG] [-w WORKSPACE]
 ```
 
-`authorize` / `revoke` 直接修改 scheduler 持久化文件，要求常驻实例停止，否则内存中的
-旧状态可能覆盖离线修改。服务运行期间请改用 Dashboard 或对话命令。`-y/--yes` 跳过确认。
+`authorize` / `revoke` 直接修改 scheduler 持久化文件，要求常驻实例停止，否则内存中的旧状态可能覆盖离线修改。服务运行期间请改用 Dashboard 或对话命令。`-y/--yes` 跳过确认。
 
 ## eval
 
 ```bash
-echo-agent eval [-d DATASET] [-t TAG] [-p PARALLEL] [-o OUTPUT]
-                [-c CONFIG] [-w WORKSPACE]
+echo-agent eval --offline
+echo-agent eval --offline --benchmark-category compaction_boundary,memory_conflict
+echo-agent eval -d /path/to/cases.yaml -t smoke -p 3 -o results.json
 ```
 
-数据集通过 `-d/--dataset` 指定，不是位置参数；并发默认 `3`。
+- `--offline` 使用本地固定用例，无需模型密钥。`--benchmark-category` 接受逗号分隔的 `compaction_boundary`、`memory_conflict`、`poisoning_redteam` 和 `crash_injection`。
+- 数据集评测用 `-d/--dataset` 指定 YAML、JSON 文件或目录，缺省时使用 `evaluation.dataset_path`。`-t/--tag` 筛选用例，`-p/--parallel` 设置并发数（默认 3），`-o/--output` 指定输出路径。`-c` 和 `-w` 选择配置与工作区。详见[测试与评估](../development/testing-evaluation.md)。
 
 ## plugin
 
-```bash
+```text
 echo-agent plugin list|check [--json] [-c CONFIG] [-w WORKSPACE]
 echo-agent plugin info|enable|disable NAME [--json] [-c CONFIG] [-w WORKSPACE]
 ```
 
 ## evolution
 
-```bash
+```text
 echo-agent evolution status|run|list-candidates|show-candidate|promote|rollback|init-dataset
                      [TARGET] [--status STATUS] [-c CONFIG] [-w WORKSPACE]
 ```
@@ -159,49 +165,51 @@ echo-agent evolution status|run|list-candidates|show-candidate|promote|rollback|
 
 ## skill
 
-```bash
+```text
 echo-agent skill list-staged [-c CONFIG] [-w WORKSPACE]
 echo-agent skill approve CANDIDATE_ID [-c CONFIG] [-w WORKSPACE]
 echo-agent skill reject CANDIDATE_ID [--reason TEXT] [-c CONFIG] [-w WORKSPACE]
 ```
 
+`skill list-staged` 列出待审核候选，已安装技能可在 Dashboard 查看。
+
 ## config
 
-```bash
+```text
 echo-agent config dump [--format yaml|json] [-c CONFIG] [-w WORKSPACE]
 echo-agent config explain DOTTED_KEY [-c CONFIG] [-w WORKSPACE]
 echo-agent config validate [-c CONFIG] [-w WORKSPACE]
 echo-agent config gen-docs [-c CONFIG] [-w WORKSPACE]
 ```
 
-`dump` 默认 YAML。当前没有 `--show-source` 参数。
+`dump` 默认输出 YAML。用 `explain gateway.port` 检查端口配置来源。
 
 ## checkpoint
 
-```bash
+```text
 echo-agent checkpoint list [--json] [-c CONFIG] [-w WORKSPACE]
 echo-agent checkpoint show SHA [--json] [-c CONFIG] [-w WORKSPACE]
 echo-agent checkpoint restore SHA [-y] [--json] [-c CONFIG] [-w WORKSPACE]
 echo-agent checkpoint prune [--json] [-c CONFIG] [-w WORKSPACE]
 ```
 
-恢复操作会改写工作区文件；省略 `-y/--yes` 时需要确认。当前没有 `--older-than` 参数。
+检查点不包含数据库、会话、记忆和日志。恢复操作会改写工作区文件。省略 `-y/--yes` 时需要确认。
 
 ## migrate
 
-```bash
+```text
 echo-agent migrate run|rollback|status|memory-md
                    [--dry-run] [--adopt-empty] [-y]
                    [-c CONFIG] [-w WORKSPACE]
 ```
 
-`--adopt-empty` 仅影响 `run`：把空 scope 的 USER 记忆收编到 owner key。
+`migrate` 迁移 USER 记忆归属或导入旧版 `MEMORY.*.md` 文件，SQLite 表结构在初始化时自动迁移。详见[升级与数据迁移](../operations/upgrade-migrations.md)。`--adopt-empty` 仅影响 `run`：把空 scope 的 USER 记忆收编到 owner key。
 
 ## deps
 
 `deps` 的剩余参数会原样交给依赖管理器：
 
-```bash
+```text
 echo-agent deps status [--json] [-w WORKSPACE]
 echo-agent deps install FEATURE [-y] [--json] [-w WORKSPACE]
 echo-agent deps refresh [-w WORKSPACE]
@@ -211,12 +219,8 @@ echo-agent deps refresh [-w WORKSPACE]
 
 ## service（已弃用）
 
-`service install|uninstall|start|stop|restart|status|logs` 只为旧脚本保留，并映射到旧的
-Linux 系统级服务语义。新代码应使用 `echo-agent gateway <action>`；实际移除版本由命令行
-警告中的 `SERVICE_ALIAS_REMOVAL_VERSION` 决定，不在文档中硬编码。
+旧版 Linux 系统级服务脚本可使用 `service` 兼容命令。新脚本使用 `echo-agent gateway <action>`，弃用时间见已安装版本的命令行警告。
 
 ## 退出码
 
-命令成功返回 `0`，参数解析错误通常返回 `2`，其余失败由具体子命令返回非零值。
-不要依赖旧文档中未由实现统一保证的 `3/4/5/130` 固定映射；自动化脚本应同时读取
-stderr 或使用支持的 `--json` 输出。
+命令成功返回 `0`，参数解析错误通常返回 `2`，其他失败返回非零值。自动化脚本可以读取标准错误或命令提供的 `--json` 输出。

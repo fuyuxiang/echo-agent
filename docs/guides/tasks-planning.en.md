@@ -1,8 +1,6 @@
 # Tasks & Planning
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
-Echo Agent provides full task lifecycle management: from lightweight Todo lists to DAG-driven multi-step Workflows, to multi-agent delegation via the delegate tool. All tasks are unified on the Dashboard Kanban board with real-time monitoring and manual intervention support.
+Use `todo` to sketch a plan and `task` to track work on the Dashboard board. Use `workflow` for steps that depend on each other, or `delegate_task` to assign independent work to other agents.
 
 ---
 
@@ -10,7 +8,7 @@ Echo Agent provides full task lifecycle management: from lightweight Todo lists 
 
 | Concept | Tool | Purpose |
 |---------|------|---------|
-| **Todo** | `todo` | Lightweight task list, per-session storage, ideal for planning-phase brainstorming |
+| **Todo** | `todo` | Keep a checklist in the workspace |
 | **Task** | `task` | Persistent task records with full state machine, priority, and Kanban tracking |
 | **Workflow** | `workflow` | DAG-based multi-step orchestration with automatic dependency resolution |
 | **Delegate** | `delegate_task` | Multi-agent dispatch — the main Agent splits sub-tasks for parallel worker execution |
@@ -19,60 +17,23 @@ Echo Agent provides full task lifecycle management: from lightweight Todo lists 
 
 ## Task State Machine
 
-The core of Task management is a strict finite state machine. All transitions are validated.
+`task start` queues the task. The dispatcher starts execution. When the agent calls `task complete` on a running task, Runtime commits the result and `SUCCESS` in a single write. A task sent for manual review enters `REVIEW`. The reviewer can approve it or send it back to `QUEUED`.
 
 ### State Definitions
 
-| Status | Meaning | Terminal |
-|--------|---------|----------|
-| `PENDING` | Created, awaiting queue entry | |
-| `QUEUED` | Queued, awaiting execution | |
-| `RUNNING` | Currently executing | |
-| `BLOCKED` | Blocked by external dependency | |
-| `REVIEW` | Execution complete, awaiting review | |
-| `SUSPENDED` | Manually suspended | |
-| `SUCCESS` | Completed successfully | Yes |
-| `FAILED` | Execution failed | Yes |
-| `CANCELLED` | Cancelled | Yes |
+| State | Meaning | Allowed next states |
+| --- | --- | --- |
+| `PENDING` | Created | `QUEUED`, `CANCELLED` |
+| `QUEUED` | Waiting for a worker | `RUNNING`, `CANCELLED` |
+| `RUNNING` | In progress | `SUCCESS` (automatic completion), `REVIEW`, `BLOCKED`, `FAILED`, `SUSPENDED`, `CANCELLED` |
+| `BLOCKED` | Waiting for input or a dependency | `QUEUED`, `RUNNING`, `CANCELLED` |
+| `REVIEW` | Awaiting a decision | `SUCCESS`, `QUEUED`, `CANCELLED` |
+| `SUSPENDED` | Paused manually | `QUEUED`, `RUNNING`, `CANCELLED` |
+| `SUCCESS` | Completed | None |
+| `FAILED` | Attempt failed | `QUEUED` (retry only) |
+| `CANCELLED` | Cancelled | None |
 
-### State Transition Diagram
-
-```
-PENDING ──→ QUEUED ──→ RUNNING ──→ REVIEW ──→ SUCCESS
-  │            │          │  │  │               │
-  │            │          │  │  └→ SUSPENDED    │
-  │            │          │  └──→ BLOCKED       │
-  │            │          └────→ FAILED         │
-  │            │                    │           │
-  │            ←────────────────────┘ (retry)   │
-  │            ←────────────────────────────────┘ (reject → re-queue)
-  │            ←──── BLOCKED (unblock)
-  │            ←──── SUSPENDED (resume)
-  └──→ CANCELLED ← (reachable from any non-terminal state)
-```
-
-### Valid Transitions Table
-
-```python
-VALID_TASK_TRANSITIONS = {
-    PENDING:   {QUEUED, CANCELLED},
-    QUEUED:    {RUNNING, CANCELLED},
-    RUNNING:   {REVIEW, BLOCKED, FAILED, SUSPENDED, CANCELLED},
-    BLOCKED:   {QUEUED, RUNNING, CANCELLED},
-    REVIEW:    {SUCCESS, QUEUED, CANCELLED},
-    SUSPENDED: {QUEUED, RUNNING, CANCELLED},
-    FAILED:    {QUEUED},         # retry
-    SUCCESS:   {},               # terminal
-    CANCELLED: {},               # terminal
-}
-```
-
-!!! warning "State Transition Rules"
-    - Any transition not listed above raises a `ValueError` — TaskManager rejects the operation.
-    - When the Agent calls `task complete`, a single write commits the result and `SUCCESS` state. Manual board review still uses `REVIEW`.
-    - `FAILED → QUEUED` is the only retry path. Each retry increments `retry_count`; once `max_retries` is exceeded, retry is no longer allowed.
-
----
+`TaskManager` raises `ValueError` for invalid transitions. Each retry increments `retry_count`. Retries stop at `max_retries`.
 
 ## Task Lifecycle
 
@@ -82,7 +43,7 @@ VALID_TASK_TRANSITIONS = {
 {"tool": "task", "action": "create", "title": "Crawl documentation", "priority": 3}
 ```
 
-New tasks start in `PENDING` status with an auto-generated unique ID (format: `t_xxxxxxxxxxxx`).
+New tasks start in `PENDING`. Replace `t_abc123` below with the ID returned by `create`.
 
 ### Starting and Executing
 
@@ -94,8 +55,15 @@ Status flows through `PENDING → QUEUED → RUNNING`. The Agent performs actual
 
 ### Completing or Failing
 
+Record a successful result.
+
 ```json
 {"tool": "task", "action": "complete", "task_id": "t_abc123", "result": "Crawled 42 documents"}
+```
+
+If the task failed, record the error instead.
+
+```json
 {"tool": "task", "action": "fail", "task_id": "t_abc123", "error": "Target site returned 503"}
 ```
 
@@ -226,20 +194,49 @@ Pause prevents unclaimed and dependent steps from starting; already claimed step
 
 ## Todo Tool
 
-`todo` is a lightweight task list tool with data stored per-session in local JSON files. Ideal for the Agent to organize thoughts and break down steps during the planning phase.
+The default `todo` tool saves the checklist in `data/todos/todos.json` under the workspace. Sessions using the same workspace share this list.
 
 ### Operations
 
+Each example is a separate tool call. Replace `t_abc123` with an ID returned by `create` or `list`.
+
+**Create one item**
+
 ```json
 {"tool": "todo", "action": "create", "title": "Research competitor APIs"}
+```
+
+**Create several items**
+
+```json
 {"tool": "todo", "action": "create", "items": [
   {"title": "Step 1: Read configuration"},
   {"title": "Step 2: Validate parameters"},
   {"title": "Step 3: Execute migration"}
 ]}
+```
+
+**List items**
+
+```json
 {"tool": "todo", "action": "list"}
+```
+
+**Mark as in progress**
+
+```json
 {"tool": "todo", "action": "update", "task_id": "t_abc123", "status": "in_progress"}
+```
+
+**Mark as complete**
+
+```json
 {"tool": "todo", "action": "complete", "task_id": "t_abc123"}
+```
+
+**Delete an item**
+
+```json
 {"tool": "todo", "action": "delete", "task_id": "t_abc123"}
 ```
 
@@ -247,7 +244,7 @@ Pause prevents unclaimed and dependent steps from starting; already claimed step
 
 | Dimension | Todo | Task |
 |-----------|------|------|
-| Persistence | Local JSON, session-scoped | Database-persisted |
+| Persistence | JSON file in the workspace | Database-persisted |
 | State machine | `pending` / `in_progress` / `done` | 9-state strict state machine |
 | Kanban | Not shown on Kanban | Displayed on Dashboard Kanban |
 | Workflow | Not supported | Supported as workflow step |

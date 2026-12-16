@@ -1,16 +1,14 @@
-# CLI Channel
+# Terminal interaction
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../../desktop/index.md).
+| Goal | Command | Connection |
+| --- | --- | --- |
+| Start Runtime in a terminal | `echo-agent run` | Read terminal input in the current process |
+| Use an existing Gateway from another terminal | `echo-agent cli` | Connect to the local Gateway over WebSocket |
+| Use a full-screen terminal | `echo-agent cli --tui` | Connect to the same Gateway with the `tui` extra |
 
-The CLI channel provides terminal-based interaction with Echo Agent in foreground mode.
+## Local CLI channel
 
----
-
-## Overview
-
-The simplest interaction method. Automatically enabled in foreground mode (`echo-agent run`), no extra configuration needed.
-
-## Configuration
+Run `echo-agent run` in an interactive terminal and enter a task at the prompt. The CLI channel is enabled by default and streams text. Non-interactive standard input, such as a pipe or background service, disables this channel.
 
 ```yaml
 channels:
@@ -18,45 +16,8 @@ channels:
     enabled: true
 ```
 
-Enabled by default in foreground mode.
+## Connect to Gateway
 
-## Capabilities
+With Gateway running, activate the same virtual environment in another terminal and run `echo-agent cli`. Enter `/help` to list commands, `/reconnect` to reconnect, or `/quit` to exit the client. The default interface preserves terminal scrollback.
 
-| Capability | Supported |
-|-----------|-----------|
-| Edit messages | ❌ |
-| Reactions | ❌ |
-| File send | ❌ |
-| Realtime | ✅ |
-| Group chat | ❌ |
-
-## Usage
-
-```bash
-# Foreground mode
-echo-agent run
-
-# Or connect to running Gateway
-echo-agent cli
-```
-
-## Terminal Interaction Commands
-
-Local commands available in CLI:
-
-- `/help` — Show help
-- `/clear` — Clear screen
-- `/copy` — Copy last reply
-- `/details` — Show details
-- `/save` — Save conversation
-- `/theme` — Toggle theme
-- `/reconnect` — Reconnect after a dropped socket
-- `/status` — Query authoritative server-side turn state
-- `/quit` — Exit
-
-Server commands (when connected to Gateway):
-
-- `/approve` — Approve tool execution
-- `/deny` — Deny tool execution
-- `/approvals` — List pending approvals
-- `/clarify` — Reply to clarification request
+See [Runtime modes](../../operations/runtime-modes.md) for ports, tokens, and service options. See [terminal commands](../../reference/tui-commands.md) for session and approval actions.

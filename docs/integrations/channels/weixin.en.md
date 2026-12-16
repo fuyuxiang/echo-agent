@@ -1,7 +1,5 @@
 # WeChat Personal (iLink Bot)
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../../desktop/index.md).
-
 ## Overview
 
 The WeChat Personal channel integrates with individual WeChat accounts via the iLink Bot API. It uses HTTP long-polling to receive messages, requiring no public endpoint — ideal for deployments behind NAT or firewalls.
@@ -68,7 +66,7 @@ A first `prepare failed` response triggers a 15-minute cooldown. If the same con
 again, the result stays saved and waits for fresh inbound context. Other `-2` responses keep the
 15-minute, 1-hour and 3-hour backoff and a bounded daily retry budget. Recovery state survives
 restarts. Successful delivery or fresh inbound context resets the peer's refusal state.
-The current reply takes priority over background recovery. Only the latest saved result of each
+Runtime checks pending deliveries every 30 seconds. It uses the latest incoming `context_token` and limits retry attempts per 24 hours. The current reply takes priority over background recovery. Only the latest saved result of each
 recurring report job is eligible for automatic recovery. Earlier reports and reports already
 delivered through their backup channel remain available for download or manual recovery.
 Scheduled turns omit progress heartbeats to reserve proactive-send allowance.

@@ -1,7 +1,5 @@
 # 工具使用与权限控制
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
-
 Echo Agent 通过可扩展的工具体系为大模型赋予操作外部世界的能力。每个工具都有明确的风险等级和能力声明，运行时由审批网关（Approval Gate）决定是否放行。
 
 ---
@@ -92,10 +90,10 @@ Echo Agent 通过可扩展的工具体系为大模型赋予操作外部世界的
 
 | 等级 | 值 | 审批要求 | 说明 |
 |------|-------|----------|------|
-| 只读 | `read_only` | 无需审批 | 纯读取操作，无副作用 |
+| 只读 | `read_only` | 通常通过策略检查即可执行 | 读取数据，不修改内容 |
 | 写入 | `write` | 交互模式下按审批策略处理 | 有副作用；文件工具还受工作区路径策略约束 |
 | 执行 | `exec` | 需白名单或审批 | 进程/代码执行，可能产生任意副作用 |
-| 危险 | `dangerous` | 始终需要人工审批 | 创建持久性特权状态（定时任务/技能安装） |
+| 危险 | `dangerous` | 策略或已有授权未放行时需要人工审批 | 创建持久状态，例如定时任务或安装技能 |
 
 风险判定取两个来源中较严格的：
 
@@ -114,49 +112,14 @@ risk = max(static_risk, declared_risk, key=severity)
 
 ## 审批流程
 
-工具调用经过 `ApprovalGate.check()` 的多步决策：
+`ApprovalGate.check()` 根据调用参数、风险等级和执行环境逐次判定。
 
-`permissions.approval.auto_deny` 是优先拒绝规则：即使工具属于只读/写入等级、同时出现在 `auto_approve`、已有历史批准、来自 CLI/受信通道，或 `mode: off`，仍会拒绝。修改配置并重启 Runtime 后生效。
+1. **检查策略**。静态拒绝、缺少提升权限和 `permissions.approval.auto_deny` 可在审批前阻止调用。`auto_deny` 优先于历史授权、`auto_approve`、CLI 与通道信任以及 `mode: off`。
+2. **单独处理无人值守任务**。只读操作可以通过。逐任务授权可以覆盖 `WRITE` 和 `EXEC`。设置 `unattended_policy: allow_safe` 时，写入和此前已批准的执行模式也可通过。无人值守时拒绝 `DANGEROUS` 调用。
+3. **检查交互调用**。通过前序检查后，读取与写入通常可以执行。Runtime 检查 `auto_approve`，对非嵌套调用再检查 CLI 和通道设置。CLI 自动批准排除 `DANGEROUS`，可信通道规则适用于 `EXEC`。
+4. **处理仍需审批的调用**。Runtime 检查审批模式、是否需要提示，以及 `EXEC` 或 `DANGEROUS` 是否已有匹配授权。智能审批仅处理符合条件的 `EXEC` 调用。需要人工决定时，等待答复或超时。
 
-```
-┌─ Step 1: 静态安全守卫（GuardDecision）
-│   ├─ deny → 直接拒绝（不可逆的破坏性命令）
-│   └─ ask/allow → 继续
-│
-├─ Step 2: 提权检查
-│   └─ 安全策略要求提权但来源无权 → 拒绝
-│
-├─ Step 3: 风险分级
-│   └─ classify_risk(tool_name, args, declared_risk)
-│
-├─ Step 4: 无人值守判断
-│   ├─ unattended + READ_ONLY → 放行
-│   ├─ unattended + cron_authorized + WRITE/EXEC → 放行
-│   ├─ unattended + DANGEROUS → 拒绝
-│   └─ unattended + 其他 → 按 unattended_policy 决策
-│
-├─ Step 5: READ_ONLY / WRITE → 自动放行
-│
-├─ Step 6: auto_approve 白名单 → 放行
-│
-├─ Step 7: CLI 自动审批（交互式 + 非嵌套 + 非 DANGEROUS）
-│
-├─ Step 8: 受信通道（trusted_channels）
-│
-├─ Step 9: 持久审批记录（allowlist 匹配）
-│
-├─ Step 10: Smart Approval（LLM 预筛）
-│   ├─ approve → 放行
-│   ├─ deny → 拒绝
-│   ├─ escalate → 继续人工审批
-│   └─ unavailable → 拒绝并提示审批模型不可用
-│
-└─ Step 11: 人工审批流程
-    ├─ 嵌套调用 → 直接拒绝（worker 无法回答审批提示）
-    └─ 发送审批请求，等待人工决策
-```
-
----
+工作区、能力和执行检查仍然生效。保存配置并重启 Runtime 后应用变更。
 
 ## ToolExecutionContext
 

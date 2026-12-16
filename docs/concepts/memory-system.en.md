@@ -1,6 +1,6 @@
 # Memory system
 
-**Scope: primarily standalone Runtime.** Memory turns useful preferences and facts into retrievable context for future tasks. It is managed separately from full chat history, document knowledge, and current task progress.
+Runtime extracts useful preferences and facts from conversations and retrieves them for related tasks. Session history, indexed documents, and task progress have separate stores and purposes.
 
 ## Why use layers?
 

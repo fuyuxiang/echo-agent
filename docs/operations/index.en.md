@@ -1,12 +1,6 @@
 # Operations
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
-This section covers production deployment, daily operations, and troubleshooting for Echo Agent.
-
----
-
-## Sections
+Start with [Runtime modes](runtime-modes.md) to choose a foreground process or a managed service. Before allowing remote connections, review [Gateway authentication](../integrations/gateway/authentication.md). For desktop application data, see [Desktop troubleshooting](../desktop/operations.md).
 
 | Topic | Description |
 |-------|-------------|

@@ -1,6 +1,6 @@
 # Browser and computer automation
 
-**Scope: Desktop.** Browser Use operates a controlled browser through page structure. Computer Use operates desktop applications through native controls and screen input. File generation, coding, and discussion can use their dedicated tools directly.
+In Desktop, use Browser Use for websites and Computer Use for native applications. The built-in office tools can generate documents directly.
 
 ## Choose a capability
 
@@ -26,19 +26,21 @@ Describe the application, action, and result explicitly:
 
 Use Notepad on Windows. Explicit requests activate Computer Use; the tool menu is another entry point. Native macOS Accessibility or Windows UI Automation controls are preferred, with screen-coordinate fallback where available.
 
-| Platform | Conditions |
-| --- | --- |
-| macOS | Grant Accessibility and Screen Recording to the actual running application |
-| Windows | Screenshot and input checks pass; an interactive desktop is available |
-| Linux X11, underlying support | XTEST available; no official desktop release |
-| Wayland, underlying support | Global screenshot and input injection disabled |
+## Platform support
 
-Locked screens, security surfaces, and protected controls may require user intervention. Capability is detected on the device. Interface support does not establish that every application scenario has passed physical-device validation.
+| Platform | Distribution | What Computer Use needs |
+| --- | --- | --- |
+| macOS | Desktop installer | Grant Accessibility and Screen Recording to the running app |
+| Windows x64 | Desktop installer | An interactive desktop and successful screen capture and input checks |
+| Linux X11 | Backend only | XTEST for simulated input |
+| Wayland | Backend only | Global screen capture and input injection are disabled |
+
+Desktop checks your device when the task runs. Take over at a lock screen, security prompt, or protected control, then resume the task.
 
 ## Execution and control
 
 An explicitly authorized computer task runs continuously without step-by-step confirmation. Use “pause” or `/pause` and “continue saving” or `/resume`. Pausing, stopping, changing modes, and restarting revoke previous execution authorization. Restarted tasks require explicit resumption.
 
-Task scope is execution context, not an OS filesystem sandbox. Verify the target window and final file or page state. Clicking Save is not sufficient verification.
+Computer Use operates with your system permissions. The task description sets the goal but provides no filesystem isolation. Check the target window before starting, then open the saved file or verify the page state.
 
 Page text, native-control contents, and screenshots may be sent to the selected model. See [Data management](operations.md).

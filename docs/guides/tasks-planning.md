@@ -1,8 +1,6 @@
 # 任务与规划
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
-
-Echo Agent 提供完整的任务生命周期管理：从轻量的 Todo 清单到 DAG 驱动的多步 Workflow，再到多 Agent 协同的 delegate 分派。所有任务统一呈现在 Dashboard Kanban 看板上，支持实时监控和手动干预。
+用 `todo` 列出计划，用 `task` 在 Dashboard 看板上跟踪执行进度。步骤间有依赖时，用 `workflow` 编排执行顺序。可并行处理的工作，可以用 `delegate_task` 分派给其他智能体。
 
 ---
 
@@ -10,7 +8,7 @@ Echo Agent 提供完整的任务生命周期管理：从轻量的 Todo 清单到
 
 | 概念 | 工具 | 用途 |
 |------|------|------|
-| **Todo** | `todo` | 轻量任务清单，per-session 存储，适合规划阶段的思路梳理 |
+| **Todo** | `todo` | 在工作区保存待办清单 |
 | **Task** | `task` | 持久化任务记录，具备完整状态机、优先级、看板追踪 |
 | **Workflow** | `workflow` | DAG 多步编排，自动解析依赖并按序调度 step 任务 |
 | **Delegate** | `delegate_task` | 多 Agent 分派，主 Agent 分拆子任务交给 worker 并行执行 |
@@ -19,60 +17,23 @@ Echo Agent 提供完整的任务生命周期管理：从轻量的 Todo 清单到
 
 ## 任务状态机
 
-Task 的核心是一个严格的有限状态机，所有状态转换必须经过校验。
+`task start` 将任务加入队列，由调度器启动执行。智能体对运行中的任务调用 `task complete` 时，Runtime 会一次写入结果和 `SUCCESS` 状态。需要人工审核的任务进入 `REVIEW`，审核人可以通过或退回队列。
 
 ### 状态定义
 
-| 状态 | 含义 | 终态 |
-|------|------|------|
-| `PENDING` | 已创建，等待入队 | |
-| `QUEUED` | 已入队，等待执行 | |
-| `RUNNING` | 正在执行 | |
-| `BLOCKED` | 被外部依赖阻塞 | |
-| `REVIEW` | 执行完毕，等待审核 | |
-| `SUSPENDED` | 手动挂起 | |
-| `SUCCESS` | 成功完成 | Yes |
-| `FAILED` | 执行失败 | Yes |
-| `CANCELLED` | 已取消 | Yes |
+| 状态 | 含义 | 允许转到的状态 |
+| --- | --- | --- |
+| `PENDING` | 已创建 | `QUEUED`、`CANCELLED` |
+| `QUEUED` | 已入队，等待执行 | `RUNNING`、`CANCELLED` |
+| `RUNNING` | 正在执行 | `SUCCESS`（自动完成）、`REVIEW`、`BLOCKED`、`FAILED`、`SUSPENDED`、`CANCELLED` |
+| `BLOCKED` | 等待用户回答或外部依赖 | `QUEUED`、`RUNNING`、`CANCELLED` |
+| `REVIEW` | 等待审核 | `SUCCESS`、`QUEUED`、`CANCELLED` |
+| `SUSPENDED` | 手动挂起 | `QUEUED`、`RUNNING`、`CANCELLED` |
+| `SUCCESS` | 成功完成 | 无 |
+| `FAILED` | 本次执行失败 | `QUEUED`（仅重试） |
+| `CANCELLED` | 已取消 | 无 |
 
-### 状态转换图
-
-```
-PENDING ──→ QUEUED ──→ RUNNING ──→ REVIEW ──→ SUCCESS
-  │            │          │  │  │               │
-  │            │          │  │  └→ SUSPENDED    │
-  │            │          │  └──→ BLOCKED       │
-  │            │          └────→ FAILED         │
-  │            │                    │           │
-  │            ←────────────────────┘ (retry)   │
-  │            ←────────────────────────────────┘ (reject → re-queue)
-  │            ←──── BLOCKED (unblock)
-  │            ←──── SUSPENDED (resume)
-  └──→ CANCELLED ← (可从任何非终态到达)
-```
-
-### 合法转换表
-
-```python
-VALID_TASK_TRANSITIONS = {
-    PENDING:   {QUEUED, CANCELLED},
-    QUEUED:    {RUNNING, CANCELLED},
-    RUNNING:   {REVIEW, BLOCKED, FAILED, SUSPENDED, CANCELLED},
-    BLOCKED:   {QUEUED, RUNNING, CANCELLED},
-    REVIEW:    {SUCCESS, QUEUED, CANCELLED},
-    SUSPENDED: {QUEUED, RUNNING, CANCELLED},
-    FAILED:    {QUEUED},         # retry
-    SUCCESS:   {},               # 终态
-    CANCELLED: {},               # 终态
-}
-```
-
-!!! warning "状态转换规则"
-    - 不在上表中的转换会抛出 `ValueError`，TaskManager 会拒绝该操作。
-    - Agent 调用 `task complete` 时，结果与 `SUCCESS` 在同一次写入提交。看板手动审核仍使用 `REVIEW`。
-    - `FAILED → QUEUED` 是唯一的重试路径，每次重试 `retry_count` 递增，超过 `max_retries` 后不再允许。
-
----
+`TaskManager` 会拒绝非法转换并抛出 `ValueError`。每次重试时 `retry_count` 加 1，达到 `max_retries` 后无法继续重试。
 
 ## 任务生命周期
 
@@ -82,7 +43,7 @@ VALID_TASK_TRANSITIONS = {
 {"tool": "task", "action": "create", "title": "爬取文档", "priority": 3}
 ```
 
-新任务初始状态为 `PENDING`，自动分配唯一 ID（格式 `t_xxxxxxxxxxxx`）。
+新任务的初始状态为 `PENDING`。请将下文的 `t_abc123` 替换为 `create` 返回的任务 ID。
 
 ### 启动与执行
 
@@ -94,8 +55,15 @@ VALID_TASK_TRANSITIONS = {
 
 ### 完成或失败
 
+执行成功时，记录结果。
+
 ```json
 {"tool": "task", "action": "complete", "task_id": "t_abc123", "result": "爬取了 42 篇文档"}
+```
+
+执行失败时，改用 `fail` 记录错误。
+
+```json
 {"tool": "task", "action": "fail", "task_id": "t_abc123", "error": "目标站点 503"}
 ```
 
@@ -226,20 +194,49 @@ Workflow 引擎**只做编排**——它解析依赖、创建步骤任务、推�
 
 ## Todo 工具
 
-`todo` 是轻量级的任务清单工具，数据按 session 存储在本地 JSON 文件中。适合 Agent 在规划阶段组织思路、拆解步骤。
+默认的 `todo` 工具将清单写入工作区下的 `data/todos/todos.json`。使用同一工作区的会话共享这份清单。
 
 ### 操作
 
+每个示例对应一次工具调用。请将 `t_abc123` 替换为 `create` 或 `list` 返回的待办 ID。
+
+**创建一条待办**
+
 ```json
 {"tool": "todo", "action": "create", "title": "调研竞品 API"}
+```
+
+**批量创建**
+
+```json
 {"tool": "todo", "action": "create", "items": [
   {"title": "第一步：读取配置"},
   {"title": "第二步：验证参数"},
   {"title": "第三步：执行迁移"}
 ]}
+```
+
+**查看清单**
+
+```json
 {"tool": "todo", "action": "list"}
+```
+
+**标记为进行中**
+
+```json
 {"tool": "todo", "action": "update", "task_id": "t_abc123", "status": "in_progress"}
+```
+
+**标记为已完成**
+
+```json
 {"tool": "todo", "action": "complete", "task_id": "t_abc123"}
+```
+
+**删除一条待办**
+
+```json
 {"tool": "todo", "action": "delete", "task_id": "t_abc123"}
 ```
 
@@ -247,7 +244,7 @@ Workflow 引擎**只做编排**——它解析依赖、创建步骤任务、推�
 
 | 维度 | Todo | Task |
 |------|------|------|
-| 持久化 | 本地 JSON，session 粒度 | 数据库持久化 |
+| 持久化 | 工作区中的 JSON 文件 | 数据库持久化 |
 | 状态机 | `pending` / `in_progress` / `done` | 9 状态严格状态机 |
 | 看板 | 不在 Kanban 上显示 | 展示在 Dashboard Kanban |
 | Workflow | 不支持 | 支持作为 workflow step |

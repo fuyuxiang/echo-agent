@@ -34,7 +34,7 @@ class Tool(ABC):
     max_retries: int = 0              # 自动重试次数
     stream_capable: bool = False      # 是否支持流式输出
     capabilities: tuple[str, ...] = () # 能力标签
-    risk_level: str = "write"         # 风险等级：read / write / exec
+    risk_level: str = "write"         # 风险等级：read_only / write / exec / dangerous
 
     @abstractmethod
     async def execute(self, params: dict[str, Any], ctx: ToolExecutionContext | None = None) -> ToolResult:
@@ -190,6 +190,7 @@ class ToolResult:
 | `read_only` | 只读，无副作用 | 通常自动通过 |
 | `write` | 有副作用（写文件、发消息） | 根据安全策略可能需要审批 |
 | `exec` | 执行外部命令/代码 | 通常需要人工审批 |
+| `dangerous` | 创建持久性特权状态 | 无人值守时拒绝。交互调用按策略和已有授权判定 |
 
 ## 步骤四：编写测试
 
@@ -299,7 +300,7 @@ parameters = {
 
 当 `harness.enabled` 和 `harness.tool_pipeline_enabled` 同时开启时，AgentLoop 会为 `ToolRegistry` 装配 `ToolExecutionPipeline`。自建注册表可用 `set_pipeline` 接入。
 
-1. 在工具类声明 `risk_level`、`capabilities`（或依赖 `security/capabilities.py` 映射）与 `effect`（`read/write/idempotent`）。
+1. 在工具类声明 `risk_level`、`capabilities`（或依赖 `security/capabilities.py` 映射）与 `effect`（`read`/`write`/`idempotent`）。
 2. 涉及文件路径的工具使用 `path`/`file_path` 等标准参数名，便于 `CapabilityPolicy` 的工作区白名单约束；网络工具使用 `url` 参数。
 3. 执行命令的工具使用 `command` 参数，便于命令 Allow/Ask/Deny 规则匹配。
 4. 默认开启输出脱敏和审计。可用 `output_sanitization_enabled` 和 `audit_chain_enabled` 分别配置。返回 `ToolResult` 时保持 `success/error/error_kind/metadata` 语义。

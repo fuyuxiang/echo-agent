@@ -1,7 +1,5 @@
 # 内置技能目录
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../../desktop/index.md)。
-
 Echo Agent 提供 35 个内置技能，分布在 10 个类别中。本文列出所有可用技能及其功能说明。
 
 ## 概览
@@ -30,7 +28,7 @@ Echo Agent 提供 35 个内置技能，分布在 10 个类别中。本文列出�
 | excel-author | 根据需求创建和编辑 Excel 表格，支持公式、图表和样式 | — |
 | image-gen | 通过 OpenAI、Stability AI 或 Pollinations 生成图片 | OpenAI 用 `OPENAI_API_KEY`；Stability 用 `STABILITY_API_KEY`；Pollinations 无需密钥 |
 | meme-gen | 用 Pillow 为模板或自选图片添加文字 | 无 API Key；需要 Pillow |
-| ppt-author | 创建演示文稿，自动排版、配图和动画 | — |
+| ppt-author | 使用 python-pptx 创建和编辑演示文稿。参阅[设计指南](https://github.com/fuyuxiang/echo-agent/blob/master/echo-agent-runtime/skills/creative/ppt-author/references/design-guide.md) | — |
 
 ---
 

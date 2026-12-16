@@ -1,249 +1,143 @@
 # 安全加固
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
+部署 Runtime 时，分别配置消息发送者身份、API 访问、工具权限和数据保护。以下示例从只监听本机的后台服务开始。
 
-生产环境部署前，请逐项完成以下安全清单。
+## 部署前检查
 
----
-
-## 安全清单总览
-
-| 类别 | 项目 | 优先级 |
-|------|------|--------|
-| 认证 | 启用 Token 认证 | P0 |
-| 认证 | 配置 admin_tokens | P0 |
-| 网络 | 确认绑定 localhost | P0 |
-| 网络 | 配置 allowed_origins | P1 |
-| 网络 | 配置 allowed_hosts | P1 |
-| 工具 | 设置 security.profile | P0 |
-| 工具 | 设置 tools.profile | P1 |
-| 文件 | 限制数据目录权限 | P1 |
-| 文件 | 保护配置文件 | P1 |
-| 运行时 | 限制工具风险等级 | P1 |
-
----
+| 检查项 | 验证方式 |
+| --- | --- |
+| 身份与令牌 | 核对允许的用户，用各自的令牌检查普通请求和管理操作 |
+| 网络 | 核对监听地址、代理、TLS、Host 和浏览器来源 |
+| 工具 | 确认生效的两个档位、拒绝列表和无人值守策略 |
+| 存储 | 限制工作区和密钥权限，验证备份能够恢复 |
+| 运维 | 检查就绪状态、审批记录、任务终态和投递回执 |
 
 ## 认证模式
 
-Gateway 提供三种认证模式，生产环境应选择 `allowlist` 或 `pairing`：
+`gateway.auth.mode` 控制平台和用户身份。已配置的 API 与管理令牌检查独立生效。
 
-### open 模式（仅限开发）
+| 模式 | 适用场景 | 行为 |
+| --- | --- | --- |
+| `open` | 隔离的本机开发环境 | 放开消息身份限制，保留已配置的令牌检查 |
+| `allowlist` | 已知用户 | 按 `allowed_users` 中的身份或支持的本机身份接入 |
+| `pairing` | 按需接入用户 | 用临时码绑定平台和用户，保留白名单作为后备 |
 
-```yaml
-gateway:
-  auth:
-    mode: open
-```
-
-!!! danger "禁止在生产环境使用 open 模式"
-    `open` 跳过平台/用户白名单与配对；独立的 API/admin token 检查仍生效。无令牌部署只适合受控本机，公网必须配置令牌、来源和工具策略。
-
-### allowlist 模式（推荐）
-
-预定义平台/用户白名单；API/admin token 是独立配置，消息入口还须匹配 allowed_users 或受支持的本机身份：
-
-```yaml
-gateway:
-  auth:
-    mode: allowlist
-    allowed_users: ["cli:local"]
-    api_tokens:
-      - "ea-user-a1b2c3d4e5f6"
-      - "ea-user-x7y8z9w0v1u2"
-    admin_tokens:
-      - "ea-admin-secret-token"
-    token_header: "X-Echo-Agent-Token"
-```
-
-- `api_tokens`：读取/聊天 Token；任务管理等写操作要求 admin
-- `admin_tokens`：管理员 Token，可访问配置修改、服务管理等管理接口
-- `token_header`：自定义请求头名称，默认 `X-Echo-Agent-Token`
-
-### pairing 模式
-
-适合动态设备接入场景。新客户端需通过配对码完成首次认证：
+### 配对
 
 ```yaml
 gateway:
   auth:
     mode: pairing
-    pairing_ttl_seconds: 300   # 配对码有效期
-    allowed_users:
-      - "alice"
-      - "bob"
-    admin_users:
-      - "alice"
+    pairing_ttl_seconds: 300
+    allowed_users: ["cli:local"]
 ```
 
-!!! tip "Token 生成建议"
-    使用足够长度的随机字符串作为 Token（建议 32 字符以上），避免使用可预测的值。可用 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 生成。
+示例配对码有效期为 300 秒。配对成功只绑定身份，不签发 API 令牌。连续五次失败的锁定针对配对验证。`admin_users` 也不能替代 HTTP 管理令牌。
 
----
+### 令牌
 
-## 网络绑定与保护
-
-### 绑定地址
-
-```yaml
-gateway:
-  host: 127.0.0.1    # 仅本地访问（默认）
-  port: 58123
-```
-
-如必须接受远程连接（如容器环境），使用防火墙限制来源：
+为 `api_tokens` 和 `admin_tokens` 分别生成随机值。默认请求头为 `X-Echo-Agent-Token`，可通过 `token_header` 修改。普通令牌用于读取与聊天，配置修改、服务管理等操作需要管理令牌。
 
 ```bash
-# iptables 示例：仅允许内网访问
-iptables -A INPUT -p tcp --dport 58123 -s 10.0.0.0/8 -j ACCEPT
-iptables -A INPUT -p tcp --dport 58123 -j DROP
+python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-### Origin 保护
+将令牌放在受保护的配置文件或服务环境中。下例展示环境变量的 JSON 列表格式，使用前替换占位符。避免把真实凭据写进命令历史、日志或版本库。
 
-防止跨站请求伪造（CSRF）：
+```bash
+export ECHO_AGENT_GATEWAY__AUTH__API_TOKENS='["replace-with-random-read-token"]'
+export ECHO_AGENT_GATEWAY__AUTH__ADMIN_TOKENS='["replace-with-random-admin-token"]'
+```
+
+## 监听地址与浏览器来源
+
+默认监听 `127.0.0.1:58123`。远程管理可用 SSH 转发。需要反向代理时，在入口终止 TLS，限制允许访问的来源，并在 `allowed_hosts` 填写浏览器实际使用的主机名。跨源前端还需配置 `allowed_origins`，包括协议和非默认端口。
 
 ```yaml
 gateway:
   auth:
-    allowed_origins:
-      - "http://localhost:3000"
-      - "https://echo-agent.internal.com"
-    allowed_hosts:
-      - "localhost"
-      - "echo-agent.internal.com"
+    allowed_hosts: ["localhost", "127.0.0.1", "agent.example.com"]
+    allowed_origins: ["https://dashboard.example.com"]
 ```
 
-Gateway 会拒绝 `Origin` 或 `Host` 头不在白名单中的请求。
+非回环监听需要配置 `api_tokens`。反向代理的回环地址无法证明最终用户身份。原生客户端未发送 Origin 和浏览器来源标记时，令牌与身份检查仍生效。详见 [Gateway 认证](../integrations/gateway/authentication.md)与[反向代理](../integrations/gateway/reverse-proxy.md)。
 
-!!! warning "空 Origin 请求"
-    某些非浏览器客户端（如 curl）不发送 Origin 头。无 Origin 且无浏览器来源标记的原生客户端不触发浏览器 CSRF 判定；令牌与消息身份检查仍独立生效。
+## 工具和审批策略
 
----
+### 运行形态
 
-## 安全配置文件
+`security.profile` 在工具选择的基础上按工具名和能力增加限制。
 
-Echo Agent 提供分级安全配置，通过 profile 快速应用预定义策略：
+| 值 | 用途 |
+| --- | --- |
+| `personal_cli` | 本机单人使用，默认值 |
+| `daemon` | 常驻后台服务，默认拒绝进程执行、技能脚本与 MCP 调用 |
+| `public_gateway` | 对外网关，额外限制文件写入、调度和工作流等能力 |
 
-### security.profile：运行形态
+### 工具范围
 
-`security.profile` 描述的是**部署形态**，而非"宽松到严格"的强度等级。合法取值只有三个：
+| `tools.profile` | 范围 |
+| --- | --- |
+| `minimal` | 基础查询与读取 |
+| `messaging` | 增加记忆和媒体生成 |
+| `coding` | 增加文件写入、编排和定时任务 |
+| `full` | 默认值，包含所有注册工具，仍受其他策略限制 |
 
-| 取值 | 含义 | 追加限制 |
-|------|------|----------|
-| `personal_cli` | 本机单人使用（默认） | 无 |
-| `daemon` | 长期后台运行 | 拒绝 5 个工具 + 5 类能力 |
-| `public_gateway` | 网关对外暴露 | 拒绝 12 个工具 + 9 类能力 |
-
-```yaml
-security:
-  profile: public_gateway    # 对外暴露时使用
-```
-
-!!! warning "不存在 relaxed / standard / strict"
-    这三个名字不是合法取值，填入会在启动时被配置校验拒绝。请按部署形态选择上表中的取值。
-
-### tools.profile：工具白名单
-
-控制 Agent 可调用的工具范围，四档累加，默认 `full`：
-
-| 档位 | 工具数 | 可用范围 |
-|------|--------|----------|
-| `minimal` | 19 | 只读问答 |
-| `messaging` | 23 | + 记忆与媒体生成 |
-| `coding` | 30 | + 文件写入、编排与定时任务 |
-| `full` | 全部 | 白名单为 `*`，放通所有工具（默认） |
-
-```yaml
-tools:
-  profile: coding    # 生产环境建议不超过 coding
-```
-
-!!! danger "默认档位是 full"
-    `full` 放通全部工具，包括 `exec`、`execute_code`、`process`、`skill_install`、`skill_manage`、`cronjob`、`skill_run` 等执行/持久权限工具。生产环境应显式降到 `coding` 或更低，并配合 `security.profile` 收紧。
-
-`coding` 包含 `cronjob`，仍受审批和逐任务无人值守授权约束；如需完全禁用定时工具，可配置 `tools.deny: [cronjob]`。
-
-两个字段是独立生效的：`tools.profile` 决定白名单，`security.profile` 在白名单之上追加拒绝。完整判定顺序见[安全档位矩阵](../reference/security-profile-matrix.md)。
-
----
-
-## 工具风险等级
-
-工具风险为 `READ_ONLY`、`WRITE`、`EXEC`、`DANGEROUS`。`MINIMAL_TOOLS` 等是工具档位集合，并非风险等级；消息、产物等操作也不能笼统称为只读。执行前仍需通过路径规则、守卫与审批，详见[工具与权限](../guides/tools-permissions.md)。
-
-可在配置中精细控制单个工具的启用/禁用：
+`tools.deny` 优先拒绝指定工具。非空的 `tools.allow` 替代档位列表，否则 `tools.also_allow` 可在档位上增补工具。例如以下配置关闭 `cronjob`。完整判定顺序见[安全档位矩阵](../reference/security-profile-matrix.md)。
 
 ```yaml
 tools:
   profile: coding
-  deny:                    # 显式禁用，优先于档位
-    - exec
-    - execute_code
-  also_allow:              # 在档位基础上额外放行
-    - web_search
+  deny: [cronjob, exec, execute_code]
+  also_allow: [web_search]
 ```
 
-配置中没有 `tools.disabled`。三个列表的关系是：`deny` 显式禁用，`also_allow` 在档位之上追加，`allow` 则完全覆盖档位、只放行列出的工具。
+### 风险与审批
 
----
+- `READ_ONLY`、`WRITE`、`EXEC` 和 `DANGEROUS` 表示工具风险。工具获准使用后，执行时仍要经过路径、守卫和审批检查。`auto_deny` 优先于历史批准、可信通道和 `mode: off`。
+- `coding` 包含 `cronjob`。启用定时任务时，逐项核对任务内容与投递目标后再授予无人值守权限。危险操作不能自行批准。保留可连接的终端客户端处理审批和追问。
+- 智能审批拒绝不可用、被截断或过滤的判断结果。详见[工具与权限](../guides/tools-permissions.md)。
 
-## 文件权限
+`sandbox` 后端复制工作目录，Python 插件在 Runtime 进程内运行。需要操作系统级隔离时，使用合适的容器或远程执行环境。工具网络策略只能限制相关能力，任意 Shell 或 SDK 流量需要部署环境另行管控。
 
-### 数据目录
+## 文件权限与恢复
+
+在 Linux 或 macOS 上，以下命令适用于当前用户拥有的工作区。按实际路径调整，确保服务账号仍可读取文件。
 
 ```bash
-# 限制数据目录仅当前用户可访问
-chmod 700 ~/.echo-agent
-chmod 600 ~/.echo-agent/config.yaml
-chmod 700 ~/.echo-agent/data
+chmod 700 ~/.echo-agent ~/.echo-agent/data
+chmod 600 ~/.echo-agent/echo-agent.yaml
+ls -ld ~/.echo-agent ~/.echo-agent/data ~/.echo-agent/echo-agent.yaml
 ```
 
-### 配置文件中的敏感信息
+CredentialManager 默认要求加密，密钥通过配置指定的环境变量提供，或保存在 `.credential_key`。备份需保留匹配的密钥。YAML 凭据不会自动加密，常规加载器也不展开 `${VAR}`。详见[环境变量](../reference/environment-variables.md)与[安全模型](../concepts/security-model.md)。
 
-配置文件可能包含 API Key 等敏感信息，确保权限正确：
+文件检查点只覆盖部分数据。为 SQLite 创建一致性备份，同时保存记忆、源文档、技能、配置和密钥。参阅[备份与恢复](backup-restore.md)。
 
-```bash
-# 检查权限
-ls -la ~/.echo-agent/config.yaml
-# -rw------- 1 user user ... config.yaml
+## 后台服务配置示例
 
-# 修复权限
-chmod 600 ~/.echo-agent/config.yaml
-```
-
-!!! tip "使用环境变量存储密钥"
-    将 API Key 通过环境变量 `ECHO_AGENT_*` 传入，而非写入配置文件，可降低密钥泄露风险。配合 systemd 的 `EnvironmentFile` 或 secret manager 使用效果更佳。
-
----
-
-## 生产环境配置模板
-
-综合以上加固项的推荐配置：
+将此片段合并到已有配置，并使用上面的令牌设置。按实际用户调整 `allowed_users`。
 
 ```yaml
-# ~/.echo-agent/config.yaml — 生产环境
 security:
-  profile: daemon          # 或 public_gateway（对外暴露时）
-
+  profile: daemon
 tools:
-  profile: coding          # 不使用默认的 full
-  deny:
-    - skill_install        # deny 是第一层判定，无法被绕过
-
+  profile: coding
+  restrict_to_workspace: true
 gateway:
   host: 127.0.0.1
   port: 58123
   auth:
     mode: allowlist
-    allowed_origins:
-      - "http://localhost:3000"
-    allowed_hosts:
-      - "localhost"
+    allowed_users: ["cli:local"]
+    allowed_hosts: ["localhost", "127.0.0.1"]
+permissions:
+  approval:
+    mode: manual
+    cli_auto_approve: false
+    unattended_policy: deny
 ```
 
-禁用工具用 `tools.deny`，配置中没有 `tools.disabled` 字段。
+## 上线后检查
 
-!!! warning "保护令牌与加密密钥"
-    YAML 不展开 `${VAR}`。列表/字典配置可用 JSON 环境变量覆盖，例如 `ECHO_AGENT_GATEWAY__AUTH__API_TOKENS='["replace-with-random-token"]'`；也可写入权限为 `0600` 的配置文件，禁止提交版本库。
-
-    CredentialManager 默认要求加密；密钥优先取环境变量，否则读/创建 `.credential_key`，备份必须保留对应密钥。YAML 中的密钥不会因此自动加密。详见[环境变量](../reference/environment-variables.md)与[安全模型](../concepts/security-model.md)。
+用 `echo-agent config validate` 校验配置，启动后检查就绪状态、认证与工具审计失败、任务终态及投递恢复记录。成本限制需要开启 `cost.enabled` 并设置非零预算。请求限流和资源告警按需在部署环境配置。

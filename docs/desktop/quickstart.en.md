@@ -1,56 +1,30 @@
 # Desktop quickstart
 
-**Goal: create a file in a chosen directory, open it, and verify the result.** This first task uses Markdown for easy inspection.
+Turn meeting notes into a Markdown action list you can open and edit in your working folder.
 
-## 1. Prepare a working directory
+## 1. Choose a model and folder
 
-Install and launch the application. Create an empty practice folder, select it on the home screen, choose an available model, and select **Request approval**. The directory identifies the files relevant to this task.
+[Install Desktop](installation.md). Under **Settings → Models**, add and test a connection or use a model from your organization. On the home screen, choose an empty folder, select a model, and set permissions to **Request approval**.
 
-## 2. Submit a precise request
+## 2. Create the list
 
-> Create “getting-started.md” in the current working directory with three sections: goal, steps, and acceptance criteria. Create only this file. Report its saved location and read it back to verify its contents.
+Send this request in the task composer.
 
-The request defines scope, output, and verification.
+> Meeting notes: Lin will summarize feedback by Wednesday. Jo will submit the proposal by Friday. Create a table with owner, task, and due date. Save it as actions.md. Create only this file.
 
-## 3. Inspect progress and approvals
+Follow tool activity and file changes in the conversation. When asked to approve a write, check that it targets `actions.md` in the folder you selected, then approve.
 
-Review the plan, tool activity, and file changes. For approvals, check the operation, directory, and purpose. If you decline, explain an alternative such as a different output location.
+## 3. Open the file and edit one row
 
-Add requirements in the same conversation, for example: “Include the saved location in the acceptance criteria.” Wait for feedback to avoid duplicate submissions.
+Open `actions.md` and check the table.
 
-## 4. Verify the result
+| Owner | Task | Due date |
+| --- | --- | --- |
+| Lin | Summarize feedback | Wednesday |
+| Jo | Submit the proposal | Friday |
 
-- The chosen directory contains “getting-started.md”.
-- The file opens with all three sections.
-- No unrelated files were changed.
-- The response describes execution and verification.
-
-A completion message alone does not establish a correct save. Inspect the Diff and tests for code, open final office documents, and check page state after web submissions.
-
-## Task flowchart
-
-```mermaid
-flowchart TD
-    S([Start]) --> A[Choose directory, model, and permissions]
-    A --> B[Send goal and acceptance criteria]
-    B --> C[Inspect execution activity]
-    C --> D{Approval required?}
-    D -->|Yes| E{User approves?}
-    E -->|Yes| F[Execute tool and return result]
-    E -->|No| G[Explain limit or revise approach]
-    D -->|No| F
-    G --> C
-    F --> H{Task complete?}
-    H -->|No| C
-    H -->|Yes| I[Check file and verification results]
-    I --> J{Criteria satisfied?}
-    J -->|No| K[Refine the request in this conversation]
-    K --> C
-    J -->|Yes| T([End])
-```
-
-Legend: rounded endpoints mark start and end, rectangles mark processing, diamonds mark decisions, and branches name outcomes.
+In the same conversation, send “Change Jo’s deadline to Thursday. Keep everything else the same.” Review the diff and reopen the file to confirm that only one date changed.
 
 ## Next steps
 
-Read [Tasks and permissions](tasks-permissions.md), then explore [Code tasks and file changes](coding.md), [Office documents](knowledge-memory.md), or [Computer automation](automation.md).
+Explore [permission modes](tasks-permissions.md), [create Office documents](knowledge-memory.md), [edit code](coding.md), or [work with a browser](automation.md). If the file is missing, see [Desktop troubleshooting](operations.md).

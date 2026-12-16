@@ -1,24 +1,32 @@
-# Documentation contribution
+# Contributing to the documentation
 
 The site uses MkDocs Material, bilingual Markdown, and SVG / Mermaid diagrams. Chinese is the default language. English pages cover the same topics and feature boundaries.
 
-## Content responsibilities
+## Choose the right page
 
-| Type | Include | Avoid |
+| Reader’s question | Where to answer | What to include |
 | --- | --- | --- |
-| Quickstart | Prerequisites, shortest working steps, success criteria | Unverified timing promises or hidden requirements |
-| Guide | Goals, operations, results, next steps | Feature lists without instructions |
-| Concept | Design purpose, responsibilities, interaction, data, limits | Source snippets, class-field inventories, source paths |
-| Reference | Exact commands, fields, APIs, defaults | Hand-maintained copies of generated data |
-| Development | Engineering locations, extension, build, verification | Implementation details in ordinary user flows |
+| Is this project useful to me? | Repository README | One concrete use case, a choice of Desktop or Runtime, and a working example |
+| How do I try the Python package? | Runtime README | The PyPI install, expected result, and links to source builds and deployment. Use absolute links because PyPI renders this file |
+| How do I start? | Quickstart | Requirements, one working path, a copyable prompt, and an observable result |
+| How do I complete a task? | Guide | Inputs, steps, output, how to check it, and a short recovery path |
+| How does it work? | Concept | Responsibilities, data flow, and design trade-offs |
+| Which values are supported? | Reference or integration | Interface, versions, defaults, and platform support |
+| What if a step fails? | Operations | Symptom, diagnosis, recovery, and a verification step |
 
-State product scope. Verify Desktop TOML and the embedded Rust engine separately from standalone Runtime YAML and Python. Similar names do not establish shared implementation. A helper module does not prove a capability is available in user workflows.
+## Write for the next action
+
+- Identify the product in the title, navigation, or opening sentence. Link across products where a reader actually needs to choose.
+- Name the interface that exposes the feature. For example, “Gateway receives text tasks. Python applications delegate through `A2AClient`.” Put transport details in the [A2A guide](../integrations/a2a.md).
+- Keep requirements that affect success, cost, privacy, or data loss next to the relevant step. Explain modes and default values next to their configuration examples. Put alternate startup paths in [Runtime modes](../operations/runtime-modes.md).
+- Give a concrete recovery action. For a file access error, tell the reader how to check the workspace and allowed directories. For an upload, explain how to confirm delivery.
+- Keep the two languages aligned on examples, prerequisites, defaults, and expected results. Link to one canonical procedure instead of repeating it on each landing page.
+
+When reviewing a translation, compare command options, configuration keys, code examples, recovery steps and internal links. Run each example from its documented working directory. For release notes, keep the same versions, dates and compatibility notices in `echo-agent-runtime/CHANGELOG.md` and `echo-agent-runtime/CHANGELOG.en.md`.
 
 ## Verify facts
 
-Check requirements against dependency declarations and release scripts; commands against parsers; examples against schemas and loading rules; permissions against execution paths; UI terms against current components. State disabled defaults, remote dependencies, inbound-only support, and manual rollback near the relevant claim.
-
-Use service-provided model IDs rather than static recommendations. Generate field references and keep guide examples focused. Distinguish execution state, operation success, and delivery; model text is not execution evidence.
+Check installation against package metadata and build scripts, CLI flags against the parser, and defaults against both the schema and packaged overrides. Verify UI names where the operation runs. Desktop uses TOML and an embedded Rust engine. Runtime uses YAML and Python. Check each interface independently.
 
 ## Diagram conventions
 
@@ -40,26 +48,25 @@ SVG uses readable text, arrows, and vector shapes. Mermaid uses the relevant dia
 From the repository root:
 
 ```bash
-pip install -e "./echo-agent-runtime[docs]"
+python -m pip install -e "./echo-agent-runtime[docs,dev]"
 python -m echo_agent.config.docgen --output-dir docs/reference --lang both
-python3 scripts/generate-readme-diagrams.py
 mkdocs serve
 ```
 
-Open <http://127.0.0.1:8000/>. Generate configuration references before preview and strict builds; do not edit generated references manually.
+Open the local URL printed by `mkdocs serve`. Generate configuration references before preview and strict builds; do not edit generated references manually.
 
 ## Verify before submitting
 
 ```bash
-python3 scripts/generate-readme-diagrams.py --check
+python scripts/generate-readme-diagrams.py --check
 python -m pytest scripts/tests/test_docs_structure.py echo-agent-runtime/tests/test_docs_consistency.py
 mkdocs build --strict
 ```
 
-Check built internal links and inspect bilingual landing, onboarding, and diagram pages in a browser. The documentation workflow checks links after building and deploys Pages after a push to the primary branch. A successful local build does not establish a live update.
+Check built internal links and inspect bilingual landing, onboarding, and diagram pages in a browser. The documentation workflow checks links after building and deploys Pages after a push to the primary branch.
 
 ## Files and generated artifacts
 
 Chinese pages use `docs/section/page.md`; English uses `page.en.md`. Maintain navigation in `mkdocs.yml`, preserve stable routes, and link new content from relevant entry pages.
 
-Configuration references and examples under `docs/assets/generated/` are generated. Architecture, flowchart, and DFD SVGs under `docs/assets/readme/` are maintained by `scripts/generate-readme-diagrams.py`. Update diagram sources and explanations when relations change.
+The generator maintains `docs/reference/configuration.md`, its English counterpart and examples under `docs/assets/generated/`. Architecture, flowchart, and DFD SVGs under `docs/assets/readme/` are maintained by `scripts/generate-readme-diagrams.py`. Update diagram sources and explanations when relations change.

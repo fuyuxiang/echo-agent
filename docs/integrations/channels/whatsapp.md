@@ -1,14 +1,6 @@
 # WhatsApp
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../../desktop/index.md)。
-
-通过 WhatsApp Business API 接入 Echo Agent。
-
----
-
-## 概述
-
-WhatsApp 通道使用 Meta 的 WhatsApp Business API (Cloud API)，通过 Webhook 接收消息。
+Runtime 通过 Webhook 接收 WhatsApp Business Cloud API 的消息。
 
 ## 配置
 

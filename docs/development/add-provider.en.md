@@ -1,6 +1,17 @@
 # Adding a Provider
 
-This guide explains how to integrate a new LLM service provider (e.g., Mistral, Cohere, local models) into Echo Agent.
+For an OpenAI-compatible endpoint, install `echo-agent[openai]` and configure a provider in your [Runtime configuration](../reference/configuration-guide.md). Runtime uses the OpenAI adapter for names outside `_PROVIDER_MAP`. Set `api_base` and supply a model in `models.defaultModel` or in the provider’s `models` list. Replace the address and model below, then set `MY_SERVICE_KEY` in the environment.
+
+```yaml
+models:
+  providers:
+    - name: my-service
+      api_base: https://api.example.com/v1
+      api_key_env: MY_SERVICE_KEY
+      models: ["my-model-v1"]
+```
+
+For a different authentication flow, message format or tool protocol, follow the steps below from `echo-agent-runtime/`. The example uses a mock Mistral client to test the adapter offline. Check the SDK version and response types before connecting a real service.
 
 ## Architecture Overview
 
@@ -24,6 +35,7 @@ Create a new file under `echo_agent/models/providers/`, e.g., `mistral_provider.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from loguru import logger
@@ -31,10 +43,7 @@ from loguru import logger
 from echo_agent.models.provider import (
     LLMProvider,
     LLMResponse,
-    StreamDeltaCallback,
-    StreamReasoningCallback,
     ToolCallRequest,
-    _invoke_stream_callback,
 )
 
 
@@ -72,41 +81,26 @@ class MistralProvider(LLMProvider):
 
         try:
             resp = await self._client.chat.complete_async(**params)
+            return self._parse_response(resp)
         except Exception as e:
-            logger.error("Mistral API error: {}", e)
-            return LLMResponse(content=f"Error: {e}", finish_reason="error")
-
-        return self._parse_response(resp)
+            logger.error("Mistral request failed: {}", type(e).__name__)
+            return LLMResponse(content=f"Request failed: {type(e).__name__}", finish_reason="error")
 
     def get_default_model(self) -> str:
         return self._default_model
-
-    async def chat_stream(
-        self,
-        messages: list[dict[str, Any]],
-        tools: list[dict[str, Any]] | None = None,
-        model: str | None = None,
-        tool_choice: str | dict | None = None,
-        on_delta: StreamDeltaCallback | None = None,
-        on_reasoning: StreamReasoningCallback | None = None,
-        **kwargs: Any,
-    ) -> LLMResponse:
-        """Streaming chat completion."""
-        # Implement streaming response...
-        pass
 
     def _parse_response(self, resp: Any) -> LLMResponse:
         """Convert SDK response to unified LLMResponse."""
         choice = resp.choices[0]
         tool_calls = []
-        if choice.message.tool_calls:
-            for tc in choice.message.tool_calls:
-                tool_calls.append(ToolCallRequest(
-                    id=tc.id,
-                    name=tc.function.name,
-                    arguments=tc.function.arguments if isinstance(tc.function.arguments, dict)
-                              else {},
-                ))
+        for tc in choice.message.tool_calls or []:
+            args = tc.function.arguments
+            if isinstance(args, str):
+                args = json.loads(args)
+            if not isinstance(args, dict):
+                raise ValueError("Expected a JSON object for tool arguments")
+            tool_calls.append(ToolCallRequest(id=tc.id, name=tc.function.name, arguments=args))
+
         return LLMResponse(
             content=choice.message.content or "",
             tool_calls=tool_calls,
@@ -117,45 +111,22 @@ class MistralProvider(LLMProvider):
             },
             model=resp.model or self._default_model,
         )
-
-    async def embed(self, text: str, model: str | None = None) -> list[float] | None:
-        """Optional: implement embedding interface."""
-        return None
 ```
 
 ## Step 2: Register in the Provider Map
 
-Edit `echo_agent/models/providers/__init__.py` and add the mapping to `_PROVIDER_MAP`:
+Add both entries after the existing dictionaries in `echo_agent/models/providers/__init__.py`. The first maps the provider name to the class. The second enables credential lookup by environment variable.
 
 ```python
-_PROVIDER_MAP: dict[str, str] = {
-    "openai": "echo_agent.models.providers.openai_provider.OpenAIProvider",
-    "anthropic": "echo_agent.models.providers.anthropic_provider.AnthropicProvider",
-    "bedrock": "echo_agent.models.providers.bedrock_provider.BedrockProvider",
-    "aws": "echo_agent.models.providers.bedrock_provider.BedrockProvider",
-    "gemini": "echo_agent.models.providers.gemini_provider.GeminiProvider",
-    "google": "echo_agent.models.providers.gemini_provider.GeminiProvider",
-    "openrouter": "echo_agent.models.providers.openrouter_provider.OpenRouterProvider",
-    # ← Add here
-    "mistral": "echo_agent.models.providers.mistral_provider.MistralProvider",
-}
-```
-
-If the provider uses an environment variable for API key discovery, also add to `_API_KEY_ENV`:
-
-```python
-_API_KEY_ENV: dict[str, tuple[str, ...]] = {
-    ...
-    "mistral": ("MISTRAL_API_KEY",),
-}
+_PROVIDER_MAP["mistral"] = "echo_agent.models.providers.mistral_provider.MistralProvider"
+_API_KEY_ENV["mistral"] = ("MISTRAL_API_KEY",)
 ```
 
 ## Step 3: Add Optional Dependency
 
-Declare in `pyproject.toml`:
+Add the extra under the existing `[project.optional-dependencies]` section in `pyproject.toml`. Use the SDK version range you have tested.
 
 ```toml
-[project.optional-dependencies]
 mistral = ["mistralai>=1.0"]
 ```
 
@@ -198,6 +169,15 @@ async def test_chat_success(provider):
     result = await provider.chat([{"role": "user", "content": "Hi"}])
     assert result.content == "Hello!"
     assert result.finish_reason == "stop"
+    assert result.usage == {"input_tokens": 10, "output_tokens": 5}
+
+    call = MagicMock(id="call_1")
+    call.function.name = "lookup"
+    call.function.arguments = '{"city": "Shanghai"}'
+    mock_resp.choices[0].message.tool_calls = [call]
+    mock_resp.choices[0].finish_reason = "tool_calls"
+    result = await provider.chat_stream_with_retry([{"role": "user", "content": "Weather?"}])
+    assert result.tool_calls[0].arguments == {"city": "Shanghai"}
 
 
 @pytest.mark.asyncio
@@ -207,28 +187,36 @@ async def test_chat_error(provider):
     assert result.finish_reason == "error"
 ```
 
-## Required Methods
+Run the tests from `echo-agent-runtime/`. The mock replaces the SDK client before initialization.
+
+```bash
+python -m pytest -q tests/test_mistral_provider.py
+```
+
+## Provider methods
 
 | Method | Required | Description |
 |--------|----------|-------------|
 | `chat()` | Yes | Non-streaming chat completion |
 | `get_default_model()` | Yes | Return default model identifier |
-| `chat_stream()` | No | Streaming response (auto-degrades to non-streaming if not implemented) |
+| `chat_stream()` | No | Implement native streaming here. The inherited method raises `StreamingUnsupported` so `chat_stream_with_retry()` can call `chat_with_retry()`. |
 | `embed()` | No | Embedding vector generation |
 | `supports_embed()` | No | Declare embedding support |
 | `aclose()` | No | Clean up SDK client resources |
 
 ## LLMResponse Field Specification
 
+Import `LLMResponse` from `echo_agent.models.provider`. Set `finish_reason` for agent control flow, retain the original status in `raw_finish_reason` when needed and use `usage` for token counts.
+
 ```python
-@dataclass
-class LLMResponse:
-    content: str | None = None          # Text response
-    tool_calls: list[ToolCallRequest]   # Tool call requests
-    finish_reason: str = "stop"         # stop / tool_calls / error / length
-    usage: dict[str, int] = {}          # input_tokens, output_tokens, cache_read_input_tokens
-    model: str = ""                     # Actual model used
-    reasoning_content: str | None = None  # Reasoning content (e.g., Claude's thinking)
+from echo_agent.models.provider import LLMResponse
+
+response = LLMResponse(
+    content="Hello!",
+    finish_reason="stop",
+    usage={"input_tokens": 10, "output_tokens": 5},
+    model="mistral-large-latest",
+)
 ```
 
 ## Checklist
@@ -242,22 +230,3 @@ class LLMResponse:
 - [ ] Write unit tests (mock SDK calls)
 - [ ] Tool calls correctly converted to `ToolCallRequest` format
 - [ ] Usage statistics properly populated (affects cost tracking)
-
-## Integrating without writing code
-
-Most integrations need no new Provider class. `_PROVIDER_MAP` registers only the providers that require a dedicated SDK (`openai`, `anthropic`, `bedrock`/`aws`, `gemini`/`google`, `openrouter`); **any name not registered there is treated as OpenAI-compatible** and served through the OpenAI SDK.
-
-So reaching any OpenAI-compatible service is a configuration change:
-
-```yaml
-models:
-  providers:
-    - name: my-service
-      api_base: https://api.example.com/v1
-      api_key_env: MY_SERVICE_KEY
-      models: ["my-model-v1"]
-```
-
-`api_base` is mandatory here: without it, config validation fails outright for an unregistered provider (`provider 'x' is OpenAI-compatible by default and requires api_base`), since there is no base URL to send requests to. A model must be named too, either through `models.defaultModel` or the entry's own `models` list.
-
-A new Provider class is only warranted when the target service is not OpenAI-compatible — a bespoke authentication flow, a different streaming format, or a different tool-call structure.

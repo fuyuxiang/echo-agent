@@ -1,7 +1,5 @@
 # Memory Management
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
 Long-term memory is separate from conversation history. A Runtime using the same workspace can recall persisted facts across sessions. Clearing the terminal does not delete memory, and workspace-file checkpoints do not back it up.
 
 ## Tiers and ownership
@@ -13,7 +11,7 @@ Long-term memory is separate from conversation history. A Runtime using the same
 | Semantic | USER/ENVIRONMENT facts under `storage.memory_dir`, plus retrieval indexes | Written through MemoryService with persistence, invalidation and audit |
 | Archival | Entries removed from active recall | Available to administration/maintenance, not ordinary low-weight Agent retrieval |
 
-Superseded versions are also excluded from ordinary tool, retrieval and snapshot reads. Administrators can inspect version relationships without treating corrected facts as current. Source precedence prevents model inference from overwriting an explicit user statement; ENVIRONMENT writes also pass their own admission gate.
+Versions with a nonempty `superseded_by` field are also excluded from ordinary tool, retrieval and snapshot reads. Administrators can inspect version relationships without treating corrected facts as current. Source precedence prevents model inference from overwriting an explicit user statement; ENVIRONMENT writes also pass their own admission gate.
 
 ## Write, correct and delete
 
@@ -65,7 +63,7 @@ Extraction/review decides what is worth retaining. `eligibility.py` decides whic
 
 The retrieval pipeline combines keyword search, vectors and optional reranking. Working context, semantic facts and Episodes have different interfaces; do not assume universal entity/time filters. Episode `search_episodes` currently accepts query, session_key and limit.
 
-Local embedding may download a model on first use. Inspect logs, dependencies and memory statistics when embeddings fail, and establish whether keyword fallback is active; fallback does not verify vector retrieval. See the [configuration reference](../reference/configuration.en.md) for memory, embedding, reranking and consolidation options.
+Local embedding may download a model on first use. Inspect logs, dependencies and memory statistics when embeddings fail, and establish whether keyword fallback is active; fallback does not verify vector retrieval. See the [configuration reference](../reference/configuration.en.md) for `memory.enabled`, `embedding_backend`, reranking and consolidation options.
 
 ## Restart, backup and verification
 

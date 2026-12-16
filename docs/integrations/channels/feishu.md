@@ -1,16 +1,6 @@
 # 飞书（Feishu/Lark）
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../../desktop/index.md)。
-
-## 概述
-
-飞书通道通过事件订阅（Event Subscription）接收消息，通过 REST API 发送消息。需要公网可达的 Webhook 端点接收事件推送，支持单聊和群聊（通过 @提及 策略控制）。
-
-!!! warning "公网端点要求"
-    飞书事件订阅需要公网可访问的回调地址。部署前请确保回调端口可被飞书服务器访问。
-
-!!! tip "群聊支持"
-    飞书通道支持群聊消息，通过 `group_policy` 配置控制响应策略：仅响应 @机器人 的消息，或响应群内所有消息。
+通过事件订阅接收飞书或 Lark 消息，通过 REST API 发送回复。准备一个平台可访问的 HTTPS 回调地址，例如 `https://your-domain.com/feishu`，并把该路径转发给通道监听端口。
 
 ## 配置示例
 
@@ -18,16 +8,16 @@
 channels:
   feishu:
     enabled: true
-    api_region: feishu           # feishu | lark
-    app_id: "cli_a1b2c3d4e5f6g7h8"
-    app_secret: "your-app-secret-here"
-    verification_token: "your-verification-token"
-    encryption_key: "your-encryption-key"
+    api_region: feishu
+    app_id: "cli_example"
+    app_secret: "your-app-secret"
+    verification_token: "your-token"
+    encryption_key: "your-key"
     webhook_path: "/feishu"
     host: "0.0.0.0"
     port: 8083
-    group_policy: "mention"     # mention | all
-    bot_open_id: "ou_abcdef1234567890"
+    group_policy: "mention"
+    bot_open_id: "ou_example"
 ```
 
 | 字段 | 必填 | 默认值 | 说明 |
@@ -35,8 +25,8 @@ channels:
 | `api_region` | 否 | `feishu` | 中国版飞书使用 `feishu`（`open.feishu.cn`），国际版 Lark 使用 `lark`（`open.larksuite.com`） |
 | `app_id` | 是 | — | 应用 App ID |
 | `app_secret` | 是 | — | 应用 App Secret |
-| `verification_token` | 是 | — | 事件订阅验证 Token |
-| `encryption_key` | 否 | — | 事件加密密钥（推荐配置） |
+| `verification_token` | 二选一或同时配置 | — | 事件订阅验证 Token |
+| `encryption_key` | 二选一或同时配置 | — | 事件加密密钥（推荐配置） |
 | `webhook_path` | 否 | `/feishu` | 回调路径 |
 | `host` | 否 | `0.0.0.0` | 监听地址 |
 | `port` | 否 | `8083` | 监听端口 |
@@ -47,44 +37,13 @@ channels:
 
 只有 Runtime 接收入站后才确认业务事件；队列拒绝返回 503，便于飞书重投递。原生消息 ID 绑定到既有持久化回合记录，重启后的重复消息不会以随机事件 ID 再执行一次。
 
-## 凭证获取
+## 创建应用与订阅事件
 
-### 步骤 1：创建飞书应用
-
-1. 登录 [飞书开放平台](https://open.feishu.cn/app)
-2. 点击 **创建企业自建应用**
-3. 填写应用名称和描述
-4. 创建完成后进入应用详情
-
-### 步骤 2：获取凭证
-
-1. 在应用详情 → **凭证与基础信息** 页面
-2. 记录 **App ID** 和 **App Secret**
-
-### 步骤 3：启用机器人能力
-
-1. 进入 **应用能力** → **机器人**
-2. 开启机器人功能
-
-### 步骤 4：配置权限
-
-在 **权限管理** 中添加以下权限并申请审批：
-
-| 权限 | 权限标识 | 用途 |
-|------|----------|------|
-| 获取与发送单聊、群组消息 | `im:message` | 发送消息 |
-| 接收群聊中@机器人消息事件 | `im:message.receive_v1` | 接收消息事件 |
-
-!!! tip "权限审批"
-    部分权限需要管理员审批。创建应用后尽早申请权限，避免部署时权限未通过。
-
-### 步骤 5：配置事件订阅
-
-1. 进入 **事件订阅** 页面
-2. 配置 **请求地址**：`https://your-domain.com/feishu`
-3. 记录 **Verification Token**
-4. 设置 **Encrypt Key**（推荐）
-5. 添加事件：`im.message.receive_v1`（接收消息）
+1. 登录[飞书开放平台](https://open.feishu.cn/app)或 [Lark 开放平台](https://open.larksuite.com/)，创建企业自建应用。
+2. 从「凭证与基础信息」取得 App ID 和 App Secret，启用机器人能力。
+3. 在权限管理中申请收发消息所需的权限，如 `im:message`。按单聊、群聊提及等使用场景选择接收权限，确认审批结果和应用可用范围。
+4. 从事件订阅设置中取得 Verification Token 或 Encrypt Key，替换上面的示例值。删除未使用的可选凭据，启动 Runtime。
+5. 在事件订阅中填写回调地址，完成验证后订阅 `im.message.receive_v1`。先私聊机器人，再在已加入的群内提及机器人，核对两处回复。
 
 ## 回调/Webhook 设置
 
@@ -95,7 +54,7 @@ channels:
 ```json
 {
   "challenge": "ajls384kdjx98XX",
-  "token": "your-verification-token",
+  "token": "your-token",
   "type": "url_verification"
 }
 ```
@@ -119,8 +78,8 @@ channels:
     "event_id": "unique-event-id",
     "event_type": "im.message.receive_v1",
     "create_time": "1234567890",
-    "token": "your-verification-token",
-    "app_id": "cli_a1b2c3d4e5f6g7h8"
+    "token": "your-token",
+    "app_id": "cli_example"
   },
   "event": {
     "sender": {
@@ -131,6 +90,7 @@ channels:
     "message": {
       "message_id": "om_abcdefg",
       "chat_id": "oc_chatid123",
+      "chat_type": "p2p",
       "message_type": "text",
       "content": "{\"text\":\"hello\"}"
     }
@@ -157,13 +117,12 @@ channels:
 ```text
 POST https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal
 {
-  "app_id": "cli_a1b2c3d4e5f6g7h8",
+  "app_id": "cli_example",
   "app_secret": "your-app-secret"
 }
 ```
 
-!!! warning "Token 有效期"
-    `tenant_access_token` 有效期为 7200 秒（2 小时），系统会自动刷新。
+Runtime 按接口返回的有效期提前 300 秒刷新 `tenant_access_token`，未返回时使用 7200 秒。`api_region` 同时影响令牌、发消息、回复与媒体下载的地址。
 
 ## 能力矩阵
 
@@ -181,7 +140,7 @@ POST https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal
 
 ### 消息去重
 
-通过 `message_id` 集合进行去重。飞书可能因网络原因重复推送同一事件，系统维护已处理的 message_id 集合防止重复响应。
+重复投递时按 `message_id` 关联已有回合。排查重复回复时，先对比消息 ID 和投递记录。
 
 ### 回复方式
 
@@ -193,16 +152,9 @@ POST https://open.feishu.cn/open-apis/im/v1/messages/{message_id}/reply
 
 `receive_id_type` 默认使用 `chat_id`，支持在单聊和群聊场景下统一处理。
 
-### 群聊 @提及 检测
+### 群聊提及
 
-群聊消息通过 `bot_open_id` 判断是否被 @：
-
-1. 解析消息中的 mention 列表
-2. 检查是否包含 `bot_open_id`
-3. 若未配置 `bot_open_id`，回退使用 `app_id` 进行匹配
-
-!!! tip "建议显式配置 bot_open_id"
-    `bot_open_id` 可在机器人详情页或通过 API 获取。未配置时回退用 `app_id` 匹配 mention 列表，这在部分场景下并不准确——群聊按 `mention` 策略工作时，匹配失败会表现为机器人对 @ 无反应。
+`mention` 模式按消息中 `mentions` 列表的 `id.open_id` 匹配 `bot_open_id`。请显式设置机器人 Open ID，回退使用 `app_id` 可能无法匹配。用户在原群回答待澄清问题时可以省略提及。
 
 ## 常见问题
 
@@ -229,4 +181,4 @@ POST https://open.feishu.cn/open-apis/im/v1/messages/{message_id}/reply
     3. 检查网络是否可访问飞书开放平台 API
 
 !!! question "Q: 为什么收到重复消息回复？"
-    飞书可能因超时重试事件推送。确认消息去重机制正常工作，检查 `message_id` 去重集合是否被正确维护。
+    飞书可能因超时重试事件推送。对照日志中的 `message_id` 和持久化回合记录，区分重复推送和两条独立消息。

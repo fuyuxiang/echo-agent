@@ -6,7 +6,7 @@ body:
     id: problem
     attributes:
       label: 问题或动机 / Problem or Motivation
-      description: 这个功能要解决什么问题？
+      description: 在哪个组件遇到什么问题？ / Which component and use case would benefit?
     validations:
       required: true
 
@@ -14,7 +14,7 @@ body:
     id: solution
     attributes:
       label: 期望方案 / Proposed Solution
-      description: 你期望如何解决？
+      description: 你期望如何解决？ / How should it work?
     validations:
       required: true
 
@@ -22,10 +22,10 @@ body:
     id: alternatives
     attributes:
       label: 替代方案 / Alternatives Considered
-      description: 考虑过哪些替代方案？
+      description: 考虑过哪些替代方案？ / What alternatives have you considered?
 
   - type: textarea
     id: context
     attributes:
       label: 补充信息 / Additional Context
-      description: 截图、链接或其他上下文
+      description: 脱敏截图、链接或其他上下文 / Redacted screenshots, links, or other context

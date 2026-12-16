@@ -1,14 +1,6 @@
 # WhatsApp
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../../desktop/index.md).
-
-Connect Echo Agent via WhatsApp Business API.
-
----
-
-## Overview
-
-The WhatsApp channel uses Meta's WhatsApp Business API (Cloud API) and receives messages via Webhook.
+Runtime receives messages from the WhatsApp Business Cloud API through a webhook.
 
 ## Configuration
 
@@ -43,11 +35,19 @@ Messages and scheduled tasks that target the current group keep its group route.
 
 1. Create an app at [Meta for Developers](https://developers.facebook.com/)
 2. Add WhatsApp product
-3. Get Phone Number ID and Access Token
-4. Configure Webhook URL: `https://your-domain/whatsapp`
-5. Set Verify Token to match your config
-6. Subscribe to `messages` events
+3. Obtain the Phone Number ID, access token and app secret. Runtime verifies the `X-Hub-Signature-256` header on each POST with the app secret.
 
-Both `verifyToken` (subscription setup) and `appSecret` (POST HMAC authentication) are required. Missing credentials fail channel startup; unauthenticated callbacks cannot enter Runtime. Admission failure returns 503, and a native redelivery retains its server event identity.
+## Webhook configuration
 
-Local files are uploaded first and sent by the returned media ID; HTTP(S) media can use links. Text and attachments share durable part receipts. Server errors, transport failures and missing message IDs remain unknown outcomes, with automatic replay withheld until the platform result is resolved in Dashboard delivery recovery.
+1. Set the callback URL to `https://your-domain/whatsapp`.
+2. Set Verify Token to match `verifyToken` in your configuration.
+3. Subscribe to `messages` events.
+
+Both `verifyToken` (subscription setup) and `appSecret` (POST HMAC authentication) are required. The channel refuses to start without these credentials and rejects unauthenticated callbacks. Admission failure returns 503, and a native redelivery retains its server event identity.
+
+Local files are uploaded first and sent by the returned media ID. HTTP(S) media can use links. Text and attachments share durable part receipts. Server errors, transport failures and missing message IDs remain unknown outcomes, with automatic replay withheld until the platform result is resolved in Dashboard delivery recovery.
+
+## Troubleshooting
+
+- **No messages arrive.** Check that Meta can reach the callback URL, that the verify token matches and that you subscribed to `messages`.
+- **Sending fails.** Check the access token expiry and include the international country code in the recipient’s phone number.

@@ -1,64 +1,21 @@
 # Deployment
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
-The standalone `echo-agent-runtime/` project includes complete Dashboard sources, bundled skills and `deploy/` templates. Pure sources require a frontend build; official Runtime archives and Python packages include prebuilt assets. See the [Runtime README](https://github.com/fuyuxiang/echo-agent/blob/master/echo-agent-runtime/README.en.md).
+The standalone `echo-agent-runtime/` project includes complete Dashboard sources in `web/`, bundled skills and `deploy/` templates. Pure sources require a frontend build; official Runtime archives and Python packages include prebuilt assets. See the [Runtime README](https://github.com/fuyuxiang/echo-agent/blob/master/echo-agent-runtime/README.en.md).
 
 Echo Agent can run in the foreground or as a registered Gateway service. The default workspace is `~/.echo-agent`; use `echo-agent config dump` to inspect the effective paths.
 
-## Local process
+## Choose a deployment
 
-```bash
-pip install "echo-agent[all]"
-echo-agent setup
-echo-agent run
-```
+| Goal | Method | Verification |
+| --- | --- | --- |
+| Try Runtime on this computer | [Quickstart](../getting-started/quickstart.md) | Send a message in the Playground |
+| Keep it running under systemd or launchd | [Background service](background-service.md) | Check `echo-agent gateway status` and the logs |
+| Build and run a container | [Docker Compose template](https://github.com/fuyuxiang/echo-agent/blob/master/echo-agent-runtime/deploy/README.en.md) | Check `docker compose ps` and the readiness endpoint |
+| Deploy on a server without a GUI | Follow the walkthrough below | Verify a read-only tool call |
 
-`echo-agent run` starts the full agent and starts the Gateway only when `gateway.enabled: true`. Use `echo-agent gateway` to run the Gateway separately in the foreground. For a managed background process, run `echo-agent gateway install` followed by `echo-agent gateway start`. See [background service](background-service.en.md).
+## Docker Compose
 
-The default Gateway address is `127.0.0.1:58123`, with a health check at `http://127.0.0.1:58123/api/v1/health`. Use `--config` and `--workspace` on supported commands for a separate instance. See the [filesystem layout](../reference/filesystem-layout.en.md) for configuration search and workspace paths.
-
-## Docker example
-
-The repository has no prebuilt Docker image. Save this example as a `Dockerfile`. Inside a container, the Gateway must bind to `0.0.0.0` for port forwarding; a non-loopback bind requires at least one API token or startup is refused.
-
-```dockerfile
-FROM python:3.11-slim
-RUN pip install "echo-agent[all]"
-EXPOSE 58123
-ENTRYPOINT ["echo-agent", "gateway", "--workspace", "/data/echo-agent", "--config", "/data/echo-agent/echo-agent.yaml"]
-```
-
-Save the following as `./echo-agent.yaml`. Replace the token with a random value and restrict file access:
-
-```yaml
-workspace: /data/echo-agent
-gateway:
-  host: "0.0.0.0"
-  port: 58123
-  auth:
-    mode: allowlist
-    api_tokens: ["replace-with-a-random-token"]
-    allowed_users: ["cli:local"]  # Default CLI user; add other callers explicitly
-    allowed_hosts: ["localhost", "127.0.0.1"]
-```
-
-```yaml
-services:
-  echo-agent:
-    build: .
-    ports:
-      - "127.0.0.1:58123:58123"
-    volumes:
-      - echo-agent-data:/data/echo-agent
-      - ./echo-agent.yaml:/data/echo-agent/echo-agent.yaml:ro
-    restart: unless-stopped
-
-volumes:
-  echo-agent-data:
-```
-
-Start with `docker compose up -d` and inspect output with `docker compose logs -f echo-agent`. The published host port is loopback-only. For public access, add a host reverse proxy and list its domain in `gateway.auth.allowed_hosts`. Tool commands in this setup execute inside the container; mount project files explicitly when needed.
+The template builds the Dashboard and Runtime from source. Its published port is bound to host loopback. Set separate API and admin tokens before starting. Mount project directories explicitly if tasks need them.
 
 ## Reverse proxy
 
@@ -75,48 +32,88 @@ echo-agent gateway --config /srv/agent-b/echo-agent.yaml --workspace /srv/agent-
 
 Set different `gateway.port` values in the two files, and plan credentials, backups, and process management separately.
 
-## Related documentation
-
-- [Gateway authentication](../integrations/gateway/authentication.en.md)
-- [Backup and restore](backup-restore.en.md)
-- [Security hardening](security-hardening.en.md)
-
 ## Headless server deployment and first tool task
 
-An installed production wheel includes the Dashboard, fallback playground, bundled skills, and default config. Runtime needs Python 3.11+ and the selected provider extra; it needs no Node/pnpm, Rust/Tauri, source web directory, or root client directory. Source builders first build web with Node 24 LTS and the pinned pnpm, then run `python -m build`. Do not use a missing-Dashboard escape hatch for distributions.
+Use a test workspace and a Python 3.11+ wheel. Replace the sample wheel path, model ID, and tokens with your own. Provide the model key through the service environment.
 
-Create a separate venv and workspace; install `'/absolute/path/echo_agent-0.3.8-py3-none-any.whl[openai]'`, run `pip check`, and create a mode-0600 config with absolute workspace/config paths. Configure an explicit model, `api_key_env: OPENAI_API_KEY`, loopback Gateway, separate random API/admin tokens, and allowlist `api:operator`. The [Chinese deployment walkthrough](deployment.md) contains the complete YAML and reproducible commands. A self-hosted keyless OpenAI-compatible endpoint must explicitly set its `api_base`, including its required API prefix.
+```bash
+python3.11 -m venv /srv/echo-agent/venv
+/srv/echo-agent/venv/bin/python -m pip install '/absolute/path/echo_agent-0.3.8-py3-none-any.whl[openai]'
+/srv/echo-agent/venv/bin/python -m pip check
+mkdir -p /srv/echo-agent/workspace
+```
 
-Start `echo-agent gateway --config /absolute/config.yaml --workspace /absolute/workspace` in the foreground before installing the [background service](background-service.en.md). `/api/v1/health` measures service response; `/api/v1/ready` additionally checks local runtime, storage, configured provider, and required integrations. Readiness sends no remote model probe and does not verify credentials, quotas, or upstream availability. Submit a real tool task to prove that path.
+Save the following as `/srv/echo-agent/echo-agent.yaml` and restrict access to the service user (mode `0600`).
 
-Use `POST /api/v1/message` with a Bearer API token, JSON `platform: api`, `user_id/chat_id: operator`, `wait: true`, and a stable `Idempotency-Key`. Ask the model to actually call list_dir and inspect its tool record plus final status. Replaying the same key/request queries the original result; changing its content is a conflict. Unconfigured models produce an incomplete/error outcome instead of completed.
+```yaml
+workspace: /srv/echo-agent/workspace
+security:
+  profile: daemon
+models:
+  default_model: YOUR_MODEL_ID
+  providers:
+    - name: openai
+      api_key_env: OPENAI_API_KEY
+      models: [YOUR_MODEL_ID]
+      # For compatible services include the API prefix, e.g. http://127.0.0.1:8000/v1
+      # api_base: http://127.0.0.1:8000/v1
+gateway:
+  host: 127.0.0.1
+  port: 58123
+  auth:
+    mode: allowlist
+    api_tokens: [REPLACE_WITH_RANDOM_API_TOKEN]
+    admin_tokens: [REPLACE_WITH_DIFFERENT_RANDOM_ADMIN_TOKEN]
+    allowed_users: ["api:operator", "cli:local", "ws:local"]
+# This example only needs a read-only file tool.
+tools:
+  profile: coding
+  restrict_to_workspace: true
+```
 
-The authenticated `/playground` discovers custom HTTP/WS paths from `/meta`. Dashboard ordinary config saves report saved/running differences across refresh and require a restart; explicit channel lifecycle actions support their documented local activation. Use supported interactive WS or server CLI attach commands for tool approval and clarification. Tool approvals and board task review are different operations; neither requires a desktop application. Never auto-approve to make an unattended task look successful.
+Set `OPENAI_API_KEY` in the process environment, then validate the configuration and start Gateway.
 
-For persistent output use artifact_create/append/finalize/deliver and their IDs/validation results. HTTP/WS without attachment transport can receive numbered text chunks; synchronous HTTP returns tool deliveries in `reply.tool_deliveries` and the final answer in `reply.text`. Business completion, artifact persistence, send acceptance, and remote acknowledgement remain distinct facts.
+```bash
+/srv/echo-agent/venv/bin/echo-agent config validate --config /srv/echo-agent/echo-agent.yaml
+/srv/echo-agent/venv/bin/echo-agent gateway --config /srv/echo-agent/echo-agent.yaml --workspace /srv/echo-agent/workspace
+```
 
-Send SIGTERM and verify shutdown before switching to systemd. Give the service its own protected model environment: a service does not inherit an SSH shell's environment. Duplicate Runtime/port conflicts exit nonzero; service-control failures propagate instead of reporting success. Service and browser workflows were validated in an isolated macOS environment. Linux package and process checks run in CI. Before deploying the Docker example, verify startup, readiness, and shutdown in the target container environment.
+In a second terminal on the server, set `ECHO_API_TOKEN` to the API token, then run
+
+```bash
+curl --fail http://127.0.0.1:58123/api/v1/health
+curl --fail http://127.0.0.1:58123/api/v1/ready
+curl --fail-with-body http://127.0.0.1:58123/api/v1/message \
+  -H "Authorization: Bearer $ECHO_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: first-tool-task-001' \
+  --data '{"platform":"api","user_id":"operator","chat_id":"operator","text":"Call list_dir on the workspace and summarize the result.","wait":true,"timeout_seconds":120}'
+```
+
+Check the response for `status: completed` and inspect the `list_dir` tool record. `health` checks service availability. `ready` checks local dependencies and configuration. The tool task also tests the model connection. Use the same idempotency key only for retries with identical content.
+
+For interactive approvals and clarification, use [the terminal client](runtime-modes.md) in the authorized session. For downloadable results, see [artifact tools](../reference/tools.md). The HTTP response includes tool deliveries in `reply.tool_deliveries` and the final answer in `reply.text`.
+
+Stop the foreground process before installing the [background service](background-service.md). Configure the service user’s environment separately from the SSH shell. After starting the service, repeat the checks above with a fresh task key.
 
 ## Validate skill execution and web access
 
 `deploy/echo-agent.yaml.example` uses `security.profile: daemon`, `tools.profile: coding`,
-and explicit `also_allow: [web_fetch, skill_run]`. Coding alone excludes web and execution tools.
+and explicit `also_allow: [web_fetch, skill_run, cronjob]`. Coding alone excludes web and execution tools.
 These additions retain execution and dependency-install approval and do not enable a general shell.
 A nonempty `tools.allow` is exclusive: add required names there; `also_allow` cannot extend it.
 Explicit `deny` takes priority. `tools.web.enabled` controls construction, and
 `execution.network_policy: deny` still blocks native web tools.
 
 Run `echo-agent status --json` for the policy reasons for `skill_run`, `web_fetch`, and `web_search`.
-Native search still requires a Brave/Tavily/SerpAPI key or a SearXNG base URL; this change does not add
-a native keyless provider. Approved web-search and deep-research scripts share text search through
+Native search still requires a Brave/Tavily/SerpAPI key or a SearXNG base URL. Approved web-search and deep-research scripts share text search through
 360 (Chinese first), Bing RSS, then DDGS. News and images use DDGS only. External endpoints can time out,
 challenge clients, or change markup; verify original links and article content before using results.
 
 An empty user `data/skills` does not mean bundled skills are absent. Read the actual Linked files using
 `skill_view(name="web-search", file_path="scripts/web_search.py")` and execute using `skill_run`.
 Paths are relative to the skill root, which can be outside the workspace. Viewing a skill never installs
-packages. Current registered tools and structured results take precedence over old conversation or memory
-claims about the environment; do not clear user memory to correct a diagnosis.
+packages.
 
 ### Upgrade model caches
 
@@ -129,8 +126,7 @@ specific instance, record the old path, and back up its configuration. Set the c
 Only if the destination is absent, move the whole cache there, preserving its contents and permissions.
 If it already exists, stop and compare manually; never overwrite it or redownload the entire model.
 Restart and check model-loading logs. To roll back, stop the instance, move the directory back to the
-recorded location, and restore the configuration backup. The server described in the handoff already
-completed migration and needs no further move.
+recorded location, and restore the configuration backup.
 
 ### Package acceptance
 
@@ -141,3 +137,9 @@ bundled skills, executes `print(6 * 7)`, and checks policy restrictions. Run
 `scripts/validate-server-process.py` also drives Gateway tools through a local controlled model,
 saving results, model tool records, and SQLite quick_check evidence. Deterministic tests need no public
 network or production credentials.
+
+## Related documentation
+
+- [Gateway authentication](../integrations/gateway/authentication.en.md)
+- [Backup and restore](backup-restore.en.md)
+- [Security hardening](security-hardening.en.md)

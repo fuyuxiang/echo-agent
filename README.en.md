@@ -2,10 +2,9 @@
 
 <h1><img src="docs/assets/readme/hero.svg" alt="Echo Agent" width="100%" /></h1>
 
-**Echo Agent** is an AI agent with long-term memory, collaboration among specialist agents, and skill evolution.
+**Echo Agent** is an open-source AI agent for working with files, code, and messages.
 
-It supports desktop work, software development, and remote automation.<br />
-It can carry project context and lessons from past tasks into future work.
+Use **Desktop** to review changes in a project folder or run **Runtime** on your own server to handle messages and scheduled tasks.
 
 <p>
   <a href="#desktop"><img src="docs/assets/readme/desktop-button.svg" alt="Desktop quickstart" width="164" height="44" /></a>
@@ -29,21 +28,21 @@ It can carry project context and lessons from past tasks into future work.
 
 ## Quickstart
 
-Desktop works with documents, code, and web pages. Runtime runs in a terminal or as a service. Each can run independently.
+Desktop and Runtime run independently. Pick one to turn a meeting note into an action list.
 
 ### Desktop
 
-1. [Download the installer](https://www.ojlab.com/download) for macOS (Apple Silicon or Intel) or Windows x64.
-2. Open the app and go to **Settings → Models**. Add and test a model connection, or select a model provided by your organization.
-3. Choose a working folder and permission mode, then submit a task. Follow its progress and review the results in the conversation.
+1. [Download EchoAgent](https://www.ojlab.com/download) for macOS (Apple Silicon or Intel) or Windows x64.
+2. Under **Settings → Models**, add and test a model connection or select a model from your organization.
+3. On the home screen, choose an empty folder, select **Request approval**, and send this prompt.
 
-[![EchoAgent Desktop home screen with a task composer, model picker, workspace picker, and permission mode](client/docs/images/echoagent-home.png)](client/docs/images/echoagent-home.png)
+> Meeting notes: Lin will summarize feedback by Wednesday. Jo will submit the proposal by Friday. Create a table with owner, task, and due date. Save it as actions.md.
+
+Review and approve the write request. Open `actions.md` in your folder and check both rows.
 
 ### Runtime
 
-Run these commands in a virtual environment with Python 3.11 or later. Follow the setup wizard to configure a model and credentials for OpenAI or a compatible service.
-
-If the wizard has already started Gateway, skip the last command.
+Install Runtime in a Python 3.11+ virtual environment. In the wizard, select OpenAI or a compatible service, enter your model and credentials, and save the configuration. For this foreground run, choose **No** if asked to install or start a background service.
 
 ```bash
 python -m pip install "echo-agent[openai]"
@@ -51,60 +50,37 @@ echo-agent setup --flow quickstart
 echo-agent gateway
 ```
 
-Once Gateway is running, send a message in the [Playground](http://127.0.0.1:58123/playground) and check the service status in the [Dashboard](http://127.0.0.1:58123/).
+Leave the terminal open. In the [Playground](http://127.0.0.1:58123/playground), send “Lin will summarize feedback by Wednesday. Jo will submit the proposal by Friday. Turn these notes into a two-row action table.” Once you see the table, check service status in the [Dashboard](http://127.0.0.1:58123/).
 
-For direct terminal use, run `echo-agent run`. Run only one full Runtime instance per workspace.
+[Create a virtual environment](https://fuyuxiang.github.io/echo-agent/en/getting-started/quickstart/) · [Other models](https://fuyuxiang.github.io/echo-agent/en/guides/models/) · [Terminal and service modes](https://fuyuxiang.github.io/echo-agent/en/operations/runtime-modes/)
 
-## Main features
+## Features
 
-### Memory and skill evolution
+| Use case | What you can do |
+| --- | --- |
+| Documents and code | Create and preview Office documents and PDFs in Desktop, review [code changes](docs/desktop/coding.en.md), and choose which actions need [approval](docs/desktop/tasks-permissions.en.md). |
+| Project collaboration | Keep instructions and reference files in a project, [assign work to specialists](docs/desktop/collaboration-scheduling.en.md), and schedule recurring reports. |
+| Memory and skills | Recall [project context and preferences](docs/concepts/memory-system.en.md) in new sessions. With [skill evolution](docs/concepts/evolution-evaluation.en.md) enabled in Runtime, compare skill versions on the same test cases, review changes, and roll them back. |
+| Messaging and automation | Connect Runtime to [14 channels](docs/integrations/channels/index.en.md), including WeChat, Feishu, DingTalk, Slack, and webhooks. Integrate your app through [Gateway](docs/integrations/gateway/index.en.md). |
+| Run history and budgets | Inspect Runtime tool receipts and approvals, and set [step, time, and spending limits](docs/concepts/architecture.en.md). |
 
-New sessions can retrieve relevant summaries from previous sessions, project context, and user preferences.
+Both products connect to external tools through MCP. Runtime includes [35 skills](docs/integrations/skills/catalog.en.md) and a [plugin API](docs/development/plugin-api.en.md). [A2A](docs/integrations/a2a.en.md) accepts text tasks from other agents and supports outbound delegation via `A2AClient.delegate_task` in Python.
 
-[Memory system](docs/concepts/memory-system.en.md)
+<details>
+<summary>Preview the Desktop project workspace and Runtime Dashboard</summary>
 
-Runtime can use task records to propose skill changes and compare versions against the same set of test cases. Skill evolution is off by default and supports human review and rollback when enabled.
+[![Desktop project with tasks, reference files, and a report ready for review](docs/assets/readme/desktop-project.png)](docs/assets/readme/desktop-project.png)
 
-[Skill evolution and evaluation](docs/concepts/evolution-evaluation.en.md)
+[![Runtime Dashboard showing active sessions, task counts, and channel status](docs/assets/readme/runtime-dashboard.en.png)](docs/assets/readme/runtime-dashboard.en.png)
 
-### Desktop tasks and project collaboration
+</details>
 
-Desktop can create and preview Word, Excel, PowerPoint, and PDF files, edit code in authorized folders, and operate a browser or supported desktop apps. Plans, tool calls, and file changes appear in the conversation. The selected permission mode governs approvals.
+## Documentation and community
 
-[Code tasks](docs/desktop/coding.en.md) · [Office documents](docs/desktop/knowledge-memory.en.md#generate-and-export-documents) · [Platform support and permissions](docs/desktop/automation.en.md)
-
-Projects retain instructions, reference files, and confirmed decisions for future tasks. Within a project, users can divide work among experts and schedule jobs.
-
-[Collaboration and scheduling](docs/desktop/collaboration-scheduling.en.md) · [Team projects (Chinese)](client/docs/team-projects.md)
-
-### Messaging and extensions
-
-Runtime supports 14 channels, including WeChat, Feishu, DingTalk, Slack, the terminal, webhooks, and scheduled jobs. Gateway provides HTTP and WebSocket APIs for other applications.
-
-[Messaging channels](docs/integrations/channels/index.en.md) · [Gateway API](docs/reference/gateway-api.en.md)
-
-Desktop and Runtime both support MCP. Runtime includes 35 built-in skills and supports plugins. A2A supports inbound tasks, signed Agent Cards, and tenant tool sandboxing. Python callers can use outbound delegation via `A2AClient.delegate_task`. The CLI and model-facing tools do not expose this operation.
-
-[Runtime extensions](docs/runtime-extensions.en.md) · [A2A integration](docs/integrations/a2a.en.md)
-
-### Durable execution and security harness
-
-The Runtime enables Harness by default to track execution events, tool receipts, and approvals. It checks whether long conversations need compaction before trimming whole turns. Step, time, usage, and spending limits are configurable. OS isolation and adversarial review are opt-in. See [architecture and configuration](docs/concepts/architecture.en.md).
-
-Run `echo-agent doctor` for offline workspace checks and `echo-agent eval --offline` for compaction, memory conflict, poisoning, and crash recovery benchmarks. The Runtime supports GenAI OTel metrics and spans. Python callers can export redacted records with `RawTraceExporter`.
-
-[Security model](docs/concepts/security-model.en.md) · [Architecture](docs/concepts/architecture.en.md)
-
-## Documentation
-
-- **Desktop** · [Installation and source builds](docs/desktop/installation.en.md) · [Tasks and permissions](docs/desktop/tasks-permissions.en.md) · [Data management](docs/desktop/operations.en.md)
-- **Runtime** · [Installation options](docs/getting-started/installation.en.md) · [Background services](docs/operations/background-service.en.md) · [Security model](docs/concepts/security-model.en.md)
-- **Architecture and development** · [System architecture](docs/concepts/architecture.en.md) · [Desktop architecture](docs/concepts/desktop-architecture.en.md) · [Repository map](docs/development/repository-map.en.md)
-
-## Contributing
-
-[Contributing guide](CONTRIBUTING.en.md) · [Report an issue](https://github.com/fuyuxiang/echo-agent/issues) · [QQ community](https://qm.qq.com/q/JWOPDBNssw)
+- **Desktop** · [First task](docs/desktop/quickstart.en.md) · [Browser and computer automation](docs/desktop/automation.en.md) · [Documents and knowledge](docs/desktop/knowledge-memory.en.md)
+- **Runtime** · [First workflow](docs/guides/first-workflow.en.md) · [Security model](docs/concepts/security-model.en.md) · [Deployment and operations](docs/operations/index.en.md)
+- **Community** · [Contributing](CONTRIBUTING.en.md) · [Changelogs](CHANGELOG.md) · [Get help](SUPPORT.md) · [Report a vulnerability privately](SECURITY.md) · [QQ group](https://qm.qq.com/q/JWOPDBNssw)
 
 ## License
 
-The project's original code uses the AGPL-3.0-only.
+Echo Agent is licensed under [AGPL-3.0-only](LICENSE).

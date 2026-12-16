@@ -1,52 +1,70 @@
-# Using Plugins
+# Using plugins
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../../desktop/index.md).
+Plugins can register tools, subscribe to messages and respond to lifecycle events. Runtime reserves `provides.commands` for future use and does not register commands from this field.
 
-Guide to installing and managing Echo Agent plugins.
+!!! warning "Install only plugins you trust"
+    Python plugins run as trusted in-process code. Runtime checks `tool.register` and `hook.register` at registration. The `network`, `subprocess` and `filesystem.*` declarations are metadata and provide no OS isolation. For isolation, run a separate process or container and connect through [MCP](../mcp.md).
 
----
+## Installation and discovery
 
-## Overview
+Install the package in the Python environment that runs Runtime, or put a directory containing `plugin.yaml` and `__init__.py` under a search path. Runtime scans these sources in order and keeps the last entry for each manifest `name`.
 
-Plugins extend Echo Agent with additional tools, hooks, and integrations beyond the built-in capabilities.
+1. The `echo_agent.plugins` entry points in installed packages.
+2. The user directory `~/.echo-agent/plugins/`.
+3. The `plugins/` directory in the current workspace.
+4. Directories listed in `plugins.extra_dirs`.
 
 ## Configuration
 
 ```yaml
 plugins:
   enabled: true
-  allow: []            # allowlist (empty = allow all)
-  deny: []             # blocklist
-  extraDirs: []        # additional plugin directories
-  trustedPlugins: []   # bypass manifest registration-permission checks
-  permissionMode: compat  # strict | compat
+  extra_dirs: ["./my-plugins"]
+  allow: ["my-plugin"]
+  deny: []
+  trusted_plugins: []
+  permission_mode: strict
   config:
-    my-plugin:
-      apiKey: "..."
+    my_plugin:
+      greeting: "Hello"
 ```
 
-## CLI Commands
+| Field | Effect |
+| --- | --- |
+| `enabled` | Set to `false` to disable plugins globally |
+| `extra_dirs` | Add search paths |
+| `allow` | A nonempty list restricts loading to these names. An empty list allows all names |
+| `deny` | Block these names even if they also appear in `allow` |
+| `trusted_plugins` | Skip registration permission prechecks for these plugins. Process isolation stays the same |
+| `permission_mode` | `strict` requires explicit permissions. `compat` accommodates older plugins without declarations |
+| `config` | Supply settings under the manifest’s `config_key` or the plugin name |
+| `required` | Stop startup if a listed plugin fails to activate |
 
-```bash
-echo-agent plugin list          # List all plugins
-echo-agent plugin info <name>   # Show plugin details
-echo-agent plugin enable <name>  # Enable a plugin
-echo-agent plugin disable <name> # Disable a plugin
-echo-agent plugin check          # Verify all plugins
-```
+## Startup and verification
 
-## Installing Plugins
-
-### From Directory
-
-Place the plugin folder in the plugins directory or add to `extraDirs`:
+Runtime filters plugins, orders dependencies using `depends_on`, loads the modules and calls `activate(ctx)`. A plugin can declare environment variables in `plugin.yaml`.
 
 ```yaml
-plugins:
-  extraDirs: ["/path/to/my-plugins"]
+requires_env:
+  - MY_API_KEY
 ```
 
-#### Restore a directory plugin that uses `pydantic-settings` { #restore-directory-plugin-dependencies }
+Missing variables prevent activation. Run these commands in the Gateway environment, replacing `my-plugin` with the manifest name.
+
+```bash
+echo-agent plugin list
+echo-agent plugin info my-plugin
+echo-agent plugin check
+```
+
+Use `echo-agent plugin enable my-plugin` or `echo-agent plugin disable my-plugin` to change the setting. After restarting, check the activation log and ask the agent to call a registered tool. Verify the tool result.
+
+## Troubleshooting
+
+- **Plugin inactive.** Check manifest syntax, imports, environment variables, name filters and dependencies. Look for missing dependencies or cycles.
+- **Tool name conflict.** The registry rejects duplicate names and reserved built-in aliases. The original tool stays registered and the conflicting plugin fails activation. Prefix tool names with the plugin name.
+
+### Restore a directory plugin that uses `pydantic-settings` { #restore-directory-plugin-dependencies }
 
 The base Runtime install no longer includes `pydantic-settings`. If a directory plugin reports `No module named 'pydantic_settings'` after a clean install or a virtual environment rebuild, install the dependency in the Python environment that runs Gateway. A plugin listed under `plugins.required` will stop Runtime startup if it fails to load.
 
@@ -62,25 +80,6 @@ uv pip install --python "$runtime_python" 'pydantic-settings>=2.0'
 
 If the environment uses pip, run `"$runtime_python" -m pip install 'pydantic-settings>=2.0'` for the install step. Pass the service's `--workspace` and `--config` to the plugin check if it uses custom paths. Once the check reports `OK` for the plugin, restart the Runtime, confirm activation in the Gateway logs, and try one of the plugin's features. Packaged plugins should declare their dependencies in their own package metadata.
 
-### From Python Package
+## Next steps
 
-Install the package that declares the `echo_agent.plugins` entry point:
-
-```bash
-pip install echo-agent-plugin-example
-```
-
-## Allow/Deny Lists
-
-Control which plugins load:
-
-```yaml
-plugins:
-  allow: [trusted-plugin-1, trusted-plugin-2]  # only these load
-  deny: [unwanted-plugin]  # these never load
-```
-
-A non-empty `allow` restricts loading to the listed plugins. When a plugin appears in both lists, **`deny` wins** — filtering checks the blocklist first and skips the plugin without consulting the allowlist.
-
-!!! danger "Python plugins are trusted in-process code"
-    Plugins run in the same Python process as Echo Agent. The permission mechanism enforces `tool.register` and `hook.register` when a plugin registers capabilities; `network`, `subprocess`, and `filesystem.*` are advisory manifest metadata, not an OS-level sandbox. Install only trusted plugins. Run untrusted code in a separate process or container and expose it through MCP. `trustedPlugins` only bypasses registration-permission checks; it does not add or remove code isolation.
+See [Developing plugins](developing-plugins.md) or the [plugin API](../../development/plugin-api.md).

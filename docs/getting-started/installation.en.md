@@ -1,49 +1,22 @@
-# Installation Guide
+# Runtime installation
 
-## System Requirements
+For a first conversation, follow the [quickstart](quickstart.md). Use this page to choose provider packages, build from source, or install optional features.
 
-| Item | Minimum | Recommended |
-|------|---------|-------------|
-| Python | 3.11 | 3.12 |
-| OS | See below | CI runs on Ubuntu |
-| RAM | Depends on models and workload | Size through deployment testing |
-| Disk | Depends on optional features and data | Plan for deployment volume |
+## System requirements
 
-**OS Support Matrix:**
+Runtime requires Python 3.11+. CI runs on Ubuntu with Python 3.11 and 3.12. On other systems, check the availability of binary packages and external tools for the features you plan to use. Memory and disk usage depend on local models and workload. See [Compatibility](../reference/compatibility.md).
 
-| Operating System | Status | Notes |
-|-----------------|--------|-------|
-| Ubuntu | Covered by CI | Tests run with Python 3.11 and 3.12 |
-| Debian / macOS / Windows with WSL2 | Verify in deployment | Meets installation constraints but is outside the current CI OS matrix |
-| Native Windows / Alpine Linux | Verify each feature | External commands, process tools, or binary dependencies may differ |
+## Installation methods
 
----
+=== "pip"
 
-## Installation Methods
-
-=== "pip (Recommended)"
-
-    Install the explicitly listed set of common optional packages (see `pyproject.toml` for each extra's exact scope):
+    Activate a virtual environment and install the extra for your provider. For OpenAI or a compatible service, run
 
     ```bash
-    pip install "echo-agent[all]"
+    python -m pip install "echo-agent[openai]"
     ```
 
-    Or install core + specific providers only:
-
-    ```bash
-    # Minimal install (core runtime only)
-    pip install echo-agent
-
-    # Add model providers as needed
-    pip install "echo-agent[openai]"
-    pip install "echo-agent[anthropic]"
-    pip install "echo-agent[gemini]"
-    pip install "echo-agent[bedrock]"
-
-    # Combined install
-    pip install "echo-agent[openai,anthropic,vector,browser]"
-    ```
+    Replace `openai` with `anthropic`, `gemini`, or `bedrock` for another provider. Combine extras with commas, for example `echo-agent[openai,browser]`. Use `echo-agent[all]` for a broader set of common dependencies. The base package is `echo-agent`.
 
 === "From Source"
 
@@ -55,13 +28,13 @@
     python3 -m venv .venv
     source .venv/bin/activate
     (cd web && pnpm install --frozen-lockfile && pnpm build)
-    pip install ".[all]"
+    python -m pip install ".[openai]"
     ```
 
     For development, also install dev dependencies:
 
     ```bash
-    pip install -e ".[all,dev]"
+    python -m pip install -e ".[all,dev]"
     ```
 
     This directory includes the complete Dashboard sources and lockfile. A separately downloaded `echo-agent-runtime/` needs no Git. Official `echo-agent-runtime-<version>.tar.gz` archives include prebuilt frontend assets: skip Node/pnpm and the frontend build, but install Python dependencies.
@@ -107,55 +80,19 @@
 
 ---
 
-## Native Windows Notes
+## Native Windows
 
-!!! warning "Native Windows Limitations"
-    Native Windows installation has the following known limitations:
+Start with the provider extra you need. The core package includes FastEmbed and requires ONNX Runtime. The optional `vector` and `all` extras add `faiss-cpu`. If binary wheels are unavailable, check your Python version and platform or use WSL2. Install external tools such as Tesseract separately for the skills that use them. For service registration, use Linux with systemd or macOS with launchd.
 
-    - Some binary dependencies may lack a usable wheel on native Windows; verify the target Python version and platform first
-    - Signal handling (graceful shutdown) behaves differently from Unix
-    - Some skill dependencies (e.g., `tesseract`) require separate installation
-    - WSL2 is strongly recommended instead
+## Dashboard builds
 
-    Native Windows installation:
+| Installation source | Frontend preparation |
+| --- | --- |
+| Published wheel, Python sdist, or Runtime release archive | Dashboard assets are included |
+| Git checkout with `pip install .` | Build `web/dist/` before installation using the source instructions above |
+| Editable checkout with `pip install -e .` | Run `echo-agent dashboard build` when you need the full UI. Gateway serves the Playground as a fallback |
 
-    ```powershell
-    # Ensure Python 3.11+ is installed
-    python --version
-
-    # Minimal install (no faiss-cpu)
-    pip install "echo-agent[openai,anthropic]"
-
-    # Add and verify other extras only as needed
-    ```
-
-!!! note "faiss and fastembed are different things"
-    `faiss-cpu` belongs to the `[vector]` and `[all]` extras, so it can be skipped by choosing extras; without it, vector retrieval degrades to keyword search rather than failing.
-
-    FastEmbed is a **bundled embedding component** whose ONNX Runtime and related dependencies are declared by the core installation. Selecting extras cannot avoid them. Platforms without binary wheels may require compilation. If the install stalls there, WSL2 is the recommended route on Windows — resident-service registration is likewise limited to Linux / macOS / WSL2.
-
----
-
-## Frontend Dashboard Build
-
-Wheels built by the release process contain Dashboard assets; installing the `[all]` extra does not determine whether frontend assets are bundled. If you installed from source and need the Dashboard:
-
-```bash
-# Install Node.js dependencies
-cd echo-agent-runtime/web
-pnpm install --frozen-lockfile
-
-# Build frontend
-pnpm build
-
-# Output goes to web/dist, auto-loaded by echo-agent at startup
-```
-
-!!! tip "Skip Frontend Build"
-    If you don't need the Web Dashboard, skip this step. Echo Agent's core functionality does not depend on the frontend.
-    The `echo-agent gateway` command auto-detects and serves `web/dist` when available.
-
----
+For frontend development, see [Dashboard development](../development/dashboard-development.md).
 
 ## Playwright Browser Dependencies
 
@@ -182,7 +119,6 @@ playwright install-deps chromium
 ```bash
 # Check version
 echo-agent --version
-# Output: echo-agent 0.3.8
 
 # Check status
 echo-agent status

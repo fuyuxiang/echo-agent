@@ -1,7 +1,5 @@
 # WebSocket 协议参考
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
-
 Echo Agent Gateway 提供会话通信和 Dashboard 推送两个 WebSocket 端点。
 
 | 端点 | 默认路径 | 用途 |
@@ -126,14 +124,13 @@ Agent 的输出统一使用 `message` 帧。流式片段和最终消息通过 `i
 }
 ```
 
-常见错误帧：
+每个错误帧的 `error` 字段包含一条错误消息。
 
 ```json
 {"type": "error", "error": "authenticate first"}
-{"type": "error", "error": "rate limited"}
-{"type": "error", "error": "server overloaded"}
-{"type": "error", "error": "internal error"}
 ```
+
+其他常见消息包括 `rate limited`、`server overloaded` 和 `internal error`。
 
 ## Dashboard WebSocket
 

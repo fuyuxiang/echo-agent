@@ -1,7 +1,5 @@
 # 性能优化
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
-
 Echo Agent 的性能瓶颈通常在模型调用延迟和本地数据 I/O。本文介绍关键调优手段。
 
 ---
@@ -248,7 +246,6 @@ echo-agent config validate
 echo-agent cost --days 7
 ```
 
-!!! note "没有内置的 benchmark 命令"
-    不存在 `echo-agent eval --benchmark` 这样的性能基线命令。`echo-agent eval` 用于技能评测，参数为 `--dataset`、`--tag`、`--parallel`、`--output`，衡量的是回答质量而非机器性能。
+### 测量延迟
 
-    需要性能基线时，用 `echo-agent cost` 观察每轮的 token 与耗时，或按[可观测性](observability.md)接入 OpenTelemetry 采集分阶段延迟。
+用 `echo-agent cost` 查看用量，按[可观测性](observability.md)接入 OpenTelemetry 采集分阶段延迟。`echo-agent eval` 的 `--dataset`、`--tag`、`--parallel` 和 `--output` 用于评估智能体行为。CLI 没有测量硬件性能的 `--benchmark` 参数。

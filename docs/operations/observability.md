@@ -1,7 +1,5 @@
 # 可观测性
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
-
 Echo Agent 提供 stderr 日志、Gateway 内存日志查询、执行轨迹文件、OpenTelemetry 追踪提供器与成本统计。各功能使用不同的存储和查询入口。
 
 ## 日志
@@ -12,8 +10,6 @@ Echo Agent 提供 stderr 日志、Gateway 内存日志查询、执行轨迹文�
 ECHO_AGENT_OBSERVABILITY__LOG_LEVEL=DEBUG echo-agent run
 echo-agent gateway logs --follow
 ```
-
-没有 `echo-agent run --log-level` 参数，也没有顶层 `ECHO_AGENT_LOG_LEVEL` 配置覆盖变量。
 
 Gateway 的 `GET /api/v1/logs` 从进程内缓冲区读取日志，接受 `level`（精确级别）、`q`（消息子串）、`limit`（默认 200）和 `offset`（默认 0）；最新记录排在前面。此接口要求 API 令牌（如果配置了令牌）：
 
@@ -36,7 +32,15 @@ observability:
   otel_export_interval_ms: 5000
 ```
 
-当前代码在模型调用、工具调用和 Agent 迭代处创建 span，使用 `gen_ai.*` 与 `tool.name` 属性。遥测模块创建 `MeterProvider` 和周期性读取器，但没有创建文档曾列出的 `echo_agent.requests_total`、`echo_agent.cost_usd` 等指标工具。不要据此配置这些指标的告警或 Prometheus 抓取任务；代码也没有默认启动 Prometheus HTTP 端口。
+用追踪记录查看单次调用，用指标观察趋势。可以按问题选择要查看的指标。
+
+| 想了解什么 | 指标 |
+| --- | --- |
+| 模型调用次数和耗时 | `echo_agent.llm.calls`、`echo_agent.llm.duration_ms` |
+| Token 用量与估算费用 | `echo_agent.llm.tokens`、`echo_agent.llm.cost_usd` |
+| 工具调用次数和耗时 | `echo_agent.tool.calls`、`echo_agent.tool.duration_ms` |
+
+离线分析时，Python 应用可用 `echo_agent.observability.RawTraceExporter` 导出脱敏的 JSONL 记录。对外分享前请检查文件内容。
 
 ## 成本与健康状态
 
@@ -46,4 +50,4 @@ echo-agent cost --days 30 --json
 curl http://127.0.0.1:58123/api/v1/health
 ```
 
-成本由内置跟踪器汇总，并可通过 Dashboard 及 `/api/v1/analytics/tokens`、`/api/v1/analytics/skills`、`/api/v1/analytics/channels` 查询。健康接口根据状态返回 HTTP 200 或 503；没有 `/health/detail` 路由。详见[Gateway API](../reference/gateway-api.md)与[成本控制](../guides/cost-control.md)。
+成本由内置跟踪器汇总，并可通过 Dashboard 及 `/api/v1/analytics/tokens`、`/api/v1/analytics/skills`、`/api/v1/analytics/channels` 查询。健康接口根据状态返回 HTTP 200 或 503。详见[Gateway API](../reference/gateway-api.md)与[成本控制](../guides/cost-control.md)。

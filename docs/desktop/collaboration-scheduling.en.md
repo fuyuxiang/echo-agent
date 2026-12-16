@@ -1,6 +1,6 @@
 # Expert groups and scheduled tasks
 
-**Scope: Desktop.** Groups retain roles, discussion, work, and decisions. Scheduled tasks start local execution at configured times. Both use the embedded engine.
+Groups retain roles, discussion, work, and decisions. Scheduled tasks start local execution at configured times. Both use the embedded engine.
 
 ## Create a group
 

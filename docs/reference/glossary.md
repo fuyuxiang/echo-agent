@@ -1,12 +1,8 @@
 # 术语表
 
-**适用范围：两端；仅适用于某一产品的定义会明确标注。**
-
-以下定义以当前源码中的配置、路由和类型为准。
-
 | 术语 | 定义 |
 |---|---|
-| **A2A** | Agent 间基于 JSON-RPC 的任务协议；当前实现入站服务。 |
+| **A2A** | 用 JSON-RPC 在智能体之间传递任务。[Gateway 接收，Python 客户端委派](../integrations/a2a.md)。 |
 | **Agent Loop** | 从入站事件到响应的处理循环。 |
 | **Approval** | 工具调用前的审批；模式由 `permissions.approval.mode` 控制。 |
 | **Channel** | 连接 Telegram、Discord、CLI 等入口的消息适配器。 |
@@ -21,9 +17,9 @@
 | **Memory** | 按类型和作用域保存的持久记忆；受检索与遗忘策略影响。 |
 | **Migration** | SQLite 表结构迁移在数据库初始化时自动运行；`echo-agent migrate` 只处理 USER 记忆归属和旧 `MEMORY.*.md` 导入。 |
 | **Multi-Agent** | 由多个 Agent 协作完成任务的运行方式。 |
-| **OpenTelemetry** | 可选的追踪和指标导出框架；当前代码创建追踪 span，但没有文档曾列举的具名业务指标工具。 |
+| **OpenTelemetry** | 导出模型调用、工具执行等[追踪和指标](../operations/observability.md)的可选集成。 |
 | **Pairing** | Gateway 对平台与用户身份的短期验证码授权流程；不颁发 API token。 |
-| **Plugin** | 可加载的 Python 扩展，可注册工具和生命周期钩子；不自动接线独立通道包。 |
+| **Plugin** | Runtime 中用于注册工具和生命周期钩子的受信任 Python 扩展。 |
 | **Risk Category** | 工具风险级别为 `READ_ONLY`、`WRITE`、`EXEC`、`DANGEROUS`；`MINIMAL_TOOLS` 等名称是工具档位集合，不是风险级别。 |
 | **Security Profile** | 运行形态档位：`personal_cli`、`daemon`、`public_gateway`。 |
 | **Session** | 由通道、用户、聊天和可选线程信息确定的对话上下文。 |

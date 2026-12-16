@@ -1,25 +1,17 @@
 # 开始使用
 
-先选择使用方式，再准备环境和模型。两端的安装方式、配置和数据分别管理。
+两种安装方式都需要可用的模型。使用组织提供的 Desktop 模型时，先登录组织账号。自行接入模型时，准备服务地址、模型 ID 和服务要求的凭据。
 
-| 你的目标 | 阅读路线 |
-| --- | --- |
-| 使用桌面应用处理代码、文档与自动化 | [Desktop 安装](../desktop/installation.md) → [第一个任务](../desktop/quickstart.md) |
-| 在终端运行 Agent 或部署服务 | [Runtime 安装](installation.md) → [Runtime 快速开始](quickstart.md) |
-| 把 Agent 接入自己的应用 | [Runtime 快速开始](quickstart.md) → [Gateway](../integrations/gateway/index.md) |
+## 在电脑上处理文件
 
-## Runtime 的最短流程
+1. [安装 Desktop](../desktop/installation.md) 并测试模型连接。
+2. [生成一份待办清单](../desktop/quickstart.md)，查看文件变更并在本机打开结果。
+3. 了解如何选择[权限模式](../desktop/tasks-permissions.md)。
 
-需要 Python 3.11+ 和一个可用模型服务。安装后运行向导，再选择终端交互或 Gateway 服务。
+## 在终端或服务器上运行
 
-```bash
-pip install "echo-agent[all]"
-echo-agent setup
-echo-agent gateway
-```
+1. 按 [Runtime 快速开始](quickstart.md) 安装并启动本机 Gateway。使用其他模型服务或从源码构建时，先看[安装指南](installation.md)。
+2. 完成[第一个工作流](../guides/first-workflow.md)，用一份示例文件检查读取结果。
+3. 选择[终端交互或后台服务](../operations/runtime-modes.md)，再接入[消息平台](../integrations/channels/index.md)或[自己的应用](../integrations/gateway/index.md)。
 
-打开 <http://127.0.0.1:58123/>。完整环境准备、模型验证与成功标准见[快速开始](quickstart.md)。仅在终端使用时，可以选择 `echo-agent run`；同一工作区不要同时启动两个完整 Runtime。
-
-## 首次使用后
-
-阅读[第一个 Runtime 工作流](../guides/first-workflow.md)完成一项可核对的任务，再根据需要配置[模型](../guides/models/index.md)、[消息通道](../integrations/channels/index.md)或[后台服务](../operations/background-service.md)。升级与删除数据前阅读[升级与卸载](upgrade-uninstall.md)。
+已有安装需要更新或移除时，见 [Runtime 升级与卸载](upgrade-uninstall.md)或 [Desktop 数据管理](../desktop/operations.md)。

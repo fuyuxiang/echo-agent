@@ -1,10 +1,6 @@
 # Development
 
-This section primarily documents Python Runtime development. For Desktop build requirements and commands, see [Desktop source setup](../desktop/installation.md). The products have separate toolchains; contributions should be verified in the affected component.
-
-Welcome to Echo Agent development! This section covers everything from environment setup to release processes.
-
-## Contents
+Choose the component you plan to change. For Desktop, start with [building from source](../desktop/installation.md). For documentation, go straight to [local preview and checks](documentation.md). The Runtime guides below cover code, tests, and releases.
 
 | Document | Description |
 |----------|-------------|
@@ -20,15 +16,17 @@ Welcome to Echo Agent development! This section covers everything from environme
 | [Documentation Guide](documentation.en.md) | Docs site architecture, i18n, local preview |
 | [Release Process](release-process.en.md) | Versioning, building, release checklist |
 
-## Quick Start
+## Runtime development
 
 ```bash
 # Clone the repository
 git clone https://github.com/fuyuxiang/echo-agent.git
 cd echo-agent/echo-agent-runtime
 
-# Backend: install all dependencies (including dev tools)
-pip install -e ".[all,dev]"
+# Backend: install common dependencies (including dev tools)
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[all,dev]"
 
 # Frontend: install Dashboard dependencies
 cd web && pnpm install --frozen-lockfile && cd ..

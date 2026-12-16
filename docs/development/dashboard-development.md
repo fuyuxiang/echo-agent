@@ -1,10 +1,6 @@
 # Dashboard 开发
 
-以下命令和源码路径相对于 `echo-agent-runtime/`；先进入该目录。
-
-Echo Agent Dashboard 前端开发指南。
-
----
+Dashboard 是 Runtime 的 React 前端。准备 Node.js 24 和 `web/package.json` 指定的 pnpm 版本，从 `echo-agent-runtime/` 目录执行下列命令。
 
 ## 技术栈
 
@@ -15,8 +11,8 @@ Echo Agent Dashboard 前端开发指南。
 - Zustand 5（状态管理）
 - React Router 8
 - i18next（国际化）
-- Recharts（图表）
-- Vitest 3 + Testing Library（测试）
+- Recharts（图表）和 @dnd-kit（拖放）
+- Vitest 4 + Testing Library（测试）
 
 ## 环境搭建
 
@@ -26,8 +22,7 @@ pnpm install --frozen-lockfile
 pnpm dev    # 启动开发服务器（HMR）
 ```
 
-!!! note
-    需要 Node.js 24+ 和 pnpm 10+
+在浏览器打开 Vite 输出的本地地址，默认端口为 `5173`。
 
 ## 目录结构
 
@@ -39,8 +34,7 @@ web/
 │   ├── stores/         # Zustand 状态
 │   ├── hooks/          # 自定义 Hooks
 │   ├── i18n/           # 国际化资源
-│   ├── api/            # API 客户端
-│   └── utils/          # 工具函数
+│   └── lib/            # API 客户端与共用函数
 ├── package.json
 ├── pnpm-lock.yaml
 ├── vite.config.ts
@@ -51,9 +45,9 @@ web/
 
 ```bash
 pnpm dev          # 开发服务器
-pnpm build        # 生产构建（tsc -b && vite build）
+pnpm build        # 生产构建（tsc -b && vite build && pnpm check:bundle）
 pnpm test --run   # 运行测试
-pnpm preview      # 预览构建产物
+pnpm exec vite preview  # 预览构建产物
 ```
 
 ## 与 Gateway 对接
@@ -63,7 +57,7 @@ Dashboard 通过以下方式与 Gateway 通信：
 - HTTP REST API: `/api/v1/*`
 - WebSocket: `/ws/dashboard` (dashboard 管理流)
 
-开发时默认 proxy 到 `http://127.0.0.1:58123`。
+开发时，Vite 分别将 `/api` 和 `/ws` 代理到 `http://localhost:58123` 和 `ws://localhost:58123`。
 
 ## 构建产物
 

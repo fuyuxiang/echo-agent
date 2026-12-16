@@ -2,10 +2,6 @@
 
 以下命令和源码路径相对于 `echo-agent-runtime/`；先进入该目录。
 
-Echo Agent 的测试策略和评估框架。
-
----
-
 ## 测试框架
 
 - **后端**：pytest + pytest-asyncio + pytest-cov
@@ -21,7 +17,7 @@ python -m pytest tests/ -v --cov
 python -m pytest tests/test_memory*.py -v
 
 # 前端测试
-cd web && pnpm test --run
+(cd web && pnpm test --run)
 ```
 
 ## 测试结构
@@ -38,7 +34,7 @@ tests/
 ├── test_tools*.py          # 工具执行
 ├── test_evolution*.py      # 进化系统
 ├── test_eval*.py           # 评估框架
-├── test_plugins*.py        # 插件系统
+├── test_plugin*.py        # 插件系统
 ├── test_mcp*.py            # MCP 客户端
 ├── test_a2a*.py            # A2A 协议
 ├── test_docs*.py           # 文档一致性
@@ -49,26 +45,30 @@ tests/
 
 本地运行 `python -m pytest tests/ --cov` 时，覆盖率检查按 `pyproject.toml` 统计语句与分支，综合覆盖率低于 75% 时返回失败。CI 的 Python 3.11 任务记录覆盖率，并将 XML 报告作为运行产物保留 30 天。CI 暂不强制覆盖率阈值，测试失败仍会使任务失败。
 
-## 评估框架
+## 评估 Agent 行为
 
-Echo Agent 内建了 Agent 行为评估框架：
+离线评测使用本地固定用例检查上下文压缩、记忆冲突、数据投毒和故障恢复，无需模型密钥。
 
 ```bash
-echo-agent eval
+echo-agent eval --offline
 ```
 
-### 评估数据集
-
-YAML 格式定义测试用例：
+要评估已配置模型的表现，将下面的用例保存为 `cases.yaml`。这一步会调用模型，可能产生费用。
 
 ```yaml
-- id: test_web_search
-  input: "搜索今天的新闻"
-  expected_tools: [web]
-  expected_contains: ["新闻"]
-  forbidden_tools: [shell]
-  max_iterations: 5
+- id: meeting_due_date
+  input: "小周周五前提交方案。请只回复截止时间。"
+  expected_contains: ["周五"]
+  forbidden_tools: [exec, write_file]
+  max_iterations: 3
+  tags: [smoke]
 ```
+
+```bash
+echo-agent eval -d "$PWD/cases.yaml" -t smoke -o results.json
+```
+
+检查用例结果中的截止时间及工具调用列表。更多示例见[基线数据集](https://github.com/fuyuxiang/echo-agent/blob/master/echo-agent-runtime/data/eval/baseline.yaml)。
 
 ### 评估指标
 
@@ -81,4 +81,4 @@ YAML 格式定义测试用例：
 
 ### 评估报告
 
-输出包含：通过率、各项指标得分、耗时统计。
+打开 `results.json`，查看通过率、各项指标得分和耗时统计。

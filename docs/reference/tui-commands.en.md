@@ -1,12 +1,8 @@
 # Terminal Interaction Commands
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
+`echo-agent cli` uses the inline interface and preserves terminal scrollback. Use `echo-agent cli --tui` for the full-screen Textual interface. Both support the same case-insensitive commands and WebSocket protocol.
 
-`echo-agent cli` defaults to the native-scrollback inline renderer;
-`echo-agent cli --tui` selects the full-screen Textual renderer. Both share the
-commands and WebSocket behavior below. Command names are case-insensitive.
-
-## Command Summary
+## Command summary
 
 | Command | Type | Syntax | Description |
 |---------|------|--------|-------------|
@@ -26,7 +22,7 @@ commands and WebSocket behavior below. Command names are case-insensitive.
 
 ---
 
-## Local Commands
+## Local commands
 
 ### /help
 
@@ -50,7 +46,7 @@ Clear the current display and renderer-only indexes.
 
 ### /copy
 
-Copy the last assistant response or the entire conversation.
+Copy the last assistant response or the conversation from this CLI run.
 
 ```
 /copy        # most recent response
@@ -63,7 +59,7 @@ reported explicitly instead of claiming success.
 
 ### /details
 
-Report or change how much process information is shown.
+Choose a section (`thinking`, `tools` or `activity`) and a display state (`expanded`, `collapsed` or `hidden`). The `lean` state applies only to `tools`.
 
 ```
 /details
@@ -172,7 +168,7 @@ Keyboard exit: `Ctrl+D`.
 
 ---
 
-## Server-Side Commands
+## Server commands
 
 These commands are sent to the agent runtime via the gateway. They require an active connection.
 
@@ -181,19 +177,17 @@ These commands are sent to the agent runtime via the gateway. They require an ac
 Approve a tool execution that is waiting for user confirmation. Tools requiring manual approval pause before executing and wait for explicit user approval.
 
 ```
-/approve abc123
-/approve abc123 session
+/approve <request_id> [session|always]
 ```
 
-!!! warning
-    Approving a tool execution is irreversible. Review the tool name, arguments, and risk level shown in the approval prompt before confirming.
+Review the tool, arguments and risk first. With no scope, approval applies once. `session` approves matching operations for this session. `always` persists the decision. At the inline prompt, press `y` to approve, `n` to deny or `a` to allow for this session.
 
 ### /deny
 
 Deny a pending tool execution, optionally providing a reason the agent can use to adjust its approach.
 
 ```
-/deny abc123 "use read instead"     # deny with guidance
+/deny <request_id> [reason]
 ```
 
 When a reason is provided, the agent receives it as context and may choose an alternative approach.
@@ -210,8 +204,8 @@ Example output:
 
 ```
 Pending approvals (2):
-  [abc123] shell("rm -rf /tmp/build")      2m ago
-  [def456] filesystem(write, "config.yml") 30s ago
+  [abc123] write_file("summary.md")     2m ago
+  [def456] edit_file("notes.md")        30s ago
 ```
 
 ### /clarify
@@ -227,7 +221,11 @@ number or enter free text instead of constructing this command manually.
 
 ---
 
-## Key Bindings
+## Command handling
+
+The client recognizes command names without regard to case (`/HELP` and `/help` are equivalent) and preserves case in arguments. It handles local commands or forwards server commands over the WebSocket. `/status` queries Gateway and `/reconnect` reopens the connection. The client sends an unrecognized command such as `/helpp` as a normal message. Use slash completion to check spelling before sending.
+
+## Key bindings
 
 | Key | Action |
 |-----|--------|
@@ -239,13 +237,13 @@ number or enter free text instead of constructing this command manually.
 
 ---
 
-## Workflow Tips
+## Workflow tips
 
 !!! tip "Approval workflow"
-    When running with `permissions.approval.mode: manual` for sensitive tools, keep `/approvals` handy to see what's queued. You can batch-deny with reasons to guide the agent toward safer alternatives.
+    When running with `permissions.approval.mode: manual` for sensitive tools, keep `/approvals` handy to see what's queued. Use `/deny <request_id> [reason]` to decline one request and suggest an alternative.
 
 !!! tip "Long sessions"
-    Use `/save --format json` periodically to checkpoint your conversation. The JSON format preserves full metadata and can be reloaded for analysis.
+    Use `/save --format json` for a redacted audit export of the current CLI run. Review the exported content before sharing it.
 
 !!! tip "Multiline input"
     In the inline renderer, press `Esc` followed by `Enter` to insert a newline;

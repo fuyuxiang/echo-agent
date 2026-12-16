@@ -1,7 +1,5 @@
 # Built-in Skill Catalog
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../../desktop/index.md).
-
 Echo Agent provides 35 built-in skills across 10 categories. This document lists all available skills and their descriptions.
 
 ## Overview
@@ -30,7 +28,7 @@ Creative content generation skills.
 | excel-author | Create and edit Excel spreadsheets with formulas, charts, and styles | — |
 | image-gen | Generate images with OpenAI, Stability AI, or Pollinations | `OPENAI_API_KEY` for OpenAI; `STABILITY_API_KEY` for Stability; no key for Pollinations |
 | meme-gen | Overlay text on templates or user-provided images with Pillow | No API key; Pillow required |
-| ppt-author | Create presentations with auto layout, images, and animations | — |
+| ppt-author | Create and edit PowerPoint presentations with python-pptx. See the [design guide](https://github.com/fuyuxiang/echo-agent/blob/master/echo-agent-runtime/skills/creative/ppt-author/references/design-guide.en.md) | — |
 
 ---
 

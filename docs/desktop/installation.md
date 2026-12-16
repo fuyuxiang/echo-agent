@@ -1,10 +1,10 @@
 # Desktop 安装与环境要求
 
-**适用范围：桌面端。** 安装包自带执行引擎和办公文档生成器，可独立运行。
+安装包自带执行引擎和办公文档生成器，可独立运行。
 
 ## 安装发行包
 
-1. 打开 [Desktop Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)。
+1. 打开 [Desktop 下载页](https://www.ojlab.com/download)，也可在 [Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases) 中选择版本。
 2. 选择与你的操作系统和处理器架构匹配的安装包。
 3. 安装并打开 EchoAgent，再完成[第一个任务](quickstart.md)。
 
@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | macOS | Apple Silicon、Intel | 电脑操作需要辅助功能与屏幕录制权限 |
 | Windows | x86_64 | 电脑操作需要可访问的交互桌面 |
-| Linux | 当前无正式桌面发行包 | 部分底层自动化支持不等于提供安装包 |
+| Linux | 暂无正式安装包 | X11 和 Wayland 的支持情况见[电脑操作](automation.md) |
 
 发行页没有对应包时，可从源码构建。正式安装包自带办公组件使用的 Node.js。代码项目所需的语言运行环境和构建工具按项目准备。
 

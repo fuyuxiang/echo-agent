@@ -1,7 +1,5 @@
 # Runtime 使用指南
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
-
 完成安装后，先执行[第一个工作流](first-workflow.md)，再按目标选择功能。每项集成都应先验证单次运行，再引入后台或定时执行。
 
 | 使用目标 | 对应指南 | 需要确认 |

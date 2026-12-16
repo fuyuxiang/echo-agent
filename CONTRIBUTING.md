@@ -1,72 +1,70 @@
-[中文](CONTRIBUTING.md) · [English](CONTRIBUTING.en.md)
-
 # 贡献指南
 
-感谢你愿意为 Echo Agent 出一份力。无论是修 bug、加功能，还是改文档，都欢迎。
+[English](CONTRIBUTING.en.md) · [行为准则](CODE_OF_CONDUCT.md) · [获取帮助](SUPPORT.md)
 
-## 搭建开发环境
+欢迎提交修复、示例、翻译和新功能。先在 [Issues](https://github.com/fuyuxiang/echo-agent/issues) 查找相关讨论。需要讨论设计时可以使用 [Discussions](https://github.com/fuyuxiang/echo-agent/discussions)。安全问题请[私密报告](SECURITY.md)。
+
+## 选择改动范围
+
+| 想做的事 | 从这里开始 |
+| --- | --- |
+| 完善教程或翻译 | [文档贡献指南](docs/development/documentation.md) |
+| 修复 Runtime 或 Dashboard | [仓库地图](docs/development/repository-map.md) · [开发环境](docs/development/setup.md) · [Dashboard 开发](docs/development/dashboard-development.md) |
+| 接入服务或开发扩展 | [模型提供商](docs/development/add-provider.md) · [消息通道](docs/development/add-channel.md) · [工具](docs/development/add-tool.md) · [技能](docs/development/skill-authoring.md) |
+| 修改桌面端 | [Desktop 源码运行](docs/desktop/installation.md) |
+
+## 在本地验证
+
+克隆仓库或自己的 Fork，也可以使用 [Gitee 镜像](https://gitee.com/fuyuxiang/echo-agent)。从 `master` 创建分支，分支名可以按改动内容调整。
 
 ```bash
-git clone https://github.com/fuyuxiang/echo-agent.git   # 国内可用 https://gitee.com/fuyuxiang/echo-agent.git
-cd echo-agent/echo-agent-runtime
-uv venv venv --python 3.11 && source venv/bin/activate
-uv pip install -e ".[all,dev]"
+git clone https://github.com/fuyuxiang/echo-agent.git
+cd echo-agent
+git switch -c docs/quickstart
 ```
 
-没有 `uv` 也可以用标准 venv：
+以下各组命令均从仓库根目录开始，按改动范围选择。Python 相关步骤请先激活 [Python 3.11+ 虚拟环境](docs/development/setup.md)。
+
+### 文档
+
+同步修改相关中英文页面。涉及首页用法时更新两个 README，配置变更还需更新 schema 中的双语说明。配置参考由生成器维护。
 
 ```bash
-python3.11 -m venv venv && source venv/bin/activate
-pip install -e ".[all,dev]"
+python -m pip install -e "./echo-agent-runtime[docs,dev]"
+python -m echo_agent.config.docgen --output-dir docs/reference --lang both
+python scripts/generate-readme-diagrams.py --check
+python -m pytest scripts/tests/test_docs_structure.py echo-agent-runtime/tests/test_docs_consistency.py
+mkdocs build --strict
 ```
 
-## 提交前检查
+运行 `mkdocs serve` 预览两种语言，检查示例、链接、图表和窄屏显示。
 
-在 `echo-agent-runtime/` 下运行与 CI 对应的 lint 和测试命令。
+### Runtime
 
 ```bash
+cd echo-agent-runtime
+python -m pip install -e ".[all,dev]"
 ruff check . ../scripts --config pyproject.toml
 python -m pytest tests/
 ```
 
-修改 Runtime Dashboard 时，使用 Node.js 24，在同一目录执行以下命令。构建也会检查 TypeScript 和包体积。
+关键执行路径的测试应覆盖正常结果、错误和副作用。模型、消息通道与外部工具可以用本地替身验证。
+
+### Dashboard
+
+使用 Node.js 24 和 `web/package.json` 指定的 pnpm 版本。构建包含 TypeScript 和包体积检查。
 
 ```bash
-(cd web && pnpm install --frozen-lockfile && pnpm build && pnpm test --run)
+cd echo-agent-runtime/web
+pnpm install --frozen-lockfile
+pnpm build
+pnpm test --run
 ```
 
-重构关键执行路径前，先用稳定的输入和测试确认现有输出、错误与副作用。涉及模型、消息通道或外部工具时，使用本地替身验证调用契约。修改配置、接口或默认行为时，在 PR 中说明兼容性影响。
+## 提交 Pull Request
 
-## 提交 PR
+- 让每个 PR 聚焦一个问题，说明修改原因、用户可见的变化和验证结果。
+- 修复问题时附上复现步骤和回归测试。界面改动可附脱敏截图。
+- 配置、接口或默认行为发生变化时说明兼容性和升级步骤，并更新[对应组件的变更记录](CHANGELOG.md)。
 
-- 从 `master` 切出特性分支，保持改动聚焦单一主题。
-- commit message 只描述本次改动本身，保持干净。
-- 涉及面向用户的改动时，同步更新中英文 README（`README.md` / `README.en.md`）。
-- 改动配置项时，运行 `echo-agent config gen-docs` 重新生成配置参考文档。
-
-## 参与方向
-
-不知道从哪下手？这些地方很需要帮助：
-
-- **通道适配器** — 接入更多消息平台
-- **内置工具** — 扩充开箱即用的工具集
-- **MCP 集成** — 对接更多 MCP server
-- **技能示例** — 贡献可复用的技能样例
-- **评测数据集** — 丰富自进化引擎的评测用例
-- **文档完善** — 补充教程、示例与说明
-- **部署模板** — Docker、Kubernetes、云厂商等部署方案
-
-## 交流
-
-- QQ 群：[47572014](https://qm.qq.com/q/JWOPDBNssw)
-- [GitHub Issues](https://github.com/fuyuxiang/echo-agent/issues) — bug 反馈与功能建议
-- [GitHub Discussions](https://github.com/fuyuxiang/echo-agent/discussions) — 设计讨论与使用问题
-
-服务端源码、Dashboard 和内置技能都位于 `echo-agent-runtime/`。根目录保留仓库协作与文档配置。文档检查从仓库根目录执行：
-
-```bash
-python -m pip install -e "./echo-agent-runtime[docs,dev]"
-python -m pytest scripts/tests/
-python -m echo_agent.config.docgen --output-dir docs/reference --lang both
-mkdocs build --strict
-```
+交流也可以加入 [QQ 群 47572014](https://qm.qq.com/q/JWOPDBNssw)。

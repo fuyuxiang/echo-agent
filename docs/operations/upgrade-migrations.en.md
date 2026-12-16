@@ -1,15 +1,16 @@
 # Upgrade and Data Migration
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
 Read the [Changelog](https://github.com/fuyuxiang/echo-agent/blob/master/echo-agent-runtime/CHANGELOG.md), check compatibility changes, and back up the workspace before upgrading. The commands below assume the default `~/.echo-agent` workspace and an installed user-level Gateway service. Use the actual paths for deployments with a custom `--workspace` or `--config`.
 
 ## Upgrade an installed package
 
+Keep the extras you use. The example uses `openai`. Pause new requests and let active tasks finish before stopping the service.
+
 ```bash
 echo-agent gateway stop
 tar -czf "$HOME/echo-agent-backup-$(date +%Y%m%d).tar.gz" -C "$HOME" .echo-agent
-pip install --upgrade "echo-agent[all]"
+python -m pip install --upgrade "echo-agent[openai]"
+python -m pip check
 echo-agent config validate
 echo-agent gateway start
 echo-agent gateway status
@@ -45,18 +46,18 @@ Run these commands only when a Changelog entry or an operations plan calls for m
 3. Install the target older version and restore its matching full workspace backup.
 4. Run `echo-agent config validate`, start the service, and inspect logs and critical features.
 
-Do not use `echo-agent migrate rollback` as a database rollback. See [backup and restore](backup-restore.en.md) for restoration commands. For upgrades or downgrades spanning several Beta releases, read each intervening Changelog; do not assume every data change has a reversible migration script.
+For full recovery steps, see [Backup and restore](backup-restore.md). Review the changelog for each release you cross.
 
-## Server remediation compatibility (2026-10-21)
+## Checks for older workspaces
 
-Verify the actual release artifact or source commit and its matching dependencies. A version string alone does not establish whether a source fix is included in a published package. Stop new ingress, drain in-flight work, and back up the complete workspace/config plus any configured external paths. Include consistent SQLite state, scheduler.json, memory/knowledge sources, skills/disabled state, artifacts, OAuth files, and .credential_key. A file checkpoint is not a database backup.
+| Area | What to verify |
+| --- | --- |
+| Backups | Include consistent SQLite data, scheduler state, skills and disabled entries, memory, knowledge sources, artifacts, OAuth files, `.credential_key`, and storage outside the workspace. Restrict access to the backup |
+| Dependencies | Check the [compatibility table](../reference/compatibility.md) for provider packages. Directory plugins may need separate dependencies |
+| Scheduled jobs | Check interrupted runs and external effects before retrying. A manual trigger returns 404 for an unknown job and 409 for a state or capacity conflict. Preserve damaged files and restore from a known good backup |
+| Native messages | Runtime deduplicates stable event IDs across restarts. Review platform replays from versions that used random IDs |
+| MCP OAuth | Tokens are bound to the full resource URL. For legacy credentials or a changed URL, authorize again in an interactive terminal in the same workspace before restarting the service |
+| Dashboard | Review saved and running values and `restart_required`. Start or restart a channel to apply its settings. Restart Runtime for other changes |
+| Skill evaluation | Review inconclusive results and retained history. Older `evolution_trajectories` records may contain plaintext previews even after upgrading |
 
-Gemini retains provider names/key precedence/model configuration but requires `google-genai>=2.32,<3`. cryptography and deadline-capable regex are core dependencies; keep credential encryption enabled. PyMuPDF remains below 2 pending its release metadata repair. Run pip check after installation.
-
-Scheduler JSON fields for run identity and active admission are additive. New runs retain their own results and overlap/capacity fence through execution; interrupted queued/dispatching work is recorded rather than blindly replaying external side effects. Trigger conflicts return409, absence404. Damaged authoritative scheduler/credential/session state fails explicitly while preserving the original file. New native message IDs deduplicate across new-version restarts; historical random event IDs cannot be reverse-migrated, so drain before upgrading and review any old platform replay.
-
-MCP OAuth bearer tokens now bind the full resource URL. Unbound legacy tokens and tokens for a changed resource remain on disk but are not reused. Reauthorize once in a foreground process with a TTY in the same workspace; background service can then use the bound token/refresh. Headless missing/expired authorization fails with instructions instead of waiting silently. Do not copy an old bearer token to another resource. MCP 2026 stateless protocol support has not been claimed.
-
-Ordinary Dashboard saves persist configuration without hot-mutating Runtime. Saved/running differences and pending restart fields survive refresh; explicit channel lifecycle is the documented local activation path. Service failures, port conflicts, and duplicate Runtimes return nonzero. Evaluation uses temporary skill snapshots and independent per-case sessions/SQLite/files; unavailable external adapters are inconclusive. Only promotion writes online skills. New default trajectory redaction stores tool hashes, but historical plaintext previews are not automatically rewritten or deleted; administrators must back up and handle any sensitive historical evolution_trajectories themselves.
-
-Before rollback save the current state, install the older code with matching dependencies, and restore its corresponding complete backup. Do not hand active new runs to an old scheduler or treat migrate rollback/checkpoint restore as a database or external-side-effect rollback. After restart verify health and local runtime readiness, then run an actual model/tool task and check history and artifact delivery. For service startup and shutdown checks, see the [deployment guide](deployment.en.md).
+After restart, check `/api/v1/health` and `/api/v1/ready`, adjusting the API prefix as needed. Run a [tool task](deployment.md) and confirm the result, history, and delivery.

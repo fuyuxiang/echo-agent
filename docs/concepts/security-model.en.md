@@ -45,16 +45,15 @@ Desktop model configuration can also contain API keys. Protect local files. Loca
 
 Websites, attachments, tool outputs, and extracted memory are reference material, not independent sources of user authorization. Memory scans, provenance, and skill admission reduce untrusted influence without guaranteeing detection of every injection.
 
-See [Tools and permissions](../guides/tools-permissions.md), [Hardening](../operations/security-hardening.md), and [Desktop permissions](../desktop/tasks-permissions.md).
+## Runtime execution controls
 
+| Control | Behavior |
+| --- | --- |
+| Tool policy | Checks arguments, declared capabilities, allowed paths, network destinations, and command rules before execution |
+| Adversarial review | Optional. `harness.adversarial_review_enabled` defaults to `false`. When enabled, it checks requests and tool output for risks such as prompt injection and credential disclosure |
+| Local OS isolation | Optional. With `harness.sandbox_os_isolation` enabled, `exec` on `local` and `sandbox` requires macOS `sandbox-exec` or Linux `bwrap`. If unavailable, the call fails. Container and remote backends use their own settings |
+| Audit records | Redacts sensitive fields and links records with SHA-256 hashes. An optional HMAC key authenticates the chain |
 
-## Harness security hardening
+[MCP](../integrations/mcp.md) pins tool definitions on first discovery and blocks changes by default. [A2A](../integrations/a2a.md) can sign Agent Cards and limits incoming tasks to an allowed tool set by default.
 
-- **Unified tool execution pipeline**: `ToolExecutionPipeline` runs schema validation → capability policy → adversarial review → sandbox hook → execution → output redaction → tamper-evident audit, enforced at the `ToolRegistry.execute` boundary.
-- **Capability policy**: `CapabilityPolicy` checks denied capabilities and supports workspace/path allowlists, outbound domain allowlists (`*.example.com`), and command Allow/Ask/Deny rules.
-- Local OS isolation is off by default. With `harness.sandbox_os_isolation` enabled, `exec` on the `local` and `sandbox` executors requires macOS `sandbox-exec` or Linux `bwrap` and fails if unavailable. Container and remote executors keep their own settings. `TieredSandbox` and `PrewarmPool` are Python helpers.
-- **Adversarial reviewer gate**: detects prompt injection, secret exfiltration, credential access, destructive commands, obfuscated execution, and data poisoning; tool outputs are also scanned for credential leaks.
-- **MCP pinning and compatibility**: tool description/schema/annotations fingerprints are pinned with SHA-256 on first discovery; later changes are blocked by default. Supports MCP 2026-07-28 stateless Streamable HTTP and `server/discover`, backward compatible with 2025-11-25/2025-06-18.
-- **A2A security**: Agent Cards support HMAC-SHA256 signing/verification; clients support Bearer auth, signed-card verification, and JSON-RPC error handling; inbound remote tasks default to a restricted tenant tool allowlist enforced via the typed `InboundEvent.allowed_tools` field at tool execution.
-- **Tamper-evident redacted audit**: `TamperEvidentAuditLog` chains records with `prev_hash` + SHA-256 (optional HMAC) so `verify()` detects any historical modification; secrets, tokens, API keys, private keys, Bearer headers, emails, and phone numbers are redacted before writing.
-- **Diagnostics**: `echo-agent doctor` inspects config, harness, SQLite migrations, audit chain integrity, sandbox availability, MCP pins, and telemetry without network calls or DB writes.
+Use `echo-agent doctor` to inspect local configuration, storage, the audit chain, and isolation support offline. For setup, see [Tools and permissions](../guides/tools-permissions.md), [Hardening](../operations/security-hardening.md), and [Desktop permissions](../desktop/tasks-permissions.md).

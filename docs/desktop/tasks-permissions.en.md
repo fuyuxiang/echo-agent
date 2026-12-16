@@ -1,6 +1,6 @@
 # Tasks, sessions, and permissions
 
-**Scope: Desktop.** A task defines a goal; a session preserves its conversation and execution records; a workspace identifies relevant files. Continue a goal in its existing session and create a new task for unrelated work.
+A task defines a goal; a session preserves its conversation and execution records; a workspace identifies relevant files. Continue a goal in its existing session and create a new task for unrelated work.
 
 ## Describe a verifiable task
 

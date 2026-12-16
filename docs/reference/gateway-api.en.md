@@ -1,7 +1,5 @@
 # Gateway API Reference
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
 The Gateway listens at `http://127.0.0.1:58123` by default, with the configurable `/api/v1` API prefix (`gateway.api_prefix`). HTTP routes are registered in `echo_agent/gateway/server.py` and `echo_agent/gateway/api/__init__.py`. All paths below are relative to the prefix. The server also registers `/meta`, `/playground`, `/ws`, and `/ws/dashboard`; the main WebSocket path is configurable.
 
 ## Authentication
@@ -95,9 +93,9 @@ Channel lifecycle errors with HTTP 502 include a safe `error` message and a stab
 
 ## Idempotent retries
 
-Message-submitting entry points accept an idempotency key, so a retry after a
-timeout or a dropped connection cannot cause the same message to be processed
-twice.
+Within the retention period, reuse an idempotency key to recover the result of a matching request after a timeout or disconnect.
+
+### Supply an idempotency key
 
 | Entry point | How to pass the key |
 |-------------|---------------------|
@@ -116,7 +114,9 @@ curl -X POST http://127.0.0.1:58123/api/v1/message \
   -d '{"platform":"api","user_id":"u1","chat_id":"c1","text":"build the report"}'
 ```
 
-Same key with the same content replays the original event and response without
+### Retry behavior
+
+The same key with the same content replays the original event and response without
 publishing again:
 
 ```json
@@ -129,7 +129,7 @@ Same key with **different** content is rejected, and no new event is created:
 {"error": "idempotency key was already used for a different request"}
 ```
 
-!!! warning "409 means key conflict, nothing else"
+!!! warning "HTTP 409 for conflicting idempotency keys"
     409 is reserved for "this key was already used for different content". Do
     **not** retry it — use a new key, or restore the original content. An
     unfinished turn (`incomplete` / `interrupted`) can return 200 with the outcome
@@ -137,6 +137,8 @@ Same key with **different** content is rejected, and no new event is created:
     not create a new turn. Check existing results and external side effects
     before explicitly submitting new work. This does not promise exactly-once
     execution for arbitrary external effects.
+
+### Scope and retention
 
 A key's scope includes the caller's identity, so keys from different tokens
 never collide:
@@ -158,6 +160,8 @@ is still deduplicated and can replay the stored result**, independent of
 per-session turn pruning. If storage is unavailable, or the unexpired-record
 ceiling is reached, these endpoints **fail closed** with 503 rather than
 admitting a request that might execute twice.
+
+### Waiting for results
 
 With `wait=false` (the default) the cached value is the delivery
 acknowledgement; with `wait=true` it is the turn's final result. A retry that

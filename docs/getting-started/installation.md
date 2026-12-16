@@ -1,49 +1,22 @@
-# 安装指南
+# Runtime 安装指南
+
+首次使用可以直接按[快速开始](quickstart.md)完成对话。需要切换模型提供商、从源码构建或增加可选功能时，在这里选择安装方式。
 
 ## 系统要求
 
-| 项目 | 最低要求 | 推荐 |
-|------|----------|------|
-| Python | 3.11 | 3.12 |
-| 操作系统 | 见下表 | CI 在 Ubuntu 上运行 |
-| 内存 | 依赖模型与工作负载 | 根据部署压测确定 |
-| 磁盘 | 依赖可选组件与数据量 | 根据部署容量规划 |
-
-**操作系统支持矩阵：**
-
-| 操作系统 | 状态 | 说明 |
-|----------|------|------|
-| Ubuntu | CI 覆盖 | 使用 Python 3.11 和 3.12 运行测试 |
-| Debian / macOS / Windows + WSL2 | 需部署验证 | 安装条件满足，但不在当前 CI 操作系统矩阵内 |
-| Windows 原生 / Alpine Linux | 需逐项验证 | 外部命令、进程工具或二进制依赖可能存在平台差异 |
-
----
+Runtime 需要 Python 3.11+。CI 在 Ubuntu 上测试 Python 3.11 和 3.12。其他系统请核对所用功能的二进制依赖和外部命令。内存和磁盘需求取决于本地模型与任务量，详见[兼容性](../reference/compatibility.md)。
 
 ## 安装方式
 
-=== "pip（推荐）"
+=== "pip"
 
-    安装包内预列的常用可选依赖集合（各 extra 的准确范围见 `pyproject.toml`）：
-
-    ```bash
-    pip install "echo-agent[all]"
-    ```
-
-    或仅安装核心 + 指定提供商：
+    激活虚拟环境后，按模型服务选择依赖。使用 OpenAI 或兼容服务时执行
 
     ```bash
-    # 最小安装（仅核心运行时）
-    pip install echo-agent
-
-    # 按需添加模型提供商
-    pip install "echo-agent[openai]"
-    pip install "echo-agent[anthropic]"
-    pip install "echo-agent[gemini]"
-    pip install "echo-agent[bedrock]"
-
-    # 组合安装
-    pip install "echo-agent[openai,anthropic,vector,browser]"
+    python -m pip install "echo-agent[openai]"
     ```
+
+    使用其他提供商时，把 `openai` 换成 `anthropic`、`gemini` 或 `bedrock`。多个依赖组用逗号组合，例如 `echo-agent[openai,browser]`。`echo-agent[all]` 包含多组常用依赖，基础包名为 `echo-agent`。
 
 === "源码安装"
 
@@ -55,13 +28,13 @@
     python3 -m venv .venv
     source .venv/bin/activate
     (cd web && pnpm install --frozen-lockfile && pnpm build)
-    pip install ".[all]"
+    python -m pip install ".[openai]"
     ```
 
     开发模式额外安装开发依赖：
 
     ```bash
-    pip install -e ".[all,dev]"
+    python -m pip install -e ".[all,dev]"
     ```
 
     本目录包含完整 Dashboard 源码及锁文件。已单独下载 `echo-agent-runtime/` 时直接进入它执行安装，无需 Git。正式 `echo-agent-runtime-<version>.tar.gz` 已含前端产物，可跳过 Node/pnpm 和前端构建；Python 依赖仍需安装。
@@ -108,55 +81,19 @@
 
 ---
 
-## Windows 原生注意事项
+## Windows 原生安装
 
-!!! warning "Windows 原生限制"
-    Windows 原生安装存在以下已知限制：
+建议先安装模型提供商所需的依赖组。核心包内置 FastEmbed，依赖 ONNX Runtime。`vector` 和 `all` 还会安装 `faiss-cpu`。若缺少二进制 wheel，核对 Python 版本和平台架构，或使用 WSL2。需要 Tesseract 等外部工具的技能需另行安装对应程序。注册后台服务需要 Linux 的 systemd 或 macOS 的 launchd。
 
-    - 部分二进制依赖在 Windows 原生环境下可能缺少可用的 wheel，应先验证目标 Python 版本与平台
-    - 信号处理（graceful shutdown）行为与 Unix 不同
-    - 部分技能依赖的命令行工具（如 `tesseract`）需单独安装
-    - 建议优先使用 WSL2
+## Dashboard 构建
 
-    Windows 原生安装步骤：
+| 安装来源 | 前端准备 |
+| --- | --- |
+| 正式 wheel、Python sdist 或 Runtime 发布压缩包 | 已包含 Dashboard 产物 |
+| Git 源码，使用 `pip install .` | 安装前按上面的源码步骤构建 `web/dist/` |
+| 开发模式，使用 `pip install -e .` | 需要完整界面时执行 `echo-agent dashboard build`。没有前端产物时 Gateway 提供 Playground |
 
-    ```powershell
-    # 确保 Python 3.11+ 已安装
-    python --version
-
-    # 最小安装（不含 faiss-cpu）
-    pip install "echo-agent[openai,anthropic]"
-
-    # 其他功能按所需 extra 单独安装并验证
-    ```
-
-!!! note "faiss 与 fastembed 是两件事"
-    `faiss-cpu` 属于 `[vector]` 与 `[all]` 分组，可以通过挑选 extra 来跳过；缺少它时向量检索降级为关键词检索，功能不中断。
-
-    FastEmbed 作为**随包提供的嵌入组件**，所需 ONNX Runtime 等依赖由核心安装声明，不能通过 extra 规避。在缺少二进制 wheel 的平台上可能需要编译。若安装受阻，推荐在 Windows 上改用 WSL2——本项目的常驻服务注册也只支持 Linux / macOS / WSL2。
-
----
-
-## 前端 Dashboard 构建
-
-正式发布流程构建的 wheel 包含 Dashboard 产物；是否安装 `[all]` extra 不决定前端产物是否随包提供。如果从源码安装并需要 Dashboard：
-
-```bash
-# 安装 Node.js 依赖
-cd echo-agent-runtime/web
-pnpm install --frozen-lockfile
-
-# 构建前端
-pnpm build
-
-# 构建产物在 web/dist，echo-agent 启动时会自动加载
-```
-
-!!! tip "跳过前端构建"
-    如果不需要 Web Dashboard，可以跳过此步骤。Echo Agent 的核心功能不依赖前端。
-    通过 `echo-agent gateway` 启动 Gateway 时会自动检测并加载 `web/dist`。
-
----
+前端开发环境见 [Dashboard 开发](../development/dashboard-development.md)。
 
 ## Playwright 浏览器依赖
 
@@ -183,7 +120,6 @@ playwright install-deps chromium
 ```bash
 # 检查版本
 echo-agent --version
-# 输出: echo-agent 0.3.8
 
 # 检查运行状态
 echo-agent status

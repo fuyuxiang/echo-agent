@@ -1,8 +1,6 @@
 # 浏览器与媒体能力
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
-
-Echo Agent 提供浏览器自动化、网页检索、图像理解与生成、语音合成等多媒体能力，覆盖从信息获取到内容创作的完整链路。
+Runtime 可以检索网页、操作浏览器、分析图片或合成语音。在桌面应用中控制浏览器，见 [Desktop 自动化](../desktop/automation.md)。
 
 ---
 

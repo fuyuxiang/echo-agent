@@ -1,8 +1,8 @@
 # Desktop guide
 
-**Scope: EchoAgent Desktop (Client).** See [Runtime guides](../guides/index.md) for standalone Python commands, YAML configuration, and Dashboard operations.
+Choose a working folder in Desktop, describe a task, then review the proposed changes and open the resulting files in the same conversation.
 
-Desktop organizes tasks around an actual working directory. A task can read material, make a plan, use tools, and produce files. You can inspect progress, respond to permission requests, and review changes and deliverables.
+[![Desktop project overview with tasks, reference files, and results](../assets/readme/desktop-project.png)](../assets/readme/desktop-project.png)
 
 | Stage | Read | Expected outcome |
 | --- | --- | --- |

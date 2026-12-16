@@ -1,6 +1,6 @@
 # Architecture
 
-Echo Agent contains a desktop workspace and a standalone runtime. Both connect models, context, and tools through an Agent loop, but use different execution engines and manage configuration and state independently.
+Desktop runs tasks in the desktop app. Runtime handles terminal sessions, incoming messages, and API calls in a Python process. Both use an [agent loop](agent-loop.md) to combine context, model requests, and tool calls.
 
 ## System context
 
@@ -17,7 +17,7 @@ This C4-style context view names system types and responsibilities. Directed sol
 | Extensions | Embedded tools, Desktop MCP, skills, plugins | Built-in tools, MCP, skills, Python plugins |
 | State | Application data and working directories | Instance workspace and storage |
 
-There is no default synchronization of sessions, memory, or configuration. Desktop does not require Python Gateway. Building an application against Gateway is a separate service integration path.
+Each product manages its own configuration, sessions, and memory. You can use Desktop on its own. To integrate an application with Runtime, connect to [Gateway](../integrations/gateway/index.md).
 
 ## Runtime components
 
@@ -78,14 +78,9 @@ This UML sequence shows a typical tool-using task. Approval may require user inp
 
 Startup prepares configuration, models, storage, Agent, channels, and optional services. Shutdown coordinates cancellation, persistence, and cleanup. Foreground execution and Gateway share this lifecycle. Attached CLI/TUI clients do not create another engine.
 
-Usually run one full Runtime per workspace. Define storage, workspace, and credential boundaries before scaling or serving different trust domains. See [Runtime modes](../operations/runtime-modes.md) and [Security](security-model.md).
+A single Runtime owns each workspace. Define storage, workspace, and credential boundaries before scaling or serving different trust domains. See [Runtime modes](../operations/runtime-modes.md) and [Security](security-model.md).
 
-## Continue reading
-
-[Desktop architecture](desktop-architecture.md) explains local hosting; [Agent loop](agent-loop.md) explains action selection; [Events and delivery](events-delivery.md) distinguishes execution from delivery.
-
-
-## Harness Runtime layers
+## How Harness tracks and recovers runs
 
 Harness tracks context assembly, model calls, and tool execution. Startup checks for unfinished runs.
 
@@ -99,8 +94,8 @@ flowchart TD
     C --> I[InferenceStage: LLM + tool loop]
     I --> P[ToolExecutionPipeline]
     P --> CAP[CapabilityPolicy: path/domain/command policy]
-    P --> REV[AdversarialReviewer gate]
-    REG --> SB[exec: optional local OS isolation]
+    P -.-> REV[Optional adversarial review]
+    REG -.-> SB[Optional local OS isolation for exec]
     P --> REG[ToolRegistry: IdempotencyGuard + RunBudget + CircuitBreaker]
     P --> AUD[TamperEvidentAuditLog redacted hash chain]
     I --> J[RunJournal: SQLite WAL append-only]
@@ -116,3 +111,7 @@ flowchart TD
 - `permissions.approval.wait_timeout_seconds` controls how long this turn waits. `harness.approval_ttl_seconds` controls approval expiry, with 0 disabling automatic expiry. Failed notifications close the approval.
 - Budget stops and cancellations have separate end states. Replay shows progress. Budget snapshots contain counters and the stop reason. Follow the continuation prompt when a resumable report draft exists. Reconcile uncertain writes before explicitly authorizing a single retry.
 - `/context inspect` shows estimates for the last request in this session and clears on reset. Use provider records for billing. `echo-agent doctor` checks the selected workspace and storage offline.
+
+## Continue reading
+
+[Desktop architecture](desktop-architecture.md) explains local hosting; [Agent loop](agent-loop.md) explains action selection; [Events and delivery](events-delivery.md) distinguishes execution from delivery.

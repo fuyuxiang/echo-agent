@@ -1,71 +1,68 @@
-# A2A (Agent-to-Agent)
+# A2A agent tasks
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
+Receive text tasks from another agent through Gateway, or delegate work to a remote agent from a Python application. Both use Agent Cards and JSON-RPC.
 
-Echo Agent exposes an inbound A2A service so external agents can discover it and delegate text tasks to it.
+| Interface | Purpose |
+| --- | --- |
+| Gateway | Publish an Agent Card and accept task submissions, queries, and cancellation requests |
+| Python `A2AClient` | Discover a service, send tasks, wait for results, and respond to clarification requests |
+| Built-in `delegate_task` tool | Assign work to [local workers](../concepts/multi-agent.md). Remote delegation is available through the Python client only. The CLI and model-facing tools have no outbound A2A action |
 
----
+## Discover a service
 
-## Overview
+Complete the [Runtime quickstart](../getting-started/quickstart.md) and leave Gateway running. With an agent available and `a2a.enabled` set to its default of `true`, Gateway registers two paths at the server root.
 
-A2A uses Agent Cards and JSON-RPC to exchange tasks. The production runtime currently wires only the server side (receiving tasks). There is no CLI command, Agent tool, or peer configuration that delegates tasks outbound to another agent.
+| Request | Response |
+| --- | --- |
+| `GET /.well-known/agent.json` | Agent Card with name, version, skill tags, and protocol capabilities |
+| `POST /a2a` | JSON-RPC `result` or `error` |
 
-## Agent Card
-
-Served at `GET /.well-known/agent.json`:
-
-```json
-{
-  "name": "echo-agent",
-  "description": "A modular AI agent framework",
-  "url": "http://localhost:58123",
-  "version": "0.3.8",
-  "capabilities": {"streaming": false, "pushNotifications": false},
-  "skills": [{"id": "chat", "name": "chat"}, {"id": "tool_use", "name": "tool_use"}],
-  "authentication": {"schemes": ["bearer"]}
-}
+```bash
+curl http://127.0.0.1:58123/.well-known/agent.json
 ```
 
-## JSON-RPC Endpoint
+The default name is `echo-agent`. Customize the card with `a2a.agent_name`, `a2a.agent_description`, and `a2a.capabilities`. Tags appear under `skills`. The protocol uses synchronous text requests with `streaming` and `pushNotifications` set to `false`.
 
-`POST /a2a`
+## Submit a task from Python
 
-### Methods
+Run this example in the environment where you installed Runtime. It calls the local Gateway. For token authentication, set the example’s `ECHO_DEMO_TOKEN` environment variable to your API token. Use trusted endpoints managed by your application. The client does not apply Runtime’s network checks to each redirect.
 
-| Method | Description |
-|--------|-------------|
-| `tasks/send` | Submit a task (synchronous) |
-| `tasks/get` | Retrieve task status |
-| `tasks/cancel` | Cancel a running task |
+```python
+import asyncio
+import os
 
-### Task States
+from echo_agent.a2a import A2AClient
 
+
+async def main():
+    peer = "http://127.0.0.1:58123"
+    client = A2AClient(token=os.getenv("ECHO_DEMO_TOKEN", ""))
+    card = await client.discover(peer)
+    print(card.name, card.capabilities)
+    task = await client.delegate_task(peer, "Reply with the word ready.")
+    print(task.id, task.state.value)
+    if task.messages:
+        print(task.messages[-1].text_content)
+
+
+asyncio.run(main())
 ```
-submitted → working → completed | failed | canceled | input-required
-```
 
-## Configuration
+On success you’ll see a task ID, `completed`, and a reply. Model usage may incur charges.
 
-Inbound A2A routes are registered only when Gateway/Agent are available and `a2a.enabled: true`; running Gateway alone does not override that switch.
+## Follow a task
 
-## Identity and task isolation
+| JSON-RPC method | Python method | Purpose |
+| --- | --- | --- |
+| `tasks/send` | `send_task` | Send a message. For `input-required`, provide the answer with the same `task_id` |
+| `tasks/get` | `get_task` | Retrieve status and messages. Terminal states are `completed`, `failed`, and `canceled` |
+| `tasks/cancel` | `cancel_task` | Request cancellation of an active task |
 
-When Gateway has multiple API tokens, each token yields an opaque principal. Task storage, lookup, cancellation, in-flight run handles, and Agent sessions are all principal-scoped:
+`delegate_task` sends the message and polls until a terminal state or clarification request. The default `wait_timeout` of 120 seconds covers the initial send and subsequent polls. When that deadline expires, the client returns the last known state or raises `TimeoutError` if the first response is still pending. Individual HTTP requests have a separate timeout of 60 seconds by default. A timeout sends no cancellation request. A disconnect may interrupt execution. For retries, choose a task ID up front and check its status first.
 
-- Different tokens may use the same custom task ID without overwriting each other.
-- A lookup or cancellation by token B for token A's task returns the same `Task not found` error as an ID that does not exist, so ownership is not disclosed.
-- Authenticated requests use an internal `a2a:{opaque_hash}` session key containing neither the token nor its fingerprint. Single-principal, no-token deployments retain the compatible `a2a:{task_id}` form.
+## Identity, signatures, and retention
 
-## Outbound client status
-
-The package retains a low-level `A2AClient` Python helper, but it currently has no production caller and does not pass through the shared `net_guard` redirect-by-redirect SSRF validation and DNS pinning. It is therefore not a model-callable outbound delegation capability and must not be given model-generated or otherwise untrusted URLs.
-
-`delegate_task` returns immediately on `input-required`. Send the answer with the same `task_id`. The `wait_timeout` limit covers the initial send, sleeps, and polls. On expiry the client returns the last known state or raises `TimeoutError` if it has yet to receive a response. The client sends no cancellation request on timeout. The server may stop work on disconnect. Check the task ID before retrying.
-
-## Limitations
-
-- No streaming (`tasks/sendSubscribe` not implemented)
-- No push notifications
-- Only text parts processed
-- No production outbound A2A delegation entry point
-- Task retention is bounded by a TTL (3600 seconds by default) and count limit (1000 by default)
+- Gateway scopes tasks, sessions, and cancellation to the caller’s API token. Separate callers can reuse a task ID. Requests for another caller’s task return `Task not found`. Without tokens, callers share a single identity.
+- Set `a2a.card_signing_secret` to sign cards with HMAC-SHA256. Configure the client with `signing_secret` and `require_signed_card=True`, then call `discover` to verify the card before delegating. `delegate_task` does not call `discover` automatically.
+- `a2a.tenant_sandbox_enabled` enables an inbound tool allowlist by default. An empty `a2a.tenant_allowed_tools` selects the built-in set. For process and workspace isolation, see the [security model](../concepts/security-model.md).
+- The in-memory task store resets on restart. `max_tasks` defaults to 1,000. The oldest terminal tasks are evicted first under pressure. `task_ttl_seconds` defaults to 3,600 seconds for terminal tasks and `active_task_ttl_seconds` to 86,400 seconds for unfinished tasks. These settings govern retention. Execution deadlines are managed separately.

@@ -1,6 +1,6 @@
 # Documents, knowledge, and memory
 
-**Scope: Desktop.** Documents are deliverables, knowledge sources are reference material, and memory preserves reusable preferences and facts. Manage them according to their purpose.
+Documents are deliverables, knowledge sources are reference material, and memory preserves reusable preferences and facts. Manage them according to their purpose.
 
 ## Generate and export documents
 

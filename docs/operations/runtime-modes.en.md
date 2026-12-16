@@ -1,8 +1,6 @@
 # Runtime Modes
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
-Both `echo-agent run` and `echo-agent gateway` start the full Agent runtime. The former starts the HTTP/WebSocket Gateway only when `gateway.enabled` is true; the latter enables it for that run even when the setting is absent. Both run in the foreground by default. `echo-agent cli` is a thin client for an existing Gateway.
+Start a new Runtime with `run` or `gateway`. Use `cli` to connect to an existing Gateway.
 
 | Command | Gateway | Process management | Use |
 |---|---|---|---|
@@ -11,7 +9,11 @@ Both `echo-agent run` and `echo-agent gateway` start the full Agent runtime. The
 | `echo-agent gateway install`, `start` | Enabled | systemd or launchd | Background service |
 | `echo-agent cli` | Connects to existing Gateway | Current terminal | Additional terminal clients |
 
-Normally only one full Agent runtime should write a workspace. Do not run `run` and `gateway` against the same workspace at the same time.
+## One Runtime per workspace
+
+`run` and `gateway` hold the same workspace lock to protect the database and avoid duplicate replies. If setup already started Gateway, open the [Playground](http://127.0.0.1:58123/playground) or use `echo-agent cli`. Check an installed service with `echo-agent gateway status`.
+
+Before switching modes, stop the foreground process with `Ctrl+C` or the managed service with `echo-agent gateway stop`. For separate instances, use [different workspaces and ports](deployment.md).
 
 ## Local run
 
@@ -19,13 +21,14 @@ Normally only one full Agent runtime should write a workspace. Do not run `run` 
 echo-agent run
 ```
 
-The command selects the run mode; `gateway.enabled` determines whether `run` also exposes the Gateway. Set logging level through `observability.log_level` or `ECHO_AGENT_OBSERVABILITY__LOG_LEVEL`; `run` has no `--log-level` option. See [filesystem layout](../reference/filesystem-layout.en.md) for configuration lookup.
+Enter a task at the prompt. Non-interactive standard input disables the local CLI channel. Set logging level through `observability.log_level` or `ECHO_AGENT_OBSERVABILITY__LOG_LEVEL`. See [filesystem layout](../reference/filesystem-layout.en.md) for configuration lookup.
 
 ## Gateway service
 
+To run in the foreground, use `echo-agent gateway`. To register and start a background service instead, run the following in your activated environment.
+
 ```bash
-echo-agent gateway                 # foreground
-echo-agent gateway install         # register background service
+echo-agent gateway install
 echo-agent gateway start
 echo-agent gateway status
 echo-agent gateway logs --follow

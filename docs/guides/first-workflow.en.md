@@ -1,37 +1,40 @@
-# Your first Runtime workflow
+# First Runtime workflow
 
-**Scope: standalone Runtime.** Start with read-only work, then introduce files and durable information. Complete the [quickstart](../getting-started/quickstart.md) first.
+After the [quickstart](../getting-started/quickstart.md), extract action items from a file using a model that supports tool calls and the `read_file` tool. Start with a read-only task and optionally save the result.
 
-## 1. Prepare controlled input
+## 1. Prepare a meeting note
 
-Create a Markdown or text file with verifiable facts in a directory Runtime can read. Avoid sensitive business material for initial testing.
+On the machine running Runtime, use a text editor to save the following as `meeting-demo.md` in the workspace. The default is `~/.echo-agent/`. For custom paths, see [Filesystem layout](../reference/filesystem-layout.md).
 
-> Read the specified file and list three facts supported by exact source passages. Say when information is absent. Do not modify files yet.
+```text
+Lin will summarize feedback by Wednesday.
+Jo will submit the proposal by Friday.
+The next meeting date is undecided.
+```
 
-Supply a real path within the active workspace and file policy. If reading is unavailable, inspect enabled tools and the tool profile. If denied, fix the scope rather than asking the model to bypass restrictions.
+## 2. Read the file in a new session
 
-## 2. Verify evidence
+Open the [Playground](http://127.0.0.1:58123/playground) and send this request.
 
-Check that the actual file was read, each fact is supported, and general knowledge was not presented as source content. This verifies file tooling, feedback, and context use together.
+> Read meeting-demo.md in the workspace without making changes. List the owner, task, and due date for each action, quoting the source sentence in each row. When is the next meeting?
 
-## 3. Generate a file
+Check the path in the tool activity and verify that the result lists two actions. The next meeting date should be undecided. Wednesday and Friday are task deadlines.
 
-Ask for the verified content as Markdown at an allowed output location. Writing needs an enabled tool and permission. Check the path during approval, then read the actual saved file.
+| Symptom | What to check |
+| --- | --- |
+| No `read_file` call | Check whether the model supports tools and review [tool settings](tools-permissions.md) |
+| File missing | Check the Gateway host, workspace, and filename |
+| Access denied | Review the reason, move the sample to a readable folder, and update the path in the request |
 
-Use artifact delivery for downloadable reports or attachments. Temporary spilled-output references are not finalized deliverables.
+## 3. Optional: save the table
 
-## 4. Separate history, memory, and knowledge
+If file writes are enabled, ask “Save the table as meeting-actions.md in the workspace. Keep the original note intact.” Check the path before approving the write and open the new file in a text editor. In a read-only environment, copy the table directly. For downloadable files over Gateway, see [session artifact tools](../reference/tools.md).
 
-| Need | Mechanism | Verification |
-| --- | --- | --- |
-| Continue discussing a file | Same session | Follow-up matches source and previous context |
-| Retain a stable preference | Scoped memory | Inspect saved entry and provenance |
-| Repeatedly search documents | Indexed knowledge | Check index state, passages, and sources |
+## 4. Reuse the workflow
 
-Consolidation has trigger conditions; it does not persist every sentence immediately. Refresh and verify document indexes instead of relying on a request to “remember the new version”.
-
-## 5. Introduce automation
-
-Configure channels or schedules after a manual task works reliably. Specify input, directory, model, tool authorization, output, and failure handling. Trigger once manually and inspect the result before scheduling.
-
-Read [Routing](models/routing-fallback.md), [Permissions](tools-permissions.md), [Knowledge](knowledge-base.md), and [Scheduled jobs](scheduled-jobs.md).
+| Goal | Next step |
+| --- | --- |
+| Revise the table | Follow up in the [same session](sessions.md) |
+| Reuse the column order | Save a [preference](memory-management.md) and check its scope |
+| Search across meeting notes | Import them into the [knowledge base](knowledge-base.md) and check sources after indexing |
+| Produce a weekly list | Set up a [scheduled job](scheduled-jobs.md), trigger it manually, and check output and delivery |

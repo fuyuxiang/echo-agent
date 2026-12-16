@@ -1,6 +1,6 @@
 # Events and delivery
 
-**Scope: standalone Runtime.** Platform-specific requests become common events before execution. Common results are then formatted for the destination. This lets terminals, channels, webhooks, and Gateway reuse execution.
+Runtime converts requests from terminals, messaging platforms, and Gateway into a common event format. Channel adapters format the result for each destination.
 
 ## Three kinds of data
 

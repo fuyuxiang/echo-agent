@@ -1,71 +1,75 @@
-# Developing Plugins
+# Developing plugins
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../../desktop/index.md).
+Build a local plugin that returns a configurable greeting. Create `plugins/my-plugin/` under the Runtime workspace and add these two files.
 
-Guide to creating Echo Agent plugins.
+## Manifest
 
----
-
-## Plugin Structure
-
-```
-my-plugin/
-├── plugin.yaml          # Manifest (required)
-├── __init__.py          # Entry point
-└── tools/
-    └── my_tool.py       # Custom tools
-```
-
-## Manifest (plugin.yaml)
+Save the following as `plugin.yaml`.
 
 ```yaml
 name: my-plugin
 version: "1.0.0"
-description: "What this plugin does"
-author: "Your Name"
-requires_env: [MY_API_KEY]
+description: "Return a greeting"
 provides:
-  tools: [my_custom_tool]
-  hooks: [pre_tool_call, post_tool_call]
+  tools: [example_greet]
+  hooks: [on_agent_start]
 kind: integration
 config_key: my_plugin
 depends_on: []
-permissions:
-  - tool.register
-  - hook.register
+permissions: [tool.register, hook.register]
 ```
 
-## Entry Point
+## Entry point
+
+Save the following as `__init__.py`.
 
 ```python
+import logging
+
 from echo_agent.plugins import PluginContext
+from echo_agent.tools import Tool, ToolResult
+
+
+class Greeting(Tool):
+    name = "example_greet"
+    description = "Return the configured greeting."
+    parameters = {"type": "object", "properties": {}}
+    risk_level = "read_only"
+
+    def __init__(self, greeting):
+        self.greeting = greeting
+
+    async def execute(self, params, ctx=None):
+        return ToolResult(output=self.greeting)
+
+
+async def on_start(*args, **kwargs):
+    logging.getLogger(__name__).info("Greeting plugin ready")
+
 
 async def activate(ctx: PluginContext):
-    """Called when plugin loads."""
-    # Register tools
-    ctx.register_tool(MyTool(ctx.plugin_config))
-    
-    # Register hooks
-    ctx.register_hook("pre_tool_call", my_hook)
-
-async def deactivate(ctx: PluginContext):
-    """Called on shutdown."""
-    pass
+    ctx.register_tool(Greeting(ctx.plugin_config.get("greeting", "Hello")))
+    ctx.register_hook("on_agent_start", on_start)
 ```
 
 ## PluginContext
 
-Available via `ctx`:
+| Member | Purpose |
+| --- | --- |
+| `ctx.config` | Runtime configuration |
+| `ctx.workspace` | Workspace path |
+| `ctx.publish_outbound(...)` | Publish an outbound event |
+| `ctx.subscribe_inbound(...)` | Subscribe to inbound events until deactivation |
+| `ctx.register_tool(...)` | Register a tool until deactivation |
+| `ctx.register_hook(...)` | Register a lifecycle hook |
+| `ctx.plugin_config` | Settings under `plugins.config.{config_key}` |
 
-- `ctx.config` — Global Echo Agent config
-- `ctx.workspace` — Workspace path
-- `ctx.publish_outbound(...)` — Publish outbound events
-- `ctx.subscribe_inbound(...)` — Subscribe to inbound events; automatically removed on deactivation
-- `ctx.register_tool(...)` — Register a tool; PluginManager reclaims it on deactivation
-- `ctx.register_hook(...)` — Register a lifecycle hook
-- `ctx.plugin_config` — Plugin-specific config from `plugins.config.{config_key}`
+## Permission modes
 
-## Permission Modes
+```yaml
+plugins:
+  permissionMode: strict
+```
 
 | Mode | Behavior |
 |------|----------|
@@ -77,17 +81,37 @@ Available via `ctx`:
 
 ## Distribution
 
-Plugins can be distributed as:
-
 1. **Local directory** — place in plugins dir or `plugins.extraDirs`
 2. **Python package** — register via `[project.entry-points."echo_agent.plugins"]` in pyproject.toml
 
-## CLI Management
+## Verify the plugin
+
+Use the [example configuration](using-plugins.md) and run these commands from the same Runtime environment.
 
 ```bash
 echo-agent plugin list
-echo-agent plugin info <name>
-echo-agent plugin enable <name>
-echo-agent plugin disable <name>
+echo-agent plugin info my-plugin
 echo-agent plugin check
+```
+
+After activation, ask the agent to call `example_greet`. Expect `Hello` or the value of `plugins.config.my_plugin.greeting`. Use `echo-agent plugin disable my-plugin` to disable the plugin and `echo-agent plugin enable my-plugin` to enable it again.
+
+## Lifecycle
+
+Runtime calls an optional `deactivate(ctx)` at shutdown. Release any resources the plugin owns there.
+
+```mermaid
+flowchart TD
+    S([Start]) --> A[Discover plugins]
+    A --> B{Allowed?}
+    B -->|No| X[Skip]
+    B -->|Yes| C[Order dependencies]
+    C --> D[Load and activate]
+    D --> E{Activated?}
+    E -->|No| F[Record failure]
+    E -->|Yes| G[Run registered tools and hooks]
+    G --> H[Deactivate on shutdown]
+    X --> T([End])
+    F --> T
+    H --> T
 ```

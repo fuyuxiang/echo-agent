@@ -1,17 +1,10 @@
 # Telegram
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../../desktop/index.md).
-
 ## Overview
 
 The Telegram channel connects via Bot API Long-polling (`getUpdates`), requiring no public endpoint or Webhook server. This makes it ideal for deployments behind NAT or without a fixed IP address.
 
 Supports both private chats and group conversations. In groups, the bot can be configured to respond only when @mentioned, reducing noise.
-
-!!! tip
-    In Long-polling mode, the bot actively pulls messages with typical latency < 1 second. For most use cases, the experience is indistinguishable from Webhook-based setups.
-
----
 
 ## Configuration Example
 

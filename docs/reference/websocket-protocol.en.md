@@ -1,7 +1,5 @@
 # WebSocket Protocol Reference
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
 Echo Agent Gateway exposes one WebSocket for agent sessions and one for Dashboard events.
 
 | Endpoint | Default path | Purpose |
@@ -87,7 +85,11 @@ Request cooperative cancellation of the active turn. Include the `event_id` from
 {"type": "interrupt", "event_id": "evt_abc123"}
 ```
 
-When queued successfully, the server returns `{"type":"accepted"}`.
+The server acknowledges a queued interrupt.
+
+```json
+{"type": "accepted"}
+```
 
 #### ping
 
@@ -95,7 +97,11 @@ When queued successfully, the server returns `{"type":"accepted"}`.
 {"type": "ping"}
 ```
 
-The server returns `{"type":"pong"}`.
+The server replies with a pong frame.
+
+```json
+{"type": "pong"}
+```
 
 ### Server message frames
 
@@ -116,18 +122,17 @@ Agent output uses a common `message` frame. Stream fragments and completed messa
 }
 ```
 
-Common error frames are:
+Each error frame contains a single message in `error`.
 
 ```json
 {"type": "error", "error": "authenticate first"}
-{"type": "error", "error": "rate limited"}
-{"type": "error", "error": "server overloaded"}
-{"type": "error", "error": "internal error"}
 ```
+
+Other common messages include `rate limited`, `server overloaded` and `internal error`.
 
 ## Dashboard WebSocket
 
-After connecting to `/ws/dashboard`, send an auth frame within an absolute ten-second deadline; invalid frames do not extend it. This endpoint reads its token from the frame itself:
+After connecting to `/ws/dashboard`, send an auth frame within 10 seconds. Invalid frames do not extend the deadline. This endpoint reads its token from the frame itself:
 
 ```json
 {"type": "auth", "token": "your-api-token"}

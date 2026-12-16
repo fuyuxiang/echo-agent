@@ -1,14 +1,17 @@
 # Compatibility Reference
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
-This page follows `pyproject.toml` and the current CI configuration. The project is in the `0.x` Beta series; read the [Changelog](https://github.com/fuyuxiang/echo-agent/blob/master/echo-agent-runtime/CHANGELOG.md) and back up the workspace before upgrading.
+Runtime is in beta. Check the [changelog](https://github.com/fuyuxiang/echo-agent/blob/master/echo-agent-runtime/CHANGELOG.md) and back up your workspace before upgrading.
 
 ## Python and platforms
 
-`requires-python = ">=3.11"`. CI tests Python 3.11 and 3.12. Newer versions meet the installation constraint but are absent from the current CI matrix and package classifiers. Package metadata does not restrict operating systems. Verify channels, external commands, browsers, and optional dependencies in the target deployment environment; an untested platform or version has no documented support guarantee.
+| Component | Requirement or default |
+| --- | --- |
+| Python | 3.11+, tested on Ubuntu with 3.11 and 3.12 |
+| Dashboard | Included in release wheels. CI builds with Node.js 24 and pnpm 10 or 11. The project pins pnpm 10.34.5 |
+| Storage | SQLite |
+| Gateway | `127.0.0.1:58123` by default, API prefix `/api/v1` |
 
-The Gateway uses `aiohttp` and the CLI uses `argparse`. Storage uses SQLite; there is no PostgreSQL backend. The default Gateway address is `127.0.0.1:58123` with the `/api/v1` API prefix. No separate Prometheus HTTP port is enabled by default.
+For native dependencies, external tools, and browser setup, see [Installation](../getting-started/installation.md).
 
 ## Required dependencies
 
@@ -22,6 +25,7 @@ This list is generated from `project.dependencies` in `pyproject.toml`. The inst
 | `pyyaml` | `pyyaml>=6.0` |
 | `loguru` | `loguru>=0.7.2,<0.8` |
 | `aiohttp` | `aiohttp>=3.9` |
+| `aiohttp-socks` | `aiohttp-socks>=0.9` |
 | `aiosqlite` | `aiosqlite>=0.20` |
 | `croniter` | `croniter>=1.4` |
 | `numpy` | `numpy>=1.24` |
@@ -75,12 +79,12 @@ These names come from `project.optional-dependencies` in `pyproject.toml`. Insta
 
 SQLite schema migrations run automatically during connection initialization. `echo-agent migrate` only handles USER memory ownership and legacy `MEMORY.*.md` shards; it is not a database schema migration command. `checkpoint restore` does not restore databases, sessions, memory, or logs. For a cross-version rollback, stop the service and restore a full backup matching the target version. See [upgrade and data migration](../operations/upgrade-migrations.en.md).
 
-## Server qualification as of 2026-10-21
+## Providers and protocols
 
-Production wheels contain the Dashboard, fallback page, bundled skills, and default config. Running an installed wheel needs no Node/pnpm, Rust/Tauri, or root client directory. Dashboard source builds use Node (24 LTS recommended) and pinned pnpm 10.34.5; CI covers pnpm 10/11. Existing Node 20 build compatibility does not imply upstream maintenance.
+| Integration | Supported interface |
+| --- | --- |
+| Gemini | `google-genai>=2.32,<3`, provider names `gemini` and `google`. Use inline data URLs for images. Runtime handles tool execution |
+| [MCP](../integrations/mcp.md) | Requests `2026-07-28`. Also accepts `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05` |
+| [A2A](../integrations/a2a.md) | Agent Card and JSON-RPC `tasks/send`, `tasks/get`, `tasks/cancel`. Gateway accepts text tasks and the Python client can delegate them |
 
-The Gemini extra now uses `google-genai>=2.32,<3`, verified with the real SDK and a controlled HTTP edge. Provider names, key/env precedence, and model configuration remain compatible. Native async streams close on cancellation; signed content survives tool turns; SDK automatic function execution is disabled. Inline data URLs are supported for images; arbitrary remote image URLs are not fetched. No real Google API call was performed.
-
-FastEmbed is the bundled `0.9.0+echo.1` compatibility copy, with source/hash/license recorded in its VENDOR.md; the existing Pillow 13 compatibility patch is preserved. PyMuPDF is temporarily `<2` after reproducing the 2.0 release metadata mismatch. cryptography is a core dependency for default credential encryption; regex supplies bounded matching.
-
-MCP supports the implemented legacy revisions 2024-11-05, 2025-03-26, and 2025-06-18; the stateless 2026-07-28 model is not implemented. A2A remains an inbound legacy tasks/send/get/cancel subset, without a claim of A2A 1.x conformance. For rollback and validation steps, see [Upgrade and migrations](../operations/upgrade-migrations.en.md).
+The bundled FastEmbed `0.9.0+echo.1` includes a Pillow 13 compatibility patch. See the [vendor notes](https://github.com/fuyuxiang/echo-agent/blob/master/echo-agent-runtime/echo_agent/_vendor/fastembed/VENDOR.md) for source, hash, and licensing. The `documents` extra requires PyMuPDF 1.x.

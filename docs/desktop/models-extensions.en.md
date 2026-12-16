@@ -1,6 +1,6 @@
 # Models and extensions
 
-**Scope: Desktop.** Models provide reasoning, MCP provides callable tools, Skills provide methods, and experts define roles. Task permissions and service availability still govern actual use.
+Models provide reasoning, MCP provides callable tools, Skills provide methods, and experts define roles. Task permissions and service availability still govern actual use.
 
 ## Configure a model
 

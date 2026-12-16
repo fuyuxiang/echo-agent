@@ -55,7 +55,7 @@ class BaseChannel(ABC):
 
 ## 步骤一：创建通道适配器
 
-在 `echo_agent/channels/` 下新建文件，例如 `line.py`：
+创建 `echo_agent/channels/line.py`。示例实现文本传输与回调处理。接收真实事件还需将处理函数绑定到 HTTP 监听路由。
 
 ```python
 """LINE Messaging API channel adapter."""
@@ -78,9 +78,10 @@ from echo_agent.channels.base import BaseChannel, SendResult
 class LineChannel(BaseChannel):
     name = "line"
     supports_edit = False
-    supports_reactions = True
+    supports_reactions = False
     is_realtime = True
-    supports_files = True
+    supports_files = False
+    authenticated_ingress = True
 
     def __init__(self, config: Any, bus: MessageBus):
         super().__init__(config, bus)
@@ -90,13 +91,14 @@ class LineChannel(BaseChannel):
         self._session: aiohttp.ClientSession | None = None
 
     async def start(self) -> None:
-        """注册 Webhook 路由，启动监听。"""
+        """创建出站 HTTP 会话。"""
+        if not self._token or not self._secret:
+            raise ValueError("Configure channel_token and channel_secret")
         self._session = aiohttp.ClientSession(
             headers={"Authorization": f"Bearer {self._token}"}
         )
-        # 注册到 gateway 的 webhook 路由
         self._running = True
-        logger.info("LINE channel started")
+        logger.info("LINE outbound session ready")
 
     async def stop(self) -> None:
         """关闭 HTTP 会话。"""
@@ -122,6 +124,7 @@ class LineChannel(BaseChannel):
                         chat_id=event["source"]["userId"],
                         text=event["message"]["text"],
                         metadata={"message_id": event["message"]["id"]},
+                        event_id=self._native_event_id(event["source"]["userId"], event["message"]["id"]),
                     )
                 except PermissionError:
                     continue
@@ -151,12 +154,12 @@ class LineChannel(BaseChannel):
             ) as resp:
                 if resp.status == 200:
                     return SendResult(success=True)
-                else:
-                    body = await resp.text()
-                    return SendResult(success=False, error=f"LINE API {resp.status}: {body}")
-        except Exception as e:
-            logger.error("LINE send error: {}", e)
-            return SendResult(success=False, error=str(e))
+                return SendResult(
+                    success=False, error=f"LINE HTTP {resp.status}",
+                    delivery_unknown=resp.status >= 500,
+                )
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            return SendResult(success=False, error=type(exc).__name__, delivery_unknown=True)
 
     def _verify_signature(self, body: bytes, signature: str) -> bool:
         """验证 LINE Webhook 签名。"""
@@ -170,119 +173,100 @@ class LineChannel(BaseChannel):
         return hmac.compare_digest(signature, expected)
 ```
 
-## 步骤二：注册到 ChannelManager
+## 步骤二：注册通道
 
-注册表是 `echo_agent/channels/manager.py` 中的 `_CHANNEL_REGISTRY`：
+在 `echo_agent/channels/manager.py` 导入适配器，向已有的 `_CHANNEL_REGISTRY` 添加 `"line": LineChannel`，等价写法如下。
 
 ```python
 from echo_agent.channels.line import LineChannel
 
-_CHANNEL_REGISTRY: dict[str, type[BaseChannel]] = {
-    "cli": CLIChannel,
-    "telegram": TelegramChannel,
-    "discord": DiscordChannel,
-    # ...
-    "line": LineChannel,  # ← 新增
-}
+_CHANNEL_REGISTRY["line"] = LineChannel
 ```
 
-也可以在包外调用 `register_channel_type("line", LineChannel)` 注册，效果等同于直接写入字典。
+## 步骤三：配置通道
 
-!!! important "注册名必须与配置字段同名"
-    `start_all()` 通过 `getattr(self.config, name)` 取出该通道的配置，其中 `self.config` 是 `ChannelsConfig`。因此注册名必须与 `ChannelsConfig` 上的字段名完全一致，否则取不到配置，通道会被静默跳过。当前 14 个注册名与配置字段是一一对应的。
-
-## 步骤三：添加配置项
-
-在 `echo_agent/config/schema.py` 中新增一个通道配置类，并挂到 `ChannelsConfig` 上。配置是嵌套结构，不是扁平的前缀字段：
+`start_all()` 以注册名查找 `ChannelsConfig` 中的同名字段，跳过缺失或未启用的项。在 `echo_agent/config/schema.py` 定义配置类，将 `line` 字段加入已有的 `ChannelsConfig`。为每个字段提供双语 `json_schema_extra` 元数据，供 `echo_agent.config.docgen` 生成[配置参考](../reference/configuration.md)。
 
 ```python
 class LineChannelConfig(_Base):
-    enabled: bool = Field(
-        default=False,
-        json_schema_extra={
-            "status": "effective", "ref": "channels/manager.py:615",
-            "desc_zh": "是否启用 LINE 通道",
-            "desc_en": "Enable the LINE channel",
-        },
-    )
-    channel_token: str = Field(default="", json_schema_extra={...})
-    channel_secret: str = Field(default="", json_schema_extra={...})
-    allow_from: list[str] = Field(default_factory=list, json_schema_extra={...})
+    enabled: bool = Field(default=False, json_schema_extra={
+        "status": "effective", "ref": "channels/manager.py:start_all",
+        "desc_zh": "启用 LINE 通道", "desc_en": "Enable LINE",
+    })
+    channel_token: str = Field(default="", json_schema_extra={
+        "status": "effective", "ref": "channels/line.py:LineChannel",
+        "desc_zh": "通道令牌", "desc_en": "Channel token",
+    })
+    channel_secret: str = Field(default="", json_schema_extra={
+        "status": "effective", "ref": "channels/line.py:LineChannel",
+        "desc_zh": "通道密钥", "desc_en": "Channel secret",
+    })
+    allow_from: list[str] = Field(default_factory=list, json_schema_extra={
+        "status": "effective", "ref": "channels/base.py:is_allowed",
+        "desc_zh": "允许的发送者", "desc_en": "Allowed senders",
+    })
 
 
-class ChannelsConfig(_Base):
-    # ...
-    line: LineChannelConfig = Field(default_factory=LineChannelConfig)
+# Inside the existing ChannelsConfig class:
+line: LineChannelConfig = Field(default_factory=LineChannelConfig)
 ```
 
-对应的 YAML 形如（`line` 是本文假设的新通道，仓库中尚不存在）：
+LINE 是示例扩展。添加适配器和配置类后，配置一个测试账号。
 
 ```yaml
 channels:
   line:
     enabled: true
-    channel_token: "..."
-    channel_secret: "..."
-    allow_from: []
+    channel_token: "replace-me"
+    channel_secret: "replace-me"
+    allow_from: ["test-user-id"]
 ```
 
-每个字段的 `json_schema_extra` 会被 `echo_agent.config.docgen` 读取，用于生成[配置参考](../reference/configuration.md)。省略它不会影响运行，但该字段不会出现在生成的文档里。
+## 步骤四：可选功能
 
-## 步骤四：实现可选功能
-
-可选方法在 `BaseChannel` 上均有默认实现，覆写时签名必须与基类一致。除 `send_typing`、`stop_typing`、`send_read_receipt` 返回 `None` 外，其余均返回 `SendResult`。
+只启用适配器已经实现的能力。以下方法签名供实现时参考。
 
 ### 消息编辑
 
-声明 `supports_edit = True` 后必须覆写本方法，流式回复依赖它更新已发出的消息。注意 `metadata` 与 `finalize` 是仅限关键字参数。
+流式更新需要 `supports_edit = True` 并实现 `edit_message`。仅限关键字的 `finalize` 参数标记本轮最后一次更新。
 
 ```python
 async def edit_message(
-    self,
-    chat_id: str,
-    message_id: str,
-    text: str,
-    *,
-    metadata: dict[str, Any] | None = None,
-    finalize: bool = False,
-) -> SendResult:
-    """编辑已发送的消息。finalize 表示这是本轮的最后一次编辑。"""
-    ...
-    return SendResult(success=True, message_id=message_id)
+    self, chat_id: str, message_id: str, text: str, *,
+    metadata: dict[str, Any] | None = None, finalize: bool = False,
+) -> SendResult: ...
 ```
 
 ### 表情回应
 
-声明 `supports_reactions = True` 后覆写这两个方法：
+设置 `supports_reactions = True`，实现以下两个方法。
 
 ```python
 async def send_reaction(
     self, chat_id: str, message_id: str, emoji: str,
     metadata: dict[str, Any] | None = None,
-) -> SendResult:
-    ...
+) -> SendResult: ...
 
 async def remove_reaction(
     self, chat_id: str, message_id: str, emoji: str,
     metadata: dict[str, Any] | None = None,
-) -> SendResult:
-    ...
+) -> SendResult: ...
 ```
 
 ### 其他可选方法
 
-| 方法 | 返回值 | 说明 |
-|------|--------|------|
-| `send_typing(chat_id, metadata=None)` | `None` | 显示"正在输入"状态 |
-| `stop_typing(chat_id)` | `None` | 结束输入状态 |
-| `send_read_receipt(chat_id, message_id, metadata=None)` | `None` | 已读回执 |
-| `send_poll(chat_id, poll, metadata=None)` | `SendResult` | 发送投票，`poll` 为 `PollRequest` |
-| `delete_message(chat_id, message_id, metadata=None)` | `SendResult` | 删除消息 |
-| `send_voice(chat_id, audio_source, metadata=None)` | `SendResult` | 发送语音 |
+| 方法 | 返回值 |
+| --- | --- |
+| `send_typing(chat_id, metadata=None)` | `None` |
+| `stop_typing(chat_id)` | `None` |
+| `send_read_receipt(chat_id, message_id, metadata=None)` | `None` |
+| `send_poll(chat_id, poll, metadata=None)` (`PollRequest`) | `SendResult` |
+| `delete_message(chat_id, message_id, metadata=None)` | `SendResult` |
+| `send_voice(chat_id, audio_source, metadata=None)` | `SendResult` |
 
 ### 文件发送
 
-文件能力通过类属性声明，而非覆写方法：将 `supports_files` 设为 `True`，实际发送在 `send()` 中依据事件内容处理。上层的 `send_file` 工具会先检查该属性，为假时不会尝试投递。
+在 `send(event)` 中实现文件投递，设置 `supports_files = True`。`send_file` 工具在投递前检查这个标记。
 
 ## should_deliver 机制
 
@@ -295,14 +279,7 @@ async def remove_reaction(
 
 ## SendResult 规范
 
-```python
-@dataclass
-class SendResult:
-    success: bool               # 是否成功
-    message_id: str = ""        # 平台返回的消息 ID（用于后续编辑）
-    error: str = ""             # 错误信息
-    skipped: bool = False       # 是否被 should_deliver 跳过
-```
+从 `echo_agent.channels.base` 导入 `SendResult`。按结果填写 `success`、`message_id`、`error` 和 `skipped`。`deferred` 表示暂存，`message_ids` 记录已确认的部分，`delivery_unknown` 表示投递结果未确定。
 
 ## 步骤五：编写测试
 
@@ -355,7 +332,7 @@ async def test_non_final_is_not_delivered(channel):
 
 ## 适配器示例的边界
 
-以上 LINE 示例展示接口结构，尚需显式接线 webhook 路由、配置校验与生命周期，不能只创建 ClientSession 就算入站服务启动。经签名验证的原生消息应使用 `_native_event_id` 绑定持久化回合身份，并声明 `authenticated_ingress`；Runtime 拒收时不能提前向平台确认。调用 `_build_event` 保留白名单与 metadata 清洗，不直接构造外部 InboundEvent。
+以上 LINE 示例展示接口结构，尚需为单聊文本消息绑定 Webhook 监听路由、校验配置并测试启停。创建 `ClientSession` 只会打开出站客户端。启动失败时释放已经申请的资源。经签名验证的原生消息应使用 `_native_event_id` 绑定持久化回合身份，并声明 `authenticated_ingress`；Runtime 拒收时不能提前向平台确认。调用 `_build_event` 保留白名单与 metadata 清洗，不直接构造外部 InboundEvent。
 
 对于发送超时、HTTP 5xx 或缺回执，使用既有投递账本记录 UNKNOWN/部分发送，不能把异常文本当成明确未送达后盲重试；逐段已确认的部分不能重发。`stop()` 应取消并 await 所有拥有的后台任务，再关闭连接。
 

@@ -22,26 +22,32 @@ cd echo-agent/echo-agent-runtime
 
 ### 2. 创建虚拟环境（推荐）
 
+**macOS / Linux**
+
 ```bash
-python -m venv .venv
-# Linux/macOS
+python3 -m venv .venv
 source .venv/bin/activate
-# Windows
-.venv\Scripts\activate
+```
+
+**Windows PowerShell**
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
 ```
 
 ### 3. 安装依赖
 
 ```bash
 # 安装 all 组列出的常用可选依赖及开发工具
-pip install -e ".[all,dev]"
+python -m pip install -e ".[all,dev]"
 ```
 
 各 extras 说明：
 
 | Extra | 用途 |
 |-------|------|
-| `all` | 全部运行时可选依赖（所有 Provider、向量存储、TUI 等） |
+| `all` | 常用可选依赖（模型服务、向量存储、TUI 等） |
 | `dev` | ruff（锁定 0.15.12）、pytest、pytest-asyncio、pytest-cov |
 | `docs` | mkdocs-material、mkdocs-static-i18n |
 | `openai` | 仅 OpenAI Provider |
@@ -61,7 +67,7 @@ ruff check .
 # 运行测试
 python -m pytest tests/ -v --cov
 
-# 启动 Agent（需配置模型）
+# 检查 CLI 入口
 echo-agent --help
 ```
 
@@ -69,12 +75,16 @@ echo-agent --help
 
 ### 1. 安装 pnpm
 
+已安装 Corepack 时，启用 `web/package.json` 锁定的 pnpm 版本。
+
 ```bash
-# 使用 corepack（Node.js 内置）
 corepack enable
 corepack prepare pnpm@10.34.5 --activate
+```
 
-# 或使用 npm
+没有 Corepack 时，用 npm 安装 pnpm。
+
+```bash
 npm install -g pnpm@10.34.5
 ```
 
@@ -87,10 +97,17 @@ pnpm install --frozen-lockfile
 
 ### 3. 开发模式
 
+启动开发服务器，打开 [localhost:5173](http://localhost:5173)。
+
 ```bash
-pnpm dev       # 启动 Vite 开发服务器（默认 http://localhost:5173）
-pnpm build     # 生产构建（输出到 web/dist/）
-pnpm test --run  # 运行 Vitest 测试
+pnpm dev
+```
+
+按 `Ctrl+C` 停止服务器后，构建到 `web/dist/` 并运行测试。
+
+```bash
+pnpm build
+pnpm test --run
 ```
 
 ## IDE 配置
@@ -141,13 +158,9 @@ export AWS_REGION="us-east-1"
 
 ## 常见问题
 
-### fastembed 安装失败
+### FastEmbed 安装
 
-fastembed 依赖 ONNX Runtime，在某些平台需要编译。如果只做不涉及向量存储的开发：
-
-```bash
-pip install -e ".[dev]"  # 不含 fastembed 的 all 集合
-```
+Runtime 内置 FastEmbed。即使只选择 `dev` 依赖组，核心包仍需要 ONNX Runtime。请检查 Python 版本和平台架构是否有对应的 wheel，平台选择见[安装指南](../getting-started/installation.md)。
 
 ### Playwright 浏览器未安装
 

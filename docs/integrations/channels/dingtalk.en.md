@@ -1,7 +1,5 @@
 # DingTalk
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../../desktop/index.md).
-
 ## Overview
 
 The DingTalk channel communicates with the DingTalk Open Platform via **Stream Mode**. Stream Mode uses a callback registration + WebSocket long-polling mechanism, requiring no public-facing endpoint. This makes it ideal for deployments behind NAT, firewalls, or without a fixed public IP.
@@ -107,7 +105,7 @@ Use the gateway's existing `send_file` tool:
 
 - Direct chats use the enterprise `userId` (`senderStaffId` in callbacks), not a personal DingTalk handle.
 - Groups use the callback's `conversationId`, typically starting with `cid`, not the group number shown in the client. Without `conversation_type` metadata, tool events route `cid` IDs to the group API; explicit metadata takes precedence.
-- Files: `xlsx`, `pdf`, `zip`, `rar`, `doc`, `docx`. Images: `jpg`, `jpeg`, `gif`, `png`, `bmp`, delivered using the image template. `as_image: false` keeps the file type; unsupported file formats require a ZIP archive. Only nonempty local files are accepted, up to 20MB each.
+- Files: `xlsx`, `pdf`, `zip`, `rar`, `doc`, `docx`. Images: `.jpg`, `.jpeg`, `.gif`, `.png`, `.bmp`, delivered using the image template. `as_image: false` keeps the file type; unsupported file formats require a ZIP archive. Only nonempty local files are accepted, up to 20MB each.
 - Enable the enterprise robot message-sending permission and add the robot to the target group. Media-upload permission is enabled by default.
 
 The channel validates files, uploads them through `POST https://oapi.dingtalk.com/media/upload`, then sends the returned `media_id` using `sampleFile` (`sampleImageMsg` for images). The caption is sent first as a separate text message. Upload errors, send errors, invalid recipients and recipient throttling return failure; a delivered caption alone never counts as a delivered file. A send receipt does not mean the recipient has read or downloaded the file.

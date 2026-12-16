@@ -1,10 +1,10 @@
 # Desktop installation and requirements
 
-**Scope: Desktop.** The installer bundles the execution engine and office-document generator so the application can run on its own.
+The installer bundles the execution engine and office-document generator so the application can run on its own.
 
 ## Install a release
 
-1. Open [Desktop Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases).
+1. Open the [Desktop download page](https://www.ojlab.com/download) or browse [release builds](https://github.com/fuyuxiang/echo-agent-desktop/releases).
 2. Choose an installer matching your operating system and processor.
 3. Install and launch EchoAgent, then follow the [quickstart](quickstart.md).
 
@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | macOS | Apple Silicon and Intel | Computer automation requires Accessibility and Screen Recording |
 | Windows | x86_64 | Computer automation requires an accessible interactive desktop |
-| Linux | No official desktop installer currently | Low-level automation support does not imply an installer |
+| Linux | No official installer | See [automation support](automation.md) for X11 and Wayland details |
 
 Build from source if no suitable package is available. Releases include Node.js for office components. Prepare language runtimes and build tools required by each project.
 

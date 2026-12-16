@@ -1,7 +1,5 @@
 # Tools & Permissions
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
 Echo Agent extends language model capabilities through an extensible tool system. Each tool declares a risk level and capabilities; the Approval Gate decides at runtime whether a call may proceed.
 
 ---
@@ -92,10 +90,10 @@ The system defines four risk levels via the `RiskLevel` enum:
 
 | Level | Value | Approval Requirement | Description |
 |-------|-------|---------------------|-------------|
-| Read-only | `read_only` | Never requires approval | Pure read operations, no side effects |
+| Read-only | `read_only` | Usually proceeds after policy checks | Reads data without changing it |
 | Write | `write` | Handled by the approval policy in interactive mode | Has side effects; file tools are also subject to workspace path rules |
 | Exec | `exec` | Requires allowlist or approval | Process/code execution, may produce arbitrary side effects |
-| Dangerous | `dangerous` | Always requires human approval | Creates persistent privileged state (cron jobs/skill installs) |
+| Dangerous | `dangerous` | Requires an interactive decision unless covered by policy or a prior grant | Creates persistent state, such as a scheduled job or skill installation |
 
 Risk classification takes the stricter of two sources:
 
@@ -112,51 +110,16 @@ risk = max(static_risk, declared_risk, key=severity)
 
 ---
 
-## Approval Flow
+## Approval flow
 
-Tool calls pass through `ApprovalGate.check()` via a multi-step decision pipeline:
+`ApprovalGate.check()` evaluates each call using its arguments, risk level and execution context.
 
-`permissions.approval.auto_deny` takes priority over every approval convenience: read/write risk tiers, `auto_approve`, previous grants, CLI/trusted channels, and `mode: off`. Save configuration and restart the Runtime to apply policy changes.
+1. **Check policy.** Static denials, missing elevated permissions and `permissions.approval.auto_deny` can block a call before approval. `auto_deny` takes precedence over prior grants, `auto_approve`, CLI and channel trust, and `mode: off`.
+2. **Separate unattended work.** Read-only operations can proceed. A job-specific grant can cover `WRITE` and `EXEC`. With `unattended_policy: allow_safe`, writes and previously approved execution patterns can also proceed. Unattended `DANGEROUS` calls are denied.
+3. **Check interactive calls.** Read and write operations normally proceed after the earlier checks. Runtime checks `auto_approve` and, for non-nested calls, CLI and channel settings. CLI auto-approval excludes `DANGEROUS`. Channel trust applies to `EXEC`.
+4. **Resolve outstanding approvals.** Runtime checks approval mode, whether a prompt is required and matching grants for `EXEC` or `DANGEROUS`. Smart approval evaluates eligible `EXEC` calls. If a human decision is needed, the request waits for an answer or a timeout.
 
-```
-+-- Step 1: Static security guard (GuardDecision)
-|   +-- deny -> immediate rejection (irreversible destructive commands)
-|   +-- ask/allow -> continue
-|
-+-- Step 2: Elevated execution rights check
-|   +-- security policy requires elevation but source unauthorized -> deny
-|
-+-- Step 3: Risk classification
-|   +-- classify_risk(tool_name, args, declared_risk)
-|
-+-- Step 4: Unattended call routing
-|   +-- unattended + READ_ONLY -> approve
-|   +-- unattended + cron_authorized + WRITE/EXEC -> approve
-|   +-- unattended + DANGEROUS -> deny
-|   +-- unattended + other -> per unattended_policy
-|
-+-- Step 5: READ_ONLY / WRITE -> auto-approve
-|
-+-- Step 6: auto_approve allowlist -> approve
-|
-+-- Step 7: CLI auto-approve (interactive + non-nested + non-DANGEROUS)
-|
-+-- Step 8: Trusted channels (trusted_channels)
-|
-+-- Step 9: Persistent approval record (allowlist match)
-|
-+-- Step 10: Smart Approval (LLM pre-screening)
-|   +-- approve -> pass
-|   +-- deny -> reject
-|   +-- escalate -> continue to manual approval
-|   +-- unavailable -> deny and report approval model unavailable
-|
-+-- Step 11: Manual approval flow
-    +-- nested call -> immediate deny (worker cannot answer prompts)
-    +-- send approval request, wait for human decision
-```
-
----
+Workspace, capability and execution checks still apply. Save the configuration and restart Runtime to apply changes.
 
 ## ToolExecutionContext
 
@@ -261,7 +224,7 @@ When set to `deny`, `web_fetch`, `web_search`, and all tools declaring `network.
 permissions:
   approval:
     auto_approve: [exec]          # Tools that skip approval entirely
-    trusted_channels: [telegram]  # Trusted channels (EXEC may pass; DANGEROUS still needs approval)
+    trusted_channels: [telegram]  # Trusted channels (EXEC may pass; DANGEROUS follows separate approval rules)
     cli_auto_approve: true        # Auto-approve EXEC in interactive CLI mode
     mode: "smart"                 # off | smart | manual
     unattended_policy: "deny"     # deny | allow_safe

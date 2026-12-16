@@ -1,7 +1,5 @@
 # Performance
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
 Echo Agent's bottlenecks are usually model-call latency and local data I/O. This page covers the tuning levers that exist in the configuration.
 
 ---
@@ -245,3 +243,7 @@ echo-agent config validate
 # Cost analysis (find expensive operations)
 echo-agent cost --days 7
 ```
+
+### Measure latency
+
+Use `echo-agent cost` to inspect usage and [Observability](observability.md) for OpenTelemetry stage timings. The `echo-agent eval` options `--dataset`, `--tag`, `--parallel` and `--output` control evaluation of agent behavior. The CLI has no `--benchmark` option for hardware performance.

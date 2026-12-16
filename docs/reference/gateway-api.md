@@ -1,7 +1,5 @@
 # Gateway API 参考
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../desktop/index.md)。
-
 Gateway 默认监听 `http://127.0.0.1:58123`，API 前缀为 `/api/v1`（可由 `gateway.api_prefix` 修改）。HTTP 接口由 `echo_agent/gateway/server.py` 和 `echo_agent/gateway/api/__init__.py` 注册；以下路径均为相对前缀。另有 `/meta`、`/playground`、`/ws` 和 `/ws/dashboard`，其中 WebSocket 路径可配置。
 
 ## 认证
@@ -95,7 +93,7 @@ curl -X POST http://127.0.0.1:58123/api/v1/message \
 
 ## 幂等重试 {#idempotent-retries}
 
-投递消息的接口支持幂等键，用于在网络抖动、超时重连后安全重试，而不会让同一条消息被处理两次。
+网络超时或连接中断后，在记录有效期内以相同的身份、请求内容和幂等键重试，可以取回已保存的处理结果。
 
 ### 携带幂等键
 

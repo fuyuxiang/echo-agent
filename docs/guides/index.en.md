@@ -1,7 +1,5 @@
 # Runtime guides
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
-
 Complete the [first workflow](first-workflow.md), then choose a capability. Verify a single run before introducing background operation or schedules.
 
 | Goal | Guide | Verify |

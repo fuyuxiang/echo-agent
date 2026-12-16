@@ -1,18 +1,8 @@
 # Dashboard Usage
 
-**Scope: standalone Python Runtime.** For Desktop operations, see the [Desktop guide](../desktop/index.md).
+The Runtime Dashboard shows active sessions, pending tasks, and channel status. Gateway serves it on the same port as the API, using the same authentication settings.
 
-The Echo Agent Dashboard is a web-based management interface for monitoring system status, managing sessions and resources, viewing logs, and analyzing usage data.
-
-The Dashboard is served by the gateway process rather than on a port of its own; both its address and its authentication come from the `gateway` configuration.
-
-## Architecture Overview
-
-The Dashboard uses a frontend-backend separation architecture:
-
-- **Frontend**: Single Page Application (SPA) providing real-time status panels and operation interfaces
-- **Backend API**: Located in the `gateway/api/` directory, responsible for data aggregation and permission validation
-- **WebSocket**: Used for real-time streaming of logs, session states, and other live data
+[![Overview with session, task, and channel status](../assets/readme/runtime-dashboard.en.png)](../assets/readme/runtime-dashboard.en.png)
 
 ## Accessing the Dashboard
 
@@ -125,15 +115,13 @@ Configure and monitor scheduled tasks.
 
 ### Kanban
 
-Visualize and manage tasks using a board layout.
+With write access you can drag cards between columns and submit a task for execution. Read-only tokens let you inspect the board. Toggle the archive columns to view `cancelled` and `suspended` tasks.
 
-**Key Features:**
+1. Create a task, open its details, and choose **Start (hand to Agent)**. You can edit the title and instructions until Runtime claims the task.
+2. Open **View session and runs** to follow tool calls and see what the task is waiting for. If more information is needed, choose **Open task to answer**. The task returns to the queue and resumes in the same session.
+3. Check the result and any external changes. Cancellation requests a stop for the active turn. It leaves completed actions in place.
 
-- Drag and drop task cards to change status
-- Toggle visibility of the archived columns (`cancelled`, `suspended`)
-
-Dragging requires write access: under a read-only token the board renders read-only, rather than offering controls that answer 403 on every drag.
-
+Runtime selects tasks by descending numeric priority and then by creation time, oldest first. Tasks claimed together can start in a different order when multiple slots are available.
 
 ### Logs
 
@@ -193,7 +181,7 @@ Maintain channel credentials in the server configuration file; this page does no
 
 The Dashboard inherits the gateway's authentication; it has no authentication settings of its own. `gateway.host` defaults to `127.0.0.1`, so only the local machine is served.
 
-Management APIs retain API/admin token scopes. Session/turn transcripts require admin scope, including the Dashboard WS `sessions` subscription. Read tokens receive memory invalidations without entry IDs or principal scopes for aggregate refreshes. Platform/user allowlists separately authorize incoming messages. Same-origin browsers and same-origin WS handshakes without `Sec-Fetch-Site` work; cross-origin and unexpected Host requests are rejected. Configure `allowed_hosts` for the reverse proxy and explicitly allow a development frontend's origin only when needed.
+Management APIs retain API/admin token scopes. Session/turn transcripts require admin scope, including the Dashboard WS `sessions` subscription. Read tokens receive memory invalidations without entry IDs or principal scopes for aggregate refreshes. Platform/user allowlists separately authorize incoming messages. Same-origin browsers and same-origin WS handshakes without `Sec-Fetch-Site` work; cross-origin and unexpected Host requests are rejected. Configure `allowed_hosts` for the reverse proxy and set `allowed_origins` only when a development frontend requires cross-origin access.
 
 !!! warning "Before exposing it publicly"
     Configure authentication and TLS termination at a reverse proxy before changing `gateway.host` to a non-loopback address. See [gateway authentication](../integrations/gateway/authentication.md) and [security hardening](../operations/security-hardening.md).

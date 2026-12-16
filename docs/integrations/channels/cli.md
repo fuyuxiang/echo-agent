@@ -1,16 +1,14 @@
-# CLI Channel
+# 终端交互
 
-**适用范围：独立 Python Runtime。** 桌面端操作见 [Desktop 使用指南](../../desktop/index.md)。
+| 目标 | 命令 | 连接方式 |
+| --- | --- | --- |
+| 直接在终端运行 Runtime | `echo-agent run` | 当前进程读取终端输入 |
+| 在另一个终端使用已运行的 Gateway | `echo-agent cli` | 通过 WebSocket 连接本机 Gateway |
+| 使用全屏终端界面 | `echo-agent cli --tui` | 连接同一 Gateway，需要 `tui` 依赖 |
 
-The CLI channel provides terminal-based interaction with Echo Agent in foreground mode.
+## 本地 CLI 通道
 
----
-
-## 概述
-
-CLI 通道是最简单的交互方式，在前台模式 (`echo-agent run`) 下自动启用，无需额外配置。
-
-## 配置
+在交互式终端中运行 `echo-agent run`，看到提示符后输入任务。CLI 通道默认开启，支持实时文本输出。通过管道或后台服务启动时，非交互式标准输入会停用这个通道。
 
 ```yaml
 channels:
@@ -18,53 +16,8 @@ channels:
     enabled: true
 ```
 
-CLI 通道在前台模式下默认启用，通常无需手动配置。
+## 连接 Gateway
 
-## 能力
+Gateway 运行时，在另一个终端激活同一虚拟环境，执行 `echo-agent cli`。输入 `/help` 查看命令，`/reconnect` 用于重连，`/quit` 退出客户端。默认界面保留终端滚动历史。
 
-| 能力 | 支持 |
-|------|------|
-| 编辑消息 | ❌ |
-| 表情回应 | ❌ |
-| 文件发送 | ❌ |
-| 实时响应 | ✅ |
-| 群聊 | ❌ |
-
-## 使用方式
-
-```bash
-# 前台模式直接使用
-echo-agent run
-
-# 或连接到运行中的 Gateway
-echo-agent cli
-```
-
-## 终端交互命令
-
-在 CLI 交互中可使用本地命令：
-
-- `/help` — 显示帮助
-- `/clear` — 清屏
-- `/copy` — 复制最后回复
-- `/details` — 显示详情
-- `/save` — 保存对话
-- `/theme` — 切换主题
-- `/reconnect` — 断线后重连
-- `/status` — 查询服务端回合状态
-- `/quit` — 退出
-
-服务端命令（连接 Gateway 时）：
-
-- `/approve` — 批准工具执行
-- `/deny` — 拒绝工具执行
-- `/approvals` — 查看待批准列表
-- `/clarify` — 回复澄清请求
-
-## 与 Gateway CLI Client 的区别
-
-`echo-agent cli` 默认使用原生 scrollback 界面；`echo-agent cli --tui`
-使用共享同一协议和命令集的全屏 Textual 界面。
-
-- `echo-agent run`：前台模式，CLI 通道内建于进程中
-- `echo-agent cli`：默认原生 scrollback 的瘦客户端，通过 WebSocket 连接 Gateway
+端口、令牌和运行方式见[运行模式](../../operations/runtime-modes.md)。会话和审批命令见[终端交互命令](../../reference/tui-commands.md)。

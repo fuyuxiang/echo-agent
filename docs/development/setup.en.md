@@ -22,26 +22,32 @@ cd echo-agent/echo-agent-runtime
 
 ### 2. Create a Virtual Environment (Recommended)
 
+**macOS / Linux**
+
 ```bash
-python -m venv .venv
-# Linux/macOS
+python3 -m venv .venv
 source .venv/bin/activate
-# Windows
-.venv\Scripts\activate
+```
+
+**Windows PowerShell**
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
 ```
 
 ### 3. Install Dependencies
 
 ```bash
 # Install common optional packages listed in the all group plus dev tools
-pip install -e ".[all,dev]"
+python -m pip install -e ".[all,dev]"
 ```
 
 Available extras:
 
 | Extra | Purpose |
 |-------|---------|
-| `all` | All runtime optional deps (all Providers, vector store, TUI, etc.) |
+| `all` | Common extras including model providers, vector storage, and TUI |
 | `dev` | ruff (pinned 0.15.12), pytest, pytest-asyncio, pytest-cov |
 | `docs` | mkdocs-material, mkdocs-static-i18n |
 | `openai` | OpenAI Provider only |
@@ -61,7 +67,7 @@ ruff check .
 # Run tests
 python -m pytest tests/ -v --cov
 
-# Start the Agent (requires model configuration)
+# Check the CLI entry point
 echo-agent --help
 ```
 
@@ -69,12 +75,16 @@ echo-agent --help
 
 ### 1. Install pnpm
 
+If you already have Corepack, activate the pnpm version pinned in `web/package.json`.
+
 ```bash
-# Using corepack (built into Node.js)
 corepack enable
 corepack prepare pnpm@10.34.5 --activate
+```
 
-# Or via npm
+If Corepack is unavailable, install pnpm with npm.
+
+```bash
 npm install -g pnpm@10.34.5
 ```
 
@@ -87,10 +97,17 @@ pnpm install --frozen-lockfile
 
 ### 3. Development Mode
 
+Run the development server at [localhost:5173](http://localhost:5173).
+
 ```bash
-pnpm dev        # Start Vite dev server (default http://localhost:5173)
-pnpm build      # Production build (output to web/dist/)
-pnpm test --run # Run Vitest tests
+pnpm dev
+```
+
+Stop the server with `Ctrl+C`, then build into `web/dist/` and run the tests.
+
+```bash
+pnpm build
+pnpm test --run
 ```
 
 ## IDE Configuration
@@ -141,13 +158,9 @@ The repository ships no `.env.example` template: credentials normally go through
 
 ## Troubleshooting
 
-### fastembed installation failure
+### FastEmbed installation
 
-fastembed depends on ONNX Runtime, which may require compilation on some platforms. If your work doesn't involve vector storage:
-
-```bash
-pip install -e ".[dev]"  # Without the full 'all' set that includes fastembed
-```
+Runtime bundles FastEmbed. Its core dependencies include ONNX Runtime, even for an editable installation with only the `dev` extra. Check that a wheel exists for your Python version and architecture. See [Installation](../getting-started/installation.md) for platform options.
 
 ### Playwright browsers not installed
 
