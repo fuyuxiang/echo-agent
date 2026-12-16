@@ -170,6 +170,26 @@ impl AsyncFileSystem for LocalFs {
         Ok(())
     }
 
+    async fn create_file(&self, path: &Path, data: &[u8]) -> Result<(), ComputerError> {
+        if let Some(result) = super::workspace_edit::write_if_guarded(path, data) {
+            return result.map_err(ComputerError::from);
+        }
+        let path = path.to_owned();
+        let data = data.to_vec();
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            use std::io::Write;
+            let parent = path.parent().unwrap_or_else(|| Path::new("."));
+            std::fs::create_dir_all(parent)?;
+            let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+            staged.write_all(&data)?;
+            staged.persist_noclobber(path)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| ComputerError::io(e.to_string()))??;
+        Ok(())
+    }
+
     #[tracing::instrument(name = "fs.file_exists", skip_all)]
     async fn file_exists(&self, path: &Path) -> Result<bool, ComputerError> {
         match fs::metadata(path).await {

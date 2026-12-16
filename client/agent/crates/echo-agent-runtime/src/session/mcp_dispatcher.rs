@@ -256,6 +256,7 @@ pub(crate) struct CoalescedWindow {
     /// window.
     pub closed: HashMap<McpServerName, HashSet<u64>>,
     pub completes: Vec<(McpServerName, String)>,
+    last_control: HashMap<McpServerName, McpClientEventKind>,
 }
 
 /// Coalesce the buffered events for one window flush.
@@ -316,6 +317,8 @@ fn insert_event(win: &mut CoalescedWindow, ev: McpClientEvent) {
                 );
             }
             for name in removed {
+                win.last_control
+                    .insert(name.clone(), McpClientEventKind::ConfigRemoved);
                 win.buf.insert(
                     (name.clone(), McpClientEventKind::ConfigRemoved),
                     McpClientEvent::ConfigRemoved { server: name },
@@ -342,6 +345,12 @@ fn insert_event(win: &mut CoalescedWindow, ev: McpClientEvent) {
             // we'll get a deterministic key string rather than a
             // panic.
             let server = ev.server_name().unwrap_or("").to_string();
+            if matches!(
+                kind,
+                McpClientEventKind::ConfigRemoved | McpClientEventKind::Ready
+            ) {
+                win.last_control.insert(server.clone(), kind);
+            }
             win.buf.insert((server, kind), ev);
         }
     }
@@ -463,11 +472,22 @@ pub(crate) fn build_payload(
 /// `gateway` is a [`echo_agent_acp::AcpAgentGatewaySender`] (forwarded
 /// fire-and-forget). Failures are logged and dropped — the
 /// dispatcher must not block the session actor.
+#[cfg(test)]
 pub(crate) fn flush_window(
     session_id: &str,
     buf: HashMap<(McpServerName, McpClientEventKind), McpClientEvent>,
     shutdown: &SharedShutdownState,
     gateway: &echo_agent_acp::AcpAgentGatewaySender,
+) {
+    flush_ordered_window(session_id, buf, shutdown, gateway, &HashMap::new())
+}
+
+fn flush_ordered_window(
+    session_id: &str,
+    buf: HashMap<(McpServerName, McpClientEventKind), McpClientEvent>,
+    shutdown: &SharedShutdownState,
+    gateway: &echo_agent_acp::AcpAgentGatewaySender,
+    last_control: &HashMap<McpServerName, McpClientEventKind>,
 ) {
     // Recover from poisoning rather than cascade-panicking: `flush_window`
     // now does non-trivial work under this lock, and a single panic while
@@ -491,7 +511,7 @@ pub(crate) fn flush_window(
         // `Ready` clears the mark — a server that just successfully
         // (re-)handshook is back; future events on this server
         // should be processed normally.
-        match kind {
+        match last_control.get(server).unwrap_or(kind) {
             McpClientEventKind::ConfigRemoved => {
                 shutdown_guard.mark(server.clone());
             }
@@ -769,6 +789,25 @@ pub(crate) async fn run_dispatcher(
             win.buf
                 .remove(&(server.clone(), McpClientEventKind::TransportClosed));
         }
+        // More than one instance may have closed within the window.
+        // Carry the matching identity through the entire backoff ladder.
+        let mut http_recover = Vec::new();
+        if !http_servers.is_empty() {
+            let state = mcp_state.lock().await;
+            for server in collect_http_transport_closed(&win.buf, &http_servers) {
+                if let Some(client) = state.get_client(&server)
+                    && win
+                        .closed
+                        .get(&server)
+                        .is_some_and(|ids| ids.contains(&client.client_id()))
+                {
+                    http_recover.push((server, client.client_id()));
+                } else {
+                    win.buf
+                        .remove(&(server, McpClientEventKind::TransportClosed));
+                }
+            }
+        }
         let buf = win.buf;
         if buf.is_empty() {
             continue;
@@ -789,13 +828,6 @@ pub(crate) async fn run_dispatcher(
         } else {
             Vec::new()
         };
-        // in-place HTTP recovery: `TransportClosed` for HTTP servers.
-        let http_recover: Vec<McpServerName> = if restart_actions.is_some() {
-            collect_http_transport_closed(&buf, &http_servers)
-        } else {
-            Vec::new()
-        };
-
         // Runtime disconnect spans (status=disconnected), enriched with
         // transport + scope from the live config — data flush_window can't
         // reach. Emitted before flush_window consumes `buf`.
@@ -817,7 +849,7 @@ pub(crate) async fn run_dispatcher(
                 }
             }
         }
-        flush_window(&session_id, buf, &shutdown, &gateway);
+        flush_ordered_window(&session_id, buf, &shutdown, &gateway, &win.last_control);
         if let Some(actions) = restart_actions.as_ref() {
             for (server, kind) in restart_keys {
                 let _ = crate::session::mcp_restart::maybe_schedule_restart(
@@ -829,10 +861,11 @@ pub(crate) async fn run_dispatcher(
                 )
                 .await;
             }
-            for server in http_recover {
+            for (server, client_id) in http_recover {
                 let _ = crate::session::mcp_restart::maybe_schedule_http_recovery(
                     Rc::clone(actions),
                     server,
+                    client_id,
                     restart_cancel.clone(),
                 )
                 .await;
@@ -1759,6 +1792,27 @@ mod tests {
     /// `shutting_down` on `ConfigRemoved`, never on `TransportClosed`
     /// Stand-alone regression guard
     /// complementing the end-to-end test above.
+    #[tokio::test]
+    async fn latest_mcp_shutdown_transition_wins_independently_of_hash_order() {
+        let gateway = discard_gateway();
+        for reverse in [false, true] {
+            let mut win = CoalescedWindow::default();
+            let shutdown = new_shutdown_state();
+            let mut events = [
+                McpClientEvent::ConfigRemoved { server: "s".into() },
+                McpClientEvent::Ready { server: "s".into() },
+            ];
+            if reverse {
+                events.reverse();
+            }
+            for event in events {
+                insert_event(&mut win, event);
+            }
+            flush_ordered_window("session", win.buf, &shutdown, &gateway, &win.last_control);
+            assert_eq!(shutdown.lock().unwrap().is_shutting_down("s"), reverse);
+        }
+    }
+
     #[tokio::test]
     async fn flush_window_marks_shutting_down_only_on_config_removed() {
         let shutdown = new_shutdown_state();

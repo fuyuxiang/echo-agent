@@ -379,6 +379,9 @@ fn terms(text: &str) -> HashSet<String> {
 fn related(a: &str, b: &str) -> bool {
     let na = normalized(a);
     let nb = normalized(b);
+    if (!a.trim().is_empty() && a.trim() == b.trim()) || (!na.is_empty() && na == nb) {
+        return true;
+    }
     if na.chars().count() >= 3 && (nb.contains(&na) || na.contains(&nb) && nb.chars().count() >= 3)
     {
         return true;
@@ -398,10 +401,26 @@ impl std::fmt::Display for MemoryProjectionError {
 }
 impl std::error::Error for MemoryProjectionError {}
 
+// Older ledgers can contain a short exclusion without retiring its
+// matching record. Keep the management view intact but omit it from recall.
+fn short_exclusion(topic: &str, record: &MemoryRecord) -> bool {
+    let term = normalized(topic);
+    term.chars().count() < 3
+        && [&record.key, &record.content].into_iter().any(|value| {
+            (!topic.trim().is_empty() && topic.trim() == value.trim())
+                || (!term.is_empty() && term == normalized(value))
+        })
+}
+
 fn projection_document(ledger: &Ledger) -> String {
     let mut document = String::from("# Saved memories\n\n");
     for record in &ledger.records {
-        if active(record) {
+        if active(record)
+            && !ledger
+                .forgotten
+                .iter()
+                .any(|topic| short_exclusion(topic, record))
+        {
             document.push_str(&format!(
                 "## {} · {}\n\n{}\n\nSource: {}\nUpdated: {}\n\n",
                 record.kind,
@@ -560,6 +579,7 @@ impl RecallProjection {
 }
 #[derive(Clone, Debug)]
 struct RecallTopic {
+    original: String,
     normalized: String,
     length: usize,
     terms: HashSet<String>,
@@ -571,6 +591,7 @@ impl RecallTopic {
             length: normalized.chars().count(),
             normalized,
             terms: terms(&text),
+            original: text,
         }
     }
 }
@@ -609,6 +630,14 @@ impl RecallRules {
         }
         Ok(rules)
     }
+    fn permits_record(&self, record: &MemoryRecord) -> bool {
+        active(record)
+            && !self
+                .forgotten
+                .iter()
+                .any(|topic| topic.length < 3 && short_exclusion(&topic.original, record))
+    }
+
     pub fn permits(&self, content: &str) -> bool {
         if self.replaced.is_empty() && self.forgotten.is_empty() {
             return true;
@@ -627,9 +656,11 @@ impl RecallRules {
     fn permits_forgotten(&self, content: &str, normalized: &str) -> bool {
         let length = normalized.chars().count();
         if self.forgotten.iter().any(|topic| {
-            topic.length >= 3
-                && (normalized.contains(&topic.normalized)
-                    || length >= 3 && topic.normalized.contains(normalized))
+            (!normalized.is_empty() && normalized == topic.normalized)
+                || (!content.trim().is_empty() && content.trim() == topic.original.trim())
+                || topic.length >= 3
+                    && (normalized.contains(&topic.normalized)
+                        || length >= 3 && topic.normalized.contains(normalized))
         }) {
             return false;
         }
@@ -748,6 +779,8 @@ pub fn remember(
     }
     if automatic
         && (source.is_some_and(|sid| source_blocked(storage, sid).unwrap_or(true))
+            || !permitted(storage, &input.key)?
+            || !permitted(storage, &input.content)?
             || !permitted(storage, &format!("{} {}", input.key, input.content))?)
     {
         return Ok(None);
@@ -1048,7 +1081,9 @@ pub fn core_context(storage: &MemoryStorage) -> io::Result<String> {
 pub fn core_context_with_sources(storage: &MemoryStorage) -> io::Result<(String, Vec<String>)> {
     let mut context = String::new();
     let mut sources = Vec::new();
-    let records = list(storage, true)?;
+    let rules = RecallRules::load(storage)?;
+    let mut records = list(storage, true)?;
+    records.retain(|record| rules.permits_record(record));
     let preferences = records.iter().filter(|r| {
         active(r) && (r.pinned || r.kind == "user" || r.kind == "feedback" || r.kind == "task")
     });
@@ -1288,7 +1323,11 @@ pub fn grounded_extraction(json: &str, source_text: &str) -> io::Result<String> 
 
 pub fn extraction_context(storage: &MemoryStorage) -> io::Result<String> {
     let mut output = String::new();
-    for record in list(storage, true)? {
+    let rules = RecallRules::load(storage)?;
+    for record in list(storage, true)?
+        .into_iter()
+        .filter(|record| rules.permits_record(record))
+    {
         let line = serde_json::json!({ "id": record.id, "scope": record.scope, "kind": record.kind, "key": record.key, "content": record.content, "status": record.status, "pinned": record.pinned }).to_string();
         if output.chars().count() + line.chars().count() > 24_000 {
             continue;
@@ -1420,6 +1459,40 @@ mod tests {
             content: content.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn exact_short_topic_excludes_only_matching_memory_from_recall_and_extraction() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage =
+            MemoryStorage::with_paths(dir.path().join("global"), dir.path().join("workspace"));
+        for text in ["安排", "日程安排"] {
+            remember(
+                &storage,
+                RecordInput {
+                    key: text.into(),
+                    ..input("global", text)
+                },
+                None,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        }
+        assert_eq!(forget_topic(&storage, "global", "安排").unwrap(), 1);
+        let rules = RecallRules::load(&storage).unwrap();
+        assert!(!rules.permits(" 安排！"));
+        assert!(rules.permits("日程安排"));
+        assert_eq!(list(&storage, true).unwrap().len(), 2);
+        assert!(!core_context(&storage).unwrap().contains("安排: 安排"));
+        let context = extraction_context(&storage).unwrap();
+        assert!(context.contains("日程安排"));
+        assert!(!context.contains("\"安排\""));
+        let mut old = load(&storage, "global").unwrap();
+        old.records[0].status = "active".into();
+        save(&storage, "global", &old).unwrap();
+        assert!(!extraction_context(&storage).unwrap().contains("\"安排\""));
+        assert!(!core_context(&storage).unwrap().contains("安排: 安排"));
     }
 
     #[test]

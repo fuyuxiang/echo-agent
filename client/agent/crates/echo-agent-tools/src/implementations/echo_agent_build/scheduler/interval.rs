@@ -12,7 +12,9 @@ pub fn parse_interval(s: &str) -> Result<u64, SchedulerError> {
         ));
     }
 
-    let (digits, suffix) = s.split_at(s.len() - 1);
+    let (digits, suffix) = s
+        .split_at_checked(s.len() - 1)
+        .ok_or_else(|| SchedulerError::InvalidInterval("expected s, m, h, or d".into()))?;
     let value: u64 = digits.parse().map_err(|_| {
         SchedulerError::InvalidInterval(format!(
             "invalid interval format: {s:?} (expected e.g. 5m, 2h, 1d)"
@@ -41,7 +43,21 @@ pub fn parse_interval(s: &str) -> Result<u64, SchedulerError> {
         .checked_mul(unit_secs)
         .ok_or_else(|| SchedulerError::InvalidInterval(format!("interval too large: {s:?}")))?;
 
+    checked_duration(secs)?;
     Ok(secs.max(MINIMUM_INTERVAL_SECS))
+}
+
+/// Also used for legacy snapshots and direct actor callers, which bypass parsing.
+pub(super) fn checked_duration(secs: u64) -> Result<chrono::Duration, SchedulerError> {
+    let now = chrono::Utc::now();
+    i64::try_from(secs)
+        .ok()
+        .filter(|s| *s > 0)
+        .and_then(chrono::Duration::try_seconds)
+        .filter(|d| now.checked_add_signed(*d).is_some() && now.checked_sub_signed(*d).is_some())
+        .ok_or_else(|| {
+            SchedulerError::InvalidInterval("interval outside supported date range".into())
+        })
 }
 
 /// Convert seconds to a human-readable interval string.
@@ -129,7 +145,10 @@ mod tests {
         // Digits parse as u64 but the unit multiplication overflows — must
         // surface an error rather than panicking (debug) or wrapping (release).
         assert!(parse_interval("1000000000000000000d").is_err());
-        assert!(parse_interval(&format!("{}s", u64::MAX)).is_ok());
+        assert!(parse_interval(&format!("{}s", u64::MAX)).is_err());
+        assert!(parse_interval("60秒").is_err());
+        assert!(parse_interval("100000000000000s").is_err());
+        assert_eq!(parse_interval("8d").unwrap(), 8 * 86400);
         assert!(parse_interval(&format!("{}d", u64::MAX)).is_err());
     }
 

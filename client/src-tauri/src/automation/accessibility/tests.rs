@@ -2534,3 +2534,54 @@ fn actual_background_roundtrip() {
         directory.display()
     );
 }
+
+#[test]
+fn approved_element_cannot_follow_a_document_change_with_identical_nodes() {
+    for changed in [Some("file:///other/doc".to_string()), None] {
+        let mut c = context();
+        *c.backend.document_location.borrow_mut() = Some("file:///original/doc".into());
+        let w = window(&mut c);
+        let id = edit(&mut c, &w);
+        let proof = prepare(&mut c, &id);
+        *c.backend.document_location.borrow_mut() = changed;
+        let args = json!({"ref":id, "_proof":proof, "value":"ignored"});
+        assert!(call(&mut c, "computer_set_value", args.clone())
+            .unwrap_err()
+            .starts_with("target_changed"));
+        assert!(call(&mut c, "computer_set_value", args)
+            .unwrap_err()
+            .starts_with("stale_approval"));
+        assert!(c.backend.calls.borrow().is_empty());
+    }
+}
+
+#[test]
+fn phase5_approved_window_shortcut_and_file_dialog_do_not_follow_another_document() {
+    let dir = tempfile::tempdir().unwrap();
+    for method in ["computer_key_window", "computer_file_dialog"] {
+        for changed in [true, false] {
+            let mut c = with_file_panel("save");
+            *c.backend.document_location.borrow_mut() = Some("file:///first".into());
+            let w = window(&mut c);
+            let proof = prepare(&mut c, &w);
+            if changed {
+                *c.backend.document_location.borrow_mut() = Some("file:///second".into());
+            }
+            let args = json!({"ref":w, "_proof":proof, "key":"s", "modifiers":["cmd"], "path":dir.path().join("out.txt")});
+            let result = call(&mut c, method, args.clone());
+            if changed {
+                assert!(result.unwrap_err().starts_with("target_changed"));
+                assert!(c.backend.calls.borrow().is_empty());
+            } else if method == "computer_key_window" {
+                assert_eq!(result.unwrap()["keyDispatched"], true);
+            } else {
+                let reply = result.unwrap();
+                assert_eq!(reply["prepared"], true);
+                assert_eq!(reply["finalActionDispatched"], false);
+            }
+            assert!(call(&mut c, method, args)
+                .unwrap_err()
+                .starts_with("stale_approval"));
+        }
+    }
+}

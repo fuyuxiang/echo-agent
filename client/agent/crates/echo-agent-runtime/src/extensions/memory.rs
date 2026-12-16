@@ -30,14 +30,16 @@ async fn handle_compact(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
     let req: CompactConversationRequest = parse_params(args)?;
     // send over the compact query here properly
     let sid: acp::SessionId = req.session_id.into();
-    let session_handle = agent.resident_handle(&sid);
+    let failed = || acp::Error::internal_error().data("session failed to respond");
+    let session = agent.resident_handle(&sid).ok_or_else(failed)?;
     let (tx, rx) = oneshot::channel();
-    if let Some(session) = session_handle {
-        let _ = session.cmd_tx.send(SessionCommand::CompactSession {
+    session
+        .cmd_tx
+        .send(SessionCommand::CompactSession {
             user_context: req.user_context,
             respond_to: tx,
-        });
-    }
+        })
+        .map_err(|_| failed())?;
     rx.await
         .map_err(|_| acp::Error::internal_error().data("session failed to respond"))?
         .map_err(|e| acp::Error::internal_error().data(format!("Internal error: {:?}", e)))?;

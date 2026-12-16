@@ -1329,6 +1329,17 @@ fn failed_refresh_does_not_set_has_fetched_real_catalog() {
 // ── apply_config: honor changed preferred model from config ────────
 
 #[test]
+fn model_reload_rejection_keeps_the_accepted_configuration() {
+    let manager = test_manager();
+    let initial = manager.current_model_id();
+    let mut invalid = config::Config::default();
+    invalid.models.allowed_models = Some(vec!["[".into()]);
+    assert!(!manager.apply_config(invalid));
+    assert_eq!(initial, manager.current_model_id());
+    assert!(manager.apply_config(config::Config::default()));
+}
+
+#[test]
 fn apply_config_honors_new_preferred_model() {
     let mgr = test_manager();
     let mut cfg = config::Config::default();

@@ -64,6 +64,7 @@ pub(super) async fn run_one_turn_attempt(
         prompt_mode: crate::session::plan_mode::PromptMode::Agent,
         artifact_upload_ctx: input.gcs_upload_method.map(|method| {
             crate::upload::manifest::ArtifactUploadContext {
+                before: None,
                 gcs_config: crate::session::repo_changes::TraceExportConfig {
                     bucket_url: input.gcs_bucket_url.map(str::to_owned),
                     service_account_key: None,

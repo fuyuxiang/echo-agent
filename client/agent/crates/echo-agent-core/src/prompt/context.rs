@@ -303,7 +303,15 @@ impl PromptContext {
                 }
                 prompt
             }
-            PromptMode::Full => render(self.prompt_body.as_deref().unwrap_or(""))?,
+            PromptMode::Full => {
+                let body = self.prompt_body.as_deref().unwrap_or("");
+                render(body).unwrap_or_else(|| {
+                    tracing::warn!(
+                        "Full-mode prompt rendering failed, retaining literal instructions"
+                    );
+                    body.to_owned()
+                })
+            }
         };
         Some(prompt)
     }
@@ -351,6 +359,16 @@ mod tests {
         assert_eq!(&on[..block_start], off);
         assert!(on.ends_with("</browser_verification>"));
         assert!(!off.contains("<browser_verification>"));
+    }
+    #[test]
+    fn prompt_render_failure_preserves_literal_instructions_and_valid_empty_output() {
+        let renderer = TemplateRenderer::new(Default::default(), Default::default());
+        let mut ctx = test_context();
+        ctx.prompt_mode = PromptMode::Full;
+        ctx.prompt_body = Some("Review only ${{ broken".into());
+        assert_eq!(ctx.render_with_renderer(&renderer), ctx.prompt_body);
+        ctx.prompt_body = Some(String::new());
+        assert_eq!(ctx.render_with_renderer(&renderer).as_deref(), Some(""));
     }
     #[test]
     fn full_mode_flag_does_not_append_browser_verification() {
@@ -1291,8 +1309,8 @@ mod tests {
         let keywords = [
             "read-only",
             "READ-ONLY MODE",
-            "architect",
-            "Critical Files for Implementation",
+            "Do not create, modify, or delete files",
+            "List 3-5 files",
             "trade-offs",
             "step-by-step",
         ];

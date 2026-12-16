@@ -222,6 +222,8 @@ pub const INVALID_IMAGE_ERROR_CODE: &str = "invalid_image";
 pub enum ApiErrorCode {
     /// The server rejected an image ([`INVALID_IMAGE_ERROR_CODE`]).
     InvalidImage,
+    ContextLengthExceeded,
+    ContextWindowExceeded,
     /// Any other wire code, preserved verbatim (Responses-stream error
     /// events pass arbitrary codes through).
     Other(String),
@@ -231,6 +233,8 @@ impl ApiErrorCode {
     pub fn parse(code: &str) -> Self {
         match code {
             INVALID_IMAGE_ERROR_CODE => Self::InvalidImage,
+            "context_length_exceeded" => Self::ContextLengthExceeded,
+            "context_window_exceeded" => Self::ContextWindowExceeded,
             _ => Self::Other(code.to_string()),
         }
     }
@@ -238,6 +242,8 @@ impl ApiErrorCode {
     pub fn as_str(&self) -> &str {
         match self {
             Self::InvalidImage => INVALID_IMAGE_ERROR_CODE,
+            Self::ContextLengthExceeded => "context_length_exceeded",
+            Self::ContextWindowExceeded => "context_window_exceeded",
             Self::Other(code) => code,
         }
     }
@@ -440,8 +446,16 @@ impl SamplingError {
     /// so retrying the same payload can't help. See [`is_context_length_error`].
     pub fn is_context_length_error(&self) -> bool {
         match self {
-            SamplingError::Api { message, .. } | SamplingError::StreamError { message, .. } => {
-                is_context_length_error(message)
+            SamplingError::Api {
+                message,
+                error_code: code,
+                ..
+            }
+            | SamplingError::StreamError { message, code, .. } => {
+                matches!(
+                    code,
+                    Some(ApiErrorCode::ContextLengthExceeded | ApiErrorCode::ContextWindowExceeded)
+                ) || is_context_length_error(message)
             }
             _ => false,
         }
@@ -911,6 +925,26 @@ mod tests {
             error_code: None,
         };
         assert!(!not_vetoed.is_retry_vetoed());
+    }
+
+    #[test]
+    fn structured_overflow_vetoes_retry_even_when_text_is_localized() {
+        for code in [
+            "context_length_exceeded",
+            "context_window_exceeded",
+            "server_error",
+        ] {
+            let body = format!(r#"{{"error":{{"code":"{code}","message":"输入超限"}}}}"#);
+            let error = SamplingError::Api {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                message: "输入超限".repeat(100),
+                model_metadata: None,
+                retry_after_secs: None,
+                should_retry: None,
+                error_code: parse_error_code(body.as_bytes()),
+            };
+            assert_eq!(error.is_context_length_error(), code != "server_error");
+        }
     }
 
     #[test]

@@ -108,7 +108,35 @@ pub fn gate_agent_definition(
     subagent_type: &str,
     context: &DefinitionResolutionContext<'_>,
 ) -> Result<(), ResolutionError> {
-    if !context.toggles.get(subagent_type).copied().unwrap_or(true) {
+    let definition = discover_agent_definition(subagent_type, context);
+    gate_resolved_agent(subagent_type, definition.as_ref(), context, &[])
+}
+
+/// Check the identity that the caller actually resolved. Alias acceptance
+/// cannot widen a parent allow-list or evade a qualified disable.
+pub fn gate_resolved_agent(
+    subagent_type: &str,
+    definition: Option<&AgentDefinition>,
+    context: &DefinitionResolutionContext<'_>,
+    denied: &[String],
+) -> Result<(), ResolutionError> {
+    let aliases = definition
+        .map(echo_agent_core::discovery::plugin_agent_names)
+        .unwrap_or_default();
+    if denied.iter().any(|d| {
+        d.eq_ignore_ascii_case(subagent_type)
+            || aliases.iter().any(|name| d.eq_ignore_ascii_case(name))
+    }) {
+        return Err(ResolutionError::NotAllowed {
+            subagent_type: subagent_type.to_owned(),
+            allowed: context.allowed_types.unwrap_or_default().to_vec(),
+        });
+    }
+    if aliases
+        .iter()
+        .any(|name| context.toggles.get(name) == Some(&false))
+        || !context.toggles.get(subagent_type).copied().unwrap_or(true)
+    {
         return Err(ResolutionError::Disabled {
             subagent_type: subagent_type.to_string(),
         });
@@ -130,17 +158,25 @@ pub fn validate_agent_name(
     subagent_type: &str,
     context: &DefinitionValidationContext<'_>,
 ) -> Result<(), ResolutionError> {
-    let resolves = context
-        .cli_agent_names
-        .iter()
-        .any(|name| name == subagent_type)
-        || echo_agent_core::discovery::by_name_in_cwd_with_plugins(
-            subagent_type,
-            context.cwd,
-            context.plugins,
-        )
-        .is_some();
-    if !resolves {
+    validate_agent_with_denials(subagent_type, context, &[])
+}
+
+pub fn validate_agent_with_denials(
+    subagent_type: &str,
+    context: &DefinitionValidationContext<'_>,
+    denied: &[String],
+) -> Result<(), ResolutionError> {
+    let definition = echo_agent_core::discovery::by_name_in_cwd_with_plugins(
+        subagent_type,
+        context.cwd,
+        context.plugins,
+    );
+    if definition.is_none()
+        && !context
+            .cli_agent_names
+            .iter()
+            .any(|name| name == subagent_type)
+    {
         let mut available: Vec<String> = echo_agent_core::discovery::all_subagents_with_plugins(
             context.cwd,
             context.toggles,
@@ -167,7 +203,7 @@ pub fn validate_agent_name(
         toggles: context.toggles,
         allowed_types: context.allowed_types,
     };
-    gate_agent_definition(subagent_type, &gate_context)
+    gate_resolved_agent(subagent_type, definition.as_ref(), &gate_context, denied)
 }
 /// Discover and gate one production agent definition.
 pub fn resolve_agent_definition(
@@ -180,7 +216,7 @@ pub fn resolve_agent_definition(
             available: available_agent_names(context),
         }
     })?;
-    gate_agent_definition(subagent_type, context)?;
+    gate_resolved_agent(subagent_type, Some(&definition), context, &[])?;
     Ok(definition)
 }
 /// Resolve the role selected by production: type-specific first, then persona.
@@ -337,6 +373,27 @@ mod tests {
         assert!(!kinds.contains(&Some(ToolKind::Task)));
     }
     #[test]
+    fn plugin_alias_obeys_qualified_disable_and_parent_deny() {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut def = AgentDefinition::general_purpose();
+        def.name = "new-role".into();
+        def.plugin_name = Some("one".into());
+        def.source_path = Some("old-role.md".into());
+        let toggles = HashMap::from([("one:new-role".into(), false)]);
+        let disabled = context(cwd.path(), &toggles);
+        for name in ["new-role", "old-role", "one:old-role"] {
+            assert!(matches!(
+                gate_resolved_agent(name, Some(&def), &disabled, &[]),
+                Err(ResolutionError::Disabled { .. })
+            ));
+            assert!(matches!(
+                gate_resolved_agent(name, Some(&def), &disabled, &["one:new-role".into()]),
+                Err(ResolutionError::NotAllowed { .. })
+            ));
+        }
+    }
+
+    #[test]
     fn gates_disabled_and_not_allowed_definitions() {
         let cwd = tempfile::tempdir().unwrap();
         let toggles = HashMap::from([("explore".to_string(), false)]);
@@ -389,7 +446,11 @@ mod tests {
         )
         .unwrap();
         assert!(prompt.contains("<project_instructions_spec>"));
-        assert!(prompt.contains("read-only codebase exploration agent"));
+        assert!(prompt.contains("READ-ONLY MODE"));
+        assert!(prompt.contains("Do not create, modify, or delete files"));
+        for tool in ["read_x", "list_x", "search_x"] {
+            assert!(prompt.contains(tool));
+        }
         assert!(prompt.contains(&format!("Workspace Path: {}", cwd.path().display())));
         assert!(!prompt.contains("${{"));
     }

@@ -178,6 +178,9 @@ pub enum SchedulerError {
     #[error("scheduler removal for {0} is pending")]
     RemovalPending(String),
 
+    #[error("schedule {0} is paused because its prior execution or removal cannot be verified")]
+    Quarantined(String),
+
     #[error("scheduler removal cancelled")]
     Cancelled,
 
@@ -194,6 +197,7 @@ pub fn scheduler_tool_error(error: SchedulerError) -> echo_agent_tool_runtime::T
         SchedulerError::Notification(_) => "scheduler_notification",
         SchedulerError::NoDurableNotificationConsumer => "scheduler_durability_unavailable",
         SchedulerError::RemovalPending(_) => "scheduler_removal_pending",
+        SchedulerError::Quarantined(_) => "scheduler_quarantined",
         SchedulerError::Cancelled => "scheduler_cancelled",
         SchedulerError::Timeout => "scheduler_timeout",
     };
@@ -258,12 +262,15 @@ impl ScheduledTask {
         // When fire_immediately is true, anchor created_at in the past so that
         // next_fire_at() = created_at + interval = now, firing on the first tick.
         let created_at = if fire_immediately {
-            now - chrono::Duration::seconds(interval_secs as i64)
+            super::interval::checked_duration(interval_secs)
+                .ok()
+                .and_then(|duration| now.checked_sub_signed(duration))
+                .unwrap_or(now)
         } else {
             now
         };
         Self {
-            id: uuid::Uuid::now_v7().to_string().replace('-', "")[..12].to_string(),
+            id: Self::new_id(),
             interval_secs,
             prompt,
             recurring,
@@ -282,10 +289,25 @@ impl ScheduledTask {
         }
     }
 
+    pub(super) fn new_id() -> String {
+        // The first 48 bits of UUIDv7 are only a timestamp.
+        uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
+    }
+
+    pub(super) fn checked_next_fire_at(&self) -> Result<DateTime<Utc>, SchedulerError> {
+        let duration = super::interval::checked_duration(self.interval_secs)?;
+        self.last_fired_at
+            .unwrap_or(self.created_at)
+            .checked_add_signed(duration)
+            .ok_or_else(|| {
+                SchedulerError::InvalidInterval("next fire outside supported date range".into())
+            })
+    }
+
     /// Next fire time, computed from `last_fired_at` (or `created_at` if never fired).
     pub fn next_fire_at(&self) -> DateTime<Utc> {
-        let anchor = self.last_fired_at.unwrap_or(self.created_at);
-        anchor + chrono::Duration::seconds(self.interval_secs as i64)
+        self.checked_next_fire_at()
+            .unwrap_or(DateTime::<Utc>::MAX_UTC)
     }
 
     /// Next moment the actor must wake for this task: the sooner of the next fire and the
@@ -313,11 +335,47 @@ impl ScheduledTask {
     }
 }
 
+/// A queue receipt never asserts that the model ran or that a remote action succeeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum DispatchStatus {
+    Pending,
+    Accepted,
+    Skipped,
+    Forwarded,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DispatchReceipt {
+    pub version: SchedulerVersion,
+    pub due: DateTime<Utc>,
+    pub consumed_at: DateTime<Utc>,
+    pub next_due: Option<DateTime<Utc>>,
+    pub status: DispatchStatus,
+    pub child: Option<String>,
+}
+
 /// Persisted state for the scheduler, stored via Resources + ResourcesPersistence.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SchedulerState {
+    /// Per-timer backoff only. Restarts use the original, still-unconsumed due time.
+    #[serde(skip)]
+    pub(super) retry_after: std::collections::HashMap<String, tokio::time::Instant>,
     #[serde(default)]
     pub tasks: Vec<ScheduledTask>,
+    #[serde(
+        default,
+        rename = "dispatchReceipts",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub(super) dispatch_receipts: std::collections::BTreeMap<String, DispatchReceipt>,
+    #[serde(
+        default,
+        rename = "pendingDeletes",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub(super) pending_deletes: std::collections::BTreeMap<String, SchedulerVersion>,
     #[serde(
         default,
         rename = "occurrenceJournal",
@@ -330,6 +388,7 @@ crate::register_resource!("echo_agent_build", "Scheduler", SchedulerState);
 
 #[derive(Debug, Clone)]
 pub struct SchedulerSnapshot {
+    pub(super) notices: std::collections::HashMap<String, &'static str>,
     // Consumed by the authoritative scheduler snapshot layer in the next migration PR.
     #[allow(dead_code)]
     pub(crate) version: SchedulerVersion,

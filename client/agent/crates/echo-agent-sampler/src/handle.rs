@@ -47,6 +47,7 @@ impl SamplerHandle {
             request_id,
             request: Box::new(request),
             config: None,
+            cancel_token: tokio_util::sync::CancellationToken::new(),
             completion_tx: None,
         });
     }
@@ -63,6 +64,7 @@ impl SamplerHandle {
             request_id,
             request: Box::new(request),
             config: Some(Box::new(config)),
+            cancel_token: tokio_util::sync::CancellationToken::new(),
             completion_tx: None,
         });
     }
@@ -115,39 +117,18 @@ impl SamplerHandle {
         request_id: RequestId,
         request: ConversationRequest,
     ) -> CompletionResult {
-        // RAII guard: when this future is dropped (cancel, panic, or normal return),
-        // tell the sampler actor to cancel the in-flight request_id. No-op if the
-        // actor already finished and removed it from its active set.
-        struct CancelOnDrop {
-            cmd_tx: mpsc::UnboundedSender<SamplerCommand>,
-            request_id: RequestId,
-        }
-        impl Drop for CancelOnDrop {
-            fn drop(&mut self) {
-                // fire-and-forget the send.
-                let _ = self.cmd_tx.send(SamplerCommand::Cancel {
-                    request_id: self.request_id.clone(),
-                });
-            }
-        }
-
+        // A collector owns just this submission. An ID-addressed cancellation
+        // here could reach a newer request after replacement.
+        let cancel_token = tokio_util::sync::CancellationToken::new();
+        let _guard = cancel_token.clone().drop_guard();
         let (completion_tx, completion_rx) = oneshot::channel();
-        let cancel_id = request_id.clone();
-
-        // Only arm the guard if Submit actually reached the actor.
-        let _guard = self
-            .cmd_tx
-            .send(SamplerCommand::Submit {
-                request_id,
-                request: Box::new(request),
-                config: None,
-                completion_tx: Some(completion_tx),
-            })
-            .ok()
-            .map(|_| CancelOnDrop {
-                cmd_tx: self.cmd_tx.clone(),
-                request_id: cancel_id,
-            });
+        let _ = self.cmd_tx.send(SamplerCommand::Submit {
+            request_id,
+            request: Box::new(request),
+            config: None,
+            cancel_token,
+            completion_tx: Some(completion_tx),
+        });
         completion_rx.await.unwrap_or_else(|_| {
             Err(SamplingError::auth_unknown(
                 "sampler actor dropped before completion",

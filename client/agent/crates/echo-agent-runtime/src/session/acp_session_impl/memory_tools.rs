@@ -230,20 +230,12 @@ pub(super) struct ConversationHistoryTool {
 pub(super) fn message_text(item: &ConversationItem) -> Option<(&'static str, String)> {
     match item {
         ConversationItem::User(user) if user.synthetic_reason.is_none() => {
-            let text = user
-                .content
-                .iter()
-                .filter_map(|part| match part {
-                    ContentPart::Text { text } => Some(text.as_ref()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            let real =
-                crate::session::helpers::session_compact::extract_real_user_queries(
-                    &[item.clone()],
-                );
-            Some(("user", real.into_iter().next().unwrap_or(text)))
+            crate::session::helpers::session_compact::extract_real_user_queries(
+                std::slice::from_ref(item),
+            )
+            .into_iter()
+            .find(|text| !text.trim().is_empty())
+            .map(|text| ("user", text))
         }
         ConversationItem::Assistant(assistant) if !assistant.content.is_empty() => Some((
             "assistant",
@@ -251,6 +243,22 @@ pub(super) fn message_text(item: &ConversationItem) -> Option<(&'static str, Str
         )),
         _ => None,
     }
+}
+
+#[test]
+fn message_text_never_falls_back_to_environment_as_user_evidence() {
+    assert!(
+        message_text(&ConversationItem::user(
+            "<user_info>runtime-only</user_info>"
+        ))
+        .is_none()
+    );
+    assert_eq!(
+        message_text(&ConversationItem::user(
+            "<user_info>runtime-only</user_info>\n<user_query>actual</user_query>"
+        )),
+        Some(("user", "actual".to_owned()))
+    );
 }
 
 impl Tool for ConversationHistoryTool {

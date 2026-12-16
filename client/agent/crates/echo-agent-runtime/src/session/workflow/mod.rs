@@ -44,6 +44,8 @@ mod builtin_tests {
         assert!(script.contains("expected_ids[shard_idx]"));
         assert!(script.contains("verification_results[assigned_shard]"));
         assert!(script.contains("verified_claim_ids"));
+        assert!(script.contains("verified_questions.contains(question_index)"));
+        assert!(script.contains("has no independently verified claim"));
         assert!(script.contains("**Status: Partial**"));
         assert!(!script.contains("label: \"research-reporter\""));
         assert!(script.contains("label: \"report-synthesizer\""));

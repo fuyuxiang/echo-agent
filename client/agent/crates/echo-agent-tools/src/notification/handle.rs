@@ -90,11 +90,22 @@ impl NotificationAcknowledgementBatch {
 }
 
 #[derive(Clone)]
+struct WriteRecorder {
+    capture: Arc<dyn Fn() -> u64 + Send + Sync>,
+    record: Arc<dyn Fn(u64, FileWritten) + Send + Sync>,
+    epoch: Option<u64>,
+}
+
+#[derive(Clone)]
 enum ToolNotificationTarget {
     Plain(tokio::sync::mpsc::UnboundedSender<ToolNotification>),
     Bounded(tokio::sync::mpsc::Sender<ToolNotification>),
     Capped(Arc<CappedNotificationQueue>),
-    Acknowledged(tokio::sync::mpsc::UnboundedSender<AcknowledgedToolNotification>),
+    Acknowledged(
+        tokio::sync::mpsc::UnboundedSender<AcknowledgedToolNotification>,
+        Option<WriteRecorder>,
+        bool, // accepts scheduler fire receipts
+    ),
 }
 
 struct CappedNotificationQueue {
@@ -243,10 +254,40 @@ impl ToolNotificationHandle {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         (
             Self {
-                targets: Arc::from([ToolNotificationTarget::Acknowledged(sender)]),
+                targets: Arc::from([ToolNotificationTarget::Acknowledged(sender, None, false)]),
             },
             receiver,
         )
+    }
+
+    /// Bypass the asynchronous notification consumer only for file accounting.
+    pub fn with_write_recorder(
+        mut self,
+        capture: impl Fn() -> u64 + Send + Sync + 'static,
+        record: impl Fn(u64, FileWritten) + Send + Sync + 'static,
+    ) -> Self {
+        let recorder = WriteRecorder {
+            capture: Arc::new(capture),
+            record: Arc::new(record),
+            epoch: None,
+        };
+        for target in Arc::make_mut(&mut self.targets) {
+            if let ToolNotificationTarget::Acknowledged(_, slot, _) = target {
+                *slot = Some(recorder.clone());
+            }
+        }
+        self
+    }
+
+    /// Bind once when the file tool acquires its resources, before filesystem I/O.
+    pub fn for_file_writes(&self) -> Self {
+        let mut handle = self.clone();
+        for target in Arc::make_mut(&mut handle.targets) {
+            if let ToolNotificationTarget::Acknowledged(_, Some(recorder), _) = target {
+                recorder.epoch = Some((recorder.capture)());
+            }
+        }
+        handle
     }
 
     pub fn noop() -> Self {
@@ -267,7 +308,7 @@ impl ToolNotificationHandle {
 
     pub(crate) fn durable_targets(&self) -> DurableNotificationTargets {
         if self.targets.iter().any(|target| {
-            matches!(target, ToolNotificationTarget::Acknowledged(sender) if !sender.is_closed())
+            matches!(target, ToolNotificationTarget::Acknowledged(sender, _, _) if !sender.is_closed())
         }) {
             DurableNotificationTargets::Present
         } else {
@@ -300,7 +341,15 @@ impl ToolNotificationHandle {
                     }
                 }
                 ToolNotificationTarget::Capped(target) => target.push(notification),
-                ToolNotificationTarget::Acknowledged(target) => {
+                ToolNotificationTarget::Acknowledged(_, Some(recorder), _)
+                    if matches!(&notification, ToolNotification::FileWritten(_)) =>
+                {
+                    if let ToolNotification::FileWritten(written) = notification {
+                        let epoch = recorder.epoch.unwrap_or_else(|| (recorder.capture)());
+                        (recorder.record)(epoch, written);
+                    }
+                }
+                ToolNotificationTarget::Acknowledged(target, _, _) => {
                     let _ = target.send(AcknowledgedToolNotification {
                         notification,
                         acknowledgement: None,
@@ -310,12 +359,45 @@ impl ToolNotificationHandle {
         }
     }
 
+    /// Only the desktop bridge owns the foreground session queue.
+    pub fn with_scheduler_receipts(mut self) -> Self {
+        for target in Arc::make_mut(&mut self.targets) {
+            if let ToolNotificationTarget::Acknowledged(_, _, enabled) = target {
+                *enabled = true;
+            }
+        }
+        self
+    }
+
+    pub(crate) fn dispatch_scheduled_fire(
+        &self,
+        fired: ScheduledTaskFired,
+    ) -> Option<NotificationAcknowledgementBatch> {
+        let notification = ToolNotification::ScheduledTaskFired(fired);
+        if self
+            .targets
+            .iter()
+            .any(|target| matches!(target, ToolNotificationTarget::Acknowledged(_, _, true)))
+        {
+            Some(self.send_acknowledged(notification))
+        } else {
+            self.send(notification);
+            None
+        }
+    }
+
     /// Send a removal to every target and collect all durable acknowledgements.
     pub fn send_scheduled_task_removed_acknowledged(
         &self,
         removed: ScheduledTaskRemoved,
     ) -> NotificationAcknowledgementBatch {
-        let notification = ToolNotification::ScheduledTaskRemoved(removed);
+        self.send_acknowledged(ToolNotification::ScheduledTaskRemoved(removed))
+    }
+
+    fn send_acknowledged(
+        &self,
+        notification: ToolNotification,
+    ) -> NotificationAcknowledgementBatch {
         let mut batch = NotificationAcknowledgementBatch {
             receipts: Vec::new(),
             dispatch_closed: 0,
@@ -331,7 +413,15 @@ impl ToolNotificationHandle {
                     }
                 }
                 ToolNotificationTarget::Capped(target) => target.push(notification.clone()),
-                ToolNotificationTarget::Acknowledged(target) => {
+                ToolNotificationTarget::Acknowledged(target, _, false)
+                    if matches!(notification, ToolNotification::ScheduledTaskFired(_)) =>
+                {
+                    let _ = target.send(AcknowledgedToolNotification {
+                        notification: notification.clone(),
+                        acknowledgement: None,
+                    });
+                }
+                ToolNotificationTarget::Acknowledged(target, _, _) => {
                     let (acknowledgement, receipt) = tokio::sync::oneshot::channel();
                     if target
                         .send(AcknowledgedToolNotification {

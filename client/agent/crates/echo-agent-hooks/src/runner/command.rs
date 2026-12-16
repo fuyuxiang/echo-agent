@@ -244,8 +244,15 @@ pub async fn run_command_hook(
                 let _ = stdin.write_all(stdin_json.as_bytes()).await;
             }
         };
-        let (_, output) = tokio::join!(write, child.wait_with_output());
-        output
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let (_, status, stdout, stderr) = tokio::join!(
+            write,
+            child.wait(),
+            drain_hook_output(stdout),
+            drain_hook_output(stderr)
+        );
+        Ok::<_, std::io::Error>((status?, stdout?, stderr?))
     })
     .await;
 
@@ -267,11 +274,8 @@ pub async fn run_command_hook(
             HookRunnerResult::Failed(format!("command execution failed: {e}")),
             elapsed,
         ),
-        Ok(Ok(output)) => {
-            let exit_code = output.status.code().unwrap_or(-1);
-
-            let stdout = truncate_output(&output.stdout);
-            let stderr = truncate_output(&output.stderr);
+        Ok(Ok((status, stdout, stderr))) => {
+            let exit_code = status.code().unwrap_or(-1);
 
             if !stderr.is_empty() {
                 // Byte counts always; the actual first line only for failing
@@ -838,15 +842,39 @@ fn parse_stop_result(
     }
 }
 
-/// Truncate output bytes to MAX_OUTPUT_BYTES and convert to a lossy UTF-8 string.
+/// Drain even after reaching the cap, so neither child pipe can deadlock.
+async fn drain_hook_output(
+    mut stream: impl tokio::io::AsyncRead + Unpin,
+) -> std::io::Result<String> {
+    use tokio::io::AsyncReadExt;
+    let mut buffer = [0; 8192];
+    let mut captured = Vec::new();
+    let mut total = 0usize;
+    loop {
+        let n = stream.read(&mut buffer).await?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n);
+        captured.extend_from_slice(&buffer[..n.min(MAX_OUTPUT_BYTES - captured.len())]);
+    }
+    Ok(format_captured_output(&captured, total))
+}
+
+#[cfg(test)]
 fn truncate_output(bytes: &[u8]) -> String {
-    if bytes.len() <= MAX_OUTPUT_BYTES {
+    format_captured_output(bytes, bytes.len())
+}
+
+/// Truncate output bytes to MAX_OUTPUT_BYTES and convert to a lossy UTF-8 string.
+fn format_captured_output(bytes: &[u8], total: usize) -> String {
+    if total <= MAX_OUTPUT_BYTES {
         String::from_utf8_lossy(bytes).into_owned()
     } else {
         let mut truncated = String::from_utf8_lossy(&bytes[..MAX_OUTPUT_BYTES]).into_owned();
         truncated.push_str(" [truncated]");
         tracing::warn!(
-            total_bytes = bytes.len(),
+            total_bytes = total,
             max_bytes = MAX_OUTPUT_BYTES,
             "hook output truncated"
         );
@@ -869,6 +897,20 @@ pub fn resolve_command_path(spec: &HookSpec) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn hook_captures_only_prefix_and_drains_both_pipes() {
+        let bytes = vec![b'x'; 200_000];
+        let mut stdout = &bytes[..];
+        let mut stderr = &bytes[..];
+        let (a, b) = tokio::join!(
+            drain_hook_output(&mut stdout),
+            drain_hook_output(&mut stderr)
+        );
+        assert_eq!(a.unwrap(), truncate_output(&bytes));
+        assert_eq!(b.unwrap(), truncate_output(&bytes));
+        assert!(stdout.is_empty() && stderr.is_empty());
+    }
 
     #[test]
     fn parse_json_decision() {

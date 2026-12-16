@@ -180,11 +180,40 @@ pub(crate) trait TokenRefresher: Send + Sync {
     async fn refresh(&self, reason: RefreshReason) -> RefreshOutcome;
 }
 
+// Refreshers are owned by the manager. The back edge must be weak.
+struct RefreshOwner(std::sync::Weak<AuthManager>);
+
+impl AuthSnapshot for RefreshOwner {
+    fn current(&self) -> Option<EchoAgentAuth> {
+        self.0.upgrade()?.current()
+    }
+    fn expired_auth(&self) -> Option<EchoAgentAuth> {
+        self.0.upgrade()?.expired_auth()
+    }
+    fn read_disk_auth(&self) -> Option<EchoAgentAuth> {
+        self.0.upgrade()?.read_disk_auth()
+    }
+    fn is_expired(&self) -> bool {
+        self.0.upgrade().is_none_or(|manager| manager.is_expired())
+    }
+}
+
+#[async_trait::async_trait]
+impl ExternalCommandRunner for RefreshOwner {
+    async fn run_external_command(&self, command: &str) -> Option<EchoAgentAuth> {
+        self.0
+            .upgrade()?
+            .run_external_refresh_command(command)
+            .await
+    }
+}
+
 pub(crate) fn build_refresher(
     auth_manager: Arc<AuthManager>,
     auth_provider_command: Option<String>,
     diagnostic_uploader: Option<DiagnosticUploader>,
 ) -> Arc<dyn TokenRefresher> {
+    let auth_manager = Arc::new(RefreshOwner(Arc::downgrade(&auth_manager)));
     match auth_provider_command {
         Some(cmd) => {
             let runner: Arc<dyn ExternalCommandRunner> = auth_manager;
@@ -206,6 +235,25 @@ mod tests {
     use super::*;
     use crate::auth::{AuthMode, EchoAgentAuth, EchoAgentComConfig};
     use chrono::{Duration, Utc};
+
+    #[test]
+    fn refresher_does_not_keep_retired_manager_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        for command in [None, Some("fixture".into())] {
+            let manager = Arc::new(AuthManager::new(dir.path(), EchoAgentComConfig::default()));
+            let weak = Arc::downgrade(&manager);
+            manager.configure_refresher(command, None);
+            drop(manager);
+            assert!(weak.upgrade().is_none());
+        }
+        let manager = Arc::new(AuthManager::for_providers(
+            dir.path(),
+            EchoAgentComConfig::default(),
+        ));
+        assert!(!manager.configure_refresher(None, None));
+        assert!(manager.read_disk_auth().is_none());
+        assert!(manager.current().is_none());
+    }
 
     /// auth_token_ttl makes is_token_expired use create_time + ttl for
     /// External tokens without expires_at, instead of the 30-day fallback.

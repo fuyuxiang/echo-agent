@@ -373,7 +373,7 @@ async fn fetch_url(
         // was public at the pre-fetch check cannot become loopback/private here.
         ssrf::check_ssrf(&current_url, allow_local).await?;
 
-        let resp = client
+        let mut resp = client
             .get(current_url.as_str())
             .header(USER_AGENT, USER_AGENT_STRING)
             .header(
@@ -423,21 +423,30 @@ async fn fetch_url(
         let final_url = resp.url().to_string();
         let status_code = status.as_u16();
 
-        let body = resp.bytes().await?;
-
-        if body.len() > max_content_length {
-            return Err(WebFetchError::ResponseTooLarge {
-                max: max_content_length,
-            });
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            append_response_chunk(&mut body, &chunk, max_content_length)?;
         }
 
         return Ok(FetchResult::Content {
-            body: body.to_vec(),
+            body,
             content_type,
             final_url,
             status_code,
         });
     }
+}
+
+fn append_response_chunk(
+    body: &mut Vec<u8>,
+    chunk: &[u8],
+    max: usize,
+) -> Result<(), WebFetchError> {
+    if chunk.len() > max.saturating_sub(body.len()) {
+        return Err(WebFetchError::ResponseTooLarge { max });
+    }
+    body.extend_from_slice(chunk);
+    Ok(())
 }
 
 /// Exact host equality — no `www.` stripping. Distinct DNS labels (even when
@@ -898,6 +907,18 @@ mod tests {
     }
 
     // ── URL validation ──────────────────────────────────────────────────
+
+    #[test]
+    fn response_limit_applies_before_appending_chunks() {
+        let mut body = Vec::new();
+        append_response_chunk(&mut body, b"ab", 3).unwrap();
+        append_response_chunk(&mut body, b"c", 3).unwrap();
+        assert!(matches!(
+            append_response_chunk(&mut body, b"d", 3),
+            Err(WebFetchError::ResponseTooLarge { max: 3 })
+        ));
+        assert_eq!(body, b"abc");
+    }
 
     #[test]
     fn validate_url_accepts_valid() {

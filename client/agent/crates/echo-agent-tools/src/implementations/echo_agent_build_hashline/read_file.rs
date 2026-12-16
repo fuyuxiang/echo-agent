@@ -6,12 +6,14 @@
 //!
 //! Output format: `ANCHOR→CONTENT` (e.g. `22:abc:rst→  let x = 1;`).
 
-use crate::implementations::echo_agent_build::read_file::{ReadFileInput, run_read_file};
+use crate::implementations::echo_agent_build::read_file::{
+    ReadFileInput, run_read_file_with_snapshot,
+};
 use crate::types::context::TruncationConfig;
 
 use crate::types::output::ReadFileOutput;
 use crate::types::requirements::{Expr, ToolRequirement};
-use crate::types::resources::{FileSystem, Params, TruncationCfg};
+use crate::types::resources::{Params, TruncationCfg};
 use crate::types::tool::{ToolKind, ToolNamespace};
 
 use super::anchor::split_lines;
@@ -189,13 +191,15 @@ impl echo_agent_tool_runtime::Tool for HashlineReadTool {
         // `None`: the hashline tool does not stream, so it needs no
         // text-path streamability signal (see `run_read_file`).
         let invoking = crate::types::tool_metadata::invoking_param_names(&ctx);
-        let result = run_read_file(
+        let mut snapshot = None;
+        let result = run_read_file_with_snapshot(
             input,
             cwd_override,
             None,
             resources.clone(),
             None,
             &invoking,
+            Some(&mut snapshot),
         )
         .await?;
 
@@ -213,7 +217,10 @@ impl echo_agent_tool_runtime::Tool for HashlineReadTool {
                 // Read the full file for anchor generation. Anchors depend
                 // on full-file context (chunk fingerprints span multiple
                 // lines), so we need complete content even for windowed reads.
-                let (full_content, scheme, max_lines) = {
+                let Some(full_content) = snapshot else {
+                    return Ok(ReadFileOutput::FileContent(fc));
+                };
+                let (scheme, max_lines) = {
                     let res = resources.lock().await;
                     let params = res
                         .get::<Params<HashlineSchemeParams>>()
@@ -223,16 +230,11 @@ impl echo_agent_tool_runtime::Tool for HashlineReadTool {
                         .0
                         .build_scheme()
                         .map_err(echo_agent_tool_runtime::ToolError::invalid_arguments)?;
-                    let fs = res.require::<FileSystem>()?.0.clone();
-                    let content = match fs.read_file(&fc.absolute_path).await {
-                        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                        Err(_) => fc.raw_output.clone(),
-                    };
                     let ml = res
                         .get::<TruncationCfg>()
                         .map(|t| t.0.max_lines_read())
                         .unwrap_or_else(|| TruncationConfig::default().max_lines_read());
-                    (content, s, ml)
+                    (s, ml)
                 };
 
                 let effective_limit = Some(fc.limit.unwrap_or(usize::MAX).min(max_lines));
@@ -562,6 +564,52 @@ mod tests {
             matches!(result, ReadFileOutput::FileNotFound(_)),
             "expected FileNotFound"
         );
+    }
+
+    #[tokio::test]
+    async fn windowed_anchors_use_only_the_authorized_snapshot() {
+        use crate::computer::types::{AsyncFileSystem, ComputerError};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct ReadOnce(AtomicUsize);
+        #[async_trait::async_trait]
+        impl AsyncFileSystem for ReadOnce {
+            async fn read_file(&self, _: &std::path::Path) -> Result<Vec<u8>, ComputerError> {
+                assert_eq!(self.0.fetch_add(1, Ordering::SeqCst), 0);
+                Ok(b"one\ntwo\nthree\n".to_vec())
+            }
+            async fn write_file(&self, _: &std::path::Path, _: &[u8]) -> Result<(), ComputerError> {
+                unreachable!()
+            }
+            async fn delete_file(&self, _: &std::path::Path) -> Result<(), ComputerError> {
+                unreachable!()
+            }
+        }
+
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("test.txt"), "one\ntwo\nthree\n").unwrap();
+        let mut resources = test_resources(tmp.path());
+        resources.insert(FileSystem(Arc::new(ReadOnce(AtomicUsize::new(0)))));
+        let input = ReadFileInput {
+            document: None,
+            path: "test.txt".into(),
+            offset: Some(3),
+            limit: Some(1),
+            pages: None,
+            format: None,
+        };
+        let result = echo_agent_tool_runtime::Tool::run(
+            &HashlineReadTool,
+            test_ctx(resources.into_shared()),
+            input,
+        )
+        .await
+        .unwrap();
+        let ReadFileOutput::FileContent(fc) = result else {
+            panic!("expected window")
+        };
+        assert!(fc.content.starts_with("3:"));
+        assert!(fc.content.ends_with("→three"));
     }
 
     #[tokio::test]

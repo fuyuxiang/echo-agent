@@ -5,7 +5,7 @@
 //! replays. Everything downstream of the extracted string (hashing, dedup,
 //! the SQLite index itself) lives in `echo-agent-session-search`.
 
-use std::io::{self, BufRead};
+use std::io;
 use std::path::Path;
 
 use super::{
@@ -78,19 +78,11 @@ struct ToolLocationPeek<'a> {
     path: Option<std::borrow::Cow<'a, str>>,
 }
 
-/// Collect all indexable content from a session's `updates.jsonl` in one
-/// pass, without materializing full `acp::SessionNotification` objects.
+/// Extract all categories together after filtering rewound branches, before
+/// applying assistant or tool budgets. No typed notifications are retained.
 pub(super) fn collect_all_indexable_content_single_pass(
     updates_path: &Path,
 ) -> io::Result<(String, u64)> {
-    let file = match std::fs::File::open(updates_path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((String::new(), 0)),
-        Err(e) => return Err(e),
-    };
-    let bytes_read = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let reader = io::BufReader::new(file);
-
     let mut prompt_events: Vec<PromptExtractEvent> = Vec::new();
     let mut assistant_texts: Vec<String> = Vec::new();
     let mut current_assistant: String = String::new();
@@ -115,23 +107,7 @@ pub(super) fn collect_all_indexable_content_single_pass(
         }
     };
 
-    for line_result in reader.lines() {
-        let line = match line_result {
-            Ok(l) => l,
-            Err(e) => {
-                tracing::warn!(error = %e, "skipping unreadable line in single-pass content collector");
-                // An I/O error is a turn boundary, matching the
-                // iterator-based collectors.
-                flush_assistant(&mut current_assistant, &mut assistant_texts);
-                prompt_events.push(PromptExtractEvent::NotUserMessage);
-                continue;
-            }
-        };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
+    let bytes_read = super::jsonl::for_each_live_line(updates_path, |trimmed| {
         let (raw_params, is_echo_agent) =
             if let Ok(env) = serde_json::from_str::<RawLinePeek<'_>>(trimmed) {
                 let raw = env.params.map(|p| p.get()).unwrap_or(trimmed);
@@ -278,7 +254,8 @@ pub(super) fn collect_all_indexable_content_single_pass(
                 }
             }
         }
-    }
+        Ok(())
+    })?;
 
     if !current_assistant.is_empty() {
         let t = current_assistant.trim().to_string();

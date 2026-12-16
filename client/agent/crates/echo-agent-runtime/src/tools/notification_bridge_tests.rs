@@ -79,7 +79,6 @@ fn make_test_config_full_raw() -> (
         session_id: acp::SessionId::new("test-session"),
         hunk_tracker_handle: HunkTrackerHandle::noop(),
         file_state_tracker: Arc::new(FileStateTracker::new()),
-        prompt_index: Arc::new(TokioMutex::new(0)),
         cwd: PathBuf::from("/tmp"),
         gateway_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         persistence: PersistenceHandle::from_sender_for_test(persistence_tx),
@@ -1193,6 +1192,105 @@ fn durable_append_mapping_respects_commit_disposition() {
 }
 
 #[tokio::test]
+async fn file_accounting_is_synchronous_and_reused_indices_reject_late_writes() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (config, _commands) = make_test_config();
+            let tracker = config.file_state_tracker.clone();
+            tracker.begin_prompt(1).await;
+            let bridge = spawn_notification_bridge(config);
+            let first = bridge.for_file_writes();
+            let written = echo_agent_tools::notification::FileWritten {
+                tool_call_id: "first".into(),
+                absolute_path: PathBuf::from("/tmp/test"),
+                content: "first".into(),
+                previous_content: None,
+                is_new_file: true,
+                is_deleted: false,
+            };
+            first.send_file_written(written.clone());
+            assert!(
+                tracker
+                    .active_tool_digest(
+                        std::path::Path::new("/tmp/test"),
+                        std::path::Path::new("/tmp")
+                    )
+                    .is_some()
+            );
+            assert_eq!(
+                tracker
+                    .get_rewind_point(1)
+                    .await
+                    .unwrap()
+                    .file_snapshots
+                    .len(),
+                1
+            );
+            tracker.begin_prompt(2).await;
+            first.send_file_written(written.clone());
+            assert!(
+                tracker
+                    .active_tool_digest(
+                        std::path::Path::new("/tmp/test"),
+                        std::path::Path::new("/tmp")
+                    )
+                    .is_none()
+            );
+            assert!(
+                tracker
+                    .get_rewind_point(2)
+                    .await
+                    .unwrap()
+                    .file_snapshots
+                    .is_empty()
+            );
+            tracker.truncate_from(1).await;
+            tracker.begin_prompt(1).await;
+            first.send_file_written(written);
+            assert!(
+                tracker
+                    .get_rewind_point(1)
+                    .await
+                    .unwrap()
+                    .file_snapshots
+                    .is_empty()
+            );
+        })
+        .await;
+}
+
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn foreground_schedule_enters_actor_once_and_background_stays_external() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (config, _gateway, _persistence, mut commands) = make_test_config_full();
+        let bridge = spawn_notification_bridge(config);
+        let mut fired = echo_agent_tools::notification::types::ScheduledTaskFired {
+            task_id: "scheduled".into(),
+            prompt: "summarize".into(),
+            human_schedule: "hourly".into(),
+            next_fire_at: None,
+            subagent_id: None,
+            generation: "gen".into(),
+            revision: 1,
+        };
+        bridge.send_scheduled_task_fired(fired.clone());
+        bridge.send_scheduled_task_fired(fired.clone());
+        fired.revision += 1;
+        fired.subagent_id = Some("child".into());
+        bridge.send_scheduled_task_fired(fired);
+        drop(bridge);
+        let Some(SessionCommand::Prompt {prompt_id, send_now, prompt_blocks, ..}) = commands.recv().await else {
+            panic!("scheduled prompt was not enqueued")
+        };
+        assert!(matches!(crate::session::PromptOrigin::from_prompt_id(&prompt_id), crate::session::PromptOrigin::SchedulerFired));
+        assert!(!send_now);
+        assert!(matches!(prompt_blocks.as_slice(), [acp::ContentBlock::Text(text)] if text.text=="summarize"));
+        assert!(commands.recv().await.is_none());
+    }).await;
+}
+
+#[tokio::test]
 async fn scheduled_task_fired_is_not_persisted() {
     // `_fired` recurs on every interval; persisting it would grow the
     // updates log without bound. Loops are restored from create/delete, so
@@ -1950,4 +2048,129 @@ async fn task_completed_notification_is_frame_bounded() {
         persisted.expect("the completion must be persisted"),
         serde_json::from_str::<serde_json::Value>(&params).unwrap(),
     );
+}
+
+#[tokio::test]
+async fn phase5_file_tool_bridge_rewind_and_delivery_survive_reload() {
+    use crate::session::{
+        info::Info,
+        persistence::default_model_id,
+        storage::{JsonlStorageAdapter, StorageAdapter},
+    };
+    use echo_agent_tools::{
+        desktop_outputs::{Observation, list},
+        implementations::echo_agent_build::search_replace::{
+            SearchReplaceInput, SearchReplaceTool,
+        },
+        notification::FileWritten,
+        types::{
+            output::SearchReplaceOutput,
+            resources::{Cwd, FileSystem, NotificationHandle, Resources},
+            tool_metadata::test_ctx,
+        },
+    };
+    use echo_agent_workspace::file_system::{AsyncFsWrapper, LocalFs};
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(dir.path()).unwrap();
+            let (mut config, _commands) = make_test_config();
+            config.cwd = root.clone();
+            let tracker = config.file_state_tracker.clone();
+            let bridge = spawn_notification_bridge(config);
+            tracker.begin_prompt(1).await;
+            let late = bridge.for_file_writes();
+            let mut resources = Resources::new();
+            resources.insert(Cwd(root.clone()));
+            resources.insert(FileSystem(Arc::new(
+                echo_agent_tools::computer::local::LocalFs,
+            )));
+            resources.insert(NotificationHandle(bridge));
+            let target = root.join("report.txt");
+            let observation = Observation::begin(&root, &[]).unwrap();
+            let edit = echo_agent_tool_runtime::Tool::run(
+                &SearchReplaceTool,
+                test_ctx(resources.into_shared()),
+                SearchReplaceInput {
+                    file_path: "report.txt".into(),
+                    old_string: String::new(),
+                    new_string: "phase5".into(),
+                    replace_all: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(edit, SearchReplaceOutput::EditsApplied(_)));
+            let hash = tracker.active_tool_digest(&target, &root).unwrap();
+            let fs = AsyncFsWrapper::new(Arc::new(LocalFs::new(root.clone())));
+            tracker.end_prompt(&fs, 1).await;
+            let info = Info {
+                id: acp::SessionId::new("phase5-file"),
+                cwd: root.to_string_lossy().into_owned(),
+            };
+            let adapter = JsonlStorageAdapter::with_root(root.join("sessions"));
+            adapter
+                .init_session(&info, default_model_id())
+                .await
+                .unwrap();
+            let point = tracker.get_rewind_point(1).await.unwrap();
+            adapter.append_rewind_point(&info, &point).await.unwrap();
+            let reloaded =
+                FileStateTracker::with_lazy_source(adapter.rewind_points_file_path(&info).unwrap());
+            let contents = std::fs::read(&target).unwrap();
+            assert_eq!(contents, b"phase5");
+            assert!(
+                reloaded
+                    .is_unchanged_task_output(&target, &root, &contents)
+                    .await
+            );
+
+            tracker.truncate_from(1).await;
+            tracker.begin_prompt(1).await;
+            late.send_file_written(FileWritten {
+                tool_call_id: "old".into(),
+                absolute_path: target.clone(),
+                content: "late".into(),
+                previous_content: Some("phase5".into()),
+                is_new_file: false,
+                is_deleted: false,
+            });
+            tokio::task::yield_now().await;
+            assert!(
+                tracker
+                    .get_rewind_point(1)
+                    .await
+                    .unwrap()
+                    .file_snapshots
+                    .is_empty()
+            );
+
+            let folder = root.join("delivery");
+            std::fs::create_dir(&folder).unwrap();
+            let hashes = std::collections::BTreeMap::from([(target.clone(), hash)]);
+            let written = std::slice::from_ref(&target);
+            assert_eq!(
+                observation
+                    .publish_bound(&folder, "p", written, &hashes)
+                    .unwrap(),
+                written
+            );
+            assert!(!list(&folder, &root).unwrap()[0].removed);
+            let later = Observation::begin(&root, &[]).unwrap();
+            std::fs::write(&target, "other!").unwrap();
+            assert!(
+                later
+                    .publish_bound(&folder, "p", written, &hashes)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(list(&folder, &root).unwrap()[0].removed);
+            assert!(
+                !reloaded
+                    .is_unchanged_task_output(&target, &root, b"other!")
+                    .await
+            );
+        })
+        .await;
 }

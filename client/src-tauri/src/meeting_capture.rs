@@ -156,16 +156,60 @@ pub async fn meeting_capture_stop(
 
 /// Finalize any native recording before a controlled exit or updater restart.
 /// Failed writes retain the capture and its PCM buffer for an explicit retry.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+type PendingSave = tokio::sync::Mutex<Option<tokio::task::JoinHandle<Result<(), String>>>>;
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+async fn bounded_save(
+    pending: &PendingSave,
+    budget: std::time::Duration,
+    save: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    tokio::time::timeout(budget, async {
+        let mut slot = pending.lock().await;
+        if let Some(previous) = slot.as_mut() {
+            let result = previous.await;
+            *slot = None;
+            result.map_err(|error| format!("退出前保存录音任务失败：{error}"))??;
+        }
+        // The previous attempt could have finished after the timeout. Check
+        // the current capture again under the same exclusive native lock.
+        let job = slot.insert(tokio::task::spawn_blocking(save));
+        let result = job.await;
+        *slot = None;
+        result.map_err(|error| format!("退出前保存录音任务失败：{error}"))?
+    })
+    .await
+    .map_err(|_| "退出前保存录音超时，请稍后重试".to_owned())?
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn exit_save_timeout_keeps_the_inflight_result_for_retry() {
+    let pending = PendingSave::new(None);
+    let (sender, receive) = std::sync::mpsc::channel();
+    let budget = std::time::Duration::from_millis(10);
+    let result = bounded_save(&pending, budget, move || {
+        receive.recv().unwrap();
+        Err("late".into())
+    })
+    .await;
+    sender.send(()).unwrap();
+    assert!(result.unwrap_err().contains("超时"));
+    let retried = bounded_save(&pending, std::time::Duration::from_secs(2), || {
+        panic!("repeated stop")
+    })
+    .await;
+    assert_eq!(retried.unwrap_err(), "late");
+}
+
 pub(crate) async fn finish_before_exit() -> Result<(), String> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        let Some(capture) = native::status() else {
-            return Ok(());
-        };
-        tokio::task::spawn_blocking(move || native::stop(&capture.meeting_id))
-            .await
-            .map_err(|error| format!("退出前保存录音任务失败：{error}"))?
-            .map(|_| ())
+        static PENDING: PendingSave = PendingSave::const_new(None);
+        let budget = std::time::Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + budget;
+        bounded_save(&PENDING, budget, move || native::finish_for_exit(deadline)).await
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -329,8 +373,26 @@ mod native {
         reply_rx.recv().map_err(|_| "录音线程已退出".to_string())?
     }
 
+    pub fn finish_for_exit(deadline: std::time::Instant) -> Result<(), String> {
+        let mut guard = active().lock().map_err(|_| "录音状态不可用".to_string())?;
+        if std::time::Instant::now() >= deadline {
+            return Err("保存录音超时，请重试".to_string()); // Do not stop a newer recording.
+        }
+        let Some(id) = guard.as_ref().map(|capture| capture.meeting_id.clone()) else {
+            return Ok(());
+        };
+        stop_locked(&mut guard, &id).map(|_| ())
+    }
+
     pub fn stop(meeting_id: &str) -> Result<MeetingRecord, String> {
         let mut guard = active().lock().map_err(|_| "录音状态不可用".to_string())?;
+        stop_locked(&mut guard, meeting_id)
+    }
+
+    fn stop_locked(
+        guard: &mut Option<ActiveCapture>,
+        meeting_id: &str,
+    ) -> Result<MeetingRecord, String> {
         let handle = guard.as_ref().ok_or("当前没有对应的系统声音录音")?;
         if handle.meeting_id != meeting_id {
             return Err("会议录音 ID 不匹配".into());

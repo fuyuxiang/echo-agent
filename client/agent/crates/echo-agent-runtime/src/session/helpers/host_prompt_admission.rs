@@ -26,6 +26,7 @@ type PromptKey = (String, String);
 struct Admissions {
     active: HashMap<PromptKey, (Uuid, Phase)>,
     early_withdrawals: HashMap<PromptKey, Instant>,
+    on_promote: HashMap<Uuid, Box<dyn FnOnce() + Send>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +76,16 @@ impl HostPromptAdmission {
             .is_some_and(|(_, phase)| *phase == Phase::Withdrawn)
     }
 
+    /// Register before IPC enqueue. Dropping an unpromoted ticket discards
+    /// the pending attachment snapshot without changing the active turn.
+    pub fn on_promote(&self, commit: impl FnOnce() + Send + 'static) {
+        admissions()
+            .lock()
+            .unwrap()
+            .on_promote
+            .insert(self.ticket, Box::new(commit));
+    }
+
     pub fn attach(&self, request: &mut acp::PromptRequest) {
         request.meta.get_or_insert_with(Default::default).insert(
             TICKET_KEY.into(),
@@ -85,7 +96,36 @@ impl HostPromptAdmission {
 
 impl Drop for HostPromptAdmission {
     fn drop(&mut self) {
-        admissions().lock().unwrap().active.remove(&self.key);
+        let mut state = admissions().lock().unwrap();
+        state.active.remove(&self.key);
+        state.on_promote.remove(&self.ticket);
+    }
+}
+
+/// Only an outstanding desktop submission may extend the host automation
+/// fence to its previous prompt. A late cancel cannot identify it by name alone.
+pub fn is_dispatched(session: &str, prompt: &str) -> bool {
+    matches!(
+        admissions()
+            .lock()
+            .unwrap()
+            .active
+            .get(&(session.into(), prompt.into())),
+        Some((_, Phase::Dispatched))
+    )
+}
+
+pub(crate) fn promote(session: &str, prompt: &str) {
+    let commit = {
+        let mut state = admissions().lock().unwrap();
+        let Some(&(ticket, Phase::Dispatched)) = state.active.get(&(session.into(), prompt.into()))
+        else {
+            return;
+        };
+        state.on_promote.remove(&ticket)
+    };
+    if let Some(commit) = commit {
+        commit();
     }
 }
 
@@ -191,6 +231,30 @@ mod tests {
         let new = HostPromptAdmission::begin(session, "new").unwrap();
         assert!(dispatch(session, "new", request(&new).meta.as_ref(), |_| 1).is_ok());
         assert!(!withdraw(session, "new", true));
+    }
+
+    #[test]
+    fn only_the_promoted_ticket_commits_inputs_once() {
+        let session = "desktop-promote";
+        let (tx, rx) = std::sync::mpsc::channel();
+        for id in ["a", "b", "c"] {
+            let ticket = HostPromptAdmission::begin(session, id).unwrap();
+            let tx = tx.clone();
+            ticket.on_promote(move || tx.send(id).unwrap());
+            assert!(!is_dispatched(session, id));
+            promote(session, id);
+            dispatch(session, id, request(&ticket).meta.as_ref(), |_| ()).unwrap();
+            assert!(is_dispatched(session, id));
+            promote("other", id);
+            if id != "b" {
+                promote(session, id);
+                promote(session, id);
+            }
+            drop(ticket);
+            assert!(!is_dispatched(session, id));
+            promote(session, id);
+        }
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["a", "c"]);
     }
 
     #[test]

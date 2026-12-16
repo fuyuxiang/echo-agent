@@ -481,7 +481,36 @@ fn compute_normalized_blocking(
             });
         }
     };
-    if buf.len() >= original_bytes {
+    // Preserve all source pixels and their origin. Add only a right/bottom
+    // border when aspect-preserving resizing crossed the history/API floor.
+    let needs_padding = new_w.min(new_h) < MIN_VISION_SIDE_PX
+        || u64::from(new_w) * u64::from(new_h) < MIN_VISION_TOTAL_PX;
+    let (buf, new_w, new_h, mime) = if needs_padding {
+        let w = new_w.max(MIN_VISION_SIDE_PX);
+        let h = new_h
+            .max(MIN_VISION_SIDE_PX)
+            .max(MIN_VISION_TOTAL_PX.div_ceil(u64::from(w)) as u32);
+        if params.exceeds_dimension_caps(w, h) {
+            return Err(NormalizeError(
+                "padded image exceeds dimension budget".into(),
+            ));
+        }
+        let image = image::load_from_memory(&buf).map_err(|e| NormalizeError(e.to_string()))?;
+        let mut canvas = image::RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255]));
+        image::imageops::replace(&mut canvas, &image.to_rgba8(), 0, 0);
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        canvas
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .map_err(|e| NormalizeError(e.to_string()))?;
+        let bytes = encoded.into_inner();
+        if bytes.len() > params.max_bytes {
+            return Err(NormalizeError("padded image exceeds byte budget".into()));
+        }
+        (bytes, w, h, "image/png")
+    } else {
+        (buf, new_w, new_h, mime)
+    };
+    if !needs_padding && buf.len() >= original_bytes {
         return Ok(NormalizedEntry::Unchanged {
             bytes: Bytes::from(raw_bytes),
             mime: Cow::Borrowed(orig_mime),

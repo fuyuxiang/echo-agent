@@ -802,7 +802,10 @@ fn video_http_error(status: reqwest::StatusCode, body: &str) -> echo_agent_tool_
         echo_agent_tool_runtime::ToolErrorKind::Custom,
         format!("Video generation failed with HTTP {status}: {truncated}"),
     )
-    .with_details(serde_json::json!({"code": "http_failure", "status": status.as_u16()}))
+    .with_details(serde_json::json!({
+        "code": "http_failure", "status": status.as_u16(),
+        "videoStartRejected": status == reqwest::StatusCode::UNAUTHORIZED,
+    }))
 }
 
 fn default_resolution_name() -> String {

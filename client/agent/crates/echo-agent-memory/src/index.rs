@@ -111,6 +111,7 @@ pub(crate) struct EmbeddingCandidate {
 
 /// SQLite-backed memory index.
 pub struct MemoryIndex {
+    reindex_owner: std::cell::RefCell<Option<String>>,
     db: rusqlite::Connection,
     pub(crate) storage: MemoryStorage,
     chunk_config: MemoryIndexConfig,
@@ -120,6 +121,31 @@ pub struct MemoryIndex {
 }
 
 impl MemoryIndex {
+    /// Resolve the same per-host sibling as the actual SQLite open. Callers
+    /// persist only the logical name, even on a TRUNCATE/network filesystem.
+    pub fn effective_path(path: &Path) -> std::path::PathBuf {
+        JournalMode::for_db_path(path).effective_db_path(path)
+    }
+
+    pub fn exists(path: &Path) -> bool {
+        Self::effective_path(path).is_file()
+    }
+
+    /// Seed a fresh staging database from a consistent snapshot, including
+    /// committed WAL pages. Never copy a live SQLite file with fs::copy.
+    pub fn snapshot_into(source: &Path, destination: &Path) -> rusqlite::Result<()> {
+        let db = JournalMode::for_db_path(source).open_readonly(source)?;
+        let destination = Self::effective_path(destination);
+        std::fs::File::create_new(&destination)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let snapshot = db.unchecked_transaction()?;
+        snapshot.backup(
+            rusqlite::MAIN_DB,
+            destination,
+            rusqlite::backup::NO_PROGRESS,
+        )
+    }
+
     /// Open an existing index without resetting embeddings produced by a
     /// custom model with dimensions different from the desktop default.
     pub fn open_or_create_preserving_dimensions(
@@ -243,6 +269,7 @@ impl MemoryIndex {
         }
 
         Ok(Self {
+            reindex_owner: Default::default(),
             db,
             storage,
             chunk_config: config,
@@ -283,11 +310,22 @@ impl MemoryIndex {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!(path = %path.display(), error = %e, "failed to read file for reindexing");
-                return Ok(ReindexResult::default());
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(e)));
             }
         };
 
-        let new_chunks = chunk_markdown(&content, &self.chunk_config);
+        self.reindex_document(path, source, &content)
+    }
+
+    /// Index already extracted Markdown under a stable logical path. The path
+    /// identifies chunks within this database and is never opened here.
+    pub fn reindex_document(
+        &mut self,
+        path: &Path,
+        source: &str,
+        content: &str,
+    ) -> Result<ReindexResult, rusqlite::Error> {
+        let new_chunks = chunk_markdown(content, &self.chunk_config);
         let path_str = path.to_string_lossy().to_string();
 
         // Load existing chunks for this path
@@ -304,6 +342,7 @@ impl MemoryIndex {
         // Wrap all mutations in a transaction so partial failures don't leave
         // the index inconsistent between chunks, FTS, and vec tables.
         let tx = self.db.transaction()?;
+        Self::renew_claim(&tx, self.reindex_owner.borrow().as_deref())?;
 
         for (i, chunk) in new_chunks.iter().enumerate() {
             let chunk_id = format!("{}:{}", path_str, i);
@@ -312,20 +351,30 @@ impl MemoryIndex {
 
             match existing.get(&chunk_id) {
                 Some(old) if old.hash == hash => {
-                    // Unchanged — skip
+                    if old.start_line != chunk.start_line
+                        || old.end_line != chunk.end_line
+                        || old.source != source
+                    {
+                        tx.execute(
+                            "UPDATE chunks SET start_line = ?1, end_line = ?2, source = ?3 WHERE id = ?4",
+                            params![chunk.start_line, chunk.end_line, source, chunk_id],
+                        )?;
+                        result.updated += 1;
+                    }
                 }
                 Some(old) => {
                     // Changed: update chunk, delete stale FTS entry, insert new one
                     tx.execute(
                         "UPDATE chunks SET text = ?1, hash = ?2, start_line = ?3, \
-                         end_line = ?4, updated_at = ?5 WHERE id = ?6",
+                         end_line = ?4, updated_at = ?5, source = ?7 WHERE id = ?6",
                         params![
                             chunk.text,
                             hash,
                             chunk.start_line,
                             chunk.end_line,
                             now,
-                            chunk_id
+                            chunk_id,
+                            source
                         ],
                     )?;
                     // Delete old FTS entry and insert new one
@@ -1030,8 +1079,14 @@ impl MemoryIndex {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        let claim_value = format!("{pid}:{now}");
-        let stale_cutoff = now - stale_threshold_secs;
+        let Ok(nonce) = self.db.query_row("SELECT hex(randomblob(16))", [], |row| {
+            row.get::<_, String>(0)
+        }) else {
+            return false;
+        };
+        let owner = format!("{pid}-{nonce}");
+        let claim_value = format!("{owner}:{now}");
+        let stale_cutoff = now.saturating_sub(stale_threshold_secs);
 
         let rows = self
             .db
@@ -1045,14 +1100,35 @@ impl MemoryIndex {
                 0
             });
 
+        if rows == 1 {
+            *self.reindex_owner.borrow_mut() = Some(owner);
+        }
         rows == 1
     }
 
-    /// Release the reindex claim. Call after reindex completes.
+    /// Recheck ownership inside the same write transaction as the file change.
+    fn renew_claim(tx: &rusqlite::Transaction<'_>, owner: Option<&str>) -> rusqlite::Result<()> {
+        if let Some(owner) = owner {
+            let changed = tx.execute(
+                "UPDATE meta SET value = ?1 || ':' || ?2 WHERE key = 'reindex_claim' \
+                 AND substr(value, 1, instr(value, ':') - 1) = ?1",
+                params![owner, unix_seconds()],
+            )?;
+            if changed != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+        }
+        Ok(())
+    }
+
     pub fn release_claim(&self) {
-        let _ = self
-            .db
-            .execute("UPDATE meta SET value = '' WHERE key = 'reindex_claim'", []);
+        if let Some(owner) = self.reindex_owner.take() {
+            let _ = self.db.execute(
+                "UPDATE meta SET value = '' WHERE key = 'reindex_claim' \
+                 AND substr(value, 1, instr(value, ':') - 1) = ?1",
+                params![owner],
+            );
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1078,6 +1154,7 @@ impl MemoryIndex {
         }
 
         let tx = self.db.transaction()?;
+        Self::renew_claim(&tx, self.reindex_owner.borrow().as_deref())?;
         for (chunk_id, record) in &existing {
             // Contentless FTS5 requires the original text for the 'delete' command.
             tx.execute(
@@ -1195,6 +1272,50 @@ mod tests {
         let db_path = tmp.path().join("test.sqlite");
         let storage = test_storage(tmp);
         MemoryIndex::open_or_create(&db_path, storage, MemoryIndexConfig::default(), 1536).unwrap()
+    }
+
+    #[test]
+    fn logical_index_activation_follows_the_effective_database_file() {
+        if std::env::var_os("ECHO_TEST_INDEX_MODE").is_none() {
+            for mode in ["wal", "truncate"] {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "index::tests::logical_index_activation_follows_the_effective_database_file"])
+                    .env("ECHO_TEST_INDEX_MODE", mode)
+                    .env("ECHO_AGENT_SQLITE_JOURNAL_MODE", mode)
+                    .status().unwrap();
+                assert!(status.success());
+            }
+            return;
+        }
+        let tmp = TempDir::new().unwrap();
+        let storage = test_storage(&tmp);
+        let path = storage
+            .workspace_dir()
+            .join("index-v3-0123456789abcdef.sqlite");
+        assert!(!MemoryIndex::exists(&path));
+        let mut active =
+            MemoryIndex::open_or_create(&path, storage.clone(), Default::default(), 1536).unwrap();
+        assert!(MemoryIndex::exists(&path));
+        storage.activate_index(&path).unwrap();
+        assert_eq!(storage.index_path(), path);
+        assert!(MemoryIndex::effective_path(&path).is_file());
+
+        let logical = Path::new("documents/stable.md");
+        active
+            .reindex_document(logical, "workspace", "previous")
+            .unwrap();
+        let copy = tmp.path().join("staging.sqlite");
+        MemoryIndex::snapshot_into(&path, &copy).unwrap();
+        let mut staged =
+            MemoryIndex::open_or_create(&copy, storage, Default::default(), 1536).unwrap();
+        assert_eq!(staged.search_fts("previous", 5).unwrap().len(), 1);
+        staged
+            .reindex_document(logical, "workspace", "changed")
+            .unwrap();
+        assert!(MemoryIndex::snapshot_into(&path, &copy).is_err());
+        assert!(active.search_fts("changed", 5).unwrap().is_empty());
+        assert!(staged.search_fts("previous", 5).unwrap().is_empty());
+        assert_eq!(staged.search_fts("changed", 5).unwrap().len(), 1);
     }
 
     #[test]
@@ -1462,6 +1583,60 @@ mod tests {
         std::fs::write(&file_path, "## Only Section\n\nSmall.").unwrap();
         let r2 = idx.reindex_file(&file_path, "workspace").unwrap();
         assert!(r2.removed > 0, "should remove old chunks");
+    }
+
+    #[test]
+    fn stale_claim_cannot_write_or_unlock_a_successor() {
+        let tmp = TempDir::new().unwrap();
+        let mut first = test_index(&tmp);
+        let second = test_index(&tmp);
+        let third = test_index(&tmp);
+        let path = tmp.path().join("a.md");
+        assert!(first.reindex_file(&path, "global").is_err());
+        std::fs::write(&path, "first").unwrap();
+        assert!(first.try_claim_reindex(60));
+        first.reindex_file(&path, "global").unwrap();
+        first.db.execute("UPDATE meta SET value = substr(value,1,instr(value,':')) || '0' WHERE key='reindex_claim'", []).unwrap();
+        assert!(second.try_claim_reindex(60));
+        assert!(first.delete_path(&path).is_err());
+        assert!(first.reindex_file(&path, "global").is_err());
+        first.release_claim();
+        assert!(!third.try_claim_reindex(60));
+        second.release_claim();
+        assert!(third.try_claim_reindex(60));
+        third.release_claim();
+    }
+
+    #[test]
+    fn unchanged_text_tracks_moved_lines_without_replacing_rows() {
+        let tmp = TempDir::new().unwrap();
+        let mut index = test_index(&tmp);
+        let path = tmp.path().join("a.md");
+        // Keep each section below the token cap even with the fallback
+        // estimator, while the two sections together exceed the char cap.
+        let body = "abc ".repeat(16);
+        index.chunk_config.max_chunk_chars = 100;
+        let write = |extra: &str| {
+            std::fs::write(&path, format!("## A\n{body}{extra}\n## B\n{body}")).unwrap()
+        };
+        let tail = |index: &MemoryIndex| {
+            index
+                .get_chunks_for_path(&path.to_string_lossy())
+                .unwrap()
+                .into_values()
+                .max_by_key(|row| row.end_line)
+                .unwrap()
+        };
+        write("");
+        index.reindex_file(&path, "global").unwrap();
+        let before = tail(&index);
+        assert_eq!(before.start_line, 2);
+        write("\nmore");
+        index.reindex_file(&path, "workspace").unwrap();
+        let moved = tail(&index);
+        assert_eq!((moved.start_line, moved.end_line), (3, 5));
+        assert_eq!(moved.source, "workspace");
+        assert_eq!((before.rowid, before.hash), (moved.rowid, moved.hash));
     }
 
     #[test]

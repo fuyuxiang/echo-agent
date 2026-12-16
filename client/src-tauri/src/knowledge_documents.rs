@@ -205,22 +205,40 @@ pub fn paragraphs(xml: &str) -> Result<String, String> {
 }
 
 fn shared_strings(xml: &str) -> Result<Vec<String>, String> {
+    decode_shared_strings(xml, |value| Ok(predefined(value)))
+}
+
+pub(crate) fn decode_shared_strings(
+    xml: &str,
+    entity: impl Fn(&quick_xml::events::BytesRef<'_>) -> Result<String, String>,
+) -> Result<Vec<String>, String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
     let mut strings = Vec::new();
     let mut current = String::new();
+    let mut in_item = false;
     let mut in_text = false;
     loop {
         match reader.read_event().map_err(|e| e.to_string())? {
+            Event::Empty(event) if event.local_name().as_ref() == b"si" => {
+                strings.push(String::new())
+            }
             Event::Start(event) => match event.local_name().as_ref() {
-                b"si" => current.clear(),
-                b"t" => in_text = true,
+                b"si" => {
+                    in_item = true;
+                    current.clear();
+                }
+                b"t" if in_item => in_text = true,
                 _ => {}
             },
             Event::Text(value) if in_text => current.push_str(&text(&value)?),
-            Event::GeneralRef(value) if in_text => current.push_str(&predefined(&value)),
+            Event::GeneralRef(value) if in_text => current.push_str(&entity(&value)?),
             Event::End(event) => match event.local_name().as_ref() {
-                b"si" => strings.push(current.clone()),
+                b"si" => {
+                    strings.push(std::mem::take(&mut current));
+                    in_item = false;
+                    in_text = false;
+                }
                 b"t" => in_text = false,
                 _ => {}
             },
@@ -715,6 +733,13 @@ mod tests {
     }
     #[test]
     fn spreadsheet_resolves_strings_and_preserves_empty_columns() {
+        assert_eq!(
+            shared_strings(
+                "<sst><si/><si><r><t>甲</t></r><r><t>乙</t></r></si><si></si><si/></sst>"
+            )
+            .unwrap(),
+            ["", "甲乙", "", ""]
+        );
         let shared = shared_strings("<sst><si><t>项目</t></si><si><t>差旅</t></si></sst>").unwrap();
         let text=sheet(r#"<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c><c r="C1"><v>100</v></c></row><row><c r="A2" t="s"><v>1</v></c><c r="C2"><v>500</v></c></row></sheetData></worksheet>"#,&shared).unwrap();
         assert!(text.contains("| 差旅 |  | 500 |"));

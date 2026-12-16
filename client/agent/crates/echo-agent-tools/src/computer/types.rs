@@ -54,6 +54,14 @@ pub trait AsyncFileSystem: Send + Sync {
 
     async fn write_file(&self, path: &Path, data: &[u8]) -> Result<(), ComputerError>;
 
+    /// Publish a new file only if the destination is still absent.
+    async fn create_file(&self, _path: &Path, _data: &[u8]) -> Result<(), ComputerError> {
+        Err(ComputerError::io_with_kind(
+            "exclusive creation is not supported by this backend",
+            std::io::ErrorKind::Unsupported,
+        ))
+    }
+
     async fn delete_file(&self, path: &Path) -> Result<(), ComputerError>;
 
     /// Whether `path` exists as a readable regular file, without reading
@@ -332,6 +340,17 @@ pub struct BackgroundedForeground {
 /// - `AcpTerminalBackend` (in echo-agent-runtime, calls ACP protocol)
 #[async_trait::async_trait]
 pub trait TerminalBackend: Send + Sync {
+    /// Backends sharing one actor across sessions can bind model operations
+    /// to an owner. Dedicated backends already isolate their task table.
+    fn for_owner(&self, _owner: &str) -> Option<Arc<dyn TerminalBackend>> {
+        None
+    }
+
+    /// Atomically stop only the observed monitor instance and owner.
+    async fn stop_monitor(&self, _snapshot: &TaskSnapshot) -> KillOutcome {
+        KillOutcome::NotFound
+    }
+
     /// Run a command. Blocks until completion or timeout.
     async fn run(&self, request: TerminalRunRequest) -> Result<TerminalRunResult, ComputerError>;
 

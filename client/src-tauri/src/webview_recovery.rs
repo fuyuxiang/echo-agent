@@ -28,12 +28,34 @@ struct Recovery {
     document: Option<String>,
     failed_document: Option<String>,
     awaiting_ready: bool,
+    paused_for_exit: bool,
     heartbeat: Instant,
     monitor_tick: Instant,
     recording_interrupted: bool,
 }
 
 impl Recovery {
+    fn pause_for_exit(&mut self, generation: u64) {
+        if self.policy.finish(generation) {
+            self.mark_paused();
+        }
+    }
+
+    fn mark_paused(&mut self) {
+        self.paused_for_exit = true;
+        self.awaiting_ready = false;
+        self.status.phase = "failed";
+        self.status.message = "界面恢复已因退出暂停，可取消退出后重试恢复。".into();
+    }
+
+    fn take_paused(&mut self) -> Option<u64> {
+        if !std::mem::take(&mut self.paused_for_exit) {
+            return None;
+        }
+        self.status.phase = "ready";
+        Some(self.status.window_generation)
+    }
+
     fn acknowledge_recovery(&mut self, document_id: &str) -> bool {
         if !self.awaiting_ready || self.failed_document.as_deref() == Some(document_id) {
             return false;
@@ -76,6 +98,7 @@ impl Default for RendererRecovery {
             document: None,
             failed_document: None,
             awaiting_ready: false,
+            paused_for_exit: false,
             heartbeat: Instant::now(),
             monitor_tick: Instant::now(),
             recording_interrupted: false,
@@ -106,7 +129,7 @@ pub fn is_recovering(app: &tauri::AppHandle) -> bool {
 pub fn unavailable(app: &tauri::AppHandle) -> bool {
     app.try_state::<RendererRecovery>().is_some_and(|state| {
         let state = state.0.lock().unwrap_or_else(|e| e.into_inner());
-        state.status.phase == "failed" || state.policy.current().is_some()
+        matches!(state.status.phase, "failed" | "recovering") || state.policy.current().is_some()
     })
 }
 
@@ -114,11 +137,21 @@ pub fn pause_for_exit(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<RendererRecovery>() {
         let mut state = state.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(generation) = state.policy.current() {
-            state.policy.finish(generation);
-            state.awaiting_ready = false;
-            state.status.phase = "failed";
-            state.status.message = "界面恢复已因退出暂停，可取消退出后重试恢复。".into();
+            state.pause_for_exit(generation);
         }
+    }
+}
+
+pub fn resume_after_exit_cancel(app: &tauri::AppHandle) {
+    let epoch = app.try_state::<RendererRecovery>().and_then(|state| {
+        state
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_paused()
+    });
+    if let Some(epoch) = epoch {
+        request(app.clone(), epoch, Failure::Browser);
     }
 }
 
@@ -202,6 +235,7 @@ pub fn retry(app: &tauri::AppHandle) {
         if recovery.policy.current().is_some() {
             return;
         }
+        recovery.paused_for_exit = false;
         recovery.policy.manual_retry();
         recovery.status.phase = "ready";
         recovery.status.window_generation
@@ -230,9 +264,6 @@ fn failed(app: &tauri::AppHandle, message: &str) {
 }
 
 pub fn request(app: tauri::AppHandle, epoch: u64, kind: Failure) {
-    if crate::EXIT_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire) {
-        return;
-    }
     let decision = {
         let state = app.state::<RendererRecovery>();
         let mut recovery = state.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -240,6 +271,12 @@ pub fn request(app: tauri::AppHandle, epoch: u64, kind: Failure) {
             return;
         }
         if recovery.status.phase == "failed" {
+            return;
+        }
+        if crate::EXIT_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire) {
+            if recovery.policy.current().is_none() {
+                recovery.mark_paused();
+            }
             return;
         }
         let decision = recovery.policy.begin(Instant::now());
@@ -268,19 +305,14 @@ pub fn request(app: tauri::AppHandle, epoch: u64, kind: Failure) {
             // Do not create/destroy WebView2 from inside its COM event handler.
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(delay).await;
-                if crate::EXIT_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire) {
-                    app.state::<RendererRecovery>()
-                        .0
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .policy
-                        .finish(generation);
-                    return;
-                }
                 {
                     let state = app.state::<RendererRecovery>();
                     let mut recovery = state.0.lock().unwrap_or_else(|e| e.into_inner());
                     if recovery.policy.current() != Some(generation) {
+                        return;
+                    }
+                    if crate::EXIT_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire) {
+                        recovery.pause_for_exit(generation);
                         return;
                     }
                     recovery.awaiting_ready = true;
@@ -499,6 +531,27 @@ pub fn start_monitor(app: tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_exit_resumes_only_interrupted_renderer_and_retains_budget() {
+        let mut r = RendererRecovery::default().0.into_inner().unwrap();
+        assert_eq!(r.take_paused(), None);
+        let Decision::Retry { generation, .. } = r.policy.begin(Instant::now()) else {
+            panic!()
+        };
+        r.awaiting_ready = true;
+        r.pause_for_exit(generation + 1);
+        assert_eq!(r.take_paused(), None);
+        r.pause_for_exit(generation);
+        assert!(r.status.phase_is_failed());
+        assert!(!r.awaiting_ready);
+        assert_eq!(r.take_paused(), Some(0));
+        assert_eq!(r.take_paused(), None);
+        assert!(matches!(
+            r.policy.begin(Instant::now()),
+            Decision::Retry { attempt: 2, .. }
+        ));
+    }
 
     #[test]
     fn recording_interruption_is_reported_only_for_its_recovery() {

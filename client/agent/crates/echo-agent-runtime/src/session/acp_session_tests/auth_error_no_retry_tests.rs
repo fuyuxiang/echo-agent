@@ -1515,8 +1515,7 @@ async fn pre_turn_on_provider_model_never_installs_session_token() {
         .await;
 }
 
-/// A token rejected moments after mint surfaces the 401 (fresh-mint
-/// guard).
+/// Surface the 401 without minting again or retaining the rejected value.
 #[tokio::test(flavor = "current_thread")]
 async fn sampler_401_on_fresh_provider_token_surfaces_error() {
     let local = tokio::task::LocalSet::new();
@@ -1529,7 +1528,7 @@ async fn sampler_401_on_fresh_provider_token_surfaces_error() {
             let (actor, _rx) = make_actor_with_auth_and_credentials(
                 None,
                 echo_agent_chat_state::AuthType::ApiKey,
-                token.clone(),
+                token,
             )
             .await;
             seed_provider_memo(&actor, provider).await;
@@ -1540,11 +1539,148 @@ async fn sampler_401_on_fresh_provider_token_surfaces_error() {
                 "a fresh-minted rejected token must surface the 401, not loop"
             );
             let creds = actor.chat_state_handle.get_credentials().await;
+            assert!(creds.api_key.is_none(), "the rejected key must be cleared");
             assert_eq!(
-                creds.api_key.as_deref(),
-                Some(token.as_str()),
-                "credentials must be unchanged when the guard blocks the re-mint"
+                std::fs::read_to_string(dir.path().join("count"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1,
+                "the fresh-mint guard must prevent a second attempt"
             );
         })
         .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phase5_model_switch_rebinds_next_request_limits_on_shared_route() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _gateway) = build_actor().await;
+            for (id, retries, idle, expected) in [
+                ("a", Some(5), Some(12), 12),
+                ("b", Some(0), Some(90), 90),
+                ("c", None, None, 600),
+                ("d", Some(1), Some(1), 10),
+                ("removed", None, None, 600),
+            ] {
+                let mut entry = crate::agent::config::ModelEntry::fallback(
+                    "shared",
+                    &crate::agent::config::EndpointsConfig::default(),
+                );
+                entry.info.max_retries = retries;
+                entry.info.inference_idle_timeout_secs = idle;
+                if id != "removed" {
+                    actor.models_manager.insert_test_entry(id, entry);
+                }
+                let mut cfg = actor.reconstruct_full_config().await;
+                cfg.model = "shared".into();
+                cfg.base_url = "http://127.0.0.1:1/v1".into();
+                let bound = crate::agent::config::bind_sampler_catalog_id(cfg, id);
+                actor
+                    .handle_set_session_model(
+                        acp::ModelId::new(id),
+                        bound,
+                        false,
+                        false,
+                        false,
+                        true,
+                        85,
+                    )
+                    .await
+                    .unwrap();
+                let next = actor.reconstruct_full_config().await;
+                assert_eq!(next.model, "shared");
+                assert_eq!(
+                    next.max_retries,
+                    Some(echo_agent_sampler::resolve_max_retries(retries))
+                );
+                assert_eq!(next.idle_timeout_secs, Some(expected));
+                assert_eq!(actor.sampling_idle_timeout(&next).as_secs(), expected);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phase5_switched_budget_controls_real_sampler_loopback_retries() {
+    use echo_agent_sampling_types::{ConversationItem, ConversationRequest};
+    use std::sync::atomic::AtomicUsize;
+
+    tokio::task::LocalSet::new().run_until(async {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(move |axum::Json(req): axum::Json<serde_json::Value>| {
+                let calls = counted.clone();
+                async move {
+                    assert_eq!(req["model"], "shared");
+                    assert_eq!(req["stream"], true);
+                    let (code, kind, body) = if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (500, "application/json", r#"{"error":{"message":"transient"}}"#)
+                    } else {
+                        (200, "text/event-stream", concat!(
+                            "data: {\"id\":\"test\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"shared\",",
+                            "\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":null}]}\n\n",
+                            "data: {\"id\":\"test\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"shared\",",
+                            "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                            "data: [DONE]\n\n",
+                        ))
+                    };
+                    axum::response::Response::builder().status(code)
+                        .header("content-type", kind).body(axum::body::Body::from(body)).unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (gateway, _client) = mpsc::unbounded_channel();
+        let (persistence, _disk) = mpsc::unbounded_channel();
+        let mut actor = create_test_actor(0, 256_000, 85, gateway, persistence).await;
+        let (events, _rx) = mpsc::unbounded_channel();
+        let mut cfg = actor.reconstruct_full_config().await;
+        cfg.model = "shared".into();
+        cfg.base_url = url.clone();
+        cfg.api_backend = crate::sampling::ApiBackend::ChatCompletions;
+        cfg.api_key = Some("fixture".into());
+        cfg.env_http_headers.clear();
+        actor.sampler_handle = echo_agent_sampler::SamplerActor::spawn(
+            cfg.clone(), Default::default(), events,
+        );
+        let actor = Arc::new(actor);
+        for (id, budget) in [("retry", 5), ("once", 0)] {
+            calls.store(0, Ordering::SeqCst);
+            let mut entry = crate::agent::config::ModelEntry::fallback(
+                "shared", &crate::agent::config::EndpointsConfig::default(),
+            );
+            entry.info.max_retries = Some(budget);
+            entry.info.base_url = url.clone();
+            actor.models_manager.insert_test_entry(id, entry);
+            let bound = crate::agent::config::bind_sampler_catalog_id(cfg.clone(), id);
+            actor.handle_set_session_model(
+                acp::ModelId::new(id), bound, false, false, false, true, 85,
+            ).await.unwrap();
+            actor.prepare_sampler_for_turn().await;
+            let request = ConversationRequest {
+                items: vec![ConversationItem::user("hello")],
+                ..Default::default()
+            };
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(12),
+                actor.sampler_handle.submit_and_collect(echo_agent_sampler::RequestId::random(), request),
+            ).await.unwrap();
+            if echo_agent_sampler::resolve_max_retries(Some(budget)) > 1 {
+                let (response, _) = result.unwrap();
+                assert_eq!(response.assistant().unwrap().content.as_ref(), "ok");
+                assert_eq!(calls.load(Ordering::SeqCst), 2);
+            } else {
+                assert!(result.is_err());
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+            }
+        }
+        server.abort();
+        let _ = server.await;
+    }).await;
 }

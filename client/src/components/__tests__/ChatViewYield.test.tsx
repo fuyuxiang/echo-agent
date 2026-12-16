@@ -1576,6 +1576,20 @@ it("同会话追改后直接显示终稿，首轮文件仍在原回复下，无�
   expect(screen.getAllByText("交接终稿.docx").length).toBeGreaterThan(1);
 });
 
+it("显示脚本候选文件的核实入口，不将它加入已核实交付物", async () => {
+  storeState = { ...storeState, sessionId: "review", messages: [
+    { id: "user", role: "user", promptId: "p", complete: true, parts: [{ kind: "text", text: "生成统计" }] },
+    { id: "reply", role: "assistant", promptId: "p", complete: true, parts: [{ kind: "text", text: "处理结束" }] },
+  ], streaming: false, error: null, plan: null };
+  artifactMocks.load.mockReset().mockResolvedValue([]);
+  artifactMocks.changes.mockResolvedValueOnce([{ id: "report", path: "/bound/report.csv", title: "report.csv",
+    kind: "observed_output", toolCallId: "output:p", promptId: "p", status: "completed", pendingVerification: true }]);
+  renderChat();
+  await screen.findByRole("button", { name: "查看 report.csv 所在位置" });
+  expect(screen.queryByRole("button", { name: "预览 report.csv" })).toBeNull();
+  expect(screen.queryByRole("group", { name: "本次交付的文件" })).toBeNull();
+});
+
 it("restored native export receipts become reachable after history loading binds the session", async () => {
   storeState = { ...storeState, sessionId: "export-history", messages: [], streaming: false, error: null, plan: null };
   artifactMocks.load.mockReset().mockResolvedValue([{ id: "manual", path: "/synthetic/report.docx", kind: "document_export",

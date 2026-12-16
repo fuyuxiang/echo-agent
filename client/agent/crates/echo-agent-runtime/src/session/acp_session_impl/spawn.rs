@@ -329,6 +329,10 @@ pub(crate) async fn spawn_session_actor(
     {
         let (_dummy_tx, dummy_rx) = mpsc::unbounded_channel::<PermissionEvent>();
         let deny_read_globs = handle.deny_read_globs();
+        let handle = handle.for_child_session();
+        if handle.is_auto_mode() {
+            refresh_classifier_transcript(&handle, &conversation);
+        }
         (handle, dummy_rx, deny_read_globs)
     } else {
         let web_fetch_allowed_domains = match &web_fetch_config {
@@ -427,6 +431,9 @@ pub(crate) async fn spawn_session_actor(
         ) {
             permissions.set_auto_mode(true);
             refresh_classifier_transcript(&permissions, &conversation);
+        } else if session_client_identifier.as_deref() == Some("echo-agent-desktop") {
+            // Desktop always sends an explicit pair, including Ask (false, false).
+            permissions.set_auto_mode(false);
         }
         (permissions, permission_events_rx, deny_read_globs)
     };
@@ -627,7 +634,6 @@ pub(crate) async fn spawn_session_actor(
     let chat_state_handle_for_handle = chat_state_handle.clone();
     let hunk_tracker_handle_for_bridge = tool_context.hunk_tracker_handle.clone();
     let hunk_tracker_handle = tool_context.hunk_tracker_handle.clone();
-    let prompt_index_for_bridge = tool_context.prompt_index.clone();
     let plan_mode = {
         let session_dir = crate::session::persistence::session_dir(&session_info);
         let tracker = if let Some(snapshot) = persisted_plan_mode {
@@ -660,7 +666,6 @@ pub(crate) async fn spawn_session_actor(
             session_id: session_info.id.clone(),
             hunk_tracker_handle: hunk_tracker_handle_for_bridge.clone(),
             file_state_tracker: file_state_tracker.clone(),
-            prompt_index: prompt_index_for_bridge,
             cwd: tool_context.cwd.as_path().to_path_buf(),
             gateway_enabled: gateway_enabled.clone(),
             persistence: persistence.clone(),
@@ -684,6 +689,14 @@ pub(crate) async fn spawn_session_actor(
     {
         *current = Some(skill.clone());
     }
+    // A child may start from a cloned tool context. Give each resident its
+    // own publication slot before cloning the handle shared with the actor.
+    tool_context.session_plugins = Arc::new(arc_swap::ArcSwapOption::from(Some(Arc::new(
+        crate::tools::tool_context::SessionPlugins {
+            registry: plugin_registry.clone(),
+            reloaded_servers: None,
+        },
+    ))));
     let tool_context_for_handle = tool_context.clone();
     let cursor_harness = false;
     let terminal_backend_kind = select_terminal_backend_kind(
@@ -1263,7 +1276,18 @@ pub(crate) async fn spawn_session_actor(
     ));
     let signals_handle = feedback_manager.signals_handle();
     if let Some(persisted) = persisted_signals {
-        signals_handle.restore_signals(persisted);
+        if loc_tracking_enabled {
+            signals_handle
+                .restore_with_hunks(
+                    persisted,
+                    session_info.id.0.to_string(),
+                    crate::session::persistence::session_dir(&session_info)
+                        .join("hunk_records.jsonl"),
+                )
+                .await;
+        } else {
+            signals_handle.restore_signals(persisted);
+        }
     } else {
         signals_handle.seed_counts(
             initial_user_count,
@@ -1321,6 +1345,7 @@ pub(crate) async fn spawn_session_actor(
         .unwrap_or(crate::agent::config::DEFAULT_AGENT_TYPE)
         .to_owned();
     let allowed_subagent_types_for_handle = agent.definition().allowed_subagent_types.clone();
+    let denied_subagent_types = agent.definition().denied_subagent_types();
     let mut hook_discovery_errors: Vec<echo_agent_hooks::error::HookError> = Vec::new();
     let built_hook_registry: Option<Arc<echo_agent_hooks::discovery::HookRegistry>> =
         if let Some(override_reg) = hook_registry_override {
@@ -1542,6 +1567,12 @@ pub(crate) async fn spawn_session_actor(
                     effort: None,
                     resume_run_id: input.resume_from_run_id.clone(),
                 };
+                if let Some(id) = &spec.resume_run_id {
+                    crate::session::workflow::manager::WorkflowManager::wait_for_previous(
+                        &manager, id,
+                    )
+                    .await;
+                }
                 let launch_outcome = {
                     let mut mgr = manager.lock().await;
                     let result = mgr.launch(resolved, spec);
@@ -2252,6 +2283,7 @@ pub(crate) async fn spawn_session_actor(
             managed_mcp_proxy_base_url,
             session_default_agent_profile,
             allowed_subagent_types: allowed_subagent_types_for_handle,
+            denied_subagent_types,
             hook_registry: hook_registry_for_handle,
             workspace_ops: workspace_ops_for_handle,
             terminal_backend: Some(terminal_backend.clone()),
@@ -2675,8 +2707,8 @@ impl crate::session::mcp_restart::RestartActions for SessionRestartActions {
     async fn is_http_server_configured(&self, server: &str) -> bool {
         self.session.is_http_server_configured(server).await
     }
-    async fn reset_http_client(&self, server: &str) -> Result<(), String> {
-        self.session.reset_http_client(server).await
+    async fn reset_http_client(&self, server: &str, client_id: u64) -> Result<bool, String> {
+        self.session.reset_http_client(server, client_id).await
     }
     fn unregister_server_tools(&self, server: &str) {
         self.session.unregister_server_tools(server);

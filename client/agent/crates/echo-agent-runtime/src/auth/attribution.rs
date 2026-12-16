@@ -20,9 +20,8 @@
 //!
 //! ```text
 //! {
-//!   "sent_key_prefix": "<last 12 chars of bearer the client sent, or """>,
-//!   "current_key_prefix": "<last 12 chars of the held token (current or
-//!                         expired), or null when the manager is empty>",
+//!   "sent_key_present": <whether a bearer was sent>,
+//!   "current_key_present": <whether a credential is held>,
 //!   "mint_age_seconds": <i64; current time minus auth.create_time, or -1>,
 //!   "expires_at_seconds_from_now": <i64; auth.expires_at minus now
 //!                                 (negative once expired), or 0 when the
@@ -347,11 +346,8 @@ pub(crate) fn record_auth_401(
     // any other work).
     let _attribution_span = tracing::warn_span!(
         "auth_401_attribution",
-        // String fields. tracing flattens Option<&str> via Display, so
-        // we pre-collapse `None` to "" for both prefix fields and for
-        // session_id; downstream queries should treat "" as absent.
-        sent_key_prefix = payload["sent_key_prefix"].as_str().unwrap_or(""),
-        current_key_prefix = payload["current_key_prefix"].as_str().unwrap_or(""),
+        sent_key_present = payload["sent_key_present"].as_bool().unwrap_or(false),
+        current_key_present = payload["current_key_present"].as_bool().unwrap_or(false),
         consumer = consumer,
         session_id = session_id.unwrap_or(""),
         // Numeric fields. The sentinel values from
@@ -432,8 +428,8 @@ fn compute_attribution_payload(
     };
 
     serde_json::json!({
-        "sent_key_prefix": sent_suffix,
-        "current_key_prefix": current_suffix_owned,
+        "sent_key_present": !sent_suffix.is_empty(),
+        "current_key_present": current_suffix_owned.is_some(),
         "mint_age_seconds": mint_age_seconds,
         "expires_at_seconds_from_now": expires_at_seconds_from_now,
         "consumer": consumer,
@@ -488,12 +484,9 @@ mod tests {
 
         assert_eq!(payload_field(&payload, "is_stale_snapshot"), false);
         assert_eq!(payload_field(&payload, "consumer"), "Test.live");
-        // Last 12 chars (tail prefix for JWT-friendly diagnostics).
-        assert_eq!(payload_field(&payload, "sent_key_prefix"), "567890abcdef");
-        assert_eq!(
-            payload_field(&payload, "current_key_prefix"),
-            "567890abcdef"
-        );
+        assert!(!payload.to_string().contains("567890abcdef"));
+        assert_eq!(payload_field(&payload, "sent_key_present"), true);
+        assert_eq!(payload_field(&payload, "current_key_present"), true);
         // mint_age_seconds: should be small and non-negative for a
         // freshly-created auth.
         let mint = payload_field(&payload, "mint_age_seconds")
@@ -526,11 +519,8 @@ mod tests {
         let payload = compute_attribution_payload(&am, "Test.stale", Some(stale));
 
         assert_eq!(payload_field(&payload, "is_stale_snapshot"), true);
-        assert_eq!(payload_field(&payload, "sent_key_prefix"), "n-1234567890");
-        assert_eq!(
-            payload_field(&payload, "current_key_prefix"),
-            "en-different"
-        );
+        assert_eq!(payload_field(&payload, "sent_key_present"), true);
+        assert_eq!(payload_field(&payload, "current_key_present"), true);
         assert_eq!(payload_field(&payload, "consumer"), "Test.stale");
     }
 
@@ -547,8 +537,8 @@ mod tests {
         let payload = compute_attribution_payload(&am, "Test.absent", Some("any-token"));
 
         assert_eq!(payload_field(&payload, "is_stale_snapshot"), false);
-        assert_eq!(payload_field(&payload, "sent_key_prefix"), "any-token");
-        assert!(payload_field(&payload, "current_key_prefix").is_null());
+        assert_eq!(payload_field(&payload, "sent_key_present"), true);
+        assert_eq!(payload_field(&payload, "current_key_present"), false);
         assert_eq!(payload_field(&payload, "mint_age_seconds"), -1);
         assert_eq!(payload_field(&payload, "expires_at_seconds_from_now"), 0);
     }
@@ -578,11 +568,7 @@ mod tests {
         let payload = compute_attribution_payload(&am, "Test.expired", Some(sent));
 
         assert_eq!(payload_field(&payload, "is_stale_snapshot"), false);
-        assert_eq!(
-            payload_field(&payload, "current_key_prefix"),
-            "567890abcdef",
-            "the held token must stay visible even when hard-expired"
-        );
+        assert_eq!(payload_field(&payload, "current_key_present"), true);
         let mint = payload_field(&payload, "mint_age_seconds")
             .as_i64()
             .unwrap();
@@ -612,12 +598,8 @@ mod tests {
         let payload = compute_attribution_payload(&am, "Test.fail_closed", None);
 
         assert_eq!(payload_field(&payload, "is_stale_snapshot"), false);
-        assert_eq!(payload_field(&payload, "sent_key_prefix"), "");
-        assert_eq!(
-            payload_field(&payload, "current_key_prefix"),
-            "but-not-sent",
-            "the held token must stay visible for diagnosis"
-        );
+        assert_eq!(payload_field(&payload, "sent_key_present"), false);
+        assert_eq!(payload_field(&payload, "current_key_present"), true);
     }
 
     /// A consumer sends an OLDER bearer than the (hard-expired) one the
@@ -633,10 +615,7 @@ mod tests {
             compute_attribution_payload(&am, "Test.expired_stale", Some("frozen-at-spawn-copy"));
 
         assert_eq!(payload_field(&payload, "is_stale_snapshot"), true);
-        assert_eq!(
-            payload_field(&payload, "current_key_prefix"),
-            "en-different"
-        );
+        assert_eq!(payload_field(&payload, "current_key_present"), true);
     }
 
     /// Two-branch fallback: legacy token (no `expires_at`) uses
@@ -889,23 +868,8 @@ mod tests {
             .find(|s| s.name == "auth_401_attribution")
             .expect("expected one auth_401_attribution span; got: {spans:?}");
 
-        // String fields: prefixes truncated to 12 chars, consumer +
-        // session_id passed verbatim.
-        assert_eq!(
-            attribution
-                .fields_str
-                .get("sent_key_prefix")
-                .map(String::as_str),
-            Some("pshot-aaaaaa"),
-            "sent_key_prefix should be last 12 chars",
-        );
-        assert_eq!(
-            attribution
-                .fields_str
-                .get("current_key_prefix")
-                .map(String::as_str),
-            Some("n-1234567890"),
-        );
+        assert!(!attribution.fields_str.contains_key("sent_key_prefix"));
+        assert!(!attribution.fields_str.contains_key("current_key_prefix"));
         assert_eq!(
             attribution.fields_str.get("consumer").map(String::as_str),
             Some("OaiCompatClient.chat_completions_stream"),

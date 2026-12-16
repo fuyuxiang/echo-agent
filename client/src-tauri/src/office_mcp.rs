@@ -13,11 +13,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
 mod calculate;
@@ -126,7 +123,7 @@ pub const MCP_SERVER_NAME: &str = "echoagent-office";
 pub const SESSION_HEADER: &str = "X-EchoAgent-Session-Id";
 const BODY_LIMIT: usize = 5 * 1024 * 1024;
 const PDF_INPUT_LIMIT: u64 = 128 * 1024 * 1024;
-static SERVICE: OnceLock<Arc<Service>> = OnceLock::new();
+static ENDPOINT: crate::embedded_mcp::Endpoint = crate::embedded_mcp::Endpoint::new();
 static PERSISTED: Mutex<bool> = Mutex::new(false);
 type CreationLock = tokio::sync::Mutex<()>;
 static CREATIONS: OnceLock<Mutex<HashMap<String, Weak<CreationLock>>>> = OnceLock::new();
@@ -170,12 +167,6 @@ fn creation_digest(
     ))
 }
 
-struct Service {
-    port: u16,
-    token: String,
-    ready: AtomicBool,
-}
-
 #[derive(Clone)]
 struct ServerState {
     app: AppHandle,
@@ -192,79 +183,34 @@ struct RpcRequest {
 }
 
 pub fn serve(app: AppHandle) -> Result<(), String> {
-    if SERVICE.get().is_some() {
-        return Ok(());
-    }
-    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-        .map_err(|error| format!("办公文档服务无法绑定本地端口：{error}"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| error.to_string())?;
-    let port = listener
-        .local_addr()
-        .map_err(|error| error.to_string())?
-        .port();
-    let service = Arc::new(Service {
-        port,
-        token: uuid::Uuid::now_v7().to_string(),
-        ready: AtomicBool::new(false),
-    });
-    let state = ServerState {
-        app: app.clone(),
-        authorization: format!("Bearer {}", service.token),
-        expected_host: format!("127.0.0.1:{port}"),
-    };
-    SERVICE
-        .set(service.clone())
-        .map_err(|_| "办公文档服务重复启动".to_string())?;
-    let (startup_tx, startup_rx) = std::sync::mpsc::channel();
-    tauri::async_runtime::spawn(async move {
-        let listener = match tokio::net::TcpListener::from_std(listener) {
-            Ok(listener) => listener,
-            Err(error) => {
-                service.ready.store(false, Ordering::Release);
-                tracing::error!(%error, "office MCP listener failed");
-                let _ = startup_tx.send(Err(format!("办公文档服务启动失败：{error}")));
-                return;
-            }
-        };
-        let router = Router::new()
-            .route("/mcp", post(handle_post))
-            .layer(DefaultBodyLimit::max(BODY_LIMIT))
-            .with_state(state);
-        service.ready.store(true, Ordering::Release);
-        let _ = startup_tx.send(Ok(()));
-        if let Err(error) = axum::serve(listener, router).await {
-            tracing::error!(%error, "office MCP server stopped");
-        }
-        service.ready.store(false, Ordering::Release);
-        *PERSISTED.lock().unwrap() = false;
-    });
-    startup_rx
-        .recv_timeout(Duration::from_secs(5))
-        .map_err(|error| format!("等待办公文档服务启动超时：{error}"))??;
-    echo_agent_tools::desktop_office::register(move |call| {
-        let app = app.clone();
-        Box::pin(async move { dispatch_local(&app, call).await })
-    })
+    ENDPOINT.serve(
+        MCP_SERVER_NAME,
+        Some(&PERSISTED),
+        |authorization, expected_host| {
+            let state = ServerState {
+                app: app.clone(),
+                authorization,
+                expected_host,
+            };
+            static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
+            REGISTERED
+                .get_or_init(|| {
+                    echo_agent_tools::desktop_office::register(move |call| {
+                        let app = app.clone();
+                        Box::pin(async move { dispatch_local(&app, call).await })
+                    })
+                })
+                .clone()?;
+            Ok(Router::new()
+                .route("/mcp", post(handle_post))
+                .layer(DefaultBodyLimit::max(BODY_LIMIT))
+                .with_state(state))
+        },
+    )
 }
 
-pub fn server_url() -> Option<String> {
-    SERVICE.get().and_then(|service| {
-        service
-            .ready
-            .load(Ordering::Acquire)
-            .then(|| format!("http://127.0.0.1:{}/mcp", service.port))
-    })
-}
-
-pub fn authorization_header() -> Option<String> {
-    SERVICE.get().and_then(|service| {
-        service
-            .ready
-            .load(Ordering::Acquire)
-            .then(|| format!("Bearer {}", service.token))
-    })
+pub fn server_config() -> Option<(String, String)> {
+    ENDPOINT.config()
 }
 
 fn valid_headers(headers: &HeaderMap, state: &ServerState) -> Result<String, StatusCode> {
@@ -368,7 +314,7 @@ async fn dispatch_local(
     app: &AppHandle,
     mut op: echo_agent_tools::desktop_office::OfficeCall,
 ) -> Result<Value, String> {
-    if server_url().is_none()
+    if !ENDPOINT.ready()
         || serde_json::to_vec(&op.args)
             .map_err(|e| e.to_string())?
             .len()
@@ -784,7 +730,7 @@ pub fn persist_registration(tx: &echo_agent_acp::AcpAgentTx, session_id: &str) {
         }
         *persisted = true;
     }
-    let (Some(url), Some(authorization)) = (server_url(), authorization_header()) else {
+    let Some((url, authorization)) = server_config() else {
         *PERSISTED.lock().unwrap() = false;
         return;
     };

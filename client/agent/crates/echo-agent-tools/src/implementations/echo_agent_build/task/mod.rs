@@ -334,6 +334,7 @@ impl echo_agent_tool_runtime::Tool for TaskTool {
             depth,
             max_depth,
             backend,
+            admission,
             model_validator,
             parent_session_id,
             parent_prompt_id,
@@ -354,6 +355,7 @@ impl echo_agent_tool_runtime::Tool for TaskTool {
                 })?
                 .clone();
 
+            let admission = backend.capture_admission();
             let model_validator = res.get::<TaskModelValidator>().cloned();
 
             let parent_session_id = res
@@ -371,6 +373,7 @@ impl echo_agent_tool_runtime::Tool for TaskTool {
                 depth,
                 max_depth,
                 backend,
+                admission,
                 model_validator,
                 parent_session_id,
                 parent_prompt_id,
@@ -575,11 +578,11 @@ impl echo_agent_tool_runtime::Tool for TaskTool {
         // Both transport errors and coordinator rejections are logged so
         // late failures (worktree creation, etc.) remain visible.
         if input.run_in_background {
-            let bg_backend = backend.clone();
+            let result = backend.submit_task(admission, request)?;
             let bg_id = id.clone();
             let bg_type = input.subagent_type.clone();
             tokio::spawn(async move {
-                match bg_backend.backend().spawn(request).await {
+                match result.await {
                     Err(e) => {
                         tracing::error!(
                             subagent_id = %bg_id,
@@ -623,7 +626,10 @@ impl echo_agent_tool_runtime::Tool for TaskTool {
 
         // 5. Blocking mode (default): spawn via backend and await result
         let _foreground_wait = foreground_wait.map(|wait| wait.enter());
-        let result = backend.backend().spawn(request).await;
+        let result = match backend.submit_task(admission, request) {
+            Ok(result) => result.await,
+            Err(error) => Err(error),
+        };
         if let Some(forwarder) = cancellation_forwarder {
             forwarder.abort();
         }

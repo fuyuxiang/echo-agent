@@ -84,7 +84,7 @@ impl Ctx {
 type ScriptResult<T> = Result<T, Box<EvalAltResult>>;
 
 enum PendingAgent {
-    Replayed(serde_json::Value),
+    Replayed(Option<(u64, String)>, serde_json::Value),
     Live {
         seq: u64,
         hash: String,
@@ -316,7 +316,9 @@ fn host_call<T>(
                 "workflow agent budget exceeded".into(),
             )));
         }
-        Err(HostError::Cancelled) => return Err(terminated(ControlToken::Cancelled)),
+        Err(HostError::Cancelled | HostError::NotDispatched) => {
+            return Err(terminated(ControlToken::Cancelled));
+        }
         Err(HostError::Unsupported(msg)) => {
             let sentinel = host_error_sentinel(&msg);
             ctx.borrow_mut().record(seq, kind, hash, sentinel)?;
@@ -402,7 +404,9 @@ fn reserve_agent_calls(ctx: &Rc<RefCell<Ctx>>, count: usize) -> ScriptResult<()>
                 "workflow agent budget exceeded: requested {requested}, maximum {maximum}"
             ))))
         }
-        Err(HostError::Cancelled) => Err(terminated(ControlToken::Cancelled)),
+        Err(HostError::Cancelled | HostError::NotDispatched) => {
+            Err(terminated(ControlToken::Cancelled))
+        }
         Err(HostError::BudgetExceeded) => Err(terminated(ControlToken::Budget(
             "workflow agent budget exceeded".into(),
         ))),
@@ -539,6 +543,15 @@ fn register_host_fns(engine: &mut rhai::Engine, ctx: &Rc<RefCell<Ctx>>) {
                 let mut seq = ctx.seq;
                 let mut live = 0usize;
                 for (_, payload, hash) in &requests {
+                    if ctx
+                        .journal
+                        .panel_result(seq, hash)
+                        .map_err(journal_fatal)?
+                        .is_some()
+                    {
+                        seq += 1;
+                        continue;
+                    }
                     match replay_spawn_agent(&ctx.journal, seq, payload, hash) {
                         Ok(Some(_)) => {}
                         Ok(None) => live += 1,
@@ -558,9 +571,22 @@ fn register_host_fns(engine: &mut rhai::Engine, ctx: &Rc<RefCell<Ctx>>) {
                 let seq = c.borrow_mut().next_seq().inspect_err(|_| {
                     drain_parallel_replies(std::mem::take(&mut pending));
                 })?;
+                if let Some(value) = c
+                    .borrow()
+                    .journal
+                    .panel_result(seq, &hash)
+                    .map_err(journal_fatal)?
+                {
+                    pending.push(PendingAgent::Replayed(Some((seq, hash)), value));
+                    continue;
+                }
                 match replay_spawn_agent(&c.borrow().journal, seq, &payload, &hash) {
-                    Ok(Some(value)) => pending.push(PendingAgent::Replayed(value)),
+                    Ok(Some(value)) => pending.push(PendingAgent::Replayed(None, value)),
                     Ok(None) => {
+                        if let Err(error) = c.borrow().journal.mark_dispatch(seq, &hash) {
+                            drain_parallel_replies(pending);
+                            return Err(journal_fatal(error));
+                        }
                         let (reply_tx, reply_rx) = oneshot::channel();
                         if c.borrow()
                             .host_tx
@@ -570,6 +596,7 @@ fn register_host_fns(engine: &mut rhai::Engine, ctx: &Rc<RefCell<Ctx>>) {
                             })
                             .is_err()
                         {
+                            let _ = c.borrow().journal.mark_not_started(seq);
                             drain_parallel_replies(pending);
                             return Err(terminated(ControlToken::Fatal(
                                 "workflow host channel closed".into(),
@@ -593,9 +620,11 @@ fn register_host_fns(engine: &mut rhai::Engine, ctx: &Rc<RefCell<Ctx>>) {
             let mut terminal_kind: Option<String> = None;
             let mut terminal_error = None;
             let mut resumable_terminal = false;
+            let mut not_started = 0;
+            let mut persistence_error = None;
             for entry in pending {
                 match entry {
-                    PendingAgent::Replayed(value) => {
+                    PendingAgent::Replayed(promote, value) => {
                         if is_host_terminal_sentinel(&value) {
                             let kind = value
                                 .get(HOST_TERMINAL_KEY)
@@ -614,14 +643,20 @@ fn register_host_fns(engine: &mut rhai::Engine, ctx: &Rc<RefCell<Ctx>>) {
                             terminal_error.get_or_insert(error);
                             continue;
                         }
-                        resolved.push((None, value));
+                        resolved.push((promote, value));
                     }
                     PendingAgent::Live {
                         seq,
                         hash,
                         reply_rx,
                     } => {
-                        let value = match reply_rx.blocking_recv() {
+                        let response = reply_rx.blocking_recv();
+                        let not_dispatched = matches!(
+                            &response,
+                            Ok(Err(HostError::BudgetExceeded | HostError::NotDispatched))
+                        );
+                        let unknown = matches!(&response, Err(_) | Ok(Err(HostError::Cancelled)));
+                        let value = match response {
                             Ok(Ok(result)) => {
                                 serde_json::to_value(result).unwrap_or(serde_json::Value::Null)
                             }
@@ -630,7 +665,7 @@ fn register_host_fns(engine: &mut rhai::Engine, ctx: &Rc<RefCell<Ctx>>) {
                                 resumable_terminal = true;
                                 host_terminal_sentinel(TERMINAL_BUDGET)
                             }
-                            Ok(Err(HostError::Cancelled)) => {
+                            Ok(Err(HostError::Cancelled | HostError::NotDispatched)) => {
                                 terminal_kind.get_or_insert_with(|| TERMINAL_CANCELLED.to_string());
                                 resumable_terminal = true;
                                 host_terminal_sentinel(TERMINAL_CANCELLED)
@@ -646,14 +681,32 @@ fn register_host_fns(engine: &mut rhai::Engine, ctx: &Rc<RefCell<Ctx>>) {
                                 | HostError::Failed(_),
                             )) => serde_json::Value::Null,
                         };
+                        let receipt = if not_dispatched {
+                            not_started += 1;
+                            c.borrow().journal.mark_not_started(seq)
+                        } else if unknown {
+                            // A cancelled child may already have changed the workspace.
+                            // Leave the dispatch marker intact to fence automatic resume.
+                            resumable_terminal = true;
+                            Ok(())
+                        } else {
+                            c.borrow().journal.settle(seq, &value)
+                        };
+                        if let Err(error) = receipt {
+                            persistence_error.get_or_insert(error);
+                        }
                         resolved.push((Some((seq, hash)), value));
                     }
                 }
             }
 
-            if resumable_terminal {
-                release_agent_calls(&c, live_count);
-            } else {
+            if not_started > 0 {
+                release_agent_calls(&c, not_started);
+            }
+            if let Some(error) = persistence_error {
+                return Err(journal_fatal(error));
+            }
+            if !resumable_terminal {
                 for (live, value) in &resolved {
                     let Some((seq, hash)) = live else {
                         continue;
@@ -668,6 +721,12 @@ fn register_host_fns(engine: &mut rhai::Engine, ctx: &Rc<RefCell<Ctx>>) {
                 }
             }
 
+            if !resumable_terminal && terminal_error.is_none() {
+                c.borrow_mut()
+                    .journal
+                    .finish_panel()
+                    .map_err(journal_fatal)?;
+            }
             if let Some(kind) = terminal_kind {
                 return Err(host_terminal_error(&kind));
             }
@@ -1276,7 +1335,7 @@ mod tests {
     }
 
     #[test]
-    fn parallel_budget_exceeded_leaves_panel_unjournaled_for_raised_cap_resume() {
+    fn parallel_budget_resume_dispatches_only_the_unstarted_sibling() {
         let dir = tempfile::tempdir().unwrap();
         let journal_path = dir.path().join("journal.jsonl");
         let (tx, rx) = mpsc::unbounded_channel();
@@ -1306,6 +1365,7 @@ mod tests {
         assert!(second_reply_observed.load(std::sync::atomic::Ordering::SeqCst));
 
         let journal = Journal::load(journal_path).unwrap();
+        assert_eq!(journal.agent_reservation_count(), 1);
         assert_eq!(
             journal.len(),
             0,
@@ -1324,7 +1384,7 @@ mod tests {
         let replay = run_workflow(params(script, journal, tx));
         drop(host);
         assert!(matches!(replay, WorkflowOutcome::Completed { .. }));
-        assert_eq!(live_again.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(live_again.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1393,6 +1453,106 @@ mod tests {
     }
 
     #[test]
+    fn phase5_parallel_reopens_panel_without_duplicate_files_or_charges() {
+        use std::io::Write;
+        let script = r#"let meta = #{ name: "t", description: "d" };
+            let results = parallel([#{ prompt: "a" }, #{ prompt: "b" }]);
+            complete(results);"#;
+        for delayed in ["a", "b"] {
+            for unknown in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let journal = dir.path().join("journal.jsonl");
+                for pass in 0..3 {
+                    let restored = if pass == 0 {
+                        Journal::new(Some(journal.clone()))
+                    } else {
+                        let loaded = Journal::load(journal.clone());
+                        if unknown {
+                            assert!(matches!(loaded, Err(JournalError::Unconfirmed { .. })));
+                            continue;
+                        }
+                        let state = loaded.unwrap();
+                        assert_eq!(
+                            state.agent_reservation_count(),
+                            if pass == 1 { 1 } else { 2 }
+                        );
+                        state
+                    };
+                    let (tx, rx) = mpsc::unbounded_channel();
+                    let effects = dir.path().to_owned();
+                    let host = spawn_mock_host(rx, move |request| {
+                        if let WorkflowHostRequest::SpawnAgent { opts, reply } = request {
+                            let delayed = opts.prompt == delayed && pass == 0;
+                            if !delayed || unknown {
+                                let mut file = std::fs::OpenOptions::new()
+                                    .create(true)
+                                    .append(true)
+                                    .open(effects.join(&opts.prompt))
+                                    .unwrap();
+                                writeln!(file, "once").unwrap();
+                                file.sync_all().unwrap();
+                            }
+                            let _ = reply.send(if delayed {
+                                Err(if unknown {
+                                    HostError::Cancelled
+                                } else {
+                                    HostError::NotDispatched
+                                })
+                            } else {
+                                Ok(agent_result(&opts.prompt))
+                            });
+                        }
+                    });
+                    let outcome = run_workflow(params(script, restored, tx));
+                    host.join().unwrap();
+                    if pass == 0 {
+                        assert!(matches!(outcome, WorkflowOutcome::Cancelled));
+                    } else {
+                        let WorkflowOutcome::Completed { result } = outcome else {
+                            panic!("resume failed")
+                        };
+                        assert_eq!(result[0]["output"], "a");
+                        assert_eq!(result[1]["output"], "b");
+                    }
+                }
+                for name in ["a", "b"] {
+                    assert_eq!(
+                        std::fs::read_to_string(dir.path().join(name)).unwrap(),
+                        "once\n"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_mixed_cancel_fences_unknown_side_effects_on_restart() {
+        for unknown in ["a", "b"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("journal.jsonl");
+            let (tx, rx) = mpsc::unbounded_channel();
+            let host = spawn_mock_host(rx, move |req| {
+                if let WorkflowHostRequest::SpawnAgent { opts, reply } = req {
+                    let _ = reply.send(if opts.prompt == unknown {
+                        Err(HostError::Cancelled)
+                    } else {
+                        Ok(agent_result("done"))
+                    });
+                }
+            });
+            let script = r#"let meta = #{ name: "t", description: "d" };
+                parallel([#{ prompt: "a" }, #{ prompt: "b" }]);"#;
+            let outcome = run_workflow(params(script, Journal::new(Some(path.clone())), tx));
+            drop(host);
+            assert!(matches!(outcome, WorkflowOutcome::Cancelled));
+            assert!(matches!(
+                Journal::load(path),
+                Err(JournalError::Unconfirmed { .. })
+            ));
+        }
+    }
+
+    #[test]
     fn cancelled_parallel_releases_budget_so_resume_does_not_double_charge() {
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1410,7 +1570,7 @@ mod tests {
             let (tx, rx) = mpsc::unbounded_channel();
             let host = spawn_budget_tracking_host(rx, used, |req| {
                 if let WorkflowHostRequest::SpawnAgent { reply, .. } = req {
-                    let _ = reply.send(Err(HostError::Cancelled));
+                    let _ = reply.send(Err(HostError::NotDispatched));
                 }
             });
             let outcome =

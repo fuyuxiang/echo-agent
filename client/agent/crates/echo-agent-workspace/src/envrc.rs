@@ -181,14 +181,18 @@ enum DirenvExport {
     TimedOut,
     /// Ran but output was unusable; bash must not re-run the side effects.
     SideEffectsRan,
-    /// direnv missing or produced nothing; bash may evaluate.
+    /// direnv did not start (executable missing); bash may evaluate.
     Unavailable,
 }
 
 fn try_direnv_export(dir: &Path, deadline: Instant) -> DirenvExport {
     let mut cmd = Command::new("direnv");
     cmd.args(["export", "json"]).current_dir(dir);
-    let output = match run_with_deadline(cmd, deadline, "direnv") {
+    classify_direnv(dir, run_with_deadline(cmd, deadline, "direnv"))
+}
+
+fn classify_direnv(dir: &Path, outcome: RunOutcome) -> DirenvExport {
+    let output = match outcome {
         RunOutcome::Completed {
             output,
             truncated: false,
@@ -200,22 +204,18 @@ fn try_direnv_export(dir: &Path, deadline: Instant) -> DirenvExport {
             return DirenvExport::SideEffectsRan;
         }
         RunOutcome::TimedOut => return DirenvExport::TimedOut,
-        RunOutcome::Failed => return DirenvExport::Unavailable,
+        RunOutcome::NotInstalled => return DirenvExport::Unavailable,
+        RunOutcome::Failed => return DirenvExport::SideEffectsRan,
     };
 
     if !output.status.success() {
-        // direnv not allowed, or other error
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if !stderr.contains("not allowed") {
-            tracing::debug!(?dir, %stderr, "direnv export failed");
-        }
-        return DirenvExport::Unavailable;
+        tracing::debug!(?dir, status = ?output.status, "direnv export failed");
+        return DirenvExport::SideEffectsRan;
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     if stdout.trim().is_empty() {
-        // No changes from direnv
-        return DirenvExport::Unavailable;
+        return DirenvExport::SideEffectsRan;
     }
 
     // Parse JSON output: {"VAR": "value", ...}
@@ -234,7 +234,7 @@ fn try_direnv_export(dir: &Path, deadline: Instant) -> DirenvExport {
                 .collect();
 
             if env.is_empty() {
-                DirenvExport::Unavailable
+                DirenvExport::SideEffectsRan
             } else {
                 tracing::info!(?dir, count = env.len(), "Loaded environment via direnv");
                 DirenvExport::Env(env)
@@ -290,7 +290,7 @@ printf '%s' '{sentinel}'
         }
         RunOutcome::Completed { output, .. } => output,
         RunOutcome::TimedOut => return None,
-        RunOutcome::Failed => {
+        RunOutcome::Failed | RunOutcome::NotInstalled => {
             tracing::warn!(?envrc_path, "Failed to run bash for .envrc");
             return None;
         }
@@ -363,6 +363,7 @@ printf '%s' '{sentinel}'
 }
 
 enum RunOutcome {
+    NotInstalled,
     Completed { output: Output, truncated: bool },
     TimedOut,
     Failed,
@@ -378,6 +379,7 @@ fn run_with_deadline(mut cmd: Command, deadline: Instant, label: &str) -> RunOut
     #[allow(clippy::disallowed_methods)] // best-effort enrolled in the global ProcessScope below
     let mut child = match cmd.spawn() {
         Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RunOutcome::NotInstalled,
         Err(e) => {
             tracing::debug!(label, ?e, "failed to spawn .envrc evaluator");
             return RunOutcome::Failed;
@@ -620,6 +622,38 @@ mod tests {
 
         let env = load_envrc_with_timeout(dir.path(), Duration::from_secs(10)).unwrap();
         assert_eq!(env.get("FOO"), Some(&"bar".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_missing_direnv_permits_a_second_evaluator() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = Path::new(".");
+        for (code, stdout) in [(1, ""), (0, ""), (0, "{}"), (0, r#"{"a":null}"#)] {
+            let output = Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            };
+            assert!(matches!(
+                classify_direnv(
+                    dir,
+                    RunOutcome::Completed {
+                        output,
+                        truncated: false
+                    }
+                ),
+                DirenvExport::SideEffectsRan
+            ));
+        }
+        assert!(matches!(
+            classify_direnv(dir, RunOutcome::Failed),
+            DirenvExport::SideEffectsRan
+        ));
+        assert!(matches!(
+            classify_direnv(dir, RunOutcome::NotInstalled),
+            DirenvExport::Unavailable
+        ));
     }
 
     #[test]

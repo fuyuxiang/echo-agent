@@ -4,7 +4,36 @@ use crate::permission::types::EditPolicy;
 use echo_agent_paths::AbsPathBuf;
 use echo_agent_tools::util::echo_agent_home::echo_agent_home;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Weak};
+
+/// A reset invalidates decisions still waiting for the user. The key is the
+/// resolved project store file, including the client-specific suffix.
+#[derive(Default)]
+pub(crate) struct LiveStore {
+    pub generation: u64,
+    pub current: Option<PermissionState>,
+    reset_pending: bool,
+}
+type StoreLock = tokio::sync::Mutex<LiveStore>;
+static STORES: LazyLock<parking_lot::Mutex<HashMap<std::path::PathBuf, Weak<StoreLock>>>> =
+    LazyLock::new(Default::default);
+
+fn store_at(dir: &std::path::Path, client: Option<&str>) -> Arc<StoreLock> {
+    let mut stores = STORES.lock();
+    stores.retain(|_, store| store.strong_count() > 0);
+    let key = state_file_path(dir, client);
+    if let Some(store) = stores.get(&key).and_then(Weak::upgrade) {
+        return store;
+    }
+    let store = Arc::new(StoreLock::default());
+    stores.insert(key, Arc::downgrade(&store));
+    store
+}
+
+pub(crate) async fn live_store(cwd: &AbsPathBuf, client: Option<&str>) -> Arc<StoreLock> {
+    store_at(&resolve_store_dirs(cwd, false).await.dir, client)
+}
 
 const VALIDATED_MCP_SERVER_GRANTS_VERSION: i64 = 1;
 
@@ -327,7 +356,7 @@ async fn persist_state_to_dir(
     dir: &std::path::Path,
     state: &PermissionState,
     client_identifier: Option<&str>,
-) {
+) -> bool {
     let path = state_file_path(dir, client_identifier);
     let dir = dir.to_path_buf();
     // Owner-only dir creation rides the writer's spawn_blocking: ECHO_AGENT_HOME may
@@ -339,25 +368,77 @@ async fn persist_state_to_dir(
     .await;
     if let Err(e) = result {
         tracing::warn!(?e, path = %path.display(), "failed persisting permission state");
+        return false;
+    }
+    true
+}
+
+/// Serialize read, merge and publication. Never hold this lock across an
+/// approval dialog, classifier call or tool execution.
+async fn merge_at(
+    dir: &std::path::Path,
+    state: &PermissionState,
+    client: Option<&str>,
+    expected: Option<u64>,
+) {
+    let store = store_at(dir, client);
+    let mut live = store.lock().await;
+    if expected.is_some_and(|generation| generation != live.generation) {
+        tracing::warn!("Skipping a permission grant older than the last reset");
+        return;
+    }
+    let mut merged = state.clone();
+    if let Some(current) = &live.current {
+        merged.merge_grants_from(current.clone());
+    }
+    let mut writable = true;
+    if !live.reset_pending {
+        match tokio::fs::read_to_string(state_file_path(dir, client)).await {
+            Ok(text) => match toml::from_str::<PermissionState>(&text) {
+                Ok(mut old) => {
+                    if old.validated_mcp_server_grants_version < VALIDATED_MCP_SERVER_GRANTS_VERSION
+                    {
+                        old.allowed_mcp_servers.clear();
+                    }
+                    merged.merge_grants_from(old);
+                }
+                Err(_) => writable = false,
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => writable = false,
+        }
+    }
+    if writable && persist_state_to_dir(dir, &merged, client).await {
+        live.current = Some(merged);
+        live.reset_pending = false;
+    } else {
+        // Denies remain effective even while a write is unavailable. A
+        // failed publication never introduces a new persistent allow.
+        let mut safe = live.current.take().unwrap_or_default();
+        safe.disallowed_mcp_tools = merged.disallowed_mcp_tools;
+        safe.disallowed_bash_commands = merged.disallowed_bash_commands;
+        safe.disallowed_web_fetch_domains = merged.disallowed_web_fetch_domains;
+        live.current = Some(safe);
+        tracing::warn!("Permission update not persisted, retaining denial rules");
     }
 }
 
-/// Merge-on-write: a concurrent session in the same project may have
-/// persisted new grants since this actor loaded its snapshot at spawn.
-/// A whole-file replace would silently erase them (last-writer-wins);
-/// union the on-disk grants back in before writing. Not a lock — the
-/// read-modify-write race window remains — but it turns "other session's
-/// grants always lost" into "lost only on a same-instant write".
+pub(crate) async fn persist_if_current(
+    cwd: &AbsPathBuf,
+    state: &PermissionState,
+    client: Option<&str>,
+    generation: u64,
+) {
+    let dirs = resolve_store_dirs(cwd, true).await;
+    merge_at(&dirs.dir, state, client, Some(generation)).await;
+}
+
 async fn persist_state_merging_to_dir(
     dir: &std::path::Path,
     state: &PermissionState,
     client_identifier: Option<&str>,
 ) {
-    let mut merged = state.clone();
-    if let Some(on_disk) = try_load_state(&state_file_path(dir, client_identifier)).await {
-        merged.merge_grants_from(on_disk);
-    }
-    persist_state_to_dir(dir, &merged, client_identifier).await
+    merge_at(dir, state, client_identifier, None).await;
 }
 
 pub(crate) async fn persist_state(
@@ -379,7 +460,11 @@ pub(crate) async fn replace_state_on_disk(
     client_identifier: Option<&str>,
 ) {
     let dirs = resolve_store_dirs(cwd, true).await;
-    persist_state_to_dir(&dirs.dir, state, client_identifier).await;
+    let store = store_at(&dirs.dir, client_identifier);
+    let mut live = store.lock().await;
+    live.generation = live.generation.wrapping_add(1);
+    live.current = Some(state.clone());
+    live.reset_pending = !persist_state_to_dir(&dirs.dir, state, client_identifier).await;
 }
 
 pub async fn cleanup_stale_permission_state(max_age: std::time::Duration) {
@@ -1031,6 +1116,42 @@ allowed_mcp_servers = ["a"]
 
     /// Two managers in the same project persist independently; the second
     /// write must not erase grants the first one saved (last-writer-wins).
+    #[tokio::test]
+    async fn concurrent_grants_and_denies_survive_and_stale_generation_is_fenced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let live = store_at(dir, None);
+        let mut a = PermissionState::default();
+        a.disallowed_web_fetch_domains.insert("example.com".into());
+        let mut b = PermissionState::default();
+        b.allowed_bash_commands.insert("build".into());
+        tokio::join!(
+            merge_at(dir, &a, None, Some(0)),
+            merge_at(dir, &b, None, Some(0))
+        );
+        let disk = load_state_from_dir(dir, None).await;
+        assert!(disk.allowed_bash_commands.contains("build"));
+        assert!(disk.disallowed_web_fetch_domains.contains("example.com"));
+        assert!(
+            live.lock()
+                .await
+                .current
+                .as_ref()
+                .unwrap()
+                .disallowed_web_fetch_domains
+                .contains("example.com")
+        );
+        live.lock().await.generation += 1;
+        b.allowed_bash_commands.insert("stale".into());
+        merge_at(dir, &b, None, Some(0)).await;
+        assert!(
+            !load_state_from_dir(dir, None)
+                .await
+                .allowed_bash_commands
+                .contains("stale")
+        );
+    }
+
     #[tokio::test]
     async fn persist_merges_grants_already_on_disk() {
         let tmp = tempfile::tempdir().unwrap();

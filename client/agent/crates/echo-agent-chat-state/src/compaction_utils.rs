@@ -807,78 +807,7 @@ impl CompactionStateContext {
 /// block. A summary that already leads with a numbered section is preserved
 /// verbatim even when it quotes `</analysis>`/`<summary>` in a later section.
 pub fn format_compact_summary(summary: &str) -> String {
-    let mut result = summary.to_string();
-    while let Some(start) = result.find("<analysis>") {
-        let is_leading = match result.find("<summary>") {
-            Some(sp) => start < sp || result[sp + "<summary>".len()..start].trim().is_empty(),
-            None => result[..start].trim().is_empty(),
-        };
-        if !is_leading {
-            break;
-        }
-        match result[start..].find("</analysis>") {
-            Some(rel) => {
-                let end = start + rel + "</analysis>".len();
-                result = format!("{}{}", &result[..start], &result[end..]);
-            }
-            None => {
-                let drop_to = result[start..]
-                    .find("<summary>")
-                    .map_or(result.len(), |rel| start + rel);
-                result = format!("{}{}", &result[..start], &result[drop_to..]);
-                break;
-            }
-        }
-    }
-    if let Some(start) = result.find("<summary>")
-        && let Some(end) = result.rfind("</summary>")
-        && end > start
-    {
-        let before = result[..start].to_string();
-        let after = result[end + "</summary>".len()..].to_string();
-        let inner = strip_leading_scratchpad(result[start + "<summary>".len()..end].trim());
-        result = format!("{before}Summary:\n{inner}{after}");
-    }
-    result = neutralize_compaction_control_tokens(&result);
-    while result.contains("\n\n\n") {
-        result = result.replace("\n\n\n", "\n\n");
-    }
-    result.trim().to_string()
-}
-/// Peel leading drafting scratchpad off an extracted `<summary>` block.
-///
-/// A markdown "**Analysis**"-style header has no opening `<analysis>` tag for
-/// step 1 to catch; it ends at an orphan `</analysis>`. Everything up to and
-/// including the *last* `</analysis>` is dropped, so a scratchpad that itself
-/// quotes `</analysis>` mid-reasoning is still removed whole. The peel is
-/// skipped when the block already starts with a numbered section — including a
-/// markdown-decorated one like `## 1.` or `**1.**` — so a `</analysis>` merely
-/// echoed inside a real section never truncates the summary. Any leftover
-/// leading `<summary>` wrapper is then unwrapped.
-fn strip_leading_scratchpad(inner: &str) -> String {
-    let mut s = inner.trim();
-    let lead = s.trim_start_matches(['#', '*', '-', '>', ' ', '\t']);
-    if !lead.starts_with(|c: char| c.is_ascii_digit())
-        && let Some(pos) = s.rfind("</analysis>")
-    {
-        s = s[pos + "</analysis>".len()..].trim_start();
-    }
-    if let Some(rest) = s.strip_prefix("<summary>") {
-        s = rest.trim_start();
-    }
-    s.to_string()
-}
-/// Defuse compaction-control tokens echoed inside a summary body by inserting
-/// a zero-width space after `<`, so they can't be read as live tags by the next
-/// turn. Mirrors `sanitize_evidence` in `goal_classifier.rs`. Closers first so
-/// the inserted sentinel never re-matches.
-fn neutralize_compaction_control_tokens(text: &str) -> String {
-    text.replace("</summary>", "<\u{200b}/summary>")
-        .replace("<summary>", "<\u{200b}summary>")
-        .replace("</analysis>", "<\u{200b}/analysis>")
-        .replace("<analysis>", "<\u{200b}analysis>")
-        .replace("</summary_request>", "<\u{200b}/summary_request>")
-        .replace("<summary_request>", "<\u{200b}summary_request>")
+    echo_agent_compaction::code_compaction::summary::format_compact_summary(summary)
 }
 /// Clean tags via [`format_compact_summary`] and prepend the continuation
 /// preamble. This is the user message content that replaces the compacted
@@ -1189,9 +1118,7 @@ pub fn repair_history(items: &mut Vec<ConversationItem>) -> HistoryRepairReport 
     let stripped_tool_result_ids = strip_displaced_tool_results(items);
     let synthetic_results_inserted = echo_agent_sampling_types::repair_dangling_tool_calls(
         items,
-        echo_agent_sampling_types::DanglingToolCallReason::HarnessHalted {
-            class: "history_repair",
-        },
+        echo_agent_sampling_types::DanglingToolCallReason::OutcomeUnknown,
     );
     HistoryRepairReport {
         duplicates_removed,

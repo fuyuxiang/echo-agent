@@ -20,7 +20,9 @@ pub(crate) const BACKUP_ENTRY: &str = "assistant.json";
 const MAX_STATE_BYTES: u64 = 1024 * 1024;
 const MAX_ACTIVITY: usize = 200;
 static STATE_LOCK: Mutex<()> = Mutex::new(());
-static RUNNING: OnceLock<Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
+static RUNNING: OnceLock<Mutex<std::collections::HashMap<String, LivePrompts>>> = OnceLock::new();
+// Serialize badge writes without holding the actor's promotion lock during disk I/O.
+static STATUS_WRITES: Mutex<()> = Mutex::new(());
 static SEND_LOCKS: OnceLock<
     Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 > = OnceLock::new();
@@ -103,6 +105,8 @@ struct Store {
     watches: Vec<Watch>,
     files: Vec<OwnedFile>,
     actions: Vec<Proposal>,
+    // The persisted queue is bounded by MAX_STATE_BYTES together with the
+    // watch cursors. Limit delivery per tick, never discard at admission.
     notices: Vec<Notice>,
     schedules: Vec<DigestSchedule>,
     memories: Vec<Memory>,
@@ -831,6 +835,12 @@ struct DispatchCheckpoint {
     prompt: String,
 }
 
+impl DispatchCheckpoint {
+    fn matches(&self, target: &str, prompt: &str) -> bool {
+        self.target == target && self.prompt == prompt
+    }
+}
+
 fn action_process_id() -> Uuid {
     static PROCESS: OnceLock<Uuid> = OnceLock::new();
     *PROCESS.get_or_init(Uuid::now_v7)
@@ -1098,6 +1108,13 @@ fn finish_action(proposal: &Proposal, status: &str, target: Option<&str>) -> Res
         else {
             return Ok(());
         };
+        if let ActionProgress::Sending { dispatch, .. } = &proposal.progress {
+            if !matches!(&store.actions[index].progress, ActionProgress::Sending {dispatch: current, ..}
+                if current.matches(&dispatch.target, &dispatch.prompt))
+            {
+                return Ok(());
+            }
+        }
         store.actions.remove(index);
         if store.activity.len() >= MAX_ACTIVITY {
             store.activity.remove(0);
@@ -1112,11 +1129,11 @@ fn finish_action(proposal: &Proposal, status: &str, target: Option<&str>) -> Res
     })
 }
 
-pub(crate) fn finish_dispatched_action(prompt: &str, status: &str) {
+pub(crate) fn finish_dispatched_action(target: &str, prompt: &str, status: &str) {
     if let Ok(store) = read_store() {
         for item in store.actions {
             if let ActionProgress::Sending { dispatch, .. } = &item.progress {
-                if dispatch.prompt == prompt {
+                if dispatch.matches(target, prompt) {
                     let _ = finish_action(&item, status, Some(&dispatch.target));
                     break;
                 }
@@ -2068,8 +2085,43 @@ pub(crate) fn turn_lock(session_id: &str) -> std::sync::Arc<tokio::sync::Mutex<(
     lock
 }
 
+/// A posted request counts as busy, but only the actor's promotion chooses
+/// the stop target. A follow-up may still be rejected before it starts.
+#[derive(Default)]
+struct LivePrompts {
+    posted: std::collections::HashMap<String, Uuid>,
+    active: Option<String>,
+    last_terminal: Option<&'static str>,
+}
+
+impl LivePrompts {
+    fn promote(&mut self, prompt: &str, token: Uuid) -> bool {
+        if self.posted.get(prompt) != Some(&token) {
+            return false;
+        }
+        self.active = Some(prompt.into());
+        self.last_terminal = None;
+        true
+    }
+
+    fn settle(&mut self, prompt: &str, status: &'static str) -> Option<&'static str> {
+        self.posted.remove(prompt)?;
+        if self.active.as_deref() == Some(prompt) {
+            self.active = None;
+            self.last_terminal = Some(status);
+        }
+        self.posted
+            .is_empty()
+            .then(|| self.last_terminal.take().unwrap_or(status))
+    }
+}
+
 pub(crate) fn has_live_prompt(session_id: &str) -> bool {
-    live_prompt(session_id).is_some()
+    RUNNING
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .contains_key(session_id)
 }
 
 fn live_prompt(session_id: &str) -> Option<String> {
@@ -2078,21 +2130,11 @@ fn live_prompt(session_id: &str) -> Option<String> {
         .lock()
         .unwrap()
         .get(session_id)
-        .cloned()
-}
-
-pub(crate) fn observe_send_failure(session_id: &str, prompt: &str) {
-    let mut active = RUNNING.get_or_init(Default::default).lock().unwrap();
-    if active
-        .get(session_id)
-        .is_some_and(|active| active == prompt)
-    {
-        active.remove(session_id);
-        persist_task_status(session_id, "failed");
-    }
+        .and_then(|live| live.active.clone())
 }
 
 pub(crate) fn clear_running() {
+    let _write = STATUS_WRITES.lock().unwrap();
     RUNNING
         .get_or_init(Default::default)
         .lock()
@@ -2100,13 +2142,79 @@ pub(crate) fn clear_running() {
         .clear();
 }
 
-pub(crate) fn observe_admission(session_id: &str, prompt_id: &str) {
-    RUNNING
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .insert(session_id.into(), prompt_id.into());
-    persist_task_status(session_id, "working");
+pub(crate) fn post_prompt<T>(
+    session_id: &str,
+    prompt: &str,
+    token: Uuid,
+    enqueue: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let mut running = RUNNING.get_or_init(Default::default).lock().unwrap();
+    let live = running.entry(session_id.into()).or_default();
+    if live.posted.contains_key(prompt) {
+        return Err("该消息正在处理，请等待当前发送结束".into());
+    }
+    live.posted.insert(prompt.into(), token);
+    // Only the synchronous, unbounded ACP send runs inside this critical
+    // section. No completion or promotion can slip past registration.
+    match enqueue() {
+        Ok(response) => Ok(response),
+        Err(error) => {
+            live.posted.remove(prompt);
+            if live.posted.is_empty() {
+                running.remove(session_id);
+            }
+            Err(error)
+        }
+    }
+}
+
+pub(crate) fn promote_prompt(session_id: &str, prompt: &str, token: Uuid, commit: impl FnOnce()) {
+    let mut running = RUNNING.get_or_init(Default::default).lock().unwrap();
+    if running
+        .get_mut(session_id)
+        .is_some_and(|live| live.promote(prompt, token))
+    {
+        commit();
+    }
+}
+
+pub(crate) fn observe_posted(session_id: &str, prompt: &str, token: Uuid) {
+    let _write = STATUS_WRITES.lock().unwrap();
+    let running = RUNNING.get_or_init(Default::default).lock().unwrap();
+    if running.get(session_id).is_some_and(|live| {
+        live.active.as_deref().is_none_or(|active| active == prompt)
+            && live.posted.get(prompt) == Some(&token)
+    }) {
+        drop(running);
+        persist_task_status(session_id, "working");
+    }
+}
+
+/// The response path owns failures and requests removed without a public
+/// completion. A late response must not remove a new posting with the same id.
+pub(crate) fn settle_posting(
+    session_id: &str,
+    prompt: &str,
+    token: Option<Uuid>,
+    status: &'static str,
+) {
+    let _write = STATUS_WRITES.lock().unwrap();
+    let mut running = RUNNING.get_or_init(Default::default).lock().unwrap();
+    let Some(live) = running.get_mut(session_id) else {
+        return;
+    };
+    if let Some(token) = token {
+        if live.posted.get(prompt) != Some(&token)
+            || (status == "stopped" && live.active.as_deref() == Some(prompt))
+        {
+            return;
+        }
+    }
+    if let Some(terminal) = live.settle(prompt, status) {
+        running.remove(session_id);
+        drop(running);
+        persist_task_status(session_id, terminal);
+    }
 }
 
 fn persist_task_status(session_id: &str, status: &str) {
@@ -2117,19 +2225,14 @@ fn persist_task_status(session_id: &str, status: &str) {
     }
 }
 
-pub(crate) fn observe_completion(complete: &crate::harness::bridge::CompleteEvent, status: &str) {
-    let mut active = RUNNING.get_or_init(Default::default).lock().unwrap();
-    if active
-        .get(&complete.session_id)
-        .is_some_and(|id| id != &complete.prompt_id)
-    {
-        return;
-    }
-    if active.remove(&complete.session_id).is_some() {
-        persist_task_status(&complete.session_id, status);
-    }
-    drop(active);
+pub(crate) fn observe_completion(
+    complete: &crate::harness::bridge::CompleteEvent,
+    status: &'static str,
+) {
+    settle_posting(&complete.session_id, &complete.prompt_id, None, status);
+    // Completing a dispatched action is independent of the session badge.
     finish_dispatched_action(
+        &complete.session_id,
         &complete.prompt_id,
         match status {
             "completed" => "任务回合已完成",
@@ -2152,7 +2255,7 @@ pub(crate) fn observe_completion(complete: &crate::harness::bridge::CompleteEven
                 && watch.last_prompt_id.as_deref() != Some(&complete.prompt_id)
         }) {
             watch.last_prompt_id = Some(complete.prompt_id.clone());
-            if store.notices.len() < 200 {
+            {
                 store.notices.push(Notice {
                     id: Uuid::now_v7().to_string(),
                     audience: watch.audience.clone(),
@@ -2214,16 +2317,14 @@ pub(crate) fn start(app: &AppHandle) {
             }) {
                 return;
             }
-            let _ = update(|store| {
+            if let Err(error) = update(|store| {
                 for watch in store
                     .watches
                     .iter()
                     .filter(|watch| watch.session_id == session_id)
                 {
                     let id = format!("{}:{request_id}", watch.id);
-                    if store.notices.len() < 200
-                        && !store.notices.iter().any(|notice| notice.id == id)
-                    {
+                    if !store.notices.iter().any(|notice| notice.id == id) {
                         store.notices.push(Notice {
                             id,
                             audience: watch.audience.clone(),
@@ -2235,7 +2336,9 @@ pub(crate) fn start(app: &AppHandle) {
                     }
                 }
                 Ok(())
-            });
+            }) {
+                tracing::warn!(%error, %request_id, "assistant interaction reminder was not saved");
+            }
         });
     }
     let app = app.clone();
@@ -2248,6 +2351,25 @@ pub(crate) fn start(app: &AppHandle) {
             }
         }
     });
+}
+
+const NOTICE_BATCH: usize = 200;
+
+fn notice_batch(store: &mut Store) -> std::vec::IntoIter<Notice> {
+    let count = store.notices.len().min(NOTICE_BATCH);
+    let batch = store.notices[..count].to_vec();
+    // Keep delivery flags on the same record. A persistently offline
+    // channel must not monopolize the head of the queue after a restart.
+    store.notices.rotate_left(count);
+    batch.into_iter()
+}
+
+fn next_notices() -> Result<std::vec::IntoIter<Notice>, String> {
+    let mut snapshot = read_store()?;
+    if snapshot.notices.len() <= NOTICE_BATCH {
+        return Ok(notice_batch(&mut snapshot));
+    }
+    update(|store| Ok(notice_batch(store)))
 }
 
 async fn tick(app: &AppHandle) -> Result<(), String> {
@@ -2283,7 +2405,7 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                 .find(|item| item.id == schedule.id && item.last_day.as_ref() != Some(&today))
             {
                 live.last_day = Some(today.clone());
-                if store.notices.len() < 200 {
+                {
                     store.notices.push(Notice {
                         id: Uuid::now_v7().to_string(),
                         audience: schedule.audience,
@@ -2297,7 +2419,37 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
             Ok(())
         })?;
     }
-    for notice in read_store()?.notices {
+    for notice in next_notices()? {
+        if let (Some(session), Some((_, request))) =
+            (notice.source_session.as_deref(), notice.id.split_once(':'))
+        {
+            use crate::harness::bridge::{Permissions, PlanApprovals, Questions};
+            let pending = app
+                .state::<Permissions>()
+                .list(Some(session))
+                .await
+                .iter()
+                .any(|item| item.request_id == request)
+                || app
+                    .state::<Questions>()
+                    .list(Some(session))
+                    .await
+                    .iter()
+                    .any(|item| item.request_id == request)
+                || app
+                    .state::<PlanApprovals>()
+                    .list(Some(session))
+                    .await
+                    .iter()
+                    .any(|item| item.request_id == request);
+            if !pending {
+                update(|store| {
+                    store.notices.retain(|item| item.id != notice.id);
+                    Ok(())
+                })?;
+                continue;
+            }
+        }
         let remote = notice.audience != "local";
         if remote
             && crate::weixin::assistant_audience()
@@ -2360,27 +2512,36 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
             )
             .await
             .is_ok();
-        update(|store| {
-            if let Some(item) = store.notices.iter_mut().find(|item| item.id == notice.id) {
-                item.desktop_delivered |= desktop_done;
-                item.weixin_delivered |= weixin_done;
-            }
-            if desktop_done && weixin_done {
-                store.notices.retain(|item| item.id != notice.id);
-                if store.activity.len() >= MAX_ACTIVITY {
-                    store.activity.remove(0);
-                }
-                store.activity.push(Activity {
-                    title: message.chars().take(256).collect(),
-                    status: "提醒".into(),
-                    session_id: notice.source_session,
-                    at: chrono::Utc::now().to_rfc3339(),
-                });
-            }
-            Ok(())
-        })?;
+        record_notice_delivery(notice, &message, desktop_done, weixin_done)?;
     }
     Ok(())
+}
+
+fn record_notice_delivery(
+    notice: Notice,
+    message: &str,
+    desktop_done: bool,
+    weixin_done: bool,
+) -> Result<(), String> {
+    update(|store| {
+        if let Some(item) = store.notices.iter_mut().find(|item| item.id == notice.id) {
+            item.desktop_delivered |= desktop_done;
+            item.weixin_delivered |= weixin_done;
+        }
+        if desktop_done && weixin_done {
+            store.notices.retain(|item| item.id != notice.id);
+            if store.activity.len() >= MAX_ACTIVITY {
+                store.activity.remove(0);
+            }
+            store.activity.push(Activity {
+                title: message.chars().take(256).collect(),
+                status: "提醒".into(),
+                session_id: notice.source_session,
+                at: chrono::Utc::now().to_rfc3339(),
+            });
+        }
+        Ok(())
+    })
 }
 
 #[derive(Deserialize)]
@@ -2657,6 +2818,188 @@ fn remember_project_source(scope: &Conversation, source: &str) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn posted_followup_never_replaces_an_active_turn_or_its_terminal_status() {
+        for first_finishes_first in [false, true] {
+            let mut live = LivePrompts::default();
+            let first = Uuid::now_v7();
+            live.posted.insert("a".into(), first);
+            assert!(live.promote("a", first));
+            live.posted.insert("b".into(), Uuid::now_v7());
+            assert_eq!(live.active.as_deref(), Some("a"));
+            if first_finishes_first {
+                assert_eq!(live.settle("a", "completed"), None);
+                assert!(live.active.is_none());
+                assert_eq!(live.settle("b", "failed"), Some("completed"));
+            } else {
+                assert_eq!(live.settle("b", "failed"), None);
+                assert_eq!(live.active.as_deref(), Some("a"));
+                assert_eq!(live.settle("a", "completed"), Some("completed"));
+            }
+            assert!(!live.promote("a", first));
+            assert!(live.posted.is_empty());
+            assert_eq!(live.settle("a", "failed"), None);
+        }
+    }
+
+    #[test]
+    fn completion_and_posting_tokens_are_scoped_to_their_target() {
+        let mut live = LivePrompts::default();
+        let first = Uuid::now_v7();
+        let second = Uuid::now_v7();
+        live.posted.insert("a".into(), first);
+        live.posted.insert("b".into(), second);
+        assert!(live.promote("a", first));
+        assert!(live.promote("b", second));
+        assert_eq!(live.settle("a", "stopped"), None);
+        assert_eq!(live.active.as_deref(), Some("b"));
+        assert_eq!(live.settle("b", "completed"), Some("completed"));
+        live.posted.insert("a".into(), Uuid::now_v7());
+        assert!(!live.promote("a", first));
+        let action = DispatchCheckpoint {
+            target: "task".into(),
+            prompt: "a".into(),
+        };
+        assert!(!action.matches("other", "a"));
+        assert!(!action.matches("task", "b"));
+        assert!(action.matches("task", "a"));
+    }
+
+    #[test]
+    fn failed_enqueue_rolls_back_only_the_generated_prompt() {
+        let sid = "assistant-enqueue-rollback";
+        let req = crate::harness::agent_runtime::prepare_mode_prompt(
+            sid,
+            "test",
+            &[],
+            None,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let id = req.meta.as_ref().unwrap()["promptId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (client, actor) = echo_agent_acp::acp_channels();
+        drop(actor);
+        let result = post_prompt(sid, &id, Uuid::now_v7(), || {
+            crate::harness::agent_runtime::enqueue_prepared_prompt(&client.tx, req)
+                .map_err(|err| err.to_string())
+        });
+        assert!(result.is_err());
+        assert!(!has_live_prompt(sid));
+    }
+
+    #[test]
+    fn phase5_watch_completion_survives_full_queue_and_partial_delivery_restart() {
+        let Some(step) = crate::providers::phase5_restart(&["full", "drain", "retry", "verify"])
+        else {
+            return;
+        };
+        let event = crate::harness::bridge::CompleteEvent {
+            session_id: "task".into(),
+            prompt_id: "turn".into(),
+            stop_reason: "end_turn".into(),
+            turn_id: None,
+            cancel_trigger: None,
+            cancellation_category: None,
+            agent_result: None,
+            recovery_summary: false,
+        };
+        if step == "full" {
+            update(|store| {
+                for i in 0..200 {
+                    store.notices.push(Notice {
+                        id: i.to_string(),
+                        audience: "local".into(),
+                        source_session: None,
+                        body: "old".into(),
+                        desktop_delivered: false,
+                        weixin_delivered: false,
+                    });
+                }
+                store.watches.push(Watch {
+                    id: "watch".into(),
+                    session_id: "task".into(),
+                    audience: "fixture".into(),
+                    recurring: false,
+                    last_prompt_id: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+            observe_completion(&event, "completed");
+            return;
+        }
+        observe_completion(&event, "completed");
+        let mut restored = read_store().unwrap();
+        assert!(restored.watches.is_empty());
+        if step == "drain" {
+            assert_eq!(restored.notices.len(), 201);
+            let batch = notice_batch(&mut restored).collect::<Vec<_>>();
+            assert_eq!(batch.len(), 200);
+            for old in batch {
+                assert!(old.source_session.is_none());
+                record_notice_delivery(old, "old", true, true).unwrap();
+            }
+            let next = notice_batch(&mut read_store().unwrap()).next().unwrap();
+            assert_eq!(next.source_session.as_deref(), Some("task"));
+            record_notice_delivery(next, "new", true, false).unwrap();
+        } else if step == "retry" {
+            assert_eq!(restored.notices.len(), 1);
+            let next = notice_batch(&mut restored).next().unwrap();
+            assert!(next.desktop_delivered && !next.weixin_delivered);
+            record_notice_delivery(next, "new", true, true).unwrap();
+        } else {
+            assert!(restored.notices.is_empty());
+            assert_eq!(
+                restored
+                    .activity
+                    .iter()
+                    .filter(|a| a.title == "new")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn overflow_notices_survive_restart_and_drain_in_order() {
+        let mut store = Store::default();
+        for index in 0..202 {
+            store.notices.push(Notice {
+                id: index.to_string(),
+                audience: "local".into(),
+                source_session: None,
+                body: "提醒".into(),
+                desktop_delivered: false,
+                weixin_delivered: false,
+            });
+        }
+        let mut restored: Store =
+            serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
+        for item in &mut store.notices[..200] {
+            item.desktop_delivered = true;
+            item.audience = "weixin".into();
+        }
+        assert_eq!(notice_batch(&mut store).count(), 200);
+        let mut retried: Store =
+            serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
+        let mut second = notice_batch(&mut retried);
+        assert_eq!(second.next().unwrap().id, "200");
+        assert_eq!(second.next().unwrap().id, "201");
+        assert!(second.all(|n| n.desktop_delivered && !n.weixin_delivered));
+        restored.notices.drain(..200);
+        assert_eq!(
+            notice_batch(&mut restored)
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            ["200", "201"]
+        );
+    }
 
     #[test]
     fn quiet_hours_can_cross_midnight() {

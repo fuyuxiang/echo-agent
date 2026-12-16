@@ -31,7 +31,8 @@ mod substrings;
 /// Bump when making breaking schema changes that require dropping and
 /// recreating tables, or to force a rebuild of stale index content
 /// (v3 → v4: messages with JSON escapes were silently dropped at indexing).
-const SCHEMA_VERSION: &str = "4";
+// Version 5 excludes rewound assistant and tool content from indexed text.
+const SCHEMA_VERSION: &str = "5";
 
 /// Lease stamp for the in-flight bootstrap claim, stored as
 /// `"{unix_secs}:{owner_token}"`; `CAST` reads the numeric prefix, and the
@@ -1172,7 +1173,7 @@ mod tests {
                 .unwrap();
             // Simulate an index owned by a newer echoagent generation that has
             // completed a bootstrap.
-            index.set_meta(META_KEY_SCHEMA_VERSION, "5").unwrap();
+            index.set_meta(META_KEY_SCHEMA_VERSION, "6").unwrap();
             index.set_meta("last_bootstrap_at", "1700000000").unwrap();
         }
 
@@ -1187,7 +1188,7 @@ mod tests {
                 .get_meta(META_KEY_SCHEMA_VERSION)
                 .unwrap()
                 .as_deref(),
-            Some("5"),
+            Some("6"),
             "the newer generation keeps ownership of the version row"
         );
         assert_eq!(

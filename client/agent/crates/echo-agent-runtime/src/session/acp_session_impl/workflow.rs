@@ -252,7 +252,13 @@ impl SessionActor {
                     effort: None,
                     resume_run_id: Some(full_id.clone()),
                 };
-                match self.workflow_manager.lock().await.launch(resolved, spec) {
+                crate::session::workflow::manager::WorkflowManager::wait_for_previous(
+                    &self.workflow_manager,
+                    &full_id,
+                )
+                .await;
+                let launched = self.workflow_manager.lock().await.launch(resolved, spec);
+                match launched {
                     Ok((rid, outcome_rx)) => {
                         tokio::spawn(async move {
                             if let Ok(outcome) = outcome_rx.await {

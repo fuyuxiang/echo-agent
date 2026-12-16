@@ -494,6 +494,14 @@ impl AuthProviderRef {
             }
             return None;
         }
+        // The slot is keyed by name, but credential handback is scoped to
+        // the helper identity. Never pass a prior helper's tokens to its replacement.
+        if slot
+            .as_ref()
+            .is_some_and(|m| token_identity(&m.minted_with) != token_identity(&self.config))
+        {
+            *slot = None;
+        }
         Some(slot)
     }
 
@@ -551,6 +559,12 @@ impl AuthProviderRef {
                     error = %e,
                     "auth provider pre-turn mint failed"
                 );
+                if slot.as_ref().is_some_and(|m| {
+                    Some(m.token.as_str()) == current_key
+                        && m.expires_at.is_some_and(|at| chrono::Utc::now() < at)
+                }) {
+                    return ProviderRefreshOutcome::Unchanged;
+                }
                 return ProviderRefreshOutcome::MintFailed;
             }
         };
@@ -579,6 +593,9 @@ impl AuthProviderRef {
                     "auth provider token rejected moments after mint: not \
                      re-running (fresh-mint guard); surfacing the 401"
                 );
+                if let Some(minted) = slot.as_mut() {
+                    minted.expires_at = Some(chrono::Utc::now());
+                }
                 return None;
             }
         }

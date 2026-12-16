@@ -145,6 +145,21 @@ pub struct MemoryStorage {
     personal_policy: bool,
 }
 
+pub(crate) const GLOBAL_TEMPLATE: &str = "# Global Memory\n\
+                 \n\
+                 > This file is automatically managed by EchoAgent's memory system.\n\
+                 > You can also edit it manually — changes will be indexed on next session.\n\
+                 \n\
+                 ## Preferences\n\
+                 \n\
+                 <!-- Add any cross-project preferences here -->\n";
+
+pub(crate) fn workspace_template(workspace: &str) -> String {
+    format!(
+        "# Project Memory — {workspace}\n\n> Auto-populated by dream consolidation. Edit freely.\n"
+    )
+}
+
 impl MemoryStorage {
     /// Create a new `MemoryStorage` rooted at `~/.echo-agent/memory/`.
     ///
@@ -325,7 +340,7 @@ impl MemoryStorage {
         };
         if path.parent() != Some(self.workspace_dir.as_path())
             || !name.starts_with("index-v3-")
-            || !path.is_file()
+            || !crate::index::MemoryIndex::exists(path)
         {
             return Ok(());
         }
@@ -673,17 +688,7 @@ impl MemoryStorage {
 
         let global_file = self.global_memory_file();
         if !global_file.exists() {
-            std::fs::write(
-                &global_file,
-                "# Global Memory\n\
-                 \n\
-                 > This file is automatically managed by EchoAgent's memory system.\n\
-                 > You can also edit it manually — changes will be indexed on next session.\n\
-                 \n\
-                 ## Preferences\n\
-                 \n\
-                 <!-- Add any cross-project preferences here -->\n",
-            )?;
+            std::fs::write(&global_file, GLOBAL_TEMPLATE)?;
             tracing::info!(path = %global_file.display(), "created global MEMORY.md template");
         }
 
@@ -698,12 +703,7 @@ impl MemoryStorage {
         if !workspace_file.exists() {
             std::fs::write(
                 &workspace_file,
-                format!(
-                    "# Project Memory — {}\n\
-                     \n\
-                     > Auto-populated by dream consolidation. Edit freely.\n",
-                    self.workspace_path.display()
-                ),
+                workspace_template(&self.workspace_path.display().to_string()),
             )?;
             tracing::info!(
                 path = %workspace_file.display(),
@@ -751,65 +751,46 @@ impl MemoryStorage {
         }
     }
 
-    /// Remove orphaned workspace directories under the memory root.
-    ///
-    /// Deletion criteria (tiered):
-    /// 1. `tmp*` dirs: remove empty ones unconditionally; remove non-empty
-    ///    ones older than 7 days.
-    /// 2. Other workspaces with no session files and no substantive durable
-    ///    memory: remove if older than `max_age_days`.
-    /// 3. Non-empty non-tmp workspaces: never touched.
-    ///
-    /// Returns the number of directories removed.
+    /// Remove only old, physically empty workspace directories. A project name
+    /// starting with `tmp` says nothing about the lifetime of its contents.
     pub fn gc(&self, max_age_days: u64) -> std::io::Result<usize> {
+        use std::io::ErrorKind;
+
+        if self.workspace_dir == self.global_dir {
+            // A flat root has no per-workspace subdirectories.
+            return Ok(0);
+        }
         let entries = match std::fs::read_dir(&self.global_dir) {
             Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
             Err(e) => return Err(e),
         };
 
         let mut removed = 0usize;
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_dir() {
+            if path == self.workspace_dir
+                || !entry.file_type().is_ok_and(|ty| ty.is_dir())
+                || !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(is_workspace_dir_name)
+                || !is_older_than(&path, max_age_days)
+            {
                 continue;
             }
-            if path == self.workspace_dir {
-                continue;
-            }
 
-            let name = match path.file_name().and_then(|n| n.to_str()) {
-                Some(n) => n,
-                None => continue,
-            };
-
-            let is_tmp = name.starts_with("tmp");
-            let empty = is_empty_workspace(&path);
-
-            let should_remove = if is_tmp {
-                empty || is_older_than(&path, 7)
-            } else {
-                empty && is_older_than(&path, max_age_days)
-            };
-
-            if should_remove {
-                match std::fs::remove_dir_all(&path) {
-                    Ok(()) => {
-                        tracing::debug!(
-                            path = %path.display(),
-                            is_tmp,
-                            empty,
-                            "MEMORY_GC: removed orphaned workspace directory"
-                        );
-                        removed += 1;
-                    }
-                    Err(e) => {
-                        tracing::debug!(
-                            path = %path.display(),
-                            error = %e,
-                            "MEMORY_GC: failed to remove workspace directory"
-                        );
-                    }
+            // Let the filesystem check emptiness at removal time. Even a file
+            // created after the age check must prevent deletion.
+            match std::fs::remove_dir(&path) {
+                Ok(()) => {
+                    removed += 1;
+                    tracing::debug!(path = %path.display(), "MEMORY_GC: removed empty workspace");
+                }
+                Err(e)
+                    if matches!(e.kind(), ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound) => {}
+                Err(e) => {
+                    tracing::debug!(path = %path.display(), error = %e, "MEMORY_GC: skipped workspace");
                 }
             }
         }
@@ -818,24 +799,15 @@ impl MemoryStorage {
     }
 }
 
-/// A workspace directory is "empty" if its `sessions/` subdirectory either
-/// does not exist or contains no entries.
-fn is_empty_workspace(dir: &Path) -> bool {
-    let memory_file = dir.join("MEMORY.md");
-    if let Ok(content) = std::fs::read_to_string(&memory_file)
-        && !content.trim().is_empty()
-        && !crate::dream::is_scaffold_template(&content)
-    {
+/// Match the slug and short hash produced by `compute_workspace_hash`.
+fn is_workspace_dir_name(name: &str) -> bool {
+    let Some((slug, hash)) = name.rsplit_once('-') else {
         return false;
-    }
-    let sessions = dir.join("sessions");
-    if !sessions.is_dir() {
-        return true;
-    }
-    match std::fs::read_dir(&sessions) {
-        Ok(mut entries) => entries.next().is_none(),
-        Err(_) => true,
-    }
+    };
+    !slug.is_empty()
+        && hash.len() == 8
+        && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && slugify(slug, 40) == slug
 }
 
 /// Atomically replace a durable memory file and retain the previous version.
@@ -927,7 +899,7 @@ fn is_older_than(dir: &Path, days: u64) -> bool {
         return false;
     };
     let age = modified.elapsed().unwrap_or(std::time::Duration::ZERO);
-    age > std::time::Duration::from_secs(days * 24 * 60 * 60)
+    age > std::time::Duration::from_secs(days.saturating_mul(86_400))
 }
 
 /// Ensure content has proper Markdown heading structure for the memory chunker.
@@ -1016,7 +988,7 @@ fn compute_workspace_hash(cwd: &Path) -> String {
             (slugify(slug_source, 40), repo_id.as_str().to_string())
         }
         None => {
-            // Windows-only, non-git cwds: dunce changes the hash input, so the old-form dir is orphaned until session gc() reaps it after max_age_days — accepted over an unverifiable rename migration (Unix unchanged).
+            // Windows-only, non-git cwds: dunce changes the hash input, so leave unverifiable old directories intact (Unix unchanged).
             let canonical = dunce::canonicalize(cwd).unwrap_or_else(|_| {
                 tracing::warn!(
                     path = %cwd.display(),
@@ -2214,18 +2186,21 @@ mod tests {
     }
 
     #[test]
-    fn test_gc_empty_tmp_removed_unconditionally() {
+    fn test_gc_empty_tmp_respects_max_age() {
         let tmp = TempDir::new().unwrap();
         let global_dir = tmp.path().join("memory");
         let workspace_dir = global_dir.join("current-ws");
         let storage = MemoryStorage::with_paths(global_dir.clone(), workspace_dir);
 
-        // Create an empty tmp dir (no sessions subdir)
-        std::fs::create_dir_all(global_dir.join("tmp-abc12345")).unwrap();
+        let ws = global_dir.join("tmp-abc12345");
+        std::fs::create_dir_all(&ws).unwrap();
+        set_dir_mtime_days_ago(&ws, 29);
 
-        let removed = storage.gc(30).unwrap();
-        assert_eq!(removed, 1);
-        assert!(!global_dir.join("tmp-abc12345").exists());
+        assert_eq!(storage.gc(30).unwrap(), 0);
+        assert!(ws.exists());
+        set_dir_mtime_days_ago(&ws, 30);
+        assert_eq!(storage.gc(30).unwrap(), 1);
+        assert!(!ws.exists());
     }
 
     #[test]
@@ -2247,22 +2222,121 @@ mod tests {
     }
 
     #[test]
-    fn test_gc_nonempty_tmp_old_removed() {
+    fn test_gc_nonempty_tmp_old_kept() {
         let tmp = TempDir::new().unwrap();
         let global_dir = tmp.path().join("memory");
         let workspace_dir = global_dir.join("current-ws");
         let storage = MemoryStorage::with_paths(global_dir.clone(), workspace_dir);
 
         // Create a non-empty tmp dir that is old (>7 days)
-        let tmp_ws = global_dir.join("tmp-ghi12345");
+        let tmp_ws = global_dir.join("tmpdocs-abc12345");
         let sessions = tmp_ws.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
         std::fs::write(sessions.join("2026-04-01-old-sess1234.md"), "log").unwrap();
         set_dir_mtime_days_ago(&tmp_ws, 8);
 
-        let removed = storage.gc(30).unwrap();
-        assert_eq!(removed, 1);
-        assert!(!tmp_ws.exists());
+        assert_eq!(storage.gc(30).unwrap(), 0);
+        set_dir_mtime_days_ago(&tmp_ws, 31);
+        assert_eq!(storage.gc(30).unwrap(), 0);
+        assert!(sessions.join("2026-04-01-old-sess1234.md").exists());
+    }
+
+    #[test]
+    fn test_gc_preserves_pinned_records_and_forgotten_topics() {
+        use crate::records::{self, RecordInput};
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let current = MemoryStorage::with_paths(root.into(), root.join("active-12345678"));
+        let old = MemoryStorage::with_paths(root.into(), root.join("durable-12345678"));
+        old.ensure_initialized().unwrap();
+        records::remember(
+            &old,
+            RecordInput {
+                scope: "workspace".into(),
+                kind: "project".into(),
+                key: "policy".into(),
+                content: "pinned record".into(),
+                pinned: true,
+                ..Default::default()
+            },
+            None,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let rules = MemoryStorage::with_paths(root.into(), root.join("rules-12345678"));
+        records::forget_topic(&rules, "workspace", "forgotten topic").unwrap();
+        for storage in [&old, &rules] {
+            set_dir_mtime_days_ago(storage.workspace_dir(), 31);
+        }
+
+        assert_eq!(current.gc(30).unwrap(), 0);
+        assert!(records::list(&old, true).unwrap()[0].pinned);
+        assert!(!records::permitted(&rules, "forgotten topic").unwrap());
+    }
+
+    #[test]
+    fn test_gc_preserves_any_entry_even_without_readable_memory_or_sessions() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let current = MemoryStorage::with_paths(root.into(), root.join("active-12345678"));
+        for (i, file) in [
+            "pending/job.json",
+            "pending/quarantine/job.json",
+            ".history/previous.md",
+            "MEMORY.md",
+            "unknown.bin",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let ws = root.join(format!("project-{i:08x}"));
+            let path = ws.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, [0xff]).unwrap();
+            set_dir_mtime_days_ago(&ws, 31);
+            assert_eq!(current.gc(30).unwrap(), 0, "{file}");
+            assert_eq!(std::fs::read(path).unwrap(), [0xff]);
+        }
+        let ws = root.join("empty-sessions-12345678");
+        std::fs::create_dir_all(ws.join("sessions")).unwrap();
+        set_dir_mtime_days_ago(&ws, 31);
+        assert_eq!(current.gc(30).unwrap(), 0);
+        assert!(ws.join("sessions").is_dir());
+    }
+
+    #[test]
+    fn test_gc_skips_flat_roots_and_unrecognized_directories() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let flat = MemoryStorage::new_flat(root, root);
+        let current = MemoryStorage::with_paths(root.into(), root.join("active-12345678"));
+        for name in ["other", "tmpdata", "invalid-zzzzzzzz", "old-12345678"] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            set_dir_mtime_days_ago(&dir, 31);
+        }
+        assert_eq!(flat.gc(30).unwrap(), 0);
+        assert_eq!(current.gc(30).unwrap(), 1);
+        assert!(!root.join("old-12345678").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_gc_skips_symlinks() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("memory");
+        let current = MemoryStorage::with_paths(root.clone(), root.join("active-12345678"));
+        std::fs::create_dir(&root).unwrap();
+        let target = tmp.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = root.join("link-12345678");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        set_dir_mtime_days_ago(&target, 31);
+        assert_eq!(current.gc(30).unwrap(), 0);
+        assert!(link.is_symlink());
+        assert!(target.is_dir());
     }
 
     #[test]
@@ -2351,9 +2425,10 @@ mod tests {
         let workspace_dir = global_dir.join("current-ws");
         let storage = MemoryStorage::with_paths(global_dir.clone(), workspace_dir);
 
-        // 2 empty tmp dirs (removed unconditionally)
+        // Only one of the two empty tmp directories is old enough.
         std::fs::create_dir_all(global_dir.join("tmp-one-12345678")).unwrap();
         std::fs::create_dir_all(global_dir.join("tmp-two-12345678")).unwrap();
+        set_dir_mtime_days_ago(&global_dir.join("tmp-one-12345678"), 31);
 
         // 1 empty old workspace (removed)
         let old = global_dir.join("old-ws-12345678");
@@ -2367,7 +2442,7 @@ mod tests {
         std::fs::write(sessions.join("log.md"), "x").unwrap();
 
         let removed = storage.gc(30).unwrap();
-        assert_eq!(removed, 3);
+        assert_eq!(removed, 2);
     }
 
     #[test]
@@ -2402,7 +2477,6 @@ mod tests {
 
         // Create the current workspace: old, no sessions — would qualify for GC
         std::fs::create_dir_all(&workspace_dir).unwrap();
-        std::fs::write(workspace_dir.join("MEMORY.md"), "# My project").unwrap();
         set_dir_mtime_days_ago(&workspace_dir, 60);
 
         // Create another old empty workspace that SHOULD be removed
@@ -2417,34 +2491,8 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // is_empty_workspace / is_older_than unit tests
+    // is_older_than unit tests
     // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_is_empty_workspace_no_sessions_dir() {
-        let tmp = TempDir::new().unwrap();
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir_all(&ws).unwrap();
-        assert!(is_empty_workspace(&ws));
-    }
-
-    #[test]
-    fn test_is_empty_workspace_empty_sessions_dir() {
-        let tmp = TempDir::new().unwrap();
-        let ws = tmp.path().join("ws");
-        std::fs::create_dir_all(ws.join("sessions")).unwrap();
-        assert!(is_empty_workspace(&ws));
-    }
-
-    #[test]
-    fn test_is_empty_workspace_with_session_files() {
-        let tmp = TempDir::new().unwrap();
-        let ws = tmp.path().join("ws");
-        let sessions = ws.join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
-        std::fs::write(sessions.join("2026-01-01-test-sess1234.md"), "log").unwrap();
-        assert!(!is_empty_workspace(&ws));
-    }
 
     #[test]
     fn test_is_older_than_new_dir() {
@@ -2462,6 +2510,7 @@ mod tests {
         set_dir_mtime_days_ago(&dir, 10);
         assert!(is_older_than(&dir, 7));
         assert!(!is_older_than(&dir, 15));
+        assert!(!is_older_than(&dir, u64::MAX));
     }
 
     #[test]

@@ -25,16 +25,23 @@ const DEFAULT_ANCHOR_TIMEOUT_SECS: u64 = 60;
 
 /// Get cached anchors or generate and cache them for a single invocation.
 async fn get_or_generate<'a>(
-    cache: &'a mut HashMap<PathBuf, Vec<Anchor>>,
+    cache: &'a mut HashMap<PathBuf, Vec<(Anchor, String)>>,
     path: &Path,
     scheme: &dyn AnchorScheme,
     fs: &dyn AsyncFileSystem,
-) -> Option<&'a [Anchor]> {
+) -> Option<&'a [(Anchor, String)]> {
     if !cache.contains_key(path) {
         let bytes = fs.read_file(path).await.ok()?;
-        let content = String::from_utf8_lossy(&bytes);
-        let lines = split_lines(&content);
-        cache.insert(path.to_path_buf(), scheme.generate_anchors(&lines));
+        let content = std::str::from_utf8(&bytes).ok()?;
+        let lines = split_lines(content);
+        let anchors = scheme.generate_anchors(&lines);
+        cache.insert(
+            path.to_path_buf(),
+            anchors
+                .into_iter()
+                .zip(lines.into_iter().map(str::to_owned))
+                .collect(),
+        );
     }
     cache.get(path).map(|v| v.as_slice())
 }
@@ -54,7 +61,7 @@ pub(crate) async fn inject_anchors(
     let stdout = String::from_utf8_lossy(stdout_bytes);
 
     let (prefix, body, suffix) = match (stdout.find(">\n"), stdout.rfind("\n</workspace_result>")) {
-        (Some(start), Some(end)) => {
+        (Some(start), Some(end)) if end >= start + 2 => {
             let body_start = start + 2;
             (
                 &stdout[..body_start],
@@ -65,12 +72,12 @@ pub(crate) async fn inject_anchors(
         _ => return stdout_bytes.to_vec(),
     };
 
-    let mut file_anchors: HashMap<PathBuf, Vec<Anchor>> = HashMap::new();
+    let mut file_anchors: HashMap<PathBuf, Vec<(Anchor, String)>> = HashMap::new();
     let mut result = String::from(prefix);
     let mut current_file: Option<PathBuf> = None;
 
-    for line in body.lines() {
-        if !result.ends_with('\n') && !result.ends_with('>') {
+    for (index, line) in body.lines().enumerate() {
+        if index != 0 {
             result.push('\n');
         }
 
@@ -87,9 +94,10 @@ pub(crate) async fn inject_anchors(
         if let Some((line_num, separator, content)) = parse_rg_line(line)
             && let Some(ref file_path) = current_file
             && let Some(anchors) = get_or_generate(&mut file_anchors, file_path, scheme, fs).await
-            && line_num.saturating_sub(1) < anchors.len()
+            && let Some(index) = line_num.checked_sub(1)
+            && let Some((a, text)) = anchors.get(index)
+            && text == content
         {
-            let a = &anchors[line_num - 1];
             let suffix_str = match &a.context {
                 Some(ctx) => format!("{}:{ctx}", a.local),
                 None => a.local.clone(),
@@ -353,6 +361,28 @@ mod tests {
         let tool = HashlineGrepTool;
         assert!(ToolMetadata::description_template(&tool).contains("anchor"));
         assert!(ToolMetadata::description_template(&tool).contains("tools.by_kind.edit"));
+    }
+
+    #[tokio::test]
+    async fn mismatched_grep_lines_never_get_fresh_anchors() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("test.txt"),
+            "beta\r\nhello world\r\nstable>\n",
+        )
+        .unwrap();
+        let output = b"<workspace_result>\ntest.txt\n0:beta\n1:alpha\n2-hello\n3:stable>\n--\n</workspace_result>";
+        let actual = inject_anchors(
+            output,
+            tmp.path(),
+            &crate::computer::local::LocalFs,
+            &*test_scheme(),
+        )
+        .await;
+        let text = String::from_utf8(actual).unwrap();
+        assert!(text.contains("\n0:beta\n1:alpha\n2-hello\n3:"));
+        assert!(text.contains(":stable>\n--\n"));
+        assert!(!text.contains("\n3:stable>"));
     }
 
     #[tokio::test]

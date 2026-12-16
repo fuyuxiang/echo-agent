@@ -137,9 +137,17 @@ impl WorkflowRunStore {
         }
 
         if let Some(run_dir) = self.run_dir(run_id) {
+            let args_json = serde_json::to_vec(args).map_err(io::Error::other)?;
+            if args_json.len() as u64 > MAX_WORKFLOW_ARGS_BYTES
+                || script.len() as u64 > super::registry::MAX_WORKFLOW_SOURCE_BYTES
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "workflow launch source exceeds restore limit",
+                ));
+            }
             let scripts_dir = run_dir.join("scripts");
             std::fs::create_dir_all(&scripts_dir)?;
-            let args_json = serde_json::to_vec_pretty(args).map_err(io::Error::other)?;
             atomic_write_new(&run_dir.join("args.json"), &args_json)?;
             if let Some(effort) = effort {
                 atomic_write_new(&run_dir.join("effort"), effort.as_str().as_bytes())?;
@@ -183,8 +191,7 @@ impl WorkflowRunStore {
         let Some(run_dir) = self.run_dir(&state.run_id) else {
             return Ok(());
         };
-        let json = serde_json::to_vec_pretty(&manifest).map_err(io::Error::other)?;
-        atomic_write_replace(&run_dir.join("state.json"), &json)
+        write_manifest(&run_dir.join("state.json"), &manifest)
     }
 
     pub(crate) fn persist(&self, state: &WorkflowRunState) -> io::Result<()> {
@@ -353,6 +360,64 @@ pub(crate) fn read_bounded_nofollow(path: &Path, limit: u64) -> io::Result<Vec<u
     Ok(bytes)
 }
 
+/// Both the launch barrier and queued updates must compare revisions and
+/// replace the file in one critical section, including during a quick resume.
+pub(crate) fn write_manifest(path: &Path, manifest: &WorkflowRunManifest) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing workflow directory"))?;
+    std::fs::create_dir_all(parent)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(parent.join("state.lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    if parent.join("cleared").try_exists()? {
+        return Ok(());
+    }
+    match read_bounded_nofollow(path, MAX_WORKFLOW_MANIFEST_BYTES) {
+        Ok(bytes) => {
+            let prior: WorkflowRunManifest =
+                serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            if prior.state.run_id != manifest.state.run_id {
+                return Err(io::Error::other("workflow manifest identity changed"));
+            }
+            if prior.state.revision > manifest.state.revision {
+                return Ok(());
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+
+    let mut snapshot = manifest.clone();
+    let mut json = serde_json::to_vec(&snapshot).map_err(io::Error::other)?;
+    if json.len() as u64 > MAX_WORKFLOW_MANIFEST_BYTES {
+        let mut excess = json.len() - MAX_WORKFLOW_MANIFEST_BYTES as usize;
+        for row in &mut snapshot.state.history {
+            if row.event == "log"
+                && let Some(detail) = row.detail.take()
+            {
+                // The detail field is omitted when None, including its name.
+                let saved = serde_json::to_vec(&detail).map_err(io::Error::other)?.len();
+                excess = excess.saturating_sub(saved);
+                if excess == 0 {
+                    break;
+                }
+            }
+        }
+        json = serde_json::to_vec(&snapshot).map_err(io::Error::other)?;
+        if json.len() as u64 > MAX_WORKFLOW_MANIFEST_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "workflow manifest exceeds restore limit",
+            ));
+        }
+    }
+    atomic_write_replace(path, &json)
+}
+
 fn atomic_write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if path.exists() {
         return Err(io::Error::new(
@@ -395,14 +460,6 @@ fn atomic_write(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
                 format!("immutable workflow file already exists: {}", path.display()),
             ));
         }
-        #[cfg(windows)]
-        if replace {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
         std::fs::rename(&tmp, path)
     })();
     if result.is_err() {
@@ -415,6 +472,45 @@ fn atomic_write(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::session::workflow::tracker::WorkflowTracker;
+
+    #[test]
+    fn oversized_log_details_are_trimmed_only_on_disk_and_older_writes_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let store = WorkflowRunStore::new(Some(dir.path().to_path_buf()), tx);
+        let too_large = serde_json::json!("a".repeat(MAX_WORKFLOW_ARGS_BYTES as usize - 1));
+        assert!(
+            store
+                .register("wf_1", "complete(1);", &too_large, None)
+                .is_err()
+        );
+        assert!(!dir.path().join("workflows/wf_1").exists());
+        let args = serde_json::json!("a".repeat(MAX_WORKFLOW_ARGS_BYTES as usize - 2));
+        store.register("wf_1", "complete(1);", &args, None).unwrap();
+        let mut tracker = WorkflowTracker::default();
+        let stale = tracker.start_run(
+            "wf_1".into(),
+            "demo".into(),
+            "目标".into(),
+            Vec::new(),
+            Some(3),
+            None,
+        );
+        for _ in 0..64 {
+            tracker.log_message("wf_1", &"\x01".repeat(4096)).unwrap();
+        }
+        let latest = tracker.get("wf_1").unwrap();
+        store.persist_now(&latest).unwrap();
+        store.persist_now(&stale).unwrap();
+        let path = dir.path().join("workflows/wf_1/state.json");
+        let bytes = read_bounded_nofollow(&path, MAX_WORKFLOW_MANIFEST_BYTES).unwrap();
+        let saved: WorkflowRunManifest = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved.state.revision, latest.revision);
+        assert_eq!(saved.state.objective, "目标");
+        assert!(saved.state.history[0].detail.is_none());
+        assert!(saved.state.history.last().unwrap().detail.is_some());
+        assert!(latest.history[0].detail.is_some());
+    }
 
     #[test]
     fn script_and_args_are_immutable() {

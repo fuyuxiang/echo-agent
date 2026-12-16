@@ -9,7 +9,7 @@ Investigate the run yourself with your `{READ_TOOL}`/`{SEARCH_TOOL}`/`{LIST_TOOL
 
 - `chat_history.jsonl` — the implementer's transcript and the verifier's inlined gap feedback; richest signal for the whack-a-mole pattern.
 - `events.jsonl` — the verdict history.
-- `goal/plan.md` (also `{PLAN_FILE}`) — the acceptance criteria / verification plan.
+- `{PLAN_FILE}` — the acceptance criteria and verification plan, if available. Do not substitute an older plan.
 - `{SCRATCH_ROOT}` — per-goal scratch root with the implementer's and each skeptic's captured test output / artifacts (`implementer/`, `skeptic-*/`); read it to see what evidence the run actually produced.
 
 Also read the deliverable (`git diff` / `git status`). These files are large — grep for the signal, don't dump them whole.

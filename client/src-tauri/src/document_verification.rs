@@ -181,36 +181,6 @@ fn entity(value: &quick_xml::events::BytesRef<'_>) -> Result<String, String> {
         .map(|s| s.into_owned())
         .map_err(|e| e.to_string())
 }
-fn xml_text(xml: &str) -> Result<Vec<String>, String> {
-    use quick_xml::events::Event;
-    let mut reader = quick_xml::Reader::from_str(xml);
-    let mut values = vec![];
-    let mut value = String::new();
-    let mut in_item = false;
-    let mut reading = false;
-    loop {
-        match reader.read_event().map_err(|e| e.to_string())? {
-            Event::Start(e) if e.local_name().as_ref() == b"si" => {
-                in_item = true;
-                value.clear();
-            }
-            Event::Start(e) if in_item && e.local_name().as_ref() == b"t" => reading = true,
-            Event::End(e) if e.local_name().as_ref() == b"t" => reading = false,
-            Event::GeneralRef(r) if in_item && reading => value.push_str(&entity(&r)?),
-            Event::Text(t) if in_item && reading => value.push_str(
-                &quick_xml::escape::unescape(&t.decode().map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?,
-            ),
-            Event::End(e) if e.local_name().as_ref() == b"si" => {
-                values.push(value.clone());
-                in_item = false;
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    Ok(values)
-}
 fn xlsx_cell(parts: &HashMap<String, String>, expected: &Value) -> Result<bool, String> {
     use quick_xml::events::Event;
     let sheet = expected["sheet"].as_str().ok_or("sheet_required")?;
@@ -269,11 +239,12 @@ fn xlsx_cell(parts: &HashMap<String, String>, expected: &Value) -> Result<bool, 
     let Some(xml) = parts.get(&target) else {
         return Ok(false);
     };
-    let shared = xml_text(
+    let shared = crate::knowledge_documents::decode_shared_strings(
         parts
             .get("xl/sharedStrings.xml")
             .map(String::as_str)
             .unwrap_or(""),
+        entity,
     )?;
     let mut reader = quick_xml::Reader::from_str(xml);
     let mut found = false;
@@ -435,6 +406,26 @@ mod tests {
             false
         );
     }
+    #[test]
+    fn verifies_empty_shared_string_slots_without_shifting_cells() {
+        for empty in ["<si/>", "<si></si>"] {
+            let shared = format!("<sst>{empty}<si><t>甲</t></si><si><t>乙</t></si></sst>");
+            let fixture=package("xlsx",&[
+                ("xl/workbook.xml","<workbook xmlns:r='rel'><sheets><sheet name='客户' sheetId='1' r:id='rId1'/></sheets></workbook>"),
+                ("xl/_rels/workbook.xml.rels","<Relationships><Relationship Id='rId1' Target='worksheets/sheet1.xml'/></Relationships>"),
+                ("xl/sharedStrings.xml",&shared),
+                ("xl/worksheets/sheet1.xml","<worksheet><sheetData><row r='1'><c r='A1' t='s'><v>1</v></c></row></sheetData></worksheet>")]);
+            for (value, expected) in [("甲", true), ("乙", false)] {
+                let args =
+                    json!({"path":fixture.0,"cells":[{"sheet":"客户","cell":"A1","value":value}]});
+                assert_eq!(
+                    verify(&args, &|_| Err("unused".into())).unwrap()["verified"],
+                    expected
+                );
+            }
+        }
+    }
+
     #[test]
     fn verifies_exact_sheet_cell_and_shared_unicode_entities() {
         let fixture=package("xlsx",&[

@@ -664,3 +664,18 @@ async fn blocking_wait_wakes_promptly_when_holder_releases() {
     release_handle.join().unwrap();
     let _ = child.wait();
 }
+
+#[test]
+fn abandoned_lock_round_stops_while_file_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fixture.lock");
+    let held = blocking_acquire(&path).unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        blocking_acquire(&path).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    drop(held);
+    assert!(blocking_acquire(&path).is_ok());
+}

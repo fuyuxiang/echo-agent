@@ -11,6 +11,8 @@ pub struct SchedulerListInput {}
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduledTaskSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     pub id: String,
     pub prompt: String,
     pub interval_human: String,
@@ -131,6 +133,7 @@ impl echo_agent_tool_runtime::Tool for SchedulerListTool {
                     t.prompt
                 };
                 ScheduledTaskSummary {
+                    notice: snapshot.notices.get(&t.id).map(|text| (*text).to_owned()),
                     id: t.id,
                     prompt,
                     interval_human: interval_to_human(t.interval_secs),

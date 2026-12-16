@@ -418,7 +418,7 @@ impl SessionActor {
             .and_then(|v| v.as_str())
             .unwrap_or("<missing>");
         let chunk_index = meta
-            .and_then(|m| m.get("chunkIndex"))
+            .and_then(|m| m.get("chunkId").or_else(|| m.get("chunkIndex")))
             .and_then(|v| v.as_u64());
         tracing::info!(
             target: "acp_event",
@@ -428,6 +428,8 @@ impl SessionActor {
             agent_timestamp_ms = agent_timestamp_ms,
             update_type = %update_type,
             chunk_index = ?chunk_index,
+            chunk_id_range = ?meta.and_then(|m| m.get("chunkIdRange")),
+            prompt_id = ?meta.and_then(|m| m.get("promptId")).and_then(|v| v.as_str()),
             "Sending session update"
         );
     }

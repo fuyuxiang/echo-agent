@@ -28,6 +28,9 @@ pub struct HarnessState {
     /// Once the dispatcher owns the rx half, only the tx is reachable. We
     /// stash a clone of the tx sender here for commands to use.
     pub tx: Mutex<Option<echo_agent_acp::AcpAgentTx>>,
+    // Tauri invokes native listeners synchronously. They take Weixin locks
+    // also held by senders. Never hold tx across those callbacks.
+    pub(super) dispatch_fence: std::sync::RwLock<()>,
     pub cwd: Mutex<Option<PathBuf>>,
     /// Background automation scheduler bound to the current agent runtime.
     /// Replacing/aborting it on restart prevents a stale task from retaining a
@@ -64,7 +67,7 @@ pub struct HarnessState {
     /// are never sufficient to authorize attachment reads.
     pub(super) session_workspaces: Mutex<HashMap<String, PathBuf>>,
     /// Latest local prompt inputs, valid only while the workspace stays bound.
-    pub(super) recovery_inputs: Mutex<HashMap<String, super::recovery::Inputs>>,
+    pub(super) recovery_inputs: std::sync::Arc<Mutex<HashMap<String, super::recovery::Inputs>>>,
 }
 
 /// A fully prepared Runtime session that has not been claimed by a caller.
@@ -95,6 +98,49 @@ impl HarnessState {
             .unwrap()
             .as_ref()
             .is_some_and(|current| current.same_channel(sender))
+    }
+
+    /// Linearize a synchronous publication with sender replacement and retirement.
+    /// The closure must not reacquire tx or wait for an ACP response.
+    pub(crate) fn with_current_runtime<T>(
+        &self,
+        sender: &echo_agent_acp::AcpAgentTx,
+        publish: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let installed = self.tx.lock().unwrap();
+        installed
+            .as_ref()
+            .filter(|tx| tx.same_channel(sender))
+            .map(|_| publish())
+    }
+
+    pub(crate) fn dispatch_if_current<T>(
+        &self,
+        sender: &echo_agent_acp::AcpAgentTx,
+        publish: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let _dispatch = self.dispatch_fence.read().unwrap();
+        self.is_runtime_current(sender).then(publish)
+    }
+
+    pub(super) fn admit_recovered_session(
+        &self,
+        sender: &echo_agent_acp::AcpAgentTx,
+        session_id: &str,
+        cwd: &Path,
+        permission_mode: &str,
+        notify: impl FnOnce(),
+    ) -> Result<(), String> {
+        self.dispatch_if_current(sender, || {
+            self.forget_orphaned_session(session_id);
+            self.remember_bound_session_workspace(session_id, cwd);
+            super::permission_config::mark_session_permission_mode_synced(
+                session_id,
+                permission_mode,
+            );
+            notify();
+        })
+        .ok_or_else(|| "agent not initialized".to_string())
     }
 
     /// Keep a late result for retry.
@@ -161,7 +207,7 @@ impl HarnessState {
     }
 
     /// Publish a scope already persisted by the caller to the live binding map.
-    pub(super) fn remember_bound_session_workspace(&self, session_id: &str, cwd: &Path) {
+    pub(crate) fn remember_bound_session_workspace(&self, session_id: &str, cwd: &Path) {
         let previous = self
             .session_workspaces
             .lock()
@@ -179,6 +225,16 @@ impl HarnessState {
             .get(session_id)
             .cloned()
             .ok_or_else(|| "当前会话尚未建立可信工作区绑定，请重新打开会话".to_string())
+    }
+
+    pub(crate) fn unique_history_workspace(&self) -> Result<PathBuf, String> {
+        let bindings = self.session_workspaces.lock().unwrap();
+        let mut paths = bindings.values();
+        let path = paths
+            .next()
+            .filter(|first| first.is_absolute() && paths.all(|p| p == *first))
+            .ok_or_else(|| "Invalid params: prompt_history 需要唯一的已绑定工作区".to_owned())?;
+        Ok(path.clone())
     }
 
     pub(crate) fn session_ids(&self) -> Vec<String> {
@@ -308,6 +364,7 @@ impl HarnessState {
         tx: &echo_agent_acp::AcpAgentTx,
         error: impl Into<String>,
     ) -> bool {
+        let _retiring = self.dispatch_fence.write().unwrap();
         let mut current_tx = self.tx.lock().unwrap();
         let is_current = current_tx
             .as_ref()
@@ -319,7 +376,9 @@ impl HarnessState {
         // Keep the sender guard through the synchronous state changes so an
         // initialization cannot publish a replacement between identity check
         // and teardown of its handle/readiness.
-        self.handle.lock().unwrap().take();
+        if let Some(handle) = self.handle.lock().unwrap().take() {
+            handle.cancel.cancel();
+        }
         self.revoke_runtime_state(error.into());
         true
     }
@@ -331,6 +390,7 @@ impl HarnessState {
         tx: &echo_agent_acp::AcpAgentTx,
         error: impl Into<String>,
     ) -> bool {
+        let _retiring = self.dispatch_fence.write().unwrap();
         let mut current_tx = self.tx.lock().unwrap();
         if !current_tx
             .as_ref()
@@ -352,6 +412,7 @@ impl HarnessState {
         if let Some(scheduler) = self.automation_scheduler.lock().unwrap().take() {
             scheduler.abort();
         }
+        crate::assistant::clear_running();
         crate::automations::clear_runtime_sessions();
         self.clear_orphaned_sessions();
         self.clear_session_workspaces();

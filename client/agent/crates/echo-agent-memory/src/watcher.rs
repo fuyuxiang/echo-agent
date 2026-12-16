@@ -17,7 +17,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use arc_swap::ArcSwap;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -27,10 +26,9 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 /// Lock-free design:
 /// - **Insert** (notify thread): `dirty_files.rcu(|old| { clone + insert })`
 /// - **Take** (search path): `dirty_files.swap(empty)` — single atomic pointer exchange
-/// - **Quick check**: `dirty.load(Relaxed)` — single atomic load, no allocation
+/// - **Quick check**: `dirty_files.load().is_empty()` — single atomic load, no allocation
 pub struct MemoryFileWatcher {
     dirty_files: Arc<ArcSwap<HashSet<PathBuf>>>,
-    dirty: Arc<AtomicBool>,
     _watcher: RecommendedWatcher,
 }
 
@@ -41,10 +39,8 @@ impl MemoryFileWatcher {
     pub fn start(memory_dir: &Path) -> Option<Self> {
         let dirty_files: Arc<ArcSwap<HashSet<PathBuf>>> =
             Arc::new(ArcSwap::new(Arc::new(HashSet::new())));
-        let dirty = Arc::new(AtomicBool::new(false));
 
         let df = dirty_files.clone();
-        let d = dirty.clone();
 
         let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
             let Ok(event) = res else { return };
@@ -60,7 +56,6 @@ impl MemoryFileWatcher {
                         new.insert(path.clone());
                         new
                     });
-                    d.store(true, Ordering::Relaxed);
                 }
             }
         })
@@ -87,21 +82,31 @@ impl MemoryFileWatcher {
 
         Some(Self {
             dirty_files,
-            dirty,
             _watcher: watcher,
         })
     }
 
     /// Quick check: true if any files have been modified since last take.
     pub fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
+        !self.dirty_files.load().is_empty()
+    }
+
+    /// Merge failed work with events arriving after the last swap. Retry on
+    /// the next search only, never in the current pass.
+    pub(crate) fn requeue(&self, paths: &[PathBuf]) {
+        if !paths.is_empty() {
+            self.dirty_files.rcu(|current| {
+                let mut files = (**current).clone();
+                files.extend(paths.iter().cloned());
+                files
+            });
+        }
     }
 
     /// Take all accumulated dirty paths, resetting the dirty state.
     /// Returns the paths that changed since the last take.
     pub fn take_dirty(&self) -> Vec<PathBuf> {
         let old = self.dirty_files.swap(Arc::new(HashSet::new()));
-        self.dirty.store(false, Ordering::Relaxed);
         old.iter().cloned().collect()
     }
 }
@@ -168,6 +173,24 @@ mod tests {
             !watcher.is_dirty(),
             "should not detect non-.md file changes"
         );
+    }
+
+    #[test]
+    fn requeue_merges_with_notices_after_take() {
+        let tmp = TempDir::new().unwrap();
+        let Some(watcher) = MemoryFileWatcher::start(tmp.path()) else {
+            return;
+        };
+        watcher.requeue(&["a.md".into()]);
+        let batch = watcher.take_dirty();
+        watcher.requeue(&["b.md".into()]);
+        watcher.requeue(&batch);
+        watcher.requeue(&batch);
+        assert!(watcher.is_dirty());
+        let mut next = watcher.take_dirty();
+        next.sort();
+        assert_eq!(next, [PathBuf::from("a.md"), PathBuf::from("b.md")]);
+        assert!(!watcher.is_dirty());
     }
 
     #[test]

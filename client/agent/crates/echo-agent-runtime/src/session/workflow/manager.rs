@@ -117,6 +117,34 @@ impl WorkflowManager {
         self.tracker.clone()
     }
 
+    // Never hold the manager guard while the previous host drains. A timeout
+    // leaves admission to launch(), which rechecks the same ID under the lock.
+    pub(crate) async fn wait_for_previous(manager: &tokio::sync::Mutex<Self>, id: &str) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                {
+                    let mut manager = manager.lock().await;
+                    manager.reap_terminal_runs();
+                    if !manager.owns_execution(id)
+                        || !manager
+                            .tracker
+                            .lock()
+                            .get(id)
+                            .is_some_and(|s| s.status.is_resumable())
+                    {
+                        return;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await;
+    }
+
+    fn owns_execution(&self, id: &str) -> bool {
+        self.active.contains_key(id) || self.retiring.iter().any(|(prior, _)| prior == id)
+    }
+
     pub(crate) fn launch(
         &mut self,
         resolved: ResolvedWorkflow,
@@ -133,6 +161,11 @@ impl WorkflowManager {
         let mut execution_script = resolved.script;
         let (run_id, journal, state) = match &spec.resume_run_id {
             Some(run_id) => {
+                if self.owns_execution(run_id) {
+                    return Err(LaunchError::NotResumable(
+                        "previous execution still draining".into(),
+                    ));
+                }
                 let existing = self
                     .tracker
                     .lock()
@@ -175,8 +208,15 @@ impl WorkflowManager {
                                 "persisted journal path does not match its workflow run".into(),
                             ));
                         }
-                        Journal::load(session_dir.join(relative))
-                            .map_err(|e| LaunchError::Journal(e.to_string()))?
+                        Journal::load(session_dir.join(relative)).map_err(|e| {
+                            if matches!(&e, echo_agent_workflow::JournalError::Unconfirmed { .. }) {
+                                let mut tracker = self.tracker.lock();
+                                if let Some(state) = tracker.interrupt(run_id, e.to_string()) {
+                                    self.notify.emit(&state, tracker.elapsed_ms(run_id), 0);
+                                }
+                            }
+                            LaunchError::Journal(e.to_string())
+                        })?
                     }
                     None => Journal::new(None),
                 };
@@ -425,34 +465,52 @@ impl WorkflowManager {
                             "workflow terminal state could not be persisted: {error}; run is interrupted"
                         ),
                     };
-                    state = tracker
-                        .lock()
-                        .interrupt(
-                            &watcher_run_id,
-                            format!(
-                                "workflow terminal state could not be persisted: {error}; start a new run"
-                            ),
-                        )
-                        .unwrap_or(state);
-                    if let Err(interrupt_error) = store.persist_ack(&state).await {
+                    let interrupted = {
+                        let mut tracker = tracker.lock();
+                        if tracker.execution_epoch(&watcher_run_id) == Some(execution_epoch) {
+                            tracker.interrupt(
+                                &watcher_run_id,
+                                format!(
+                                    "workflow terminal state could not be persisted: {error}; start a new run"
+                                ),
+                            )
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(interrupted) = interrupted {
+                        state = interrupted;
+                        if let Err(interrupt_error) = store.persist_ack(&state).await {
+                            persisted = false;
+                            tracing::error!(run_id = %watcher_run_id, %interrupt_error, "failed to persist workflow interruption marker");
+                        }
+                    } else {
                         persisted = false;
-                        tracing::error!(run_id = %watcher_run_id, %interrupt_error, "failed to persist workflow interruption marker");
                     }
                 }
                 // Emit before the persist-failure return: starts always pair.
-                let elapsed = tracker.lock().elapsed_ms(&watcher_run_id);
+                let tracker = tracker.lock();
+                let elapsed = tracker.elapsed_ms(&watcher_run_id);
+                let current = tracker.execution_epoch(&watcher_run_id) == Some(execution_epoch)
+                    && tracker
+                        .get(&watcher_run_id)
+                        .is_some_and(|latest| latest.revision == state.revision);
                 log_run_ended(
                     RunEndMetadata {
                         run_id: &watcher_run_id,
                         parent_session_id: &watcher_session_id,
-                        status: run_ended_status(state.status),
+                        status: if current {
+                            run_ended_status(state.status)
+                        } else {
+                            echo_agent_telemetry::events::WorkflowRunEndStatus::Superseded
+                        },
                         duration_ms: elapsed,
                         agents_used: state.agents_used,
                         agent_budget: state.agent_budget,
                     },
                     &watcher_agent_stats,
                 );
-                if !persisted {
+                if !persisted || !current {
                     let _ = done_tx.send(());
                     let _ = outcome_tx.send(outcome);
                     return;
@@ -516,27 +574,36 @@ impl WorkflowManager {
     }
 
     fn reap_terminal_runs(&mut self) {
-        let terminal: Vec<String> = self
-            .active
-            .keys()
-            .filter(|run_id| {
-                self.tracker
-                    .lock()
-                    .get(run_id)
-                    .is_some_and(|state| state.status.is_terminal())
-            })
-            .cloned()
-            .collect();
-        for run_id in terminal {
-            if let Some(run) = self.active.remove(&run_id) {
-                self.retiring.push((run_id.to_owned(), run.done));
+        let mut finished = Vec::new();
+        self.active.retain(|id, run| match run.done.try_recv() {
+            Err(oneshot::error::TryRecvError::Empty) => true,
+            result => {
+                if result.is_err() {
+                    run.cancel.cancel();
+                }
+                finished.push((id.clone(), result.is_err()));
+                false
+            }
+        });
+        self.retiring
+            .retain_mut(|(id, done)| match done.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => true,
+                result => {
+                    finished.push((id.clone(), result.is_err()));
+                    false
+                }
+            });
+        for (id, closed) in finished {
+            let mut tracker = self.tracker.lock();
+            if tracker.get(&id).is_some_and(|state| {
+                state.status == super::tracker::WorkflowRunStatus::Active
+                    || (closed && state.status.is_resumable())
+            }) && let Some(state) =
+                tracker.interrupt(&id, "workflow watcher dropped before confirming cleanup")
+            {
+                self.notify.emit(&state, tracker.elapsed_ms(&id), 0);
             }
         }
-
-        self.retiring.retain_mut(|(_, done)| match done.try_recv() {
-            Ok(()) | Err(oneshot::error::TryRecvError::Closed) => false,
-            Err(oneshot::error::TryRecvError::Empty) => true,
-        });
     }
 
     fn reap_if_terminal(&mut self, run_id: &str) -> bool {
@@ -1107,6 +1174,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn phase5_parallel_pause_blocks_relaunch_for_unconfirmed_subagent() {
+        use crate::session::workflow::tracker::WorkflowRunStatus;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut manager, mut events) = test_manager(Some(dir.path().to_path_buf()));
+        let resolve = || resolve_inline(parallel_n_script(2)).unwrap();
+        let (run_id, outcome) = manager.launch(resolve(), spec()).unwrap();
+        let first = recv_spawn(&mut events).await;
+        let pending = recv_spawn(&mut events).await;
+        let marker = dir.path().join("completed");
+        std::fs::write(&marker, &first.id).unwrap();
+        complete_spawn(first);
+        tokio::task::yield_now().await;
+        assert!(manager.pause(&run_id));
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), outcome)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(result, WorkflowOutcome::Cancelled));
+        drop(pending);
+        let path = dir
+            .path()
+            .join("workflows")
+            .join(&run_id)
+            .join("journal.jsonl");
+        assert!(matches!(
+            Journal::load(path),
+            Err(echo_agent_workflow::JournalError::Unconfirmed { .. })
+        ));
+        let resume = || LaunchSpec {
+            resume_run_id: Some(run_id.clone()),
+            ..spec()
+        };
+        assert!(matches!(
+            manager.launch(resolve(), resume()),
+            Err(LaunchError::Journal(_))
+        ));
+        assert_eq!(
+            manager.tracker.lock().get(&run_id).unwrap().status,
+            WorkflowRunStatus::Interrupted
+        );
+        assert!(matches!(
+            manager.launch(resolve(), resume()),
+            Err(LaunchError::NotResumable(_))
+        ));
+        assert!(events.try_recv().is_err());
+        assert!(!std::fs::read(marker).unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn pause_marks_user_paused_and_resume_replays() {
         let dir = tempfile::tempdir().unwrap();
         let (mut manager, mut subagent_rx) = test_manager(Some(dir.path().to_path_buf()));
@@ -1576,6 +1692,69 @@ mod tests {
             .cancel_all_and_drain(std::time::Duration::from_secs(1))
             .await;
         drop(outcomes);
+    }
+
+    #[tokio::test]
+    async fn natural_pauses_release_admission_but_pending_cleanup_blocks_takeover() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut manager, _rx) = test_manager(Some(dir.path().to_path_buf()));
+        let script = "let meta = #{ name: \"t\", description: \"d\" };\nawait_user(\"user\", \"wait\");\ncomplete(\"done\");";
+        let mut runs = Vec::new();
+        for _ in 0..WORKFLOW_MAX_ACTIVE_RUNS_PER_SESSION {
+            runs.push(
+                manager
+                    .launch(resolve_inline(script.into()).unwrap(), spec())
+                    .unwrap(),
+            );
+        }
+        let id = runs[0].0.clone();
+        for (_, outcome) in runs {
+            assert!(matches!(
+                outcome.await.unwrap(),
+                WorkflowOutcome::Paused { .. }
+            ));
+        }
+        assert!(!manager.has_live_runs());
+        let (send, recv) = oneshot::channel();
+        manager.retiring.push((id.clone(), recv));
+        let resume = || LaunchSpec {
+            resume_run_id: Some(id.clone()),
+            ..spec()
+        };
+        assert!(matches!(
+            manager.launch(resolve_inline(script.into()).unwrap(), resume()),
+            Err(LaunchError::NotResumable(_))
+        ));
+        send.send(()).unwrap();
+        let (_, outcome) = manager
+            .launch(resolve_inline(script.into()).unwrap(), resume())
+            .unwrap();
+        assert!(matches!(
+            outcome.await.unwrap(),
+            WorkflowOutcome::Completed { .. }
+        ));
+        assert!(!manager.has_live_runs());
+    }
+
+    #[tokio::test]
+    async fn dropped_watcher_interrupts_run_instead_of_leaking_capacity() {
+        let (mut manager, _rx) = test_manager(None);
+        let state = manager.tracker.lock().start_run(
+            "wf_stale".into(),
+            "test".into(),
+            "test".into(),
+            Vec::new(),
+            Some(1),
+            None,
+        );
+        let (tx, rx) = oneshot::channel();
+        manager.test_insert_active_run(state.run_id.clone(), rx);
+        drop(tx);
+        assert!(!manager.has_live_runs());
+        assert_eq!(
+            manager.tracker.lock().get(&state.run_id).unwrap().status,
+            crate::session::workflow::tracker::WorkflowRunStatus::Interrupted
+        );
     }
 
     #[tokio::test]

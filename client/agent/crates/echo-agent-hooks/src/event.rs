@@ -38,6 +38,12 @@ macro_rules! hook_events {
                 }
             }
 
+            pub(crate) fn alias_order(self, spelling: &str) -> usize {
+                match self {
+                    $(Self::$variant => [$($alias),*].iter().position(|key| *key == spelling).unwrap_or(usize::MAX),)*
+                }
+            }
+
             /// The event's dispatch traits, generated exhaustively from the table.
             pub fn traits(self) -> EventTraits {
                 use GateKind::*;

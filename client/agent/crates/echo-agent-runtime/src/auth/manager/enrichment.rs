@@ -194,8 +194,6 @@ async fn run_user_info_enrichment(manager: &AuthManager, auth: EchoAgentAuth) {
             None,
             Some(serde_json::json!({
                 "reason": "sibling_rotated",
-                "written_key_prefix": echo_agent_auth::bearer_suffix(&auth.key),
-                "disk_key_prefix": echo_agent_auth::bearer_suffix(&disk.key),
             })),
         );
         return;

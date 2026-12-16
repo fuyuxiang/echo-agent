@@ -156,8 +156,22 @@ async fn reload_skills(
 
 /// Count how many skills have paths starting with the given prefix.
 fn count_skills_from(skills: &[SkillInfo], dir: &std::path::Path) -> usize {
-    let prefix = dir.to_str().unwrap_or("");
-    skills.iter().filter(|s| s.path.starts_with(prefix)).count()
+    let root = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    skills
+        .iter()
+        .filter(|s| {
+            let path = std::path::Path::new(&s.path);
+            dunce::canonicalize(path)
+                .unwrap_or_else(|_| path.to_path_buf())
+                .starts_with(&root)
+        })
+        .count()
+}
+
+fn overlaps_skill_path(ignored: &str, added: &str, cwd: &str) -> bool {
+    let ignored = std::path::PathBuf::from(resolve_skill_path(ignored, cwd));
+    let added = std::path::Path::new(added);
+    added.starts_with(&ignored) || ignored.starts_with(added)
 }
 
 /// Resolve a skill path to an absolute path.
@@ -314,9 +328,9 @@ pub async fn handle(
 
             let p = resolved.clone();
             if let Err(e) = cli_config::update_config(|cfg| {
-                cfg.skills.ignore.retain(|i| {
-                    !(i == &p || p.starts_with(i.as_str()) || i.starts_with(p.as_str()))
-                });
+                cfg.skills
+                    .ignore
+                    .retain(|i| !overlaps_skill_path(i, &p, cwd));
                 if !cfg.skills.paths.contains(&p) {
                     cfg.skills.paths.push(p);
                 }
@@ -336,10 +350,7 @@ pub async fn handle(
             }
 
             let skills = reload_skills(cwd, plugin_registry, compat).await;
-            let added_count = skills
-                .iter()
-                .filter(|s| s.path.starts_with(&resolved))
-                .count();
+            let added_count = count_skills_from(&skills, std::path::Path::new(&resolved));
             let total = skills.len();
             let message = format!(
                 "Added path {}. {} new skill{} found ({} total).",
@@ -483,10 +494,10 @@ pub async fn handle(
             if !paths.is_empty() {
                 msg.push_str("\nCustom paths:\n");
                 for p in &paths {
-                    let count = skills
-                        .iter()
-                        .filter(|s| s.path.starts_with(p.as_str()))
-                        .count();
+                    let count = count_skills_from(
+                        &skills,
+                        std::path::Path::new(&resolve_skill_path(p, cwd)),
+                    );
                     msg.push_str(&format!(
                         "  • {}  ({} skill{})\n",
                         p,
@@ -562,6 +573,14 @@ pub async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_path_overlap_uses_components() {
+        let added = resolve_skill_path("report", "/missing");
+        assert!(!overlaps_skill_path("report-archive", &added, "/missing"));
+        assert!(overlaps_skill_path("report/nested", &added, "/missing"));
+        assert!(overlaps_skill_path("/missing", &added, "/missing"));
+    }
 
     #[test]
     fn qualified_toggle_does_not_reenable_other_sources_with_the_same_name() {

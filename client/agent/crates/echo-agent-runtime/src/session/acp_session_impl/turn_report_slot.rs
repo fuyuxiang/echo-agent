@@ -43,6 +43,8 @@ pub(crate) struct TurnReportSlot {
 struct Inner {
     state: TurnReportState,
     epoch: TurnEpoch,
+    /// Other prompt IDs consumed by this epoch (combine or interjection).
+    absorbed: std::collections::HashSet<String>,
     /// Never reset, so a claim id is unique for the life of the session.
     next_claim: u64,
 }
@@ -125,7 +127,16 @@ impl TurnReportSlot {
             debug_assert!(false, "{held}");
         }
         inner.epoch.0 += 1;
+        inner.absorbed.clear();
         inner.state = TurnReportState::Free;
+    }
+
+    pub(super) fn record_absorbed(&self, id: String) {
+        self.inner.borrow_mut().absorbed.insert(id);
+    }
+
+    pub(super) fn absorbed(&self, id: &str) -> bool {
+        self.inner.borrow().absorbed.contains(id)
     }
 
     #[cfg(test)]

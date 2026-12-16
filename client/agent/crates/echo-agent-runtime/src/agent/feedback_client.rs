@@ -531,7 +531,12 @@ impl FeedbackClient {
 
         if response.status() == reqwest::StatusCode::FORBIDDEN {
             tracing::debug!("{context} rejected (403), skipping");
-            anyhow::bail!("{context} rejected (403)");
+            return Err(anyhow::Error::new(FeedbackApiError {
+                status: response.status(),
+                context,
+                body: String::new(),
+            })
+            .context(format!("{context} rejected (403)")));
         }
 
         if !response.status().is_success() {
@@ -1121,6 +1126,10 @@ mod forbidden_tests {
         );
         let result = client.get_feedback_config().await;
         let err = result.unwrap_err();
+        assert!(
+            err.downcast_ref::<FeedbackApiError>()
+                .is_some_and(FeedbackApiError::is_forbidden)
+        );
         assert!(
             err.to_string().contains("(403)"),
             "error must mention 403, got: {err}"

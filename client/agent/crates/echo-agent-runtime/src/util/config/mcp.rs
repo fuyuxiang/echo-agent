@@ -461,10 +461,7 @@ pub(crate) fn load_mcp_preferences_from(path: &std::path::Path) -> McpPreference
     }
 }
 
-pub(crate) async fn save_mcp_preferences(prefs: &McpPreferencesFile) -> Result<()> {
-    save_mcp_preferences_to(&mcp_preferences_path(), prefs).await
-}
-
+#[cfg(test)]
 pub(crate) async fn save_mcp_preferences_to(
     path: &std::path::Path,
     prefs: &McpPreferencesFile,
@@ -499,25 +496,47 @@ pub(crate) async fn save_mcp_preferences_to(
     Ok(())
 }
 
-/// Restore a single server key after a failed setup (best-effort).
-pub(crate) async fn restore_mcp_preference_server(
-    server_name: &str,
-    previous: Option<McpServerPreferences>,
-) -> Result<()> {
-    let load = load_mcp_preferences();
+/// Only mutate the named preference. A late failed probe may roll back
+/// its own value but cannot replace a newer write by another session.
+pub(crate) fn update_mcp_preference(
+    path: &std::path::Path,
+    server: &str,
+    expected: Option<&McpServerPreferences>,
+    replacement: Option<McpServerPreferences>,
+) -> Result<Option<McpServerPreferences>> {
+    let _guard = super::persist::acquire_config_transaction_lock_at(path)?;
+    let load = load_mcp_preferences_from(path);
     if !load.is_writable() {
-        return Ok(());
+        anyhow::bail!("refusing to overwrite unreadable MCP preferences");
     }
-    let mut prefs = load.file();
-    match previous {
-        Some(entry) => {
-            prefs.servers.insert(server_name.to_string(), entry);
-        }
-        None => {
-            prefs.servers.remove(server_name);
-        }
+    let mut file = load.file();
+    if expected.is_some() && file.servers.get(server) != expected {
+        anyhow::bail!("MCP preferences changed while probing server");
     }
-    save_mcp_preferences(&prefs).await
+    let previous = match replacement {
+        Some(entry) => file.servers.insert(server.to_owned(), entry),
+        None => file.servers.remove(server),
+    };
+    super::persist::atomic_write_string(path, &serde_json::to_string_pretty(&file)?)?;
+    Ok(previous)
+}
+
+#[test]
+fn stale_preference_rollback_preserves_later_server_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mcp_preferences.json");
+    let value = |n: &str| McpServerPreferences {
+        values: Default::default(),
+        source: None,
+        updated_at: Some(n.into()),
+    };
+    update_mcp_preference(&path, "A", None, Some(value("1"))).unwrap();
+    update_mcp_preference(&path, "B", None, Some(value("2"))).unwrap();
+    update_mcp_preference(&path, "A", None, Some(value("3"))).unwrap();
+    assert!(update_mcp_preference(&path, "A", Some(&value("1")), None).is_err());
+    let current = load_mcp_preferences_from(&path).file();
+    assert_eq!(current.servers["A"], value("3"));
+    assert_eq!(current.servers["B"], value("2"));
 }
 
 /// Unresolved setup-bearing MCP config collected for `/mcps` list and auth.
@@ -644,13 +663,15 @@ pub(crate) fn collect_mcp_setup_configs(
 
 pub const MANAGED_GATEWAY_DISABLED_CONNECTORS_KEY: &str = "__managed_gateway_connectors";
 
-/// Persist `disabled_tools` for a server under `[disabled_mcp_tools]` in config.toml.
+/// Persist just the requested toggle. A session's mask may contain temporary
+/// choices and may predate edits by another session.
 ///
 /// Uses a dedicated top-level section (not `[mcp_servers]`) to avoid creating
 /// incomplete server entries that fail to deserialize for managed servers.
-pub(crate) async fn save_mcp_disabled_tools(
+pub(crate) async fn save_mcp_tool_enabled(
     server_name: &str,
-    disabled_tools: &[String],
+    tool_name: &str,
+    enabled: bool,
 ) -> Result<()> {
     let path = config_path();
     let _save_guard = super::persist::lock_config_writes().await;
@@ -676,17 +697,21 @@ pub(crate) async fn save_mcp_disabled_tools(
         .as_table_mut()
         .ok_or_else(|| anyhow::anyhow!("disabled_mcp_tools is not a table"))?;
 
-    if disabled_tools.is_empty() {
+    let tools = section
+        .entry(server_name)
+        .or_insert_with(|| TomlValue::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("disabled_mcp_tools entry is not an array"))?;
+    if enabled {
+        tools.retain(|value| value.as_str() != Some(tool_name));
+    } else if !tools.iter().any(|value| value.as_str() == Some(tool_name)) {
+        tools.push(TomlValue::String(tool_name.to_owned()));
+    }
+    if tools.is_empty() {
         section.remove(server_name);
         if section.is_empty() {
             table.remove("disabled_mcp_tools");
         }
-    } else {
-        let arr = disabled_tools
-            .iter()
-            .map(|s| TomlValue::String(s.clone()))
-            .collect();
-        section.insert(server_name.to_string(), TomlValue::Array(arr));
     }
 
     let toml_str = toml::to_string_pretty(&root)?;

@@ -356,6 +356,20 @@ pub(crate) fn git_words_are_read_only_query(words: &[String]) -> bool {
     if !SAFE_GIT_SUBCOMMANDS.contains(&words[verb_idx].as_str()) {
         return false;
     }
+    if words[verb_idx] == "branch" {
+        // A positional argument creates a ref unless explicit list mode
+        // makes it a pattern. Unknown options must use normal approval.
+        let mut list = false;
+        for word in &words[verb_idx + 1..] {
+            match word.as_str() {
+                "--list" | "-l" => list = true,
+                "--show-current" | "-a" | "--all" | "-r" | "--remotes" | "-v" | "-vv"
+                | "--verbose" | "--no-color" | "--color" | "--no-column" => {}
+                _ if list && !word.starts_with('-') => {}
+                _ => return false,
+            }
+        }
+    }
     !git_words_have_unsafe_query_option(words)
 }
 
@@ -663,6 +677,9 @@ mod tests {
     fn read_only_git_queries() {
         // Safe verbs, benign globals, ordinary flags.
         for cmd in [
+            "git branch",
+            "git branch --list feature",
+            "git -C repo branch --show-current",
             "git status",
             "git -C sub status",
             "git -C/abs/path log --oneline --graph",
@@ -678,6 +695,10 @@ mod tests {
         }
         // Non-query verbs, unmodeled/exec globals, non-bare git.
         for cmd in [
+            "git branch feature",
+            "git branch -D feature",
+            "git branch -m old new",
+            "git branch --set-upstream-to=origin/main",
             "git push --force",
             "git checkout main",
             "git",

@@ -1643,6 +1643,13 @@ pub(crate) fn binding_for(
     })
 }
 
+fn check_digest(version: &Version, expected: Option<&str>) -> Result<(), String> {
+    if expected.is_some_and(|value| value != revision_digest(version)) {
+        return Err("已绑定的流程内容发生变化，请重新验证并绑定".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn pinned_instructions(
     cwd: &Path,
     binding: &WorkflowBinding,
@@ -1651,6 +1658,7 @@ pub(crate) fn pinned_instructions(
     let library = read_library(&scope(cwd))?;
     let version = find_workflow(&library, &binding.workflow_id)?.version(binding.version)?;
     let verified = require_verified(version)?;
+    check_digest(version, binding.revision_digest.as_deref())?;
     Ok((
         version.draft.instructions.clone(),
         verified.model_id.clone(),
@@ -1768,6 +1776,13 @@ mod tests {
             false,
         )
         .unwrap();
+        let version = &saved.versions[0];
+        let digest = revision_digest(version);
+        assert!(check_digest(version, None).is_ok());
+        assert!(check_digest(version, Some(&digest)).is_ok());
+        let mut changed = version.clone();
+        changed.draft.instructions.push_str("改动");
+        assert!(check_digest(&changed, Some(&digest)).is_err());
         revised.versions[0].dismissed = true;
         assert!(revised.version(1).is_err());
         assert_eq!(

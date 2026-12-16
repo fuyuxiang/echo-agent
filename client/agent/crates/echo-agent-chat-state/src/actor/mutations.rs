@@ -98,7 +98,7 @@ impl ChatStateActor {
     /// Do NOT call from read handlers — background tasks run concurrently with
     /// tool execution and would misidentify in-flight calls as dangling.
     pub(super) fn ensure_conversation_integrity(&mut self) {
-        self.ensure_conversation_integrity_with_reason(DanglingToolCallReason::UserCancelled);
+        self.ensure_conversation_integrity_with_reason(DanglingToolCallReason::OutcomeUnknown);
     }
 
     /// Like [`Self::ensure_conversation_integrity`] but takes an explicit reason.
@@ -259,7 +259,7 @@ impl ChatStateActor {
     /// old tool results from the in-memory state, bounding long-session
     /// retained memory without waiting for the context-window threshold.
     pub(super) fn push_user_message(&mut self, item: ConversationItem) {
-        self.push_user_message_with_repair_reason(item, DanglingToolCallReason::UserCancelled);
+        self.push_user_message_with_repair_reason(item, DanglingToolCallReason::OutcomeUnknown);
     }
 
     /// Like [`Self::push_user_message`] but takes an explicit repair reason.
@@ -307,16 +307,9 @@ impl ChatStateActor {
     ///
     /// # Synthetic User items and turn-age accuracy
     ///
-    /// The shell can inject synthetic `User` items mid-turn (e.g. system
-    /// corrective warnings) without calling `increment_prompt_index`.  These
-    /// do not represent real user turns.  The backward scan here counts every
-    /// `User` item as a turn boundary, so synthetic items would normally cause
-    /// old tool results to appear older than they really are.
-    ///
-    /// This is compensated by raising the effective clearing threshold by the
-    /// number of synthetic User items (`total_user_items - prompt_index`).
-    /// The result: a tool result is never cleared before `hard_clear_age_turns`
-    /// REAL turns have elapsed, even in sessions with many synthetic messages.
+    /// Use the same user-turn boundaries as request pruning. The cumulative
+    /// prompt index survives compaction, so it cannot be subtracted from the
+    /// number of remaining User items to infer synthetic messages.
     ///
     /// # Replay / rewind correctness
     ///
@@ -333,28 +326,7 @@ impl ChatStateActor {
             return 0;
         }
 
-        // Compute how many synthetic User items exist (system reminders, etc.).
-        // Synthetic User items are NOT real user turns — they are injected by the
-        // shell mid-turn and do not increment `prompt_index`.  The naive backward
-        // scan counts every User item as a turn boundary, so synthetic items make
-        // old tool results appear older than they really are and can cause
-        // premature hard-clears.
-        //
-        // Fix: raise the effective clearing threshold by the number of synthetic
-        // User items.  This guarantees a tool result is never cleared before
-        // `hard_clear_age_turns` REAL turns have elapsed, regardless of how many
-        // synthetic messages the session contains.
-        let total_user_items = self
-            .state
-            .conversation
-            .iter()
-            .filter(|i| matches!(i, ConversationItem::User(_)))
-            .count();
-        let synthetic_count = total_user_items.saturating_sub(self.state.prompt_index);
-        let effective_threshold = self
-            .pruning_config
-            .hard_clear_age_turns
-            .saturating_add(synthetic_count);
+        let effective_threshold = self.pruning_config.hard_clear_age_turns;
 
         let before_bytes = self.conversation_content_bytes();
         let (cleared, _) = self.rewrite_history(HistoryRewrite::RetainedPrune, |conversation| {
@@ -363,7 +335,7 @@ impl ChatStateActor {
             let mut seen_first_user = false;
 
             for i in (0..conversation.len()).rev() {
-                if matches!(&conversation[i], ConversationItem::User(_)) {
+                if super::request_builder::advances_tool_result_age(&conversation[i]) {
                     if seen_first_user {
                         turn_from_end += 1;
                     }

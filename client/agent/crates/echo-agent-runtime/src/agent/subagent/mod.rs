@@ -308,6 +308,7 @@ pub(crate) struct SubagentSpawnContext {
     /// `None` when the model is not in the catalog.
     pub parent_model_agent_type: Option<String>,
     pub allowed_subagent_types: Option<Vec<String>>,
+    pub denied_subagent_types: Vec<String>,
     /// Parent's MCP server configs for resolving named references in agent mcpServers.
     ///
     /// NOTE: This is a snapshot from `SessionHandle` (populated at spawn_session_actor
@@ -643,14 +644,8 @@ async fn resolve_effective_model_config(
     }
     resolve_subagent_sampling_config(subagent_type, definition_model, ctx).await
 }
-/// Truncate an API key to a safe prefix for logging. Counts characters, not
-/// bytes: a configured key with a multi-byte character would panic a byte
-/// slice, and this only ever runs to build a log line.
-fn key_prefix(key: &Option<String>) -> String {
-    match key {
-        Some(k) => k.chars().take(8).collect(),
-        None => "<none>".to_string(),
-    }
+fn has_key(key: &Option<String>) -> bool {
+    key.as_deref().is_some_and(|key| !key.is_empty())
 }
 /// Emit a unified log entry recording which model and credentials a subagent
 /// resolved to, and how they compare to the parent's.
@@ -661,8 +656,8 @@ fn log_subagent_model_resolution(
     resolved_id: &acp::ModelId,
     parent: &echo_agent_sampler::SamplerConfig,
 ) {
-    let child_key = key_prefix(&resolved.api_key);
-    let parent_key = key_prefix(&parent.api_key);
+    let child_key = has_key(&resolved.api_key);
+    let parent_key = has_key(&parent.api_key);
     let keys_match = resolved.api_key == parent.api_key;
     echo_agent_telemetry::unified_log::debug(
         "subagent model resolved",
@@ -672,10 +667,10 @@ fn log_subagent_model_resolution(
             "priority": priority,
             "child_model": resolved_id.0.as_ref(),
             "child_base_url": &resolved.base_url,
-            "child_key_prefix": child_key,
+            "child_key_present": child_key,
             "parent_model": &parent.model,
             "parent_base_url": &parent.base_url,
-            "parent_key_prefix": parent_key,
+            "parent_key_present": parent_key,
             "keys_match": keys_match,
         })),
     );
@@ -723,7 +718,7 @@ fn parent_catalog_model_id(ctx: &SubagentSpawnContext, routing_model: &str) -> a
 ///
 /// Prefers the live state from `ChatStateHandle` (authoritative). Falls back
 /// to the baseline on `SubagentSpawnContext` if the actor is unavailable.
-/// The returned [`acp::ModelId`] is the parent session catalog id (`ctx.model_id`),
+/// The returned [`acp::ModelId`] is the live parent catalog id (or its initial binding),
 /// not the process-global default or chat-state routing slug.
 async fn read_parent_sampling_config(
     ctx: &SubagentSpawnContext,
@@ -742,7 +737,17 @@ async fn read_parent_sampling_config(
                 .unwrap_or_default();
             let inherited_base_url = cfg.base_url.clone();
             let strip_guard = ctx.would_strip_fallback_key(creds.api_key.as_deref());
-            let catalog_model_id = parent_catalog_model_id(ctx, &cfg.model);
+            let model_id = cfg
+                .model_identity
+                .as_ref()
+                .and_then(|id| id.catalog_id_for(&cfg.model, &cfg.base_url))
+                .map(|id| acp::ModelId::new(id.to_owned()))
+                .unwrap_or_else(|| ctx.model_id.clone());
+            let catalog_model_id = if model_id == ctx.model_id {
+                parent_catalog_model_id(ctx, &cfg.model)
+            } else {
+                model_id.clone()
+            };
             let supports_backend_search = ctx
                 .models_manager
                 .model_supports_backend_search(catalog_model_id.0.as_ref());
@@ -793,7 +798,6 @@ async fn read_parent_sampling_config(
                 doom_loop_recovery: ctx.sampling_config.doom_loop_recovery,
                 header_injector: ctx.sampling_config.header_injector.clone(),
             };
-            let model_id = ctx.model_id.clone();
             let global_model_id = ctx.models_manager.current_model_id();
             echo_agent_telemetry::unified_log::debug(
                 "subagent read parent config (live)",
@@ -801,7 +805,7 @@ async fn read_parent_sampling_config(
                 Some(serde_json::json!({
                     "parent_model": &inherited.model,
                     "parent_base_url": &inherited.base_url,
-                    "parent_key_prefix": key_prefix(&inherited.api_key),
+                    "parent_key_present": has_key(&inherited.api_key),
                     "session_model_id": model_id.0.as_ref(),
                     "global_model_id": global_model_id.0.as_ref(),
                     "source": "chat_state",
@@ -820,7 +824,7 @@ async fn read_parent_sampling_config(
         Some(serde_json::json!({
             "parent_model": &ctx.sampling_config.model,
             "parent_base_url": &ctx.sampling_config.base_url,
-            "parent_key_prefix": key_prefix(&ctx.sampling_config.api_key),
+            "parent_key_present": has_key(&ctx.sampling_config.api_key),
             "source": "spawn_context_baseline",
             "has_chat_state": ctx.parent_chat_state.is_some(),
         })),
@@ -913,7 +917,7 @@ fn resolve_model_override_to_config(
             "canonical_model": canonical_model_id.0.as_ref(),
             "resolved_model_raw": &config.model,
             "base_url": &config.base_url,
-            "key_prefix": key_prefix(&config.api_key),
+            "key_present": has_key(&config.api_key),
             "has_own_credentials": entry.has_own_credentials(),
             "has_session_key": has_session_key,
             "auth_type": format!("{:?}", resolved_auth_type),
@@ -1520,6 +1524,7 @@ pub(crate) struct SubagentValidationContext {
     pub plugin_registry: Option<Arc<echo_agent_core::plugins::PluginRegistry>>,
     pub subagent_toggle: HashMap<String, bool>,
     pub allowed_subagent_types: Option<Vec<String>>,
+    pub denied_subagent_types: Vec<String>,
     pub cli_agent_names: Vec<String>,
 }
 /// Synchronously validate a subagent type against discovery + toggle + allow-list.
@@ -1528,6 +1533,15 @@ pub(crate) fn validate_subagent_type(
     subagent_type: &str,
     ctx: &SubagentValidationContext,
 ) -> SubagentValidateTypeOutcome {
+    if ctx
+        .denied_subagent_types
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(subagent_type))
+    {
+        return SubagentValidateTypeOutcome::NotAllowed {
+            allowed: ctx.allowed_subagent_types.clone().unwrap_or_default(),
+        };
+    }
     let context = echo_agent_subagent_resolution::DefinitionValidationContext {
         cwd: &ctx.parent_cwd,
         plugins: ctx.plugin_registry.as_deref(),
@@ -1535,7 +1549,11 @@ pub(crate) fn validate_subagent_type(
         toggles: &ctx.subagent_toggle,
         allowed_types: ctx.allowed_subagent_types.as_deref(),
     };
-    match echo_agent_subagent_resolution::validate_agent_name(subagent_type, &context) {
+    match echo_agent_subagent_resolution::definition::validate_agent_with_denials(
+        subagent_type,
+        &context,
+        &ctx.denied_subagent_types,
+    ) {
         Ok(()) => SubagentValidateTypeOutcome::Ok,
         Err(echo_agent_subagent_resolution::ResolutionError::Unknown { available, .. }) => {
             SubagentValidateTypeOutcome::Unknown { available }
@@ -1563,6 +1581,7 @@ pub(crate) fn validate_subagent_type(
 /// identical gates.
 fn gate_subagent_type(
     subagent_type: &str,
+    definition: &echo_agent_core::config::AgentDefinition,
     ctx: &SubagentSpawnContext,
 ) -> SubagentValidateTypeOutcome {
     let cli_agents = ctx
@@ -1577,8 +1596,12 @@ fn gate_subagent_type(
         toggles: &ctx.subagent_toggle,
         allowed_types: ctx.allowed_subagent_types.as_deref(),
     };
-    match echo_agent_subagent_resolution::gate_agent_definition(subagent_type, &resolution_context)
-    {
+    match echo_agent_subagent_resolution::definition::gate_resolved_agent(
+        subagent_type,
+        Some(definition),
+        &resolution_context,
+        &ctx.denied_subagent_types,
+    ) {
         Ok(()) => SubagentValidateTypeOutcome::Ok,
         Err(echo_agent_subagent_resolution::ResolutionError::Disabled { .. }) => {
             SubagentValidateTypeOutcome::Disabled
@@ -1697,7 +1720,7 @@ pub(crate) fn describe_subagent_type(
             available: available_agent_names(ctx),
         };
     };
-    match gate_subagent_type(subagent_type, ctx) {
+    match gate_subagent_type(subagent_type, &definition, ctx) {
         SubagentValidateTypeOutcome::Disabled => return SubagentDescribeOutcome::Disabled,
         SubagentValidateTypeOutcome::NotAllowed { allowed } => {
             return SubagentDescribeOutcome::NotAllowed { allowed };

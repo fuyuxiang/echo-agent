@@ -90,6 +90,7 @@ async fn provider_401_recovery_has_fresh_mint_guard() {
         "a token minted moments ago must not be re-minted on 401 (loop guard)"
     );
 
+    assert!(provider.cached_token().is_none());
     test_backdate_provider_mint("test-401", std::time::Duration::from_secs(60));
     assert_eq!(
         provider.recover_rejected_token(&token).await.as_deref(),
@@ -641,6 +642,32 @@ async fn re_mint_hands_the_prior_token_back_to_the_command() {
         Some("seen-seen-none"),
         "the re-mint must receive the prior access token via env"
     );
+}
+
+#[tokio::test]
+async fn replacement_helper_never_receives_previous_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = counting_provider("test-no-cross-handback", dir.path());
+    let key = old.ensure_fresh_token(None).await.rotated().unwrap();
+    let new = AuthProviderRef::new(
+        old.name.clone(),
+        AuthProviderConfig {
+            command: r#"printf 'seen-%s' "${ECHO_AGENT_AUTH_PROVIDER_ACCESS_TOKEN:-none}""#
+                .to_owned(),
+            args: None,
+            token_ttl_secs: Some(3600),
+            timeout_secs: None,
+            cwd: None,
+        },
+    );
+    assert_eq!(
+        new.ensure_fresh_token(Some(&key))
+            .await
+            .rotated()
+            .as_deref(),
+        Some("seen-none")
+    );
+    assert!(old.cached_token().is_none());
 }
 
 /// A 401 whose re-mint fails invalidates the rejected token, so it is not

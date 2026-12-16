@@ -7,8 +7,9 @@ use super::replay::{
     ReplayLookupFallback, ReplayPathHint, ReplayToolCollapser, ReplayedUpdate,
     collect_unfinished_subagents, filter_delta_replay_lines, for_each_replay_update_in_file,
     line_is_available_commands_update, line_is_dropped_on_replay,
-    line_is_in_progress_tool_call_update, prepare_replay_lines, replay_would_emit,
-    resolve_replay_updates_path, stream_replay_updates_at, stream_replay_updates_at_hinted,
+    line_is_in_progress_tool_call_update, prepare_replay_lines, read_replay_segment,
+    replay_would_emit, resolve_replay_updates_path, stream_replay_updates_at,
+    stream_replay_updates_at_hinted,
 };
 use super::{
     PromptExtractEvent, ReplayEmission, SUMMARY_FILE, SessionUpdate, SessionUpdateEnvelope,
@@ -33,6 +34,114 @@ fn acp_envelope_with_meta(session_update_json: &str, meta_json: &str) -> String 
     format!(
         r#"{{"timestamp":1,"method":"session/update","params":{{"sessionId":"s","update":{session_update_json},"_meta":{meta_json}}}}}"#
     )
+}
+
+#[test]
+fn replay_retries_torn_tail_at_original_byte_offset_and_keeps_cursor() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(UPDATES_FILE);
+    let msg = r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"中文"}}"#;
+    let first = acp_envelope_with_meta(msg, r#"{"eventId":"ev-1"}"#);
+    let last = acp_envelope_with_meta(msg, r#"{"eventId":"ev-2"}"#);
+    let mut prefix = format!("{first}\n").into_bytes();
+    prefix.extend_from_slice(b"broken\xff\n");
+    for split in [7, last.find('中').unwrap() + 2] {
+        let mut bytes = prefix.clone();
+        bytes.extend_from_slice(&last.as_bytes()[..split]);
+        std::fs::write(&path, &bytes).unwrap();
+        let (full, offset) = read_replay_segment(&path, 0).unwrap();
+        assert_eq!(offset, prefix.len() as u64);
+        assert_eq!(prepare_replay_lines(&full, None).lines, [first.as_str()]);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&last.as_bytes()[split..])
+            .unwrap();
+        let (delta, end) = read_replay_segment(&path, offset).unwrap();
+        assert_eq!(filter_delta_replay_lines(&delta), [last.as_str()]);
+        assert_eq!(end, (prefix.len() + last.len()) as u64);
+        assert_eq!(
+            read_replay_segment(&path, end).unwrap(),
+            (String::new(), end)
+        );
+        for _ in 0..2 {
+            let (all, _) = read_replay_segment(&path, 0).unwrap();
+            assert_eq!(
+                filter_delta_replay_lines(&all),
+                [first.as_str(), last.as_str()]
+            );
+            let prepared = prepare_replay_lines(&all, Some("ev-2"));
+            assert!(!prepared.mark_replay && prepared.lines.is_empty());
+        }
+        let mut count = 0;
+        assert!(for_each_replay_update_in_file(&path, |_| count += 1).unwrap());
+        assert_eq!(count, 2);
+    }
+}
+
+#[test]
+fn replay_read_distinguishes_missing_and_empty_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(UPDATES_FILE);
+    assert_eq!(
+        read_replay_segment(&path, 0).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    std::fs::write(&path, []).unwrap();
+    assert_eq!(read_replay_segment(&path, 0).unwrap(), (String::new(), 0));
+}
+
+#[test]
+fn replay_and_cache_project_mcp_receipts_for_first_tool_late_and_reused_ids() {
+    use crate::sampling::ConversationItem;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(UPDATES_FILE);
+    let mut lines = Vec::new();
+    for (i, status) in ["completed", "failed"].into_iter().enumerate() {
+        let raw = json!({
+            "type":"MCP", "tool_name":"knowledge_ask", "server_name":"echoagent_organization_memory",
+            "output":{"OkayOutput":format!("model-{i}")},
+            "ui_result":{"text":"private-receipt"}, "ui_organization_account_id":"private-account"
+        });
+        for update in [
+            json!({"sessionUpdate":"user_message_chunk","_meta":{"promptIndex":i},"content":{"type":"text","text":"ask"}}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"same","title":"knowledge_ask","kind":"other","status":"pending"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"same","status":status,"rawOutput":raw}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"same","rawOutput":raw}),
+        ] {
+            lines.push(acp_envelope(&update.to_string()));
+        }
+    }
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    let replay =
+        crate::session::helpers::replay::replay_to_prompt_with_context(&path, dir.path(), 2)
+            .unwrap();
+    assert_eq!(replay.prompt_index_reached, 2);
+    assert_eq!(replay.conversation.len(), 6);
+    for (i, chunk) in replay.conversation.chunks_exact(3).enumerate() {
+        assert!(matches!(&chunk[0], ConversationItem::User(u) if u.prompt_index == Some(i)));
+        assert!(matches!(&chunk[1], ConversationItem::Assistant(a) if a.tool_calls.len() == 1));
+        assert!(
+            matches!(&chunk[2], ConversationItem::ToolResult(t) if t.content.contains(&format!("model-{i}")))
+        );
+    }
+    assert_eq!(
+        super::chat_rebuild::rebuild_chat_history(dir.path()).unwrap(),
+        6
+    );
+    let cache = std::fs::read_to_string(dir.path().join(super::CHAT_HISTORY_FILE)).unwrap();
+    assert!(!cache.contains("private-"));
+    assert!(
+        std::fs::read_to_string(path)
+            .unwrap()
+            .contains("private-receipt")
+    );
 }
 
 #[test]
@@ -71,6 +180,15 @@ fn rebuilding_chat_excludes_organization_receipts_while_ui_replay_retains_them()
         })
         .unwrap()
     );
+    let mut old_cache = vec![
+        crate::sampling::ConversationItem::tool_result("ask-1", receipt.to_string()),
+        crate::sampling::ConversationItem::tool_result("other", receipt.to_string()),
+        crate::sampling::ConversationItem::user(receipt.to_string()),
+    ];
+    super::chat_rebuild::project_cached_receipts(dir.path(), &mut old_cache).unwrap();
+    assert!(!old_cache[0].text_content().contains("presentation-only"));
+    assert!(old_cache[1].text_content().contains("presentation-only"));
+    assert!(old_cache[2].text_content().contains("presentation-only"));
     assert_eq!(replayed, Some(receipt));
 }
 

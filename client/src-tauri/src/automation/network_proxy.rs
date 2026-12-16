@@ -43,6 +43,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct BrowserNetworkProxy {
+    #[cfg(test)]
+    slots: Arc<Semaphore>,
     address: SocketAddr,
     allow_private_network: Arc<AtomicBool>,
     development: DevelopmentEndpoints,
@@ -117,6 +119,8 @@ impl BrowserNetworkProxy {
         let task_development = Arc::clone(&development);
         let task_cancellation = Arc::clone(&connection_cancellation);
         let connection_slots = Arc::new(Semaphore::new(256));
+        #[cfg(test)]
+        let slots = connection_slots.clone();
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
         let task = tokio::spawn(async move {
             loop {
@@ -135,7 +139,7 @@ impl BrowserNetworkProxy {
                 let connection_development = Arc::clone(&task_development);
                 let cancellation = task_cancellation.lock().unwrap().clone();
                 tokio::spawn(async move {
-                    let _connection_slot = connection_slot;
+                    let connection_slot = Arc::new(connection_slot);
                     let request_cancellation = cancellation.clone();
                     let service = service_fn(move |request| {
                         handle_request(
@@ -143,6 +147,7 @@ impl BrowserNetworkProxy {
                             Arc::clone(&connection_policy),
                             Arc::clone(&connection_development),
                             request_cancellation.clone(),
+                            connection_slot.clone(),
                         )
                     });
                     let connection = hyper::server::conn::http1::Builder::new()
@@ -164,6 +169,8 @@ impl BrowserNetworkProxy {
 
         Ok(Self {
             address,
+            #[cfg(test)]
+            slots,
             allow_private_network: policy,
             development,
             connection_cancellation,
@@ -260,6 +267,7 @@ async fn handle_request(
     allow_private_network: Arc<AtomicBool>,
     development: DevelopmentEndpoints,
     cancellation: CancellationToken,
+    slot: Arc<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<Response<Body>, Infallible> {
     let response = if request.method() == Method::CONNECT {
         handle_connect(
@@ -267,6 +275,7 @@ async fn handle_request(
             allow_private_network.load(Ordering::Acquire),
             &development,
             cancellation,
+            slot,
         )
         .await
     } else {
@@ -275,6 +284,7 @@ async fn handle_request(
             allow_private_network.load(Ordering::Acquire),
             &development,
             cancellation,
+            slot,
         )
         .await
     };
@@ -286,6 +296,7 @@ async fn handle_connect(
     allow_private_network: bool,
     development: &DevelopmentEndpoints,
     cancellation: CancellationToken,
+    slot: Arc<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<Response<Body>, String> {
     let authority = request
         .uri()
@@ -302,7 +313,12 @@ async fn handle_connect(
             .map_err(|error| format!("连接 {host}:{port} 失败：{error}"))?;
     let upgrade = hyper::upgrade::on(request);
     tokio::spawn(async move {
-        match upgrade.await {
+        let _slot = slot;
+        let result = tokio::select! {
+            _ = cancellation.cancelled() => return,
+            result = upgrade => result,
+        };
+        match result {
             Ok(upgraded) => {
                 let mut browser = TokioIo::new(upgraded);
                 let mut upstream = upstream;
@@ -325,6 +341,7 @@ async fn forward_http(
     allow_private_network: bool,
     development: &DevelopmentEndpoints,
     cancellation: CancellationToken,
+    slot: Arc<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<Response<Body>, String> {
     let url = Url::parse(&request.uri().to_string())
         .map_err(|error| format!("无效的代理请求地址：{error}"))?;
@@ -344,7 +361,7 @@ async fn forward_http(
     if header_has_token(request.headers(), CONNECTION, "upgrade")
         && request.headers().contains_key(UPGRADE)
     {
-        return forward_http_upgrade(request, &url, &destinations, cancellation).await;
+        return forward_http_upgrade(request, &url, &destinations, cancellation, slot).await;
     }
 
     let client = reqwest::Client::builder()
@@ -387,6 +404,7 @@ async fn forward_http_upgrade(
     url: &Url,
     destinations: &[SocketAddr],
     cancellation: CancellationToken,
+    slot: Arc<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<Response<Body>, String> {
     let upstream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(destinations))
         .await
@@ -428,6 +446,7 @@ async fn forward_http_upgrade(
     if upstream_response.status() == StatusCode::SWITCHING_PROTOCOLS {
         let upstream_upgrade = hyper::upgrade::on(&mut upstream_response);
         tokio::spawn(async move {
+            let _slot = slot;
             let tunnel = async {
                 let (browser, upstream) = tokio::try_join!(browser_upgrade, upstream_upgrade)
                     .map_err(|error| format!("WebSocket 升级失败：{error}"))?;
@@ -754,6 +773,7 @@ mod tests {
         let denied_read = denied.read(&mut denied_response).await.unwrap();
         assert!(String::from_utf8_lossy(&denied_response[..denied_read]).contains("403 Forbidden"));
 
+        drop(denied);
         proxy.set_allow_private_network(true);
         let mut client = TcpStream::connect(proxy.address()).await.unwrap();
         client
@@ -776,10 +796,20 @@ mod tests {
             }
         }
         assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 101"));
+        tokio::task::yield_now().await;
+        assert!(proxy.slots.available_permits() < 256);
         client.write_all(b"ping").await.unwrap();
         let mut reply = [0_u8; 4];
         client.read_exact(&mut reply).await.unwrap();
         assert_eq!(&reply, b"pong");
+        drop(client);
         server.await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while proxy.slots.available_permits() != 256 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 }

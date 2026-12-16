@@ -38,6 +38,53 @@ use echo_agent_auth::bearer_suffix;
 
 pub use echo_agent_sampling_types::{ApiBackend, ModelIdentity};
 
+// eventsource-stream 0.2.3 slices a BOM at byte 1. Resolve only the initial
+// three bytes here, even across empty chunks, and pass the body through.
+fn sse_bytes<B: AsRef<[u8]> + From<Vec<u8>>, E: Into<Box<dyn std::error::Error + Send + Sync>>>(
+    input: impl futures_util::Stream<Item = std::result::Result<B, E>>,
+) -> impl futures_util::Stream<Item = std::io::Result<B>> {
+    async_stream::try_stream! {
+        const BOM: &[u8] = b"\xef\xbb\xbf";
+        futures_util::pin_mut!(input);
+        let mut prefix = Vec::with_capacity(3);
+        let mut stripped = false;
+        let mut resolved = false;
+        while let Some(chunk) = input.next().await {
+            let chunk = chunk.map_err(std::io::Error::other)?;
+            let bytes = chunk.as_ref();
+            if resolved {
+                yield chunk;
+                continue;
+            }
+            let mut offset = 0;
+            while offset < bytes.len() {
+                if bytes[offset] != BOM[prefix.len()] {
+                    resolved = true;
+                    break;
+                }
+                prefix.push(bytes[offset]);
+                offset += 1;
+                if prefix.len() == BOM.len() {
+                    if stripped {
+                        Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Repeated UTF-8 BOM in SSE stream"))?;
+                    }
+                    stripped = true;
+                    prefix.clear();
+                }
+            }
+            if resolved {
+                if offset == 0 && prefix.is_empty() {
+                    yield chunk;
+                } else {
+                    prefix.extend_from_slice(&bytes[offset..]);
+                    yield B::from(std::mem::take(&mut prefix));
+                }
+            }
+        }
+        if !prefix.is_empty() { yield B::from(prefix); }
+    }
+}
+
 /// Process-level fallback for the `x-echo-agent-client-identifier` header.
 const DEFAULT_CLIENT_IDENTIFIER: &str = "echo-agent-shell";
 
@@ -1278,23 +1325,7 @@ impl SamplingClient {
             });
         }
 
-        // Strip UTF-8 BOM if present: eventsource-stream 0.2.3 incorrectly slices BOM at byte 1 instead of 3.
-        const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
-        let mut is_first = true;
-        let byte_stream = response.bytes_stream().map(move |result| {
-            result.map(|bytes| {
-                if is_first {
-                    is_first = false;
-                    if bytes.starts_with(UTF8_BOM) {
-                        return bytes.slice(UTF8_BOM.len()..);
-                    }
-                }
-                bytes
-            })
-        });
-
-        // Turn raw bytes into SSE events
-        let event_stream = byte_stream.eventsource();
+        let event_stream = sse_bytes(response.bytes_stream()).eventsource();
 
         let chunks = async_stream::try_stream! {
             futures_util::pin_mut!(event_stream);
@@ -1307,7 +1338,7 @@ impl SamplingClient {
                     Err(EventStreamError::Transport(_)) if choices.finish_reason.is_some() => return,
                     Err(EventStreamError::Transport(error)) => Err(SamplingError::ChatStreamInterrupted {
                         detail: error.to_string(),
-                        retryable: true,
+                        retryable: error.kind() != std::io::ErrorKind::InvalidData,
                     })?,
                     Err(_) => Err(SamplingError::ChatStreamInterrupted {
                         detail: "Malformed Chat Completions SSE frame".into(),
@@ -1662,23 +1693,7 @@ impl SamplingClient {
 
         let model_metadata = extract_model_metadata(response.headers());
 
-        // Strip UTF-8 BOM if present
-        const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
-        let mut is_first = true;
-        let byte_stream = response.bytes_stream().map(move |result| {
-            result.map(|bytes| {
-                if is_first {
-                    is_first = false;
-                    if bytes.starts_with(UTF8_BOM) {
-                        return bytes.slice(UTF8_BOM.len()..);
-                    }
-                }
-                bytes
-            })
-        });
-
-        // Turn raw bytes into SSE events
-        let event_stream = byte_stream.eventsource();
+        let event_stream = sse_bytes(response.bytes_stream()).eventsource();
 
         let doom_loop_for_stream = doom_loop.clone();
 
@@ -1976,23 +1991,7 @@ impl SamplingClient {
 
         let model_metadata = extract_model_metadata(response.headers());
 
-        // Strip UTF-8 BOM if present
-        const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
-        let mut is_first = true;
-        let byte_stream = response.bytes_stream().map(move |result| {
-            result.map(|bytes| {
-                if is_first {
-                    is_first = false;
-                    if bytes.starts_with(UTF8_BOM) {
-                        return bytes.slice(UTF8_BOM.len()..);
-                    }
-                }
-                bytes
-            })
-        });
-
-        // Turn raw bytes into SSE events
-        let event_stream = byte_stream.eventsource();
+        let event_stream = sse_bytes(response.bytes_stream()).eventsource();
 
         // Map SSE events into MessageStreamEvent.
         // Uses `scan` so transport errors terminate the stream after the first
@@ -2036,7 +2035,7 @@ impl SamplingClient {
                     Err(error) => {
                         *had_transport_error = true;
                         Some(Err(SamplingError::ChatStreamInterrupted {
-                            retryable: matches!(&error, EventStreamError::Transport(_)),
+                            retryable: matches!(&error, EventStreamError::Transport(e) if e.kind() != std::io::ErrorKind::InvalidData),
                             detail: format!("Messages API stream interrupted: {error}"),
                         }))
                     }
@@ -2349,6 +2348,47 @@ mod tests {
     use indexmap::IndexMap;
     use tokio::net::TcpListener;
     use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn sse_prefix_is_independent_of_chunk_boundaries() {
+        use futures_util::stream;
+        let decode = |chunks: Vec<Vec<u8>>| {
+            sse_bytes(stream::iter(
+                chunks.into_iter().map(Ok::<_, std::io::Error>),
+            ))
+        };
+        let wire = "\u{feff}data: 中文\n\n".as_bytes();
+        for split in 0..=wire.len() {
+            let results = decode(vec![
+                vec![],
+                wire[..split].to_vec(),
+                vec![],
+                wire[split..].to_vec(),
+            ])
+            .eventsource()
+            .collect::<Vec<_>>()
+            .await;
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].as_ref().unwrap().data, "中文");
+        }
+        for bytes in [
+            vec![0xef, 0xbb],
+            "中文".as_bytes().to_vec(),
+            "Ａ".as_bytes().to_vec(),
+        ] {
+            let result = decode(bytes.iter().map(|b| vec![*b]).collect())
+                .collect::<Vec<_>>()
+                .await;
+            assert_eq!(
+                result.into_iter().flatten().flatten().collect::<Vec<_>>(),
+                bytes
+            );
+        }
+        let bad = decode(vec![wire[..3].to_vec(), wire.to_vec()])
+            .collect::<Vec<_>>()
+            .await;
+        assert!(bad[0].is_err());
+    }
 
     #[test]
     fn splice_extra_tool_entries_extends_existing_tools_array() {

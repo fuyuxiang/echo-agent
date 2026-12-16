@@ -82,16 +82,43 @@ pub fn build_messages_request(req: &ConversationRequest) -> crate::messages::Mes
     let mut pending_assistant: Vec<ContentBlock> = Vec::new();
     let mut pending_tool_results: Vec<ContentBlock> = Vec::new();
 
-    let sanitize_tool_call_id = |id: &str| -> String {
-        id.chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '_' || c == '-' {
-                    c
+    // Reserve valid wire IDs before assigning aliases, including IDs seen only
+    // on results. Never rename an existing "demo_1" while normalizing "demo.1".
+    let valid = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    let mut used = std::collections::HashSet::new();
+    let mut aliases = std::collections::HashMap::new();
+    for item in &req.items {
+        match item {
+            ConversationItem::Assistant(a) => {
+                used.extend(a.tool_calls.iter().map(|tc| tc.id.to_string()))
+            }
+            ConversationItem::ToolResult(t) => {
+                used.insert(t.tool_call_id.to_string());
+            }
+            _ => {}
+        }
+    }
+    let mut sanitize_tool_call_id = |id: &str| -> String {
+        if !id.is_empty() && id.chars().all(valid) {
+            return id.to_owned();
+        }
+        aliases
+            .entry(id.to_owned())
+            .or_insert_with(|| {
+                let base = if id.is_empty() {
+                    "call".to_owned()
                 } else {
-                    '_'
+                    id.chars().map(|c| if valid(c) { c } else { '_' }).collect()
+                };
+                let mut candidate = base.clone();
+                let mut suffix = 0;
+                while !used.insert(candidate.clone()) {
+                    suffix += 1;
+                    candidate = format!("{base}_{suffix}");
                 }
+                candidate
             })
-            .collect()
+            .clone()
     };
 
     let content_parts_to_anthropic_blocks = |parts: &[ContentPart]| -> Vec<ContentBlock> {
@@ -287,26 +314,29 @@ pub fn build_messages_request(req: &ConversationRequest) -> crate::messages::Mes
         Some(SystemParam::Blocks(system_blocks))
     };
 
-    let tools: Option<Vec<ToolParam>> = if req.tools.is_empty() {
-        None
-    } else {
-        Some(
-            req.tools
-                .iter()
-                .map(|t| ToolParam {
-                    name: t.name.clone(),
-                    description: t.description.clone(),
-                    input_schema: t.parameters.clone(),
-                })
-                .collect(),
-        )
-    };
+    let tools: Option<Vec<ToolParam>> =
+        if req.tools.is_empty() || matches!(req.tool_choice, Some(ConversationToolChoice::None)) {
+            None
+        } else {
+            Some(
+                req.tools
+                    .iter()
+                    .map(|t| ToolParam {
+                        name: t.name.clone(),
+                        description: t.description.clone(),
+                        input_schema: t.parameters.clone(),
+                    })
+                    .collect(),
+            )
+        };
 
-    let tool_choice: Option<ToolChoiceParam> = req.tool_choice.as_ref().map(|tc| match tc {
-        ConversationToolChoice::Auto => ToolChoiceParam::Auto,
-        ConversationToolChoice::Required => ToolChoiceParam::Any,
-        ConversationToolChoice::Function(name) => ToolChoiceParam::Tool { name: name.clone() },
-        ConversationToolChoice::None => ToolChoiceParam::Auto, // default
+    let tool_choice: Option<ToolChoiceParam> = req.tool_choice.as_ref().and_then(|tc| {
+        Some(match tc {
+            ConversationToolChoice::Auto => ToolChoiceParam::Auto,
+            ConversationToolChoice::Required => ToolChoiceParam::Any,
+            ConversationToolChoice::Function(name) => ToolChoiceParam::Tool { name: name.clone() },
+            ConversationToolChoice::None => return None,
+        })
     });
 
     let effort = req

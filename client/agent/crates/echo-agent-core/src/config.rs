@@ -1313,6 +1313,17 @@ pub(crate) fn tool_id_matches(list: &[String], id: &str) -> bool {
     list.iter().any(|e| tool_id_eq(e, id))
 }
 impl AgentDefinition {
+    /// Keep typed exclusions independent of the dynamic (None) allow-list.
+    pub fn denied_subagent_types(&self) -> Vec<String> {
+        self.disallowed_tools
+            .iter()
+            .filter_map(|d| AGENT_TASK_CLASSIFIER_RE.captures(d)?.get(1))
+            .flat_map(|m| m.as_str().split(','))
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+
     /// Parse an agent definition from a Markdown file with YAML frontmatter.
     ///
     /// File format:
@@ -1948,7 +1959,10 @@ mod tests {
     /// until classified.
     fn expected_strict_harness(name: BuiltinAgentName) -> bool {
         match name {
-            BuiltinAgentName::Codex | BuiltinAgentName::EchoAgentBuildOrchestrator => true,
+            BuiltinAgentName::Codex
+            | BuiltinAgentName::EchoAgentBuildOrchestrator
+            | BuiltinAgentName::BrowserUse
+            | BuiltinAgentName::ComputerUse => true,
             BuiltinAgentName::EchoAgentBuild
             | BuiltinAgentName::EchoAgentBuildConcise
             | BuiltinAgentName::EchoAgentBuildPlan
@@ -1957,9 +1971,7 @@ mod tests {
             | BuiltinAgentName::GeneralPurpose
             | BuiltinAgentName::Explore
             | BuiltinAgentName::Plan
-            | BuiltinAgentName::Opencode
-            | BuiltinAgentName::BrowserUse
-            | BuiltinAgentName::ComputerUse => true,
+            | BuiltinAgentName::Opencode => false,
         }
     }
     /// Invariant: structural `is_strict_harness()` must match the
@@ -1980,7 +1992,12 @@ mod tests {
     }
     #[test]
     fn is_strict_harness_agent_type_classifies_by_name() {
-        for strict in ["codex", "echo-agent-build-orchestrator"] {
+        for strict in [
+            "codex",
+            "echo-agent-build-orchestrator",
+            "browser-use",
+            "computer-use",
+        ] {
             assert!(
                 is_strict_harness_agent_type(strict),
                 "{strict} should be strict"
@@ -1992,7 +2009,6 @@ mod tests {
             "echo-agent-build-concise",
             "echo-agent-build-ask-user",
             "opencode",
-            "browser-use",
             "custom-user-agent",
             "",
             "echo-agent-build-totally-made-up",

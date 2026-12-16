@@ -82,6 +82,13 @@ impl SuppressionTracker {
             return RateLimitOutcome::Suppressed;
         }
 
+        if self
+            .last_suppression
+            .is_some_and(|last| last.elapsed() > Duration::from_millis(RATE_LIMIT_REFILL_MS * 3))
+        {
+            self.suppression_start = None;
+        }
+
         if token_available {
             let catch_up = if self.suppressed_count > 0 {
                 let kill_name = if self.kill_tool_name.is_empty() {
@@ -97,13 +104,6 @@ impl SuppressionTracker {
                 );
                 self.suppressed_count = 0;
 
-                // Reset suppression start if the burst has subsided
-                // (> 3x refill interval since last suppression).
-                if let Some(last) = self.last_suppression
-                    && last.elapsed() > Duration::from_millis(RATE_LIMIT_REFILL_MS * 3)
-                {
-                    self.suppression_start = None;
-                }
                 Some(notice)
             } else {
                 None
@@ -205,6 +205,17 @@ mod tests {
         assert!(bucket.try_consume());
         assert!(bucket.try_consume());
         assert!(!bucket.try_consume());
+    }
+
+    #[test]
+    fn separate_bursts_do_not_trigger_auto_kill() {
+        let mut tracker = SuppressionTracker::new();
+        tracker.suppression_start = Some(Instant::now() - Duration::from_secs(35));
+        tracker.last_suppression = Some(Instant::now() - Duration::from_secs(10));
+        assert!(matches!(
+            tracker.process(false, "test"),
+            RateLimitOutcome::Suppressed
+        ));
     }
 
     #[test]

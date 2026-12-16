@@ -369,21 +369,33 @@ impl SkillManager {
             .iter()
             .map(|skill| (canonical_path(&skill.path), skill.enabled))
             .collect();
-        let availability_changed = self.catalog_availability != availability;
-        for skill in &mut self.discovered_skills {
-            if let Some(enabled) = availability.get(&canonical_path(&skill.path)) {
-                skill.enabled = *enabled;
+        let latest: HashMap<_, _> = new_skills
+            .iter()
+            .map(|s| (canonical_path(&s.path), s))
+            .collect();
+        let mut changed = self.catalog_availability != availability;
+        for old in &self.startup_skills {
+            if let Some(new) = latest.get(&canonical_path(&old.path)) {
+                self.conditional.reset_changed_gate(old, new);
             }
         }
+        self.discovered_skills.retain_mut(|skill| {
+            let path = canonical_path(&skill.path);
+            let Some(&replacement) = latest.get(&path) else {
+                return true;
+            };
+            self.conditional.reset_changed_gate(skill, replacement);
+            changed |= *skill != *replacement;
+            if self.conditional.is_pending(replacement) {
+                self.discovered_canonical_paths.remove(&path);
+                return false;
+            }
+            *skill = replacement.clone();
+            true
+        });
         self.catalog_availability = availability;
         let unconditional = self.conditional.take_unconditional(new_skills);
-        let old_paths: HashSet<_> = self
-            .startup_skills
-            .iter()
-            .map(|skill| &skill.path)
-            .collect();
-        let new_paths: HashSet<_> = unconditional.iter().map(|skill| &skill.path).collect();
-        let changed = availability_changed || old_paths != new_paths;
+        changed |= self.startup_skills != unconditional;
         self.startup_skills = unconditional;
         if changed {
             self.pending = Some(PendingKind::BaselineChange);
@@ -1109,6 +1121,29 @@ mod tests {
             tracker.take_pending_reconciliation().is_none(),
             "same paths must not produce a duplicate system-reminder"
         );
+    }
+
+    #[test]
+    fn baseline_refresh_updates_discovered_metadata_and_rearms_changed_gate() {
+        let mut tracker = SkillManager::default();
+        let path = "/skills/change/SKILL.md";
+        tracker.add_discovered(vec![make_skill("before", path)]);
+        tracker.take_pending().unwrap();
+        let mut after = make_skill("after", path);
+        tracker.update_startup_baseline(vec![after.clone()]);
+        assert_eq!(tracker.take_pending().unwrap().0[0].name, "after");
+        after.description = "new description".into();
+        tracker.update_startup_baseline(vec![after.clone()]);
+        assert_eq!(
+            tracker.take_pending().unwrap().0[0].description,
+            "new description"
+        );
+        tracker.update_startup_baseline(vec![after.clone()]);
+        assert!(tracker.take_pending().is_none());
+        after.paths = Some(vec!["src/**".into()]);
+        tracker.update_startup_baseline(vec![after]);
+        assert!(tracker.take_pending().unwrap().0.is_empty());
+        assert!(tracker.slash_skills().is_empty());
     }
 
     #[test]

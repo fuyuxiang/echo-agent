@@ -261,6 +261,7 @@ pub(crate) async fn run_goal_summarizer(
     // Inherit path (default override never retries): only `primary` is read, so
     // `fallback` stays empty — no needless clone of the rendered prompt.
     let prompt = RoleRenderedPrompt {
+        retry_selected: None,
         primary: prompt_text,
         fallback: String::new(),
     };
@@ -651,6 +652,7 @@ mod tests {
                 .spawn_summarizer(
                     "sum-id",
                     RoleRenderedPrompt {
+                        retry_selected: None,
                         primary: "prompt".into(),
                         fallback: "prompt".into(),
                     },

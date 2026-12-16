@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn no_replay_tokens_respect_utf8_boundaries_current_meta_and_rewinds() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("updates.jsonl");
+    let tokens = || MvpAgent::extract_initial_tokens_from_updates(&Some(file.clone()));
+    let latest = r#"{"params":{"_meta":{"totalTokens":12345},"meta":{"totalTokens":1}}}"#;
+    for pad in 0..3 {
+        let data = format!("{}{}\n{latest}\n", "中".repeat(30000), " ".repeat(pad));
+        let mut bytes = data.into_bytes();
+        bytes.push(0xff);
+        std::fs::write(&file, bytes).unwrap();
+        assert_eq!(tokens(), 12345);
+    }
+    std::fs::write(&file, r#"{"params":{"meta":{"totalTokens":2}}}"#).unwrap();
+    assert_eq!(tokens(), 2);
+    let rewind = r#"{"method":"_echo.agent/session/update","params":{"sessionId":"s","update":{"sessionUpdate":"rewind_marker","target_prompt_index":0}}}"#;
+    std::fs::write(&file, format!("{latest}\n{rewind}\n")).unwrap();
+    assert_eq!(tokens(), 0);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn targeted_permission_update_rejects_a_missing_resident_session() {
     use acp::Agent as _;
@@ -1231,7 +1251,7 @@ fn file_toolset_override_invalid_config_returns_error() {
 }
 /// Helper: creates a real SessionHandle with the given model, yolo, and client id.
 /// Requires a tokio runtime for SessionSignalsHandle::new().
-fn make_test_handle(
+pub(crate) fn make_test_handle(
     model: &str,
     yolo: bool,
     client_id: Option<&str>,
@@ -1301,6 +1321,7 @@ fn make_test_handle(
         managed_mcp_proxy_base_url: String::new(),
         session_default_agent_profile: None,
         allowed_subagent_types: None,
+        denied_subagent_types: Vec::new(),
         hook_registry: None,
         workspace_ops: echo_agent_workspace::WorkspaceOps::for_test(),
         terminal_backend: None,
@@ -2232,6 +2253,23 @@ fn build_minimal_agent_for_tests() -> MvpAgent {
     let cfg = AgentConfig::default();
     MvpAgent::new(gateway, &cfg, auth_manager, None).expect("valid test config")
 }
+#[tokio::test(flavor = "current_thread")]
+async fn unloaded_session_mode_returns_without_waiting_for_an_unsent_reply() {
+    let agent = build_minimal_agent_for_tests();
+    let request = acp::SetSessionModeRequest::new(
+        acp::SessionId::new("no-such-session"),
+        acp::SessionModeId::new("plan"),
+    );
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        acp::Agent::set_session_mode(&agent, request),
+    )
+    .await
+    .expect("request hung")
+    .expect_err("no session");
+    assert_eq!(error.code, acp::Error::internal_error().code);
+}
+
 fn session_usage_request(session_id: &str) -> acp::ExtRequest {
     acp::ExtRequest::new(
         "echo.agent/session/usage",
@@ -4406,6 +4444,37 @@ fn ext_method_rewind_uses_local_dispatch_without_bridge() {
         assert_eq!(err.code, acp::Error::resource_not_found(None).code);
     });
 }
+#[test]
+fn desktop_cancel_passes_both_names_and_preserves_the_stale_receipt() {
+    use crate::session::SessionCommand;
+    use acp::Agent as _;
+    run_local_for_bridge_test(|| async {
+        let agent = build_minimal_agent_for_tests();
+        let sid = acp::SessionId::new("sess-cancel-pair");
+        let (handle, _tx, mut cmd_rx) = make_live_session_handle(&sid, None);
+        agent.insert_resident(&sid, handle);
+        let driver = tokio::task::spawn_local(async move {
+            let Some(SessionCommand::Cancel(options)) = cmd_rx.recv().await else {
+                panic!("missing named cancel");
+            };
+            assert_eq!(options.expected_prompt_id.as_deref(), Some("B"));
+            assert_eq!(options.previous_prompt_id.as_deref(), Some("A"));
+            assert!(options.withdraw_queued);
+            options.acknowledged.unwrap().notify_processed(true);
+        });
+        let mut meta = acp::Meta::new();
+        meta.insert("promptId".into(), "B".into());
+        meta.insert("previousPromptId".into(), "A".into());
+        meta.insert("reportStalePrompt".into(), true.into());
+        let error = agent
+            .cancel(acp::CancelNotification::new(sid).meta(Some(meta)))
+            .await
+            .unwrap_err();
+        driver.await.unwrap();
+        assert_eq!(error.data.unwrap()["kind"], "stale_prompt_cancel");
+    });
+}
+
 #[test]
 fn cancel_does_not_forward_to_bridge_in_local_mode() {
     use crate::session::SessionCommand;
@@ -7436,4 +7505,217 @@ fn strict_model_harness_keeps_primary_expert_instructions_and_capability_restric
             std::env::set_var("ECHO_AGENT_AGENT", previous);
         }
     }
+}
+
+#[test]
+#[serial_test::serial]
+fn strict_model_harness_preserves_expert_strict_tools() {
+    let cwd = tempfile::tempdir().unwrap();
+    let mut profile = echo_agent_core::AgentDefinition::default_echo_agent_build();
+    profile.strict_tools = true;
+    profile.tools = vec!["Read".into(), "UnavailablePlugin".into()];
+    let resolved = MvpAgent::resolve_agent_definition(
+        cwd.path(),
+        None,
+        &config::AgentSelectionConfig::default(),
+        Some(profile),
+        Some("codex"),
+    );
+    assert!(resolved.strict_tools);
+    assert_eq!(resolved.tools, ["Read", "UnavailablePlugin"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn subagent_validation_and_spawn_use_the_resident_registry_even_after_removal() {
+    use echo_agent_core::plugins::{PluginRegistry, SharedPluginRegistryHandle};
+    let mut agent = build_minimal_agent_for_tests();
+    agent.plugin_registry_handle =
+        SharedPluginRegistryHandle::new(Some(PluginRegistry::empty()), vec![]);
+    let sid = acp::SessionId::new("resident-plugins");
+    let (handle, _tx, _rx) = make_live_session_handle(&sid, None);
+    let slot = handle.tool_context.session_plugins.clone();
+    agent.insert_resident(&sid, handle);
+    let local = std::sync::Arc::new(PluginRegistry::empty());
+    for registry in [Some(local.clone()), None] {
+        slot.store(Some(std::sync::Arc::new(
+            crate::tools::tool_context::SessionPlugins {
+                registry: registry.clone(),
+                reloaded_servers: Some(vec![]),
+            },
+        )));
+        let validation = agent.build_subagent_validation_context(sid.0.as_ref());
+        let spawn = agent.build_subagent_spawn_context(sid.0.as_ref());
+        for actual in [validation.plugin_registry, spawn.plugin_registry] {
+            match (&registry, actual) {
+                (Some(expected), Some(found)) => assert!(std::sync::Arc::ptr_eq(expected, &found)),
+                (None, None) => {}
+                _ => panic!("unexpected launch registry fallback"),
+            }
+        }
+    }
+}
+
+fn phase5_ext(method: &'static str, params: serde_json::Value) -> acp::ExtRequest {
+    acp::ExtRequest::new(
+        method,
+        serde_json::value::to_raw_value(&params).unwrap().into(),
+    )
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phase5_mode_and_compaction_after_unload_do_not_wait_or_reach_old_actor() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let agent = build_minimal_agent_for_tests();
+        let sid = acp::SessionId::new("phase5-mode");
+        let (handle, _tx, mut rx) = make_live_session_handle(&sid, None);
+        agent.insert_resident(&sid, handle);
+        for name in ["plan", "ask"] {
+            let set = acp::SetSessionModeRequest::new(sid.clone(), acp::SessionModeId::new(name));
+            let (result, ()) = tokio::join!(acp::Agent::set_session_mode(&agent, set), async {
+                let Some(TestSessionCommand::SessionMode {
+                    session_mode,
+                    responds_to,
+                }) = rx.recv().await
+                else {
+                    panic!("expected a mode request");
+                };
+                assert_eq!(session_mode.0.as_ref(), name);
+                responds_to.send(Ok(())).unwrap();
+            });
+            result.unwrap();
+        }
+        agent.remove_session(&sid);
+        for dead in [false, true] {
+            if dead {
+                let (handle, _, closed) = make_live_session_handle(&sid, None);
+                drop(closed);
+                agent.insert_resident(&sid, handle);
+            }
+            let set = acp::SetSessionModeRequest::new(sid.clone(), acp::SessionModeId::new("plan"));
+            let mode = acp::Agent::set_session_mode(&agent, set).await.unwrap_err();
+            let compact = phase5_ext(
+                "echo.agent/compact_conversation",
+                serde_json::json!({"sessionId":sid}),
+            );
+            let err = acp::Agent::ext_method(&agent, compact).await.unwrap_err();
+            assert_eq!(mode.code, acp::Error::internal_error().code);
+            assert_eq!(err.code, acp::Error::internal_error().code);
+            assert!(rx.try_recv().is_err(), "no new message to a removed actor");
+        }
+    })
+    .await
+    .expect("a missing actor must release its receiver immediately");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phase5_cancel_acp_extension_scopes_the_coordinator_command_and_preserves_legacy() {
+    use echo_agent_tools::implementations::echo_agent_build::task::types::{
+        SubagentCancelOutcome, SubagentCancelTarget, SubagentEvent,
+    };
+    let mut agent = build_minimal_agent_for_tests();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    agent.subagent_event_tx = tx;
+    for parent in [Some("other"), Some("owner"), None] {
+        let mut payload = serde_json::json!({"subagentId":"child"});
+        if let Some(parent) = parent {
+            payload["parentSessionId"] = parent.into();
+        }
+        let ext = phase5_ext("echo.agent/subagent/cancel", payload);
+        let response = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let (response, ()) = tokio::join!(acp::Agent::ext_method(&agent, ext), async {
+                let Some(SubagentEvent::Cancel(request)) = rx.recv().await else {
+                    panic!("expected a scoped cancel");
+                };
+                assert_eq!(request.parent_session_id.as_deref(), parent);
+                assert!(
+                    matches!(request.target, SubagentCancelTarget::SubagentId(id) if id == "child")
+                );
+                let outcome = match request.parent_session_id.as_deref() {
+                    Some("other") => SubagentCancelOutcome::NotFound,
+                    _ => SubagentCancelOutcome::Cancelled,
+                };
+                request.respond_to.send(outcome).unwrap();
+            });
+            response.unwrap()
+        })
+        .await
+        .expect("one coordinator round-trip");
+        let wire: serde_json::Value = serde_json::from_str(response.0.get()).unwrap();
+        let denied = parent == Some("other");
+        assert_eq!(wire["result"]["cancelled"], !denied);
+        assert_eq!(
+            wire["result"]["outcome"]["kind"],
+            if denied { "not_found" } else { "cancelled" }
+        );
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phase5_prompt_history_extension_rejects_missing_cwd_and_accepts_empty_workspace() {
+    let agent = build_minimal_agent_for_tests();
+    let dir = tempfile::tempdir().unwrap();
+    let call = |params| phase5_ext("echo.agent/prompt_history", params);
+    let missing = acp::Agent::ext_method(&agent, call(serde_json::json!({"limit":1})))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, acp::Error::invalid_params().code);
+    let response = acp::Agent::ext_method(
+        &agent,
+        call(serde_json::json!({"cwd":dir.path(),"limit":1})),
+    )
+    .await
+    .unwrap();
+    let wire: serde_json::Value = serde_json::from_str(response.0.get()).unwrap();
+    assert_eq!(wire["prompts"], serde_json::json!([]));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phase5_acp_model_switch_uses_catalog_threshold_on_shared_route() {
+    use crate::agent::config::{EndpointsConfig, ModelEntry};
+    let agent = build_minimal_agent_for_tests();
+    for (id, threshold) in [("first", 77), ("second", 54)] {
+        let mut entry = ModelEntry::fallback("shared", &EndpointsConfig::default());
+        entry.info.user_selectable = true;
+        entry.info.auto_compact_threshold_percent = Some(threshold);
+        agent.models_manager.insert_test_entry(id, entry);
+    }
+    let sid = acp::SessionId::new("phase5-shared");
+    let (mut handle, _tx, mut rx) = make_live_session_handle(&sid, None);
+    handle.model_id = acp::ModelId::new("first");
+    agent.insert_resident(&sid, handle);
+    let target = acp::ModelId::new("second");
+    let request = acp::SetSessionModelRequest::new(sid.clone(), target.clone());
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let (result, ()) = tokio::join!(acp::Agent::set_session_model(&agent, request), async {
+            let Some(TestSessionCommand::GetActiveAgent { responds_to }) = rx.recv().await else {
+                panic!("expected active agent query");
+            };
+            responds_to.send(None).unwrap();
+            let Some(TestSessionCommand::SetSessionModel {
+                model_id,
+                sampling_config,
+                auto_compact_threshold_percent,
+                responds_to,
+                ..
+            }) = rx.recv().await
+            else {
+                panic!("expected switch command");
+            };
+            assert_eq!(model_id, target);
+            assert_eq!(sampling_config.model, "shared");
+            let expected = crate::util::config::resolve_auto_compact_threshold_percent_from_tiers(
+                None,
+                None,
+                Some(54),
+                None,
+            );
+            assert_eq!(auto_compact_threshold_percent, expected);
+            responds_to.send(Ok(model_id)).unwrap();
+        });
+        result.unwrap();
+    })
+    .await
+    .expect("model switch did not settle");
+    assert_eq!(agent.resident_handle(&sid).unwrap().model_id, target);
 }

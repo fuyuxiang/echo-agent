@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 /// same-toolset case), for direct `spawn_classifier` test calls.
 fn role_prompt(p: &str) -> RoleRenderedPrompt {
     RoleRenderedPrompt {
+        retry_selected: None,
         primary: p.to_string(),
         fallback: p.to_string(),
     }
@@ -2103,11 +2104,14 @@ async fn verification_stage_n1_not_refuted_returns_achieved() {
     let prompts = observed.prompts.lock().unwrap();
     let p = &prompts[0];
     assert!(
-        p.contains(&format_verdict_path(&vid, 1, 0)),
+        parse_verdict_path_from_prompt(p).is_some_and(|path| {
+            path.ends_with(&format!("goal-verdict-{vid}-1-0.json"))
+                && path != format_verdict_path(&vid, 1, 0)
+        }),
         "VERDICT_FILE missing in prompt"
     );
     assert!(
-        p.contains(&format_verifier_details_path(&vid, 1, 0)),
+        p.contains(&format!("goal-classifier-{vid}-1-skeptic-0.md")),
         "DETAILS_FILE missing in prompt",
     );
     assert!(
@@ -2990,6 +2994,56 @@ async fn verification_stage_resumes_skeptic0_on_attempt_one_with_prior_id() {
         [Some("prior-skeptic0".to_string()), None],
         "attempt 1 with a surviving prior id must still resume skeptic 0",
     );
+}
+
+#[tokio::test]
+async fn repeated_attempt_cannot_reuse_old_skeptic_votes() {
+    let vid = unique_verifier_id();
+    let wsp = tempfile::tempdir().unwrap();
+    let (_log, emit) = collect_events();
+    let spawner = Arc::new(MockSpawner::new([
+        MockResponse::not_refuted(),
+        MockResponse::not_refuted(),
+        MockResponse::refuted_with("high", Some("unverifiable")),
+        MockResponse::not_refuted(),
+        MockResponse::terminal_only("Refuted"),
+        MockResponse::not_refuted(),
+    ]));
+    for _ in 0..2 {
+        let result = run_verification_stage(
+            spawner.clone(),
+            stage_inputs("obj", "claim", wsp.path(), &vid, 1, 3),
+            &emit,
+        )
+        .await;
+        assert!(!matches!(
+            result.outcome,
+            GoalClassifierOutcome::Achieved { .. }
+        ));
+    }
+    let prompts = spawner.prompts.lock().unwrap();
+    assert_ne!(
+        parse_verdict_path_from_prompt(&prompts[1]),
+        parse_verdict_path_from_prompt(&prompts[4])
+    );
+}
+
+#[tokio::test]
+async fn cancelled_skeptic_resume_never_starts_a_cold_clone() {
+    let vid = unique_verifier_id();
+    let wsp = tempfile::tempdir().unwrap();
+    let (_log, emit) = collect_events();
+    let spawner = Arc::new(MockSpawner::new([
+        MockResponse::cancelled(),
+        MockResponse::not_refuted(),
+    ]));
+    let _ = run_verification_stage(
+        spawner.clone(),
+        stage_inputs_resume("obj", "ok", wsp.path(), &vid, 2, 2, Some("prior")),
+        &emit,
+    )
+    .await;
+    assert_eq!(spawner.skeptic_idxs.lock().unwrap().as_slice(), [0, 1]);
 }
 
 #[tokio::test]

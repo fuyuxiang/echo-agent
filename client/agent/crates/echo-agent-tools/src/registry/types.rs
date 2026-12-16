@@ -413,7 +413,13 @@ struct ToolEntry {
     >,
     /// Registers this tool into a `LocalRegistry` using the concrete type.
     /// Captured at `register::<T>()` time when T is known.
-    register_in_local: Box<dyn Fn(&echo_agent_computer_hub_sdk::LocalRegistry) + Send + Sync>,
+    register_in_local: Box<
+        dyn Fn(
+                &echo_agent_computer_hub_sdk::LocalRegistry,
+            ) -> Arc<dyn echo_agent_computer_hub_core::ToolHandle>
+            + Send
+            + Sync,
+    >,
 }
 /// Per-reminder metadata stored in the builder.
 struct ReminderEntry {
@@ -429,6 +435,9 @@ struct FinalizedTool {
     /// (MCP) tools it is `Tool::id().as_str()` which may differ from
     /// the client-facing `id` / `client_name`.
     registry_id: String,
+    // Keep the handle and its metadata together even if a different namespace
+    // subsequently registers the same unqualified ID in the shared registry.
+    lr_handle: Arc<dyn echo_agent_computer_hub_core::ToolHandle>,
     client_name: String,
     /// Tool metadata — kind, fingerprinting, doom-loop, reminders.
     metadata: Arc<dyn ToolMetadata>,
@@ -645,7 +654,9 @@ impl ToolRegistryBuilder {
                     Ok(typed.into())
                 }),
                 register_in_local: Box::new(|lr: &echo_agent_computer_hub_sdk::LocalRegistry| {
-                    lr.register(T::default());
+                    let tool = Arc::new(T::default());
+                    lr.register_arc(tool.clone());
+                    Arc::new(echo_agent_computer_hub_core::ErasedTool::from_arc(tool))
                 }),
             },
         );
@@ -869,8 +880,18 @@ impl ToolRegistryBuilder {
         }
         {
             let mut seen_names: HashMap<String, String> = HashMap::new();
+            let mut seen_ids = std::collections::HashSet::new();
             for (tool_config, (entry, _)) in config.tools.iter().zip(resolved.iter()) {
                 let client_name = tool_config.resolve_client_name(&entry.id);
+                if !seen_ids.insert(&tool_config.id) && !seen_names.contains_key(&client_name) {
+                    errors.push(
+                        RequirementError::new(
+                            tool_config.id.clone(),
+                            format!("duplicate tool id: {}", tool_config.id),
+                        )
+                        .with_category("duplicate_tool_id"),
+                    );
+                }
                 if let Some(prev_id) = seen_names.get(&client_name) {
                     errors.push(
                         RequirementError::new(
@@ -1019,7 +1040,12 @@ impl ToolRegistryBuilder {
             .with_system_reminders_enabled(self.system_reminders_enabled);
         let mut tools = Vec::new();
         let mut resources = Resources::new();
-        resources.insert(crate::types::resources::Terminal(ctx.backend));
+        let terminal = ctx
+            .owner_session_id
+            .as_deref()
+            .and_then(|owner| ctx.backend.for_owner(owner))
+            .unwrap_or(ctx.backend);
+        resources.insert(crate::types::resources::Terminal(terminal));
         resources.insert(crate::types::resources::FileSystem(ctx.fs));
         let cwd = ctx.cwd;
         resources.insert(crate::types::resources::Cwd(cwd.clone()));
@@ -1151,7 +1177,7 @@ impl ToolRegistryBuilder {
         let local_registry = self.shared_local_registry.take().unwrap_or_default();
         for tool_config in &config.tools {
             let entry = self.tools.remove(&tool_config.id).unwrap();
-            (entry.register_in_local)(&local_registry);
+            let lr_handle = (entry.register_in_local)(&local_registry);
             let contract_version = crate::versions::resolve_version(
                 preset_name,
                 &tool_config.id,
@@ -1206,6 +1232,7 @@ impl ToolRegistryBuilder {
             tools.push(FinalizedTool {
                 namespace: entry.namespace,
                 registry_id: entry.id.clone(),
+                lr_handle,
                 id: entry.id,
                 client_name,
                 metadata: Arc::from(entry.metadata),
@@ -1512,14 +1539,14 @@ impl FinalizedToolset {
         tool_args: serde_json::Value,
         parent_ctx: echo_agent_tool_runtime::ToolCallContext,
     ) -> Result<crate::types::output::ToolOutput, echo_agent_tool_runtime::ToolError> {
-        let (registry_id, output_converter, reverse_params, mcp_input_schema) = {
+        let (lr_handle, output_converter, reverse_params, mcp_input_schema) = {
             let tools = self.tools.read();
             let entry = tools
                 .iter()
                 .find(|t| t.client_name == tool_name)
                 .ok_or_else(|| Self::tool_not_found_error(tool_name))?;
             (
-                entry.registry_id.clone(),
+                entry.lr_handle.clone(),
                 entry.output_converter.clone(),
                 entry.reverse_params.clone(),
                 (entry.namespace == ToolNamespace::MCP.to_string())
@@ -1537,6 +1564,12 @@ impl FinalizedToolset {
             remap_json_keys(tool_args, &reverse_params)
         };
         let mut ctx = echo_agent_tool_runtime::ToolCallContext::new(parent_ctx.call_id.clone());
+        if let Some(snapshot) =
+            parent_ctx
+                .get::<crate::implementations::echo_agent_build::exit_plan_mode::ApprovedPlan>()
+        {
+            ctx.extensions.insert_arc(snapshot);
+        }
         ctx.extensions.insert(self.resources.clone());
         ctx.extensions.insert_arc(Arc::clone(&self.renderer));
         if let Some(cancellation) = parent_ctx.get::<echo_agent_tool_runtime::Cancellation>() {
@@ -1548,14 +1581,6 @@ impl FinalizedToolset {
         if let Some(cwd) = parent_ctx.extensions.get::<echo_agent_tool_runtime::Cwd>() {
             ctx.extensions.insert((*cwd).clone());
         }
-        let tool_id = echo_agent_tool_protocol::ToolId::new(&registry_id)
-            .unwrap_or_else(|_| echo_agent_tool_protocol::ToolId::new("unknown").expect("valid"));
-        let lr_handle = self.local_registry.find(&tool_id).ok_or_else(|| {
-            echo_agent_tool_runtime::ToolError::not_found(
-                tool_id,
-                format!("Tool not found in LocalRegistry: {registry_id}"),
-            )
-        })?;
         let stream = lr_handle.execute(ctx, canonical_params).await;
         let value = drain_value_stream(stream).await?;
         (output_converter)(value).map_err(|e| {
@@ -1703,14 +1728,14 @@ impl FinalizedToolset {
         cwd_override: Option<std::path::PathBuf>,
         cancellation: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<DispatchParts, echo_agent_tool_runtime::ToolError> {
-        let (registry_id, output_converter, reverse_params) = {
+        let (lr_handle, output_converter, reverse_params) = {
             let tools = self.tools.read();
             let entry = tools
                 .iter()
                 .find(|t| t.client_name == tool_name)
                 .ok_or_else(|| Self::tool_not_found_error(tool_name))?;
             (
-                entry.registry_id.clone(),
+                entry.lr_handle.clone(),
                 entry.output_converter.clone(),
                 entry.reverse_params.clone(),
             )
@@ -1733,6 +1758,12 @@ impl FinalizedToolset {
         let rt_call_id = echo_agent_tool_protocol::ToolCallId::new(tool_call_id)
             .unwrap_or_else(|_| echo_agent_tool_protocol::ToolCallId::new_v7());
         let mut ctx = echo_agent_tool_runtime::ToolCallContext::new(rt_call_id);
+        if let Ok(snapshot) =
+            crate::implementations::echo_agent_build::exit_plan_mode::APPROVED_PLAN
+                .try_with(Clone::clone)
+        {
+            ctx.insert(snapshot);
+        }
         ctx.extensions.insert(self.resources.clone());
         ctx.extensions.insert_arc(Arc::clone(&self.renderer));
         ctx.extensions.insert(
@@ -1757,14 +1788,6 @@ impl FinalizedToolset {
         if let Some(wvc) = self.workspace_viewer_ctx.as_ref() {
             ctx.extensions.insert(wvc.clone());
         }
-        let tool_id = echo_agent_tool_protocol::ToolId::new(&registry_id)
-            .unwrap_or_else(|_| echo_agent_tool_protocol::ToolId::new("unknown").expect("valid"));
-        let lr_handle = self.local_registry.find(&tool_id).ok_or_else(|| {
-            echo_agent_tool_runtime::ToolError::not_found(
-                tool_id,
-                format!("Tool not found in LocalRegistry: {registry_id}"),
-            )
-        })?;
         Ok(DispatchParts {
             lr_handle,
             ctx,
@@ -1883,11 +1906,14 @@ impl FinalizedToolset {
         let registry_id = echo_agent_tool_runtime::Tool::id(&tool).as_str().to_owned();
         let input_schema = input_schema_override.unwrap_or_else(generate_schema_cached::<T::Args>);
         let definition = ToolDefinition::function(&name, Some(&description), input_schema.clone());
-        self.local_registry.register(tool);
+        let tool = Arc::new(tool);
+        self.local_registry.register_arc(tool.clone());
+        let lr_handle = Arc::new(echo_agent_computer_hub_core::ErasedTool::from_arc(tool));
         tools.push(FinalizedTool {
             namespace: ToolNamespace::MCP.to_string(),
             id: name.clone(),
             registry_id,
+            lr_handle,
             client_name: name.clone(),
             metadata: Arc::new(DefaultToolMetadata {
                 kind,
@@ -1954,7 +1980,10 @@ impl FinalizedToolset {
             let res = self.resources.lock().await;
             self.resources_persistence.save(&res);
         }
-        self.resources_persistence.flush().await;
+        if let Err(error) = self.resources_persistence.flush_checked().await {
+            tracing::warn!(?error, "Failed to flush resources snapshot");
+            return None;
+        }
         self.resources_persistence.state_path()
     }
 }
@@ -3177,9 +3206,30 @@ mod tests {
             "Should accept disambiguated names: {errors:?}"
         );
         let ctx = test_session_context(&tmp);
-        let _toolset = builder
-            .finalize(config, ctx)
-            .expect("finalize should succeed with disambiguated names");
+        let mut duplicate = config.clone();
+        duplicate.tools[1].id = duplicate.tools[0].id.clone();
+        assert!(
+            builder
+                .validate_config(&duplicate)
+                .iter()
+                .any(|e| e.category.as_deref() == Some("duplicate_tool_id"))
+        );
+        let toolset = Arc::new(
+            builder
+                .finalize(config, ctx)
+                .expect("finalize should succeed with disambiguated names"),
+        );
+        let resolve = |name| {
+            toolset
+                .prepare_dispatch(name, serde_json::json!({}), "call", None, None)
+                .unwrap()
+                .lr_handle
+        };
+        let first = resolve("read_file");
+        let alias = resolve("codex_read_file");
+        assert!(!Arc::ptr_eq(&first, &alias));
+        assert!(toolset.unregister_tool_by_name("codex_read_file"));
+        assert!(Arc::ptr_eq(&first, &resolve("read_file")));
     }
     /// Verify that `finalize()` propagates the duplicate `client_name` error
     /// from `validate_config()`.

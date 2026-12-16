@@ -31,13 +31,12 @@ fn read_capped(path: &Path) -> Option<String> {
     use std::io::Read;
     let file = std::fs::File::open(path).ok()?;
     let mut buf = Vec::with_capacity(MAX_READ_BYTES.min(4096));
-    file.take(MAX_READ_BYTES as u64)
+    file.take(MAX_READ_BYTES as u64 + 1)
         .read_to_end(&mut buf)
         .ok()?;
-    if buf.len() >= MAX_READ_BYTES
-        && let Some(last_nl) = buf.iter().rposition(|b| *b == b'\n')
-    {
-        buf.truncate(last_nl);
+    if buf.len() > MAX_READ_BYTES {
+        buf.truncate(MAX_READ_BYTES);
+        buf.truncate(buf.iter().rposition(|b| *b == b'\n').unwrap_or(0));
     }
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
@@ -108,15 +107,17 @@ fn extract_first_unchecked(body: &str) -> Option<String> {
     if has_checklist {
         return first_unchecked_in_checklist(body);
     }
-    let mut excluded = false;
+    let mut excluded_level = None;
     for line in body.lines() {
-        if is_any_header(line) {
-            excluded = EXCLUDED_SECTIONS
-                .iter()
-                .any(|name| is_section_header(line, name));
+        let level = header_level(line);
+        if excluded_level.is_some_and(|depth| level == 0 || level > depth) {
             continue;
         }
-        if excluded {
+        if level > 0 {
+            excluded_level = EXCLUDED_SECTIONS
+                .iter()
+                .any(|name| is_section_header(line, name))
+                .then_some(level);
             continue;
         }
         if let Some(item) = parse_checkbox_item(line.trim_start()) {
@@ -356,6 +357,17 @@ mod tests {
             item, "short visible step",
             "must return the in-cap item; truncated tail must not leak: {item}",
         );
+    }
+
+    #[test]
+    fn next_step_skips_nested_exclusions_and_truncated_first_line() {
+        for section in ["Non-goals", "Deviations"] {
+            let body = format!("## {section}\n### detail\n- [ ] ignored\n## work\n- [ ] real");
+            assert_eq!(extract_first_unchecked(&body).as_deref(), Some("real"));
+        }
+        let exact = format!("- [ ] {}", "a".repeat(MAX_READ_BYTES - 6));
+        assert!(first_unchecked_plan_item(write_temp(&exact).path()).is_some());
+        assert!(first_unchecked_plan_item(write_temp(&format!("{exact}b")).path()).is_none());
     }
 
     #[test]

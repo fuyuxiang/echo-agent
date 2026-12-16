@@ -1557,8 +1557,11 @@ mod tests {
                 ..literal_naming()
             },
         );
-        assert!(desc.contains("Isolation mode:"));
-        assert!(desc.contains("Use isolation to control the child's execution environment."));
+        assert_eq!(desc.contains("Isolation mode:"), !cfg!(feature = "desktop"));
+        assert_eq!(
+            desc.contains("Use isolation to control the child's execution environment."),
+            !cfg!(feature = "desktop")
+        );
     }
 
     #[test]
@@ -1727,7 +1730,10 @@ mod tests {
         assert!(desc.contains(
             "${{ params.task.run_in_background }}: Returns immediately with a subagent_id. Use ${{ tools.by_kind.background_task_action }} to retrieve results. This is set to true by default."
         ));
-        assert!(desc.contains("Use ${{ params.task.isolation }} to control"));
+        assert_eq!(
+            desc.contains("Use ${{ params.task.isolation }} to control"),
+            !cfg!(feature = "desktop")
+        );
     }
 
     // ── Lifecycle tool descriptions ──────────────────────────────────────

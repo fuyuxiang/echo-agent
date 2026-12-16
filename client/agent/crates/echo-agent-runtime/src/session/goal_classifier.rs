@@ -1644,23 +1644,36 @@ async fn run_one_skeptic(
         );
     }
 
-    // Resume attempt: a delta re-check of the prior gaps. A spawn error
-    // here (stale/missing prior session) is non-fatal — fall through to
-    // the cold spawn below.
-    if let Some(prior) = resume_from {
-        // Render once per toolset: `primary` for the skeptic's resolved
-        // toolset, `fallback` for the default/parent toolset the explicit-pair
-        // retry falls back to (so the retried prompt names the right tools).
+    let canonical = Path::new(&details_raw);
+    let root = canonical.parent().expect("rooted skeptic report");
+    // Aggregation and archival only see reports selected during THIS round.
+    if let Err(error) = std::fs::remove_file(canonical)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return skeptic_failure(skeptic_idx, "cannot reset skeptic report".into(), 0);
+    }
+    let mut prior = resume_from;
+    loop {
+        let Ok(outputs) = super::goal_planner::RoleOutputs::new(root) else {
+            return skeptic_failure(skeptic_idx, "cannot reserve skeptic outputs".into(), 0);
+        };
+        let details = outputs.path(canonical);
+        let verdict = outputs.path(Path::new(&verdict_raw));
         let render = |tn: &RoleToolNames| {
-            render_skeptic_resume_prompt(
+            let renderer = if prior.is_some() {
+                render_skeptic_resume_prompt
+            } else {
+                render_skeptic_prompt
+            };
+            renderer(
                 inputs.objective,
                 inputs.changes_ref,
                 inputs.changed_files,
                 inputs.plan_file,
                 inputs.plan_changes,
                 inputs.final_response,
-                &details_raw,
-                &verdict_raw,
+                &details.to_string_lossy(),
+                &verdict.to_string_lossy(),
                 inputs.kind_lens,
                 &skeptic_scratch,
                 inputs.implementer_scratch,
@@ -1669,80 +1682,51 @@ async fn run_one_skeptic(
                 scratch_ready,
             )
         };
-        let prompt = RoleRenderedPrompt {
-            primary: render(tool_names),
-            fallback: render(inherit_tool_names),
-        };
+        let prompt = outputs.render(render(tool_names), render(inherit_tool_names));
         match spawner
-            .spawn_classifier(
-                spawn_id,
-                skeptic_idx,
-                prompt,
-                Path::new(&details_raw),
-                Some(prior),
-            )
+            .spawn_classifier(spawn_id, skeptic_idx, prompt, &details, prior)
             .await
         {
             Ok(terminal) => {
-                return read_skeptic_verdict(
+                let chosen = outputs.path(canonical);
+                let verdict = outputs.path(Path::new(&verdict_raw));
+                let result = read_skeptic_verdict(
                     skeptic_idx,
-                    &details_raw,
-                    &verdict_raw,
+                    &chosen.to_string_lossy(),
+                    &verdict.to_string_lossy(),
                     &terminal,
                     started,
                 )
                 .await;
+                if chosen.symlink_metadata().is_ok_and(|m| m.is_file())
+                    && let Ok(body) = std::fs::read(&chosen)
+                    && let Err(e) = crate::session::storage::write_bytes_atomic(canonical, &body)
+                {
+                    tracing::warn!(%e, "could not publish current skeptic report");
+                }
+                return result;
+            }
+            Err(err)
+                if prior.is_some()
+                    && !matches!(
+                        &err,
+                        SpawnError::Runtime {
+                            cancelled: true,
+                            ..
+                        }
+                    ) =>
+            {
+                tracing::info!(skeptic_idx, %err, "skeptic resume failed; cold retry");
+                prior = None;
             }
             Err(err) => {
-                tracing::info!(
+                return skeptic_failure(
                     skeptic_idx,
-                    %err,
-                    "skeptic-0 resume spawn failed; falling back to a cold spawn",
+                    err.to_string(),
+                    started.elapsed().as_millis() as u64,
                 );
             }
         }
-    }
-
-    // Cold spawn: attempt 1, every idx >= 1, or a resume fallback.
-    let render = |tn: &RoleToolNames| {
-        render_skeptic_prompt(
-            inputs.objective,
-            inputs.changes_ref,
-            inputs.changed_files,
-            inputs.plan_file,
-            inputs.plan_changes,
-            inputs.final_response,
-            &details_raw,
-            &verdict_raw,
-            inputs.kind_lens,
-            &skeptic_scratch,
-            inputs.implementer_scratch,
-            inputs.prior_gaps,
-            tn,
-            scratch_ready,
-        )
-    };
-    let prompt = RoleRenderedPrompt {
-        primary: render(tool_names),
-        fallback: render(inherit_tool_names),
-    };
-    match spawner
-        .spawn_classifier(spawn_id, skeptic_idx, prompt, Path::new(&details_raw), None)
-        .await
-    {
-        Ok(terminal) => {
-            read_skeptic_verdict(skeptic_idx, &details_raw, &verdict_raw, &terminal, started).await
-        }
-        Err(SpawnError::Transport(d)) => skeptic_failure(
-            skeptic_idx,
-            format!("transport error: {d}"),
-            started.elapsed().as_millis() as u64,
-        ),
-        Err(SpawnError::Runtime { message, cancelled }) => skeptic_failure(
-            skeptic_idx,
-            format!("runtime error (cancelled={cancelled}): {message}"),
-            started.elapsed().as_millis() as u64,
-        ),
     }
 }
 

@@ -104,7 +104,7 @@ impl echo_agent_tool_runtime::Tool for WriteTool {
             let res = resources.lock().await;
             let display_cwd = res.get::<DisplayCwd>().map(|d| d.0.clone());
             let fs = res.require::<FileSystem>()?.0.clone();
-            let notification_handle = res.require::<NotificationHandle>()?.0.clone();
+            let notification_handle = res.require::<NotificationHandle>()?.0.for_file_writes();
             (cwd, display_cwd, fs, notification_handle)
         };
         let tool_call_id = ctx.call_id.as_str().to_owned();

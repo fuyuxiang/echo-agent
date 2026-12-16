@@ -183,6 +183,7 @@ use crate::config::{
     AgentSessionConfig, DEFAULT_EVENT_BUFFER_CAPACITY, HookSourceConfig, WorkspaceConfig,
 };
 use crate::error::{WorkspaceError, WorkspaceResult};
+use crate::session::checkpoint::TurnCommitPolicy;
 use crate::session::swap_policy::{
     DeferReason, SessionSnapshot, SwapAction, SwapDecision, SwapPolicy, SwapTrigger,
     record_swap_decision, record_toolset_swap,
@@ -521,6 +522,7 @@ impl WorkspaceHandle {
             true,
             false,
             events_enabled(),
+            TurnCommitPolicy::OnConvBranch,
             rewind_all_outcomes_from_env(),
             tool_defs_enabled(),
             crate::upload::environment::WorkspaceIdentity::default(),
@@ -550,6 +552,7 @@ impl WorkspaceHandle {
             upload_queue_enabled,
             data_collection_disabled,
             events_enabled(),
+            TurnCommitPolicy::OnConvBranch,
             rewind_all_outcomes_from_env(),
             tool_defs_enabled(),
             identity,
@@ -562,6 +565,7 @@ impl WorkspaceHandle {
         _upload_queue_enabled: bool,
         data_collection_disabled: bool,
         events_enabled: bool,
+        turn_commit_policy: TurnCommitPolicy,
         workspace_rewind_all_outcomes: bool,
         tool_defs_enabled: bool,
         identity: crate::upload::environment::WorkspaceIdentity,
@@ -705,6 +709,7 @@ impl WorkspaceHandle {
             codebase_indexes: Arc::new(parking_lot::Mutex::new(
                 crate::file_system::CodebaseIndexManager::new(),
             )),
+            turn_commit_policy,
             workspace_rewind_all_outcomes,
             workspace_home,
             upload_queue,
@@ -4856,6 +4861,8 @@ impl WorkspaceHandle {
             true,
             false,
             events_enabled(),
+            // Local sessions own neither the launch directory nor its Git index.
+            TurnCommitPolicy::Disabled,
             rewind_all_outcomes_from_env(),
             tool_defs_enabled(),
             identity,

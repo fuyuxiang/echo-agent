@@ -273,6 +273,33 @@ pub(crate) struct MemoryTelemetry {
 }
 
 #[derive(Debug)]
+pub(crate) struct ExtractionPolicy {
+    pub storage: crate::session::memory::MemoryStorage,
+    pub source: String,
+    pub context_hash: blake3::Hash,
+}
+
+impl echo_agent_sampling_types::ConversationRequestPreflight for ExtractionPolicy {
+    fn apply(
+        &self,
+        request: &mut echo_agent_sampling_types::ConversationRequest,
+    ) -> Result<(), &'static str> {
+        use echo_agent_memory::records;
+        if records::source_blocked(&self.storage, &self.source).unwrap_or(true)
+            || !records::extraction_context(&self.storage)
+                .is_ok_and(|current| blake3::hash(current.as_bytes()) == self.context_hash)
+        {
+            return Err("Memory changed before extraction could be sent");
+        }
+        MemoryRequestPolicy {
+            storage: self.storage.clone(),
+            extraction: true,
+        }
+        .apply(request)
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct MemoryRequestPolicy {
     pub storage: crate::session::memory::MemoryStorage,
     pub extraction: bool,
@@ -377,6 +404,14 @@ mod live_policy_tests {
         )
         .unwrap()
         .unwrap();
+        let prior = echo_agent_memory::records::extraction_context(&storage).unwrap();
+        let queued = ExtractionPolicy {
+            storage: storage.clone(),
+            source: "unrelated".into(),
+            context_hash: blake3::hash(prior.as_bytes()),
+        };
+        assert!(prior.contains("private fact"));
+        queued.apply(&mut original.clone()).unwrap();
         echo_agent_memory::records::retire(
             &storage,
             "global",
@@ -385,6 +420,12 @@ mod live_policy_tests {
             false,
         )
         .unwrap();
+        assert!(queued.apply(&mut original.clone()).is_err());
+        assert!(
+            !echo_agent_memory::records::extraction_context(&storage)
+                .unwrap()
+                .contains("private fact")
+        );
         let mut forgotten = original.clone();
         policy.apply(&mut forgotten).unwrap();
         assert_eq!(forgotten.items[0].text_content(), "instructionskeep");

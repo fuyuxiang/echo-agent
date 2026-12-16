@@ -71,7 +71,12 @@ fn next_tool_slot(preferred: Option<u32>, calls: &BTreeMap<u32, (String, String,
     }
     calls
         .last_key_value()
-        .map_or(0, |(index, _)| index.saturating_add(1))
+        .and_then(|(index, _)| index.checked_add(1))
+        .unwrap_or_else(|| {
+            (0..=u32::MAX)
+                .find(|i| !calls.contains_key(i))
+                .expect("available tool slot")
+        })
 }
 
 /// Resolve unreliable OpenAI-compatible wire indices to stable local slots.
@@ -82,48 +87,40 @@ fn resolve_tool_slot(
     wire_index: Option<u32>,
     id: Option<&str>,
     calls: &BTreeMap<u32, (String, String, String)>,
-    wire_slots: &mut HashMap<u32, Vec<u32>>,
+    wire_slots: &mut HashMap<u32, u32>,
     id_slots: &mut HashMap<String, u32>,
 ) -> Result<u32, String> {
-    if let Some(id) = id {
-        if let Some(slot) = id_slots.get(id) {
-            return Ok(*slot);
-        }
-
-        let slot = if let Some(wire_index) = wire_index {
-            let candidates = wire_slots.entry(wire_index).or_default();
-            if let Some(slot) = candidates.iter().copied().find(|slot| {
-                calls
-                    .get(slot)
-                    .is_some_and(|(known_id, _, _)| known_id.is_empty() || known_id == id)
-            }) {
-                slot
-            } else {
-                let slot = next_tool_slot(Some(wire_index), calls);
-                candidates.push(slot);
-                slot
-            }
-        } else {
-            next_tool_slot(None, calls)
-        };
-        id_slots.insert(id.to_string(), slot);
-        return Ok(slot);
+    let by_id = id.and_then(|id| id_slots.get(id)).copied();
+    let by_wire = wire_index.and_then(|index| wire_slots.get(&index)).copied();
+    if by_id.is_some() && by_wire.is_some() && by_id != by_wire {
+        return Err(format!(
+            "{AMBIGUOUS_PARALLEL_TOOL_STREAM}：调用 ID 和索引指向不同工具。"
+        ));
     }
-
-    if let Some(wire_index) = wire_index {
-        let candidates = wire_slots
-            .entry(wire_index)
-            .or_insert_with(|| vec![wire_index]);
-        if let [slot] = candidates.as_slice() {
-            return Ok(*slot);
+    if wire_index.is_some() || id.is_some() {
+        let slot = by_id
+            .or(by_wire)
+            .unwrap_or_else(|| next_tool_slot(wire_index, calls));
+        if let Some(index) = wire_index {
+            if by_wire.is_none() && wire_slots.values().any(|known| *known == slot) {
+                return Err(format!(
+                    "{AMBIGUOUS_PARALLEL_TOOL_STREAM}：同一调用的索引发生变化。"
+                ));
+            }
+            wire_slots.insert(index, slot);
         }
-        return match candidates.as_slice() {
-            [slot] => Ok(*slot),
-            slots => Err(format!(
-                "{AMBIGUOUS_PARALLEL_TOOL_STREAM}：索引 {wire_index} 对应 {} 个调用，但当前片段没有调用 ID。",
-                slots.len()
-            )),
-        };
+        if let Some(id) = id {
+            if calls
+                .get(&slot)
+                .is_some_and(|(known, _, _)| !known.is_empty() && known != id)
+            {
+                return Err(format!(
+                    "{AMBIGUOUS_PARALLEL_TOOL_STREAM}：同一索引的调用 ID 发生变化。"
+                ));
+            }
+            id_slots.insert(id.to_owned(), slot);
+        }
+        return Ok(slot);
     }
 
     match calls.len() {
@@ -214,7 +211,7 @@ pub fn stream_chat_completions<'a>(
         // carries id+name and starts the arguments buffer, subsequent
         // chunks append to arguments only.
         let mut tool_call_acc: BTreeMap<u32, (String, String, String)> = BTreeMap::new();
-        let mut tool_wire_slots: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut tool_wire_slots: HashMap<u32, u32> = HashMap::new();
         let mut tool_id_slots: HashMap<String, u32> = HashMap::new();
         // Do not expose provisional tool deltas until the complete stream has
         // proven that every wire index maps unambiguously. Some compatible
@@ -993,6 +990,47 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, SamplingEvent::ToolCallDelta { .. }))
         );
+    }
+
+    #[tokio::test]
+    async fn parallel_wire_id_mapping_is_stable_across_frames() {
+        for (a, b, valid) in [(1, 0, false), (2, 1, false), (0, 1, true)] {
+            let chunks = vec![
+                Ok(parallel_tool_chunk(vec![
+                    (Some(0), Some("a"), Some("write"), "{\"n\":"),
+                    (Some(1), Some("b"), Some("write"), "{\"n\":"),
+                ])),
+                Ok(parallel_tool_chunk(vec![
+                    (Some(b), Some("b"), None, "2"),
+                    (Some(a), Some("a"), None, "1"),
+                ])),
+                Ok(parallel_tool_chunk(vec![
+                    (Some(1), None, None, "}"),
+                    (Some(0), None, None, "}"),
+                ])),
+            ];
+            let events = collect(stream_chat_completions(
+                stream::iter(chunks).boxed(),
+                None,
+                rid(),
+                Duration::from_secs(60),
+            ))
+            .await;
+            if valid {
+                let Some(SamplingEvent::Completed { response, .. }) = events.last() else {
+                    panic!("expected completed")
+                };
+                assert_eq!(response.tool_calls()[0].arguments.as_ref(), "{\"n\":1}");
+                assert_eq!(response.tool_calls()[1].arguments.as_ref(), "{\"n\":2}");
+            } else {
+                assert!(matches!(events.last(), Some(SamplingEvent::Failed { .. })));
+                assert!(
+                    !events
+                        .iter()
+                        .any(|e| matches!(e, SamplingEvent::ToolCallDelta { .. }))
+                );
+            }
+        }
     }
 
     #[tokio::test]

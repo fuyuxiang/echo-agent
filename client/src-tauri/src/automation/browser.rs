@@ -19,6 +19,12 @@ const EDITABLE_TEXT_JS: &str = include_str!("editable-text.js");
 const INTERACTION_TARGET_JS: &str = include_str!("interaction-target.js");
 type CdpConnection = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
+pub(super) struct ApprovalDocument {
+    target: String,
+    frame: Option<String>,
+    token: String,
+}
+
 pub(super) struct BrowserInteraction {
     target_id: String,
     context_id: u64,
@@ -553,6 +559,37 @@ impl BrowserController {
         value["framesObserved"] = json!(total.min(16));
         self.bound_snapshot(value)
     }
+    pub(super) fn approval_document(&self, reference: &str) -> Result<ApprovalDocument, String> {
+        let key = self.active_frame.as_ref().map_or_else(
+            || reference.to_owned(),
+            |frame| format!("{frame}::{reference}"),
+        );
+        let (_, target, token) = self
+            .reference_documents
+            .get(&key)
+            .filter(|(_, target, token)| !target.is_empty() && !token.is_empty())
+            .ok_or("stale_reference: browser context changed")?;
+        Ok(ApprovalDocument {
+            target: target.clone(),
+            frame: self.active_frame.clone(),
+            token: token.clone(),
+        })
+    }
+
+    pub(super) fn verify_document(
+        &self,
+        snapshot: &Value,
+        document: &ApprovalDocument,
+    ) -> Result<(), String> {
+        if self.target_id.as_ref() != Some(&document.target)
+            || self.active_frame != document.frame
+            || snapshot["documentToken"].as_str() != Some(document.token.as_str())
+        {
+            return Err("等待确认期间目标控件已变化，操作已取消".into());
+        }
+        Ok(())
+    }
+
     pub async fn snapshot_scope(&mut self) -> Result<Value, String> {
         let value = self
             .evaluate(include_str!("browser-snapshot.js"), true)
@@ -609,7 +646,10 @@ impl BrowserController {
         let mut remaining_text = text.chars().skip(1000).collect::<String>();
         value["text"] = json!(text.chars().take(1000).collect::<String>());
         value["textContinues"] = json!(!remaining_text.is_empty());
-        while serde_json::to_vec(&value).unwrap().len() > 11000 {
+        // Compact JSON has exactly one comma between array elements.
+        // Re-encoding the entire suffix on every pop made a large first page quadratic.
+        let mut encoded_len = serde_json::to_vec(&value).unwrap().len();
+        while encoded_len > 11000 {
             let node_count = value["elements"].as_array().map_or(0, Vec::len);
             if node_count <= 1 && value["text"].as_str().is_some_and(|text| !text.is_empty()) {
                 let text = value["text"].as_str().unwrap();
@@ -618,27 +658,36 @@ impl BrowserController {
                     text.chars().skip(split).collect::<String>() + remaining_text.as_str();
                 value["text"] = json!(text.chars().take(split).collect::<String>());
                 value["textContinues"] = json!(true);
+                encoded_len = serde_json::to_vec(&value).unwrap().len();
                 continue;
             }
             if let Some(item) = value["elements"]
                 .as_array_mut()
                 .and_then(|items| items.pop())
             {
+                encoded_len -=
+                    serde_json::to_vec(&item).unwrap().len() + usize::from(node_count > 1);
                 remaining.push(item);
             } else {
                 return Err("snapshot_metadata_limit: narrow the observation".into());
             }
         }
+        debug_assert_eq!(encoded_len, serde_json::to_vec(&value).unwrap().len());
         if remaining.is_empty() && remaining_text.is_empty() {
             value["nextCursor"] = Value::Null;
             value["pageTruncated"] = json!(false);
         } else {
+            if value["elements"].as_array().is_none_or(Vec::is_empty)
+                && value["text"].as_str().is_none_or(str::is_empty)
+            {
+                return Err("snapshot_metadata_limit: narrow the observation".into());
+            }
             if self.snapshot_pages.len() >= 32 {
                 return Err("cursor_limit: consume existing browser pages".into());
             }
             remaining.reverse();
             let mut next = value.clone();
-            next["elements"] = json!(remaining);
+            next["elements"] = Value::Array(remaining);
             next["text"] = json!(remaining_text);
             let bytes = self
                 .snapshot_pages
@@ -2280,9 +2329,8 @@ fn compact_json(value: &Value, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn paginated_snapshot_keeps_controls_on_the_first_page_and_preserves_all_text() {
-        let mut browser = BrowserController {
+    fn synthetic_browser() -> BrowserController {
+        BrowserController {
             #[cfg(any(target_os = "macos", windows))]
             native: None,
             child: None,
@@ -2300,7 +2348,262 @@ mod tests {
             network_proxy: None,
             next_cdp_id: 1,
             download_session: None,
-        };
+        }
+    }
+
+    struct PageFixture {
+        browser: BrowserController,
+        page: std::sync::Arc<std::sync::Mutex<Value>>,
+        writes: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+        servers: [tokio::task::JoinHandle<()>; 2],
+    }
+
+    impl Drop for PageFixture {
+        fn drop(&mut self) {
+            for server in &self.servers {
+                server.abort();
+            }
+        }
+    }
+
+    impl PageFixture {
+        async fn start() -> Self {
+            use std::sync::{Arc, Mutex};
+            let mut browser = synthetic_browser();
+            let page = Arc::new(Mutex::new(json!({
+                "documentToken":"first", "title":"fixture",
+                "elements":[{"ref":"e1", "type":"file", "name":"same"}],
+            })));
+            let writes = Arc::new(Mutex::new(Vec::new()));
+            let ws = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("ws://{}", ws.local_addr().unwrap());
+            let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            browser.port = http.local_addr().unwrap().port();
+            let target = json!([{"id":"synthetic", "type":"page", "webSocketDebuggerUrl":address}]);
+            let router = axum::Router::new().route(
+                "/json/list",
+                axum::routing::get(move || async move { axum::Json(target) }),
+            );
+            let discovery = tokio::spawn(async move { axum::serve(http, router).await.unwrap() });
+            let state = page.clone();
+            let calls = writes.clone();
+            let protocol = tokio::spawn(async move {
+                while let Ok((socket, _)) = ws.accept().await {
+                    let state = state.clone();
+                    let calls = calls.clone();
+                    tokio::spawn(async move {
+                        let mut channel = tokio_tungstenite::accept_async(socket).await.unwrap();
+                        while let Some(Ok(Message::Text(text))) = channel.next().await {
+                            let request: Value = serde_json::from_str(&text).unwrap();
+                            let params = &request["params"];
+                            let result = match request["method"].as_str().unwrap() {
+                                "Browser.getVersion" | "Runtime.releaseObject" => json!({}),
+                                "Page.getFrameTree" => json!({"frameTree":{"frame":{"id":"main"}}}),
+                                "Page.createIsolatedWorld" => json!({"executionContextId":1}),
+                                "Runtime.evaluate" => {
+                                    let script = params["expression"].as_str().unwrap();
+                                    let page = state.lock().unwrap();
+                                    if script.ends_with("location.href") {
+                                        json!({"result":{"value":"https://fixture.invalid/same"}})
+                                    } else if script
+                                        .ends_with("globalThis.__echoSnapshotDocumentToken || null")
+                                    {
+                                        json!({"result":{"value":page["documentToken"]}})
+                                    } else if script.ends_with(include_str!("browser-snapshot.js"))
+                                    {
+                                        json!({"result":{"value":*page}})
+                                    } else if script.contains("ambiguous_or_missing_file_input") {
+                                        json!({"result":{"objectId":"file"}})
+                                    } else if script.contains("map(f=>f.name)") {
+                                        json!({"result":{"value":["same.txt"]}})
+                                    } else if script.contains("e.selectedOptions") {
+                                        calls.lock().unwrap().push(json!("select"));
+                                        json!({"result":{"value":{"verified":true,"valid":true}}})
+                                    } else {
+                                        calls.lock().unwrap().push(json!("unexpected evaluation"));
+                                        json!({})
+                                    }
+                                }
+                                "DOM.setFileInputFiles" => {
+                                    calls.lock().unwrap().push(params["files"].clone());
+                                    json!({})
+                                }
+                                _ => panic!("unexpected browser command"),
+                            };
+                            let reply = json!({"id":request["id"], "result":result});
+                            if channel
+                                .send(Message::Text(reply.to_string().into()))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    });
+                }
+            });
+            browser.download_session =
+                Some(tokio_tungstenite::connect_async(&address).await.unwrap().0);
+            Self {
+                browser,
+                page,
+                writes,
+                servers: [discovery, protocol],
+            }
+        }
+
+        async fn prepare(&mut self) -> super::super::BrowserApprovalPlan {
+            self.browser.snapshot_scope().await.unwrap();
+            let mut args = json!({"elementRef":"e1"});
+            self.browser
+                .select_reference_frame(&mut args)
+                .await
+                .unwrap();
+            let document = self.browser.approval_document("e1").unwrap();
+            let (url, title, target) = super::super::browser_approval_context(
+                &mut self.browser,
+                Some("e1"),
+                Some(&document),
+            )
+            .await
+            .unwrap();
+            super::super::BrowserApprovalPlan {
+                title,
+                description: String::new(),
+                details: Value::Null,
+                expected_url: url,
+                expected_target: Some(("e1".into(), target.unwrap())),
+                document: Some(document),
+                interaction: None,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn phase5_browser_same_url_reload_does_not_inherit_an_approved_reference() {
+        let mut fixture = PageFixture::start().await;
+        for kind in ["text", "select", "file"] {
+            fixture.page.lock().unwrap()["elements"][0]["type"] = json!(kind);
+            let plan = fixture.prepare().await;
+            fixture.page.lock().unwrap()["documentToken"] = json!(kind);
+            let error = super::super::verify_browser_approval(&mut fixture.browser, &plan)
+                .await
+                .unwrap_err();
+            assert!(error.contains("目标控件已变化"));
+        }
+        assert!(fixture.writes.lock().unwrap().is_empty());
+        fixture.page.lock().unwrap()["elements"][0]["type"] = json!("select");
+        let plan = fixture.prepare().await;
+        fixture.page.lock().unwrap()["elements"][0]["bounds"] = json!([10, 10, 120, 90]);
+        super::super::verify_browser_approval(&mut fixture.browser, &plan)
+            .await
+            .unwrap();
+        let reply = fixture.browser.select("e1", &["ok".into()]).await.unwrap();
+        assert_eq!(reply["verified"], true);
+        assert_eq!(
+            fixture.writes.lock().unwrap().as_slice(),
+            &[json!("select")]
+        );
+    }
+
+    #[tokio::test]
+    async fn phase5_upload_rechecks_task_binding_and_files_before_cdp_dispatch() {
+        if crate::providers::phase5_restart(&["upload"]).is_none() {
+            return;
+        }
+        let mut fixture = PageFixture::start().await;
+        let home = crate::paths::echo_agent_home_dir();
+        let workspace = home.join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let state = crate::harness::state::HarnessState::default();
+        state.record_session_workspace("task", &workspace).unwrap();
+        let local = workspace.join("same.txt");
+        let external = home.join("same.txt");
+        std::fs::write(&local, "local").unwrap();
+        std::fs::write(&external, "external").unwrap();
+        let payload = |path: &Path| json!({"elementRef":"e1","paths":[path]});
+        let files = |args: &Value| super::super::validate_upload_paths(&state, "task", args);
+        let args = payload(&external);
+        assert!(files(&args).is_err());
+        crate::meta::set_desktop_task_scope("task", external.to_str().unwrap()).unwrap();
+        let approved = files(&args).unwrap();
+        let plan = fixture.prepare().await;
+        std::fs::write(&external, "replaced content").unwrap();
+        super::super::verify_browser_approval(&mut fixture.browser, &plan)
+            .await
+            .unwrap();
+        for next in [args.clone(), payload(&local)] {
+            assert!(super::super::upload_approved_files(
+                &mut fixture.browser,
+                &next,
+                &approved,
+                files(&next).unwrap(),
+            )
+            .await
+            .is_err());
+        }
+        assert!(fixture.writes.lock().unwrap().is_empty());
+        let plan = fixture.prepare().await;
+        let approved = files(&args).unwrap();
+        super::super::verify_browser_approval(&mut fixture.browser, &plan)
+            .await
+            .unwrap();
+        let reply = super::super::upload_approved_files(
+            &mut fixture.browser,
+            &args,
+            &approved,
+            files(&args).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["status"], "files_selected_unsubmitted");
+        assert_eq!(reply["uploadConfirmed"], false);
+        assert_eq!(
+            fixture.writes.lock().unwrap().as_slice(),
+            &[json!([external])]
+        );
+    }
+
+    #[test]
+    fn approval_document_does_not_follow_reloaded_reference_cache() {
+        let mut browser = synthetic_browser();
+        browser.reference_documents.insert(
+            "e1".into(),
+            (
+                std::time::Instant::now(),
+                "synthetic".into(),
+                "first".into(),
+            ),
+        );
+        let proof = browser.approval_document("e1").unwrap();
+        browser.reference_documents.get_mut("e1").unwrap().2 = "second".into();
+        assert!(browser
+            .verify_document(&json!({"documentToken":"second"}), &proof)
+            .is_err());
+        assert!(browser
+            .verify_document(&json!({"documentToken":"first"}), &proof)
+            .is_ok());
+        browser.active_frame = Some("another".into());
+        assert!(browser
+            .verify_document(&json!({"documentToken":"first"}), &proof)
+            .is_err());
+    }
+
+    #[test]
+    fn oversized_snapshot_node_without_progress_does_not_mint_a_cursor() {
+        let mut browser = synthetic_browser();
+        let err = browser
+            .bound_snapshot(
+                json!({"elements":[{"ref":"e1","href":"x".repeat(12000)}, {"ref":"e2"}]}),
+            )
+            .unwrap_err();
+        assert!(err.starts_with("snapshot_metadata_limit"));
+        assert!(browser.snapshot_pages.is_empty());
+    }
+
+    #[test]
+    fn paginated_snapshot_keeps_controls_on_the_first_page_and_preserves_all_text() {
+        let mut browser = synthetic_browser();
         let text = "中文正文\n".repeat(1800);
         let nodes: Vec<_> = (0..500)
             .map(|i| json!({"ref":format!("e{i}"),"name":"控制内容".repeat(40)}))

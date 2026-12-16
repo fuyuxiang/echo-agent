@@ -128,6 +128,9 @@ fn test_single_pass_handles_rewind() {
         acp_update(
             r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"second reply"}}"#,
         ),
+        acp_update(
+            r#"{"sessionUpdate":"tool_call","toolCallId":"dead","title":"removed_tool","kind":"exec","locations":[]}"#,
+        ),
         echo_agent_update(
             r#"{"sessionUpdate":"rewind_marker","target_prompt_index":1,"created_at":"2024-01-01"}"#,
         ),
@@ -144,6 +147,9 @@ fn test_single_pass_handles_rewind() {
         content.contains("first prompt"),
         "first prompt should survive rewind"
     );
+    assert!(!content.contains("second reply"));
+    assert!(!content.contains("removed_tool"));
+    assert!(content.contains("replacement reply"));
     assert!(
         !content.contains("second prompt"),
         "rewound prompt should be removed"

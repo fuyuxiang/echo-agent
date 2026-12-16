@@ -380,10 +380,20 @@ pub async fn save_attachment_blob(
     mime: String,
     suggested_name: Option<String>,
 ) -> Result<String, String> {
-    let dir = crate::paths::desktop_data_dir(&app)
+    save_managed_blob(&app, &access, &bytes, &mime, suggested_name.as_deref())
+}
+
+pub(crate) fn save_managed_blob(
+    app: &tauri::AppHandle,
+    access: &crate::shell_fs::FilesystemAccess,
+    bytes: &[u8],
+    mime: &str,
+    suggested_name: Option<&str>,
+) -> Result<String, String> {
+    let dir = crate::paths::desktop_data_dir(app)
         .map_err(|error| format!("解析应用数据目录失败：{error}"))?
         .join("clipboard-images");
-    let path = save_blob(&dir, &bytes, &mime, suggested_name.as_deref())?;
+    let path = save_blob(&dir, bytes, mime, suggested_name)?;
     if let Err(error) = access.require_managed_attachment(&path) {
         let _ = std::fs::remove_file(&path);
         if let Some(parent) = path.parent() {

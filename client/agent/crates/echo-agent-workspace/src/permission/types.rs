@@ -293,6 +293,9 @@ pub struct WorkspaceEditRequest {
 #[allow(clippy::large_enum_variant)]
 pub enum PermissionCommand {
     Request {
+        /// Captured on the originating handle before enqueue, never actor-global.
+        classifier_turns: std::sync::Arc<Vec<super::auto_mode::ClassifierTurn>>,
+        decisions: std::sync::Arc<parking_lot::Mutex<Vec<super::auto_mode::ClassifierTurn>>>,
         access: AccessKind,
         tool_call_update: acp::ToolCallUpdate,
         path_context: Option<RequestPathContext>,
@@ -314,10 +317,14 @@ pub enum PermissionCommand {
     /// Interactive collaboration keeps classifier blocks actionable in the UI.
     /// Explicit policy denials remain binding and never enter this path.
     SetPromptOnAutoDeny(bool),
+    ApplyMode {
+        yolo: bool,
+        auto: bool,
+        prompt_on_deny: bool,
+        applied: oneshot::Sender<(bool, bool)>,
+    },
     /// Install or replace the permission classifier used in auto mode.
     SetClassifier(Option<std::sync::Arc<dyn super::auto_mode::PermissionClassifier>>),
-    /// Recent transcript turns for classifier context (compacted by caller).
-    SetClassifierTranscript(Vec<super::auto_mode::ClassifierTurn>),
     /// Project AGENTS.md instructions for classifier context (None clears).
     SetProjectInstructions(Option<String>),
     /// Reset per-tool permission state back to defaults.

@@ -1038,6 +1038,57 @@ async fn test_loc_turn_deltas() {
 }
 
 #[tokio::test]
+async fn loc_restore_reuses_verified_local_files_without_serializing_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("hunk_records.jsonl");
+    let record = serde_json::json!({
+        "hunkId":"a", "sessionId":"session", "filePath":"/tmp/local-only.rs", "hunkStart":1,
+        "hunkEnd":1, "linesAdded":1, "linesRemoved":0, "authorType":"agent",
+        "agentId":"id", "timestamp":"2026-01-01T00:00:00Z", "eventType":"added"
+    });
+    std::fs::write(&path, record.to_string()).unwrap();
+    let original = SessionSignals {
+        agent_files_touched: 1,
+        total_files_touched: 1,
+        agent_lines_added: 1,
+        ..Default::default()
+    };
+    let (handle, actor) = SessionSignalsActor::new();
+    let task = tokio::spawn(actor.run());
+    handle
+        .restore_with_hunks(original.clone(), "session".into(), path.clone())
+        .await;
+    handle.record_loc_change(true, 2, 0, "/tmp/local-only.rs".into());
+    handle.record_loc_change(false, 1, 0, "/tmp/local-only.rs".into());
+    handle.record_loc_change(false, 1, 0, "/tmp/other.rs".into());
+    let snap = handle.snapshot().await.unwrap();
+    assert_eq!(
+        (
+            snap.agent_files_touched,
+            snap.human_files_touched,
+            snap.total_files_touched
+        ),
+        (1, 2, 2)
+    );
+    assert!(
+        !serde_json::to_string(&snap)
+            .unwrap()
+            .contains("local-only.rs")
+    );
+    handle.shutdown();
+    task.await.unwrap();
+    let (handle, actor) = SessionSignalsActor::new();
+    let task = tokio::spawn(actor.run());
+    handle
+        .restore_with_hunks(original, "other-session".into(), path)
+        .await;
+    let snap = handle.snapshot().await.unwrap();
+    assert_eq!((snap.agent_lines_added, snap.total_files_touched), (1, 0));
+    handle.shutdown();
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn test_loc_file_dedup() {
     let (handle, actor) = SessionSignalsActor::new();
     let actor_handle = tokio::spawn(actor.run());
@@ -1187,6 +1238,7 @@ async fn test_gcs_queue_snapshot() {
     actor_handle.await.unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn test_sample_rss_bytes_returns_nonzero() {
     let rss = sample_rss_bytes();
@@ -1200,6 +1252,7 @@ fn test_sample_rss_bytes_returns_nonzero() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn test_sample_rss_bytes_is_stable() {
     // Two consecutive calls should return similar values (no wild swings)
@@ -1223,7 +1276,13 @@ async fn test_peak_rss_recorded_at_turn_end() {
     handle.increment_turn();
     let snapshot = handle.take_turn_end_snapshot().await.unwrap();
 
-    // peak_rss_bytes should have been sampled during the turn-end snapshot
+    #[cfg(not(unix))]
+    {
+        assert_eq!(sample_rss_bytes(), 0);
+        assert_eq!(snapshot.current.peak_rss_bytes, 0);
+        assert_eq!(snapshot.current.turn_count, 1);
+    }
+    #[cfg(unix)]
     assert!(
         snapshot.current.peak_rss_bytes > 0,
         "peak_rss_bytes should be > 0 after turn end, got {}",

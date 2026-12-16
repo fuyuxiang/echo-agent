@@ -41,6 +41,11 @@ use tracing::Instrument;
 /// returned `Option`s onto the resolved [`TraceExportConfig`] before handing
 /// it to the upload helpers.
 pub trait TraceExportSource: Send + Sync {
+    /// Validate collection consent and the identity/destination bound at queue creation.
+    fn permits_upload(&self, _scope: Option<&str>) -> bool {
+        true
+    }
+
     fn resolve(&self) -> TraceExportConfig;
     /// Async variant. Override to drive auth refresh; default delegates to sync.
     fn resolve_async(
@@ -693,6 +698,7 @@ impl UploadQueue {
             session_id,
             turn_number,
             false,
+            true,
         ) {
             EnqueueAttempt::WriteError(e) => Err(e),
             EnqueueAttempt::Sent
@@ -730,6 +736,49 @@ impl UploadQueue {
         session_id: &str,
         turn_number: u64,
     ) -> EnqueueOutcome {
+        self.enqueue_bytes_with_policy(
+            content,
+            gcs_path,
+            content_type,
+            artifact_name,
+            session_id,
+            turn_number,
+            true,
+        )
+    }
+
+    /// Caller owns any fallback. No detached inline upload may race its attempt.
+    pub async fn try_enqueue_durable(
+        &self,
+        content: &[u8],
+        gcs_path: &str,
+        content_type: &str,
+        artifact_name: &str,
+        session_id: &str,
+        turn_number: u64,
+    ) -> EnqueueOutcome {
+        self.enqueue_bytes_with_policy(
+            content,
+            gcs_path,
+            content_type,
+            artifact_name,
+            session_id,
+            turn_number,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_bytes_with_policy(
+        &self,
+        content: &[u8],
+        gcs_path: &str,
+        content_type: &str,
+        artifact_name: &str,
+        session_id: &str,
+        turn_number: u64,
+        inline: bool,
+    ) -> EnqueueOutcome {
         match self.enqueue_core(
             content,
             gcs_path,
@@ -738,6 +787,7 @@ impl UploadQueue {
             session_id,
             turn_number,
             true,
+            inline,
         ) {
             EnqueueAttempt::WriteError(e) => EnqueueOutcome::Failed {
                 reason: e.to_string(),
@@ -826,6 +876,7 @@ impl UploadQueue {
     /// over-budget fallback never pays for a sidecar it would immediately
     /// delete. All cleanup branches remove temp and sidecar together,
     /// preserving the pair invariant.
+    #[allow(clippy::too_many_arguments)]
     fn enqueue_core(
         &self,
         content: &[u8],
@@ -835,6 +886,7 @@ impl UploadQueue {
         session_id: &str,
         turn_number: u64,
         write_sidecar: bool,
+        inline: bool,
     ) -> EnqueueAttempt {
         let in_flight = if is_content_addressed(gcs_path) {
             match self.mark_in_flight(gcs_path) {
@@ -852,6 +904,9 @@ impl UploadQueue {
         let size = content.len() as u64;
         if self.over_disk_budget(size) {
             try_remove_temp(&temp_path, Some(&self.stats));
+            if !inline {
+                return EnqueueAttempt::WriteError(anyhow::anyhow!("upload queue at capacity"));
+            }
             self.stats.enqueue_fallbacks.fetch_add(1, Ordering::Relaxed);
             self.spawn_inline_upload(content, gcs_path, content_type);
             return EnqueueAttempt::InlineFallback;
@@ -908,6 +963,11 @@ impl UploadQueue {
                 if closed {
                     EnqueueAttempt::ChannelClosed
                 } else {
+                    if !inline {
+                        return EnqueueAttempt::WriteError(anyhow::anyhow!(
+                            "upload queue at capacity"
+                        ));
+                    }
                     self.stats.enqueue_fallbacks.fetch_add(1, Ordering::Relaxed);
                     self.spawn_inline_upload(content, gcs_path, content_type);
                     EnqueueAttempt::InlineFallback
@@ -1397,6 +1457,9 @@ impl UploadQueue {
         }
         .instrument(span)
         .await
+    }
+    pub fn permits_upload(&self, scope: Option<&str>) -> bool {
+        self.resolver.permits_upload(scope)
     }
     /// Current queue statistics.
     pub fn stats(&self) -> &UploadQueueStats {
@@ -2051,7 +2114,12 @@ async fn upload_with_retries(
     let mut parked = false;
     loop {
         item.attempts += 1;
+        anyhow::ensure!(
+            resolver.permits_upload(None),
+            "collection no longer authorized"
+        );
         let wrapped = ResolvedStorageConfig::from_resolver_async(resolver).await;
+        anyhow::ensure!(resolver.permits_upload(None), "collection scope changed");
         let last_wire_attempt = Instant::now();
         let attempt_bearer = wrapped.wire_bearer();
         let result = if should_compress {

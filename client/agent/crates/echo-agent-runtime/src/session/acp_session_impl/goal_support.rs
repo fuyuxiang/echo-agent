@@ -1494,7 +1494,11 @@ impl SessionActor {
             };
             (
                 o.objective.clone(),
-                tracker.plan_path(),
+                o.plan_file.clone().unwrap_or_else(|| {
+                    tracker
+                        .plan_path()
+                        .with_file_name(format!("no-plan-{}", o.verifier_id))
+                }),
                 tracker.strategy_path(),
                 o.verifier_id.clone(),
             )
@@ -1580,7 +1584,23 @@ impl SessionActor {
             ..
         } = outcome
         {
-            self.goal_tracker.lock().record_strategy_recommendation(
+            let mut tracker = self.goal_tracker.lock();
+            if !tracker.snapshot().is_some_and(|goal| {
+                goal.verifier_id == verifier_id
+                    && goal.status == crate::session::goal_tracker::GoalStatus::Active
+            }) {
+                // The old claim no longer belongs to the current goal.
+                bonus_guard.disarm();
+                return;
+            }
+            if let Err(e) = crate::session::storage::write_bytes_atomic(
+                &strategy_file,
+                recommendation.as_bytes(),
+            ) {
+                tracing::warn!(%e, "strategy publication failed");
+                return;
+            }
+            tracker.record_strategy_recommendation(
                 strategy_file.to_string_lossy().into_owned(),
                 recommendation,
             );
@@ -1618,7 +1638,11 @@ impl SessionActor {
             };
             (
                 o.objective.clone(),
-                tracker.plan_path(),
+                o.plan_file.clone().unwrap_or_else(|| {
+                    tracker
+                        .plan_path()
+                        .with_file_name(format!("no-plan-{}", o.verifier_id))
+                }),
                 o.last_classifier_details_path.clone(),
             )
         };
@@ -1786,8 +1810,9 @@ impl SessionActor {
                     (all, finished)
                 })
         };
-        let ratcheted = {
+        let (ratcheted, settled) = {
             let mut tracker = self.goal_tracker.lock();
+            let settled = tracker.settled_child_tokens;
             let o = tracker
                 .snapshot_mut()
                 .expect("orchestration vanished between locks on single-threaded actor");
@@ -1799,11 +1824,14 @@ impl SessionActor {
                     .saturating_add(current_session_tokens - last_seen);
             }
             o.last_session_tokens_seen = Some(current_session_tokens);
-            let raw = o.parent_tokens_spent.saturating_add(subagent_sum);
+            let raw = o
+                .parent_tokens_spent
+                .saturating_add(settled)
+                .saturating_add(subagent_sum);
             o.tokens_used_high_water = o.tokens_used_high_water.max(raw);
-            o.tokens_used_high_water
+            (o.tokens_used_high_water, settled)
         };
-        (ratcheted, finished_subagent_sum)
+        (ratcheted, finished_subagent_sum.saturating_add(settled))
     }
 
     /// Thin wrapper around [`Self::goal_tokens`] returning only the

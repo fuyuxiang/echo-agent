@@ -796,6 +796,8 @@ fn cwd_matches(session_cwd: &std::path::Path, target_cwd: &std::path::Path) -> b
 /// in-place. Prefetched (API) and default models are NOT re-fetched -- only
 /// BYOK entries from config are updated.
 fn handle_reload_models(agent: &MvpAgent) -> ExtResult {
+    echo_agent_config::validate_requirements()
+        .map_err(|_| acp::Error::internal_error().data("invalid requirements version_overrides"))?;
     let disk_config = crate::config::load_effective_config()
         .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
 
@@ -805,6 +807,7 @@ fn handle_reload_models(agent: &MvpAgent) -> ExtResult {
     // Merge TOML-derived model fields into the agent's in-memory config so
     // runtime-only fields (#[serde(skip)]: remote_settings, endpoints, CLI
     // flags) are preserved. Only model-related TOML fields are refreshed.
+    let mut merged_config = agent.cfg.borrow().clone();
     {
         let agent_config = agent.cfg.borrow();
         let overrides = crate::config::ModelOverrideConfig::resolve(
@@ -814,7 +817,7 @@ fn handle_reload_models(agent: &MvpAgent) -> ExtResult {
             agent_config.remote_settings.as_ref(),
         );
         drop(agent_config);
-        let mut agent_config = agent.cfg.borrow_mut();
+        let agent_config = &mut merged_config;
         agent_config.models = toml_config.models.clone();
         agent_config.config_models = toml_config.config_models.clone();
         agent_config.model_providers = toml_config.model_providers.clone();
@@ -825,13 +828,11 @@ fn handle_reload_models(agent: &MvpAgent) -> ExtResult {
     }
     // Recompute the campaign overlay + `pre_campaign_default` (the catalog-miss
     // fallback) so reload matches spawn; `new_from_toml_cfg` reset it to None.
-    {
-        let mut agent_config = agent.cfg.borrow_mut();
-        crate::util::config::sync_campaign_fields(&mut agent_config);
+    crate::util::config::sync_campaign_fields(&mut merged_config);
+    if !agent.models_manager.apply_config(merged_config.clone()) {
+        return Err(acp::Error::internal_error().data("model catalog rejected configuration"));
     }
-    let merged_config = agent.cfg.borrow().clone();
-
-    agent.models_manager.apply_config(merged_config);
+    *agent.cfg.borrow_mut() = merged_config;
     agent.sync_process_static_api_key(None);
     let auth_method_id = agent.reconcile_auth_method_after_model_reload();
 

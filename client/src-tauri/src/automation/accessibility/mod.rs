@@ -1361,6 +1361,9 @@ impl<B: Native> Context<B> {
             }
             "_prepare" => {
                 let mut target = self.resolve(string(args, "ref")?)?;
+                if target.kind == "window" {
+                    target.observed_document = self.backend.document_url(&target.element)?;
+                }
                 if target.kind == "element" {
                     if let Some(window) = &target.window {
                         let mut current = redact(self.backend.inspect(window)?);
@@ -1440,12 +1443,22 @@ impl<B: Native> Context<B> {
                     let mut expected = expected.clone();
                     current.focused = false;
                     expected.focused = false;
-                    if current != expected {
+                    if current != expected
+                        || self.backend.document_url(window)? != target.observed_document
+                    {
                         return Err(
                             "target_changed: approved window context changed; action cancelled"
                                 .into(),
                         );
                     }
+                }
+                if target.kind == "window"
+                    && matches!(method, "computer_key_window" | "computer_file_dialog")
+                    && self.backend.document_url(&target.element)? != target.observed_document
+                {
+                    return Err(
+                        "target_changed: approved window context changed; action cancelled".into(),
+                    );
                 }
                 let before = redact(self.backend.inspect(&target.element)?);
                 // Focus commonly changes when the user clicks the approval card.

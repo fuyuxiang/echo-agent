@@ -257,11 +257,13 @@ impl SessionActor {
             return;
         }
 
-        if combine_queued {
+        let absorbed = if combine_queued {
             let holds: Vec<String> = state.edit_holds.keys().cloned().collect();
             let skip: Vec<&str> = holds.iter().map(String::as_str).collect();
-            SessionActor::combine_front_pending_inputs(&mut state.pending_inputs, &skip);
-        }
+            SessionActor::combine_front_pending_inputs(&mut state.pending_inputs, &skip)
+        } else {
+            Vec::new()
+        };
 
         // Start the next pending user prompt. Pull all needed fields from the
         // queue head in one `front_mut` scope so we can mutate `state` again
@@ -361,6 +363,13 @@ impl SessionActor {
         // Bump the epoch here rather than in `handle_prompt`: a cancel reads the slot as soon as
         // `running_task` is set on the next line.
         self.turn_report.start_next_turn();
+        for id in absorbed {
+            self.turn_report.record_absorbed(id);
+        }
+        crate::session::helpers::host_prompt_admission::promote(
+            &self.session_info.id.0,
+            &prompt_id,
+        );
         state.running_task = Some(AgentTask::new_prompt(
             self.clone(),
             TurnInputRequest {

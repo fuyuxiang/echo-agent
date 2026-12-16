@@ -250,11 +250,11 @@ impl Agent {
     pub async fn finalize_prompt(&mut self) {
         self.prompt_context.build_timestamp_utc = chrono::Utc::now().to_rfc3339();
 
-        self.system_prompt = self
-            .prompt_context
-            .render(&self.tool_bridge)
-            .await
-            .unwrap_or_default();
+        if let Some(prompt) = self.prompt_context.render(&self.tool_bridge).await {
+            self.system_prompt = prompt;
+        } else {
+            tracing::warn!("Prompt refresh failed, keeping previous prompt");
+        }
     }
 
     /// Re-render the system prompt for a different definition, reusing
@@ -272,7 +272,9 @@ impl Agent {
             ctx.agents_md_files.clear();
         }
 
-        ctx.render(&self.tool_bridge).await.unwrap_or_default()
+        ctx.render(&self.tool_bridge)
+            .await
+            .unwrap_or_else(|| self.system_prompt.clone())
     }
 }
 

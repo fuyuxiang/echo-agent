@@ -144,7 +144,7 @@ let candidate_cap = 24;
 let coverage_notes = [];
 let partial = false;
 let dropped_claims = 0;
-let successful_questions = 0;
+let verified_questions = [];
 let result_idx = 0;
 for r in results {
     let question_label = "Question " + (result_idx + 1).to_string();
@@ -155,7 +155,7 @@ for r in results {
         continue;
     }
 
-    successful_questions += 1;
+    let before_question = candidate_claims.len();
     for uncertainty in r.output.uncertainties {
         let note = trimmed(uncertainty);
         if note != "" {
@@ -189,15 +189,16 @@ for r in results {
             dropped_claims += 1;
         }
     }
+    if candidate_claims.len() == before_question {
+        partial = true;
+        coverage_notes.push(question_label + " produced no usable candidate claims.");
+    }
     result_idx += 1;
 }
 if dropped_claims > 0 {
     partial = true;
     coverage_notes.push(dropped_claims.to_string() + " malformed or over-cap candidate claim(s) were excluded before verification.");
     log("candidate claims excluded before verification: " + dropped_claims.to_string());
-}
-if successful_questions < questions.len() {
-    partial = true;
 }
 if candidate_claims.len() == 0 {
     partial = true;
@@ -350,6 +351,9 @@ for c in candidate_claims {
         }
     }
     if accepted {
+        if !verified_questions.contains(c.question_index) {
+            verified_questions.push(c.question_index);
+        }
         verified_claim_ids.push(c.id);
         verified_claims.push(#{
             id: c.id,
@@ -372,6 +376,12 @@ for c in candidate_claims {
         coverage_notes.push(exclusion + ".");
     }
     claim_idx += 1;
+}
+for question_index in 0..questions.len() {
+    if !verified_questions.contains(question_index) {
+        partial = true;
+        coverage_notes.push("Question " + (question_index + 1).to_string() + " has no independently verified claim.");
+    }
 }
 log("verification complete: " + verified_claims.len().to_string() + "/" + candidate_claims.len().to_string() + " claims retained");
 if verified_claims.len() == 0 {

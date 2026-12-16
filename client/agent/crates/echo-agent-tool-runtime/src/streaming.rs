@@ -120,9 +120,20 @@ pub fn stream_chunk(
     // bytes remain; emit the full first char in that pathological case rather
     // than stalling forever.
     if cut == 0 && !delta_bytes.is_empty() {
-        cut = delta_bytes.len().min(4);
-        while cut < delta_bytes.len() && incomplete_utf8_suffix_len(&delta_bytes[..cut]) > 0 {
-            cut += 1;
+        // Do not confuse a short cap with an incomplete first character.
+        // An invalid prefix is permanent and must still advance lossily.
+        for width in 1..=delta_bytes.len().min(4) {
+            match std::str::from_utf8(&delta_bytes[..width]) {
+                Ok(_) => {
+                    cut = width;
+                    break;
+                }
+                Err(error) if error.error_len().is_some() => {
+                    cut = 1;
+                    break;
+                }
+                Err(_) => {}
+            }
         }
     }
     if cut == 0 {
@@ -236,6 +247,33 @@ mod tests {
             "caller's cumulative flag passes through verbatim"
         );
         assert!(!p.gap, "no tail overflow this tick");
+    }
+
+    #[test]
+    fn incomplete_first_character_does_not_advance_the_cursor() {
+        for text in ["é", "中", "😀"] {
+            for cap in [None, Some(1)] {
+                let spec = spec_with(cap);
+                let mut last = 0;
+                for split in 1..text.len() {
+                    assert!(
+                        stream_chunk(
+                            &spec,
+                            &text.as_bytes()[..split],
+                            split as u64,
+                            &mut last,
+                            false
+                        )
+                        .is_none()
+                    );
+                    assert_eq!(last, 0);
+                }
+                assert_eq!(
+                    run(&spec, text.as_bytes(), text.len() as u64, &mut last, false).delta,
+                    text
+                );
+            }
+        }
     }
 
     #[test]

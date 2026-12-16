@@ -102,8 +102,8 @@ impl acp::Agent for MvpAgent {
                     serde_json::json!({
                     "user_id": user_id,
                     "needs_user_info": needs_user_info,
-                    "key_prefix": echo_agent_auth::bearer_suffix(&auth.key),
-                    "rt_prefix": auth.refresh_token.as_deref().map(echo_agent_auth::bearer_suffix),
+                    "key_present": !auth.key.is_empty(),
+                    "refresh_token_present": auth.refresh_token.is_some(),
                 }),
                 ),
             );
@@ -187,40 +187,7 @@ impl acp::Agent for MvpAgent {
         if self.initialize_request.set(arguments).is_err() {
             tracing::info!("Initialize called on reconnect (already initialized)");
         }
-        let pre = self
-            .auth_manager
-            .current()
-            .map(|a| (
-                echo_agent_auth::bearer_suffix(&a.key).to_owned(),
-                a
-                    .refresh_token
-                    .as_deref()
-                    .map(|t| echo_agent_auth::bearer_suffix(t).to_owned()),
-            ));
         self.auth_manager.force_reload_from_disk();
-        let post = self
-            .auth_manager
-            .current()
-            .map(|a| (
-                echo_agent_auth::bearer_suffix(&a.key).to_owned(),
-                a
-                    .refresh_token
-                    .as_deref()
-                    .map(|t| echo_agent_auth::bearer_suffix(t).to_owned()),
-            ));
-        echo_agent_telemetry::unified_log::info(
-            "auth init disk refresh",
-            None,
-            Some(
-                serde_json::json!({
-                "pre_key": pre.as_ref().map(|p| &p.0),
-                "pre_rt": pre.as_ref().and_then(|p| p.1.as_deref()),
-                "post_key": post.as_ref().map(|p| &p.0),
-                "post_rt": post.as_ref().and_then(|p| p.1.as_deref()),
-                "changed": pre.as_ref().map(|p| &p.0) != post.as_ref().map(|p| &p.0),
-            }),
-            ),
-        );
         echo_agent_telemetry::unified_log::info(
             "auth: initialize() refreshed auth state from disk",
             None,
@@ -232,7 +199,7 @@ impl acp::Agent for MvpAgent {
             }),
             ),
         );
-        if !self.cfg.borrow().echo_agent_com_config.api_key_auth_disabled()
+        if !self.auth_manager.provider_only() && !self.cfg.borrow().echo_agent_com_config.api_key_auth_disabled()
             && auth_method::read_echo_agent_api_key_env().is_err()
             && let Some(api_key) = crate::auth::read_api_key(
                 &crate::util::echo_agent_home::echo_agent_home(),
@@ -275,7 +242,7 @@ impl acp::Agent for MvpAgent {
             .models()
             .values()
             .any(crate::agent::config::ModelEntry::has_own_credentials);
-        let first_party_env_ok = if crate::auth::should_probe_first_party_env_key(
+        let first_party_env_ok = if self.auth_manager.provider_only() { false } else if crate::auth::should_probe_first_party_env_key(
             disable_api_key_auth,
             has_byok,
             auth_method::has_echo_agent_api_key_env(),
@@ -1146,7 +1113,7 @@ impl acp::Agent for MvpAgent {
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let turn_number = self.allocate_turn_number(&arguments.session_id);
         tracing::Span::current().record("turn_number", turn_number);
-        tracing::info!("Setting up prompt tracing");
+        tracing::info!(session_id = %arguments.session_id, %prompt_id, turn_number, "Setting up prompt tracing");
         let trace_context = self.get_trace_context(&handle.info, turn_number).await;
         let (harness_block_for_upload, upload_flush_timeout) = crate::util::config::load_blocking_upload_config_sync();
         let block_for_upload = self.cfg.borrow().mode == config::AgentMode::Headless
@@ -1173,6 +1140,11 @@ impl acp::Agent for MvpAgent {
             .and_then(|m| m.get("sendNow"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let next_trace_turn = self
+            .session_turn_number(&arguments.session_id)
+            .unwrap_or_else(|| turn_number.saturating_add(1));
+        let mut artifact_upload_ctx = trace_context.as_ref().map(|ctx|ctx.artifact_upload_context());
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         if let Some(ctx) = trace_context.clone() {
             let (tx, parsed_prompt_rx) = oneshot::channel::<ParsedPromptInfo>();
             parsed_prompt_tx = Some(tx);
@@ -1238,21 +1210,9 @@ impl acp::Agent for MvpAgent {
                 sandbox: local_sandbox_telemetry(),
                 ..Default::default()
             });
-            let (session_copy_tx, session_copy_rx) = oneshot::channel();
-            let copy_sent = ctx
-                .session_handle
-                .cmd_tx
-                .send(SessionCommand::CopyFile {
-                    respond_to: session_copy_tx,
-                })
-                .is_ok();
-            if !copy_sent {
-                tracing::warn!(
-                    session_id = %ctx.session_info.id.0,
-                    turn_number = ctx.turn_number,
-                    "Failed to send CopyFile command, skipping session state upload"
-                );
-            }
+            let started = accepted.clone();
+            artifact_upload_ctx.as_mut().unwrap().before = Some((next_trace_turn, Box::new(move |session_copy_rx| {
+                started.store(true,std::sync::atomic::Ordering::Release);
             tokio::spawn({
                 let ctx = ctx.clone();
                 async move {
@@ -1282,16 +1242,8 @@ impl acp::Agent for MvpAgent {
                     );
                 },
             );
+            })));
         }
-        let next_trace_turn = self
-            .session_turn_number(&arguments.session_id)
-            .unwrap_or_else(|| turn_number.saturating_add(1));
-        let _ = handle
-            .cmd_tx
-            .send(crate::session::SessionCommand::SetNextTraceTurn {
-                next_trace_turn,
-                request_id: Some(prompt_id.clone()),
-            });
         let (tx, rx) = oneshot::channel();
         let prompt_client_identifier = arguments
             .meta
@@ -1309,9 +1261,7 @@ impl acp::Agent for MvpAgent {
             prompt_id: prompt_id.clone(),
             prompt_blocks: arguments.prompt.clone(),
             prompt_mode,
-            artifact_upload_ctx: trace_context
-                .as_ref()
-                .map(|ctx| ctx.artifact_upload_context()),
+            artifact_upload_ctx,
             client_identifier: prompt_client_identifier,
             screen_mode: prompt_screen_mode,
             verbatim,
@@ -1339,7 +1289,15 @@ impl acp::Agent for MvpAgent {
                 let registration = trace_context
                     .as_ref()
                     .map(|_| handle.chat_state_handle.begin_prompt_trace(&prompt_id));
-                handle.cmd_tx.send(command).map(|()| registration)
+                handle.cmd_tx.send(command).map(|()| {
+                    if trace_context.is_none() {
+                        let _ = handle.cmd_tx.send(SessionCommand::SetNextTraceTurn {
+                            next_trace_turn,
+                            request_id: Some(prompt_id.clone()),
+                        });
+                    }
+                    registration
+                })
             },
         )?
         .map_err(|e| {
@@ -1355,36 +1313,35 @@ impl acp::Agent for MvpAgent {
             .map_err(|_| {
                 acp::Error::internal_error().data("session failed to respond")
             })?;
+        // Even the error path must not start post-turn uploads for a prompt
+        // that never crossed actor admission.
+        let trace_context = trace_context.filter(|_| accepted.load(std::sync::atomic::Ordering::Acquire));
         let applied_tool_overrides = stop_result
             .as_ref()
             .ok()
             .and_then(|ok| ok.tool_overrides.clone());
-        if matches!(
-            stop_result,
-            Ok(crate::session::commands::PromptTurnOk {
-                completion_kind: crate::session::commands::PromptCompletionKind::RemovedFromQueue,
-                ..
-            })
-        ) {
-            return Ok(
-                acp::PromptResponse::new(acp::StopReason::Cancelled)
-                    .meta(
-                        build_prompt_response_meta(PromptResponseMetaArgs {
-                                session_id: &arguments.session_id.to_string(),
-                                prompt_id: &prompt_id,
-                                total_tokens: 0,
-                                model_id: &model,
-                                last_turn_usage: None,
-                                prompt_usage: None,
-                                cancellation_category: None,
-                                cancel_trigger: None,
-                                structured_output: None,
-                                tool_overrides: applied_tool_overrides.clone(),
-                            })
-                            .as_object()
-                            .cloned(),
-                    ),
-            );
+        use crate::session::commands::PromptCompletionKind as Completion;
+        let disposition = match stop_result.as_ref().map(|ok| &ok.completion_kind) {
+            Ok(Completion::RemovedFromQueue) => Some("withdrawn"),
+            Ok(Completion::AbsorbedFromQueue) => Some("absorbed"),
+            _ => None,
+        };
+        if let Some(disposition) = disposition {
+            let mut meta = build_prompt_response_meta(PromptResponseMetaArgs {
+                session_id: &arguments.session_id.to_string(),
+                prompt_id: &prompt_id,
+                total_tokens: 0,
+                model_id: &model,
+                last_turn_usage: None,
+                prompt_usage: None,
+                cancellation_category: None,
+                cancel_trigger: None,
+                structured_output: None,
+                tool_overrides: applied_tool_overrides.clone(),
+            });
+            meta["echoQueueDisposition"] = serde_json::json!(disposition);
+            return Ok(acp::PromptResponse::new(acp::StopReason::Cancelled)
+                .meta(meta.as_object().cloned()));
         }
         let cancel_trigger: Option<String> = stop_result
             .as_ref()
@@ -1976,10 +1933,8 @@ impl acp::Agent for MvpAgent {
                             &err,
                         )
                         .to_string();
-                    let upload_unified = matches!(
-                        crate::sampling::error::http_status_from_error(&err),
-                        Some(401 | 404),
-                    );
+                    let diagnostic_status = crate::sampling::error::http_status_from_error(&err)
+                        .filter(|code|matches!(code,401 | 404));
                     let upload_deadline = block_for_upload
                         .then(|| tokio::time::Instant::now() + upload_flush_timeout);
                     if let Some(deadline) = upload_deadline {
@@ -2014,8 +1969,8 @@ impl acp::Agent for MvpAgent {
                                 )
                                 .await;
                         }
-                        if upload_unified {
-                            upload_unified_log(&ctx, wait).await;
+                        if let Some(status) = diagnostic_status {
+                            upload_unified_log(&ctx, wait,status).await;
                         }
                         crate::upload::trace::flush_then_write_error_manifest(
                                 &ctx,
@@ -2059,8 +2014,8 @@ impl acp::Agent for MvpAgent {
                                         )
                                         .await;
                                 }
-                                if upload_unified {
-                                    upload_unified_log(&ctx, UploadWait::Confirm).await;
+                                if let Some(status) = diagnostic_status {
+                                    upload_unified_log(&ctx, UploadWait::Confirm,status).await;
                                 }
                                 write_error_manifest(&ctx).await;
                             },
@@ -2135,6 +2090,13 @@ impl acp::Agent for MvpAgent {
                 SessionCommand::Cancel(crate::session::CancelOptions {
                     cancel_subagents,
                     history,
+                    withdraw_queued: report_stale_prompt,
+                    previous_prompt_id: args.meta.as_ref()
+                        .filter(|_| report_stale_prompt)
+                        .and_then(|meta| meta.get("previousPromptId"))
+                        .and_then(|value| value.as_str())
+                        .filter(|id| !id.is_empty() && Some(*id) != expected_prompt_id.as_deref())
+                        .map(str::to_owned),
                     expected_prompt_id,
                     trigger: cancel_trigger,
                     user_initiated: true,
@@ -2163,16 +2125,13 @@ impl acp::Agent for MvpAgent {
         args: acp::SetSessionModeRequest,
     ) -> Result<acp::SetSessionModeResponse, acp::Error> {
         tracing::info!("Received set session mode request {args:?}");
-        let handle = self.session_handle_waiting_for_load(&args.session_id).await;
+        let failed = || acp::Error::internal_error().data("response to set session failed");
+        let handle = self.session_handle_waiting_for_load(&args.session_id).await.ok_or_else(failed)?;
         let (tx, rx) = oneshot::channel();
-        if let Some(handle) = handle {
-            let _ = handle
-                .cmd_tx
-                .send(SessionCommand::SessionMode {
-                    session_mode: args.mode_id,
-                    responds_to: tx,
-                });
-        }
+        handle.cmd_tx.send(SessionCommand::SessionMode {
+            session_mode: args.mode_id,
+            responds_to: tx,
+        }).map_err(|_| failed())?;
         rx
             .await
             .map_err(|_| {

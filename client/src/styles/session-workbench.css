@@ -275,6 +275,13 @@
 .delivery-file__open span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .delivery-file__open small { margin-left:auto; white-space:nowrap; font-size:var(--echo-caption-size); color:var(--echo-text-medium); }
 .delivery-file__open:is(:hover,:focus-visible) { color:var(--echo-text-link); }
+.delivery-file--review { flex-wrap:wrap; gap:8px; padding:10px 12px; }
+.delivery-file__review-text { display:grid; flex:1 1 145px; min-width:0; gap:2px; }
+.delivery-file__review-text strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:500; }
+.delivery-file__review-text span { font-size:var(--echo-caption-size); color:var(--echo-text-medium); }
+.delivery-file--review button { display:inline-flex; align-items:center; gap:4px; padding:6px; margin-left:auto; background:transparent; border:none; border-radius:6px; color:var(--echo-text-link); font:inherit; cursor:pointer; }
+.delivery-file--review button:hover { text-decoration:underline; }
+.delivery-file--review button:focus-visible { outline:var(--echo-focus-outline-width) solid var(--echo-focus-ring); }
 .delivery-file__open:focus-visible { outline:var(--echo-focus-outline-width) solid var(--echo-focus-ring); }
 @container (max-width: 260px) {
   .delivery-file__open small { display:none; }

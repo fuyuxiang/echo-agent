@@ -13,6 +13,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 mod copy;
+pub(crate) use copy::for_each_live_line;
 #[derive(Clone)]
 enum SessionDirMode {
     FromRoot(PathBuf),
@@ -1082,6 +1083,9 @@ impl JsonlStorageAdapter {
             }
             items.push(item);
         }
+        if let Some(dir) = path.parent() {
+            super::chat_rebuild::project_cached_receipts(dir, &mut items)?;
+        }
         let stripped = strip_invalid_images(&mut items);
         if first_skipped.is_some() || stripped > 0 {
             let quarantine = path.with_extension("jsonl.corrupt");
@@ -1476,51 +1480,13 @@ impl StorageAdapter for JsonlStorageAdapter {
         info: &Info,
         manifest: &crate::session::workflow::store::WorkflowRunManifest,
     ) -> io::Result<()> {
-        let json = serde_json::to_vec_pretty(manifest)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let target = self.workflow_run_state_file(info, &manifest.state.run_id)?;
-        if let Some(parent) = target.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-            if parent.join("cleared").is_file() {
-                return Ok(());
-            }
-        }
-        if target.is_file()
-            && let Ok(existing) = tokio::fs::read(&target).await
-            && let Ok(on_disk) = serde_json::from_slice::<
-                crate::session::workflow::store::WorkflowRunManifest,
-            >(&existing)
-            && on_disk.state.run_id == manifest.state.run_id
-            && on_disk.state.revision > manifest.state.revision
-        {
-            tracing::debug!(
-                run_id = %manifest.state.run_id,
-                on_disk_revision = on_disk.state.revision,
-                incoming_revision = manifest.state.revision,
-                "skipping stale workflow manifest write"
-            );
-            return Ok(());
-        }
-        let tmp = target.with_extension(format!(
-            "json.{}.{}.tmp",
-            std::process::id(),
-            uuid::Uuid::now_v7().simple()
-        ));
-        tokio::fs::write(&tmp, json).await?;
-        #[cfg(windows)]
-        match tokio::fs::remove_file(&target).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                let _ = tokio::fs::remove_file(&tmp).await;
-                return Err(error);
-            }
-        }
-        if let Err(error) = tokio::fs::rename(&tmp, &target).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(error);
-        }
-        Ok(())
+        let snapshot = manifest.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::session::workflow::store::write_manifest(&target, &snapshot)
+        })
+        .await
+        .map_err(io::Error::other)?
     }
     async fn delete_workflow_run_state(&self, info: &Info, run_id: &str) -> io::Result<()> {
         let target = self.workflow_run_state_file(info, run_id)?;

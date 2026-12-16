@@ -52,7 +52,7 @@ impl MvpAgent {
         parent_session_id: &str,
     ) -> crate::agent::subagent::SubagentValidationContext {
         let parent_sid = acp::SessionId::new(parent_session_id);
-        let (parent_cwd, allowed_subagent_types) = {
+        let (parent_cwd, allowed_subagent_types, denied_subagent_types, plugin_registry) = {
             let ps = self.resident_handle(&parent_sid);
             warn_on_missing_parent_session_for_validate_type(parent_session_id, ps.is_some());
             (
@@ -60,6 +60,12 @@ impl MvpAgent {
                     .map(|h| std::path::PathBuf::from(&h.info.cwd))
                     .unwrap_or_default(),
                 ps.as_ref().and_then(|h| h.allowed_subagent_types.clone()),
+                ps.as_ref()
+                    .map(|h| h.denied_subagent_types.clone())
+                    .unwrap_or_default(),
+                ps.as_ref()
+                    .and_then(|h| h.tool_context.session_plugins.load_full())
+                    .and_then(|snapshot| snapshot.registry.clone()),
             )
         };
         let (cli_agent_names, subagent_toggle) = {
@@ -71,9 +77,10 @@ impl MvpAgent {
         };
         crate::agent::subagent::SubagentValidationContext {
             parent_cwd,
-            plugin_registry: self.plugin_registry_handle.snapshot(),
+            plugin_registry,
             subagent_toggle,
             allowed_subagent_types,
+            denied_subagent_types,
             cli_agent_names,
         }
     }
@@ -99,6 +106,7 @@ impl MvpAgent {
         let parent_sid = acp::SessionId::new(parent_session_id);
         let parent_handle = self.resident_handle(&parent_sid);
         let ps = parent_handle.as_ref();
+        let session_plugins = ps.and_then(|h| h.tool_context.session_plugins.load_full());
         let parent_model_id = ps
             .map(|h| h.model_id.clone())
             .unwrap_or_else(|| self.models_manager.current_model_id());
@@ -302,7 +310,9 @@ impl MvpAgent {
                 .is_feature_enabled(crate::agent::config::Feature::BackendTools),
             respect_gitignore: self.cfg.borrow().respect_gitignore,
             path_not_found_hints: self.cfg.borrow().path_not_found_hints,
-            plugin_registry: self.plugin_registry_handle.snapshot(),
+            plugin_registry: session_plugins
+                .as_ref()
+                .and_then(|snapshot| snapshot.registry.clone()),
             models_manager: self.models_manager.clone(),
             file_tool_overrides: {
                 let cfg = self.cfg.borrow();
@@ -330,12 +340,17 @@ impl MvpAgent {
             attribution_callback: parent_attribution_callback,
             parent_agent_name,
             parent_model_agent_type,
+            denied_subagent_types: parent_handle
+                .as_ref()
+                .map(|h| h.denied_subagent_types.clone())
+                .unwrap_or_default(),
             allowed_subagent_types: parent_handle
                 .as_ref()
                 .and_then(|h| h.allowed_subagent_types.clone()),
-            parent_mcp_configs: parent_handle
+            parent_mcp_configs: session_plugins
                 .as_ref()
-                .map(|h| h.mcp_servers.clone())
+                .and_then(|snapshot| snapshot.reloaded_servers.clone())
+                .or_else(|| parent_handle.as_ref().map(|h| h.mcp_servers.clone()))
                 .unwrap_or_default(),
             managed_mcp_state: self.managed_mcp_cache.clone(),
             parent_mcp_pool: None,

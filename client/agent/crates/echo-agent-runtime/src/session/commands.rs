@@ -58,6 +58,8 @@ pub enum PromptCompletionKind {
     /// the real turn is still in flight) must be skipped. See
     /// `MvpAgent::prompt`'s short-circuit and `respond_removed_prompt`.
     RemovedFromQueue,
+    /// The queue row ended, but its content runs as part of another turn.
+    AbsorbedFromQueue,
 }
 /// `_meta.cancellationCategory` of a hook-denied cancel; the pager matches it
 /// to render the blocked-by-a-hook marker.
@@ -93,7 +95,9 @@ impl PromptCompletionKind {
             }
             Self::MaxTurnsReached { .. } => Some(MAX_TURNS_REACHED_CATEGORY.to_string()),
             Self::StationarityEnded => Some(ACTION_STATIONARITY_CATEGORY.to_string()),
-            Self::Completed | Self::Rewound | Self::RemovedFromQueue => None,
+            Self::Completed | Self::Rewound | Self::RemovedFromQueue | Self::AbsorbedFromQueue => {
+                None
+            }
         }
     }
 }
@@ -271,6 +275,10 @@ pub struct CancelOptions {
     /// Scope a normal cancel to the active prompt at the queue front. Unnamed
     /// cancels retain the session-wide semantics of the ACP notification.
     pub expected_prompt_id: Option<String>,
+    /// Desktop named stop may withdraw an editable row behind the front.
+    pub withdraw_queued: bool,
+    /// Only stop this prior turn together with a proven replacement.
+    pub previous_prompt_id: Option<String>,
     pub trigger: Option<CancelTrigger>,
     /// Drives the cancel-rate metric, and marks an untriggered cancel as the user's.
     pub user_initiated: bool,
@@ -601,6 +609,7 @@ pub enum SessionCommand {
         tool_name: String,
         enabled: bool,
         is_managed_gateway: bool,
+        session_only: bool,
         respond_to: oneshot::Sender<Result<(), acp::Error>>,
     },
     /// Read MCP status: which servers are configured, which clients are healthy, what tools.
@@ -1026,6 +1035,7 @@ mod cancellation_category_meta_tests {
             (PromptCompletionKind::Completed, None),
             (PromptCompletionKind::Rewound, None),
             (PromptCompletionKind::RemovedFromQueue, None),
+            (PromptCompletionKind::AbsorbedFromQueue, None),
         ] {
             assert_eq!(
                 kind.cancellation_category_meta().as_deref(),

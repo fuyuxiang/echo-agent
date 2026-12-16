@@ -294,6 +294,63 @@ fn an_attach_over_a_running_turn_settles_back_to_working() {
         );
     });
 }
+#[test]
+fn replay_pause_survives_supersession_and_restores_on_failure() {
+    use std::sync::atomic::Ordering::Relaxed;
+    super::run_local_for_bridge_test(|| async {
+        let agent = super::build_minimal_agent_for_tests();
+        let sid = acp::SessionId::new("replay-retry");
+        let (handle, _tx, _rx) = super::make_live_session_handle(&sid, Some("turn-1"));
+        let gate = handle.gateway_enabled.clone();
+        agent.insert_resident(&sid, handle);
+        agent.set_session_live_state(&sid, SessionLiveState::Working);
+        for enabled in [true, false] {
+            gate.store(enabled, Relaxed);
+            let first = agent.begin_session_load(&sid);
+            agent.session_registry.set_replay_paused(&first, true);
+            let second = agent.begin_session_load(&sid);
+            agent.session_registry.set_replay_paused(&second, true);
+            agent.session_registry.set_replay_paused(&first, false);
+            drop(first);
+            assert!(!gate.load(Relaxed));
+            drop(second);
+            assert_eq!(gate.load(Relaxed), enabled);
+            assert_eq!(
+                agent.session_live_state_for(&sid),
+                Some(SessionLiveState::Working)
+            );
+        }
+        let retry = agent.begin_session_load(&sid);
+        agent.session_registry.set_replay_paused(&retry, true);
+        agent.session_registry.set_replay_paused(&retry, false);
+        drop(retry);
+        assert!(gate.load(Relaxed));
+    });
+}
+
+#[test]
+fn replay_pause_does_not_open_a_replacement_actor() {
+    use std::sync::atomic::Ordering::Relaxed;
+    super::run_local_for_bridge_test(|| async {
+        for success in [false, true] {
+            let agent = super::build_minimal_agent_for_tests();
+            let sid = acp::SessionId::new("replaced");
+            let (handle, _tx, _rx) = super::make_live_session_handle(&sid, None);
+            agent.insert_resident(&sid, handle);
+            let load = agent.begin_session_load(&sid);
+            agent.session_registry.set_replay_paused(&load, true);
+            let (next, _tx2, _rx2) = super::make_live_session_handle(&sid, None);
+            let gate = next.gateway_enabled.clone();
+            gate.store(false, Relaxed);
+            agent.insert_resident(&sid, next);
+            if success {
+                agent.session_registry.set_replay_paused(&load, false);
+            }
+            drop(load);
+            assert!(!gate.load(Relaxed));
+        }
+    });
+}
 /// A second load supersedes the first. The older guard must not retire the
 /// state the newer attach is still relying on.
 #[test]

@@ -327,6 +327,23 @@ fn instruction_text(text: &str) -> String {
         if let Some(end) = closing {
             if !escaped && c == end {
                 closing = None;
+                // An explicitly quoted body ends here, even if a comma
+                // rather than a full stop introduces the next instruction.
+                let before = result.trim_end_matches([' ', '：', ':', '\t']);
+                if [
+                    "内容是",
+                    "内容为",
+                    "正文是",
+                    "正文为",
+                    "消息",
+                    "message",
+                    "body",
+                ]
+                .iter()
+                .any(|marker| before.ends_with(marker))
+                {
+                    result.push('。');
+                }
             }
             escaped = !escaped && c == '\\';
         } else if matches!(c, '"' | '“' | '‘' | '`')
@@ -362,6 +379,19 @@ mod tests {
     fn browser_checks_task_restrictions_before_asking_for_confirmation() {
         let send = json!({"target":{"name":"发送"}});
         let file_input = json!({"target":{"name":"选择文件"}});
+        for scope in [
+            "在网页上填写草稿，内容是“周报”，不要发送",
+            r#"正文是："周报",不要发送"#,
+            r#"body: "draft", do not send"#,
+        ] {
+            assert!(
+                browser_can_skip_confirmation(scope, "browser_click", &send).is_err(),
+                "{scope}"
+            );
+        }
+        assert!(
+            browser_can_skip_confirmation("正文是“草稿，不要发送”", "browser_click", &send).is_ok()
+        );
         assert!(
             browser_can_skip_confirmation("仅填草稿。不要发送", "browser_click", &send).is_err()
         );

@@ -24,6 +24,7 @@ pub(crate) enum SamplerCommand {
     Submit {
         request_id: RequestId,
         request: Box<ConversationRequest>,
+        cancel_token: tokio_util::sync::CancellationToken,
         config: Option<Box<SamplerConfig>>,
         completion_tx: Option<
             oneshot::Sender<Result<(ConversationResponse, InferenceLatencyStats), SamplingError>>,

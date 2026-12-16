@@ -94,7 +94,7 @@ async fn goal_send_now_routes_text_and_image_as_planner_steering_and_interjectio
             assert!(cancel.is_cancelled());
             assert!(matches!(
                 response_rx.await.unwrap().unwrap().completion_kind,
-                PromptCompletionKind::RemovedFromQueue
+                PromptCompletionKind::AbsorbedFromQueue
             ));
             let run = actor.goal_tracker.lock().take_planner_run().unwrap();
             assert_eq!(run.steering, ["steer"]);

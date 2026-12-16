@@ -411,11 +411,89 @@ impl Drop for WorkspaceTerminal {
     }
 }
 
-static TERMINALS: LazyLock<Mutex<HashMap<String, WorkspaceTerminal>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+#[derive(Default)]
+struct TerminalRegistry {
+    active: HashMap<String, WorkspaceTerminal>,
+    queued: HashMap<String, std::sync::Weak<()>>,
+    retiring: usize,
+}
 
-fn close_terminal(session: &str) -> Result<(), String> {
-    let mut terminals = TERMINALS.lock().unwrap();
+impl TerminalRegistry {
+    fn ticket(&mut self, session: &str) -> Arc<()> {
+        self.queued.retain(|_, id| id.strong_count() > 0);
+        let id = self.queued.entry(session.to_owned()).or_default();
+        let ticket = id.upgrade().unwrap_or_default();
+        *id = Arc::downgrade(&ticket);
+        ticket
+    }
+
+    fn check(&self, session: &str, ticket: &Arc<()>) -> Result<(), String> {
+        if self
+            .queued
+            .get(session)
+            .is_some_and(|id| id.ptr_eq(&Arc::downgrade(ticket)))
+        {
+            Ok(())
+        } else {
+            Err("工作目录已变化，请重新启动终端".into())
+        }
+    }
+
+    fn retire(&mut self, session: Option<&str>) -> Vec<WorkspaceTerminal> {
+        let retired: Vec<_> = if let Some(id) = session {
+            self.queued.remove(id);
+            self.active.remove(id).into_iter().collect()
+        } else {
+            self.queued.clear();
+            self.active.drain().map(|(_, term)| term).collect()
+        };
+        self.retiring += retired.len();
+        retired
+    }
+}
+
+static TERMINALS: LazyLock<Mutex<TerminalRegistry>> = LazyLock::new(Mutex::default);
+
+fn retire_terminals(session: Option<&str>) {
+    let retired = TERMINALS.lock().unwrap().retire(session);
+    // At most 16 terminals. Finish the first stop attempt before application exit.
+    std::thread::scope(|scope| {
+        for mut terminal in retired {
+            scope.spawn(move || {
+                if let Err(error) = terminal.close() {
+                    tracing::warn!(%error, "workspace terminal has not exited, retrying");
+                    tauri::async_runtime::spawn(async move {
+                        loop {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            match tauri::async_runtime::spawn_blocking(move || {
+                                terminal.close().err().map(|_| terminal)
+                            })
+                            .await
+                            {
+                                Ok(Some(pending)) => terminal = pending,
+                                Ok(None) => {
+                                    TERMINALS.lock().unwrap().retiring -= 1;
+                                    break;
+                                }
+                                Err(error) => {
+                                    tracing::warn!(%error, "terminal cleanup worker failed");
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                } else {
+                    TERMINALS.lock().unwrap().retiring -= 1;
+                }
+            });
+        }
+    });
+}
+
+fn close_terminal(session: &str, ticket: &Arc<()>) -> Result<(), String> {
+    let mut registry = TERMINALS.lock().unwrap();
+    registry.check(session, ticket)?;
+    let terminals = &mut registry.active;
     if let Some(terminal) = terminals.get_mut(session) {
         terminal.close()?;
     }
@@ -429,22 +507,14 @@ pub(crate) fn forget_workspace_tools(session: &str) {
             cancellation.cancel();
         }
     }
-    if let Err(error) = close_terminal(session) {
-        tracing::warn!(%error, "deleted workspace terminal has not exited");
-    }
+    retire_terminals(Some(session));
 }
 
 pub(crate) fn close_terminals() {
     for cancellation in GIT_QUERIES.lock().unwrap().active.values() {
         cancellation.cancel();
     }
-    TERMINALS.lock().unwrap().retain(|_, terminal| {
-        if let Err(error) = terminal.close() {
-            tracing::warn!(%error, "workspace terminal has not exited");
-            return true;
-        }
-        false
-    });
+    retire_terminals(None);
 }
 
 #[derive(Serialize)]
@@ -581,19 +651,23 @@ pub(crate) async fn workspace_terminal(
     session_id: String,
     action: TerminalAction,
 ) -> Result<Option<TerminalSnapshot>, String> {
+    if window.label() != "main" || session_id.is_empty() || session_id.len() > 256 {
+        return Err("无效的工作区会话".into());
+    }
+    let ticket = TERMINALS.lock().unwrap().ticket(&session_id);
     if matches!(&action, TerminalAction::Close) {
-        if window.label() != "main" || session_id.is_empty() || session_id.len() > 256 {
-            return Err("无效的工作区会话".into());
-        }
         return tauri::async_runtime::spawn_blocking(move || {
-            close_terminal(&session_id).map(|()| None)
+            close_terminal(&session_id, &ticket).map(|()| None)
         })
         .await
         .map_err(|error| error.to_string())?;
     }
     let cwd = bound_workspace(&window, &state, &filesystem, &session_id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut terminals = TERMINALS.lock().unwrap();
+        let mut registry = TERMINALS.lock().unwrap();
+        registry.check(&session_id, &ticket)?;
+        let retiring = registry.retiring;
+        let terminals = &mut registry.active;
         // Forgetting a session removes its binding before taking this lock to
         // close the terminal. Recheck here so an already queued start cannot
         // recreate a terminal for a deleted or re-bound session.
@@ -620,7 +694,7 @@ pub(crate) async fn workspace_terminal(
                 if snapshot.exit_code.is_none() {
                     return Ok(Some(snapshot));
                 }
-            } else if terminals.len() >= 16 {
+            } else if terminals.len() + retiring >= 16 {
                 return Err("请先关闭已打开的终端".into());
             }
             let terminal = start_terminal(
@@ -801,4 +875,20 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
     }
+}
+
+#[test]
+fn terminal_rebinding_rejects_queued_requests_even_at_the_same_path() {
+    let mut registry = TerminalRegistry::default();
+    let old = registry.ticket("a");
+    let other = registry.ticket("b");
+    assert!(Arc::ptr_eq(&old, &registry.ticket("a")));
+    registry.retire(Some("a"));
+    let fresh = registry.ticket("a");
+    assert!(registry.check("a", &old).is_err());
+    assert!(registry.check("b", &other).is_ok());
+    assert!(registry.check("a", &fresh).is_ok());
+    registry.retire(None);
+    assert!(registry.check("b", &other).is_err());
+    assert!(registry.check("a", &fresh).is_err());
 }

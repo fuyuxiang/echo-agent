@@ -145,7 +145,7 @@ fn reply_cancelled(req: WorkflowHostRequest) {
             let _ = reply.send(Err(HostError::Cancelled));
         }
         R::SpawnAgent { reply, .. } => {
-            let _ = reply.send(Err(HostError::Cancelled));
+            let _ = reply.send(Err(HostError::NotDispatched));
         }
         R::BudgetQuery { reply } => {
             let _ = reply.send(Err(HostError::Cancelled));
@@ -381,17 +381,17 @@ impl HostService {
         match self.agent_slots.try_acquire() {
             Ok(permit) if self.params.cancel.is_cancelled() => {
                 drop(permit);
-                Err(HostError::Cancelled)
+                Err(HostError::NotDispatched)
             }
             Ok(permit) => Ok(permit),
             Err(tokio::sync::TryAcquireError::Closed) => {
                 debug_assert!(false, "agent slot semaphore is never closed");
-                Err(HostError::Cancelled)
+                Err(HostError::NotDispatched)
             }
             Err(tokio::sync::TryAcquireError::NoPermits) => {
                 // Do not count teardown storms as queue pressure.
                 if self.params.cancel.is_cancelled() {
-                    return Err(HostError::Cancelled);
+                    return Err(HostError::NotDispatched);
                 }
                 echo_agent_telemetry::session_ctx::log_event(
                     echo_agent_telemetry::events::SubagentLimitHit::workflow_run_concurrent(
@@ -409,13 +409,13 @@ impl HostService {
                 let wait_started_at = std::time::Instant::now();
                 let permit = tokio::select! {
                     biased;
-                    _ = self.params.cancel.cancelled() => return Err(HostError::Cancelled),
+                    _ = self.params.cancel.cancelled() => return Err(HostError::NotDispatched),
                     permit = self.agent_slots.acquire() => {
                         match permit {
                             Ok(permit) => permit,
                             Err(_closed) => {
                                 debug_assert!(false, "agent slot semaphore is never closed");
-                                return Err(HostError::Cancelled);
+                                return Err(HostError::NotDispatched);
                             }
                         }
                     }
@@ -437,7 +437,7 @@ impl HostService {
 
     async fn spawn_agent(&self, mut opts: AgentOpts) -> Result<AgentResult, HostError> {
         if self.params.cancel.is_cancelled() {
-            return Err(HostError::Cancelled);
+            return Err(HostError::NotDispatched);
         }
         if opts.prompt.len() > WORKFLOW_MAX_AGENT_PROMPT_BYTES {
             return Err(HostError::Failed(format!(

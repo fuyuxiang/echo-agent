@@ -68,6 +68,7 @@ pub(crate) struct PromptTraceContext {
 impl PromptTraceContext {
     pub(crate) fn artifact_upload_context(&self) -> super::manifest::ArtifactUploadContext {
         super::manifest::ArtifactUploadContext {
+            before: None,
             gcs_config: self.gcs_config.clone(),
             artifact_tracker: self.artifact_tracker.clone(),
         }

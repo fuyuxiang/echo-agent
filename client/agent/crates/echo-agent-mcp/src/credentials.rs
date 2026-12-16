@@ -96,10 +96,13 @@ impl McpCredentialStore {
 
     /// Load from a specific path.
     pub fn load_from(path: &Path) -> Result<Self> {
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let content = std::fs::read_to_string(path)?;
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
         // Tighten world-readable credential files on load (hand copies, etc.).
         // Best-effort: chmod failure must not block using existing tokens.
         if let Err(e) = ensure_owner_only_permissions(path) {
@@ -126,60 +129,28 @@ impl McpCredentialStore {
     /// Read-modify-write the **default** store under the cross-process
     /// `mcp_credentials.json.lock` flock: reload from disk (merging concurrent
     /// writers), apply `mutate`, save atomically, and update `self` with the
-    /// merged result. On flock failure (non-EINTR error, or non-Unix), falls
-    /// back to mutating `self` and saving best-effort — the pre-lock behavior.
+    /// merged result. Never replace an unreadable or unlocked store.
     fn locked_mutate_and_save(&mut self, mutate: &dyn Fn(&mut Self)) -> Result<()> {
-        let path = Self::default_path().ok_or_else(|| {
-            McpCredentialError::Other(
-                "no user echoagent home (set $ECHO_AGENT_HOME or $HOME)".into(),
-            )
-        })?;
-        let lock_path = path.with_extension("lock");
+        let path = Self::default_path()
+            .ok_or_else(|| McpCredentialError::Other("no user echoagent home".into()))?;
+        self.mutate_at(&path, mutate)
+    }
 
-        // Ensure parent dir exists.
-        if let Some(parent) = lock_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+    fn mutate_at(&mut self, path: &Path, mutate: &dyn Fn(&mut Self)) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
         }
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-
-            let lock_file = std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&lock_path)?;
-            let fd = lock_file.as_raw_fd();
-            loop {
-                if unsafe { libc::flock(fd, libc::LOCK_EX) } == 0 {
-                    break;
-                }
-                let err = std::io::Error::last_os_error();
-                if err.kind() == std::io::ErrorKind::Interrupted {
-                    continue; // Retry on EINTR.
-                }
-                // Lock failed for another reason — fall back to non-atomic write.
-                mutate(self);
-                return self.save_to(&path);
-            }
-
-            // Reload from disk under lock to merge with concurrent writes.
-            let mut fresh = Self::load_from(&path).unwrap_or_default();
-            mutate(&mut fresh);
-            fresh.save_to(&path)?;
-            *self = fresh;
-
-            // Lock released when lock_file is dropped.
-        }
-
-        #[cfg(not(unix))]
-        {
-            // No flock on non-unix — best-effort.
-            mutate(self);
-            self.save_to(&path)?;
-        }
-
+        let lock_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))?;
+        lock_file.lock()?;
+        let mut fresh = Self::load_from(path)?;
+        mutate(&mut fresh);
+        fresh.save_to(path)?;
+        *self = fresh;
         Ok(())
     }
 
@@ -219,37 +190,13 @@ impl McpCredentialStore {
         }
 
         let content = serde_json::to_string_pretty(self)?;
-        let tmp_path = path.with_extension("tmp");
-
-        {
-            use std::io::Write;
-
-            #[cfg(unix)]
-            let file = {
-                use std::os::unix::fs::OpenOptionsExt;
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .open(&tmp_path)?
-            };
-            #[cfg(not(unix))]
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&tmp_path)?;
-
-            let mut writer = std::io::BufWriter::new(file);
-            writer.write_all(content.as_bytes())?;
-            writer.flush()?;
-        }
-
-        // `mode(0o600)` only applies on create; tighten before rename.
-        // Fail hard on tmp: credentials are not published yet.
-        ensure_owner_only_permissions(&tmp_path)?;
-        std::fs::rename(&tmp_path, path)?;
+        use std::io::Write;
+        let mut tmp =
+            tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))?;
+        tmp.write_all(content.as_bytes())?;
+        tmp.flush()?;
+        ensure_owner_only_permissions(tmp.path())?;
+        tmp.persist(path).map_err(|error| error.error)?;
         // Best-effort after rename: new tokens are already published.
         if let Err(e) = ensure_owner_only_permissions(path) {
             tracing::warn!(
@@ -384,7 +331,7 @@ impl rmcp::transport::auth::CredentialStore for McpCredentialStoreAdapter {
         let name = self.server_name.clone();
         let url = self.server_url.clone();
         tokio::task::spawn_blocking(move || {
-            let mut store = McpCredentialStore::load_default().unwrap_or_default();
+            let mut store = McpCredentialStore::default();
             store
                 .insert_and_save(&name, &url, credentials)
                 .map_err(|e| rmcp::transport::auth::AuthError::InternalError(e.to_string()))
@@ -401,7 +348,7 @@ impl rmcp::transport::auth::CredentialStore for McpCredentialStoreAdapter {
             // read-modify-write, and an unlocked snapshot here could silently
             // drop *other servers'* entries written concurrently by another
             // process (their just-rotated refresh tokens with them).
-            let mut store = McpCredentialStore::load_default().unwrap_or_default();
+            let mut store = McpCredentialStore::default();
             store
                 .remove_and_save(&name, &url)
                 .map_err(|e| rmcp::transport::auth::AuthError::InternalError(e.to_string()))
@@ -514,6 +461,21 @@ mod tests {
         assert_eq!(re_token.refresh_token().unwrap().secret(), "rt-456");
         assert_eq!(re.granted_scopes, vec!["read", "write"]);
         assert_eq!(re.token_received_at, Some(1730000000));
+    }
+
+    #[test]
+    fn mutation_preserves_unreadable_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        let bad = br#"{"a": "incomplete""#;
+        std::fs::write(&path, bad).unwrap();
+        let mut store = McpCredentialStore::default();
+        assert!(
+            store
+                .mutate_at(&path, &|_| panic!("unexpected mutation"))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bad);
     }
 
     #[test]

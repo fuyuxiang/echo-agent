@@ -421,3 +421,95 @@ async fn resume_no_plan_md_clears_flag_without_request() {
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn phase5_recovered_plan_queues_only_the_reapproved_snapshot() {
+    use crate::session::plan_mode::PlanModeTracker;
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (actor, mut client, mut disk) = actor_with_channels().await;
+            let path = {
+                let mut tracker = actor.plan_mode.lock();
+                *tracker = PlanModeTracker::new(dir.path().to_owned());
+                tracker.activate_from_tool();
+                tracker.plan_file_path().to_owned()
+            };
+            std::fs::write(&path, "previous draft").unwrap();
+            let disconnect = tokio::task::spawn_local(async move {
+                while let Some(msg) = client.recv().await {
+                    match msg {
+                        echo_agent_acp::AcpClientMessage::ExtMethod(_) => break,
+                        echo_agent_acp::AcpClientMessage::SessionNotification(args) => {
+                            let _ = args.response_tx.send(Ok(()));
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            let call = acp::ToolCallId::new(Arc::from("before-disconnect"));
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                actor.request_plan_approval(&call, Some("previous draft".into())),
+            )
+            .await
+            .unwrap();
+            assert!(result.is_err());
+            disconnect.await.unwrap();
+            drop(actor);
+            let snapshot = std::iter::from_fn(|| disk.try_recv().ok())
+                .filter_map(|msg| match msg {
+                    PersistenceMsg::PlanModeState(snapshot) => Some(snapshot),
+                    _ => None,
+                })
+                .last()
+                .unwrap();
+            assert!(snapshot.awaiting_plan_approval);
+
+            std::fs::write(&path, "reviewed draft").unwrap();
+            let (actor, mut client, mut disk) = actor_with_channels().await;
+            *actor.plan_mode.lock() =
+                PlanModeTracker::from_snapshot(dir.path().to_owned(), snapshot);
+            // Inspect the submitted prompt without sending it to a provider.
+            actor.state.lock().await.running_task = Some(running_task_stub("hold"));
+            let approve = tokio::task::spawn_local(async move {
+                while let Some(msg) = client.recv().await {
+                    match msg {
+                        echo_agent_acp::AcpClientMessage::ExtMethod(args) => {
+                            assert_eq!(args.request.method.as_ref(), "echo.agent/exit_plan_mode");
+                            let params: serde_json::Value =
+                                serde_json::from_str(args.request.params.get()).unwrap();
+                            assert_eq!(params["planContent"], "reviewed draft");
+                            std::fs::write(&path, "unreviewed revision").unwrap();
+                            args.response_tx
+                                .send(Ok(acp::ExtResponse::new(ext_response("approved"))))
+                                .unwrap();
+                            return;
+                        }
+                        echo_agent_acp::AcpClientMessage::SessionNotification(args) => {
+                            let _ = args.response_tx.send(Ok(()));
+                        }
+                        _ => {}
+                    }
+                }
+                panic!("missing resumed approval");
+            });
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                actor.clone().resume_plan_approval(tx),
+            )
+            .await
+            .unwrap();
+            approve.await.unwrap();
+            let mut state = actor.state.lock().await;
+            state.running_task.take().unwrap().handle.abort();
+            assert_eq!(state.pending_inputs.len(), 1);
+            let queued = &state.pending_inputs[0];
+            let text = SessionActor::queue_text_from_blocks(&queued.prompt_blocks);
+            assert!(text.ends_with("reviewed draft"), "{text}");
+            assert!(!text.contains("unreviewed revision") && !text.contains("previous draft"));
+            assert_eq!(last_persisted_awaiting(&mut disk), Some(false));
+        })
+        .await;
+}

@@ -56,7 +56,6 @@ pub fn normalize_forked_context(items: Vec<ConversationItem>) -> (Vec<Conversati
     // Collect non-system items as the parent context to render.
     let parent_items: Vec<&ConversationItem> = items
         .iter()
-        .skip(1) // skip System
         .filter(|i| !matches!(i, ConversationItem::System(_)))
         .collect();
 
@@ -80,7 +79,7 @@ pub fn normalize_forked_context(items: Vec<ConversationItem>) -> (Vec<Conversati
         }
     } else {
         // Summarize early turns, keep last MAX_VERBATIM_TURNS verbatim.
-        let early_end = turns[turns.len() - MAX_VERBATIM_TURNS];
+        let early_end = turns[turns.len() - MAX_VERBATIM_TURNS - 1];
         background.push_str("=== Earlier context (summarized) ===\n");
         render_summary(&mut background, &parent_items[..early_end]);
         background.push_str("\n=== Recent turns (verbatim) ===\n");
@@ -551,22 +550,14 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("");
             // With 4 turns, the last 3 are verbatim and the first 1 is summarized.
-            // early_end = turns[turns.len()-3] = turns[1] = end of turn 2.
-            // So turns 1-2 are summarized, turns 3-4 are verbatim.
             assert!(text.contains("=== Earlier context (summarized) ==="));
-            // Turns 1 + 2 are summarized: 2 user msgs, 2 assistant msgs
-            assert!(
-                text.contains("Messages: 2 user, 2 assistant"),
-                "Expected summary of turns 1-2. Full text:\n{text}"
-            );
+            assert!(text.contains("Messages: 1 user, 1 assistant"));
             assert!(text.contains("Tools used: grep, read_file"));
-            // Last 2 turns (3, 4) should be verbatim
+            assert!(text.contains("[User]: Turn 2"));
             assert!(text.contains("=== Recent turns (verbatim) ==="));
             assert!(text.contains("[User]: Turn 3"));
             assert!(text.contains("[User]: Turn 4"));
-            // Turns 1 and 2 should NOT appear verbatim
             assert!(!text.contains("[User]: Turn 1"));
-            assert!(!text.contains("[User]: Turn 2"));
         } else {
             panic!("Expected User item");
         }
@@ -658,6 +649,7 @@ mod tests {
         let items = vec![user_item("Hello"), assistant_item("Hi")];
         let (result, prefix_len) = normalize_forked_context(items);
         assert_eq!(prefix_len, 2);
+        assert!(result[1].text_content().contains("[User]: Hello"));
         // Should synthesize an empty System item
         if let ConversationItem::System(s) = &result[0] {
             assert!(s.content.is_empty());

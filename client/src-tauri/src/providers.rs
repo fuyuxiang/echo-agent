@@ -57,7 +57,7 @@ const MAX_PROVIDER_ERROR_BYTES: usize = 64 * 1024;
 const MAX_INFERENCE_PROBE_BYTES: usize = 1024 * 1024;
 const MAX_MODEL_LIST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DISCOVERED_MODELS: usize = 10_000;
-const MAX_RUNTIME_CONFIG_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_RUNTIME_CONFIG_BYTES: u64 = 8 * 1024 * 1024;
 
 fn insecure_loopback_http_enabled() -> bool {
     std::env::var(ALLOW_INSECURE_LOOPBACK_HTTP_ENV)
@@ -304,7 +304,12 @@ fn config_transaction_lock() -> &'static Mutex<()> {
 /// acknowledged the exact configuration currently on disk. The source values
 /// (including API keys) never cross the Tauri boundary or enter logs.
 pub(crate) fn model_config_revision() -> String {
-    model_config_revision_of(&read_config())
+    // Unreadable snapshots can never match a previously published revision.
+    checked_model_config_revision().unwrap_or_else(|_| uuid::Uuid::new_v4().to_string())
+}
+
+pub(crate) fn checked_model_config_revision() -> Result<String, String> {
+    read_config_snapshot().map(|config| model_config_revision_of(&config))
 }
 
 /// Pure digest of the model-related sections of a config value.
@@ -404,8 +409,11 @@ pub(crate) fn read_config() -> Value {
 /// Read the last atomically published settings without waiting on a writer.
 /// An unreadable or invalid snapshot is an error and is never rewritten here.
 pub(crate) fn read_config_snapshot() -> Result<Value, String> {
-    let path = config_path();
-    match std::fs::symlink_metadata(&path) {
+    read_config_snapshot_at(&config_path())
+}
+
+fn read_config_snapshot_at(path: &std::path::Path) -> Result<Value, String> {
+    match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Value::Table(Map::new()))
         }
@@ -415,7 +423,7 @@ pub(crate) fn read_config_snapshot() -> Result<Value, String> {
         }
         Ok(_) => {}
     }
-    let bytes = crate::shell_fs::read_regular_file_bounded(&path, MAX_RUNTIME_CONFIG_BYTES)?;
+    let bytes = crate::shell_fs::read_regular_file_bounded(path, MAX_RUNTIME_CONFIG_BYTES)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| format!("配置编码无效：{error}"))?;
     text.parse::<Value>()
         .map_err(|error| format!("配置无法解析，请修复后重试：{error}"))
@@ -444,49 +452,10 @@ pub(crate) fn update_config_checked<T>(
 }
 
 fn read_config_unlocked() -> Value {
-    let path = config_path();
-    match std::fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Value::Table(Map::new());
-        }
-        Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "failed to inspect Runtime config");
-            return Value::Table(Map::new());
-        }
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            tracing::warn!(path = %path.display(), "Runtime config is not a regular file");
-            return Value::Table(Map::new());
-        }
-        Ok(_) => {}
-    }
-    let bytes = match crate::shell_fs::read_regular_file_bounded(&path, MAX_RUNTIME_CONFIG_BYTES) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "failed to read Runtime config");
-            quarantine_invalid_config(&path, "unreadable or exceeds 8MB");
-            return Value::Table(Map::new());
-        }
-    };
-    match std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(|contents| contents.parse::<Value>().ok())
-    {
-        Some(config) => config,
-        None => {
-            quarantine_invalid_config(&path, "invalid UTF-8 or TOML");
-            Value::Table(Map::new())
-        }
-    }
-}
-
-fn quarantine_invalid_config(path: &std::path::Path, reason: &str) {
-    let backup = path.with_extension(format!("toml.corrupt.{}", uuid::Uuid::now_v7().simple()));
-    if let Err(error) = std::fs::rename(path, &backup) {
-        tracing::warn!(path = %path.display(), %error, %reason, "failed to quarantine invalid Runtime config");
-    } else {
-        let _ = crate::paths::harden_private_file(&backup);
-        tracing::warn!(path = %path.display(), backup = %backup.display(), %reason, "invalid Runtime config was quarantined");
-    }
+    read_config_snapshot().unwrap_or_else(|error| {
+        tracing::warn!(%error, "Runtime configuration unavailable, preserving the original file");
+        Value::Table(Map::new())
+    })
 }
 
 fn write_config_unlocked(v: &Value) -> Result<(), String> {
@@ -550,7 +519,7 @@ pub(crate) fn update_config<T>(
     let _shared_transaction =
         echo_agent_runtime::util::config::acquire_config_transaction_lock_at(&path)
             .map_err(|error| format!("lock Runtime config: {error}"))?;
-    let mut config = read_config_unlocked();
+    let mut config = read_config_snapshot()?;
     let original = config.clone();
     let result = update(&mut config)?;
     // Status/lease checks are frequent. Do not atomically replace config.toml
@@ -3178,6 +3147,42 @@ fn parse_fetched_models(json: &serde_json::Value) -> Result<Vec<FetchedModel>, S
 // Unit tests.
 // ---------------------------------------------------------------------------
 
+/// Each phase runs this test alone in a new process. The only shared state
+/// is the temporary home, never a global env override in the parent.
+#[cfg(test)]
+pub(crate) fn phase5_restart(phases: &[&str]) -> Option<String> {
+    let test = std::thread::current().name().unwrap().to_owned();
+    let marker = ".phase5-isolated";
+    if let Ok(phase) = std::env::var("ECHO_TEST_RESTART_PHASE") {
+        let home = crate::paths::echo_agent_home_dir();
+        assert_eq!(std::fs::read_to_string(home.join(marker)).unwrap(), test);
+        assert!(phases.contains(&phase.as_str()));
+        println!("isolated-start-{phase}");
+        return Some(phase);
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    std::fs::write(dir.join(marker), &test).unwrap();
+    for phase in phases {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env("ECHO_AGENT_HOME", &dir)
+            .env("HOME", &dir)
+            .env("USERPROFILE", &dir)
+            .env("ECHO_TEST_RESTART_PHASE", phase)
+            .env("NO_PROXY", "localhost,127.0.0.1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains(&format!("isolated-start-{phase}")),
+            "{test} {phase}: {stdout} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3370,6 +3375,77 @@ model_provider = "personal"
         assert_eq!(
             config["model_providers"]["personal"]["api_key"].as_str(),
             Some("personal-key")
+        );
+    }
+
+    #[test]
+    fn phase5_config_transaction_recovers_without_replacing_an_unreadable_snapshot() {
+        let Some(step) = phase5_restart(&["fault", "retry", "verify"]) else {
+            return;
+        };
+        let path = config_path();
+        if step == "fault" {
+            assert!(read_config_checked()
+                .unwrap()
+                .as_table()
+                .unwrap()
+                .is_empty());
+            // Valid TOML beyond the bounded reader is still the caller's file.
+            let original = format!(
+                "[models]\ndefault='kept'\n#{}",
+                "a".repeat(MAX_RUNTIME_CONFIG_BYTES as usize)
+            );
+            std::fs::write(&path, &original).unwrap();
+            assert!(checked_model_config_revision().is_err());
+            assert_ne!(model_config_revision(), model_config_revision());
+            assert!(read_config().as_table().unwrap().is_empty());
+            assert!(update_config::<()>(|_| panic!("update after failed read")).is_err());
+            assert!(
+                update_config_checked::<()>(|_| panic!("checked update after failed read"))
+                    .is_err()
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            std::fs::write(path, "[models]\ndefault='kept'").unwrap();
+        } else if step == "retry" {
+            let before = checked_model_config_revision().unwrap();
+            update_config(|config| {
+                config["models"]["default"] = Value::String("renewed".into());
+                Ok(())
+            })
+            .unwrap();
+            assert_ne!(checked_model_config_revision().unwrap(), before);
+        } else {
+            assert_eq!(
+                read_config_checked().unwrap()["models"]["default"].as_str(),
+                Some("renewed")
+            );
+            assert_eq!(
+                model_config_revision(),
+                checked_model_config_revision().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_failure_preserves_original_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        assert!(read_config_snapshot_at(&file)
+            .unwrap()
+            .as_table()
+            .unwrap()
+            .is_empty());
+        assert!(read_config_snapshot_at(dir.path()).is_err());
+        for bytes in [b"[models".as_slice(), b"\xff".as_slice()] {
+            std::fs::write(&file, bytes).unwrap();
+            assert!(read_config_snapshot_at(&file).is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), bytes);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+        std::fs::write(&file, "[models]\ndefault='fixture'").unwrap();
+        assert_eq!(
+            read_config_snapshot_at(&file).unwrap()["models"]["default"].as_str(),
+            Some("fixture")
         );
     }
 

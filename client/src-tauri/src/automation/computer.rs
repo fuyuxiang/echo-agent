@@ -108,7 +108,7 @@ struct StoredFrame {
     foreground_target: Option<ForegroundTarget>,
     pixels: Option<image::GrayImage>,
     native_window: bool,
-    native_witness: Option<(std::time::Instant, Option<(f64, f64)>)>,
+    native_witness: Option<(std::time::Instant, Option<(f64, f64)>, Option<(f64, f64)>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +174,20 @@ impl ComputerController {
         bounds: [f64; 4],
         point: Option<(f64, f64)>,
     ) -> Result<(), String> {
+        self.verify_window_points(id, data, bounds, point, None)
+    }
+
+    pub fn verify_window_points(
+        &mut self,
+        id: &str,
+        data: &str,
+        bounds: [f64; 4],
+        point: Option<(f64, f64)>,
+        endpoint: Option<(f64, f64)>,
+    ) -> Result<(), String> {
+        if let Some(frame) = self.last_frame.as_mut() {
+            frame.native_witness = None;
+        }
         let stored = self.require_frame(id)?;
         if !stored.native_window
             || [
@@ -194,21 +208,19 @@ impl ComputerController {
         let global_match = image.width() == stored.meta.image_width
             && image.height() == stored.meta.image_height
             && visual_signatures_match(&stored.visual_signature, &visual_signature(&image));
-        let matched = if let Some((x, y)) = point {
-            global_match
-                && stored
+        let pixels = image.to_luma8();
+        let matched = global_match
+            && point.into_iter().chain(endpoint).all(|(x, y)| {
+                stored
                     .pixels
                     .as_ref()
-                    .is_some_and(|before| local_region_matches(before, &image.to_luma8(), x, y))
-        } else {
-            image.width() == stored.meta.image_width
-                && image.height() == stored.meta.image_height
-                && visual_signatures_match(&stored.visual_signature, &visual_signature(&image))
-        };
+                    .is_some_and(|before| local_region_matches(before, &pixels, x, y))
+            });
         if !matched {
             return Err("target_changed: target window pixels changed; capture this window again before input".into());
         }
-        self.last_frame.as_mut().unwrap().native_witness = Some((std::time::Instant::now(), point));
+        self.last_frame.as_mut().unwrap().native_witness =
+            Some((std::time::Instant::now(), point, endpoint));
         Ok(())
     }
 
@@ -393,11 +405,35 @@ impl ComputerController {
         to_y: f64,
         duration_ms: u64,
     ) -> Result<(), String> {
-        self.verify_frame_unchanged(frame_id, Some((from_x, from_y)))?;
+        self.drag_using(
+            frame_id,
+            (from_x, from_y),
+            (to_x, to_y),
+            duration_ms,
+            platform::drag,
+        )
+    }
+
+    fn drag_using(
+        &mut self,
+        frame_id: &str,
+        (from_x, from_y): (f64, f64),
+        (to_x, to_y): (f64, f64),
+        duration_ms: u64,
+        dispatch: impl FnOnce(
+            f64,
+            f64,
+            f64,
+            f64,
+            u64,
+            &tokio_util::sync::CancellationToken,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.verify_points(frame_id, Some((from_x, from_y)), Some((to_x, to_y)))?;
         let (desktop_from_x, desktop_from_y) = self.resolve_point(frame_id, from_x, from_y)?;
         let (desktop_to_x, desktop_to_y) = self.resolve_point(frame_id, to_x, to_y)?;
         self.last_frame = None;
-        platform::drag(
+        dispatch(
             desktop_from_x,
             desktop_from_y,
             desktop_to_x,
@@ -526,6 +562,15 @@ impl ComputerController {
         frame_id: &str,
         point: Option<(f64, f64)>,
     ) -> Result<(), String> {
+        self.verify_points(frame_id, point, None)
+    }
+
+    fn verify_points(
+        &self,
+        frame_id: &str,
+        point: Option<(f64, f64)>,
+        endpoint: Option<(f64, f64)>,
+    ) -> Result<(), String> {
         let stored = self.require_frame(frame_id)?;
         if let Some(target) = stored.foreground_target.as_ref() {
             if platform::foreground_target()
@@ -540,9 +585,10 @@ impl ComputerController {
             if stored
                 .native_witness
                 .as_ref()
-                .is_some_and(|(at, verified_point)| {
+                .is_some_and(|(at, verified_point, verified_end)| {
                     at.elapsed() < Duration::from_secs(2)
-                        && (point.is_none() || *verified_point == point)
+                        && *verified_point == point
+                        && *verified_end == endpoint
                 })
             {
                 return Ok(());
@@ -595,7 +641,10 @@ impl ComputerController {
         {
             return Err("屏幕内容在截图后已明显变化，为避免点错窗口或控件，请重新截图".into());
         }
-        if let (Some((x, y)), Some(before)) = (point, stored.pixels.as_ref()) {
+        for (x, y) in point.into_iter().chain(endpoint) {
+            let Some(before) = stored.pixels.as_ref() else {
+                continue;
+            };
             if !local_region_matches(before, &dynamic.to_luma8(), x, y) {
                 return Err(
                     "target_changed: pixels near the intended click changed; capture a fresh frame"
@@ -999,15 +1048,28 @@ mod platform {
         duration_ms: u64,
         token: &tokio_util::sync::CancellationToken,
     ) -> Result<(), String> {
+        let release = CGEvent::new_mouse_event(
+            source()?,
+            CGEventType::LeftMouseUp,
+            point(from_x, from_y),
+            CGMouseButton::Left,
+        )
+        .map_err(|_| "创建拖拽释放事件失败".to_string())?;
+        if token.is_cancelled() {
+            return Err("cancelled: drag movement stopped".into());
+        }
         move_pointer(from_x, from_y)?;
-        CGEvent::new_mouse_event(
+        let down = CGEvent::new_mouse_event(
             source()?,
             CGEventType::LeftMouseDown,
             point(from_x, from_y),
             CGMouseButton::Left,
         )
-        .map_err(|_| "创建拖拽按下事件失败".to_string())?
-        .post_tagged(CGEventTapLocation::HID);
+        .map_err(|_| "创建拖拽按下事件失败".to_string())?;
+        if token.is_cancelled() {
+            return Err("cancelled: drag movement stopped".into());
+        }
+        down.post_tagged(CGEventTapLocation::HID);
         let steps = (duration_ms / 16).clamp(4, 120);
         let movement = (|| {
             for step in 1..=steps {
@@ -1025,19 +1087,13 @@ mod platform {
                 )
                 .map_err(|_| "创建拖拽移动事件失败".to_string())?
                 .post_tagged(CGEventTapLocation::HID);
+                release.set_location(point(x, y));
                 std::thread::sleep(Duration::from_millis(16));
             }
             Ok(())
         })();
-        let release = CGEvent::new_mouse_event(
-            source()?,
-            CGEventType::LeftMouseUp,
-            point(to_x, to_y),
-            CGMouseButton::Left,
-        )
-        .map_err(|_| "创建拖拽释放事件失败".to_string())
-        .map(|event| event.post_tagged(CGEventTapLocation::HID));
-        movement.and(release)
+        release.post_tagged(CGEventTapLocation::HID);
+        movement
     }
 
     pub fn scroll(delta_x: i32, delta_y: i32) -> Result<(), String> {
@@ -2162,6 +2218,53 @@ mod window_frame_tests {
             .unwrap();
         base64::engine::general_purpose::STANDARD.encode(out.into_inner())
     }
+    #[test]
+    fn phase5_drag_dispatches_one_scaled_pair_only_after_both_points_match() {
+        let mut c = ComputerController::default();
+        let bounds = [-200., 10., 640., 400.];
+        let data = png(None);
+        let frame = c.window_frame(&data, bounds, "canvas").unwrap();
+        let id = &frame.meta.frame_id;
+        c.last_frame.as_mut().unwrap().foreground_target = None;
+        let (from, to) = ((70., 70.), (265., 165.));
+        let mut events = Vec::new();
+        let mut device = |x, y, u, v, duration, _: &tokio_util::sync::CancellationToken| {
+            events.push((x, y, u, v, duration));
+            Ok(())
+        };
+        for changed in [(50, 50), (250, 150)] {
+            assert!(c
+                .verify_window_points(id, &png(Some(changed)), bounds, Some(from), Some(to))
+                .is_err());
+            assert!(c.drag_using(id, from, to, 100, &mut device).is_err());
+        }
+        c.verify_window_points(id, &data, bounds, Some(from), Some(to))
+            .unwrap();
+        c.drag_using(id, from, to, 1, &mut device).unwrap();
+        assert!(c.drag_using(id, from, to, 1, &mut device).is_err());
+        assert_eq!(events, vec![(-60., 150., 330., 340., 100)]);
+    }
+
+    #[test]
+    fn drag_proof_binds_both_points_to_one_native_frame() {
+        let mut c = ComputerController::default();
+        let data = png(None);
+        let bounds = [-200., 10., 640., 400.];
+        let frame = c.window_frame(&data, bounds, "canvas").unwrap();
+        let id = &frame.meta.frame_id;
+        c.last_frame.as_mut().unwrap().foreground_target = None;
+        let (start, end) = (Some((70., 70.)), Some((265., 165.)));
+        c.verify_window_points(id, &data, bounds, start, end)
+            .unwrap();
+        assert!(c.verify_points(id, start, end).is_ok());
+        assert!(c.verify_points(id, start, start).is_err());
+        assert!(c.verify_points(id, start, None).is_err());
+        assert!(c
+            .verify_window_points(id, &png(Some((250, 150))), bounds, start, end)
+            .is_err());
+        assert!(c.verify_points(id, start, end).is_err());
+    }
+
     #[test]
     fn bound_frames_require_a_fresh_native_witness_and_reject_geometry_or_local_changes() {
         let mut c = ComputerController::default();

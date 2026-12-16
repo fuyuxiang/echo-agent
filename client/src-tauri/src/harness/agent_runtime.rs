@@ -149,6 +149,13 @@ fn legacy_model_base_urls(cfg: &AgentConfig) -> Vec<&str> {
         .collect()
 }
 
+// Observe the actual provider adapter without keeping its gateway alive.
+// Read from the same blocking worker that ran the constructor.
+#[cfg(test)]
+std::thread_local! {
+    static SPAWNED_AUTH: std::cell::RefCell<std::sync::Weak<AuthManager>> = std::cell::RefCell::default();
+}
+
 /// Spawn the EchoAgent runtime in-process on a dedicated thread.
 ///
 /// Sessions bind to the working directory supplied at creation or recovery.
@@ -162,6 +169,8 @@ fn legacy_model_base_urls(cfg: &AgentConfig) -> Vec<&str> {
 /// an empty `RemoteSettings` so bootstrap treats remote config as already
 /// supplied and never opens the network path.
 pub fn spawn_agent_runtime() -> Result<AgentHandle> {
+    echo_agent_runtime::config::validate_requirements()
+        .map_err(|_| anyhow!("bootstrap: invalid requirements version_overrides"))?;
     super::policy::install_model_dispatch_guard();
     crate::mcp::install_desktop_dispatch_guard();
     crate::sessions::clear_removed_models_before_runtime()
@@ -273,10 +282,13 @@ pub fn spawn_agent_runtime() -> Result<AgentHandle> {
     // provider-configured models. Isolate it from legacy auth.json and disable
     // inline/alternate upstream credentials so it remains an inert adapter.
     let provider_runtime_home = crate::paths::echo_agent_home_dir().join(".provider-runtime");
-    let auth_manager = Arc::new(AuthManager::new(
+    let auth_manager = Arc::new(AuthManager::for_providers(
         &provider_runtime_home,
         EchoAgentComConfig::default(),
     ));
+
+    #[cfg(test)]
+    SPAWNED_AUTH.with(|slot| slot.replace(Arc::downgrade(&auth_manager)));
 
     // 3. Bootstrap: telemetry, bundled files, ModelsManager.
     // Network catalog prefetch is skipped because remote_settings is already Some.
@@ -497,6 +509,13 @@ pub(crate) async fn new_desktop_session(
     if created != session_id {
         return Err(anyhow!("Agent Runtime 返回的会话 ID 与创建请求不一致"));
     }
+    crate::harness::permission_config::sync_runtime_session_permission_mode(
+        tx,
+        session_id,
+        permission_mode,
+    )
+    .await
+    .map_err(|error| anyhow!(error))?;
     Ok(created)
 }
 
@@ -509,7 +528,8 @@ async fn send_new_session(tx: &AcpAgentTx, req: acp::NewSessionRequest) -> Resul
     tracing::info!(cwd = %req.cwd.display(), model_id = model, "echoagent: new_session send");
     let resp: acp::NewSessionResponse = acp_send(req, tx).await.map_err(|e| {
         tracing::error!(error = ?e, "echoagent: new_session FAILED");
-        anyhow!("new_session: {e:?}")
+        let message = format!("new_session: {e:?}");
+        anyhow::Error::new(e).context(message)
     })?;
     tracing::info!(session_id = %resp.session_id.0, "echoagent: new_session OK");
     Ok(resp.session_id.0.to_string())
@@ -520,9 +540,9 @@ async fn send_new_session(tx: &AcpAgentTx, req: acp::NewSessionRequest) -> Resul
 /// before the Runtime merges the previously persisted TOML registrations.
 fn current_desktop_mcp_servers() -> Vec<acp::McpServer> {
     desktop_mcp_servers_from_registration([
-        crate::automation::server_url().zip(crate::automation::authorization_header()),
-        crate::office_mcp::server_url().zip(crate::office_mcp::authorization_header()),
-        crate::live_info_mcp::server_url().zip(crate::live_info_mcp::authorization_header()),
+        crate::automation::server_config(),
+        crate::office_mcp::server_config(),
+        crate::live_info_mcp::server_config(),
     ])
 }
 
@@ -727,10 +747,7 @@ pub(crate) async fn group_session(
     );
     meta.insert("noReplay".into(), serde_json::json!(true));
     let mut servers = current_desktop_mcp_servers();
-    if let (Some(url), Some(authorization)) = (
-        crate::team_mcp::server_url(),
-        crate::team_mcp::authorization_header(),
-    ) {
+    if let Some((url, authorization)) = crate::team_mcp::server_config() {
         servers.push(acp::McpServer::Http(
             acp::McpServerHttp::new(crate::team_mcp::MCP_SERVER_NAME, url).headers(vec![
                 acp::HttpHeader::new(crate::team_mcp::AUTH_HEADER, authorization),
@@ -1256,7 +1273,7 @@ pub async fn cancel(
     cancel_trigger: &str,
     prompt_id: Option<&str>,
 ) -> Result<()> {
-    cancel_with_receipt(tx, session_id, cancel_trigger, prompt_id, false).await
+    cancel_with_receipt(tx, session_id, cancel_trigger, prompt_id, None, false).await
 }
 
 pub(crate) async fn cancel_from_user(
@@ -1265,7 +1282,7 @@ pub(crate) async fn cancel_from_user(
     cancel_trigger: &str,
     prompt_id: Option<&str>,
 ) -> Result<()> {
-    cancel_with_receipt(tx, session_id, cancel_trigger, prompt_id, true).await
+    cancel_with_receipt(tx, session_id, cancel_trigger, prompt_id, None, true).await
 }
 
 #[derive(Debug)]
@@ -1279,11 +1296,12 @@ impl std::fmt::Display for StalePromptCancel {
 
 impl std::error::Error for StalePromptCancel {}
 
-async fn cancel_with_receipt(
+pub(super) async fn cancel_with_receipt(
     tx: &AcpAgentTx,
     session_id: &str,
     cancel_trigger: &str,
     prompt_id: Option<&str>,
+    previous_prompt_id: Option<&str>,
     report_stale: bool,
 ) -> Result<()> {
     use echo_agent_acp::{AcpAgentMessage, AcpArgs};
@@ -1298,6 +1316,9 @@ async fn cancel_with_receipt(
             serde_json::Value::String(prompt_id.to_string()),
         );
         if report_stale {
+            if let Some(previous) = previous_prompt_id.filter(|id| *id != prompt_id) {
+                meta.insert("previousPromptId".into(), serde_json::json!(previous));
+            }
             meta.insert(
                 "reportStalePrompt".to_string(),
                 serde_json::Value::Bool(true),
@@ -1503,7 +1524,7 @@ mod tests {
         let id = uuid::Uuid::now_v7().to_string();
         let other = uuid::Uuid::now_v7().to_string();
         let profile = serde_json::json!({"promptBody": "review"});
-        for ack_id in [&id, &other] {
+        for (ack_id, accept_mode) in [(&id, true), (&id, false), (&other, false)] {
             let (client, mut agent) = acp_channels();
             let create = new_desktop_session(
                 &client.tx,
@@ -1528,10 +1549,30 @@ mod tests {
                         ack_id.as_str(),
                     ))))
                     .unwrap();
+                if ack_id == &id {
+                    let Some(echo_agent_acp::AcpAgentMessage::ExtNotification(mode)) =
+                        agent.rx.recv().await
+                    else {
+                        panic!("expected scoped mode sync")
+                    };
+                    assert_eq!(mode.request.method.as_ref(), "echo.agent/yolo_mode_changed");
+                    let params: serde_json::Value =
+                        serde_json::from_str(mode.request.params.get()).unwrap();
+                    assert_eq!(params["sessionIds"], serde_json::json!([id]));
+                    assert_eq!(params["permission_mode"], "ask");
+                    let ack = if accept_mode {
+                        Ok(())
+                    } else {
+                        Err(acp::Error::internal_error())
+                    };
+                    mode.response_tx.send(ack).unwrap();
+                }
             };
             let (result, ()) = tokio::join!(create, acknowledge);
-            if ack_id == &id {
+            if accept_mode {
                 assert_eq!(result.unwrap(), id);
+            } else if ack_id == &id {
+                assert!(result.unwrap_err().to_string().contains("权限同步失败"));
             } else {
                 assert!(result.unwrap_err().to_string().contains("会话 ID"));
             }
@@ -1609,7 +1650,15 @@ mod tests {
             let (client, mut agent) = echo_agent_acp::acp_channels();
             let request = async {
                 if from_user {
-                    cancel_from_user(&client.tx, "session", "stop", prompt_id).await
+                    cancel_with_receipt(
+                        &client.tx,
+                        "session",
+                        "stop",
+                        prompt_id,
+                        Some("prior"),
+                        true,
+                    )
+                    .await
                 } else {
                     cancel(&client.tx, "session", "stop", prompt_id).await
                 }
@@ -1630,6 +1679,11 @@ mod tests {
                     meta.get("reportStalePrompt")
                         .and_then(|value| value.as_bool()),
                     opted_in.then_some(true)
+                );
+                assert_eq!(
+                    meta.get("previousPromptId")
+                        .and_then(|value| value.as_str()),
+                    opted_in.then_some("prior")
                 );
                 let outcome = if opted_in {
                     Err(acp::Error::invalid_params().data(serde_json::json!({
@@ -2700,6 +2754,482 @@ max_completion_tokens = 1024
             .unwrap();
         receiver.abort();
         server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires isolated review/mock and a synthetic loopback provider"]
+    async fn phase5_admitted_prompts_match_acp_history_and_durable_terminals_after_stop() {
+        use crate::agent_admin::{
+            kill_running_task, prompt_history_for_bound_workspace, RunningTaskSource,
+        };
+        use crate::harness::bridge::{
+            completion_disposition, parse_complete_event, parse_live_durable_completion,
+            CompletionDisposition,
+        };
+        use echo_agent_runtime::session::{info::Info, persistence::session_dir};
+        use serde_json::Value;
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        const NORMAL: &str = "phase5-finish-normal";
+        const STALL: &str = "phase5-hold-until-stop";
+        const ANSWER: &str = "phase5-model-output";
+        const WAIT: Duration = Duration::from_secs(30);
+        assert_eq!(
+            std::env::var("ECHO_AGENT_REVIEW_ISOLATED").as_deref(),
+            Ok("1")
+        );
+        let home = crate::paths::redirected_data_home().expect("isolated runtime");
+        assert!(std::fs::read_to_string(home.join("config.toml"))
+            .unwrap()
+            .contains("review/mock"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        crate::providers::update_config(|config| {
+            config["model_providers"]["review"]["base_url"] =
+                toml::Value::String(format!("http://{address}/v1"));
+            Ok(())
+        })
+        .unwrap();
+        let blocked = Arc::new(tokio::sync::Notify::new());
+        let started = blocked.clone();
+        let route = axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let started = started.clone();
+            async move {
+                assert_eq!(body["model"], "mock");
+                if body.to_string().contains(STALL) {
+                    started.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                (
+                    [("content-type", "text/event-stream")],
+                    concat!(
+                        "data: {\"id\":\"review\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"phase5-model-output\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"review\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    ),
+                )
+            }
+        });
+        let router = axum::Router::new().route("/v1/chat/completions", route);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let handle = tokio::task::spawn_blocking(spawn_agent_runtime)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut rx = handle.rx;
+        let events = tokio::spawn(async move {
+            let mut updates = Vec::new();
+            let mut completed = Vec::new();
+            while let Some(message) = rx.recv().await {
+                match message {
+                    echo_agent_acp::AcpClientMessage::SessionNotification(args) => {
+                        updates.push(serde_json::to_value(&args.request).unwrap());
+                        let _ = args.response_tx.send(Ok(()));
+                    }
+                    echo_agent_acp::AcpClientMessage::ExtNotification(args) => {
+                        let params: Value =
+                            serde_json::from_str(args.request.params.get()).unwrap();
+                        match args.request.method.as_ref() {
+                            "echo.agent/session/prompt_complete" => {
+                                completed.push(parse_complete_event(&params))
+                            }
+                            "echo.agent/session_notification" | "echo.agent/session/update" => {
+                                updates.push(params)
+                            }
+                            _ => {}
+                        }
+                        let _ = args.response_tx.send(Ok(()));
+                    }
+                    _ => panic!("unexpected ACP request in text-only fixture"),
+                }
+            }
+            (updates, completed)
+        });
+        assert!(initialize(&handle.tx).await.unwrap().ok);
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = workspace.path().canonicalize().unwrap();
+        let create = || new_session_with_options(&handle.tx, &cwd, Some("review/mock"), None, None);
+        let sid = create().await.unwrap();
+        let other = create().await.unwrap();
+        let state = crate::harness::state::HarnessState::default();
+        *state.tx.lock().unwrap() = Some(handle.tx.clone());
+        for id in [&sid, &other] {
+            state.record_session_workspace(id, &cwd).unwrap();
+        }
+        assert!(prompt_history_for_bound_workspace(&state, None)
+            .await
+            .unwrap()
+            .is_empty());
+        let (promoted, mut promotions) = tokio::sync::mpsc::unbounded_channel();
+        let submit = |id: &str, text: &str| {
+            let ticket = HostPromptAdmission::begin(&sid, id).unwrap();
+            let mut prompt =
+                prepare_mode_prompt(&sid, text, &[], None, Some(id), false, Some("ask")).unwrap();
+            ticket.attach(&mut prompt);
+            let notify = promoted.clone();
+            let key = (sid.clone(), id.to_owned());
+            ticket.on_promote(move || {
+                notify.send(key).unwrap();
+            });
+            (ticket, enqueue_prepared_prompt(&handle.tx, prompt).unwrap())
+        };
+        let first = uuid::Uuid::now_v7().to_string();
+        let second = uuid::Uuid::now_v7().to_string();
+        let (ticket, response) = submit(&first, NORMAL);
+        assert_eq!(
+            timeout(WAIT, response).await.unwrap().unwrap().stop_reason,
+            acp::StopReason::EndTurn
+        );
+        assert_eq!(promotions.try_recv().unwrap(), (sid.clone(), first.clone()));
+        drop(ticket);
+        let (ticket, response) = submit(&second, STALL);
+        timeout(WAIT, blocked.notified())
+            .await
+            .expect("second prompt never reached model");
+        assert_eq!(
+            promotions.try_recv().unwrap(),
+            (sid.clone(), second.clone())
+        );
+        // Neither a mismatched task parent nor a stale prompt may stop this actual turn.
+        assert_eq!(
+            kill_running_task(
+                &handle.tx,
+                other.clone(),
+                sid.clone(),
+                RunningTaskSource::Subagent
+            )
+            .await
+            .unwrap_err(),
+            "任务已结束或不存在"
+        );
+        assert!(cancel_from_user(&handle.tx, &sid, "esc", Some(&first))
+            .await
+            .unwrap_err()
+            .is::<StalePromptCancel>());
+        cancel_from_user(&handle.tx, &sid, "esc", Some(&second))
+            .await
+            .unwrap();
+        assert_eq!(
+            timeout(WAIT, response).await.unwrap().unwrap().stop_reason,
+            acp::StopReason::Cancelled
+        );
+        drop(ticket);
+        assert!(promotions.try_recv().is_err());
+        assert_eq!(
+            prompt_history_for_bound_workspace(&state, None)
+                .await
+                .unwrap(),
+            [STALL, NORMAL]
+        );
+        assert_eq!(
+            prompt_history_for_bound_workspace(&state, Some(1))
+                .await
+                .unwrap(),
+            [STALL]
+        );
+
+        handle.cancel.cancel();
+        let thread = handle.thread.unwrap();
+        timeout(
+            WAIT,
+            tokio::task::spawn_blocking(move || thread.join().unwrap().unwrap()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (live, completions) = timeout(WAIT, events).await.unwrap().unwrap();
+        server.abort();
+        let info = Info {
+            id: acp::SessionId::new(sid.clone()),
+            cwd: cwd.to_string_lossy().into_owned(),
+        };
+        let persisted = std::fs::read_to_string(session_dir(&info).join("updates.jsonl")).unwrap();
+        let disk = persisted
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["params"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(completions.len(), 2);
+        for updates in [&live, &disk] {
+            let chunk = updates
+                .iter()
+                .find(|item| {
+                    item["update"]["sessionUpdate"] == "agent_message_chunk"
+                        && item["update"]["content"]["text"] == ANSWER
+                })
+                .expect("missing synthetic model chunk");
+            assert_eq!(chunk["sessionId"], sid);
+            assert_eq!(chunk["_meta"]["promptId"], first);
+            let event_id = chunk["_meta"]["eventId"].as_str().unwrap();
+            assert!(event_id.starts_with(&format!("{sid}-")));
+            assert!(
+                chunk["_meta"]["chunkId"].is_number() || chunk["_meta"]["chunkIdRange"].is_array()
+            );
+            assert!(disk
+                .iter()
+                .any(|entry| entry["_meta"]["eventId"] == event_id
+                    && entry["_meta"]["promptId"] == first
+                    && entry["update"] == chunk["update"]));
+            let durable = updates
+                .iter()
+                .filter(|item| item["update"]["sessionUpdate"] == "turn_completed")
+                .map(|item| {
+                    parse_live_durable_completion(
+                        item["sessionId"].as_str().unwrap(),
+                        item,
+                        &item["update"],
+                    )
+                    .unwrap()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(durable.len(), 2);
+            for pair in [&durable, &completions] {
+                assert_eq!(pair[0].session_id, sid);
+                assert_eq!(pair[0].prompt_id, first);
+                assert_eq!(
+                    completion_disposition(&pair[0]),
+                    CompletionDisposition::Success
+                );
+                assert_eq!(pair[1].session_id, sid);
+                assert_eq!(pair[1].prompt_id, second);
+                assert_eq!(pair[1].cancel_trigger.as_deref(), Some("esc"));
+                assert_eq!(
+                    completion_disposition(&pair[1]),
+                    CompletionDisposition::Stopped
+                );
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires isolated review/mock and a loopback MCP server"]
+    async fn phase5_mcp_tool_activation_is_local_until_global_extension_request() {
+        use axum::{http::StatusCode, response::IntoResponse, Json};
+        use serde_json::{json, Value};
+        use std::time::Duration;
+
+        async fn assert_tools(tx: &AcpAgentTx, id: &str, local: bool, global: bool) {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let list = crate::mcp::mcp_list_with_tx_cache(tx, Some(id.into()), false)
+                        .await
+                        .unwrap();
+                    if let Some(server) = list.iter().find(|entry| entry.name == "fixture") {
+                        let enabled = |name| {
+                            server
+                                .tools
+                                .iter()
+                                .find(|tool| tool.name == name)
+                                .map(|tool| tool.enabled)
+                        };
+                        if enabled("local") == Some(local) && enabled("global") == Some(global) {
+                            return;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("MCP listing did not converge to the requested tool state");
+        }
+
+        let home = crate::paths::redirected_data_home().expect("isolated runtime");
+        assert_eq!(
+            std::env::var("ECHO_AGENT_REVIEW_ISOLATED").as_deref(),
+            Ok("1")
+        );
+        let config_path = home.join("config.toml");
+        assert!(std::fs::read_to_string(&config_path)
+            .unwrap()
+            .contains("review/mock"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let route = axum::routing::post(|Json(request): Json<Value>| async move {
+            let Some(id) = request.get("id") else {
+                return StatusCode::ACCEPTED.into_response();
+            };
+            let result =
+                match request["method"].as_str().unwrap() {
+                    "server/discover" => return Json(json!({
+                        "jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}
+                    }))
+                    .into_response(),
+                    "initialize" => json!({"protocolVersion":request["params"]["protocolVersion"],
+                    "capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}),
+                    "tools/list" => json!({"tools":[
+                        {"name":"local","inputSchema":{"type":"object"}},
+                        {"name":"global","inputSchema":{"type":"object"}}
+                    ]}),
+                    "ping" => json!({}),
+                    method => panic!("unexpected tool execution: {method}"),
+                };
+            Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+        });
+        let router = axum::Router::new().route("/mcp", route);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        crate::providers::update_config(|config| {
+            config.as_table_mut().unwrap().insert(
+                "mcp_servers".into(),
+                format!("[fixture]\nurl = {target:?}\nheaders = {{ Authorization = 'Bearer mock-fixture' }}")
+                    .parse().unwrap(),
+            );
+            Ok(())
+        }).unwrap();
+        let runtime = tokio::task::spawn_blocking(spawn_agent_runtime)
+            .await
+            .unwrap()
+            .unwrap();
+        let receiver = receive_no_model_notifications(runtime.rx);
+        assert!(initialize(&runtime.tx).await.unwrap().ok);
+        let workspace = tempfile::tempdir().unwrap();
+        let create = || {
+            new_session_with_options(
+                &runtime.tx,
+                workspace.path(),
+                Some("review/mock"),
+                None,
+                None,
+            )
+        };
+        let a = create().await.unwrap();
+        let state = crate::harness::state::HarnessState::default();
+        state
+            .record_session_workspace(&a, workspace.path())
+            .unwrap();
+        *state.tx.lock().unwrap() = Some(runtime.tx.clone());
+        assert_tools(&runtime.tx, &a, true, true).await;
+        let baseline = std::fs::read(&config_path).unwrap();
+        crate::mcp::toggle_session_tool(&state, a.clone(), "fixture".into(), "local".into(), false)
+            .await
+            .unwrap();
+        assert_tools(&runtime.tx, &a, false, true).await;
+        assert_eq!(std::fs::read(&config_path).unwrap(), baseline);
+        let b = create().await.unwrap();
+        assert_tools(&runtime.tx, &b, true, true).await;
+
+        // A non-desktop caller omitting session_only changes just its own
+        // preference, even in an actor which already has a local override.
+        let params = crate::ext::raw_params(&json!({
+            "session_id":a,"server_name":"fixture","tool_name":"global","enabled":false
+        }));
+        let response: Value =
+            crate::ext::call_ext(&runtime.tx, "echo.agent/mcp/toggle_tool", params)
+                .await
+                .unwrap();
+        assert_eq!(response["ok"], true);
+        let config = crate::providers::read_config_snapshot().unwrap();
+        let disabled = config["disabled_mcp_tools"]["fixture"].as_array().unwrap();
+        assert_eq!(disabled.len(), 1);
+        assert_eq!(disabled[0].as_str(), Some("global"));
+        assert_tools(&runtime.tx, &a, false, false).await;
+        let c = create().await.unwrap();
+        assert_tools(&runtime.tx, &c, true, false).await;
+        let before = std::fs::read(&config_path).unwrap();
+        state
+            .record_session_workspace(&c, workspace.path())
+            .unwrap();
+        crate::mcp::toggle_session_tool(&state, c.clone(), "fixture".into(), "global".into(), true)
+            .await
+            .unwrap();
+        assert_tools(&runtime.tx, &c, true, true).await;
+        assert_eq!(std::fs::read(&config_path).unwrap(), before);
+        runtime.cancel.cancel();
+        let thread = runtime.thread.unwrap();
+        tokio::task::spawn_blocking(move || thread.join().unwrap().unwrap())
+            .await
+            .unwrap();
+        receiver.abort();
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires a fresh isolated Runtime smoke profile with review/mock"]
+    async fn phase5_invalid_requirements_then_two_provider_only_runtime_lifecycles() {
+        use echo_agent_runtime::auth::{read_api_key, store_api_key, AuthError};
+        use std::time::Duration;
+        let home = crate::paths::redirected_data_home().expect("isolated runtime");
+        assert_eq!(
+            std::env::var("ECHO_AGENT_REVIEW_ISOLATED").as_deref(),
+            Ok("1")
+        );
+        assert!(std::fs::read_to_string(home.join("config.toml"))
+            .unwrap()
+            .contains("review/mock"));
+        let requirements = home.join("requirements.toml");
+        assert!(!requirements.exists());
+        std::fs::write(
+            &requirements,
+            r#"fail_closed = true
+[[version_overrides]]
+minimum_version = "invalid-private-version"
+"#,
+        )
+        .unwrap();
+        let error = tokio::task::spawn_blocking(spawn_agent_runtime)
+            .await
+            .unwrap()
+            .err()
+            .expect("invalid fail-closed policy started a worker");
+        assert_eq!(
+            error.to_string(),
+            "bootstrap: invalid requirements version_overrides"
+        );
+        assert!(!home.join("sessions").exists());
+        std::fs::write(&requirements, "fail_closed = true").unwrap();
+
+        let provider_home = home.join(".provider-runtime");
+        std::fs::create_dir_all(&provider_home).unwrap();
+        assert!(std::env::var_os("ECHO_AGENT_API_KEY").is_none());
+        for root in [&home, &provider_home] {
+            assert!(!root.join("auth.json").exists());
+            store_api_key(root, "synthetic-root-key").unwrap();
+            let auth = root.join("auth.json");
+            let mut entries: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&auth).unwrap()).unwrap();
+            entries[EchoAgentComConfig::default().auth_scope()] =
+                entries["echoagent::api_key"].clone();
+            crate::paths::write_private_file(&auth, &serde_json::to_vec(&entries).unwrap())
+                .unwrap();
+            assert_eq!(read_api_key(root).as_deref(), Some("synthetic-root-key"));
+        }
+        for _ in 0..2 {
+            let (handle, adapter) = tokio::task::spawn_blocking(|| {
+                let handle = spawn_agent_runtime().unwrap();
+                (handle, SPAWNED_AUTH.with(|slot| slot.take()))
+            })
+            .await
+            .unwrap();
+            let receiver = receive_no_model_notifications(handle.rx);
+            let init = initialize(&handle.tx).await.unwrap();
+            assert_eq!(init.default_model_id.as_deref(), Some("review/mock"));
+            assert!(matches!(
+                adapter.upgrade().unwrap().auth().await,
+                Err(AuthError::NotLoggedIn)
+            ));
+            assert!(std::env::var_os("ECHO_AGENT_API_KEY").is_none());
+            handle.cancel.cancel();
+            let thread = handle.thread.unwrap();
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                tokio::task::spawn_blocking(move || thread.join().unwrap().unwrap()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(*handle.shutdown_complete.borrow());
+            assert!(handle.tx.is_closed());
+            tokio::time::timeout(Duration::from_secs(5), receiver)
+                .await
+                .expect("retired runtime retained the ACP client sender")
+                .unwrap();
+            assert!(
+                adapter.upgrade().is_none(),
+                "retired provider adapter still held"
+            );
+            for root in [&home, &provider_home] {
+                assert_eq!(read_api_key(root).as_deref(), Some("synthetic-root-key"));
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

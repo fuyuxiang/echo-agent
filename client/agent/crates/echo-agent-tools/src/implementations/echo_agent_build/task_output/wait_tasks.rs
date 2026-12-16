@@ -23,6 +23,10 @@ use echo_agent_tool_types::{
 #[derive(Debug, Default)]
 pub struct WaitTasksTool;
 
+fn should_wait_any<'a>(pending: bool, statuses: impl Iterator<Item = &'a str>) -> bool {
+    pending && !statuses.into_iter().any(super::is_terminal_status)
+}
+
 impl crate::types::tool_metadata::ToolMetadata for WaitTasksTool {
     fn kind(&self) -> ToolKind {
         ToolKind::WaitTasksAction
@@ -217,7 +221,10 @@ impl echo_agent_tool_runtime::Tool for WaitTasksTool {
         let has_pending =
             !initial.pending_bash_ids.is_empty() || !initial.pending_subagent_ids.is_empty();
 
-        let results = if has_pending {
+        let results = if should_wait_any(
+            has_pending,
+            initial.results.iter().map(|r| r.status.as_str()),
+        ) {
             let deadline = tokio::time::Instant::now() + timeout;
             let wait_hint = wait_any_event_driven(
                 &terminal,
@@ -263,6 +270,16 @@ mod tests {
     use crate::types::tool_metadata::ToolMetadata;
     use crate::types::tool_metadata::test_ctx;
     use echo_agent_tool_runtime::Tool;
+
+    #[test]
+    fn wait_any_returns_immediately_for_any_existing_terminal_result() {
+        for status in ["completed", "failed", "timed_out", "cancelled"] {
+            assert!(!should_wait_any(true, [status, "running"].into_iter()));
+            assert!(!should_wait_any(true, ["running", status].into_iter()));
+        }
+        assert!(should_wait_any(true, ["not_found", "running"].into_iter()));
+        assert!(!should_wait_any(false, ["not_found"].into_iter()));
+    }
 
     #[test]
     fn tool_name_and_kind() {

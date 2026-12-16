@@ -46,7 +46,7 @@ use crate::session::signals::{SessionSignalsActor, SessionSignalsHandle, TurnDel
 
 use echo_agent_chat_proxy_types::feedback_types::{
     ClientType, ContextType, CreateFeedbackRequestInput, FeedbackContent, FeedbackMode,
-    FeedbackSubmission, FeedbackToolOutcome,
+    FeedbackSubmission, FeedbackToolOutcome, SessionSignalsUpdate,
 };
 
 use crate::session::persistence::{LocalFeedbackEntry, PersistenceMsg, UserFeedbackEntry};
@@ -737,16 +737,21 @@ impl FeedbackManager {
     /// has no turns/tools so empty open→exit does not hang on slow egress.
     /// Periodic sync (`force=false`) still may send empty snapshots.
     async fn sync_signals_inner(&self, force: bool) -> anyhow::Result<()> {
-        if !self.config.telemetry_enabled {
-            return Ok(());
-        }
-
-        let Some(client) = &self.feedback_client else {
+        let Some(update) = self.prepare_signals(force).await else {
             return Ok(());
         };
+        self.post_signals(&update).await
+    }
+
+    async fn prepare_signals(&self, force: bool) -> Option<SessionSignalsUpdate> {
+        if !self.config.telemetry_enabled {
+            return None;
+        }
+
+        self.feedback_client.as_ref()?;
 
         if !force && !self.signals_handle.check_and_mark_sync().await {
-            return Ok(());
+            return None;
         }
 
         if let Some(stats) = self.upload_queue_stats.get() {
@@ -754,7 +759,7 @@ impl FeedbackManager {
         }
 
         let Some(signals) = self.signals_handle.snapshot().await else {
-            return Ok(());
+            return None;
         };
 
         // Empty open→exit: no reportable activity — skip the analytics POST.
@@ -763,16 +768,22 @@ impl FeedbackManager {
                 session_id = %self.session_id,
                 "Skipping final signal sync on empty session"
             );
-            return Ok(());
+            return None;
         }
 
-        let update = signals_to_update(&signals, self.config.client_type);
+        Some(signals_to_update(&signals, self.config.client_type))
+    }
 
-        match client.update_signals(&self.session_id, &update).await {
+    async fn post_signals(&self, update: &SessionSignalsUpdate) -> anyhow::Result<()> {
+        let client = self
+            .feedback_client
+            .as_ref()
+            .expect("prepared signals require a client");
+        match client.update_signals(&self.session_id, update).await {
             Ok(_) => {
                 tracing::debug!(
                     session_id = %self.session_id,
-                    turns = signals.turn_count,
+                    turns = ?update.total_turns,
                     "Synced session signals to analytics backend"
                 );
                 Ok(())
@@ -795,7 +806,7 @@ impl FeedbackManager {
     /// recovery over driving a `ServerRejected` refresh itself.  This
     /// prevents the signals loop from amplifying 401 bursts at the API
     /// during token-expiry windows.
-    async fn try_refresh_and_retry_sync(&self) -> SyncAuthOutcome {
+    async fn try_refresh_and_retry_sync(&self, update: &SessionSignalsUpdate) -> SyncAuthOutcome {
         let Some(client) = &self.feedback_client else {
             return SyncAuthOutcome::Unrecoverable;
         };
@@ -817,8 +828,9 @@ impl FeedbackManager {
         // the safety net alive on a pathological `401 → refresh OK → 5xx`
         // flap and on the rare sibling-rotation race where the IdP cache
         // got re-set between our refresh and our retry.
-        match self.sync_signals().await {
+        match self.post_signals(update).await {
             Ok(_) => SyncAuthOutcome::Recovered,
+            Err(e) if is_forbidden_error(&e) => SyncAuthOutcome::Unrecoverable,
             Err(e) if client.is_auth_permanently_failed() => {
                 tracing::warn!(
                     session_id = %self.session_id,
@@ -862,7 +874,13 @@ impl FeedbackManager {
                     break;
                 }
                 _ = interval.tick() => {
-                    match self.sync_signals().await {
+                    let Some(update) = self.prepare_signals(false).await else { continue };
+                    let result = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => break,
+                        result = self.post_signals(&update) => result,
+                    };
+                    match result {
                         Ok(_) => {
                             consecutive_auth_failures = 0;
                         }
@@ -880,7 +898,11 @@ impl FeedbackManager {
                             break;
                         }
                         Err(e) if is_auth_error(&e) => {
-                            let outcome = self.try_refresh_and_retry_sync().await;
+                            let outcome = tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => break,
+                                outcome = self.try_refresh_and_retry_sync(&update) => outcome,
+                            };
                             if handle_auth_outcome(
                                 outcome,
                                 &mut consecutive_auth_failures,
@@ -2123,4 +2145,35 @@ email = ["$ECHO_AGENT_TEST_WORK_EMAIL"]
             assert_eq!(persisted.author_email, None, "{case}");
         }
     }
+}
+
+#[tokio::test]
+async fn periodic_rejection_stops_without_a_second_tick_and_cooldown_is_not_success() {
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", server.local_addr().unwrap());
+    let app = axum::Router::new().route(
+        "/sessions/s/signals",
+        axum::routing::post(|| async { axum::http::StatusCode::FORBIDDEN }),
+    );
+    let server = tokio::spawn(async move { axum::serve(server, app).await.unwrap() });
+    let client = FeedbackClient::with_client(reqwest::Client::new(), url, None);
+    let manager = Arc::new(FeedbackManager::new(
+        "s",
+        Some(client),
+        FeedbackManagerConfig {
+            telemetry_enabled: true,
+            sync_interval: Duration::from_secs(3600),
+            ..Default::default()
+        },
+    ));
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        manager
+            .clone()
+            .run_sync_loop(tokio_util::sync::CancellationToken::new()),
+    )
+    .await
+    .unwrap();
+    assert!(manager.prepare_signals(false).await.is_none());
+    server.abort();
 }

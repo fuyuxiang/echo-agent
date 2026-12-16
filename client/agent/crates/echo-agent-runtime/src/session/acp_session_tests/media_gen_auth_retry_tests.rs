@@ -307,3 +307,97 @@ async fn retry_is_bounded_at_one_even_if_retry_also_fails_with_auth() {
     assert!(r.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 2, "exactly one retry");
 }
+
+#[tokio::test]
+async fn video_auth_retry_requires_a_rejected_submission() {
+    use axum::{
+        Router,
+        http::StatusCode,
+        routing::{get, post},
+    };
+    use echo_agent_tools::implementations::echo_agent_build::video_gen::{
+        IMAGE_TO_VIDEO_TOOL_NAME, REFERENCE_TO_VIDEO_TOOL_NAME, VideoGenClient, VideoGenConfig,
+    };
+
+    // Accepted jobs and ambiguous 2xx replies must never cause a second POST,
+    // even when polling or the malformed response looks like an auth failure.
+    for (tool, status, body, expected_posts, expected_polls) in [
+        (
+            IMAGE_TO_VIDEO_TOOL_NAME,
+            StatusCode::OK,
+            r#"{"request_id":"R1"}"#,
+            1,
+            1,
+        ),
+        (
+            REFERENCE_TO_VIDEO_TOOL_NAME,
+            StatusCode::OK,
+            "invalid_token",
+            1,
+            0,
+        ),
+        (
+            REFERENCE_TO_VIDEO_TOOL_NAME,
+            StatusCode::UNAUTHORIZED,
+            "denied",
+            2,
+            0,
+        ),
+    ] {
+        let posts = Arc::new(AtomicUsize::new(0));
+        let polls = Arc::new(AtomicUsize::new(0));
+        let start = posts.clone();
+        let poll = polls.clone();
+        let app = Router::new()
+            .route(
+                "/videos/generations",
+                post(move || async move {
+                    start.fetch_add(1, Ordering::SeqCst);
+                    (status, body)
+                }),
+            )
+            .route(
+                "/videos/R1",
+                get(move || async move {
+                    poll.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::UNAUTHORIZED
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = VideoGenClient::new(
+            &VideoGenConfig::Enabled {
+                api_key: "dummy".into(),
+                base_url,
+                extra_headers: Default::default(),
+                zdr_video_output_s3: None,
+                tier_restricted: false,
+                zdr_restricted: false,
+            },
+            None,
+        )
+        .unwrap();
+        let am = succeeding_am();
+        let result = call_with_auth_retry(Some(&am), None, tool, || async {
+            client
+                .generate_with_images(
+                    "test",
+                    "offline",
+                    Some(6),
+                    Some("1:1"),
+                    "480p",
+                    None,
+                    vec![],
+                    vec![],
+                )
+                .await?;
+            ok_result("unexpected success")
+        })
+        .await;
+        server.abort();
+        assert!(result.is_err());
+        assert_eq!(posts.load(Ordering::SeqCst), expected_posts);
+        assert_eq!(polls.load(Ordering::SeqCst), expected_polls);
+    }
+}

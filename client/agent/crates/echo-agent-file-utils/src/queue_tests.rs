@@ -4598,3 +4598,24 @@ fn cleanup_orphans_never_deletes_reference_source() {
         "a reference source outside queue_dir must never be swept"
     );
 }
+
+#[tokio::test]
+async fn durable_enqueue_leaves_overflow_to_the_caller_without_an_inline_attempt() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let stats = Arc::new(UploadQueueStats::new());
+    let (tx, _rx) = mpsc::channel(1);
+    let queue = build_test_queue(temp.path().to_owned(), tx, stats.clone(), 0);
+    let submit = |q: UploadQueue| async move {
+        q.try_enqueue_durable(b"data", "s/turn_1/a", "text/plain", "a", "s", 1)
+            .await
+    };
+    assert!(matches!(
+        submit(queue.clone()).await,
+        EnqueueOutcome::Failed { .. }
+    ));
+    let queue = queue.with_max_queue_bytes(1024);
+    assert_eq!(submit(queue.clone()).await, EnqueueOutcome::Enqueued);
+    assert!(matches!(submit(queue).await, EnqueueOutcome::Failed { .. }));
+    assert_eq!(stats.enqueue_fallbacks.load(Ordering::Relaxed), 0);
+    assert_eq!(stats.pending.load(Ordering::Relaxed), 1);
+}

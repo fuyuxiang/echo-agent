@@ -14,6 +14,14 @@ use echo_agent_hunk_tracker::{HunkId, HunkTrackerSnapshot, HunkTurnDelta};
 use echo_agent_tool_protocol::turn_hook::TurnHookOutcome;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+
+/// Only handles with an explicit turn-commit policy may stage a worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnCommitPolicy {
+    Disabled,
+    OnConvBranch,
+}
+
 /// A turn/prompt boundary routed through [`WorkspaceHandle::on_turn_boundary`].
 ///
 /// `prompt_index` selects the origin and keeps the two effect sets disjoint:
@@ -320,7 +328,9 @@ impl WorkspaceHandle {
                 self.shared
                     .activity_tracker
                     .turn_completed(session_id, turn_number, duration_ms);
-                if let Some(session) = self.session(session_id) {
+                if self.shared.turn_commit_policy == TurnCommitPolicy::OnConvBranch
+                    && let Some(session) = self.session(session_id)
+                {
                     let roots = match crate::workspace_ops::materialized_git_roots(self).await {
                         Ok(r) if !r.is_empty() => r,
                         _ => vec![session.cwd().to_path_buf()],
@@ -513,6 +523,51 @@ impl WorkspaceHandle {
 mod tests {
     use super::*;
     use crate::handle::tests::{make_handle, make_handle_with_rewind_all_outcomes};
+
+    #[tokio::test]
+    async fn minimal_turn_end_leaves_dirty_conv_branch_alone() {
+        use TurnHookOutcome::{Cancelled, Completed, Error};
+        use std::fs;
+
+        let launch = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(launch.path()).unwrap();
+        repo.set_head("refs/heads/conv/fixture").unwrap();
+        fs::write(launch.path().join("user.txt"), "untracked").unwrap();
+        let exclude = repo.path().join("info/exclude");
+        fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        fs::write(&exclude, "# user rules\n").unwrap();
+        // Even a regressed build must not commit. It would still seed info/exclude
+        // before attempting to stage files against this locked index.
+        fs::write(repo.path().join("index.lock"), "").unwrap();
+
+        let handle =
+            WorkspaceHandle::new_minimal(launch.path().into(), Default::default(), false).unwrap();
+        assert_eq!(handle.shared.turn_commit_policy, TurnCommitPolicy::Disabled);
+        for (sid, cwd) in [("other", other.path()), ("same", launch.path())] {
+            handle
+                .create_session_with_cwd(sid, Some(cwd.into()))
+                .unwrap();
+            for (turn, outcome) in [(1, Completed), (2, Cancelled), (3, Error)] {
+                handle
+                    .on_turn_boundary(sid, TurnBoundary::turn_start(turn))
+                    .await;
+                assert!(handle.activity_tracker().is_turn_active(sid));
+                handle
+                    .on_turn_boundary(sid, TurnBoundary::turn_end(turn, 5, outcome, vec![]))
+                    .await;
+                assert!(!handle.activity_tracker().is_turn_active(sid));
+                assert_eq!(fs::read_to_string(&exclude).unwrap(), "# user rules\n");
+                assert!(!repo.path().join("index").exists());
+                assert!(
+                    repo.head()
+                        .is_err_and(|err| err.code() == git2::ErrorCode::UnbornBranch)
+                );
+            }
+            handle.on_session_ended(sid);
+        }
+    }
+
     #[tokio::test]
     async fn start_with_prompt_index_begins_and_end_finalizes_fs_rewind() {
         let handle = make_handle();

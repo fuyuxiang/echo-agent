@@ -296,7 +296,22 @@ pub(crate) async fn run_goal_strategist(
     // turn (this future dropped mid-`.await`) still triggers the restore.
     let mut plan_guard = PlanGuard::capture(inputs.plan_file);
 
-    let strategy_file_str = inputs.strategy_file.to_string_lossy();
+    let Ok(outputs) = super::goal_planner::RoleOutputs::new(
+        inputs
+            .strategy_file
+            .parent()
+            .unwrap_or_else(|| Path::new(".")),
+    ) else {
+        return record_fail_open(
+            GoalStrategistFailReason::MissingStrategy,
+            inputs.attempt,
+            inputs.consecutive_failures,
+            started,
+            emit_event,
+        );
+    };
+    let strategy_target = outputs.path(inputs.strategy_file);
+    let strategy_file_str = strategy_target.to_string_lossy();
     let plan_file_str = inputs.plan_file.to_string_lossy();
     let traces_dir_str = inputs.session_traces_dir.to_string_lossy();
     let scratch_root_str = inputs.scratch_root.to_string_lossy();
@@ -318,10 +333,7 @@ pub(crate) async fn run_goal_strategist(
         full.push('\n');
         full
     };
-    let prompt = RoleRenderedPrompt {
-        primary: render(inputs.tool_names),
-        fallback: render(inputs.inherit_tool_names),
-    };
+    let prompt = outputs.render(render(inputs.tool_names), render(inputs.inherit_tool_names));
 
     let spawn_id = uuid::Uuid::now_v7().to_string();
     let spawn_result = spawner.spawn_strategist(&spawn_id, prompt).await;
@@ -379,7 +391,7 @@ pub(crate) async fn run_goal_strategist(
         }
     };
 
-    let recommendation = match read_recommendation(inputs.strategy_file).await {
+    let recommendation = match read_recommendation(&outputs.path(inputs.strategy_file)).await {
         Some(text) => text,
         None => {
             tracing::info!(
@@ -414,7 +426,22 @@ pub(crate) async fn run_goal_strategist(
 /// [`GOAL_STRATEGIST_RECOMMENDATION_MAX_CHARS`]. `None` when the file is
 /// absent, empty, or unreadable.
 async fn read_recommendation(strategy_file: &Path) -> Option<String> {
-    let bytes = tokio::fs::read(strategy_file).await.ok()?;
+    use tokio::io::AsyncReadExt;
+    if !tokio::fs::symlink_metadata(strategy_file)
+        .await
+        .ok()?
+        .is_file()
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    tokio::fs::File::open(strategy_file)
+        .await
+        .ok()?
+        .take(4 * GOAL_STRATEGIST_RECOMMENDATION_MAX_CHARS as u64)
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
     if bytes.is_empty() {
         return None;
     }
@@ -606,6 +633,7 @@ mod tests {
                 .spawn_strategist(
                     "strat-id",
                     RoleRenderedPrompt {
+                        retry_selected: None,
                         primary: "prompt".into(),
                         fallback: "prompt".into(),
                     },
@@ -651,6 +679,7 @@ mod tests {
                 .spawn_strategist(
                     "strat-id",
                     RoleRenderedPrompt {
+                        retry_selected: None,
                         primary: "prompt".into(),
                         fallback: "prompt".into(),
                     },
@@ -793,10 +822,16 @@ mod tests {
             #[allow(unused_variables)] id: &str,
             prompt: RoleRenderedPrompt,
         ) -> Result<String, SpawnError> {
-            *self.last_prompt.lock().unwrap() = Some(prompt.primary);
             if self.write_strategy {
-                let _ = tokio::fs::write(&self.strategy_target, &self.strategy_body).await;
+                let name = self.strategy_target.file_name().unwrap().to_str().unwrap();
+                let target = prompt
+                    .primary
+                    .split('`')
+                    .find(|part| part.ends_with(name))
+                    .unwrap();
+                tokio::fs::write(target, &self.strategy_body).await.unwrap();
             }
+            *self.last_prompt.lock().unwrap() = Some(prompt.primary);
             if let Some(body) = &self.plan_overwrite {
                 let _ = tokio::fs::write(&self.plan_target, body).await;
             }
@@ -923,6 +958,26 @@ mod tests {
             Some(7),
             "GoalStrategistFired.every must report inputs.every (resolved cadence)",
         );
+    }
+
+    #[tokio::test]
+    async fn missing_new_strategy_cannot_reuse_previous_advice() {
+        let dir = tmp_dir("previous");
+        let plan = dir.join("plan.md");
+        let strategy = dir.join("strategy.md");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&strategy, "old").unwrap();
+        let spawner = Arc::new(MockSpawner::ok_does_not_write(&strategy, &plan));
+        let (_log, emit) = collect_events();
+        let outcome = run_goal_strategist(spawner, inputs(&plan, &strategy), &emit).await;
+        assert!(matches!(
+            outcome,
+            GoalStrategistOutcome::FailOpen {
+                reason: GoalStrategistFailReason::MissingStrategy,
+                ..
+            }
+        ));
+        assert_eq!(std::fs::read_to_string(strategy).unwrap(), "old");
     }
 
     #[tokio::test]
@@ -1223,7 +1278,8 @@ mod tests {
                 && !prompt.contains("{SCRATCH_ROOT}"),
             "placeholders must be substituted"
         );
-        assert!(prompt.contains(&*strategy.to_string_lossy()));
+        assert!(!prompt.contains(&*strategy.to_string_lossy()));
+        assert!(prompt.contains("strategy.md"));
         assert!(prompt.contains("OBJECTIVE:\ndo X"));
         // The session traces dir is substituted in; the strategist reads the
         // traces itself rather than receiving a gaps/diff packet.

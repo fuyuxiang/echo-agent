@@ -173,6 +173,7 @@ pub struct SessionHandle {
     pub session_default_agent_profile: Option<String>,
     /// Subagent types this agent can spawn (from Agent(t1, t2) in tools).
     pub allowed_subagent_types: Option<Vec<String>>,
+    pub denied_subagent_types: Vec<String>,
     /// Hook registry for this session (snapshot from spawn time).
     pub hook_registry: Option<std::sync::Arc<echo_agent_hooks::discovery::HookRegistry>>,
     /// Typed workspace operations handle (agent sessions use local ops).
@@ -535,8 +536,9 @@ impl SessionHandle {
         server_name: String,
         tool_name: String,
         enabled: bool,
+        session_only: bool,
     ) -> Result<(), agent_client_protocol::Error> {
-        self.toggle_mcp_tool_with_source(server_name, tool_name, enabled, false)
+        self.toggle_mcp_tool_with_source(server_name, tool_name, enabled, false, session_only)
             .await
     }
     pub(crate) async fn toggle_managed_gateway_tool(
@@ -545,7 +547,7 @@ impl SessionHandle {
         tool_name: String,
         enabled: bool,
     ) -> Result<(), agent_client_protocol::Error> {
-        self.toggle_mcp_tool_with_source(server_name, tool_name, enabled, true)
+        self.toggle_mcp_tool_with_source(server_name, tool_name, enabled, true, false)
             .await
     }
     async fn toggle_mcp_tool_with_source(
@@ -554,6 +556,7 @@ impl SessionHandle {
         tool_name: String,
         enabled: bool,
         is_managed_gateway: bool,
+        session_only: bool,
     ) -> Result<(), agent_client_protocol::Error> {
         let (tx, rx) = oneshot::channel();
         if self
@@ -563,6 +566,7 @@ impl SessionHandle {
                 tool_name,
                 enabled,
                 is_managed_gateway,
+                session_only,
                 respond_to: tx,
             })
             .is_err()

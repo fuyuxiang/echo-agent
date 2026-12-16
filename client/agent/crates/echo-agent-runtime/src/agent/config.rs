@@ -2295,6 +2295,11 @@ impl Config {
         self.subagents_max_depth =
             crate::config::SubagentsConfig::resolve_max_depth(env.as_deref(), toml_max, remote);
         let subagents_toml = crate::config::SubagentsConfig {
+            sampling_limit: ctx
+                .raw_config
+                .get("subagents")
+                .and_then(|s| s.get("sampling_limit"))
+                .and_then(|v| v.as_integer()),
             max_concurrent: ctx
                 .raw_config
                 .get("subagents")
@@ -3653,33 +3658,45 @@ pub(crate) fn resolve_model_list(
     }
     {
         let default_cw = DEFAULT_CONTEXT_WINDOW;
-        let donors: std::collections::HashMap<String, (std::num::NonZeroU64, ApiBackend)> =
-            resolved
-                .values()
-                .filter(|e| e.info.context_window.get() != default_cw)
-                .map(|e| {
-                    (
-                        e.info.model.clone(),
-                        (e.info.context_window, e.info.api_backend.clone()),
-                    )
-                })
-                .collect();
-        for entry in resolved.values_mut() {
-            if let Some((donor_cw, donor_backend)) = donors.get(&entry.info.model) {
-                if entry.info.context_window.get() == default_cw {
-                    tracing::debug!(
-                        model = %entry.info.model,
-                        from = default_cw,
-                        to = donor_cw.get(),
-                        "slug-match: inheriting context_window from sibling catalog entry"
-                    );
-                    entry.info.context_window = *donor_cw;
-                }
-                if entry.info.api_backend == ApiBackend::default()
-                    && *donor_backend != ApiBackend::default()
-                {
-                    entry.info.api_backend.clone_from(donor_backend);
-                }
+        // Inherit only within a route and only from a unanimous set of
+        // donors. A configured default value is still an explicit choice.
+        let route = |key: &str, entry: &ModelEntry| {
+            (
+                entry.info.model.clone(),
+                entry.info.base_url.clone(),
+                entry.api_base_url.clone(),
+                cfg.config_models
+                    .get(key)
+                    .and_then(|m| m.model_provider.clone()),
+            )
+        };
+        let mut donors = std::collections::HashMap::new();
+        for (key, entry) in &resolved {
+            if entry.info.context_window.get() == default_cw {
+                continue;
+            }
+            let value = (entry.info.context_window, entry.info.api_backend.clone());
+            let donor = donors
+                .entry(route(key, entry))
+                .or_insert_with(|| Some(value.clone()));
+            if donor.as_ref() != Some(&value) {
+                *donor = None;
+            }
+        }
+        for (key, entry) in &mut resolved {
+            let Some(Some((cw, backend))) = donors.get(&route(key, entry)) else {
+                continue;
+            };
+            let explicit = cfg.config_models.get(key);
+            if entry.info.context_window.get() == default_cw
+                && !explicit.is_some_and(|m| m.context_window.is_some())
+            {
+                entry.info.context_window = *cw;
+            }
+            if entry.info.api_backend == ApiBackend::default()
+                && !explicit.is_some_and(|m| m.api_backend.is_some() || m.model_provider.is_some())
+            {
+                entry.info.api_backend.clone_from(backend);
             }
         }
     }

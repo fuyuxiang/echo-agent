@@ -165,8 +165,16 @@ pub(crate) fn build_manifest(
         source,
     }
 }
-#[derive(Clone)]
+type BeforeUpload = Box<
+    dyn FnOnce(
+            tokio::sync::oneshot::Receiver<
+                anyhow::Result<crate::session::persistence::SessionStateCopy>,
+            >,
+        ) + Send,
+>;
+
 pub(crate) struct ArtifactUploadContext {
+    pub(crate) before: Option<(u64, BeforeUpload)>,
     pub(crate) gcs_config: crate::session::repo_changes::TraceExportConfig,
     pub(crate) artifact_tracker: ArtifactTracker,
 }
@@ -439,4 +447,24 @@ mod tests {
             assert_eq!(method.as_str(), serde_str);
         }
     }
+}
+
+#[test]
+fn pending_input_upload_only_starts_when_consumed_by_the_actor() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let prepare = || -> BeforeUpload {
+        let count = count.clone();
+        Box::new(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        })
+    };
+    drop(prepare());
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    let (_tx, rx) = tokio::sync::oneshot::channel();
+    prepare()(rx);
+    assert_eq!(count.load(Ordering::Relaxed), 1);
 }

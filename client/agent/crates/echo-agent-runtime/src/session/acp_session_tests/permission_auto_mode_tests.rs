@@ -37,6 +37,26 @@ fn install_real_permissions(actor: &mut SessionActor) {
     actor.permissions = handle;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn idle_permission_classifier_does_not_retain_session_actor() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway, _g) = tokio::sync::mpsc::unbounded_channel();
+            let (persistence, _p) = tokio::sync::mpsc::unbounded_channel();
+            let mut actor = create_test_actor(0, 256_000, 85, gateway, persistence).await;
+            install_real_permissions(&mut actor);
+            actor.permissions.set_auto_mode(true);
+            let actor = Arc::new(actor);
+            actor.wire_permission_auto_llm_classifier().await;
+            assert!(actor.permissions.has_llm_side_query());
+            let weak = Arc::downgrade(&actor);
+            drop(actor);
+            tokio::task::yield_now().await;
+            assert!(weak.upgrade().is_none());
+        })
+        .await;
+}
+
 /// Production entry: `SessionActor::wire_permission_auto_llm_classifier` after
 /// auto is enabled (same sequence as `SessionCommand::SetAutoMode { enabled: true }`).
 #[tokio::test(flavor = "current_thread")]

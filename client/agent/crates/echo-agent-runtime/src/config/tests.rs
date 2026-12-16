@@ -3287,6 +3287,16 @@ fn config_layers_system_managed_lowest_priority() {
         );
 }
 #[test]
+fn required_subagent_disable_also_clamps_resolved_flag() {
+    let mut cfg = crate::agent::config::Config::default();
+    cfg.subagents_enabled = true;
+    cfg.subagents.enabled = false;
+    let req = toml::from_str("[subagents]\nenabled=false").unwrap();
+    apply_requirements_inner(&mut cfg, &req, &RequirementSource::Requirements { path: "/test/requirements.toml".into() });
+    assert!(!cfg.subagents.enabled && !cfg.subagents_enabled);
+}
+
+#[test]
 fn apply_requirements_value_overrides_user_settings() {
     let raw_config: toml::Value = toml::from_str(
             "[cli]\nauto_update = true\nchannel = \"beta\"\n\n[features]\ntelemetry = true\nfeedback = true\nlsp_tools = true\nweb_fetch = true\nwrite_file = true\n\n[telemetry]\ntrace_upload = true\n\n[ui]\nyolo = true\n\n[models]\ndefault = \"user-model\"\nweb_search = \"user-ws-model\"\n\n[endpoints]\ncli_chat_proxy_base_url = \"https://user-proxy.example/v1\"\necho_agent_api_base_url = \"https://user-api.example/v1\"\nmodels_base_url = \"https://user-models.example/v1\"\nmodels_list_url = \"https://user-models.example/v1/models\"\n",

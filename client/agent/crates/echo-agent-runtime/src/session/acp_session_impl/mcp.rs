@@ -203,7 +203,8 @@ impl SessionActor {
     /// Runs force_reauth (browser flow), then re-initializes the server
     /// and registers its tools.
     pub(super) async fn handle_mcp_auth_trigger(&self, server_name: &str) -> Result<(), String> {
-        let client = match self.mcp_state.lock().await.get_client(server_name).cloned() {
+        let current = self.mcp_state.lock().await.get_client(server_name).cloned();
+        let client = match current {
             Some(c) if c.has_auth() => c,
             _ => self.recreate_http_client_with_oauth(server_name).await?,
         };
@@ -219,6 +220,14 @@ impl SessionActor {
             .await
             .map_err(|e| format!("Failed to get tools after auth: {}", e))?;
         let mut mcp_state = self.mcp_state.lock().await;
+        if !mcp_state
+            .get_client(server_name)
+            .is_some_and(|c| std::sync::Arc::ptr_eq(c, &client))
+        {
+            return Err(format!(
+                "MCP server '{server_name}' changed during authorization"
+            ));
+        }
         mcp_state.auth_required.remove(server_name);
         mcp_state.init_failed.remove(server_name);
         let mut ui_tools: std::collections::HashMap<
@@ -246,7 +255,7 @@ impl SessionActor {
         &self,
         server_name: &str,
     ) -> Result<std::sync::Arc<crate::session::mcp_servers::McpClient>, String> {
-        let (server_config, meta_config, event_tx) = {
+        let (server_config, meta_config, event_tx, generation, client_id) = {
             let mcp_state = self.mcp_state.lock().await;
             let server_config = mcp_state
                 .configs
@@ -262,7 +271,13 @@ impl SessionActor {
             }
             let meta_config = mcp_state.meta_config_map.get(server_name).cloned();
             let event_tx = mcp_state.client_event_tx();
-            (server_config, meta_config, event_tx)
+            (
+                server_config,
+                meta_config,
+                event_tx,
+                mcp_state.generation(),
+                mcp_state.get_client(server_name).map(|c| c.client_id()),
+            )
         };
         let cwd = std::path::Path::new(&self.session_info.cwd);
         let session_id = self.session_info.id.0.as_ref();
@@ -298,6 +313,13 @@ impl SessionActor {
         let arc = std::sync::Arc::new(new_client);
         {
             let mut mcp_state = self.mcp_state.lock().await;
+            if mcp_state.generation() != generation
+                || mcp_state.get_client(server_name).map(|c| c.client_id()) != client_id
+            {
+                return Err(format!(
+                    "MCP server '{server_name}' changed during authorization"
+                ));
+            }
             mcp_state
                 .owned_clients
                 .insert(server_name.to_string(), arc.clone());
@@ -353,7 +375,14 @@ impl SessionActor {
                 }
             };
             let mut mcp_state = self.mcp_state.lock().await;
+            if !mcp_state
+                .get_client(server_name)
+                .is_some_and(|c| std::sync::Arc::ptr_eq(c, &client))
+            {
+                continue;
+            }
             mcp_state.auth_required.remove(server_name);
+            mcp_state.init_failed.remove(server_name);
             let mut ui_tools: std::collections::HashMap<
                 String,
                 Vec<crate::extensions::mcp::McpToolEntry>,
@@ -617,13 +646,20 @@ impl SessionActor {
     /// `ConfigRemoved`). If the looked-up client is no longer the live,
     /// enabled entry, tear down the watcher we just re-armed and report the
     /// race instead of a false success on a detached client.
-    pub(crate) async fn reset_http_client(&self, server: &str) -> Result<(), String> {
+    pub(crate) async fn reset_http_client(
+        &self,
+        server: &str,
+        client_id: u64,
+    ) -> Result<bool, String> {
         let client = {
             let mcp_state = self.mcp_state.lock().await;
-            mcp_state.get_client(server).cloned()
+            mcp_state
+                .get_client(server)
+                .filter(|client| client.client_id() == client_id)
+                .cloned()
         };
         let Some(client) = client else {
-            return Err(format!("no client for server '{server}'"));
+            return Ok(false);
         };
         if !client.is_http() {
             return Err(format!("server '{server}' is not an HTTP client"));
@@ -641,7 +677,7 @@ impl SessionActor {
                 "server '{server}' was removed or disabled during HTTP recovery"
             ));
         }
-        Ok(())
+        Ok(true)
     }
     /// Unregister `server`'s tools from the bridge after stdio restart
     /// exhaustion, so the model stops calling a now-absent client.
@@ -660,7 +696,7 @@ impl SessionActor {
             tracing::info!(
                 server = %server,
                 tools_removed = removed,
-                "unregistered tools for MCP server after auto-restart exhaustion",
+                "unregistered tools for retired MCP server",
             );
         }
     }
@@ -740,7 +776,7 @@ impl SessionActor {
     /// SIGKILLs the spawned child — and returns an explicit error so
     /// the auto-restart loop can emit `Reason::Disabled`.
     pub(crate) async fn respawn_stdio(&self, server: &str) -> Result<(), String> {
-        let (server_config, meta_config, event_tx) = {
+        let (server_config, meta_config, event_tx, generation, client_id) = {
             let mcp_state = self.mcp_state.lock().await;
             let server_config = mcp_state
                 .configs
@@ -752,7 +788,13 @@ impl SessionActor {
                 .ok_or_else(|| format!("no stdio config entry for server '{server}'"))?;
             let meta_config = mcp_state.meta_config_map.get(server).cloned();
             let event_tx = mcp_state.client_event_tx();
-            (server_config, meta_config, event_tx)
+            (
+                server_config,
+                meta_config,
+                event_tx,
+                mcp_state.generation(),
+                mcp_state.get_client(server).map(|c| c.client_id()),
+            )
         };
         let cwd = std::path::Path::new(&self.session_info.cwd);
         let session_id = self.session_info.id.0.as_ref();
@@ -809,21 +851,43 @@ impl SessionActor {
                 "config for server '{server}' changed during respawn"
             ));
         }
-        if let Some(tx) = event_tx {
-            new_client.set_event_tx(Some(tx.clone()));
-            let _ = tx.send(echo_agent_mcp::servers::McpClientEvent::ToolsChanged {
-                server: server.to_string(),
-            });
-        }
+        let registrations = new_client
+            .get_tool_registrations(self.mcp_state.clone())
+            .await
+            .map_err(|e| e.to_string())?;
         let arc_client = std::sync::Arc::new(new_client);
+        let mut ui_tools = std::collections::HashMap::new();
+        {
+            let mut state = self.mcp_state.lock().await;
+            if state.generation() != generation
+                || state.get_client(server).map(|c| c.client_id()) != client_id
+            {
+                return Err(format!("server '{server}' changed during respawn"));
+            }
+            if let Some(tx) = event_tx.clone() {
+                arc_client.set_event_tx(Some(tx));
+            }
+            self.unregister_server_tools(server);
+            state.forget_server(server);
+            state
+                .owned_clients
+                .insert(server.to_string(), arc_client.clone());
+            for reg in registrations {
+                self.register_mcp_tool(server, reg, &mut state, &mut ui_tools)
+                    .await;
+            }
+            state.mark_server_ready(server);
+        }
         let _ = arc_client
             .arm_liveness_watcher(echo_agent_mcp::liveness::DEFAULT_POLL_INTERVAL)
             .await;
-        {
-            let mut mcp_state = self.mcp_state.lock().await;
-            mcp_state
-                .owned_clients
-                .insert(server.to_string(), arc_client);
+        self.refresh_mcp_snapshot_and_schedule_reminder().await;
+        self.emit_mcp_tools_changed_notifications(ui_tools);
+        self.refresh_goal_harness_enabled().await;
+        if let Some(tx) = event_tx {
+            let _ = tx.send(echo_agent_mcp::servers::McpClientEvent::ToolsChanged {
+                server: server.to_string(),
+            });
         }
         Ok(())
     }
@@ -897,7 +961,8 @@ impl SessionActor {
                 "ensure_mcp_tools_initialized: starting MCP init"
             );
             mcp_state.set_event_writer(self.events.writer());
-            if mcp_state.disabled_tools.is_empty() {
+            if !mcp_state.disabled_tools_loaded && mcp_state.disabled_tools.is_empty() {
+                mcp_state.disabled_tools_loaded = true;
                 let cwd = std::path::Path::new(&self.session_info.cwd);
                 let dt = crate::util::config::get_all_mcp_disabled_tools(cwd);
                 if !dt.is_empty() {
@@ -1283,6 +1348,12 @@ impl SessionActor {
                 let mut total_tools_registered: u32 = 0;
                 let mut failed_server_names: Vec<String> = Vec::new();
                 for result in handle_results {
+                    let name = match &result {
+                        Ok((name, ..)) | Err((name, ..)) => name,
+                    };
+                    if mcp_state.owned_clients.contains_key(name) {
+                        continue;
+                    }
                     match result {
                         Ok((server_name, registrations, elapsed, timeout_sec)) => {
                             tracing::info!(
@@ -1501,6 +1572,9 @@ impl SessionActor {
                     .map(|c| c.server_name().to_string())
                     .collect();
                 for c in mcp_clients {
+                    if mcp_state.owned_clients.contains_key(c.server_name()) {
+                        continue;
+                    }
                     let arc = std::sync::Arc::new(c);
                     let _ = arc
                         .arm_liveness_watcher(echo_agent_mcp::liveness::DEFAULT_POLL_INTERVAL)

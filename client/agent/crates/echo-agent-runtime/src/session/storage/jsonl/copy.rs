@@ -147,6 +147,49 @@ fn surviving_line_indexes<R: BufRead>(reader: R, prompt_count: usize) -> io::Res
     Ok(records.into_iter().map(|record| record.index).collect())
 }
 
+/// Reuse the copy projection for cold restore, cross-checkpoint replay and
+/// indexing. Pin both the file identity and byte boundary across both passes.
+fn for_each_surviving_line(
+    mut file: std::fs::File,
+    prompt_count: usize,
+    mut visit: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<u64> {
+    let end = file.metadata()?.len();
+    let indexes = surviving_line_indexes(BufReader::new((&mut file).take(end)), prompt_count)?;
+    file.rewind()?;
+    let mut survivors = indexes.into_iter().peekable();
+    for_each_jsonl_line(BufReader::new(file.take(end)), |index, line| {
+        if survivors.next_if_eq(&index).is_some() {
+            visit(line)?;
+        }
+        Ok(if survivors.peek().is_none() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })?;
+    if survivors.peek().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "updates truncated during replay",
+        ));
+    }
+    Ok(end)
+}
+
+pub(crate) fn for_each_live_line(
+    path: &Path,
+    mut visit: impl FnMut(&str) -> io::Result<()>,
+) -> io::Result<u64> {
+    let Some(file) = super::super::open_updates_file(path)? else {
+        return Ok(0);
+    };
+    for_each_surviving_line(file, usize::MAX, |bytes| {
+        // A damaged record must still break a user run.
+        visit(std::str::from_utf8(bytes).unwrap_or_default())
+    })
+}
+
 /// Streaming writer for the fork target's `updates.jsonl`. Corruption-tolerant
 /// like the load path: a torn or undecodable line is skipped with a warning
 /// instead of failing the fork.
@@ -244,7 +287,7 @@ fn copy_updates_streaming(
     prompt_count: Option<usize>,
 ) -> io::Result<CopiedUpdates> {
     let mut writer = UpdateLineWriter::try_new(target, source, target_session_id)?;
-    let mut file = match std::fs::File::open(source) {
+    let file = match std::fs::File::open(source) {
         Ok(file) => file,
         // A missing source is an empty transcript; still write the target.
         Err(error) if error.kind() == io::ErrorKind::NotFound => return writer.finish(),
@@ -258,19 +301,7 @@ fn copy_updates_streaming(
             })?;
         }
         Some(count) => {
-            let survivors = surviving_line_indexes(BufReader::new(&mut file), count)?;
-            file.seek(io::SeekFrom::Start(0))?;
-            let mut survivors = survivors.into_iter().peekable();
-            for_each_jsonl_line(BufReader::new(file), |index, line| {
-                if survivors.next_if_eq(&index).is_some() {
-                    writer.copy_line(line)?;
-                }
-                Ok(if survivors.peek().is_none() {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                })
-            })?;
+            for_each_surviving_line(file, count, |line| writer.copy_line(line))?;
         }
     }
     writer.finish()
@@ -463,7 +494,6 @@ impl JsonlStorageAdapter {
             },
         );
         let summary_bytes = serde_json::to_vec_pretty(&target_summary).map_err(invalid_data)?;
-        std::fs::write(self.summary_file(target_info), summary_bytes)?;
 
         let plan_copied = copy_sidecar_file(
             options.copy_plan_state,
@@ -480,11 +510,16 @@ impl JsonlStorageAdapter {
             &self.plan_mode_state_file(source_info),
             &self.plan_mode_state_file(target_info),
         )?;
+        let todo_copied = options.copy_tool_state
+            && copy_todo_snapshot(
+                &self.session_dir(source_info),
+                &self.session_dir(target_info),
+            )?;
         let tool_state_copied = copy_sidecar_file(
             options.copy_tool_state,
             &self.session_dir(source_info).join("tool_state.json"),
             &self.session_dir(target_info).join("tool_state.json"),
-        )?;
+        )? || todo_copied;
         let announcement_state_copied = copy_sidecar_file(
             options.copy_announcement_state,
             &self.announcement_state_file(source_info),
@@ -543,6 +578,9 @@ impl JsonlStorageAdapter {
             &target_dir,
             &source_info.id,
         )?;
+
+        // A readable summary is the host's proof of a committed fork.
+        super::super::write_bytes_atomic(&self.summary_file(target_info), &summary_bytes)?;
 
         Ok(CopySessionResult {
             chat_messages_copied: num_chat_messages,
@@ -661,6 +699,26 @@ fn fork_summary(
 /// enabled and present; reports whether a copy happened. A sidecar that
 /// exists but is not a regular file is skipped with a warning rather than
 /// failing the fork.
+fn copy_todo_snapshot(source: &Path, target: &Path) -> io::Result<bool> {
+    use echo_agent_tools::implementations::echo_agent_build::todo::TodoState;
+    let bytes = match std::fs::read(source.join("resources_state.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let snapshot: serde_json::Value = serde_json::from_slice(&bytes).map_err(invalid_data)?;
+    let Some(value) = snapshot["state"].get("echo_agent_build.Todo") else {
+        return Ok(false);
+    };
+    let todo: TodoState = serde_json::from_value(value.clone()).map_err(invalid_data)?;
+    // Never inherit scheduler timers, permission state or parent parameters.
+    let projected = serde_json::json!({ "state": { "echo_agent_build.Todo": todo } });
+    let mut staged = tempfile::NamedTempFile::new_in(target)?;
+    serde_json::to_writer(&mut staged, &projected).map_err(invalid_data)?;
+    staged.persist_noclobber(target.join("resources_state.json"))?;
+    Ok(true)
+}
+
 fn copy_sidecar_file(enabled: bool, src: &Path, dst: &Path) -> io::Result<bool> {
     if !enabled {
         return Ok(false);

@@ -563,7 +563,8 @@ pub(crate) async fn generate_session_compact(
             // ConversationItem directly — preserves encrypted reasoning.
             let request = ConversationRequest {
                 items: chat_history,
-                tool_choice: (!tools.is_empty()).then_some(conversation_tool_choice),
+                tool_choice: (!tools.is_empty() || !hosted_tools.is_empty())
+                    .then_some(conversation_tool_choice),
                 tools,
                 hosted_tools,
                 model: Some(sampling_config.model.to_owned()),
@@ -697,7 +698,9 @@ pub(crate) async fn generate_session_compact(
             // Messages API uses similar streaming to Responses.
             let request = ConversationRequest {
                 items: chat_history,
-                // Prefix-cache alignment (see doc comment).
+                // Preserve the previous omitted default on Messages.
+                tool_choice: matches!(conversation_tool_choice, ConversationToolChoice::None)
+                    .then_some(conversation_tool_choice),
                 tools,
                 hosted_tools,
                 model: Some(sampling_config.model.to_owned()),

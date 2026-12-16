@@ -195,6 +195,7 @@ impl std::fmt::Debug for AuthManager {
 }
 
 pub struct AuthManager {
+    provider_only: bool,
     /// In-memory bearer. Mutate via [`Self::with_inner_write`] or
     /// [`Self::refresh_chain`]; the closure helpers' sync return type
     /// enforces "no `.await` while holding the lock". `Arc`
@@ -331,6 +332,25 @@ impl ScopeRemoval {
 // ── Construction + builders ──────────────────────────────────────────
 
 impl AuthManager {
+    /// Embedded BYOK hosts never import CLI session or environment credentials.
+    pub fn for_providers(home: &Path, cfg: EchoAgentComConfig) -> Self {
+        let mut manager = Self::assemble(
+            None,
+            home.join("auth.json"),
+            cfg.auth_scope(),
+            cfg,
+            crate::agent::config::EndpointsConfig::from_effective_config().proxy_url(),
+            None,
+        );
+        manager.provider_only = true;
+        manager.set_first_party_env_api_key_ok(false);
+        manager
+    }
+
+    pub(crate) fn provider_only(&self) -> bool {
+        self.provider_only
+    }
+
     pub fn new(echo_agent_home: &Path, echo_agent_com_config: EchoAgentComConfig) -> Self {
         let scope = echo_agent_com_config.auth_scope();
         let proxy_base_url =
@@ -406,7 +426,6 @@ impl AuthManager {
                     "found": found.is_some(),
                     "auth_mode": found.as_ref().map(|a| format!("{:?}", a.auth_mode)),
                     "is_expired": found.as_ref().map(is_expired),
-                    "key_prefix": found.as_ref().map(|a| bearer_suffix(&a.key).to_owned()),
                 });
                 let state = if found.is_some() {
                     DiskAuthState::Ok
@@ -463,6 +482,7 @@ impl AuthManager {
         disk_state: Option<DiskAuthState>,
     ) -> Self {
         Self {
+            provider_only: false,
             inner: Arc::new(RwLock::new(inner)),
             path,
             scope,
@@ -619,6 +639,9 @@ impl AuthManager {
     /// Inner of [`force_reload_from_disk`] with the retry budget injectable so
     /// the disk-anomaly branch is unit-testable without real sleeps.
     fn force_reload_from_disk_with(&self, tries: usize, backoff: StdDuration) {
+        if self.provider_only {
+            return;
+        }
         let mut last_state = DiskAuthState::FileMissing;
         for attempt in 0..tries.max(1) {
             if attempt > 0 && !backoff.is_zero() {
@@ -672,7 +695,6 @@ impl AuthManager {
                 None,
                 Some(serde_json::json!({
                     "disk_state": format!("{last_state:?}"),
-                    "retained_key_prefix": bearer_suffix(&a.key),
                     "was_expired": is_expired(&a),
                 })),
             );
@@ -698,7 +720,6 @@ impl AuthManager {
                 None,
                 Some(serde_json::json!({
                     "reason": reason,
-                    "dropped_key_prefix": bearer_suffix(&d.key),
                     "had_refresh_token": d.refresh_token.is_some(),
                     "was_expired": is_expired(&d),
                     "disk_state": (*self.disk_state.read()).map(|s| format!("{s:?}")),
@@ -938,8 +959,6 @@ impl AuthManager {
                 "auth update disk written",
                 None,
                 Some(serde_json::json!({
-                    "rt_prefix": auth.refresh_token.as_deref().map(bearer_suffix),
-                    "key_prefix": bearer_suffix(&auth.key),
                     "elapsed_ms": elapsed_ms,
                 })),
             ),
@@ -999,8 +1018,6 @@ impl AuthManager {
                 "auth update disk written (no enrichment)",
                 None,
                 Some(serde_json::json!({
-                    "rt_prefix": auth.refresh_token.as_deref().map(bearer_suffix),
-                    "key_prefix": bearer_suffix(&auth.key),
                     "elapsed_ms": elapsed_ms,
                 })),
             ),
@@ -1185,8 +1202,6 @@ impl AuthManager {
                     Some(serde_json::json!({
                         "decline": decline.as_str(),
                         "refresh_reason": format!("{reason:?}"),
-                        "prev_key_prefix": prev,
-                        "disk_key_prefix": disk_auth.as_ref().map(|a| bearer_suffix(&a.key)),
                     })),
                 );
                 return None;
@@ -1198,8 +1213,6 @@ impl AuthManager {
             msg,
             None,
             Some(serde_json::json!({
-                "adopted_key_prefix": adopted,
-                "prev_key_prefix": prev,
                 "key_changed": prev.as_deref() != Some(adopted),
             })),
         );
@@ -1291,6 +1304,9 @@ impl AuthManager {
     /// getters like [`Self::attempted_verdict_key`]; prefer [`Self::read_disk_auth`]
     /// when the read should drive transition logging.
     fn read_disk_auth_silent(&self) -> Option<EchoAgentAuth> {
+        if self.provider_only {
+            return None;
+        }
         read_auth_json(&self.path)
             .ok()
             .and_then(|map| lookup_auth(&map, &self.scope))
@@ -1319,6 +1335,9 @@ impl AuthManager {
     /// a genuine logout (`EntryMissing`). Observes the state for transition
     /// logging, exactly like `read_disk_auth`.
     pub(crate) fn read_disk_auth_with_state(&self) -> (Option<EchoAgentAuth>, DiskAuthState) {
+        if self.provider_only {
+            return (None, DiskAuthState::FileMissing);
+        }
         let (auth, state, err_detail) = match read_auth_json(&self.path) {
             Ok(map) => {
                 let found = lookup_auth(&map, &self.scope);
@@ -1370,7 +1389,6 @@ impl AuthManager {
             "path": self.path.display().to_string(),
             "scope": &self.scope,
             "error": err_detail,
-            "key_prefix": auth.map(|a| bearer_suffix(&a.key).to_owned()),
             "has_refresh_token": auth.map(|a| a.refresh_token.is_some()),
             "is_expired": auth.map(is_expired),
         });
@@ -1418,6 +1436,9 @@ impl AuthManager {
         diagnostic_uploader: Option<super::refresh::DiagnosticUploader>,
     ) -> bool {
         use std::sync::atomic::Ordering;
+        if self.provider_only {
+            return false;
+        }
         // Idempotent: the AcqRel CAS publishes the subsequent
         // `refresher.write()` to any reader that observes
         // `refresher_configured == true`; the Acquire-failure pairs.
@@ -1724,8 +1745,6 @@ impl AuthManager {
                         None,
                         Some(serde_json::json!({
                             "expires_at": auth.expires_at.map(|e| e.to_rfc3339()),
-                            "old_key_prefix": pre_key_suffix,
-                            "new_key_prefix": new_suffix,
                             "key_changed": pre_key_suffix != Some(new_suffix),
                         })),
                     );
@@ -1805,10 +1824,6 @@ impl AuthManager {
                             None,
                             Some(serde_json::json!({
                                 "reason": format!("{failed_reason:?}"),
-                                "tried_rt_prefix": tried_refresh_token
-                                    .as_deref()
-                                    .map(bearer_suffix),
-                                "disk_rt_prefix": disk_rt.map(bearer_suffix),
                             })),
                         );
                         return Err(AuthError::transient(format!(
@@ -1904,9 +1919,7 @@ impl AuthManager {
                     "auth: pick_up_sibling_token adopted",
                     None,
                     Some(serde_json::json!({
-                        "adopted_key_prefix": bearer_suffix(&adopted.key),
                         "expires_at": adopted.expires_at.map(|e| e.to_rfc3339()),
-                        "rt_prefix": adopted.refresh_token.as_deref().map(bearer_suffix),
                     })),
                 );
                 true
@@ -2186,6 +2199,9 @@ impl AuthManager {
     /// type, no refresher, sleep-gated, dark wake with a wire-valid
     /// token, no expires_at).
     pub(crate) fn start_proactive_refresh(self: &Arc<Self>, cancel: CancellationToken) {
+        if self.provider_only {
+            return;
+        }
         use std::sync::atomic::Ordering;
         // AcqRel/Acquire publishes the spawned task's captured Arc to
         // any thread that observes the bool as `true`; SeqCst would also
@@ -2269,7 +2285,6 @@ impl AuthManager {
                 // refreshes; later processes adopt the result here.
                 let adopted_from_sibling = this.pick_up_sibling_token();
                 if this.current().is_some() {
-                    let adopted = this.current().map(|a| bearer_suffix(&a.key).to_owned());
                     let expires_at = this
                         .inner
                         .read()
@@ -2293,7 +2308,6 @@ impl AuthManager {
                         None,
                         Some(serde_json::json!({
                             "adopted_from_sibling": adopted_from_sibling,
-                            "key_prefix": adopted,
                             "expires_at": expires_at,
                         })),
                     );
@@ -2311,7 +2325,6 @@ impl AuthManager {
                             None,
                             Some(serde_json::json!({
                                 "result": "success",
-                                "key_prefix": bearer_suffix(&auth.key),
                                 "expires_at": auth.expires_at.map(|e| e.to_rfc3339()),
                             })),
                         );
@@ -2490,6 +2503,9 @@ fn resolve_static_api_key(am: &AuthManager) -> Option<String> {
         Some(super::config::PreferredAuthMethod::Oidc)
     ) {
         return None;
+    }
+    if am.provider_only {
+        return non_empty_key(am.process_static_api_key.read().clone());
     }
     non_empty_key(crate::agent::auth_method::read_echo_agent_api_key_env().ok())
         .or_else(|| non_empty_key(am.process_static_api_key.read().clone()))

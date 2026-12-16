@@ -334,6 +334,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn phase5_scheduler_tools_restart_and_finish_only_the_pending_delete() {
+        use super::super::delete::{SchedulerDeleteInput, SchedulerDeleteTool};
+        use super::super::types::{DispatchStatus, SchedulerState};
+        use crate::implementations::echo_agent_build::todo::TodoState;
+        use crate::notification::ToolNotification;
+        use crate::persistence::ResourcesPersistence;
+        use std::{sync::Arc, time::Duration};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resources_state.json");
+        let invalid = br#"{"state":{"echo_agent_build.Todo":{"todos":false},"echo_agent_build.Scheduler":{"tasks":[]}}}"#;
+        std::fs::write(&path, invalid).unwrap();
+        let start = |clean| {
+            let mut res = Resources::new();
+            res.register_state::<SchedulerState>();
+            res.register_state::<TodoState>();
+            let persistence = Arc::new(ResourcesPersistence::new(path.clone()));
+            assert_eq!(persistence.load(&mut res), clean);
+            let (tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+            res.insert(SchedulerHandle(tx.clone()));
+            let resources = res.into_shared();
+            let (notification_handle, notices) = ToolNotificationHandle::acknowledged_channel();
+            let cancel_token = tokio_util::sync::CancellationToken::new();
+            let actor = SchedulerActor {
+                resources: resources.clone(),
+                resources_persistence: persistence,
+                notification_handle: notification_handle.with_scheduler_receipts(),
+                cmd_rx,
+                cancel_token: cancel_token.clone(),
+                clock: Default::default(),
+                pending_removal: None,
+                blocked_expiries: Default::default(),
+            };
+            let job = tokio::spawn(actor.run());
+            (resources, tx, notices, cancel_token, job)
+        };
+        let barrier = |tx: tokio::sync::mpsc::UnboundedSender<SchedulerCommand>| async move {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            tx.send(SchedulerCommand::List { reply }).unwrap();
+            rx.await.unwrap().tasks
+        };
+        let inspect = || {
+            let value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            serde_json::from_value::<SchedulerState>(
+                value["state"]["echo_agent_build.Scheduler"].clone(),
+            )
+            .unwrap()
+        };
+        tokio::time::timeout(Duration::from_secs(12), async {
+            let (resources, tx, mut notices, stop, job) = start(false);
+            let task = SchedulerCreateTool.run(test_ctx(resources.clone()), input(serde_json::json!({
+                "prompt": "phase5", "interval": "5m", "durable": true,
+                "foreground": true, "fire_immediately": true
+            }))).await.unwrap();
+            assert!(matches!(notices.recv().await.unwrap().notification,ToolNotification::ScheduledTaskCreated(_)));
+            let fired = notices.recv().await.unwrap();
+            assert!(matches!(fired.notification, ToolNotification::ScheduledTaskFired(ref e) if e.task_id == task.id));
+            assert_eq!(inspect().dispatch_receipts[&task.id].status, DispatchStatus::Pending);
+            fired.acknowledgement.unwrap().send(Ok(())).unwrap();
+            assert_eq!(barrier(tx).await.len(),1);
+            assert_eq!(inspect().dispatch_receipts[&task.id].status,DispatchStatus::Accepted);
+            stop.cancel();
+            job.await.unwrap();
+            drop(resources);
+            assert!(std::fs::read_dir(dir.path()).unwrap().flatten().any(|entry|
+                entry.file_name().to_string_lossy().contains("invalid-")
+                && std::fs::read(entry.path()).unwrap() == invalid));
+
+            let (resources, tx, mut notices, stop, job) = start(true);
+            assert_eq!(barrier(tx).await.len(), 1);
+            assert!(matches!(notices.recv().await.unwrap().notification,ToolNotification::ScheduledTaskCreated(_)));
+            let (result, removal) = tokio::join!(
+                SchedulerDeleteTool.run(test_ctx(resources.clone()), SchedulerDeleteInput {id:task.id.clone()}),
+                async {
+                    let delivery = notices.recv().await.unwrap();
+                    let ToolNotification::ScheduledTaskRemoved(event) = delivery.notification else {panic!("repeated fire")};
+                    assert!(inspect().tasks.is_empty());
+                    assert!(inspect().pending_deletes.contains_key(&task.id));
+                    delivery.acknowledgement.unwrap().send(Err("lost".into())).unwrap();
+                    event
+                }
+            );
+            assert!(result.is_err());
+            stop.cancel();
+            job.await.unwrap();
+            drop(resources);
+
+            let (_resources,tx,mut notices,stop,job) = start(true);
+            let retry = notices.recv().await.unwrap();
+            assert!(matches!(retry.notification, ToolNotification::ScheduledTaskRemoved(event) if event == removal));
+            retry.acknowledgement.unwrap().send(Ok(())).unwrap();
+            assert!(barrier(tx).await.is_empty());
+            assert!(inspect().pending_deletes.is_empty());
+            stop.cancel();
+            job.await.unwrap();
+            assert!(notices.try_recv().is_err());
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn create_requires_interval_and_prompt() {
         let (resources, cancel) = scheduler_resources();
 

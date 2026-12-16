@@ -545,7 +545,7 @@ async fn refresh_tokens_once(
         tracing::warn!(
             http_status = status,
             oauth2_error = ?error_code,
-            rt_prefix = echo_agent_auth::bearer_suffix(refresh_token),
+            rt_present = !refresh_token.is_empty(),
             client_id = %client_id,
             principal_type = ?principal_type,
             "OIDC: token refresh HTTP error"

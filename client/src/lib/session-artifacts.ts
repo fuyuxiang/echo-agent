@@ -15,6 +15,8 @@ export interface SessionArtifact {
   status: ToolCallView["status"];
   /** Set only by the output-aware collector; absent on legacy catalog rows. */
   verifiedOutput?: true;
+  /** Display-only hint for a declared path with no verified write receipt. */
+  pendingVerification?: true;
   /** A user-selected backup copy that can be opened independently of the original workspace. */
   restoredCopy?: true;
   /** Exact native receipt path; lexical display identity is never an authority. */
@@ -30,7 +32,7 @@ export interface SessionArtifact {
 export function listSessionDeliverables(artifacts: readonly SessionArtifact[], explicitOutputs: ReadonlySet<string>, cwd?: string): SessionArtifact[] {
   const root = cwd?.replace(/\\/g, "/").replace(/\/$/, "");
   return artifacts.filter(item => {
-    if (item.status !== "completed") return false;
+    if (item.pendingVerification || item.status !== "completed") return false;
     if (item.restoredCopy || explicitOutputs.has(item.id)) return true;
     const path = item.path.replace(/\\/g, "/");
     const localPath = root && path.startsWith(root + "/") ? path.slice(root.length + 1) : path.split("/").pop() ?? path;
@@ -98,7 +100,7 @@ export function collectSessionArtifacts(messages: ChatMessage[], cwd?: string, c
   }
 
   for (const item of catalog) {
-    if (item.kind !== "observed_output") continue;
+    if (item.pendingVerification || item.kind !== "observed_output") continue;
     const key = artifactFileKey(item.path, cwd);
     const old = byPath.get(key);
     if (old?.restoredCopy) continue;
@@ -274,6 +276,7 @@ function cleanTitlePath(path: string): string {
 export function mergeSessionArtifacts(items: SessionArtifact[], cwd?: string): SessionArtifact[] {
   const byPath = new Map<string, SessionArtifact>();
   for (const item of items) {
+    if (item.pendingVerification) continue;
     const key = artifactFileKey(item.path, cwd);
     const previous = byPath.get(key);
     const latest = previous && (previous.producedAt ?? 0) > (item.producedAt ?? 0) ? previous : item;

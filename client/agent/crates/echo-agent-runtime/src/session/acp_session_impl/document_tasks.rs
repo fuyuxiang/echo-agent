@@ -231,8 +231,7 @@ impl SessionActor {
         }
         let mut task = document::task_snapshot(&bridge.shared_resources().await).await;
         if delivery.has_refusal() {
-            task.documents
-                .retain(|path, _| !delivery.blocks_read(std::path::Path::new(path)));
+            delivery.filter_refused_sources(&mut task);
         }
         let Some(feedback) = task.pending_feedback() else {
             // A mention of a file (including a proposed future export) is

@@ -39,7 +39,6 @@ use computer::ComputerController;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -56,7 +55,7 @@ const MAX_RPC_RESPONSE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TOOL_ARGUMENT_BYTES: usize = 128 * 1024;
 const MAX_SESSION_ID_CHARS: usize = 256;
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-const SERVER_START_TIMEOUT: Duration = Duration::from_secs(5);
+static ENDPOINT: crate::embedded_mcp::Endpoint = crate::embedded_mcp::Endpoint::new();
 
 /// Physical writes require a live user-task execution lease. The original user
 /// task authorizes continuous desktop execution; native target/focus/identity
@@ -265,9 +264,12 @@ impl AutomationSession {
     async fn lock_prompt_control(
         &self,
         expected: Option<&str>,
+        previous: Option<&str>,
     ) -> Option<tokio::sync::MutexGuard<'_, Option<String>>> {
         let latest = self.latest_prompt.lock().await;
-        if expected.is_some_and(|expected| latest.as_deref() != Some(expected)) {
+        if expected.is_some_and(|id| latest.as_deref() != Some(id))
+            && !previous.is_some_and(|id| latest.as_deref() == Some(id))
+        {
             return None;
         }
         Some(latest)
@@ -625,6 +627,7 @@ struct BrowserApprovalPlan {
     details: Value,
     expected_url: String,
     expected_target: Option<(String, Value)>,
+    document: Option<browser::ApprovalDocument>,
     interaction: Option<browser::BrowserInteraction>,
 }
 
@@ -671,9 +674,6 @@ async fn session_from_registry(
 
 struct AutomationService {
     manager: Arc<AutomationManager>,
-    port: u16,
-    token: String,
-    ready: AtomicBool,
 }
 
 impl AutomationManager {
@@ -1454,7 +1454,7 @@ fn manager() -> Result<&'static Arc<AutomationManager>, String> {
     let service = SERVICE
         .get()
         .ok_or_else(|| "自动化服务尚未启动".to_string())?;
-    if !service.ready.load(Ordering::Acquire) {
+    if !ENDPOINT.ready() {
         return Err(automation_service_unavailable_reason());
     }
     Ok(&service.manager)
@@ -1470,116 +1470,36 @@ pub(super) async fn emergency_stop_all(reason: &'static str) {
 }
 
 pub fn serve(app: AppHandle) -> Result<(), String> {
-    if let Some(service) = SERVICE.get() {
-        return if service.ready.load(Ordering::Acquire) {
-            Ok(())
-        } else {
-            Err(automation_service_unavailable_reason())
-        };
-    }
-    let listener = bind_loopback()
-        .ok_or_else(|| "automation MCP: failed to bind loopback socket".to_string())?;
-    let port = listener
-        .local_addr()
-        .map_err(|error| format!("automation MCP: failed to read bound address: {error}"))?
-        .port();
-    let token = uuid::Uuid::now_v7().to_string();
-    let authorization = format!("Bearer {token}");
-    let service = Arc::new(AutomationService {
-        manager: Arc::new(AutomationManager::new(app)),
-        port,
-        token,
-        ready: AtomicBool::new(false),
-    });
-    if SERVICE.set(service.clone()).is_err() {
-        return Err("automation MCP: process state was initialized twice".to_string());
-    }
-
-    // Tauri invokes setup on the native event-loop thread, which is not entered
-    // into Tokio's IO runtime. Keep both std -> Tokio registration and Axum on
-    // Tauri's runtime. A bounded startup acknowledgement prevents sessions from
-    // observing an endpoint that has not actually been registered yet.
-    let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
-    let task_service = service.clone();
-    tauri::async_runtime::spawn(async move {
-        let listener = match to_tokio_listener(listener).await {
-            Ok(listener) => listener,
-            Err(error) => {
-                let message = format!("automation MCP: failed to register listener: {error}");
-                let _ = startup_tx.send(Err(message));
-                return;
-            }
-        };
-        let expected_host = format!("127.0.0.1:{port}");
-        let router = Router::new()
-            .route(
-                "/mcp",
-                post(handle_post)
-                    .get(method_not_allowed)
-                    .delete(method_not_allowed),
-            )
-            .layer(DefaultBodyLimit::max(MAX_MCP_BODY_BYTES))
-            .with_state(ServerState {
-                authorization,
-                expected_host,
-                manager: task_service.manager.clone(),
+    ENDPOINT.serve(
+        MCP_SERVER_NAME,
+        Some(&PERSISTED),
+        |authorization, expected_host| {
+            let service = SERVICE.get_or_init(|| {
+                let manager = Arc::new(AutomationManager::new(app));
+                emergency_stop::start(|reason| {
+                    tauri::async_runtime::spawn(emergency_stop_all(reason));
+                });
+                Arc::new(AutomationService { manager })
             });
-
-        task_service.ready.store(true, Ordering::Release);
-        emergency_stop::start(|reason| {
-            tauri::async_runtime::spawn(emergency_stop_all(reason));
-        });
-        let _ = startup_tx.send(Ok(()));
-        tracing::info!(port, "automation MCP server listening");
-        if let Err(error) = axum::serve(listener, router).await {
-            tracing::error!(%error, "automation MCP server stopped");
-        }
-        task_service.ready.store(false, Ordering::Release);
-        if let Ok(mut persisted) = PERSISTED.lock() {
-            *persisted = false;
-        }
-    });
-
-    match startup_rx.recv_timeout(SERVER_START_TIMEOUT) {
-        Ok(result) => result,
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            Err("automation MCP: startup task stopped unexpectedly".to_string())
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            tracing::warn!(
-                timeout_seconds = SERVER_START_TIMEOUT.as_secs(),
-                "automation MCP startup acknowledgement timed out; continuing in degraded mode"
-            );
-            Ok(())
-        }
-    }
+            Ok(Router::new()
+                .route(
+                    "/mcp",
+                    post(handle_post)
+                        .get(method_not_allowed)
+                        .delete(method_not_allowed),
+                )
+                .layer(DefaultBodyLimit::max(MAX_MCP_BODY_BYTES))
+                .with_state(ServerState {
+                    authorization,
+                    expected_host,
+                    manager: service.manager.clone(),
+                }))
+        },
+    )
 }
 
-fn bind_loopback() -> Option<TcpListener> {
-    TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).ok()
-}
-
-async fn to_tokio_listener(listener: TcpListener) -> std::io::Result<tokio::net::TcpListener> {
-    listener.set_nonblocking(true)?;
-    tokio::net::TcpListener::from_std(listener)
-}
-
-pub fn server_url() -> Option<String> {
-    SERVICE.get().and_then(|service| {
-        service
-            .ready
-            .load(Ordering::Acquire)
-            .then(|| format!("http://127.0.0.1:{}/mcp", service.port))
-    })
-}
-
-pub fn authorization_header() -> Option<String> {
-    SERVICE.get().and_then(|service| {
-        service
-            .ready
-            .load(Ordering::Acquire)
-            .then(|| format!("Bearer {}", service.token))
-    })
+pub fn server_config() -> Option<(String, String)> {
+    ENDPOINT.config()
 }
 
 pub async fn set_session_mode(session_id: &str, mode: AutomationMode) -> Result<(), String> {
@@ -1632,11 +1552,15 @@ pub async fn forget_session(session_id: &str) {
 pub(crate) async fn cancel_prompt(
     session_id: &str,
     prompt_id: Option<&str>,
+    previous_prompt_id: Option<&str>,
     pause: bool,
 ) -> Result<(), String> {
     let manager = manager()?;
     let session = manager.session(session_id).await?;
-    let Some(_prompt_control) = session.lock_prompt_control(prompt_id).await else {
+    let Some(_prompt_control) = session
+        .lock_prompt_control(prompt_id, previous_prompt_id)
+        .await
+    else {
         return Ok(());
     };
     if pause {
@@ -1664,7 +1588,7 @@ pub(crate) async fn stop_existing_session_for_prompt(
             .cloned();
         if let Some(session) = session {
             let _prompt_control = if let Some(prompt_id) = prompt_id {
-                let Some(control) = session.lock_prompt_control(Some(prompt_id)).await else {
+                let Some(control) = session.lock_prompt_control(Some(prompt_id), None).await else {
                     return Ok(());
                 };
                 Some(control)
@@ -1706,9 +1630,7 @@ pub fn automation_capabilities(app: AppHandle) -> AutomationCapabilities {
             |service| service.manager.access_state(),
         ),
     };
-    let ready = SERVICE
-        .get()
-        .is_some_and(|service| service.ready.load(Ordering::Acquire));
+    let ready = ENDPOINT.ready();
     if !ready {
         let reason = automation_service_unavailable_reason();
         capabilities.browser.available = false;
@@ -2306,7 +2228,7 @@ pub(crate) async fn manages_computer_permissions(session_id: &str) -> bool {
     let Some(service) = SERVICE.get() else {
         return false;
     };
-    if !service.ready.load(Ordering::SeqCst) {
+    if !ENDPOINT.ready() {
         return false;
     }
     service
@@ -3164,7 +3086,7 @@ async fn browser_tool(
         manager.emit_status(session_id).await;
     }
 
-    {
+    let document = {
         let mut guard=session.browser.lock().await;
         #[cfg(any(target_os = "macos", windows))]
         guard.as_ref().ok_or("browser_unavailable")?.claim_native_input().await?;
@@ -3172,12 +3094,15 @@ async fn browser_tool(
         if name != "browser_wait_for" || !matches!(resolved_args["state"].as_str(), Some("url_equals" | "page_text_contains")) {
             guard.as_mut().ok_or("browser_unavailable")?.select_reference_frame(&mut resolved_args).await?;
         }
-    }
+        if matches!(name, "browser_type" | "browser_select" | "browser_upload") {
+            Some(guard.as_ref().ok_or("browser_unavailable")?.approval_document(required_str(&resolved_args,"elementRef")?)?)
+        } else { None }
+    };
     let args=&resolved_args;
     // Never hold the browser mutex while waiting for a human decision. This
     // keeps status/pause/stop responsive throughout the approval window.
     let upload_paths = if name == "browser_upload" {
-        validate_upload_paths(manager, session_id, args)?
+        validate_upload_paths(&manager.app.state::<crate::harness::state::HarnessState>(), session_id, args)?
     } else {
         Vec::new()
     };
@@ -3219,7 +3144,7 @@ async fn browser_tool(
         };
         let mut guard = session.browser.lock().await;
         let browser = guard.as_mut().ok_or("浏览器已停止，请重新开始操作网页")?;
-        let (url, page_title, target) = browser_approval_context(browser, reference).await?;
+        let (url, page_title, target) = browser_approval_context(browser, reference, document.as_ref()).await?;
         let interaction = if let Some(input) = interaction_input {
             let interaction = browser.prepare_interaction(input).await?;
             if interaction.url() != url {
@@ -3306,7 +3231,7 @@ async fn browser_tool(
             "browser_upload" => {
                 let names = upload_paths
                     .iter()
-                    .filter_map(|path| std::path::Path::new(path).file_name())
+                    .filter_map(|file| std::path::Path::new(&file.path).file_name())
                     .map(|name| name.to_string_lossy().into_owned())
                     .collect::<Vec<_>>();
                 (
@@ -3351,6 +3276,7 @@ async fn browser_tool(
             details,
             expected_url: url,
             expected_target: reference.map(str::to_string).zip(target),
+            document,
             interaction,
         })
     } else {
@@ -3412,15 +3338,7 @@ async fn browser_tool(
         let browser = guard.as_mut().ok_or("浏览器已停止，请重新开始操作网页")?;
         browser.enforce_current_url_policy().await?;
         if let Some(plan) = approval_plan.as_ref() {
-            if browser.current_url().await? != plan.expected_url {
-                return Err("等待确认期间网页已变化，为避免误操作已取消，请重新检查页面".into());
-            }
-            if let Some((reference, expected)) = &plan.expected_target {
-                let actual = browser_element_signature(browser, reference).await?;
-                if actual != *expected {
-                    return Err("等待确认期间目标控件已变化，操作已取消".into());
-                }
-            }
+            verify_browser_approval(browser, plan).await?;
         }
         let interaction = || {
             approval_plan
@@ -3473,9 +3391,17 @@ async fn browser_tool(
                     .await?
             }
             "browser_upload" => {
-                browser
-                    .upload(required_str(args, "elementRef")?, &upload_paths)
-                    .await?
+                upload_approved_files(
+                    browser,
+                    args,
+                    &upload_paths,
+                    validate_upload_paths(
+                        &manager.app.state::<crate::harness::state::HarnessState>(),
+                        session_id,
+                        args,
+                    )?,
+                )
+                .await?
             }
             "browser_key" => {
                 let key = required_str(args, "key")?;
@@ -3564,11 +3490,49 @@ async fn browser_tool(
     }
 }
 
+async fn verify_browser_approval(
+    browser: &mut BrowserController,
+    plan: &BrowserApprovalPlan,
+) -> Result<(), String> {
+    if browser.current_url().await? != plan.expected_url {
+        return Err("等待确认期间网页已变化，为避免误操作已取消，请重新检查页面".into());
+    }
+    if let Some((reference, expected)) = &plan.expected_target {
+        let actual = browser_element_signature(browser, reference, plan.document.as_ref()).await?;
+        if actual != *expected {
+            return Err("等待确认期间目标控件已变化，操作已取消".into());
+        }
+    }
+    Ok(())
+}
+
+async fn upload_approved_files(
+    browser: &mut BrowserController,
+    args: &Value,
+    approved: &[UploadFile],
+    current: Vec<UploadFile>,
+) -> Result<Value, String> {
+    if current != approved {
+        return Err("等待确认期间目标控件已变化，操作已取消".into());
+    }
+    let paths = current
+        .into_iter()
+        .map(|file| file.path)
+        .collect::<Vec<_>>();
+    browser
+        .upload(required_str(args, "elementRef")?, &paths)
+        .await
+}
+
 async fn browser_approval_context(
     browser: &mut BrowserController,
     reference: Option<&str>,
+    document: Option<&browser::ApprovalDocument>,
 ) -> Result<(String, String, Option<Value>), String> {
     let snapshot = browser.snapshot_scope().await?;
+    if let Some(document) = document {
+        browser.verify_document(&snapshot, document)?;
+    }
     let url = browser.current_url().await?;
     let title = snapshot
         .get("title")
@@ -3584,8 +3548,12 @@ async fn browser_approval_context(
 async fn browser_element_signature(
     browser: &mut BrowserController,
     reference: &str,
+    document: Option<&browser::ApprovalDocument>,
 ) -> Result<Value, String> {
     let snapshot = browser.snapshot_scope().await?;
+    if let Some(document) = document {
+        browser.verify_document(&snapshot, document)?;
+    }
     element_signature_from_snapshot(&snapshot, reference)
 }
 
@@ -3594,9 +3562,11 @@ fn element_signature_from_snapshot(snapshot: &Value, reference: &str) -> Result<
         .get("elements")
         .and_then(Value::as_array)
         .and_then(|elements| {
-            elements
+            let mut found = elements
                 .iter()
-                .find(|element| element.get("ref").and_then(Value::as_str) == Some(reference))
+                .filter(|element| element.get("ref").and_then(Value::as_str) == Some(reference));
+            let first = found.next()?;
+            found.next().is_none().then_some(first)
         })
         .ok_or_else(|| "页面元素已失效，请重新获取页面快照".to_string())?;
     // Deliberately exclude bounds, current value and checked state. Layout and
@@ -3640,6 +3610,17 @@ struct ComputerApprovalPlan {
     title: &'static str,
     description: &'static str,
     details: Value,
+}
+
+fn scroll_point(args: &Value, width: u32, height: u32) -> Result<(f64, f64), String> {
+    let axis = |key: &str, size| {
+        if args.get(key).is_some() {
+            required_f64(args, key)
+        } else {
+            Ok(f64::from(size) / 2.)
+        }
+    };
+    Ok((axis("x", width)?, axis("y", height)?))
 }
 
 fn computer_approval_plan(
@@ -3903,7 +3884,7 @@ async fn computer_tool(
         }
     }
 
-    if name != "computer_screenshot"
+    if !matches!(name, "computer_screenshot" | "computer_drag")
         && args["frameId"]
             .as_str()
             .is_some_and(|id| session.computer.lock().unwrap().is_window_frame(id))
@@ -3941,18 +3922,7 @@ async fn computer_tool(
                 .lock()
                 .unwrap()
                 .frame_meta(required_str(args, "frameId")?)?;
-            Some((
-                if args.get("x").is_some() {
-                    required_f64(args, "x")?
-                } else {
-                    f64::from(meta.image_width) / 2.
-                },
-                if args.get("y").is_some() {
-                    required_f64(args, "y")?
-                } else {
-                    f64::from(meta.image_height) / 2.
-                },
-            ))
+            Some(scroll_point(args, meta.image_width, meta.image_height)?)
         } else {
             None
         };
@@ -3970,16 +3940,7 @@ async fn computer_tool(
             .lock()
             .unwrap()
             .frame_meta(required_str(args, "frameId")?)?;
-        let x = if args.get("x").is_some() {
-            required_f64(args, "x")?
-        } else {
-            f64::from(meta.image_width) / 2.
-        };
-        let y = if args.get("y").is_some() {
-            required_f64(args, "y")?
-        } else {
-            f64::from(meta.image_height) / 2.
-        };
+        let (x, y) = scroll_point(args, meta.image_width, meta.image_height)?;
         if x < 0. || y < 0. || x >= f64::from(meta.image_width) || y >= f64::from(meta.image_height)
         {
             return Err("invalid_argument: scroll point outside frame".into());
@@ -4201,14 +4162,67 @@ async fn computer_tool(
         // 拖动沿用同一桌面授权门和派发前的画面验证。
         "computer_drag" => {
             let frame_id = required_str(args, "frameId")?;
+            let from = (required_f64(args, "fromX")?, required_f64(args, "fromY")?);
+            let to = (required_f64(args, "toX")?, required_f64(args, "toY")?);
+            let meta = session.computer.lock().unwrap().frame_meta(frame_id)?;
+            let controller = session
+                .accessibility
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or("native_guard_unavailable")?;
+            let guard = session
+                .screenshot_guard
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or("stale_frame: capture the target window again")?;
+            for (x, y) in [from, to] {
+                if x < 0.
+                    || y < 0.
+                    || x >= f64::from(meta.image_width)
+                    || y >= f64::from(meta.image_height)
+                {
+                    return Err("invalid_argument: visual point outside frame".into());
+                }
+                let lease = native_lease(&session, &action_token).await?;
+                controller.call("_guard_point", json!({
+                    "windowRef":guard["windowRef"],
+                    "x":meta.origin_x + x * meta.logical_width / f64::from(meta.image_width),
+                    "y":meta.origin_y + y * meta.logical_height / f64::from(meta.image_height)
+                }), &action_token, lease).await?;
+            }
+            if session.computer.lock().unwrap().is_window_frame(frame_id) {
+                let lease = native_lease(&session, &action_token).await?;
+                let frame = controller
+                    .call(
+                        "_capture_foreground_frame",
+                        json!({"ref":guard["windowRef"]}),
+                        &action_token,
+                        lease,
+                    )
+                    .await?;
+                if !visual_target::same_window(&guard, &frame["guard"]) {
+                    return Err("target_changed: bound window changed during verification".into());
+                }
+                let image = &frame["capture"];
+                session.computer.lock().unwrap().verify_window_points(
+                    frame_id,
+                    required_str(image, "data")?,
+                    serde_json::from_value(image["windowBounds"].clone())
+                        .map_err(|_| "invalid_window_bounds")?,
+                    Some(from),
+                    Some(to),
+                )?;
+            }
             let _action_guard =
                 enter_action(&session, &action_token, AutomationMode::ComputerUse).await?;
             session.computer.lock().unwrap().drag(
                 frame_id,
-                required_f64(args, "fromX")?,
-                required_f64(args, "fromY")?,
-                required_f64(args, "toX")?,
-                required_f64(args, "toY")?,
+                from.0,
+                from.1,
+                to.0,
+                to.1,
                 optional_u64(args, "durationMs")?.unwrap_or(500),
             )?;
             json!({ "dragged": true, "frameInvalidated": true })
@@ -4223,14 +4237,7 @@ async fn computer_tool(
                 .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
             let mut computer = session.computer.lock().unwrap();
             let meta = computer.frame_meta(required_str(args, "frameId")?)?;
-            let point = Some((
-                args["x"]
-                    .as_f64()
-                    .unwrap_or(f64::from(meta.image_width) / 2.),
-                args["y"]
-                    .as_f64()
-                    .unwrap_or(f64::from(meta.image_height) / 2.),
-            ));
+            let point = Some(scroll_point(args, meta.image_width, meta.image_height)?);
             computer.scroll_at(required_str(args, "frameId")?, delta_x, delta_y, point)?;
             json!({ "scrolled": true, "frameInvalidated": true })
         }
@@ -4350,16 +4357,46 @@ fn validate_session_id(value: &str) -> Result<(), String> {
     }
 }
 
+#[derive(PartialEq)]
+struct UploadFile {
+    path: String,
+    in_workspace: bool,
+    size: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl UploadFile {
+    fn capture(
+        path: &std::path::Path,
+        workspace: &std::path::Path,
+        metadata: &std::fs::Metadata,
+    ) -> Result<Self, String> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            path: path.to_str().ok_or("上传文件路径无效")?.to_owned(),
+            in_workspace: path.starts_with(workspace),
+            size: metadata.len(),
+            modified: metadata
+                .modified()
+                .map_err(|error| format!("无法检查待上传文件：{error}"))?,
+            #[cfg(unix)]
+            identity: (metadata.dev(), metadata.ino()),
+        })
+    }
+}
+
 fn validate_upload_paths(
-    manager: &AutomationManager,
+    state: &crate::harness::state::HarnessState,
     session_id: &str,
     args: &Value,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<UploadFile>, String> {
     const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
     const MAX_TOTAL_BYTES: u64 = 500 * 1024 * 1024;
 
     let requested = required_string_array(args, "paths", 20)?;
-    let state = manager.app.state::<crate::harness::state::HarnessState>();
     let workspace = state.session_workspace(session_id)?;
     let workspace = workspace
         .canonicalize()
@@ -4409,7 +4446,7 @@ fn validate_upload_paths(
         if total_bytes > MAX_TOTAL_BYTES {
             return Err("单次上传文件总大小不能超过 500MB".into());
         }
-        canonical_paths.push(canonical.to_string_lossy().into_owned());
+        canonical_paths.push(UploadFile::capture(&canonical, &workspace, &metadata)?);
     }
     Ok(canonical_paths)
 }
@@ -4505,7 +4542,7 @@ pub fn persist_registration(tx: &echo_agent_acp::AcpAgentTx, session_id: &str) {
         }
         *done = true;
     }
-    let (Some(url), Some(authorization)) = (server_url(), authorization_header()) else {
+    let Some((url, authorization)) = server_config() else {
         *PERSISTED.lock().unwrap() = false;
         return;
     };
@@ -4646,15 +4683,30 @@ mod tests {
         let session = AutomationSession::new(AutomationMode::BrowserUse);
         *session.latest_prompt.lock().await = Some("first".into());
         let mut admission = session.latest_prompt.lock().await;
-        let late_stop = session.lock_prompt_control(Some("first"));
+        let late_stop = session.lock_prompt_control(Some("first"), None);
         tokio::pin!(late_stop);
         assert!(futures::poll!(&mut late_stop).is_pending());
         *admission = Some("second".into());
         drop(admission);
 
         assert!(late_stop.await.is_none());
-        assert!(session.lock_prompt_control(Some("second")).await.is_some());
-        assert!(session.lock_prompt_control(None).await.is_some());
+        assert!(session
+            .lock_prompt_control(Some("third"), Some("second"))
+            .await
+            .is_some());
+        assert!(session
+            .lock_prompt_control(Some("third"), Some("first"))
+            .await
+            .is_none());
+        assert!(session
+            .lock_prompt_control(Some("second"), Some("first"))
+            .await
+            .is_some());
+        assert!(session
+            .lock_prompt_control(Some("second"), None)
+            .await
+            .is_some());
+        assert!(session.lock_prompt_control(None, None).await.is_some());
     }
 
     fn stage_turn(session: &AutomationSession, text: &str, readonly: bool) -> String {
@@ -4938,13 +4990,12 @@ mod tests {
     }
     #[test]
     fn listener_registration_from_sync_context_uses_tauri_runtime() {
-        let listener = bind_loopback().expect("bind loopback listener");
+        let listener = crate::embedded_mcp::bind_loopback().expect("bind loopback listener");
         let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
 
         tauri::async_runtime::spawn(async move {
-            let result = to_tokio_listener(listener)
-                .await
-                .and_then(|listener| listener.local_addr());
+            let result =
+                crate::embedded_mcp::register(listener).and_then(|listener| listener.local_addr());
             let _ = result_tx.send(result);
         });
 
@@ -4953,6 +5004,35 @@ mod tests {
             .expect("Tauri runtime should poll listener registration")
             .expect("listener registration should succeed");
         assert!(address.ip().is_loopback());
+    }
+
+    #[test]
+    fn upload_identity_tracks_path_workspace_and_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, b"test").unwrap();
+        let capture = |workspace: &std::path::Path| {
+            UploadFile::capture(&path, workspace, &path.metadata().unwrap()).unwrap()
+        };
+        let old = capture(dir.path());
+        assert!(old == capture(dir.path()));
+        assert!(old != capture(&dir.path().join("b")));
+        std::fs::write(&path, b"changed").unwrap();
+        assert!(old != capture(dir.path()));
+    }
+
+    #[test]
+    fn scroll_coordinates_accept_the_same_number_encodings_in_all_stages() {
+        assert_eq!(
+            scroll_point(&json!({"x":"21","y":"16"}), 320, 200).unwrap(),
+            (21., 16.)
+        );
+        assert_eq!(
+            scroll_point(&json!({"y":16}), 320, 200).unwrap(),
+            (160., 16.)
+        );
+        assert_eq!(scroll_point(&json!({}), 320, 200).unwrap(), (160., 100.));
+        assert!(scroll_point(&json!({"x":"bad"}), 320, 200).is_err());
     }
 
     #[test]

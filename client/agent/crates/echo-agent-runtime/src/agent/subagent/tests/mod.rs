@@ -1282,6 +1282,18 @@ fn validate_subagent_type_returns_not_allowed_when_outside_allow_list() {
     }
 }
 #[test]
+fn dynamic_type_deny_wins_at_preflight_and_execution() {
+    let mut ctx = make_validation_ctx(HashMap::new());
+    ctx.denied_subagent_types = vec!["explore".into()];
+    let mut spawn = ctx_with_toggle(HashMap::new());
+    spawn.denied_subagent_types = ctx.denied_subagent_types.clone();
+    for name in ["explore", "Explore"] {
+        assert!(matches!(validate_subagent_type(name, &ctx), SubagentValidateTypeOutcome::NotAllowed { .. }));
+        assert!(matches!(gate_subagent_type(name, &echo_agent_core::config::AgentDefinition::general_purpose(), &spawn), SubagentValidateTypeOutcome::NotAllowed { .. }));
+    }
+    assert!(matches!(gate_subagent_type("plan", &echo_agent_core::config::AgentDefinition::general_purpose(), &spawn), SubagentValidateTypeOutcome::Ok));
+}
+#[test]
 fn validate_subagent_type_allow_list_is_case_insensitive() {
     for (requested, allowed) in [
         ("explore", vec!["EXPLORE".to_string()]),

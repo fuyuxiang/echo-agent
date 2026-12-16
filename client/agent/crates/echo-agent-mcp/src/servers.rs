@@ -487,6 +487,7 @@ pub struct McpState {
     /// Per-server set of unqualified tool names that the user has disabled.
     /// Persisted to `~/.echo-agent/config.toml` under `[mcp_servers.<name>].disabled_tools`.
     pub disabled_tools: HashMap<McpServerName, std::collections::HashSet<ToolName>>,
+    pub disabled_tools_loaded: bool,
     /// Stashed registrations for disabled tools so they can be re-enabled
     /// without a full MCP re-init (no need to call `list_tools` again).
     pub disabled_tool_registrations: HashMap<String, McpToolRegistration>,
@@ -538,6 +539,7 @@ impl McpState {
             auth_required: std::collections::HashSet::new(),
             init_failed: HashMap::new(),
             disabled_tools: HashMap::new(),
+            disabled_tools_loaded: false,
             disabled_tool_registrations: HashMap::new(),
             event_writer: echo_agent_session_events::EventWriter::noop(),
             client_event_tx: None,
@@ -709,7 +711,7 @@ impl McpState {
     /// Per-server teardown shared by config-update paths: forget every piece
     /// of per-server state so a removed or changed server leaves nothing
     /// stale behind.
-    fn forget_server(&mut self, name: &str) {
+    pub fn forget_server(&mut self, name: &str) {
         self.owned_clients.remove(name);
         self.auth_required.remove(name);
         self.init_failed.remove(name);
@@ -1251,6 +1253,67 @@ impl McpError {
             Self::ClientError(s) => is_auth_rejection_message(s),
             Self::Timeout { .. } | Self::SpawnFailed { .. } => false,
         }
+    }
+}
+
+fn reauth_has_new_token(handshake: Option<u64>, disk: Option<u64>) -> bool {
+    disk.is_some() && disk != handshake
+}
+
+#[test]
+fn reauth_never_adopts_the_failed_handshake_token_again() {
+    assert!(!reauth_has_new_token(Some(1), Some(1)));
+    assert!(!reauth_has_new_token(Some(1), None));
+    assert!(reauth_has_new_token(Some(1), Some(2)));
+    assert!(reauth_has_new_token(None, Some(1)));
+}
+
+fn unique_tool_cursor(
+    seen: &mut std::collections::HashSet<String>,
+    next: String,
+) -> Result<String, McpError> {
+    if !seen.insert(next.clone()) {
+        return Err(McpError::ClientError(
+            "MCP tools/list repeated a pagination cursor".into(),
+        ));
+    }
+    Ok(next)
+}
+
+#[test]
+fn respawn_stdio_clears_old_tools_and_failure_only_for_the_replaced_server() {
+    let mut state = McpState::new(vec![]);
+    for server in ["one", "two"] {
+        state.init_failed.insert(server.into(), "offline".into());
+        state.mcp_tool_meta.insert(
+            format!("{server}{MCP_TOOL_NAME_DELIMITER}old"),
+            serde_json::json!({}),
+        );
+    }
+    state.forget_server("one");
+    assert!(!state.init_failed.contains_key("one"));
+    assert!(state.init_failed.contains_key("two"));
+    assert_eq!(state.mcp_tool_meta.len(), 1);
+    assert!(
+        state
+            .mcp_tool_meta
+            .keys()
+            .next()
+            .unwrap()
+            .starts_with("two")
+    );
+}
+
+#[test]
+fn tool_cursor_cycles_fail_before_reissuing_the_request() {
+    for cycle in [["a", "a"], ["b", "a"]] {
+        let mut seen = std::collections::HashSet::new();
+        assert!(unique_tool_cursor(&mut seen, "a".into()).is_ok());
+        assert_eq!(
+            unique_tool_cursor(&mut seen, cycle[0].into()).is_err(),
+            cycle[0] == "a"
+        );
+        assert!(unique_tool_cursor(&mut seen, cycle[1].into()).is_err());
     }
 }
 
@@ -2763,7 +2826,7 @@ enum ClientState {
     /// attempt a parallel handshake. If the holder is cancelled or
     /// panics before publishing a result, an [`InitGuard`] restores the
     /// transport on a best-effort basis so other callers can retry.
-    Initializing,
+    Initializing(InitAttempt),
     /// Handshake completed; the service is reference-counted via `Arc`.
     Ready {
         service: McpService,
@@ -2916,60 +2979,35 @@ impl McpClientEvent {
     }
 }
 
-/// RAII guard that restores [`ClientState::Pending`] if the
-/// [`McpClient::ensure_initialized`] holder is dropped before publishing
-/// its handshake result (task cancellation, panic). Without this guard a
-/// cancellation mid-handshake would leave `state` stuck in
-/// [`ClientState::Initializing`] and every subsequent caller would block
-/// until the wait-timeout fallback fires, then return an error — the
-/// caller would have to call [`McpClient::reset_transport`]
-/// manually to recover.
-///
-/// On the success path the holder calls [`Self::disarm`] before storing
-/// `Ready`/`Empty` under the state lock, which converts the `Drop` into
-/// a no-op. The guard never restores on the success path.
-///
-/// Drop uses [`tokio::sync::Mutex::try_lock`] because `Drop` runs
-/// synchronously and we cannot block the runtime here. If the lock is
-/// contended (extremely rare — the only competing locker is another
-/// `ensure_initialized` caller which holds the lock for the duration of
-/// a match arm, microseconds), the restore is skipped and the
-/// inflight-wait timeout in `ensure_initialized` becomes the
-/// last-resort recovery path.
+// A lost holder records its result on its own attempt. Even if another
+// caller holds the state lock in Drop, the next observer can finish cleanup.
+type InitAttempt = Arc<parking_lot::Mutex<Option<ClientState>>>;
+
 struct InitGuard<'a> {
     state: &'a Mutex<ClientState>,
     init_done: &'a Notify,
-    /// `Some` until [`Self::disarm`] is called. Holds the restorable
-    /// transport (HTTP / HttpAuth) or `None` for Stdio (whose child
-    /// process is consumed by `client.serve` and cannot be reused).
+    attempt: InitAttempt,
+    armed: bool,
     restore: Option<PendingTransport>,
-}
-
-impl InitGuard<'_> {
-    /// Mark the guard as having published a result. Subsequent `Drop`
-    /// becomes a no-op so it doesn't fight with the holder's own
-    /// state-store-under-the-lock or wake waiters twice.
-    fn disarm(&mut self) {
-        self.restore = None;
-    }
 }
 
 impl Drop for InitGuard<'_> {
     fn drop(&mut self) {
-        let Some(restore) = self.restore.take() else {
+        if !self.armed {
             return;
-        };
-        // Best-effort restore. `try_lock` cannot block the runtime from
-        // inside Drop; on contention the slot stays Initializing and the
-        // inflight-wait timeout becomes the recovery path.
-        if let Ok(mut guard) = self.state.try_lock()
-            && matches!(&*guard, ClientState::Initializing)
-        {
-            *guard = ClientState::Pending(restore);
         }
-        // Notify whether or not we managed to restore — parked waiters
-        // need to wake up and either retry against the restored
-        // transport or hit the wait-timeout error path.
+        let next = self
+            .restore
+            .take()
+            .map_or(ClientState::Empty, ClientState::Pending);
+        if let Ok(mut guard) = self.state.try_lock() {
+            if matches!(&*guard, ClientState::Initializing(active) if Arc::ptr_eq(active, &self.attempt))
+            {
+                *guard = next;
+            }
+        } else {
+            *self.attempt.lock() = Some(next);
+        }
         self.init_done.notify_waiters();
     }
 }
@@ -3014,6 +3052,8 @@ pub struct McpClient {
     user_instance_id: Option<String>,
     server_name: McpServerName,
     state: Mutex<ClientState>,
+    token_hasher: std::collections::hash_map::RandomState,
+    last_auth_token: parking_lot::Mutex<Option<u64>>,
     /// Wakes [`Self::ensure_initialized`] callers that observed
     /// [`ClientState::Initializing`] and parked. Notified after each
     /// handshake attempt finishes (success **or** failure) and `state`
@@ -3211,6 +3251,8 @@ impl McpClient {
             user_instance_id: None,
             server_name,
             state: Mutex::new(ClientState::Pending(transport)),
+            token_hasher: Default::default(),
+            last_auth_token: Default::default(),
             init_done: Notify::new(),
             shutdown_token: tokio_util::sync::CancellationToken::new(),
             startup_timeout_sec,
@@ -3274,20 +3316,17 @@ impl McpClient {
         {
             use oauth2::TokenResponse as _;
             let mut mgr = auth_mgr.lock().await;
-            let token_before = mgr
-                .get_credentials()
-                .await
-                .ok()
-                .and_then(|(_, tok)| tok)
-                .map(|t| t.access_token().secret().to_string());
+            use std::hash::BuildHasher as _;
+            let token_before = *self.last_auth_token.lock();
             if let Ok(true) = mgr.initialize_from_store().await {
                 let token_after = mgr
                     .get_credentials()
                     .await
                     .ok()
                     .and_then(|(_, tok)| tok)
-                    .map(|t| t.access_token().secret().to_string());
-                if token_after.is_some() && token_after != token_before {
+                    .map(|t| self.token_hasher.hash_one(t.access_token().secret()));
+                if reauth_has_new_token(token_before, token_after) {
+                    *self.last_auth_token.lock() = token_after;
                     tracing::info!(
                         server = self.server_name.as_str(),
                         "Loaded fresh tokens from disk"
@@ -3352,20 +3391,17 @@ impl McpClient {
         {
             use oauth2::TokenResponse as _;
             let mut mgr = auth_mgr.lock().await;
-            let token_before = mgr
-                .get_credentials()
-                .await
-                .ok()
-                .and_then(|(_, tok)| tok)
-                .map(|t| t.access_token().secret().to_string());
+            use std::hash::BuildHasher as _;
+            let token_before = *self.last_auth_token.lock();
             if let Ok(true) = mgr.initialize_from_store().await {
                 let token_after = mgr
                     .get_credentials()
                     .await
                     .ok()
                     .and_then(|(_, tok)| tok)
-                    .map(|t| t.access_token().secret().to_string());
-                if token_after.is_some() && token_after != token_before {
+                    .map(|t| self.token_hasher.hash_one(t.access_token().secret()));
+                if reauth_has_new_token(token_before, token_after) {
+                    *self.last_auth_token.lock() = token_after;
                     tracing::info!(
                         server = self.server_name.as_str(),
                         "Loaded fresh tokens from disk (background auth or other process)"
@@ -3711,7 +3747,7 @@ impl McpClient {
         // every arm of the inner match either diverges (return /
         // continue) or yields the transport — no `unreachable!()`
         // escape hatch needed.
-        let pending: PendingTransport = loop {
+        let (pending, attempt) = loop {
             // Subscribe to `init_done` BEFORE inspecting `state` so a
             // wake-up fired between our state check and the wait can't be
             // lost. `tokio::sync::Notify` only delivers a permit to
@@ -3720,18 +3756,7 @@ impl McpClient {
             tokio::pin!(notified);
 
             let mut guard = self.state.lock().await;
-            // Swap the current state for `Initializing` up front and
-            // match on the OWNED previous value. This avoids the
-            // `match-by-ref → mem::replace → re-match → unreachable!()`
-            // dance — the compiler can bind `ClientState::Pending(t)`
-            // directly from an owned value with no irrefutable-let
-            // hole. Non-Pending arms restore their original variant
-            // before falling through; the lock is held the entire
-            // window so the brief `Initializing` placeholder is
-            // invisible to other callers. Cost is one trivial unit-
-            // variant write per non-Pending call (plus an `Arc::clone`
-            // on the Ready path) — negligible.
-            match std::mem::replace(&mut *guard, ClientState::Initializing) {
+            match std::mem::replace(&mut *guard, ClientState::Empty) {
                 ClientState::Ready {
                     service,
                     _connected,
@@ -3750,12 +3775,12 @@ impl McpClient {
                         self.server_name,
                     )));
                 }
-                ClientState::Initializing => {
-                    // Another caller already owns the slot. Restore the
-                    // placeholder we just swapped in (semantically a
-                    // no-op since `Initializing` is a unit variant),
-                    // drop the lock, park on `init_done`.
-                    *guard = ClientState::Initializing;
+                ClientState::Initializing(active) => {
+                    if let Some(next) = active.lock().take() {
+                        *guard = next;
+                        continue;
+                    }
+                    *guard = ClientState::Initializing(active);
                     drop(guard);
                     tokio::select! {
                         _ = self.shutdown_token.cancelled() => {
@@ -3776,11 +3801,11 @@ impl McpClient {
                         }
                     }
                 }
-                // The single arm that KEEPS the `Initializing`
-                // placeholder we swapped in — this caller becomes the
-                // single-flight handshake holder for the duration of
-                // `try_handshake` below.
-                ClientState::Pending(transport) => break transport,
+                ClientState::Pending(transport) => {
+                    let attempt = InitAttempt::default();
+                    *guard = ClientState::Initializing(attempt.clone());
+                    break (transport, attempt);
+                }
             }
         };
 
@@ -3804,9 +3829,19 @@ impl McpClient {
         let mut init_guard = InitGuard {
             state: &self.state,
             init_done: &self.init_done,
+            attempt: attempt.clone(),
+            armed: true,
             restore: restore_for_guard,
         };
 
+        if let Some(manager) = self.auth_manager.as_ref() {
+            use oauth2::TokenResponse as _;
+            use std::hash::BuildHasher as _;
+            if let Ok((_, Some(token))) = manager.lock().await.get_credentials().await {
+                *self.last_auth_token.lock() =
+                    Some(self.token_hasher.hash_one(token.access_token().secret()));
+            }
+        }
         let handshake_start = std::time::Instant::now();
         let mut result = tokio::select! {
             biased;
@@ -3854,11 +3889,6 @@ impl McpClient {
             }
         }
 
-        // Disarm before publishing the result so the drop guard
-        // doesn't double-restore on the success path or fight with
-        // the failure-path assignment below.
-        init_guard.disarm();
-
         // Snapshot the event sender before we commit Ready/Pending/Empty
         // under the lock. We want to emit `HandshakeFailed` (on `Err`) or
         // signal the dispatcher to set status=ready (on `Ok`) AFTER
@@ -3874,6 +3904,15 @@ impl McpClient {
 
         let outcome = {
             let mut guard = self.state.lock().await;
+            init_guard.armed = false;
+            if !self.shutdown_token.is_cancelled()
+                && !matches!(&*guard, ClientState::Initializing(active) if Arc::ptr_eq(active, &attempt))
+            {
+                return Err(McpError::ClientError(format!(
+                    "MCP client {} initialization superseded",
+                    self.server_name
+                )));
+            }
             if self.shutdown_token.is_cancelled() {
                 // `shutdown_transport` already installed Empty. Do not let a
                 // handshake that won a close race resurrect the transport.
@@ -4018,7 +4057,8 @@ impl McpClient {
                     self.warn_budget.clone(),
                 );
                 let transport_config =
-                    StreamableHttpClientTransportConfig::with_uri(config.url.as_str());
+                    StreamableHttpClientTransportConfig::with_uri(config.url.as_str())
+                        .reinit_on_expired_session(TOOL_DISPATCH_GUARD.get().is_none());
                 let transport =
                     StreamableHttpClientTransport::with_client(mcp_http_client, transport_config);
                 let handler = self.make_client_handler();
@@ -4219,7 +4259,7 @@ impl McpClient {
         match prev {
             ClientState::Ready { service, .. } => drop(service),
             ClientState::Pending(pending) => drop(pending),
-            ClientState::Initializing | ClientState::Empty => {}
+            ClientState::Initializing(_) | ClientState::Empty => {}
         }
     }
 
@@ -4304,7 +4344,8 @@ impl McpClient {
                 .map_err(|e| McpError::ClientError(format!("Failed to build HTTP client: {e}")))?;
         let mcp_http_client =
             crate::mcp_http_client::McpHttpClient::new(client, server_name, warn_budget);
-        let transport_config = StreamableHttpClientTransportConfig::with_uri(config.url.as_str());
+        let transport_config = StreamableHttpClientTransportConfig::with_uri(config.url.as_str())
+            .reinit_on_expired_session(TOOL_DISPATCH_GUARD.get().is_none());
         Ok(StreamableHttpClientTransport::with_client(
             mcp_http_client,
             transport_config,
@@ -4377,7 +4418,7 @@ impl McpClient {
         match &*guard {
             ClientState::Empty => ClientStateKind::Empty,
             ClientState::Pending(_) => ClientStateKind::Pending,
-            ClientState::Initializing => ClientStateKind::Initializing,
+            ClientState::Initializing(_) => ClientStateKind::Initializing,
             ClientState::Ready { .. } => ClientStateKind::Ready,
         }
     }
@@ -4403,6 +4444,7 @@ impl McpClient {
         // work to a single `spawn_blocking` so the executor is never blocked on
         // `std::fs` (this runs on every MCP tool-set change, not just startup).
         let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut cursor: Option<String> = None;
         loop {
             let result = mcp_service
@@ -4429,7 +4471,7 @@ impl McpClient {
                 }
             }
             match result.next_cursor {
-                Some(next) => cursor = Some(next),
+                Some(next) => cursor = Some(unique_tool_cursor(&mut seen, next)?),
                 None => break,
             }
         }
@@ -4517,6 +4559,7 @@ impl McpClient {
         }
 
         let mut all_tools = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut cursor: Option<String> = None;
 
         let _list_tools_timer = echo_agent_telemetry::instrumentation::timer("mcp_list_tools");
@@ -4530,7 +4573,7 @@ impl McpClient {
             all_tools.extend(list_tools_result.tools);
 
             match list_tools_result.next_cursor {
-                Some(next) => cursor = Some(next),
+                Some(next) => cursor = Some(unique_tool_cursor(&mut seen, next)?),
                 None => break,
             }
         }
@@ -4883,6 +4926,7 @@ pub async fn start_mcp_server(
             command,
             args,
             env,
+            meta,
             ..
         }) => {
             if let Some(mc) = meta_config {
@@ -4905,6 +4949,16 @@ pub async fn start_mcp_server(
                 }
             });
             let mut cmd = Command::new(&program);
+            if let Some(dir) = meta.as_ref().and_then(|m| m.get("echo.agent/stdio_cwd")) {
+                let dir = dir
+                    .as_str()
+                    .map(std::path::Path::new)
+                    .filter(|dir| dir.is_absolute() && dir.is_dir())
+                    .ok_or_else(|| {
+                        McpError::ClientError(format!("Invalid stdio working directory for {name}"))
+                    })?;
+                cmd.current_dir(dir);
+            }
             cmd.kill_on_drop(true).args(&spawn_args);
             apply_stdio_env(&mut cmd, &env, ctx.session_id);
             echo_agent_tools::util::detach_command(&mut cmd);

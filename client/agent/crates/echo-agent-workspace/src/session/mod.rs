@@ -644,6 +644,8 @@ pub struct WorkspaceShared {
     pub(crate) lsp: Option<std::sync::Arc<dyn echo_agent_tools::implementations::lsp::LspBackend>>,
     pub(crate) codebase_indexes:
         std::sync::Arc<parking_lot::Mutex<crate::file_system::CodebaseIndexManager>>,
+    /// Independent of rewind capture and the session's tool permissions.
+    pub(crate) turn_commit_policy: checkpoint::TurnCommitPolicy,
     /// Finalize the FS rewind checkpoint on non-`Completed` turn-end outcomes
     /// (from `ECHO_AGENT_WORKSPACE_REWIND_ALL_OUTCOMES`, default off).
     pub(crate) workspace_rewind_all_outcomes: bool,

@@ -16,9 +16,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const MCP_SERVER_NAME: &str = "echoagent-live-info";
@@ -27,14 +25,8 @@ const MAX_UPSTREAM_BYTES: usize = 512 * 1024;
 const WEATHER_TTL: Duration = Duration::from_secs(5 * 60);
 const SEARCH_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_CACHE_ENTRIES: usize = 128;
-static SERVICE: OnceLock<Arc<Service>> = OnceLock::new();
+static ENDPOINT: crate::embedded_mcp::Endpoint = crate::embedded_mcp::Endpoint::new();
 static PERSISTED: Mutex<bool> = Mutex::new(false);
-
-struct Service {
-    port: u16,
-    token: String,
-    ready: AtomicBool,
-}
 
 #[derive(Clone)]
 struct ServerState {
@@ -100,64 +92,30 @@ fn default_count() -> usize {
 }
 
 pub fn serve() -> Result<(), String> {
-    if SERVICE.get().is_some() {
-        return Ok(());
-    }
-    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-        .map_err(|error| format!("实时信息服务无法绑定本地端口：{error}"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| error.to_string())?;
-    let port = listener
-        .local_addr()
-        .map_err(|error| error.to_string())?
-        .port();
-    let service = Arc::new(Service {
-        port,
-        token: uuid::Uuid::now_v7().to_string(),
-        ready: AtomicBool::new(false),
-    });
-    let http = http_client_builder()
-        .build()
-        .map_err(|error| format!("实时信息 HTTP 客户端启动失败：{error}"))?;
-    let http_direct = http_client_builder()
-        .no_proxy()
-        .build()
-        .map_err(|error| format!("实时信息直连客户端启动失败：{error}"))?;
-    let state = ServerState {
-        authorization: format!("Bearer {}", service.token),
-        expected_host: format!("127.0.0.1:{port}"),
-        http,
-        http_direct,
-        cache: Arc::new(Mutex::new(HashMap::new())),
-    };
-    SERVICE
-        .set(service.clone())
-        .map_err(|_| "实时信息服务重复启动".to_string())?;
-    let (startup_tx, startup_rx) = std::sync::mpsc::channel();
-    tauri::async_runtime::spawn(async move {
-        let listener = match tokio::net::TcpListener::from_std(listener) {
-            Ok(listener) => listener,
-            Err(error) => {
-                let _ = startup_tx.send(Err(format!("实时信息服务启动失败：{error}")));
-                return;
-            }
-        };
-        let router = Router::new()
-            .route("/mcp", post(handle_post))
-            .layer(DefaultBodyLimit::max(BODY_LIMIT))
-            .with_state(state);
-        service.ready.store(true, Ordering::Release);
-        let _ = startup_tx.send(Ok(()));
-        if let Err(error) = axum::serve(listener, router).await {
-            tracing::error!(%error, "live information MCP server stopped");
-        }
-        service.ready.store(false, Ordering::Release);
-        *PERSISTED.lock().unwrap() = false;
-    });
-    startup_rx
-        .recv_timeout(Duration::from_secs(5))
-        .map_err(|error| format!("等待实时信息服务启动超时：{error}"))?
+    ENDPOINT.serve(
+        MCP_SERVER_NAME,
+        Some(&PERSISTED),
+        |authorization, expected_host| {
+            let http = http_client_builder()
+                .build()
+                .map_err(|error| format!("实时信息 HTTP 客户端启动失败：{error}"))?;
+            let http_direct = http_client_builder()
+                .no_proxy()
+                .build()
+                .map_err(|error| format!("实时信息直连客户端启动失败：{error}"))?;
+            let state = ServerState {
+                authorization,
+                expected_host,
+                http,
+                http_direct,
+                cache: Arc::new(Mutex::new(HashMap::new())),
+            };
+            Ok(Router::new()
+                .route("/mcp", post(handle_post))
+                .layer(DefaultBodyLimit::max(BODY_LIMIT))
+                .with_state(state))
+        },
+    )
 }
 
 fn http_client_builder() -> reqwest::ClientBuilder {
@@ -188,22 +146,8 @@ fn http_client_builder() -> reqwest::ClientBuilder {
         .user_agent(concat!("EchoAgent/", env!("CARGO_PKG_VERSION")))
 }
 
-pub fn server_url() -> Option<String> {
-    SERVICE.get().and_then(|service| {
-        service
-            .ready
-            .load(Ordering::Acquire)
-            .then(|| format!("http://127.0.0.1:{}/mcp", service.port))
-    })
-}
-
-pub fn authorization_header() -> Option<String> {
-    SERVICE.get().and_then(|service| {
-        service
-            .ready
-            .load(Ordering::Acquire)
-            .then(|| format!("Bearer {}", service.token))
-    })
+pub fn server_config() -> Option<(String, String)> {
+    ENDPOINT.config()
 }
 
 fn valid_headers(headers: &HeaderMap, state: &ServerState) -> Result<(), StatusCode> {
@@ -771,7 +715,7 @@ pub fn persist_registration(tx: &echo_agent_acp::AcpAgentTx, session_id: &str) {
         }
         *persisted = true;
     }
-    let (Some(url), Some(authorization)) = (server_url(), authorization_header()) else {
+    let Some((url, authorization)) = server_config() else {
         *PERSISTED.lock().unwrap() = false;
         return;
     };

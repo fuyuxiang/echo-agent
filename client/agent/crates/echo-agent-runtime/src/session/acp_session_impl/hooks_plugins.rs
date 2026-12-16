@@ -875,9 +875,8 @@ impl SessionActor {
 
         // Reload hooks in the current session
         let t_hooks = std::time::Instant::now();
-        let mut hooks_reloaded = 0usize;
+        let mut new_specs = Vec::new();
         if let Some(ref new_registry) = new_registry_snapshot {
-            let mut new_specs = Vec::new();
             for plugin in new_registry.active_plugins() {
                 // File-based hooks
                 if let Some(ref hooks_path) = plugin.hooks_path {
@@ -908,30 +907,31 @@ impl SessionActor {
                     new_specs.extend(specs);
                 }
             }
-            hooks_reloaded = new_specs.len();
-            {
-                let mut reg = self.hook_registry.borrow_mut();
-                if let Some(ref mut arc_reg) = *reg {
-                    let hook_reg = Arc::make_mut(arc_reg);
-                    hook_reg.remove_by_prefix("plugin/");
-                    hook_reg.append_specs(new_specs);
-                } else if !new_specs.is_empty() {
-                    // No registry yet: bootstrap config-layer and file hooks (as
-                    // reload_hooks_impl does), not empty sources, so a plugin-first
-                    // snapshot doesn't drop config hooks.
-                    let git_root =
-                        echo_agent_workspace::session::git::find_git_root_from_path(session_cwd)
-                            .ok();
-                    let is_trusted =
-                        crate::agent::folder_trust::resolve_and_record(session_cwd, None, false);
-                    let (mut new_reg, _errs) = crate::util::hooks::discover_hooks(
-                        git_root.as_deref(),
-                        &self.rebuild_spec.compat,
-                        is_trusted,
-                    );
-                    new_reg.append_specs(new_specs);
-                    *reg = Some(Arc::new(new_reg));
-                }
+        }
+        // Removing the final plugin yields None. The empty set must also
+        // replace the previous plugin hooks in every resident session.
+        let hooks_reloaded = new_specs.len();
+        {
+            let mut reg = self.hook_registry.borrow_mut();
+            if let Some(ref mut arc_reg) = *reg {
+                let hook_reg = Arc::make_mut(arc_reg);
+                hook_reg.remove_by_prefix("plugin/");
+                hook_reg.append_specs(new_specs);
+            } else if !new_specs.is_empty() {
+                // No registry yet: bootstrap config-layer and file hooks (as
+                // reload_hooks_impl does), not empty sources, so a plugin-first
+                // snapshot doesn't drop config hooks.
+                let git_root =
+                    echo_agent_workspace::session::git::find_git_root_from_path(session_cwd).ok();
+                let is_trusted =
+                    crate::agent::folder_trust::resolve_and_record(session_cwd, None, false);
+                let (mut new_reg, _errs) = crate::util::hooks::discover_hooks(
+                    git_root.as_deref(),
+                    &self.rebuild_spec.compat,
+                    is_trusted,
+                );
+                new_reg.append_specs(new_specs);
+                *reg = Some(Arc::new(new_reg));
             }
         }
 
@@ -964,6 +964,12 @@ impl SessionActor {
             self.agent.borrow().definition(),
             session_cwd,
         );
+        self.tool_context.session_plugins.store(Some(Arc::new(
+            crate::tools::tool_context::SessionPlugins {
+                registry: new_registry_snapshot.clone(),
+                reloaded_servers: Some(new_mcp_servers.clone()),
+            },
+        )));
         let (mcp_diff, dispatch_event_tx) = {
             let mut mcp_state = self.mcp_state.lock().await;
             let diff = mcp_state.update_configs_diff(new_mcp_servers);

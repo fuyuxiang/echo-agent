@@ -146,12 +146,54 @@ async fn sync_project_results(app: &tauri::AppHandle, gid: &str) {
     }
 }
 
+pub(super) struct Dispatch {
+    pub id: String,
+    pub epoch: u64,
+    pub prompt: String,
+}
+
+impl Dispatch {
+    pub(super) async fn persist_result<'a>(
+        &self,
+        gid: &str,
+        error: Option<String>,
+        cancelled: bool,
+        mut database: impl FnMut() -> Result<&'a Store, String>,
+    ) -> bool {
+        // Retain one receipt per dispatch. Retry only the transaction,
+        // never the model call or the work's external side effects.
+        let mut delay = std::time::Duration::from_millis(250);
+        while let Err(e) = database().and_then(|store| {
+            store.update(gid, |g| {
+                self.settle(g, error.clone(), cancelled);
+                Ok(())
+            })
+        }) {
+            if e == "专家团不存在" {
+                return false;
+            }
+            tracing::error!(%e, %gid, work_id = %self.id, "retrying group completion");
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(std::time::Duration::from_secs(30));
+        }
+        true
+    }
+
+    pub(super) fn settle(&self, g: &mut Group, error: Option<String>, cancelled: bool) {
+        if g.works.iter().any(|w| {
+            w.id == self.id && w.epoch == self.epoch && w.prompt_id == self.prompt && w.active()
+        }) {
+            g.finish_execution(&self.id, error, cancelled);
+        }
+    }
+}
+
 fn schedule(app: tauri::AppHandle, group_id: String) {
     let mut scheduling = SCHEDULING.get_or_init(Default::default).lock().unwrap();
     if !scheduling.insert(group_id.clone()) {
         return;
     }
-    let result = (|| -> Result<Vec<String>, String> {
+    let result = (|| -> Result<Vec<Dispatch>, String> {
         let all = db()?.list()?;
         let busy_roots = all
             .iter()
@@ -193,7 +235,11 @@ fn schedule(app: tauri::AppHandle, group_id: String) {
                 if !w.read_only() {
                     writer = true;
                 }
-                jobs.push(w.id.clone());
+                jobs.push(Dispatch {
+                    id: w.id.clone(),
+                    epoch: w.epoch,
+                    prompt: w.prompt_id.clone(),
+                });
             }
             Ok(jobs)
         })
@@ -206,7 +252,7 @@ fn schedule(app: tauri::AppHandle, group_id: String) {
                 let app = app.clone();
                 let gid = group_id.clone();
                 tauri::async_runtime::spawn(async move {
-                    let result = execute(&app, &gid, &job).await;
+                    let result = execute(&app, &gid, &job.id).await;
                     if matches!(result, Ok(None)) {
                         changed(&gid);
                         if let Ok(groups) = db().and_then(|s| s.list()) {
@@ -244,13 +290,8 @@ fn schedule(app: tauri::AppHandle, group_id: String) {
                         Ok(_) => None,
                         Err(error) => Some(error),
                     };
-                    if let Ok(store) = db() {
-                        if let Err(e) = store.update(&gid, |g| {
-                            g.finish_execution(&job, error, cancelled);
-                            Ok(())
-                        }) {
-                            tracing::error!(%e,"group completion could not be saved");
-                        }
+                    if !job.persist_result(&gid, error, cancelled, db).await {
+                        return;
                     }
                     sync_project_results(&app, &gid).await;
                     changed(&gid);
@@ -727,7 +768,7 @@ pub(super) fn history_window<'a>(
         Ok(group.messages.iter().filter(eligible).take(limit).collect())
     }
 }
-fn recall_rules(
+pub(super) fn recall_rules(
     group: &Group,
     member: &Member,
 ) -> Result<echo_agent_memory::records::RecallRules, String> {
@@ -741,6 +782,7 @@ fn recall_rules(
     echo_agent_memory::records::RecallRules::load(&storage)
         .map_err(|e| format!("读取成员记忆规则失败：{e}"))
 }
+#[cfg(test)]
 pub(super) fn memory_permits(group: &Group, member: &Member, text: &str) -> Result<bool, String> {
     Ok(recall_rules(group, member)?.permits(text))
 }

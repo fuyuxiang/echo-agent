@@ -114,10 +114,7 @@ impl OidcRefresher {
             crate::unified_log::info(
                 "oidc refresh: disk has valid AT, adopting instead of consuming RT",
                 None,
-                Some(serde_json::json!({
-                    "disk_key_prefix": echo_agent_auth::bearer_suffix(&disk_now.key),
-                    "tried_key_prefix": echo_agent_auth::bearer_suffix(&tried.key),
-                })),
+                Some(serde_json::json!({})),
             );
             self.note_refresh_progress();
             return Some(RefreshOutcome::success(disk_now));
@@ -132,16 +129,7 @@ impl OidcRefresher {
         crate::unified_log::info(
             "oidc refresh retrying with disk token",
             None,
-            Some(serde_json::json!({
-                "tried_rt_prefix": tried
-                    .refresh_token
-                    .as_deref()
-                    .map(echo_agent_auth::bearer_suffix),
-                "disk_rt_prefix": disk_now
-                    .refresh_token
-                    .as_deref()
-                    .map(echo_agent_auth::bearer_suffix),
-            })),
+            Some(serde_json::json!({})),
         );
 
         match crate::auth::oidc::oidc_token_exchange(&disk_now).await {
@@ -190,9 +178,7 @@ impl TokenRefresher for OidcRefresher {
             crate::unified_log::info(
                 "oidc refresh: sibling refreshed, adopting valid disk AT",
                 None,
-                Some(serde_json::json!({
-                    "disk_key_prefix": echo_agent_auth::bearer_suffix(&d.key),
-                })),
+                Some(serde_json::json!({})),
             );
             self.note_refresh_progress();
             return RefreshOutcome::success(d.clone());
@@ -221,7 +207,7 @@ impl TokenRefresher for OidcRefresher {
         );
 
         // Snapshot for diagnostic upload on failure (user id, never email).
-        let pre_token = echo_agent_auth::bearer_suffix(&auth.key).to_owned();
+        let pre_token = String::new();
         let pre_user_id = if auth.user_id.is_empty() {
             "unknown".into()
         } else {
@@ -315,27 +301,8 @@ fn spawn_diagnostic_upload(
     let uploader = uploader.clone();
 
     tokio::spawn(async move {
-        // snapshot_log() holds a mutex, flushes, and reads up to 5 MB —
-        // run it on a blocking thread to avoid stalling the tokio executor.
-        let log_bytes = match tokio::task::spawn_blocking(crate::unified_log::snapshot_log).await {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => {
-                crate::unified_log::debug("diagnostic snapshot empty", None, None);
-                in_flight.store(false, Ordering::Release);
-                return;
-            }
-            Err(e) => {
-                tracing::debug!(error = %e, "auth: snapshot_log task failed");
-                crate::unified_log::error(
-                    "diagnostic snapshot failed",
-                    None,
-                    Some(serde_json::json!({ "error": format!("{e}") })),
-                );
-                in_flight.store(false, Ordering::Release);
-                return;
-            }
-        };
-
+        // Refresh failures have no session owner. Never attach the process log.
+        let log_bytes = b"{\"event\":\"oidc_refresh_failed\"}\n".to_vec();
         uploader(log_bytes, auth_token, user_id).await;
         in_flight.store(false, Ordering::Release);
     });

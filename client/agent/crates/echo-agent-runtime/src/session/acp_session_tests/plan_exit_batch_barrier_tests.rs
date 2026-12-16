@@ -310,3 +310,116 @@ async fn mixed_permission_cancel_skips_exit_reverse_request() {
         })
         .await;
 }
+
+async fn phase5_receipt(actor: &SessionActor, call: &str) -> String {
+    let history = actor.chat_state_handle.get_conversation().await;
+    let replies: Vec<_> = history
+        .iter()
+        .filter_map(|item| match item {
+            echo_agent_sampling_types::ConversationItem::ToolResult(result)
+                if result.tool_call_id == call =>
+            {
+                Some(result.content.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies.len(), 1, "one receipt per call: {history:?}");
+    replies.into_iter().next().unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phase5_approved_reverse_request_survives_external_edit_and_delete() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for (delete, outcome) in [
+                (false, "approved"),
+                (true, "approved"),
+                (false, "cancelled"),
+            ] {
+                let (actor, mut gateway, _dir, path) =
+                    seeded_active_plan_actor_with_edit_tools().await;
+                let (seen, approval) = tokio::sync::oneshot::channel();
+                let responder = tokio::task::spawn_local(async move {
+                    let mut seen = Some(seen);
+                    while let Some(message) = gateway.recv().await {
+                        match message {
+                            echo_agent_acp::AcpClientMessage::ExtMethod(args) => {
+                                assert_eq!(
+                                    args.request.method.as_ref(),
+                                    "echo.agent/exit_plan_mode"
+                                );
+                                let request: ExitPlanModeExtRequest =
+                                    serde_json::from_str(args.request.params.get()).unwrap();
+                                assert_eq!(request.plan_content.as_deref(), Some(SEED_PLAN));
+                                if delete {
+                                    std::fs::remove_file(&path).unwrap();
+                                } else {
+                                    std::fs::write(&path, NEW_PLAN).unwrap();
+                                }
+                                seen.take().unwrap().send(()).unwrap();
+                                args.response_tx
+                                    .send(Ok(acp::ExtResponse::new(ext_response(outcome))))
+                                    .unwrap();
+                            }
+                            echo_agent_acp::AcpClientMessage::SessionNotification(args) => {
+                                let _ = args.response_tx.send(Ok(()));
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    actor
+                        .execute_tool_calls(vec![exit_plan_mode_call("phase5_exit")])
+                        .await
+                        .unwrap();
+                    approval.await.unwrap();
+                })
+                .await
+                .expect("approval must settle once");
+                let receipt = phase5_receipt(&actor, "phase5_exit").await;
+                assert!(!receipt.contains(NEW_PLAN), "{receipt}");
+                assert_eq!(
+                    receipt.contains(SEED_PLAN),
+                    outcome == "approved",
+                    "{receipt}"
+                );
+                assert!(!actor.plan_mode.lock().is_awaiting_plan_approval());
+                responder.abort();
+                let _ = responder.await;
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn phase5_concatenated_edits_only_dispatch_the_first_object() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for valid_first in [false, true] {
+                let (actor, gateway, _dir, path) = seeded_active_plan_actor_with_edit_tools().await;
+                let (responder, approval) = spawn_exit_capture(gateway);
+                let mut call = search_replace_plan("phase5_edit", &path.to_string_lossy());
+                let valid = call.function.arguments.clone();
+                let first = if valid_first { valid.as_str() } else { "{}" };
+                let later = valid.replace(NEW_PLAN, "never dispatched");
+                call.function.arguments = format!("{first}{later}");
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    actor.execute_tool_calls(vec![call]),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let contents = std::fs::read_to_string(path).unwrap();
+                assert_eq!(contents, if valid_first { NEW_PLAN } else { SEED_PLAN });
+                let receipt = phase5_receipt(&actor, "phase5_edit").await;
+                assert!(!receipt.is_empty());
+                assert!(approval.lock().unwrap().is_none());
+                responder.abort();
+                let _ = responder.await;
+            }
+        })
+        .await;
+}

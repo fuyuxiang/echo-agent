@@ -664,15 +664,55 @@ fn extract_lead_block(body: &str, include_headings: bool) -> Option<String> {
     None
 }
 
+#[cfg(any(test, feature = "desktop"))]
+fn is_managed_reference(file: &Path, root: &Path) -> bool {
+    let Ok(canonical) = dunce::canonicalize(file) else {
+        return false;
+    };
+    let Ok(relative) = canonical.strip_prefix(root) else {
+        return false;
+    };
+    if relative.components().count() <= 2 {
+        return false;
+    }
+    let Some(package) = relative.components().next() else {
+        return false;
+    };
+    let manifest = root.join(package).join(".echo-agent-install.json");
+    std::fs::symlink_metadata(manifest).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+#[test]
+fn managed_package_references_are_not_skills() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let package = root.join("outline");
+    let sample = package.join("reference/SKILL.md");
+    std::fs::create_dir_all(sample.parent().unwrap()).unwrap();
+    std::fs::write(package.join("SKILL.md"), "root").unwrap();
+    std::fs::write(&sample, "sample").unwrap();
+    assert!(!is_managed_reference(&sample, &root));
+    std::fs::write(package.join(".echo-agent-install.json"), "{}").unwrap();
+    assert!(is_managed_reference(&sample, &root));
+    assert!(!is_managed_reference(&package.join("SKILL.md"), &root));
+}
+
 /// Parse a list of `(path, scope)` pairs into `SkillInfo` values.
 ///
 /// This is the single chokepoint for all skill parsing (startup, dynamic, and
 /// host-driven scans), so the vendor-default denylist is applied here to cover
 /// every path. See [`is_vendor_default_skill`].
 pub fn parse_skill_files(skill_files: Vec<(PathBuf, SkillScope)>) -> Vec<SkillInfo> {
+    #[cfg(feature = "desktop")]
+    let managed =
+        dunce::canonicalize(crate::util::echo_agent_home::echo_agent_home().join("skills")).ok();
     let mut skills: Vec<SkillInfo> = skill_files
         .into_iter()
         .filter_map(|(path, scope)| {
+            #[cfg(feature = "desktop")]
+            if managed.as_deref().is_some_and(|root| is_managed_reference(&path, root)) {
+                return None;
+            }
             let path_str = path.to_string_lossy().to_string();
 
             let (content, _) = match read_frontmatter_only(&path) {

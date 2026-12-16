@@ -415,7 +415,7 @@ impl McpServerConfig {
                 command,
                 args,
                 env,
-                cwd: _,
+                cwd,
             } => {
                 let env_variables: Vec<acp::EnvVariable> = env
                     .as_ref()
@@ -426,11 +426,16 @@ impl McpServerConfig {
                     })
                     .unwrap_or_default();
 
-                Some(acp::McpServer::Stdio(
-                    acp::McpServerStdio::new(name, PathBuf::from(command))
-                        .args(args.clone())
-                        .env(env_variables),
-                ))
+                let mut stdio = acp::McpServerStdio::new(name, PathBuf::from(command))
+                    .args(args.clone())
+                    .env(env_variables);
+                if let Some(cwd) = cwd {
+                    stdio
+                        .meta
+                        .get_or_insert_with(Default::default)
+                        .insert("echo.agent/stdio_cwd".into(), cwd.clone().into());
+                }
+                Some(acp::McpServer::Stdio(stdio))
             }
             McpServerTransportConfig::StreamableHttp {
                 url,
@@ -639,6 +644,10 @@ mod tests {
             tool_timeouts: Some(HashMap::from([("t".into(), 1)])),
             expose_image_base64: Some(true),
         };
+        let Some(acp::McpServer::Stdio(server)) = stdio.to_acp_mcp_server("fixture") else {
+            panic!("stdio missing");
+        };
+        assert_eq!(server.meta.unwrap()["echo.agent/stdio_cwd"], "/tmp");
         let http = McpServerConfig {
             desktop_instance_id: None,
             transport: McpServerTransportConfig::StreamableHttp {

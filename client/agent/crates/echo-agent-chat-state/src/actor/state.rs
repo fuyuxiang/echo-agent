@@ -257,7 +257,7 @@ impl ChatState {
             );
         }
         let repaired =
-            repair_dangling_tool_calls(&mut conversation, DanglingToolCallReason::UserCancelled);
+            repair_dangling_tool_calls(&mut conversation, DanglingToolCallReason::OutcomeUnknown);
         if repaired > 0 {
             tracing::info!(
                 repaired_count = repaired,

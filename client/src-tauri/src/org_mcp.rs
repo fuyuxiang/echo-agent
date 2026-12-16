@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+#[cfg(test)]
+use std::net::TcpListener;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     OnceLock,
@@ -67,8 +68,7 @@ const ORGANIZATION_TOOL_NAMES: &[&str] = &[
     "knowledge_submit",
 ];
 
-static BOUND_PORT: OnceLock<u16> = OnceLock::new();
-static PROCESS_TOKEN: OnceLock<String> = OnceLock::new();
+static ENDPOINT: crate::embedded_mcp::Endpoint = crate::embedded_mcp::Endpoint::new();
 static CAPABILITY_ENABLED: AtomicBool = AtomicBool::new(false);
 static SESSION_CONFIGURATIONS: OnceLock<
     std::sync::Mutex<HashMap<String, SessionKnowledgeConfiguration>>,
@@ -239,66 +239,28 @@ struct ServerState {
 }
 
 pub fn serve(app: AppHandle) {
-    static SERVED: OnceLock<()> = OnceLock::new();
-    if SERVED.set(()).is_err() {
-        return;
-    }
-    let Some(listener) = bind_with_retry() else {
-        tracing::error!("organization MCP server: no free loopback port");
-        return;
-    };
-    let address = match listener.local_addr() {
-        Ok(address) => address,
-        Err(error) => {
-            tracing::error!(%error, "organization MCP server: unable to read bound address");
-            return;
-        }
-    };
-    let port = address.port();
-    let token = format!("{}{}", Uuid::now_v7().simple(), Uuid::now_v7().simple());
-    let authorization = format!("Bearer {token}");
-    let _ = BOUND_PORT.set(port);
-    let _ = PROCESS_TOKEN.set(token);
-    install_organization_knowledge_receipt_guard(is_embedded_knowledge_transport);
-    tracing::info!(port, "organization MCP server listening");
-
-    tauri::async_runtime::spawn(async move {
-        if let Err(error) = listener.set_nonblocking(true) {
-            tracing::error!(%error, "organization MCP listener setup failed");
-            return;
-        }
-        let listener = match tokio::net::TcpListener::from_std(listener) {
-            Ok(listener) => listener,
-            Err(error) => {
-                tracing::error!(%error, "organization MCP listener conversion failed");
-                return;
-            }
-        };
-        let app = Router::new()
+    if let Err(error) = ENDPOINT.serve(MCP_SERVER_NAME, None, |authorization, expected_host| {
+        static GUARD: std::sync::Once = std::sync::Once::new();
+        GUARD.call_once(|| {
+            install_organization_knowledge_receipt_guard(is_embedded_knowledge_transport);
+        });
+        Ok(Router::new()
             .route("/mcp", post(handle_post))
             .route("/mcp", get(method_not_allowed))
             .route("/mcp", delete(method_not_allowed))
             .layer(DefaultBodyLimit::max(MAX_MCP_BODY_BYTES))
             .with_state(ServerState {
                 authorization,
-                expected_host: address.to_string(),
+                expected_host,
                 app: Some(app),
-            });
-        if let Err(error) = axum::serve(listener, app).await {
-            tracing::error!(%error, "organization MCP server stopped");
-        }
-    });
-}
-
-fn bind_with_retry() -> Option<TcpListener> {
-    TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).ok()
+            }))
+    }) {
+        tracing::error!(%error, "embedded MCP startup failed");
+    }
 }
 
 pub fn server_config() -> Option<(String, String)> {
-    Some((
-        format!("http://127.0.0.1:{}/mcp", BOUND_PORT.get()?),
-        format!("Bearer {}", PROCESS_TOKEN.get()?),
-    ))
+    ENDPOINT.config()
 }
 
 fn is_embedded_knowledge_transport(config: &HttpConfig) -> bool {
@@ -376,26 +338,36 @@ async fn handle_post(
             unavailable_tool_result()
         }
         "tools/call" => {
+            let generation = headers
+                .get(ACCOUNT_GENERATION_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok())
+                .unwrap_or_else(crate::org::knowledge_account_generation);
             match tools_call(
                 &request.params,
                 state.app.as_ref(),
                 &organization_scope_ids,
-                headers
-                    .get(ACCOUNT_GENERATION_HEADER)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or_else(crate::org::knowledge_account_generation),
+                generation,
             )
             .await
             {
                 Ok(result) => result,
-                Err(_) if !local_call && !capability_enabled() => {
+                Err(_)
+                    if !local_call
+                        && !capability_enabled()
+                        && generation == crate::org::knowledge_account_generation() =>
+                {
                     if let Some(app) = state.app.clone() {
                         // Return the in-flight MCP response before asking the same
                         // Runtime session to detach this server. Waiting here can
                         // deadlock runtimes that serialize MCP and extension RPCs.
                         tauri::async_runtime::spawn(async move {
                             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                            if capability_enabled()
+                                || generation != crate::org::knowledge_account_generation()
+                            {
+                                return;
+                            }
                             reconcile_all_sessions(&app).await;
                             crate::org::notify_session_changed(&app, "agent-context-unavailable")
                                 .await;

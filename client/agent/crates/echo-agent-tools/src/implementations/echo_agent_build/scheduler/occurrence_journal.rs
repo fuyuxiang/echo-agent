@@ -318,10 +318,6 @@ impl SchedulerLoadReconciliation {
         &self.task_ids_to_remove
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired by durable one-shot actor layer")
-    )]
     pub(super) fn blocked_task_ids(&self) -> &HashSet<String> {
         &self.blocked_task_ids
     }
@@ -442,10 +438,6 @@ impl SchedulerState {
         Ok(self.occurrence_journal.entries.remove(index))
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired by durable one-shot actor layer")
-    )]
     pub(super) fn reconcile_one_shot_occurrences(&self) -> SchedulerLoadReconciliation {
         let occurrence_counts = count_by(self.occurrence_journal.entries.iter(), |entry| {
             entry.occurrence_id.clone()

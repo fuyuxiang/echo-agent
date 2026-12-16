@@ -574,6 +574,7 @@ fn task_text_agent_id(text: &str) -> Option<&str> {
     if end == 0 { None } else { Some(&after[..end]) }
 }
 pub fn consumed_completion_ids(output: &ToolOutput) -> Vec<&str> {
+    use crate::implementations::echo_agent_build::task_output::is_terminal_status;
     let mut ids = Vec::new();
     if let ToolOutput::Text(t) = output
         && let Some(uuid) = task_text_agent_id(&t.text)
@@ -581,13 +582,13 @@ pub fn consumed_completion_ids(output: &ToolOutput) -> Vec<&str> {
         ids.push(uuid);
     }
     match output {
-        ToolOutput::TaskOutput(TaskOutputOutput::Result(r)) if r.status == "completed" => {
+        ToolOutput::TaskOutput(TaskOutputOutput::Result(r)) if is_terminal_status(&r.status) => {
             ids.push(r.task_id.as_str());
         }
         ToolOutput::TaskOutput(TaskOutputOutput::Result(_)) => {}
         ToolOutput::TaskOutput(TaskOutputOutput::MultiResult(mr)) => {
             for r in &mr.results {
-                if r.status == "completed" {
+                if is_terminal_status(&r.status) {
                     ids.push(r.task_id.as_str());
                 }
             }
@@ -1514,6 +1515,25 @@ mod tests {
             truncation_hint: String::new(),
             raw_output_bytes: 4,
         }));
+        for status in [
+            "failed",
+            "cancelled",
+            "timed_out",
+            "running",
+            "initializing",
+            "not_found",
+        ] {
+            let ToolOutput::TaskOutput(TaskOutputOutput::Result(mut result)) = output.clone()
+            else {
+                unreachable!()
+            };
+            result.status = status.into();
+            let result = ToolOutput::TaskOutput(TaskOutputOutput::Result(result));
+            assert_eq!(
+                !consumed_completion_ids(&result).is_empty(),
+                matches!(status, "failed" | "cancelled" | "timed_out")
+            );
+        }
         let r = reminder.collect_reminders(shared.clone(), &output).await;
         assert!(
             r.is_empty(),

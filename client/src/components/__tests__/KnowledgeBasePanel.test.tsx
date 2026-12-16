@@ -446,6 +446,21 @@ describe("KnowledgeBasePanel", () => {
     expect(onToast).toHaveBeenCalledWith("知识库已更新，可以搜索最新内容");
   });
 
+  it("个别文件仍使用旧索引时展示警告，不提示所有内容都已更新", async () => {
+    registerKbProvider({ id: "docs", label: "资料", isEnabled: () => true, list: () => [], rebuild: async () => 1 });
+    const warning = "其中 1 个文件暂时使用上次成功索引的内容，后续刷新将重试";
+    invokeMock.mockImplementation(async (command: string) => command === "personal_knowledge_rebuild" ? {
+      state: "ready", fileCount: 2, chunkCount: 2, embeddedChunkCount: 2, warnings: [warning],
+      pendingEmbeddingCount: 0, embeddingModel: "embedding", rerankModel: "reranker",
+    } : undefined);
+    const onToast = vi.fn();
+    render(<KnowledgeBasePanel onToast={onToast} />);
+    fireEvent.click(await screen.findByRole("button", { name: /刷新索引/ }));
+    expect(await screen.findByText(warning)).toBeInTheDocument();
+    expect(onToast).toHaveBeenCalledWith("索引已刷新，部分资料可能未更新，请查看索引提示");
+    expect(screen.queryByText("知识库已更新，可以搜索最新内容")).toBeNull();
+  });
+
   it("语义索引降级时说明关键词仍可搜索，不提示全部能力已更新", async () => {
     registerKbProvider({ id: "docs", label: "资料", isEnabled: () => true, list: () => [], rebuild: async () => 1 });
     invokeMock.mockImplementation(async (command: string) => command === "personal_knowledge_rebuild" ? {

@@ -527,22 +527,18 @@ pub fn agents_list(
 
 pub fn markdown_body(raw: &str) -> String {
     let trimmed = raw.trim_start();
-    if !trimmed.starts_with("---") {
+    let mut lines = trimmed.split_inclusive('\n');
+    if lines.next().map(str::trim) != Some("---") {
         return raw.trim().to_string();
     }
-    let Some(after_open) = trimmed.find('\n') else {
-        return raw.trim().to_string();
-    };
-    let rest = &trimmed[after_open + 1..];
-    let Some(close_start) = rest.find("\n---\n").or_else(|| rest.find("\r\n---\r\n")) else {
-        return raw.trim().to_string();
-    };
-    let marker_len = if rest[close_start..].starts_with("\r\n---\r\n") {
-        7
-    } else {
-        5
-    };
-    rest[close_start + marker_len..].trim().to_string()
+    let mut offset = trimmed.find('\n').map_or(trimmed.len(), |at| at + 1);
+    for line in lines {
+        offset += line.len();
+        if line.trim() == "---" {
+            return trimmed[offset..].trim().to_owned();
+        }
+    }
+    raw.trim().to_string()
 }
 
 /// Merge only the fields owned by the simple editor. Native YAML parsing uses
@@ -719,7 +715,11 @@ pub(crate) fn copy_session_definition(source: &str, target: &str) -> Result<(), 
         return Ok(());
     }
     let path = snapshot_path(source)?;
-    if path.exists() {
+    if path.exists()
+        && !snapshot_path(target)?
+            .try_exists()
+            .map_err(|e| e.to_string())?
+    {
         save_session_definition(
             target,
             &std::fs::read_to_string(path).map_err(|e| e.to_string())?,
@@ -1192,6 +1192,18 @@ fn parse_scalar(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_body_uses_first_complete_frontmatter_delimiter() {
+        for delimiter in ["---\r\n", "---   \n", " ---\n"] {
+            assert_eq!(
+                markdown_body(&format!("---\r\nname: 技能\r\n{delimiter}FIRST\n---\nLAST")),
+                "FIRST\n---\nLAST"
+            );
+        }
+        assert_eq!(markdown_body("---\nname: a\n---"), "");
+        assert_eq!(markdown_body("plain\n---\nend"), "plain\n---\nend");
+    }
 
     #[test]
     fn editor_merge_preserves_advanced_yaml_across_quotes_crlf_and_delimiter_spaces() {

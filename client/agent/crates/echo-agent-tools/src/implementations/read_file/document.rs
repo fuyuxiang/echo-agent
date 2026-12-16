@@ -141,6 +141,15 @@ impl DocumentCoverage {
         self.read.get(pos).is_some_and(|r| r[0] <= index)
     }
 
+    fn require_all(&mut self) {
+        self.exhaustive_default = Some(true);
+        self.section_policies.clear();
+        if self.total > 0 && self.required.as_slice() != [[0, self.total]] {
+            self.required = vec![[0, self.total]];
+            self.next_section = None;
+        }
+    }
+
     fn refresh_required(&mut self, records: &[DocumentRecord]) {
         self.required.clear();
         for (i, record) in records.iter().enumerate() {
@@ -504,6 +513,11 @@ pub async fn begin_task_with_required_sources(
         task.objective = objective.trim().chars().take(8000).collect();
     }
     task.required_sources.extend(required_sources);
+    for path in &task.required_sources {
+        if let Some(coverage) = task.documents.get_mut(path) {
+            coverage.require_all();
+        }
+    }
     task.operation_scope = operation_scope.to_owned();
     task.completed = false;
     persist(folder.as_deref(), &task)?;
@@ -631,8 +645,7 @@ pub async fn read_document_pages(
         }
     }
     if required_by_user {
-        coverage.exhaustive_default = Some(true);
-        coverage.section_policies.clear();
+        coverage.require_all();
     } else if let Some(policy) = options.exhaustive {
         if options.section.is_some() || pages.is_some() {
             for &index in &indices {
@@ -947,6 +960,12 @@ pub async fn mark_visual_pages(
             ..Default::default()
         };
     }
+    if task
+        .required_sources
+        .contains(source.to_string_lossy().as_ref())
+    {
+        coverage.require_all();
+    }
     coverage.refresh_required(records);
     for (i, record) in records.iter().enumerate() {
         if pages.iter().any(|n| record.section == format!("Page {n}")) {
@@ -972,6 +991,30 @@ pub async fn mark_visual_pages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn image_first_full_read_cannot_complete_until_every_page_is_covered() {
+        let resources = Resources::new().into_shared();
+        begin_task_with_required_sources(
+            &resources,
+            "read",
+            "scope",
+            false,
+            false,
+            vec!["doc.pdf".into()],
+        )
+        .await
+        .unwrap();
+        let mut records = text_records("one\ntwo").unwrap();
+        records[0].section = "Page 1".into();
+        records[1].section = "Page 2".into();
+        for page in [1, 2] {
+            mark_visual_pages(&resources, Path::new("doc.pdf"), "v1", &records, &[page])
+                .await
+                .unwrap();
+            assert_eq!(finish_task(&resources).await.is_ok(), page == 2);
+        }
+    }
 
     #[tokio::test]
     async fn explicit_full_coverage_requires_every_attachment_and_survives_resume() {

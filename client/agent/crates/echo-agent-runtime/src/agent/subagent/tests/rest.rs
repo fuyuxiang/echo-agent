@@ -2162,6 +2162,24 @@ fn ctx_with_parent_chat_state(
     ctx
 }
 #[tokio::test]
+async fn catalog_id_selects_policy_even_when_two_entries_share_a_route() {
+    let mut models = indexmap::IndexMap::new();
+    for (id,attempts) in [("a",2),("b",4)] {
+        let mut entry = test_model_entry("shared");
+        entry.info.subagent_rate_limit_max_attempts = Some(attempts);
+        models.insert(id.to_string(),entry);
+    }
+    let mut ctx=ctx_with_parent_chat_state("b","shared","a",models);
+    ctx.auto_compact_threshold_tiers.user_session=Some(77);
+    ctx.auto_compact_threshold_tiers.user_per_model.insert("b".into(),54);
+    let (config,identity) = read_parent_sampling_config(&ctx).await;
+    assert_eq!(config.model,"shared");
+    assert_eq!(identity.0.as_ref(),"b");
+    assert_eq!(ctx.resolve_auto_compact_threshold_percent(&identity.0),54);
+    assert_eq!(ctx.resolve_subagent_rate_limit_max_attempts(&identity.0),4);
+}
+
+#[tokio::test]
 async fn read_parent_sampling_config_keeps_auto_catalog_id_with_routing_slug() {
     let mut models = indexmap::IndexMap::new();
     models.insert("auto".to_string(), test_model_entry("echo-agent-4.5"));
@@ -2740,23 +2758,11 @@ async fn subagent_override_provider_model_spawns_cache_only_credentials() {
     assert_eq!(config.base_url, "https://gateway.example/v1");
 }
 #[test]
-fn key_prefix_truncates_to_8_chars() {
-    let key = Some("eyJ0eXAiOiJhbGciOiJSUzI1NiJ9".to_string());
-    assert_eq!(key_prefix(&key), "eyJ0eXAi");
-}
-#[test]
-fn key_prefix_short_key_not_truncated() {
-    let key = Some("abc".to_string());
-    assert_eq!(key_prefix(&key), "abc");
-}
-#[test]
-fn key_prefix_none_returns_placeholder() {
-    assert_eq!(key_prefix(&None), "<none>");
-}
-#[test]
-fn key_prefix_empty_string() {
-    let key = Some(String::new());
-    assert_eq!(key_prefix(&key), "");
+fn credential_diagnostics_only_indicate_presence() {
+    assert!(has_key(&Some("abc".into())));
+    assert!(has_key(&Some("🦀".repeat(12))));
+    assert!(!has_key(&None));
+    assert!(!has_key(&Some(String::new())));
 }
 #[test]
 fn non_cursor_persona_injected_as_system_reminder() {
@@ -3260,4 +3266,29 @@ async fn progress_publisher_delivers_ticks_to_parent_cmd_channel() {
             assert_eq!(tool_call_count, 1);
         })
         .await;
+}
+
+#[tokio::test]
+async fn phase5_child_inherits_switched_catalog_limits_on_shared_route() {
+    let mut models = indexmap::IndexMap::new();
+    for (id, attempts) in [("a", 2), ("b", 4)] {
+        let mut entry = test_model_entry("shared");
+        entry.info.subagent_rate_limit_max_attempts = Some(attempts);
+        entry.info.max_retries = Some(attempts);
+        entry.info.inference_idle_timeout_secs = Some(u64::from(attempts) * 10);
+        models.insert(id.to_string(), entry);
+    }
+    let ctx = ctx_with_parent_chat_state("a", "shared", "a", models);
+    let mut cfg = test_sampling_config("shared");
+    cfg.model_identity = Some(echo_agent_sampler::ModelIdentity::new(
+        "b".into(), cfg.model.clone(), cfg.base_url.clone(),
+    ));
+    ctx.parent_chat_state.as_ref().unwrap().update_sampling_config(cfg);
+    let (config, identity) = resolve_effective_model_config(
+        None, "explore", &echo_agent_core::config::ModelOverride::Inherit, &ctx,
+    ).await;
+    assert_eq!(config.model, "shared");
+    assert_eq!(identity.0.as_ref(), "b");
+    assert_eq!(ctx.resolve_subagent_rate_limit_max_attempts(&identity.0), 4);
+    assert_eq!(ctx.models_manager.inference_budget(&identity.0), (Some(4), 40));
 }

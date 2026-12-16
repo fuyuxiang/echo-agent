@@ -584,6 +584,7 @@ enum FetchedConfig {
     },
     Team {
         auth: Box<EchoAgentAuth>,
+        fallback_from: Option<String>,
         body: ManagedConfigResponse,
     },
     /// No deployment key configured and no eligible team signed in.
@@ -606,7 +607,8 @@ async fn fetch_for_principal(
 
     let team_auth = team_override.or_else(read_active_team_auth);
 
-    if let Some(dk) = resolve_deployment_key() {
+    let deployment = resolve_deployment_key();
+    if let Some(dk) = deployment.as_ref() {
         let source = ManagedConfigSource::DeploymentKey;
         // Echo binds to the deployment this key last synced (marker-bound; None
         // on first sync or after a key rotation — then there is nothing to echo).
@@ -626,7 +628,12 @@ async fn fetch_for_principal(
             Ok(body) if !body.config_exists() && team_auth.is_some() => {
                 tracing::debug!("deployment key has no config; trying the team principal");
             }
-            Ok(body) => return Ok(FetchedConfig::DeploymentKey { key: dk, body }),
+            Ok(body) => {
+                return Ok(FetchedConfig::DeploymentKey {
+                    key: dk.clone(),
+                    body,
+                });
+            }
         }
     }
 
@@ -642,6 +649,7 @@ async fn fetch_for_principal(
         .await?;
         return Ok(FetchedConfig::Team {
             auth: Box::new(auth),
+            fallback_from: deployment.as_deref().map(deployment_key_fingerprint),
             body,
         });
     }
@@ -665,13 +673,24 @@ async fn sync_with_budget(
                 source,
                 body.deployment_id.as_deref(),
                 Some(&fingerprint),
+                Some(&fingerprint),
             )?;
             Ok(SyncOutcome::from_fetch(&body, source, &outcome))
         }
-        FetchedConfig::Team { auth, body } => {
+        FetchedConfig::Team {
+            auth,
+            body,
+            fallback_from,
+        } => {
             let source = ManagedConfigSource::TeamOauth;
             // Team identity is bound via principal (team id), not a key fingerprint.
-            let outcome = apply_fetched(&body, source, auth.team_id.as_deref(), None)?;
+            let outcome = apply_fetched(
+                &body,
+                source,
+                auth.team_id.as_deref(),
+                None,
+                fallback_from.as_deref(),
+            )?;
             Ok(SyncOutcome::from_fetch(&body, source, &outcome))
         }
         FetchedConfig::NoPrincipal => Ok(SyncOutcome {
@@ -691,6 +710,7 @@ fn apply_fetched(
     source: ManagedConfigSource,
     new_principal: Option<&str>,
     new_key_fingerprint: Option<&str>,
+    expected_deployment: Option<&str>,
 ) -> std::io::Result<ApplyOutcome> {
     // Verify before lock/persist: prior trusted policy survives a bad fetch. Pure so a
     // lock-skip never reports Applied for an envelope that would have failed.
@@ -713,9 +733,19 @@ fn apply_fetched(
         tracing::debug!("managed config locked by another process; skipping apply");
         return Ok(ApplyOutcome::Skipped);
     };
-    // Credential may have vanished mid-fetch (logout → clear_orphan); don't restore it.
-    if !credential_present(source) {
-        tracing::info!("credential gone since fetch started; skipping apply");
+    // Compare the actual serving identity under the same lock as eviction.
+    // A rejected deployment may have fallen back to a team; bind both in that case.
+    let current_deployment = resolve_deployment_key()
+        .as_deref()
+        .map(deployment_key_fingerprint);
+    let same_team = match source {
+        ManagedConfigSource::DeploymentKey => true,
+        ManagedConfigSource::TeamOauth => {
+            same_team_identity(new_principal, active_team_id_any_expiry().as_deref())
+        }
+    };
+    if expected_deployment != current_deployment.as_deref() || !same_team {
+        tracing::info!("managed config principal changed during fetch; skipping apply");
         return Ok(ApplyOutcome::Skipped);
     }
     // Confirmed switch: evict first so omitted artifacts from the prior principal don't stick.
@@ -814,14 +844,17 @@ fn evict_prior_managed_config(home: &std::path::Path) {
     }
 }
 
-/// Whether the credential a fetch used is still present. Mirrors the
-/// expiry-agnostic, fail-safe checks `clear_orphan` uses (an unreadable
-/// `auth.json` keeps, not drops).
-fn credential_present(source: ManagedConfigSource) -> bool {
-    match source {
-        ManagedConfigSource::DeploymentKey => resolve_deployment_key().is_some(),
-        ManagedConfigSource::TeamOauth => team_principal_signed_in().unwrap_or(true),
-    }
+fn same_team_identity(requested: Option<&str>, active: Option<&str>) -> bool {
+    let expected = crate::config::normalize_identity(requested);
+    expected.is_some() && expected == crate::config::normalize_identity(active)
+}
+
+#[test]
+fn stale_or_unreadable_team_does_not_authorize_eviction() {
+    assert!(!same_team_identity(Some("A"), Some("B")));
+    assert!(!same_team_identity(Some("A"), None));
+    assert!(!same_team_identity(None, None));
+    assert!(same_team_identity(Some("A"), Some("A")));
 }
 
 /// Outcome of [`post_login_sync`], for the CLI to render. The

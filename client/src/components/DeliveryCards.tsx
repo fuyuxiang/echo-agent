@@ -15,7 +15,7 @@ export function groupDeliveries(files: readonly SessionArtifact[], messages: rea
   }
   const groups = new Map<string, SessionArtifact[]>();
   for (const file of files) {
-    if (!file.promptId || !file.verifiedOutput || file.removed) continue;
+    if (!file.promptId || (!file.pendingVerification && (!file.verifiedOutput || file.removed))) continue;
     const reply = replies.get(file.promptId);
     if (!reply) continue;
     const linked = reply.parts.some(part => part.kind === "text" &&
@@ -25,7 +25,7 @@ export function groupDeliveries(files: readonly SessionArtifact[], messages: rea
           return artifactFileKey(target, cwd) === artifactFileKey(file.path, cwd);
         } catch { return false; }
       }));
-    if (!linked) {
+    if (!linked || file.pendingVerification) {
       const group = groups.get(reply.id) ?? [];
       group.push(file);
       groups.set(reply.id, group);
@@ -37,10 +37,23 @@ export function groupDeliveries(files: readonly SessionArtifact[], messages: rea
 export function DeliveryCards({ files, cwd, onOpen, onToast }: {
   files: SessionArtifact[]; cwd?: string; onOpen: (file: SessionArtifact) => void; onToast?: (message: string) => void;
 }) {
-  return <div className="delivery-files" role="group" aria-label="本次交付的文件">
+  return <div className="delivery-files" role="group" aria-label={files.some(f => f.pendingVerification) ? "本轮文件和待核实项" : "本次交付的文件"}>
     {files.map(file => {
       const path = file.path;
       const name = path.split(/[\\/]/).pop() || path;
+      if (file.pendingVerification) {
+        return <div className="delivery-file delivery-file--review" key={"review:" + file.id}>
+          <FileTypeIcon name={name} kind="file" size={21} />
+          <div className="delivery-file__review-text">
+            <strong title={path}>{name}</strong>
+            <span>{file.removed ? (file.size ? "文件已变化，请重新核实" : "未找到计划交付的文件") : "待核实 · 无法确认由本轮生成"}</span>
+          </div>
+          {!file.removed && <button type="button" aria-label={"查看 " + name + " 所在位置"} title={path}
+            onClick={() => void openLocalPath(path, { cwd, onToast, revealOnly: true })}>
+            <FolderOpen size={15} aria-hidden="true" />查看位置
+          </button>}
+        </div>;
+      }
       return <div className="delivery-file" key={file.id}>
         <button type="button" className="delivery-file__open" title={path} aria-label={"预览 " + name} onClick={() => onOpen(file)}>
           <FileTypeIcon name={name} kind="file" size={21} />

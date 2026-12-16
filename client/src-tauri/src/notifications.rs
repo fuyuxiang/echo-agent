@@ -1267,6 +1267,20 @@ async fn show_desktop_notification(app: &AppHandle, message: &NotifyMessage) -> 
         .map_err(|_| "系统通知投递工作进程已结束".to_string())?
 }
 
+// A 5xx response may follow successful enqueueing. Retry an explicit
+// rate-limit rejection only. Transport retries require a failed connection.
+fn retry_webhook_status(status: u16) -> bool {
+    status == 429
+}
+
+#[test]
+fn webhook_does_not_repeat_an_ambiguous_publication() {
+    assert!(retry_webhook_status(429));
+    for status in [200, 400, 500, 502, 503, 504] {
+        assert!(!retry_webhook_status(status));
+    }
+}
+
 async fn send_one(
     app: &AppHandle,
     channel: &NotifyChannel,
@@ -1292,7 +1306,7 @@ async fn send_one(
                         let status = response.status();
                         (
                             format!("Webhook 返回 HTTP {status}"),
-                            status.is_server_error() || status.as_u16() == 429,
+                            retry_webhook_status(status.as_u16()),
                         )
                     }
                     Err(error) => {
@@ -1305,7 +1319,10 @@ async fn send_one(
                         } else {
                             "Webhook 投递失败"
                         };
-                        (description.to_string(), error.is_connect())
+                        (
+                            description.to_string(),
+                            error.is_connect() && !error.is_timeout(),
+                        )
                     }
                 };
                 if !retryable || attempt == 2 {

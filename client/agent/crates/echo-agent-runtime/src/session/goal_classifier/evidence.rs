@@ -338,7 +338,7 @@ pub(crate) async fn capture_changes_diff(
     // the skeptic-panel verification stage, not the legacy single classifier.
     if let Some(baseline) = baseline_commit {
         match run_git_diff_against_baseline(baseline, workspace_root).await {
-            Ok(raw) => return Ok(finish_git_capture(raw, workspace_root).await),
+            Ok(raw) => return Ok(finish_git_capture(raw, baseline, workspace_root).await),
             Err(e @ ChangesCaptureError::DiffCommandFailed(_)) => {
                 tracing::debug!(
                     error = %e,
@@ -353,7 +353,7 @@ pub(crate) async fn capture_changes_diff(
     // the repo during the goal, emit the cumulative diff from the
     // oldest-in-window commit's parent.
     match lazy_git_baseline_diff(workspace_root, goal_created_at).await {
-        Ok(raw) => return Ok(finish_git_capture(raw, workspace_root).await),
+        Ok((baseline, raw)) => return Ok(finish_git_capture(raw, &baseline, workspace_root).await),
         Err(ChangesCaptureError::NoBaseline) => {}
         Err(other) => {
             tracing::debug!(
@@ -365,8 +365,7 @@ pub(crate) async fn capture_changes_diff(
 
     // Layer 3 — walkdir + mtime. Untracked files are already covered by
     // the mtime filter, so no separate untracked merge.
-    let raw = walkdir_changes_since(workspace_root, goal_created_at).await?;
-    let changed_files = extract_changed_files(&raw);
+    let (raw, changed_files) = walkdir_changes_since(workspace_root, goal_created_at).await?;
     Ok(CapturedChanges {
         diff: truncate_diff(raw),
         changed_files,
@@ -377,8 +376,20 @@ pub(crate) async fn capture_changes_diff(
 /// merge in untracked paths (invisible to `git diff`), then truncate the
 /// patch body. A note about untracked files is appended AFTER truncation
 /// so the cap can never elide it.
-async fn finish_git_capture(raw: String, workspace_root: &Path) -> CapturedChanges {
-    let mut changed_files = extract_changed_files(&raw);
+async fn finish_git_capture(raw: String, baseline: &str, workspace_root: &Path) -> CapturedChanges {
+    // Unified diff headers quote non-ASCII paths and have ambiguous spaces.
+    let mut cmd = git_command(workspace_root);
+    cmd.args(["diff", "--name-only", "-z", "--no-renames", baseline, "--"]);
+    let names = tokio::time::timeout(DIFF_COMMAND_TIMEOUT, cmd.output()).await;
+    let mut changed_files = match names {
+        Ok(Ok(output)) if output.status.success() => output
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect(),
+        _ => extract_changed_files(&raw),
+    };
     let mut diff = truncate_diff(raw);
     let untracked = git_untracked_files(workspace_root).await;
     if !untracked.is_empty() {
@@ -538,10 +549,10 @@ async fn run_git_diff_against_baseline(
 async fn lazy_git_baseline_diff(
     workspace_root: &Path,
     goal_created_at: i64,
-) -> Result<String, ChangesCaptureError> {
+) -> Result<(String, String), ChangesCaptureError> {
     // First: does the workspace have a HEAD now? If `git rev-parse
     // HEAD` fails we're still in the no-git case.
-    let head = git_rev_parse_head(workspace_root)
+    git_rev_parse_head(workspace_root)
         .await
         .ok_or(ChangesCaptureError::NoBaseline)?;
 
@@ -556,36 +567,14 @@ async fn lazy_git_baseline_diff(
         return Err(ChangesCaptureError::NoBaseline);
     };
 
-    // If `oldest` has a parent, diff `parent..HEAD`. Otherwise the
-    // oldest IS the initial commit; diff against the empty-tree SHA
-    // as a synthetic parent (`git diff --root HEAD` does not include
-    // the initial commit's additions). Hash derived dynamically to
-    // support SHA-256 repos.
-    let mut cmd = git_command(workspace_root);
-    if git_has_parent(workspace_root, &oldest).await {
-        cmd.arg("diff").arg(format!("{oldest}^..{head}"));
+    // Include uncommitted edits too, using the same baseline for both scans.
+    let baseline = if git_has_parent(workspace_root, &oldest).await {
+        format!("{oldest}^")
     } else {
-        let empty_tree = derive_empty_tree_sha(workspace_root).await;
-        cmd.arg("diff").arg(format!("{empty_tree}..{head}"));
-    }
-
-    let output = match tokio::time::timeout(DIFF_COMMAND_TIMEOUT, cmd.output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(err)) => return Err(ChangesCaptureError::DiffCommandFailed(err.to_string())),
-        Err(_) => {
-            return Err(ChangesCaptureError::DiffCommandFailed(
-                "timed out waiting for lazy git diff".to_string(),
-            ));
-        }
+        derive_empty_tree_sha(workspace_root).await.to_owned()
     };
-    if !output.status.success() {
-        return Err(ChangesCaptureError::DiffCommandFailed(format!(
-            "lazy diff exit={:?} stderr={}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    let raw = run_git_diff_against_baseline(&baseline, workspace_root).await?;
+    Ok((baseline, raw))
 }
 
 /// Empty-tree object hash for the calling workspace, derived via
@@ -737,7 +726,7 @@ async fn git_has_parent(workspace_root: &Path, commit: &str) -> bool {
 async fn walkdir_changes_since(
     workspace_root: &Path,
     goal_created_at: i64,
-) -> Result<String, ChangesCaptureError> {
+) -> Result<(String, Vec<String>), ChangesCaptureError> {
     let root = workspace_root.to_path_buf();
     let threshold_unix = goal_created_at;
     // Walk + I/O is sync — offload onto the blocking pool so we don't
@@ -751,7 +740,7 @@ async fn walkdir_changes_since(
                 )))
             })?;
     let buf = result?;
-    if buf.is_empty() {
+    if buf.0.is_empty() {
         return Err(ChangesCaptureError::WalkdirEmpty);
     }
     Ok(buf)
@@ -760,7 +749,8 @@ async fn walkdir_changes_since(
 fn walkdir_changes_blocking(
     workspace_root: &Path,
     threshold_unix: i64,
-) -> Result<String, ChangesCaptureError> {
+) -> Result<(String, Vec<String>), ChangesCaptureError> {
+    let mut paths = Vec::new();
     use ignore::WalkBuilder;
     let mut builder = WalkBuilder::new(workspace_root);
     builder
@@ -842,10 +832,9 @@ fn walkdir_changes_blocking(
             .unwrap_or(path)
             .display()
             .to_string();
-        // Early-exit: don't even stat the file if the global budget
-        // is already exhausted.
+        paths.push(rel.clone());
         if out.len() >= GOAL_CLASSIFIER_DIFF_MAX_BYTES {
-            break;
+            continue;
         }
         let mut head_buf = Vec::with_capacity(meta.len().min(8192) as usize);
         let exceeded_per_file_cap;
@@ -917,9 +906,6 @@ fn walkdir_changes_blocking(
         } else if !truncated && trailing_synthetic_newline {
             out.push('\n');
         }
-        if out.len() >= GOAL_CLASSIFIER_DIFF_MAX_BYTES {
-            break;
-        }
     }
 
     // A walk-iterator I/O error with no usable output surfaces as
@@ -930,7 +916,9 @@ fn walkdir_changes_blocking(
     {
         return Err(ChangesCaptureError::WalkdirFailed(err));
     }
-    Ok(out)
+    paths.sort();
+    paths.dedup();
+    Ok((out, paths))
 }
 
 /// Emit the per-file unified-diff header (`diff --git`, `new file
@@ -2054,6 +2042,33 @@ mod tests {
             "output must respect the global cap (with marker slack); got {} bytes",
             diff.len(),
         );
+    }
+
+    #[tokio::test]
+    async fn tracked_unicode_and_ambiguous_paths_survive_git_and_lazy_capture() {
+        let tmp = tempfile::tempdir().unwrap();
+        init_repo(tmp.path());
+        let path = "中文 b/文件.txt";
+        std::fs::create_dir_all(tmp.path().join("中文 b")).unwrap();
+        std::fs::write(tmp.path().join(path), "old").unwrap();
+        git(tmp.path(), &["add", "."]);
+        git(tmp.path(), &["commit", "-q", "-m", "baseline"]);
+        std::fs::write(tmp.path().join(path), "changed").unwrap();
+        for baseline in [Some("HEAD"), None] {
+            let capture = capture_changes_diff(baseline, tmp.path(), 0).await.unwrap();
+            assert!(capture.changed_files.contains(&path.to_owned()));
+            assert!(capture.diff.contains("changed"));
+        }
+    }
+
+    #[tokio::test]
+    async fn walkdir_keeps_names_after_patch_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..32 {
+            std::fs::write(tmp.path().join(format!("{i}.txt")), "a".repeat(16384)).unwrap();
+        }
+        let capture = capture_changes_diff(None, tmp.path(), 0).await.unwrap();
+        assert_eq!(capture.changed_files.len(), 32);
     }
 
     #[tokio::test]

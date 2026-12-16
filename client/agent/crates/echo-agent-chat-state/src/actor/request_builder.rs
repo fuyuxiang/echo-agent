@@ -137,6 +137,13 @@ pub(crate) fn should_prune(total_tokens: u64, context_window: std::num::NonZeroU
     total_tokens > context_window.get() / 2
 }
 
+pub(super) fn advances_tool_result_age(item: &ConversationItem) -> bool {
+    matches!(item, ConversationItem::User(user)
+        if user.prompt_index.is_some()
+            || user.synthetic_reason.as_ref().is_some_and(|reason| reason.starts_prompt_turn())
+            || crate::compaction_utils::is_real_user_turn(item))
+}
+
 /// Prune old, large tool results from the conversation in place.
 ///
 /// Only prompt boundaries age the preceding results. Reminders and
@@ -149,16 +156,8 @@ pub(crate) fn prune_conversation(conversation: &mut [ConversationItem], config: 
     let mut turn_from_end: usize = 0;
 
     for i in (0..conversation.len()).rev() {
-        if let ConversationItem::User(user) = &conversation[i] {
-            if user.prompt_index.is_some()
-                || user
-                    .synthetic_reason
-                    .as_ref()
-                    .is_some_and(|reason| reason.starts_prompt_turn())
-                || crate::compaction_utils::is_real_user_turn(&conversation[i])
-            {
-                turn_from_end += 1;
-            }
+        if advances_tool_result_age(&conversation[i]) {
+            turn_from_end += 1;
             continue;
         }
 

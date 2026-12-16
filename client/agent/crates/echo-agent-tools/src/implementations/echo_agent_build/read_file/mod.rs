@@ -397,6 +397,29 @@ pub(crate) async fn run_read_file(
     streamable_out: Option<&mut bool>,
     invoking_param_names: &crate::types::resources::InvokingToolParamNames,
 ) -> Result<ReadFileOutput, echo_agent_tool_runtime::ToolError> {
+    run_read_file_with_snapshot(
+        input,
+        cwd_override,
+        contract_version,
+        resources,
+        streamable_out,
+        invoking_param_names,
+        None,
+    )
+    .await
+}
+
+/// Hashline anchors need context outside the requested window. Hand out the
+/// exact authorized text snapshot rather than reopening a possibly changed file.
+pub(crate) async fn run_read_file_with_snapshot(
+    input: ReadFileInput,
+    cwd_override: Option<std::path::PathBuf>,
+    contract_version: Option<&str>,
+    resources: SharedResources,
+    streamable_out: Option<&mut bool>,
+    invoking_param_names: &crate::types::resources::InvokingToolParamNames,
+    snapshot: Option<&mut Option<String>>,
+) -> Result<ReadFileOutput, echo_agent_tool_runtime::ToolError> {
     let (cwd, display_cwd, fs, hints_enabled);
     {
         let res = resources.lock().await;
@@ -667,7 +690,10 @@ pub(crate) async fn run_read_file(
         .documents
         .get(path.to_string_lossy().as_ref())
         .is_some_and(|d| !d.required.is_empty());
-    if (input.document.is_some() || tracked_attachment) && !is_skill_markdown {
+    let required = task
+        .required_sources
+        .contains(path.to_string_lossy().as_ref());
+    if required || ((input.document.is_some() || tracked_attachment) && !is_skill_markdown) {
         use crate::implementations::read_file::document;
         let result = async {
             let (revision, records) = document::extract_cached(file_bytes, &resources, |b| {
@@ -812,6 +838,11 @@ pub(crate) async fn run_read_file(
     };
     if let Some(flag) = streamable_out {
         *flag = true;
+    }
+    if let Some(snapshot) = snapshot
+        && std::str::from_utf8(&file_bytes).is_ok()
+    {
+        *snapshot = Some(file_content);
     }
     let mut content = extracted.content;
     let mut content_concise = Some(extracted.content_concise);

@@ -285,6 +285,45 @@ pub fn stream_replay_updates_at<F: FnMut(acp::SessionUpdate)>(
     )
 }
 
+/// Read whole JSONL records. Offsets always address the original file, including
+/// corrupt rows. A writer can finish the last row between full and delta replay.
+pub(crate) fn read_replay_segment(
+    path: &std::path::Path,
+    from: u64,
+) -> std::io::Result<(String, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    if from != 0 {
+        file.seek(SeekFrom::Start(from))?;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        let tail = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        if serde_json::from_slice::<&serde_json::value::RawValue>(&bytes[tail..]).is_err() {
+            tracing::warn!(path = %path.display(), offset = from + tail as u64, "deferring incomplete replay row");
+            bytes.truncate(tail);
+        }
+    }
+    let end = from + bytes.len() as u64;
+    match String::from_utf8(bytes) {
+        Ok(contents) => Ok((contents, end)),
+        Err(err) => {
+            let mut contents = String::new();
+            let mut skipped = 0;
+            for row in err.as_bytes().split_inclusive(|&b| b == b'\n') {
+                match std::str::from_utf8(row) {
+                    Ok(s) => contents.push_str(s),
+                    Err(_) => skipped += 1,
+                }
+            }
+            tracing::warn!(path = %path.display(), skipped, "skipping invalid UTF-8 replay rows");
+            Ok((contents, end))
+        }
+    }
+}
+
 /// Whether replaying `session_id`'s persisted transcript would emit at least
 /// one ACP update ([`ReplayEmission::Emitted`]), without applying anything.
 /// For callers deciding whether an in-memory copy can be dropped and rebuilt
@@ -302,7 +341,7 @@ pub fn replay_would_emit(
     let Some(path) = resolve_replay_updates_path(session_id, echo_agent_home, hint)? else {
         return Ok(false);
     };
-    let raw_contents = std::fs::read_to_string(&path)?;
+    let (raw_contents, _) = read_replay_segment(&path, 0)?;
     for line in rewind_filtered_live(&raw_contents) {
         if line_is_dropped_on_replay(line) {
             continue;
@@ -343,7 +382,7 @@ pub fn stream_replay_updates_at_hinted<F: FnMut(ReplayedUpdate)>(
     let Some(updates_path) = resolve_replay_updates_path(session_id, echo_agent_home, hint)? else {
         return Ok(ReplayEmission::Empty);
     };
-    let raw_contents = std::fs::read_to_string(&updates_path)?;
+    let (raw_contents, _) = read_replay_segment(&updates_path, 0)?;
     let live = rewind_filtered_live(&raw_contents);
     let mut collapser = ReplayToolCollapser::new();
     let mut forwarded = false;
@@ -381,7 +420,7 @@ pub(crate) fn for_each_replay_update_in_file<F: FnMut(acp::SessionUpdate)>(
     updates_path: &std::path::Path,
     mut f: F,
 ) -> std::io::Result<bool> {
-    let raw_contents = std::fs::read_to_string(updates_path)?;
+    let (raw_contents, _) = read_replay_segment(updates_path, 0)?;
     let live = rewind_filtered_live(&raw_contents);
     let mut forwarded = false;
     for line in live {
@@ -521,7 +560,7 @@ pub(crate) fn line_is_dropped_on_replay(line: &str) -> bool {
 
 /// Extract `_meta.totalTokens` from a persisted update line without allocating a
 /// `serde_json::Value`. Returns `None` when the line carries no token count.
-fn line_total_tokens(line: &str) -> Option<u64> {
+pub(crate) fn line_total_tokens(line: &str) -> Option<u64> {
     if !line.contains(TOTAL_TOKENS_KEY) {
         return None;
     }
@@ -530,9 +569,21 @@ fn line_total_tokens(line: &str) -> Option<u64> {
         #[serde(rename = "totalTokens")]
         total_tokens: Option<u64>,
     }
-    serde_json::from_str::<TokensPeek>(line_meta(line)?.get())
-        .ok()
-        .and_then(|t| t.total_tokens)
+    if let Some(meta) = line_meta(line) {
+        return serde_json::from_str::<TokensPeek>(meta.get())
+            .ok()?
+            .total_tokens;
+    }
+    // Older noReplay records used params.meta.
+    #[derive(serde::Deserialize)]
+    struct LegacyParams {
+        meta: TokensPeek,
+    }
+    let params = serde_json::from_str::<RawLinePeek<'_>>(line).ok()?.params?;
+    serde_json::from_str::<LegacyParams>(params.get())
+        .ok()?
+        .meta
+        .total_tokens
 }
 
 /// This line's `_meta.eventId`, if any. Cheap peek (no `Value`).

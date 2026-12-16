@@ -37,7 +37,7 @@ fn patch(xml: &str, replacements: &[Replacement]) -> Result<String, String> {
         let pos = reader.buffer_position() as usize;
         match reader.read_event().map_err(|e| e.to_string())? {
             Event::Eof => break,
-            Event::Start(tag) if tag.name().as_ref() == b"w:p" => {
+            Event::Start(tag) | Event::Empty(tag) if tag.name().as_ref() == b"w:p" => {
                 paragraph += 1;
                 group += 1;
             }
@@ -96,9 +96,11 @@ fn patch(xml: &str, replacements: &[Replacement]) -> Result<String, String> {
                     .iter()
                     .map(|r| r.text.as_str())
                     .collect::<String>();
-                for (offset, _) in joined.match_indices(&change.find) {
+                if let Some(offset) = joined.find(&change.find) {
                     hits += 1;
-                    if hits > 1 {
+                    // match_indices skips overlapping matches, e.g. 甲甲 in 甲甲甲.
+                    let next = offset + change.find.chars().next().unwrap().len_utf8();
+                    if hits > 1 || joined[next..].contains(&change.find) {
                         return Err(format!(
                             "第 {} 项匹配多处，请提供唯一上下文或限定段落",
                             i + 1
@@ -274,6 +276,31 @@ mod tests {
                 .unwrap();
             assert_eq!(text, original.replace("周五交接", "周一复核"));
         }
+    }
+
+    #[test]
+    fn patch_counts_empty_paragraphs_and_rejects_overlapping_occurrences() {
+        let xml =
+            "<w:document><w:p/><w:p><w:t>原文</w:t></w:p><w:p><w:t>原文</w:t></w:p></w:document>";
+        let change = Replacement {
+            find: "原文".into(),
+            replace: "新版".into(),
+            paragraph: Some(2),
+        };
+        assert_eq!(
+            patch(xml, &[change]).unwrap(),
+            xml.replacen("原文", "新版", 1)
+        );
+        let ambiguous = Replacement {
+            find: "甲甲".into(),
+            replace: "乙".into(),
+            paragraph: None,
+        };
+        assert!(
+            patch("<w:p><w:t>甲</w:t><w:t>甲甲</w:t></w:p>", &[ambiguous])
+                .unwrap_err()
+                .contains("匹配多处")
+        );
     }
 
     #[test]

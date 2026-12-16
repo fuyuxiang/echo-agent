@@ -1586,7 +1586,7 @@ async fn handle_setup(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
     let pending_preferences = crate::util::config::McpServerPreferences {
         values: filtered_values,
         source: Some(entry.source.clone()),
-        updated_at: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        updated_at: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)),
     };
     match entry.config.resolve_setup(Some(&pending_preferences)) {
         crate::util::config::McpSetupResolution::Resolved(_) => {}
@@ -1598,27 +1598,24 @@ async fn handle_setup(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
         }
     }
 
-    let load = crate::util::config::load_mcp_preferences();
-    if !load.is_writable() {
-        return Err(acp::Error::internal_error().data(
-            "MCP preferences file is unreadable; fix or remove mcp_preferences.json before saving",
-        ));
-    }
-    let mut prefs = load.file();
-    let previous_entry = prefs.servers.get(&req.server_name).cloned();
-    prefs
-        .servers
-        .insert(req.server_name.clone(), pending_preferences);
-    crate::util::config::save_mcp_preferences(&prefs)
-        .await
-        .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
+    let path = crate::util::config::mcp_preferences_path();
+    let previous_entry = crate::util::config::update_mcp_preference(
+        &path,
+        &req.server_name,
+        None,
+        Some(pending_preferences.clone()),
+    )
+    .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
 
     let rollback_prefs = || async {
-        let _ = crate::util::config::restore_mcp_preference_server(
+        if let Err(error) = crate::util::config::update_mcp_preference(
+            &path,
             &req.server_name,
+            Some(&pending_preferences),
             previous_entry.clone(),
-        )
-        .await;
+        ) {
+            tracing::warn!(%error, "MCP setup preference rollback skipped");
+        }
     };
 
     // Presence check with personal disable ignored (no config write yet).
@@ -1939,10 +1936,28 @@ async fn handle_toggle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
 
 #[derive(serde::Deserialize)]
 struct McpToggleToolRequest {
+    #[serde(default)]
+    session_only: bool,
     session_id: String,
     server_name: String,
     tool_name: String,
     enabled: bool,
+}
+
+#[test]
+fn toggle_tool_session_only_requires_an_explicit_internal_flag() {
+    let mut params = serde_json::json!({"session_id":"a","server_name":"fixture","tool_name":"tool","enabled":false});
+    assert!(
+        !serde_json::from_value::<McpToggleToolRequest>(params.clone())
+            .unwrap()
+            .session_only
+    );
+    params["session_only"] = serde_json::json!(true);
+    assert!(
+        serde_json::from_value::<McpToggleToolRequest>(params)
+            .unwrap()
+            .session_only
+    );
 }
 
 async fn handle_toggle_tool(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
@@ -1968,7 +1983,12 @@ async fn handle_toggle_tool(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResu
             .await
     } else {
         handle
-            .toggle_mcp_tool(req.server_name, req.tool_name, req.enabled)
+            .toggle_mcp_tool(
+                req.server_name,
+                req.tool_name,
+                req.enabled,
+                req.session_only,
+            )
             .await
     }
     .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;

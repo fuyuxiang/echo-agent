@@ -14,6 +14,20 @@ pub(super) enum Activity {
     Idle,
     Working,
 }
+/// Owned by the current attach, even if it superseded the one that paused delivery.
+pub(super) struct ReplayPause {
+    gate: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    sender: tokio::sync::mpsc::UnboundedSender<crate::session::SessionCommand>,
+    was_enabled: bool,
+}
+
+impl ReplayPause {
+    fn matches(&self, handle: &SessionHandle) -> bool {
+        std::sync::Arc::ptr_eq(&self.gate, &handle.gateway_enabled)
+            && self.sender.same_channel(&handle.cmd_tx)
+    }
+}
+
 /// Where a session is in its life. Each variant carries the evidence that
 /// makes it true, so a reader cannot observe a combination the type forbids.
 ///
@@ -39,6 +53,7 @@ pub(super) enum SessionPresence {
     /// variant.
     Attaching {
         waiter: tokio::sync::watch::Receiver<bool>,
+        replay_pause: Option<ReplayPause>,
         displaced: Option<Box<SessionPresence>>,
         handle: Option<SessionHandle>,
         thread: Option<SessionThread>,
@@ -103,6 +118,7 @@ impl SessionPresence {
                 let (_tx, waiter) = tokio::sync::watch::channel(false);
                 Self::Attaching {
                     waiter,
+                    replay_pause: None,
                     displaced: None,
                     handle,
                     thread,
@@ -485,31 +501,56 @@ impl SessionRegistry {
     ) {
         let (tx, rx) = tokio::sync::watch::channel(false);
         self.edit(id, |e| {
+            if let Some(SessionPresence::Attaching { waiter, .. }) = &mut e.presence {
+                // Preserve the initial gate value across overlapping reconnects.
+                *waiter = rx.clone();
+                return;
+            }
             let previous = e.presence.take();
-            let (handle, thread, displaced) = match previous {
-                Some(SessionPresence::Attaching {
-                    handle,
-                    thread,
-                    displaced,
-                    ..
-                }) => (handle, thread, displaced),
-                other => {
-                    let handle = other
-                        .as_ref()
-                        .and_then(SessionPresence::hosted_handle)
-                        .cloned();
-                    (handle, None, other.map(Box::new))
-                }
-            };
+            let handle = previous
+                .as_ref()
+                .and_then(SessionPresence::hosted_handle)
+                .cloned();
             e.presence = Some(SessionPresence::Attaching {
                 waiter: rx.clone(),
-                displaced,
+                displaced: previous.map(Box::new),
+                replay_pause: None,
                 handle,
-                thread,
+                thread: None,
                 settled_activity: None,
             });
         });
         (tx, rx)
+    }
+    pub(super) fn set_replay_paused(&self, load: &SessionLoadGuard<'_>, paused: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let mut entries = self.sessions.borrow_mut();
+        let Some(SessionPresence::Attaching {
+            waiter,
+            handle: Some(handle),
+            replay_pause,
+            ..
+        }) = entries
+            .get_mut(&load.session_id)
+            .and_then(|e| e.presence.as_mut())
+        else {
+            return;
+        };
+        if !waiter.same_channel(&load.rx) {
+            return;
+        }
+        if paused {
+            if replay_pause.as_ref().is_none_or(|p| !p.matches(handle)) {
+                *replay_pause = Some(ReplayPause {
+                    gate: handle.gateway_enabled.clone(),
+                    sender: handle.cmd_tx.clone(),
+                    was_enabled: handle.gateway_enabled.swap(false, Relaxed),
+                });
+            }
+        } else if replay_pause.take().is_none_or(|p| p.matches(handle)) {
+            handle.gateway_enabled.store(true, Relaxed);
+        }
     }
     /// Clone of the in-flight attach waiter, if any.
     pub(super) fn attach_waiter(
@@ -557,6 +598,7 @@ impl SessionRegistry {
             return;
         }
         let Some(SessionPresence::Attaching {
+            replay_pause,
             mut displaced,
             handle,
             thread,
@@ -566,6 +608,14 @@ impl SessionRegistry {
         else {
             return;
         };
+        // An error or a dropped future before the delta handoff still owns the pause.
+        if let (Some(pause), Some(current)) = (replay_pause, handle.as_ref())
+            && pause.matches(current)
+        {
+            pause
+                .gate
+                .store(pause.was_enabled, std::sync::atomic::Ordering::Relaxed);
+        }
         let running = handle.as_ref().map(|h| {
             h.current_prompt_id
                 .lock()

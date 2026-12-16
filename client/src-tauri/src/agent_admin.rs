@@ -1980,6 +1980,13 @@ pub async fn prompt_history(
     state: State<'_, HarnessState>,
     limit: Option<u32>,
 ) -> Result<Vec<String>, String> {
+    prompt_history_for_bound_workspace(&state, limit).await
+}
+
+pub(crate) async fn prompt_history_for_bound_workspace(
+    state: &HarnessState,
+    limit: Option<u32>,
+) -> Result<Vec<String>, String> {
     let tx = state
         .tx
         .lock()
@@ -1987,7 +1994,8 @@ pub async fn prompt_history(
         .clone()
         .ok_or("agent not initialized")?;
     let limit = limit.unwrap_or(100).clamp(1, 500);
-    let payload = serde_json::json!({ "limit": limit });
+    let cwd = state.unique_history_workspace()?;
+    let payload = serde_json::json!({ "limit": limit, "cwd": cwd });
     let params = raw_params(&payload);
     let v: serde_json::Value = call_ext(&tx, "echo.agent/prompt_history", params)
         .await
@@ -2195,7 +2203,7 @@ pub async fn tasks_list(
     list_running_tasks(&tx, &session_id).await
 }
 
-async fn kill_running_task(
+pub(crate) async fn kill_running_task(
     tx: &echo_agent_acp::AcpAgentTx,
     session_id: String,
     task_id: String,
@@ -2212,7 +2220,9 @@ async fn kill_running_task(
                 .map_err(|error| error.to_string())?
         }
         RunningTaskSource::Subagent => {
-            let params = raw_params(&serde_json::json!({ "subagentId": task_id }));
+            let params = raw_params(
+                &serde_json::json!({ "subagentId": task_id, "parentSessionId": session_id }),
+            );
             call_ext(tx, "echo.agent/subagent/cancel", params)
                 .await
                 .map_err(|error| error.to_string())?
@@ -3261,6 +3271,86 @@ mod tests {
         assert_eq!(rows[1].kind.as_deref(), Some("explore"));
     }
 
+    use super::{prompt_history_for_bound_workspace, HarnessState};
+    use crate::ext::raw_params;
+
+    #[tokio::test]
+    async fn phase5_history_requires_unique_binding_before_acp_and_bounds_returned_rows() {
+        let state = HarnessState::default();
+        let (client, mut agent) = echo_agent_acp::acp_channels();
+        *state.tx.lock().unwrap() = Some(client.tx);
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        for ambiguous in [false, true] {
+            if ambiguous {
+                state.remember_bound_session_workspace("a", a.path());
+                state.remember_bound_session_workspace("b", b.path());
+            }
+            let rejected = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                prompt_history_for_bound_workspace(&state, None),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert!(rejected.contains("Invalid params"));
+            assert!(agent.rx.try_recv().is_err());
+        }
+        state.remember_bound_session_workspace("b", a.path());
+        for (limit, effective) in [(Some(0), 1usize), (None, 100), (Some(600), 500)] {
+            let (response, ()) =
+                tokio::join!(prompt_history_for_bound_workspace(&state, limit), async {
+                    let Some(echo_agent_acp::AcpAgentMessage::ExtMethod(args)) =
+                        agent.rx.recv().await
+                    else {
+                        panic!("expected prompt history extension");
+                    };
+                    assert_eq!(args.request.method.as_ref(), "echo.agent/prompt_history");
+                    let params: serde_json::Value =
+                        serde_json::from_str(args.request.params.get()).unwrap();
+                    assert_eq!(params["cwd"], serde_json::json!(a.path()));
+                    assert_eq!(params["limit"], effective);
+                    let rows = (0..501).map(|i| format!("item-{i}")).collect::<Vec<_>>();
+                    args.response_tx
+                        .send(Ok(agent_client_protocol::ExtResponse::new(raw_params(
+                            &serde_json::json!({"prompts":rows}),
+                        ))))
+                        .unwrap();
+                });
+            let rows = response.unwrap();
+            assert_eq!(rows.len(), effective);
+            assert_eq!(rows[0], "item-0");
+            assert_eq!(rows[effective - 1], format!("item-{}", effective - 1));
+        }
+    }
+
+    #[tokio::test]
+    async fn phase5_foreign_subagent_not_found_preserves_desktop_error() {
+        let (client, mut agent) = echo_agent_acp::acp_channels();
+        let request = kill_running_task(
+            &client.tx,
+            "other".into(),
+            "child".into(),
+            RunningTaskSource::Subagent,
+        );
+        let (response, ()) = tokio::join!(request, async {
+            let Some(echo_agent_acp::AcpAgentMessage::ExtMethod(args)) = agent.rx.recv().await
+            else {
+                panic!("expected subagent cancel");
+            };
+            assert_eq!(args.request.method.as_ref(), "echo.agent/subagent/cancel");
+            let params: serde_json::Value =
+                serde_json::from_str(args.request.params.get()).unwrap();
+            assert_eq!(params["parentSessionId"], "other");
+            assert_eq!(params["subagentId"], "child");
+            args.response_tx.send(Ok(agent_client_protocol::ExtResponse::new(raw_params(
+                &serde_json::json!({"result":{"subagentId":"child","cancelled":false,"outcome":{"kind":"not_found"}}})
+            )))).unwrap();
+        });
+        assert_eq!(response.unwrap_err(), "任务已结束或不存在");
+        assert!(agent.rx.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn running_task_kill_uses_the_owning_endpoint_contract() {
         let (client, mut agent) = echo_agent_acp::acp_channels();
@@ -3314,6 +3404,7 @@ mod tests {
         let params: serde_json::Value = serde_json::from_str(arguments.request.params.get())
             .expect("valid subagent cancel params");
         assert_eq!(params["subagentId"], "subagent-1");
+        assert_eq!(params["parentSessionId"], "session-1");
         arguments
             .response_tx
             .send(Ok(agent_client_protocol::ExtResponse::new(

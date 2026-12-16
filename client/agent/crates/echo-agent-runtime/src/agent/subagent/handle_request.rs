@@ -87,7 +87,7 @@ pub(crate) async fn run_shell_child(
         let msg = format!("Unknown subagent type: {}", request.subagent_type);
         return child_run_output(failure_result(&request, &msg), completion_data, None);
     };
-    match gate_subagent_type(&request.subagent_type, &ctx) {
+    match gate_subagent_type(&request.subagent_type, &definition, &ctx) {
         SubagentValidateTypeOutcome::Disabled => {
             let msg = format!(
                 "Subagent '{}' is disabled via [subagents.toggle] in config.toml",
@@ -808,12 +808,12 @@ pub(crate) async fn run_shell_child(
             "effective_model": effective_model_id.0.as_ref(),
             "effective_model_raw": &effective_sampling_config.model,
             "base_url": &effective_sampling_config.base_url,
-            "key_prefix": key_prefix(&effective_sampling_config.api_key),
+            "key_present": has_key(&effective_sampling_config.api_key),
             "auth_type": format!("{:?}", inherited_auth_type),
             "model_has_own_creds": model_has_own_creds,
             "auth_method_id": ctx.auth_method_id.0.as_ref(),
             "parent_model": ctx.model_id.0.as_ref(),
-            "parent_key_prefix": key_prefix(&ctx.sampling_config.api_key),
+            "parent_key_present": has_key(&ctx.sampling_config.api_key),
             "context_window": effective_sampling_config.context_window,
         })),
     );
@@ -1069,7 +1069,26 @@ pub(crate) async fn run_shell_child(
         skills_inherited_count,
     });
     let subagent_session_default_agent_profile = Some(definition.name.clone());
-    let subagent_model_id = effective_sampling_config.model.clone();
+    // A runtime pin can use a routing alias. Keep the persisted id unchanged,
+    // but resolve per-model limits through the verified catalog binding.
+    let policy_catalog_id = effective_sampling_config
+        .model_identity
+        .as_ref()
+        .and_then(|id| {
+            id.catalog_id_for(
+                &effective_sampling_config.model,
+                &effective_sampling_config.base_url,
+            )
+        });
+    let subagent_model_id = policy_catalog_id
+        .unwrap_or(&effective_model_id.0)
+        .to_owned();
+    let (model_retries, idle_timeout) =
+        if policy_catalog_id.is_some() || ctx.available_models.contains_key(&subagent_model_id) {
+            ctx.models_manager.inference_budget(&subagent_model_id)
+        } else {
+            (None, ctx.inference_idle_timeout_secs)
+        };
     let _ = persistence
         .tx
         .send(crate::session::persistence::PersistenceMsg::CurrentModel {
@@ -1185,8 +1204,8 @@ pub(crate) async fn run_shell_child(
             ),
         false,
         None,
-        ctx.inference_idle_timeout_secs,
-        None,
+        idle_timeout,
+        model_retries,
         ctx.resolve_subagent_rate_limit_max_attempts(&subagent_model_id),
         ctx.web_search_sampling_config.clone(),
         ctx.web_fetch_config.clone(),

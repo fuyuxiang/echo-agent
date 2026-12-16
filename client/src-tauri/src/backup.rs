@@ -17,6 +17,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
+const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_UI_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_UI_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024;
@@ -379,6 +380,16 @@ fn export(
     export_with_artifacts(home, app_data, destination, ui_state, &[])
 }
 
+fn validate_export_size(manifest_bytes: u64, archive_bytes: u64) -> Result<(), String> {
+    if manifest_bytes > MAX_MANIFEST_BYTES {
+        return Err("备份清单过大".into());
+    }
+    if archive_bytes > MAX_TOTAL {
+        return Err("备份文件过大".into());
+    }
+    Ok(())
+}
+
 fn export_with_artifacts(
     home: &Path,
     app_data: &Path,
@@ -583,9 +594,18 @@ fn export_with_artifacts(
     validate(&manifest)?;
     zip.start_file("manifest.json", options)
         .map_err(|e| e.to_string())?;
-    zip.write_all(&serde_json::to_vec(&manifest).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
+    validate_export_size(body.len() as u64, 0)?;
+    zip.write_all(&body).map_err(|e| e.to_string())?;
     zip.finish().map_err(|e| e.to_string())?;
+    validate_export_size(
+        body.len() as u64,
+        temporary
+            .as_file()
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .len(),
+    )?;
     temporary.as_file().sync_all().map_err(|e| e.to_string())?;
     crate::paths::replace_file_atomically(temporary.path(), destination)?;
     Ok(())
@@ -771,10 +791,10 @@ fn unpack(archive: &Path, staging: &Path) -> Result<Manifest, String> {
     let mut raw = Vec::new();
     zip.by_name("manifest.json")
         .map_err(|e| e.to_string())?
-        .take(16 * 1024 * 1024 + 1)
+        .take(MAX_MANIFEST_BYTES + 1)
         .read_to_end(&mut raw)
         .map_err(|e| e.to_string())?;
-    if raw.len() > 16 * 1024 * 1024 {
+    if raw.len() as u64 > MAX_MANIFEST_BYTES {
         return Err("备份清单过大".into());
     }
     let manifest: Manifest =
@@ -905,7 +925,7 @@ fn rollback(home: &Path, app_data: &Path) -> Result<(), String> {
     }
     fs::remove_file(journal_path).map_err(|e| e.to_string())
 }
-fn rebase_value(value: &mut serde_json::Value, manifest: &Manifest, home: &Path, app_data: &Path) {
+fn rebase_path(value: &mut serde_json::Value, manifest: &Manifest, home: &Path, app_data: &Path) {
     match value {
         serde_json::Value::String(text) => {
             if let Some(entry) = manifest
@@ -940,12 +960,83 @@ fn rebase_value(value: &mut serde_json::Value, manifest: &Manifest, home: &Path,
         }
         serde_json::Value::Array(items) => {
             for item in items {
+                rebase_path(item, manifest, home, app_data);
+            }
+        }
+        serde_json::Value::Object(_) => rebase_value(value, manifest, home, app_data),
+        _ => {}
+    }
+}
+
+// Message text, prompts and arbitrary strings can literally quote a path.
+// Only structured path fields have filesystem semantics.
+fn rebase_value(value: &mut serde_json::Value, manifest: &Manifest, home: &Path, app_data: &Path) {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
                 rebase_value(item, manifest, home, app_data);
             }
         }
         serde_json::Value::Object(items) => {
-            for item in items.values_mut() {
-                rebase_value(item, manifest, home, app_data);
+            for (key, item) in items {
+                match key.as_str() {
+                    "path"
+                    | "cwd"
+                    | "cwds"
+                    | "workspacePath"
+                    | "workspace_path"
+                    | "filePath"
+                    | "file_path"
+                    | "attachments"
+                    | "attachmentPaths"
+                    | "attachment_paths"
+                    | "sourceAttachmentPaths"
+                    | "source_attachment_paths"
+                    | "outputPath"
+                    | "output_path"
+                    | "newPath"
+                    | "new_path"
+                    | "sourcePath"
+                    | "source_path"
+                    | "defaultWorkspace" => rebase_path(item, manifest, home, app_data),
+                    "sessionWorkspaces" | "session_workspaces" => {
+                        if let Some(paths) = item.as_object_mut() {
+                            for path in paths.values_mut() {
+                                rebase_path(path, manifest, home, app_data);
+                            }
+                        }
+                    }
+                    "rawInput" | "raw_input" => {
+                        if let Some(inputs) = item.as_object_mut() {
+                            for (name, path) in inputs {
+                                if matches!(
+                                    name.as_str(),
+                                    "path"
+                                        | "file"
+                                        | "file_path"
+                                        | "filepath"
+                                        | "target"
+                                        | "filename"
+                                        | "destination"
+                                        | "dest"
+                                        | "to"
+                                        | "output"
+                                        | "output_path"
+                                        | "outputPath"
+                                        | "new_path"
+                                        | "newPath"
+                                        | "source"
+                                        | "source_path"
+                                        | "sourcePath"
+                                        | "from"
+                                ) {
+                                    rebase_path(path, manifest, home, app_data);
+                                }
+                            }
+                        }
+                    }
+                    _ => rebase_value(item, manifest, home, app_data),
+                }
             }
         }
         _ => {}
@@ -1008,7 +1099,7 @@ fn rebase_session_directories(
             continue;
         }
         let mut value = serde_json::Value::String(old_cwd.clone());
-        rebase_value(&mut value, manifest, home, app_data);
+        rebase_path(&mut value, manifest, home, app_data);
         let new_cwd = value.as_str().ok_or("会话工作区无效")?.to_string();
         workflow_directories.insert(workflow_backup_key(&old_cwd), workflow_backup_key(&new_cwd));
         // A reinstall can restore into exactly the original data-home path.
@@ -1031,7 +1122,7 @@ fn rebase_session_directories(
             return Err("备份中的流程工作区与索引不一致".into());
         }
         let mut value = serde_json::Value::String(workspace);
-        rebase_value(&mut value, manifest, home, app_data);
+        rebase_path(&mut value, manifest, home, app_data);
         if shared_default {
             if let Some(default) = echo_agent_core::prompt::skills::default_workflow_workspace() {
                 value = serde_json::Value::String(default.to_string_lossy().into_owned());
@@ -1052,7 +1143,7 @@ fn rebase_session_directories(
                 if let Some(versions) = workflow["versions"].as_array_mut() {
                     for version in versions {
                         if let Some(cwd) = version.pointer_mut("/source/cwd") {
-                            rebase_value(cwd, manifest, home, app_data);
+                            rebase_path(cwd, manifest, home, app_data);
                         }
                     }
                 }
@@ -1172,7 +1263,7 @@ fn rebase_document_workspaces(
             document_store::validate(&version.document)?;
         }
         let mut path = serde_json::Value::String(record.path);
-        rebase_value(&mut path, manifest, home, app_data);
+        rebase_path(&mut path, manifest, home, app_data);
         record.path = path.as_str().ok_or("编辑稿工作区路径无效")?.to_string();
         record.id = document_store::identity(&record.session_id, Path::new(&record.path));
         if !targets.insert(record.id.clone()) {
@@ -1388,6 +1479,15 @@ fn prepare_file(
         Err(_) => return Ok(()),
     };
     rebase_value(&mut value, manifest, home, app_data);
+    if let Some(id) = name
+        .strip_prefix("meetings/")
+        .and_then(|s| s.strip_suffix("/manifest.json"))
+    {
+        if uuid::Uuid::parse_str(id).is_ok() && value["id"].as_str() == Some(id) {
+            value["audioPath"] =
+                serde_json::json!(home.join("meetings").join(id).join("recording.wav"));
+        }
+    }
     if name == "echoagent-automations.json" {
         if let Some(items) = value.get_mut("automations").and_then(|v| v.as_array_mut()) {
             for item in items {
@@ -1465,7 +1565,7 @@ fn prepare_group_database(
         };
         for (group, session, cwd) in entries {
             let mut value = serde_json::Value::String(cwd);
-            rebase_value(&mut value, manifest, home, app_data);
+            rebase_path(&mut value, manifest, home, app_data);
             transaction
                 .execute(
                     "UPDATE group_deletions SET cwd=?1 WHERE group_id=?2 AND session_id=?3",
@@ -1676,7 +1776,18 @@ fn apply_pending_at(home: &Path, app_data: &Path) -> Result<(), String> {
                 if key == "echoagent.task-artifacts.v1" {
                     relink_artifact_catalog(&mut value, &portable_sources, home);
                 }
-                rebase_value(&mut value, &manifest, home, app_data);
+                if key == "echoagent.draft-attachments.v1" {
+                    if let Some(paths) = value
+                        .get_mut("data")
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        for path in paths.values_mut() {
+                            rebase_path(path, &manifest, home, app_data);
+                        }
+                    }
+                } else {
+                    rebase_value(&mut value, &manifest, home, app_data);
+                }
                 *raw = serde_json::to_string(&value).map_err(|e| e.to_string())?;
             }
         }
@@ -2989,6 +3100,101 @@ mod recovery_tests {
         assert_eq!(fact["external_claimed"], true);
         assert_eq!(fact["completion"]["push"], false);
         apply_pending_at(target.path(), target.path()).unwrap();
+    }
+
+    #[test]
+    fn export_limits_match_manifest_and_archive_readers() {
+        assert!(validate_export_size(MAX_MANIFEST_BYTES, MAX_TOTAL).is_ok());
+        assert!(validate_export_size(MAX_MANIFEST_BYTES + 1, MAX_TOTAL - 1).is_err());
+        assert!(validate_export_size(MAX_MANIFEST_BYTES - 1, MAX_TOTAL + 1).is_err());
+    }
+
+    #[test]
+    fn restore_rebases_paths_without_editing_prompts_messages_and_drafts() {
+        let manifest = Manifest {
+            version: 1,
+            created_at: String::new(),
+            files: vec![],
+            ui_state: BTreeMap::new(),
+            home: "/old".into(),
+            app_data: "/old/app".into(),
+            portable_artifacts: BTreeMap::from([(
+                "/old/report".into(),
+                "restored-artifacts/report".into(),
+            )]),
+        };
+        let mut value = serde_json::json!({
+            "automations": [{"prompt":"/old/请原样保留", "cwds":["/old/task"]}],
+            "messages":[{"text":"/old/report", "attachments":["/old/app/a"]}],
+            "drafts": ["保留", "/old/report"],
+            "session_workspaces": {"one":"/old/task"}
+        });
+        rebase_value(
+            &mut value,
+            &manifest,
+            Path::new("/new"),
+            Path::new("/new/app"),
+        );
+        assert_eq!(value["automations"][0]["prompt"], "/old/请原样保留");
+        assert_eq!(value["messages"][0]["text"], "/old/report");
+        assert_eq!(value["drafts"][1], "/old/report");
+        assert_eq!(value["messages"][0]["attachments"][0], "/new/app/a");
+        assert_eq!(value["automations"][0]["cwds"][0], "/new/task");
+        assert_eq!(value["session_workspaces"]["one"], "/new/task");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("manifest.json");
+        let id = uuid::Uuid::new_v4().to_string();
+        let old = format!("/old/meetings/{id}/recording.wav");
+        let record = serde_json::json!({"id":id,"audioPath":old,"transcript":old});
+        fs::write(&file, record.to_string()).unwrap();
+        prepare_file(
+            &file,
+            &format!("meetings/{id}/manifest.json"),
+            &manifest,
+            dir.path(),
+            Path::new("/new/app"),
+            None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let restored: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(
+            restored["audioPath"],
+            serde_json::json!(dir.path().join("meetings").join(id).join("recording.wav"))
+        );
+        assert_eq!(restored["transcript"], old);
+    }
+
+    #[test]
+    fn recording_restore_uses_the_new_copy_even_if_the_origin_changes_or_disappears() {
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::now_v7().to_string();
+        let relative = Path::new("meetings").join(&id);
+        let old = source.path().join(&relative);
+        fs::create_dir_all(&old).unwrap();
+        let audio = old.join("recording.wav");
+        fs::write(&audio, b"archived recording").unwrap();
+        let record = serde_json::json!({"id":id, "audioPath":audio, "transcript":audio});
+        fs::write(old.join("manifest.json"), record.to_string()).unwrap();
+        export(
+            source.path(),
+            source.path(),
+            &target.path().join("restore-pending.zip"),
+            BTreeMap::new(),
+        )
+        .unwrap();
+        fs::write(&audio, b"different recording").unwrap();
+        apply_pending_at(target.path(), target.path()).unwrap();
+        let new = target.path().join(relative);
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(new.join("manifest.json")).unwrap()).unwrap();
+        let restored = Path::new(record["audioPath"].as_str().unwrap());
+        assert_eq!(restored, new.join("recording.wav"));
+        assert_eq!(record["transcript"], serde_json::json!(audio));
+        assert_eq!(fs::read(restored).unwrap(), b"archived recording");
+        drop(source);
+        assert_eq!(fs::read(restored).unwrap(), b"archived recording");
     }
 
     #[test]

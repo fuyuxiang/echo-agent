@@ -96,6 +96,22 @@ where
     if !is_auth_tool_error(err) {
         return result;
     }
+    // Retrying this closure would submit a new job. Only the original
+    // POST's explicit rejection proves that there is no accepted job.
+    use echo_agent_tools::implementations::echo_agent_build::video_gen::{
+        IMAGE_TO_VIDEO_TOOL_NAME, REFERENCE_TO_VIDEO_TOOL_NAME,
+    };
+    if matches!(
+        tool_name,
+        IMAGE_TO_VIDEO_TOOL_NAME | REFERENCE_TO_VIDEO_TOOL_NAME
+    ) && !err
+        .details
+        .as_ref()
+        .and_then(|details| details.get("videoStartRejected"))
+        .is_some_and(|rejected| rejected == true)
+    {
+        return result;
+    }
     let Some(am) = auth_manager else {
         return result;
     };
@@ -280,10 +296,27 @@ impl SessionActor {
         (fresh, provider)
     }
     /// The single writer of a provider mint/rotation into chat-state credentials.
-    async fn set_chat_api_key(&self, new_key: String) {
+    async fn set_chat_api_key(
+        &self,
+        model_id: &str,
+        provider: &crate::auth::AuthProviderRef,
+        expected: Option<&str>,
+        new_key: Option<String>,
+    ) -> bool {
         let mut creds = self.chat_state_handle.get_credentials().await;
-        creds.api_key = Some(new_key);
+        if creds.api_key.as_deref() != expected
+            || !self
+                .chat_state_handle
+                .get_sampling_config()
+                .await
+                .is_some_and(|cfg| cfg.model == model_id)
+            || self.model_auth_provider(model_id).as_ref() != Some(provider)
+        {
+            return false;
+        }
+        creds.api_key = new_key;
         self.chat_state_handle.update_credentials(creds);
+        true
     }
     /// Pre-turn arm for a provider-backed model: mint on a cold cache,
     /// re-mint near expiry, and adopt a rotation chat-state missed. No-op
@@ -302,10 +335,13 @@ impl SessionActor {
                     cold = current_key.is_none(),
                     "auth provider token rotated pre-turn"
                 );
-                self.set_chat_api_key(new_key).await;
+                self.set_chat_api_key(model_id, provider, current_key, Some(new_key))
+                    .await;
             }
             crate::auth::ProviderRefreshOutcome::Unchanged => {}
             crate::auth::ProviderRefreshOutcome::MintFailed => {
+                self.set_chat_api_key(model_id, provider, current_key, None)
+                    .await;
                 tracing::warn!(
                     session_id = %self.session_info.id.0,
                     provider = %provider.name,
@@ -322,7 +358,10 @@ impl SessionActor {
                     })),
                 );
             }
-            crate::auth::ProviderRefreshOutcome::Unusable => {}
+            crate::auth::ProviderRefreshOutcome::Unusable => {
+                self.set_chat_api_key(model_id, provider, current_key, None)
+                    .await;
+            }
         }
     }
     /// 401 arm for a provider-backed model: re-run the helper once and
@@ -330,13 +369,19 @@ impl SessionActor {
     /// went out unauthenticated, so mint instead. Returns `false` when the
     /// fresh-mint guard blocked the re-run or the helper failed; the 401
     /// then surfaces as a terminal error.
-    async fn try_provider_401_recovery(&self, provider: &crate::auth::AuthProviderRef) -> bool {
+    async fn try_provider_401_recovery(
+        &self,
+        model_id: &str,
+        provider: &crate::auth::AuthProviderRef,
+    ) -> bool {
         let rejected_key = self.chat_state_handle.get_credentials().await.api_key;
         let recovered = match rejected_key {
             Some(ref rejected_key) => provider.recover_rejected_token(rejected_key).await,
             None => provider.ensure_fresh_token(None).await.rotated(),
         };
         let Some(new_key) = recovered else {
+            self.set_chat_api_key(model_id, provider, rejected_key.as_deref(), None)
+                .await;
             tracing::warn!(
                 session_id = %self.session_info.id.0,
                 provider = %provider.name,
@@ -359,8 +404,8 @@ impl SessionActor {
             Some(self.session_info.id.0.as_ref()),
             None,
         );
-        self.set_chat_api_key(new_key).await;
-        true
+        self.set_chat_api_key(model_id, provider, rejected_key.as_deref(), Some(new_key))
+            .await
     }
     /// Gate inputs for `model_id` routed to `base_url`. See
     /// [`crate::agent::auth_method::session_token_auth_gate`] for the rationale
@@ -523,6 +568,13 @@ impl SessionActor {
             &cfg.api_backend,
             &cfg.base_url,
         );
+        let (max_retries, idle_timeout_secs) = cfg
+            .model_identity
+            .as_ref()
+            .and_then(|id| id.catalog_id_for(&cfg.model, &cfg.base_url))
+            .map(|id| self.models_manager.inference_budget(id))
+            .map(|(retries, idle)| (echo_agent_sampler::resolve_max_retries(retries), Some(idle)))
+            .unwrap_or((self.max_retries, None));
         SamplingConfig {
             api_key,
             base_url: cfg.base_url,
@@ -541,10 +593,10 @@ impl SessionActor {
             client_version: creds.client_version,
             reasoning_effort: cfg.reasoning_effort,
             force_http1: false,
-            max_retries: Some(self.max_retries),
+            max_retries: Some(max_retries),
             stream_tool_calls: cfg.stream_tool_calls.unwrap_or(false),
             supports_tool_calls: cfg.supports_tool_calls,
-            idle_timeout_secs: None,
+            idle_timeout_secs,
             client_identifier: self.client_identifier.clone(),
             deployment_id: crate::managed_config::resolve_deployment_id(
                 crate::managed_config::resolve_deployment_key().as_deref(),
@@ -611,9 +663,19 @@ impl SessionActor {
                 Result<String, echo_agent_workspace::permission::ClassifierFailure>,
             >,
         )>();
-        let session = Arc::clone(self);
+        // The manager holds the sender, so an idle receiver must not keep
+        // the session (and hence the manager itself) alive.
+        let owner = Arc::downgrade(self);
         tokio::task::spawn_local(async move {
             while let Some((messages, respond_to)) = rx.recv().await {
+                if respond_to.is_closed() {
+                    continue;
+                }
+                let Some(session) = owner.upgrade() else {
+                    // Dropping the response and receiver uses the existing
+                    // unavailable-classifier path for any surviving caller.
+                    break;
+                };
                 let result = async {
                     let (sampling_client, model, context_window) = match &aux_classifier_sampler {
                         Some((client, model, context_window)) => {
@@ -782,6 +844,14 @@ impl SessionActor {
         Ok(sampling_client)
     }
 
+    /// Only legacy sessions without a catalog binding use their original idle timeout.
+    pub(super) fn sampling_idle_timeout(&self, config: &SamplingConfig) -> Duration {
+        config
+            .idle_timeout_secs
+            .map(Duration::from_secs)
+            .unwrap_or(self.inference_idle_timeout)
+    }
+
     /// Refresh auth and push a fresh `SamplerConfig` before each turn.
     pub(crate) async fn prepare_sampler_for_turn(&self) {
         self.refresh_token_if_expired().await;
@@ -798,7 +868,8 @@ impl SessionActor {
         {
             sampler_config.doom_loop_recovery = None;
         }
-        sampler_config.idle_timeout_secs = Some(self.inference_idle_timeout.as_secs());
+        sampler_config.idle_timeout_secs =
+            Some(self.sampling_idle_timeout(&sampler_config).as_secs());
         self.sampler_handle.update_config(sampler_config);
     }
     /// Fold an auth remedy into a turn failure: its advice becomes the tail of
@@ -867,7 +938,7 @@ impl SessionActor {
                 "status_code": status_code,
                 "reauthable": reauthable,
                 "auth_mode": auth.as_ref().map(|a| format!("{:?}", a.auth_mode)),
-                "key_prefix": auth.as_ref().map(|a| echo_agent_auth::bearer_suffix(&a.key).to_owned()),
+                "key_present": auth.as_ref().is_some_and(|a| !a.key.is_empty()),
                 "expires_at": auth
                     .as_ref()
                     .and_then(|a| a.expires_at.map(|e| e.to_rfc3339())),
@@ -1081,7 +1152,9 @@ impl SessionActor {
             );
         }
         if let Some(ref provider) = auth_provider
-            && self.try_provider_401_recovery(provider).await
+            && self
+                .try_provider_401_recovery(&failed_model_id, provider)
+                .await
         {
             self.prepare_sampler_for_turn().await;
             return Ok(SamplerFailureRecovery::RefreshAuthAndResubmit {
@@ -1225,6 +1298,9 @@ impl SessionActor {
         budget: &mut RateLimitWaitBudget,
         delivery: TextDelivery,
     ) -> Result<SamplerTurnOutcome, acp::Error> {
+        if self.chat_state_handle.is_closed() {
+            return Err(acp::Error::internal_error().data("会话状态服务已关闭"));
+        }
         let buffer_memory_lookup = delivery == TextDelivery::Memory;
         self.prepare_sampler_for_turn().await;
         if let Err(error) = self.bound_request(&mut request).await {

@@ -199,7 +199,6 @@ pub(crate) async fn oidc_token_exchange(auth: &EchoAgentAuth) -> OidcRefreshResu
                     Some(serde_json::json!({
                         "error_code": error_code,
                         "client_id": client_id,
-                        "tried_rt_prefix": auth.refresh_token.as_deref().map(echo_agent_auth::bearer_suffix),
                         "error_description": serde_json::from_str::<serde_json::Value>(body)
                             .ok()
                             .and_then(|v| v.get("error_description").cloned()),
@@ -278,7 +277,7 @@ pub(crate) async fn oidc_token_exchange(auth: &EchoAgentAuth) -> OidcRefreshResu
     }
     tracing::debug!(
         idp_rotated,
-        key_prefix = echo_agent_auth::bearer_suffix(&new_auth.key),
+        key_present = !new_auth.key.is_empty(),
         "oidc try_refresh_pure token obtained"
     );
     let (mono_ms, wall_ms, suspended_ms, suspected_suspend) = timing();

@@ -1790,6 +1790,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Copy)]
 enum CallToolBehavior {
+    Http404ThenOk,
     ErrorThenOk { code: i32 },
     AlwaysError { code: i32 },
     HangThenOk { hang_ms: u64 },
@@ -1802,6 +1803,7 @@ struct FakeMcpHandles {
     inits: Arc<AtomicUsize>,
     calls: Arc<AtomicUsize>,
     init_version: Arc<parking_lot::Mutex<Option<String>>>,
+    init_auth: Arc<parking_lot::Mutex<Vec<String>>>,
     init_user_agents: Arc<parking_lot::Mutex<Vec<String>>>,
 }
 
@@ -1844,8 +1846,14 @@ async fn fake_handle_post(
         })
     };
     match req["method"].as_str() {
+        Some("server/discover") => axum::Json(err(-32601, "legacy server".into())).into_response(),
         Some("initialize") => {
             state.handles.inits.fetch_add(1, Ordering::Relaxed);
+            state
+                .handles
+                .init_auth
+                .lock()
+                .extend(header_values(&headers, axum::http::header::AUTHORIZATION));
             *state.handles.init_version.lock() =
                 req["params"]["protocolVersion"].as_str().map(str::to_owned);
             state
@@ -1873,6 +1881,13 @@ async fn fake_handle_post(
         Some("tools/call") => {
             let n = state.handles.calls.fetch_add(1, Ordering::Relaxed);
             match state.behavior {
+                CallToolBehavior::Http404ThenOk => {
+                    if n == 0 {
+                        axum::http::StatusCode::NOT_FOUND.into_response()
+                    } else {
+                        axum::Json(ok()).into_response()
+                    }
+                }
                 CallToolBehavior::ErrorThenOk { code } => {
                     if n == 0 {
                         axum::Json(err(code, "session expired".to_string())).into_response()
@@ -1937,6 +1952,7 @@ async fn spawn_fake_mcp(behavior: CallToolBehavior) -> (String, FakeMcpHandles) 
         inits: Arc::new(AtomicUsize::new(0)),
         calls: Arc::new(AtomicUsize::new(0)),
         init_version: Arc::new(parking_lot::Mutex::new(None)),
+        init_auth: Default::default(),
         init_user_agents: Arc::new(parking_lot::Mutex::new(Vec::new())),
     };
     let app = axum::Router::new()
@@ -2106,6 +2122,27 @@ async fn desktop_coding_call_without_replay(
         "Coding must not reconnect/reinitialize and replay the ambiguous request"
     );
 }
+#[tokio::test]
+async fn desktop_coding_mcp_no_replay_after_http_404() {
+    // Installing the desktop guard is process-wide. Keep CLI test defaults intact.
+    const CHILD: &str = "ECHO_MCP_TEST_EMBEDDED";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("desktop_coding_mcp_no_replay_after_http_404")
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+    install_tool_dispatch_guard(|_, _| Ok(()));
+    desktop_coding_call_without_replay(CallToolBehavior::Http404ThenOk, 5, false).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn desktop_coding_mcp_no_replay_after_real_rpc_server_error() {
     desktop_coding_call_without_replay(CallToolBehavior::ErrorThenOk { code: -32603 }, 5, true)
@@ -3038,7 +3075,7 @@ async fn ensure_initialized_parked_caller_retries_after_notify() {
         None,
     ));
 
-    *client.state.lock().await = ClientState::Initializing;
+    *client.state.lock().await = ClientState::Initializing(Default::default());
 
     let parker_client = Arc::clone(&client);
     let parker = tokio::spawn(async move { parker_client.ensure_initialized().await });
@@ -3082,7 +3119,7 @@ async fn ensure_initialized_inflight_wait_times_out_when_holder_silent() {
     };
     let client = McpClient::new_http("test-server".to_string(), config, Some(&overrides), None);
 
-    *client.state.lock().await = ClientState::Initializing;
+    *client.state.lock().await = ClientState::Initializing(Default::default());
 
     let err = client.ensure_initialized().await.unwrap_err();
     let msg = err.to_string();
@@ -3098,8 +3135,11 @@ async fn ensure_initialized_inflight_wait_times_out_when_holder_silent() {
 
 #[tokio::test]
 async fn ensure_initialized_drop_guard_restores_state_after_holder_aborted() {
+    // Keep the connection open without responding. A non-routable external
+    // address can fail immediately, before the holder is observable.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = HttpConfig {
-        url: "http://192.0.2.1:1/unreachable".to_string(),
+        url: format!("http://{}/mcp", listener.local_addr().unwrap()),
         headers: vec![],
     };
     let overrides = McpClientTimeoutOverrides {
@@ -3118,7 +3158,7 @@ async fn ensure_initialized_drop_guard_restores_state_after_holder_aborted() {
 
     let started = std::time::Instant::now();
     loop {
-        if matches!(&*client.state.lock().await, ClientState::Initializing) {
+        if matches!(&*client.state.lock().await, ClientState::Initializing(_)) {
             break;
         }
         assert!(
@@ -3274,7 +3314,7 @@ fn state_label(s: &ClientState) -> &'static str {
     match s {
         ClientState::Empty => "Empty",
         ClientState::Pending(_) => "Pending",
-        ClientState::Initializing => "Initializing",
+        ClientState::Initializing(_) => "Initializing",
         ClientState::Ready { .. } => "Ready",
     }
 }
@@ -3305,7 +3345,7 @@ async fn is_healthy_pending_returns_false() {
 #[tokio::test]
 async fn is_healthy_initializing_returns_false() {
     let client = McpClient::stub("initializing");
-    *client.state.lock().await = ClientState::Initializing;
+    *client.state.lock().await = ClientState::Initializing(Default::default());
     assert!(!client.is_healthy().await);
     assert_eq!(client.state_kind().await, ClientStateKind::Initializing);
 }
@@ -3871,4 +3911,129 @@ async fn spawn_into_a_closed_scope_fails_fast() {
         result.is_err(),
         "spawning into a closed scope must fail fast, not start a doomed server"
     );
+}
+
+#[tokio::test]
+async fn cancelled_stdio_attempt_releases_waiters_even_under_contention() {
+    for contended in [false, true] {
+        let client = McpClient::stub("cancelled");
+        let attempt = InitAttempt::default();
+        *client.state.lock().await = ClientState::Initializing(attempt.clone());
+        let owner = InitGuard {
+            state: &client.state,
+            init_done: &client.init_done,
+            attempt,
+            armed: true,
+            restore: None,
+        };
+        let held = if contended {
+            Some(client.state.lock().await)
+        } else {
+            None
+        };
+        drop(owner);
+        drop(held);
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(200),
+                client.ensure_initialized()
+            )
+            .await
+            .unwrap()
+            .is_err()
+        );
+        assert!(matches!(*client.state.lock().await, ClientState::Empty));
+    }
+}
+
+#[tokio::test]
+async fn phase5_mcp_disk_rotation_reconnects_once_with_the_new_snapshot() {
+    use crate::credentials::{McpCredentialStore, McpCredentialStoreAdapter};
+    use rmcp::transport::auth::{AuthorizationManager, AuthorizationMetadata, StoredCredentials};
+    const CHILD: &str = "ECHO_MCP_ROTATION_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".mcp-fixture"), b"isolated").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("NO_PROXY", "127.0.0.1")
+            .env("ECHO_AGENT_HOME", dir.path())
+            .env(CHILD, dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(dir.path().join("completed").exists());
+        return;
+    }
+    let root = PathBuf::from(std::env::var_os(CHILD).unwrap());
+    assert_eq!(echo_agent_config::user_echo_agent_home().unwrap(), root);
+    assert_eq!(
+        std::fs::read(root.join(".mcp-fixture")).unwrap(),
+        b"isolated"
+    );
+    let (url, handles) = spawn_fake_mcp(CallToolBehavior::Structured {
+        is_error: false,
+        with_text: true,
+    })
+    .await;
+    let endpoint = url::Url::parse(&url).unwrap();
+    let publish = |value: &str| {
+        let token = serde_json::from_value(serde_json::json!({
+            "access_token":value,"token_type":"Bearer"
+        }))
+        .unwrap();
+        McpCredentialStore::default()
+            .insert_and_save(
+                "fake",
+                &endpoint,
+                StoredCredentials::new("fixture".into(), Some(token), vec![], None),
+            )
+            .unwrap();
+    };
+    publish("synthetic-first");
+    let mut manager = AuthorizationManager::new(url.as_str()).await.unwrap();
+    let mut metadata = AuthorizationMetadata::default();
+    metadata.authorization_endpoint = format!("{url}/authorize");
+    metadata.token_endpoint = format!("{url}/token");
+    manager.set_metadata(metadata);
+    manager.set_credential_store(McpCredentialStoreAdapter::new(
+        "fake".into(),
+        endpoint.clone(),
+    ));
+    assert!(manager.initialize_from_store().await.unwrap());
+    assert_eq!(manager.get_access_token().await.unwrap(), "synthetic-first");
+    let client = McpClient::new_http_auth(
+        "fake".into(),
+        HttpConfig {
+            url,
+            headers: vec![],
+        },
+        Arc::new(tokio::sync::Mutex::new(manager)),
+        None,
+        None,
+        None,
+    );
+    client.ensure_initialized().await.unwrap();
+    assert!(!client.try_reauth_from_disk().await);
+    publish("synthetic-second");
+    assert!(client.try_reauth_from_disk().await);
+    let reply = client
+        .call_tool("echo", serde_json::json!({}))
+        .await
+        .unwrap();
+    assert_ne!(reply.is_error, Some(true));
+    assert!(!client.try_reauth_from_disk().await);
+    assert_eq!(handles.inits.load(Ordering::Relaxed), 2);
+    assert_eq!(handles.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        *handles.init_auth.lock(),
+        ["Bearer synthetic-first", "Bearer synthetic-second"]
+    );
+    std::fs::write(root.join("completed"), b"ok").unwrap();
 }

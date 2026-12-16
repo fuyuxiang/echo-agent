@@ -114,8 +114,8 @@ impl Reminder for SkillDiscoveryReminder {
         // 1. Activate `paths:`-gated skills matching any file the tool touched
         //    (includes multi-file `apply_patch` edits).
         let activation_paths = Self::extract_activation_paths(tool_output);
+        let path_refs: Vec<&Path> = activation_paths.iter().map(PathBuf::as_path).collect();
         if !activation_paths.is_empty() {
-            let path_refs: Vec<&Path> = activation_paths.iter().map(PathBuf::as_path).collect();
             let mut res = resources.lock().await;
             if let Some(tracker) = res.get_mut::<SkillManager>() {
                 tracker.activate_conditional_skills_for_paths(&path_refs);
@@ -151,6 +151,7 @@ impl Reminder for SkillDiscoveryReminder {
                 let mut res = resources.lock().await;
                 if let Some(tracker) = res.get_mut::<SkillManager>() {
                     tracker.add_discovered(skills);
+                    tracker.activate_conditional_skills_for_paths(&path_refs);
                 }
             }
             return vec![];
@@ -211,6 +212,7 @@ impl Reminder for SkillDiscoveryReminder {
 
             // Add discovered skills (dedup by canonical path, sets pending flag).
             tracker.add_discovered(discovered);
+            tracker.activate_conditional_skills_for_paths(&path_refs);
         }
 
         // Return empty -- announcement delivery is handled by the session
@@ -231,6 +233,41 @@ mod tests {
             old_text: None,
             new_text: String::new(),
             move_to: move_to.map(PathBuf::from),
+        }
+    }
+
+    #[tokio::test]
+    async fn first_matching_directory_activates_newly_discovered_skill_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = dunce::canonicalize(tmp.path()).unwrap();
+        let skill = cwd.join("src/.echo-agent/skills/gated");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: gated\ndescription: gated\npaths: ['src/**']\n---\n",
+        )
+        .unwrap();
+        let target = cwd.join("src/module");
+        std::fs::create_dir_all(&target).unwrap();
+        let mut manager = SkillManager::new();
+        manager.seed(Some(cwd), None, vec![], None, None, None);
+        let mut resources = crate::types::resources::Resources::new();
+        resources.insert(manager);
+        let resources = resources.into_shared();
+        let output = ToolOutput::ListDir(ListDirOutput::Content(
+            crate::types::output::ListDirContent {
+                content: String::new(),
+                absolute_root_path: target,
+            },
+        ));
+        for expected in [true, false] {
+            SkillDiscoveryReminder
+                .collect_reminders(resources.clone(), &output)
+                .await;
+            let mut res = resources.lock().await;
+            let tracker = res.get_mut::<SkillManager>().unwrap();
+            assert_eq!(tracker.take_pending().is_some(), expected);
+            assert_eq!(tracker.slash_skills().len(), 1);
         }
     }
 

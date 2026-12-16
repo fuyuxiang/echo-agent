@@ -28,7 +28,6 @@ use tokio_util::sync::CancellationToken;
 
 const INDEX_VERSION: u32 = 1;
 const INDEX_DIR: &str = "personal-knowledge";
-const INDEX_DOCUMENTS_DIR: &str = "documents";
 const INDEX_DATABASE: &str = "index.sqlite";
 const INDEX_MANIFEST: &str = "manifest.json";
 const MAX_LOCAL_FILE_BYTES: u64 = 5 * 1024 * 1024;
@@ -81,6 +80,11 @@ struct IndexManifest {
     generation: String,
     #[serde(default)]
     index_fingerprint: String,
+    // Includes skipped, empty and oversized inputs, even when there are no chunks.
+    #[serde(default)]
+    scan_fingerprint: String,
+    #[serde(default)]
+    retry_files: Vec<String>,
     #[serde(default)]
     warnings: Vec<String>,
     last_updated_at: Option<u64>,
@@ -95,8 +99,8 @@ struct ManifestEntry {
     title: String,
     source_id: String,
     source_label: String,
-    modified_millis: u64,
-    size: u64,
+    #[serde(default)]
+    revision: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -155,6 +159,18 @@ struct SyncResult {
     chunk_count: usize,
     pending_embedding_count: usize,
     vec_available: bool,
+    staging: Option<StagedIndex>,
+}
+
+#[derive(Debug)]
+struct StagedIndex(PathBuf);
+
+impl Drop for StagedIndex {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -213,22 +229,11 @@ fn index_root() -> PathBuf {
 
 fn target_fingerprint() -> String {
     format!(
-        "{}:office-structural-v4:{}:tokenizers={}",
+        "{}:office-structural-v6:{}:tokenizers={}",
         echo_agent_memory::local::fingerprint(),
         echo_agent_memory::chunker::CHUNK_PIPELINE_VERSION,
         echo_agent_memory::local::available(false)
     )
-}
-
-fn target_index_root() -> PathBuf {
-    let active = index_root();
-    let manifest = load_manifest_at(&active);
-    if valid_generation(&manifest.generation) && manifest.index_fingerprint == target_fingerprint()
-    {
-        return active;
-    }
-    let digest = hex::encode(Sha256::digest(target_fingerprint().as_bytes()));
-    base_index_root().join("indexes").join(&digest[..24])
 }
 
 fn root_for_manifest(manifest: &IndexManifest) -> PathBuf {
@@ -237,6 +242,17 @@ fn root_for_manifest(manifest: &IndexManifest) -> PathBuf {
     } else {
         base_index_root()
     }
+}
+
+fn publish_staged_index(synced: &mut SyncResult) -> Result<(), String> {
+    if let Some(mut staging) = synced.staging.take() {
+        // write_private_file can report a permissions error *after* replacing
+        // active.json. A failed read-back cannot prove this root is unused.
+        // From here only prune_old_generations may remove this generation.
+        staging.0.clear();
+        activate_index(&synced.root)?;
+    }
+    Ok(())
 }
 
 fn activate_index(root: &Path) -> Result<(), String> {
@@ -278,16 +294,9 @@ fn prune_old_generations(active: &Path) {
     }
 }
 
-fn database_path() -> PathBuf {
-    index_root().join(INDEX_DATABASE)
-}
 fn memory_storage_at(root: &Path) -> MemoryStorage {
     MemoryStorage::new_flat(root, root)
 }
-fn memory_storage() -> MemoryStorage {
-    memory_storage_at(&index_root())
-}
-
 fn embedding_config() -> MemoryEmbeddingConfig {
     crate::retrieval_models::initialize();
     MemoryEmbeddingConfig {
@@ -410,22 +419,24 @@ fn supported_file(path: &Path) -> bool {
     )
 }
 
-fn scan_files() -> Result<(Vec<SourceFile>, bool), String> {
+fn scan_files(check: &impl Fn() -> Result<(), String>) -> Result<(Vec<SourceFile>, bool), String> {
+    check()?;
+    scan_sources(load_sources()?, check)
+}
+
+fn scan_sources(
+    sources: Vec<LocalSource>,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<(Vec<SourceFile>, bool), String> {
     let mut truncated = false;
     let mut out = Vec::new();
     let mut seen_files = HashSet::new();
     let mut scanned_entries = 0usize;
-    for source in load_sources()? {
+    'sources: for source in sources {
         let root = PathBuf::from(&source.root);
         let mut queue = VecDeque::from([(root.clone(), 0usize)]);
         while let Some((directory, depth)) = queue.pop_front() {
-            if depth > 5
-                || out.len() >= MAX_LOCAL_FILES
-                || scanned_entries >= MAX_LOCAL_SCAN_ENTRIES
-            {
-                truncated = true;
-                continue;
-            }
+            check()?;
             let Ok(canonical_directory) = std::fs::canonicalize(&directory) else {
                 continue;
             };
@@ -438,7 +449,8 @@ fn scan_files() -> Result<(Vec<SourceFile>, bool), String> {
             for entry in entries.flatten() {
                 scanned_entries = scanned_entries.saturating_add(1);
                 if scanned_entries > MAX_LOCAL_SCAN_ENTRIES {
-                    break;
+                    truncated = true;
+                    break 'sources;
                 }
                 let path = entry.path();
                 let Ok(metadata) = std::fs::symlink_metadata(&path) else {
@@ -461,24 +473,20 @@ fn scan_files() -> Result<(Vec<SourceFile>, bool), String> {
                     && supported_file(&canonical)
                     && seen_files.insert(canonical.clone())
                 {
+                    if out.len() == MAX_LOCAL_FILES {
+                        truncated = true;
+                        break 'sources;
+                    }
                     out.push(SourceFile {
                         path: canonical,
                         source_id: source.id.clone(),
                         source_label: source.label.clone(),
                     });
-                    if out.len() >= MAX_LOCAL_FILES {
-                        break;
-                    }
                 }
             }
         }
-        if out.len() >= MAX_LOCAL_FILES || scanned_entries >= MAX_LOCAL_SCAN_ENTRIES {
-            break;
-        }
     }
     out.sort_by(|left, right| left.path.cmp(&right.path));
-    let truncated =
-        truncated || out.len() >= MAX_LOCAL_FILES || scanned_entries >= MAX_LOCAL_SCAN_ENTRIES;
     Ok((out, truncated))
 }
 
@@ -575,19 +583,35 @@ pub(crate) fn fetch(raw: &str) -> Result<String, String> {
     read_source_file(&canonical_authorized_path(raw)?)
 }
 
-fn modified_millis(metadata: &std::fs::Metadata) -> u64 {
-    metadata
+fn source_revision(metadata: &std::fs::Metadata) -> String {
+    let modified = metadata
         .modified()
         .ok()
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
-        .unwrap_or_default()
+        .map_or(0, |duration| duration.as_nanos());
+    let revision = format!("{}:{modified}", metadata.len());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // Notice replacements and same-length edits with a restored mtime.
+        format!(
+            "{revision}:{}:{}:{}",
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec()
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        format!("{revision}:{:?}", metadata.created().ok())
+    }
 }
 
-fn cache_path_for(root: &Path, original: &Path) -> PathBuf {
+// A key inside the SQLite snapshot, never a path to open. In particular the
+// generation directory must not be part of chunk IDs or embedding keys.
+fn document_key(original: &Path) -> String {
     let digest = Sha256::digest(original.to_string_lossy().as_bytes());
-    root.join(INDEX_DOCUMENTS_DIR)
-        .join(format!("{:x}.md", digest))
+    format!("documents/{digest:x}.md")
 }
 
 fn title_for(path: &Path) -> String {
@@ -606,9 +630,6 @@ fn index_document(title: &str, text: &str) -> String {
     format!("# {title}\n\n{}", bounded_content(text))
 }
 
-fn load_manifest() -> IndexManifest {
-    load_manifest_at(&index_root())
-}
 fn load_manifest_at(root: &Path) -> IndexManifest {
     let Ok(bytes) = std::fs::read(root.join(INDEX_MANIFEST)) else {
         return IndexManifest::default();
@@ -625,20 +646,6 @@ fn save_manifest_at(root: &Path, manifest: &IndexManifest) -> Result<(), String>
     crate::paths::write_private_file(&root.join(INDEX_MANIFEST), &bytes)
 }
 
-fn remove_database_files_at(root: &Path) {
-    let database = root.join(INDEX_DATABASE);
-    for path in [
-        database.clone(),
-        PathBuf::from(format!("{}-wal", database.to_string_lossy())),
-        PathBuf::from(format!("{}-shm", database.to_string_lossy())),
-    ] {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-fn open_index() -> Result<MemoryIndex, String> {
-    open_index_at(&index_root())
-}
 fn open_index_at(root: &Path) -> Result<MemoryIndex, String> {
     init_sqlite_vec();
     MemoryIndex::open_or_create_preserving_dimensions(
@@ -650,126 +657,188 @@ fn open_index_at(root: &Path) -> Result<MemoryIndex, String> {
     .map_err(|error| format!("open personal knowledge index: {error}"))
 }
 
-fn sync_index(force: bool) -> Result<SyncResult, String> {
-    let mut root = target_index_root();
-    if force && root == index_root() {
-        let identity = format!("{}:{}", target_fingerprint(), uuid::Uuid::now_v7());
-        root = base_index_root()
-            .join("indexes")
-            .join(&hex::encode(Sha256::digest(identity.as_bytes()))[..24]);
-    }
-    let documents = root.join(INDEX_DOCUMENTS_DIR);
-    std::fs::create_dir_all(&documents)
-        .map_err(|error| format!("create personal knowledge index: {error}"))?;
-    crate::paths::harden_private_dir(&root)?;
-    crate::paths::harden_private_dir(&documents)?;
+const KNOWLEDGE_DENIED: &str = "当前组织策略或连接状态不允许读取个人知识库";
 
-    let old_manifest = load_manifest_at(&root);
-    if force {
-        remove_database_files_at(&root);
+fn sync_index(force: bool) -> Result<SyncResult, String> {
+    // This callback only runs on spawn_blocking. No organization lock is
+    // held across directory traversal, document conversion or SQLite I/O.
+    let runtime = tokio::runtime::Handle::current();
+    let check = || {
+        if runtime.block_on(crate::org::local_knowledge_allowed()) {
+            Ok(())
+        } else {
+            Err(KNOWLEDGE_DENIED.to_owned())
+        }
+    };
+    let (files, truncated) = scan_files(&check)?;
+    sync_files(
+        &index_root(),
+        &base_index_root().join("indexes"),
+        files,
+        truncated,
+        force,
+        &check,
+    )
+}
+
+fn sync_files(
+    active: &Path,
+    indexes: &Path,
+    files: Vec<SourceFile>,
+    truncated: bool,
+    force: bool,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<SyncResult, String> {
+    check()?;
+    let prior = load_manifest_at(active);
+    let fingerprint = target_fingerprint();
+    let mut scan = Sha256::new();
+    scan.update([u8::from(truncated)]);
+    let mut recovered = false;
+    let mut revisions = Vec::with_capacity(files.len());
+    for file in &files {
+        check()?;
+        let metadata = std::fs::symlink_metadata(&file.path).ok();
+        let path = file.path.to_string_lossy();
+        let revision = metadata
+            .as_ref()
+            .filter(|m| m.is_file())
+            .map(source_revision);
+        let row = serde_json::to_vec(&(&path, &file.source_id, &file.source_label, &revision))
+            .map_err(|error| error.to_string())?;
+        scan.update(row);
+        revisions.push(revision);
+        // Retry only previously unreadable inputs. A permission change need
+        // not change the timestamp and must still be noticed.
+        if !force
+            && !recovered
+            && prior.retry_files.iter().any(|failed| failed == &path)
+            && metadata.is_some_and(|m| m.is_file() && m.len() <= MAX_LOCAL_FILE_BYTES)
+            && read_source_file(&file.path).is_ok()
+        {
+            recovered = true;
+        }
+    }
+    let scan_fingerprint = hex::encode(scan.finalize());
+    let incremental = !force
+        && valid_generation(&prior.generation)
+        && active.file_name().and_then(|n| n.to_str()) == Some(prior.generation.as_str())
+        && prior.index_fingerprint == fingerprint
+        && MemoryIndex::exists(&active.join(INDEX_DATABASE))
+        && prior
+            .entries
+            .iter()
+            .all(|entry| entry.cache_path == document_key(Path::new(&entry.original_path)));
+    if incremental && !recovered && prior.scan_fingerprint == scan_fingerprint {
+        let index = open_index_at(active)?;
+        return summarize_index(active.to_owned(), prior, index, None);
+    }
+    // Keep readers on the previous generation until the entire update commits.
+    let generation = hex::encode(Sha256::digest(uuid::Uuid::now_v7().as_bytes()));
+    let root = indexes.join(&generation[..24]);
+    std::fs::create_dir_all(indexes).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let staging = StagedIndex(root.clone());
+    crate::paths::harden_private_dir(&root)?;
+    let mut previous = HashMap::new();
+    if incremental {
+        check()?;
+        MemoryIndex::snapshot_into(&active.join(INDEX_DATABASE), &root.join(INDEX_DATABASE))
+            .map_err(|e| format!("snapshot personal knowledge index: {e}"))?;
+        for entry in prior.entries {
+            previous.insert(entry.original_path.clone(), entry);
+        }
     }
     let mut index = open_index_at(&root)?;
-    let indexed_paths = index
-        .all_indexed_paths()
-        .map_err(|error| format!("read personal knowledge index paths: {error}"))?
-        .into_iter()
-        .collect::<HashSet<_>>();
-    let old_by_original = old_manifest
-        .entries
-        .iter()
-        .cloned()
-        .map(|entry| (entry.original_path.clone(), entry))
-        .collect::<HashMap<_, _>>();
     let mut next_entries = Vec::new();
-    let (files, truncated) = scan_files()?;
     let mut skipped = Vec::new();
-    for source_file in files {
-        let Ok(metadata) = std::fs::metadata(&source_file.path) else {
-            skipped.push(title_for(&source_file.path));
-            continue;
+    let mut retry_files = Vec::new();
+    let mut retained = 0;
+    for (source_file, scanned) in files.into_iter().zip(revisions) {
+        check()?;
+        let original_path = source_file.path.to_string_lossy().into_owned();
+        let previous_entry = previous
+            .get(&original_path)
+            .filter(|entry| entry.source_id == source_file.source_id);
+        let metadata = match std::fs::symlink_metadata(&source_file.path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            // A file disappearing between enumeration and commit invalidates
+            // the scan. A fresh scan will explicitly remove its old chunks.
+            Err(e) if previous_entry.is_some() && e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!("read personal knowledge metadata: {e}"));
+            }
+            _ => {
+                retry_files.push(original_path);
+                skipped.push(title_for(&source_file.path));
+                continue;
+            }
         };
         if metadata.len() > MAX_LOCAL_FILE_BYTES {
             skipped.push(title_for(&source_file.path));
             continue;
         }
-        let original_path = source_file.path.to_string_lossy().into_owned();
-        let cache_path = cache_path_for(&root, &source_file.path);
-        let cache_path_string = cache_path.to_string_lossy().into_owned();
+        let revision = source_revision(&metadata);
+        if let Some(entry) = previous_entry.filter(|entry| {
+            scanned.as_ref() == Some(&revision)
+                && entry.revision == revision
+                && !prior.retry_files.contains(&original_path)
+        }) {
+            let mut entry = entry.clone();
+            entry.source_label = source_file.source_label;
+            next_entries.push(entry);
+            continue;
+        }
+        let cache_path = document_key(&source_file.path);
         let title = title_for(&source_file.path);
-        let modified = modified_millis(&metadata);
-        let previous = old_by_original.get(&original_path);
-        let unchanged = !force
-            && previous.is_some_and(|entry| {
-                entry.modified_millis == modified
-                    && entry.size == metadata.len()
-                    && Path::new(&entry.cache_path).is_file()
-            });
-
-        if !unchanged {
-            match read_source_file(&source_file.path) {
-                Ok(text) if !text.trim().is_empty() => {
-                    crate::paths::write_private_file(
-                        &cache_path,
-                        index_document(&title, &text).as_bytes(),
-                    )?;
+        check()?;
+        let text = match read_source_file(&source_file.path) {
+            Ok(text) if !text.trim().is_empty() => text,
+            Ok(_) => continue,
+            Err(error) => {
+                // A damaged document must not block other updates. Retain its
+                // last indexed version only for the same, still active source.
+                if let Some(entry) = previous_entry {
+                    let mut entry = entry.clone();
+                    entry.source_label = source_file.source_label;
+                    next_entries.push(entry);
+                    retained += 1;
                 }
-                Ok(_) => continue,
-                Err(error) => {
-                    skipped.push(title_for(&source_file.path));
-                    tracing::warn!(path = %source_file.path.display(), %error, "personal knowledge file was skipped");
-                    if let Some(previous) =
-                        previous.filter(|entry| Path::new(&entry.cache_path).is_file())
-                    {
-                        if force || !indexed_paths.contains(&previous.cache_path) {
-                            index
-                                .reindex_file(Path::new(&previous.cache_path), "workspace")
-                                .map_err(|error| {
-                                    format!("reindex cached personal knowledge: {error}")
-                                })?;
-                        }
-                        next_entries.push(previous.clone());
-                    }
-                    continue;
-                }
+                retry_files.push(original_path);
+                skipped.push(title);
+                tracing::warn!(%error, "personal knowledge file was skipped");
+                continue;
             }
-        }
-
-        if force || !unchanged || !indexed_paths.contains(&cache_path_string) {
-            index
-                .reindex_file(&cache_path, "workspace")
-                .map_err(|error| format!("index personal knowledge file: {error}"))?;
-        }
+        };
+        check()?;
+        index
+            .reindex_document(
+                Path::new(&cache_path),
+                "workspace",
+                &index_document(&title, &text),
+            )
+            .map_err(|error| format!("index personal knowledge file: {error}"))?;
         next_entries.push(ManifestEntry {
             original_path,
-            cache_path: cache_path_string,
+            cache_path,
             title,
             source_id: source_file.source_id,
             source_label: source_file.source_label,
-            modified_millis: modified,
-            size: metadata.len(),
+            revision,
         });
     }
-
-    let active_cache_paths = next_entries
-        .iter()
-        .map(|entry| entry.cache_path.clone())
-        .collect::<HashSet<_>>();
-    for old in &old_manifest.entries {
-        if !active_cache_paths.contains(&old.cache_path) {
+    if incremental {
+        let kept: HashSet<_> = next_entries.iter().map(|e| e.cache_path.as_str()).collect();
+        for entry in previous
+            .values()
+            .filter(|e| !kept.contains(e.cache_path.as_str()))
+        {
+            check()?;
             index
-                .delete_path(Path::new(&old.cache_path))
-                .map_err(|error| format!("remove stale personal knowledge chunks: {error}"))?;
-            let _ = std::fs::remove_file(&old.cache_path);
+                .delete_path(Path::new(&entry.cache_path))
+                .map_err(|error| format!("remove obsolete personal knowledge chunks: {error}"))?;
         }
     }
-    for indexed in indexed_paths {
-        if !active_cache_paths.contains(&indexed) {
-            index
-                .delete_path(Path::new(&indexed))
-                .map_err(|error| format!("remove orphaned personal knowledge chunks: {error}"))?;
-        }
-    }
-
+    check()?;
     next_entries.sort_by(|left, right| left.original_path.cmp(&right.original_path));
     let mut warnings = Vec::new();
     if truncated {
@@ -788,11 +857,18 @@ fn sync_index(force: bool) -> Result<SyncResult, String> {
             if skipped.len() > 5 { "等" } else { "" }
         ));
     }
+    if retained > 0 {
+        warnings.push(format!(
+            "其中 {retained} 个文件暂时使用上次成功索引的内容，后续刷新将重试"
+        ));
+    }
     let mut manifest = IndexManifest {
         warnings,
         version: INDEX_VERSION,
         generation: root.file_name().unwrap().to_string_lossy().into_owned(),
-        index_fingerprint: target_fingerprint(),
+        index_fingerprint: fingerprint,
+        scan_fingerprint,
+        retry_files,
         embedding_model: crate::harness::agent_runtime::MEMORY_EMBEDDING_MODEL.to_owned(),
         last_updated_at: Some(
             SystemTime::now()
@@ -807,6 +883,15 @@ fn sync_index(force: bool) -> Result<SyncResult, String> {
         manifest.last_updated_at = None;
     }
     save_manifest_at(&root, &manifest)?;
+    summarize_index(root, manifest, index, Some(staging))
+}
+
+fn summarize_index(
+    root: PathBuf,
+    manifest: IndexManifest,
+    index: MemoryIndex,
+    staging: Option<StagedIndex>,
+) -> Result<SyncResult, String> {
     let vec_available = index.vec_available();
     let pending_embedding_count = index
         .chunks_without_embeddings()
@@ -828,6 +913,7 @@ fn sync_index(force: bool) -> Result<SyncResult, String> {
         chunk_count,
         pending_embedding_count,
         vec_available,
+        staging,
     })
 }
 
@@ -932,15 +1018,23 @@ async fn embed_pending(root: &Path, max_batches: Option<usize>) -> Result<(usize
 }
 
 fn index_status_snapshot() -> PersonalKnowledgeIndexStatus {
-    let manifest = load_manifest();
+    let root = index_root();
+    index_status_at(&root, load_manifest_at(&root), true)
+}
+
+fn index_status_at(
+    root: &Path,
+    manifest: IndexManifest,
+    live_progress: bool,
+) -> PersonalKnowledgeIndexStatus {
     let disk_file_count = manifest.entries.len();
-    let disk_chunk_count = if database_path().is_file() {
-        memory_storage().total_chunk_count()
+    let disk_chunk_count = if MemoryIndex::exists(&root.join(INDEX_DATABASE)) {
+        memory_storage_at(root).total_chunk_count()
     } else {
         0
     };
-    let disk_pending = if database_path().is_file() {
-        open_index()
+    let disk_pending = if MemoryIndex::exists(&root.join(INDEX_DATABASE)) {
+        open_index_at(root)
             .and_then(|index| {
                 if !index.vec_available() {
                     return Ok(disk_chunk_count);
@@ -958,8 +1052,8 @@ fn index_status_snapshot() -> PersonalKnowledgeIndexStatus {
         .lock()
         .map(|status| status.clone())
         .unwrap_or_default();
-    let active =
-        runtime.state == "indexing" || runtime.state == "error" || runtime.state == "degraded";
+    let active = live_progress
+        && (runtime.state == "indexing" || runtime.state == "error" || runtime.state == "degraded");
     let file_count = if active {
         runtime.file_count
     } else {
@@ -980,7 +1074,7 @@ fn index_status_snapshot() -> PersonalKnowledgeIndexStatus {
     } else {
         chunk_count.saturating_sub(pending_embedding_count)
     };
-    let state = if active {
+    let state = if active || runtime.state == "indexing" {
         runtime.state
     } else if file_count == 0 {
         "idle".to_owned()
@@ -1012,6 +1106,26 @@ async fn rebuild_inner(
     force: bool,
 ) -> Result<PersonalKnowledgeIndexStatus, String> {
     let _guard = index_lock().lock().await;
+    if !crate::org::local_knowledge_allowed().await {
+        return Err(KNOWLEDGE_DENIED.to_owned());
+    }
+    let result = rebuild_checked(app, force).await;
+    if let Err(error) = &result {
+        update_runtime_status(|status| {
+            status.state = "error".to_owned();
+            status.message = Some(error.clone());
+        });
+        if let Some(app) = app {
+            emit_status(app);
+        }
+    }
+    result
+}
+
+async fn rebuild_checked(
+    app: Option<&AppHandle>,
+    force: bool,
+) -> Result<PersonalKnowledgeIndexStatus, String> {
     update_runtime_status(|status| {
         *status = RuntimeIndexStatus {
             state: "indexing".to_owned(),
@@ -1025,32 +1139,15 @@ async fn rebuild_inner(
     // Directory walking, Office extraction and SQLite indexing are blocking
     // work. Keep them off Tauri's async workers; the mutex only serializes
     // rebuild jobs and is never consulted by prompt-time search.
-    let synced = match tokio::task::spawn_blocking(move || sync_index(force)).await {
-        Ok(Ok(synced)) => synced,
-        Ok(Err(error)) => {
-            update_runtime_status(|status| {
-                status.state = "error".to_owned();
-                status.message = Some(error.clone());
-            });
-            if let Some(app) = app {
-                emit_status(app);
-            }
-            return Err(error);
-        }
-        Err(error) => {
-            let error = format!("personal knowledge indexing worker failed: {error}");
-            update_runtime_status(|status| {
-                status.state = "error".to_owned();
-                status.message = Some(error.clone());
-            });
-            if let Some(app) = app {
-                emit_status(app);
-            }
-            return Err(error);
-        }
-    };
-    if load_manifest().entries.is_empty() {
-        activate_index(&synced.root)?;
+    let initial_build = load_manifest_at(&index_root()).entries.is_empty();
+    let mut synced = tokio::task::spawn_blocking(move || sync_index(force))
+        .await
+        .map_err(|e| format!("personal knowledge indexing worker failed: {e}"))??;
+    if !crate::org::local_knowledge_allowed().await {
+        return Err(KNOWLEDGE_DENIED.to_owned());
+    }
+    if initial_build {
+        publish_staged_index(&mut synced)?;
     }
     update_runtime_status(|status| {
         status.file_count = synced.manifest.entries.len();
@@ -1086,9 +1183,10 @@ async fn rebuild_inner(
     } else {
         synced.chunk_count
     };
-    if crate::org::local_knowledge_allowed().await {
-        activate_index(&synced.root)?;
+    if !crate::org::local_knowledge_allowed().await {
+        return Err(KNOWLEDGE_DENIED.to_owned());
     }
+    publish_staged_index(&mut synced)?;
     update_runtime_status(|status| match embedding_result {
         Ok(_) if remaining == 0 => {
             status.state = if status.file_count == 0 {
@@ -1430,7 +1528,7 @@ fn indexed_lexical_search(
     manifest: &IndexManifest,
 ) -> Result<Vec<PersonalKnowledgeEntry>, String> {
     let root = root_for_manifest(manifest);
-    if !root.join(INDEX_DATABASE).is_file() {
+    if !MemoryIndex::exists(&root.join(INDEX_DATABASE)) {
         return Ok(Vec::new());
     }
     let index = open_index_at(&root)?;
@@ -1613,17 +1711,22 @@ pub(crate) async fn search(
 
     // Prompt-time retrieval reads only the last committed index snapshot. File
     // walking, document extraction and embeddings are always background work.
-    let mut manifest = load_manifest();
+    let root = index_root();
+    let mut manifest = load_manifest_at(&root);
+    if root_for_manifest(&manifest) != root {
+        manifest = IndexManifest::default();
+    }
+    let status = index_status_at(&root, manifest.clone(), false);
+    let database_ready = MemoryIndex::exists(&root.join(INDEX_DATABASE));
     // Revocation is synchronous authorization, independent of eventual index
     // cleanup and its potentially slow embedding worker.
     authorize_manifest(&mut manifest, &load_sources()?);
-    if should_refresh_in_background(&manifest) {
+    if !database_ready || should_refresh_in_background(&manifest) {
         if let Some(app) = app {
             schedule_rebuild(app.clone(), false);
         }
     }
-    let status = index_status_snapshot();
-    if manifest.entries.is_empty() || !database_path().is_file() {
+    if manifest.entries.is_empty() || !database_ready {
         return Ok(PersonalKnowledgeSearchResponse {
             items: Vec::new(),
             retrieval_mode: "none".to_owned(),
@@ -1678,7 +1781,7 @@ pub(crate) async fn search(
         items,
         retrieval_mode: retrieval_mode.to_owned(),
         degraded_reason,
-        index: index_status_snapshot(),
+        index: status,
     })
 }
 
@@ -1726,7 +1829,12 @@ pub async fn personal_knowledge_rebuild(
     if !crate::org::local_knowledge_allowed().await {
         return Err("当前组织策略或连接状态不允许读取个人知识库".into());
     }
-    let result = rebuild_inner(Some(&app), true).await;
+    // A manual refresh already bypasses the background throttle and rescans
+    // every source. Rebuild from scratch when retrying a failed index.
+    let recover = runtime_status()
+        .lock()
+        .is_ok_and(|status| status.state == "error");
+    let result = rebuild_inner(Some(&app), recover).await;
     if let Ok(mut schedule) = rebuild_schedule().lock() {
         schedule.last_finished_at = Some(Instant::now());
     }
@@ -1741,6 +1849,330 @@ pub fn personal_knowledge_index_status() -> PersonalKnowledgeIndexStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn local_file(dir: &Path, name: &str, text: &str) -> SourceFile {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        SourceFile {
+            path,
+            source_id: "local".into(),
+            source_label: "本地".into(),
+        }
+    }
+
+    #[test]
+    fn incremental_snapshot_reuses_vectors_and_removes_obsolete_chunks() {
+        let temp = tempfile::tempdir().unwrap();
+        let indexes = temp.path().join("indexes");
+        let mut files = ["stable", "edited", "removed", "blanked", "oversized"]
+            .map(|name| local_file(temp.path(), &format!("{name}.md"), &format!("{name}token")));
+        let sync = |active: &Path, files: &[SourceFile], force| {
+            sync_files(active, &indexes, files.to_vec(), false, force, &|| Ok(())).unwrap()
+        };
+        let first = sync(temp.path(), &files, false);
+        assert_eq!(first.chunk_count, 5);
+        let mut old = open_index_at(&first.root).unwrap();
+        assert!(old.vec_available());
+        old.ensure_embedding_fingerprint("integration-test")
+            .unwrap();
+        for (id, _) in old.chunks_without_embeddings().unwrap() {
+            old.upsert_embedding(&id, &vec![0.25; old.embedding_dimensions()])
+                .unwrap();
+        }
+        let stable_id = format!("{}:0", document_key(&files[0].path));
+        old.record_access(&stable_id).unwrap();
+        files[0].source_label = "新名称".into();
+        std::fs::write(&files[1].path, "updatedtoken").unwrap();
+        std::fs::remove_file(&files[2].path).unwrap();
+        std::fs::write(&files[3].path, "  ").unwrap();
+        std::fs::File::create(&files[4].path)
+            .unwrap()
+            .set_len(MAX_LOCAL_FILE_BYTES + 1)
+            .unwrap();
+        let current = files
+            .into_iter()
+            .filter(|file| file.path.is_file())
+            .collect::<Vec<_>>();
+        let next = sync(&first.root, &current, false);
+        assert_ne!(next.root, first.root);
+        assert_eq!(next.manifest.entries.len(), 2);
+        assert_eq!(next.chunk_count, 2);
+        assert_eq!(next.pending_embedding_count, 1);
+        let index = open_index_at(&next.root).unwrap();
+        assert!(!index
+            .ensure_embedding_fingerprint("integration-test")
+            .unwrap());
+        assert_eq!(
+            index.get_chunk(&stable_id).unwrap().unwrap().access_count,
+            1
+        );
+        assert!(next
+            .manifest
+            .entries
+            .iter()
+            .any(|entry| entry.source_label == "新名称"));
+        let pending = index.chunks_without_embeddings().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].1.contains("updatedtoken"));
+        assert_eq!(index.search_fts("updatedtoken", 10).unwrap().len(), 1);
+        for word in [
+            "editedtoken",
+            "removedtoken",
+            "blankedtoken",
+            "oversizedtoken",
+        ] {
+            assert!(index.search_fts(word, 10).unwrap().is_empty(), "{word}");
+            assert_eq!(old.search_fts(word, 10).unwrap().len(), 1);
+        }
+        assert!(old.chunks_without_embeddings().unwrap().is_empty());
+        assert_eq!(sync(&next.root, &current, false).root, next.root);
+        let forced = sync(&next.root, &current, true);
+        assert_eq!(forced.pending_embedding_count, forced.chunk_count);
+        assert_eq!(forced.chunk_count, 2);
+    }
+
+    #[test]
+    fn broken_input_does_not_block_other_edits_or_cross_source_boundaries() {
+        let temp = tempfile::tempdir().unwrap();
+        let indexes = temp.path().join("indexes");
+        let mut files = [
+            local_file(temp.path(), "good.md", "initialtoken"),
+            local_file(temp.path(), "broken.md", "retainedtoken"),
+        ];
+        let sync = |active: &Path, files: &[SourceFile]| {
+            sync_files(active, &indexes, files.to_vec(), false, false, &|| Ok(())).unwrap()
+        };
+        let first = sync(temp.path(), &files);
+        std::fs::write(&files[0].path, "newcontenttoken").unwrap();
+        std::fs::write(&files[1].path, [0xff]).unwrap();
+        let next = sync(&first.root, &files);
+        assert_eq!(next.manifest.retry_files.len(), 1);
+        assert!(next
+            .manifest
+            .warnings
+            .iter()
+            .any(|w| w.contains("上次成功")));
+        let current = open_index_at(&next.root).unwrap();
+        assert_eq!(current.search_fts("newcontenttoken", 10).unwrap().len(), 1);
+        assert_eq!(current.search_fts("retainedtoken", 10).unwrap().len(), 1);
+        assert!(current.search_fts("initialtoken", 10).unwrap().is_empty());
+        assert_eq!(sync(&next.root, &files).root, next.root);
+
+        files[1].source_id = "other".into();
+        let rebound = sync(&next.root, &files);
+        assert_eq!(rebound.manifest.entries.len(), 1);
+        assert!(open_index_at(&rebound.root)
+            .unwrap()
+            .search_fts("retainedtoken", 10)
+            .unwrap()
+            .is_empty());
+        files[1].source_id = "local".into();
+        std::fs::write(&files[1].path, "recoveredtoken").unwrap();
+        let repaired = sync(&next.root, &files);
+        assert!(repaired.manifest.retry_files.is_empty());
+        assert!(repaired.manifest.warnings.is_empty());
+        let index = open_index_at(&repaired.root).unwrap();
+        assert_eq!(index.search_fts("recoveredtoken", 10).unwrap().len(), 1);
+        assert!(index.search_fts("retainedtoken", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn exact_file_limit_is_complete_and_only_an_extra_file_truncates_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let source = LocalSource {
+            id: "local".into(),
+            label: "本地".into(),
+            root: root.to_string_lossy().into_owned(),
+            enabled: true,
+        };
+        for i in 0..MAX_LOCAL_FILES {
+            std::fs::write(root.join(format!("{i}.md")), "text").unwrap();
+        }
+        let (files, limited) = scan_sources(vec![source.clone()], &|| Ok(())).unwrap();
+        assert_eq!(files.len(), MAX_LOCAL_FILES);
+        assert!(!limited);
+        let indexes = tempfile::tempdir().unwrap();
+        let first = sync_files(
+            &root,
+            indexes.path(),
+            files.clone(),
+            limited,
+            false,
+            &|| Ok(()),
+        )
+        .unwrap();
+        let second = sync_files(
+            &first.root,
+            indexes.path(),
+            files.clone(),
+            limited,
+            false,
+            &|| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(second.root, first.root);
+        assert_eq!(second.manifest.entries.len(), MAX_LOCAL_FILES);
+
+        // One small file per chunk, with deterministic vectors and a live WAL
+        // connection. An edit must not enqueue all 500 documents again.
+        let index = open_index_at(&first.root).unwrap();
+        let vector = vec![0.5; index.embedding_dimensions()];
+        let pending = index.chunks_without_embeddings().unwrap();
+        assert_eq!(pending.len(), MAX_LOCAL_FILES);
+        for (id, _) in pending {
+            index.upsert_embedding(&id, &vector).unwrap();
+        }
+        std::fs::write(&files[0].path, "updatedfile").unwrap();
+        let third = sync_files(&first.root, indexes.path(), files, limited, false, &|| {
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(third.chunk_count, MAX_LOCAL_FILES);
+        assert_eq!(third.pending_embedding_count, 1);
+        assert!(index.chunks_without_embeddings().unwrap().is_empty());
+
+        std::fs::write(root.join("extra.txt"), "text").unwrap();
+        let (files, limited) = scan_sources(vec![source], &|| Ok(())).unwrap();
+        assert_eq!(files.len(), MAX_LOCAL_FILES);
+        assert!(limited);
+    }
+
+    #[test]
+    fn unchanged_skipped_inputs_and_scan_limits_reuse_existing_chunks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let indexes = tmp.path().join("indexes");
+        let files = ["normal.md", "blank.md", "large.txt", "broken.docx"].map(|name| {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, if name == "blank.md" { "" } else { "indexed" }).unwrap();
+            SourceFile {
+                path,
+                source_id: "local".into(),
+                source_label: "本地".into(),
+            }
+        });
+        std::fs::File::create(&files[2].path)
+            .unwrap()
+            .set_len(MAX_LOCAL_FILE_BYTES + 1)
+            .unwrap();
+        for truncated in [false, true] {
+            let refresh = |root: &Path| {
+                sync_files(root, &indexes, files.to_vec(), truncated, false, &|| Ok(())).unwrap()
+            };
+            let first = refresh(tmp.path());
+            assert_eq!(first.manifest.entries.len(), 1);
+            assert!(!first.manifest.warnings.is_empty());
+            let second = refresh(&first.root);
+            assert_eq!(first.root, second.root);
+            assert_eq!(first.manifest.warnings, second.manifest.warnings);
+            assert!(second.staging.is_none());
+            std::fs::write(&files[1].path, "new text").unwrap();
+            let changed = refresh(&first.root);
+            assert_ne!(first.root, changed.root);
+            assert_eq!(changed.manifest.entries.len(), 2);
+            std::fs::write(&files[1].path, "").unwrap();
+        }
+    }
+
+    #[test]
+    fn failed_ordinary_refresh_keeps_last_complete_index_and_purges_only_staging() {
+        let temp = tempfile::tempdir().unwrap();
+        let indexes = temp.path().join("indexes");
+        let files = ["a.md", "b.md"]
+            .into_iter()
+            .map(|name| {
+                let path = temp.path().join(name);
+                std::fs::write(&path, "previousgeneration").unwrap();
+                SourceFile {
+                    path,
+                    source_id: "source".into(),
+                    source_label: "local".into(),
+                }
+            })
+            .collect::<Vec<_>>();
+        let first = sync_files(temp.path(), &indexes, files.clone(), false, false, &|| {
+            Ok(())
+        })
+        .unwrap();
+        let unchanged = sync_files(&first.root, &indexes, files.clone(), false, false, &|| {
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(first.root, unchanged.root);
+        assert!(unchanged.staging.is_none());
+        std::fs::write(&files[0].path, "newgenerationtoken").unwrap();
+        std::fs::remove_file(&files[1].path).unwrap();
+        assert!(
+            sync_files(&first.root, &indexes, files.clone(), false, false, &|| Ok(
+                ()
+            ))
+            .is_err()
+        );
+        assert_eq!(std::fs::read_dir(&indexes).unwrap().count(), 1);
+        let old = open_index_at(&first.root).unwrap();
+        assert!(old.search_fts("newgenerationtoken", 10).unwrap().is_empty());
+        assert!(!old.search_fts("previousgeneration", 10).unwrap().is_empty());
+        std::fs::write(&files[1].path, "fresh").unwrap();
+        let next = sync_files(&first.root, &indexes, files, false, false, &|| Ok(())).unwrap();
+        assert_ne!(next.root, first.root);
+        assert!(!open_index_at(&next.root)
+            .unwrap()
+            .search_fts("newgenerationtoken", 10)
+            .unwrap()
+            .is_empty());
+        assert!(old.search_fts("newgenerationtoken", 10).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn phase5_policy_expires_while_waiting_for_knowledge_index_lock() {
+        if crate::providers::phase5_restart(&["lease"]).is_none() {
+            return;
+        }
+        let guard = index_lock().lock().await;
+        crate::org::phase5_knowledge_lease(u64::MAX).await;
+        assert!(crate::org::personal_knowledge_allowed().await);
+        let rebuild = rebuild_inner(None, true);
+        tokio::pin!(rebuild);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), &mut rebuild)
+                .await
+                .is_err()
+        );
+        crate::org::phase5_knowledge_lease(0).await;
+        drop(guard);
+        assert_eq!(rebuild.await.err().as_deref(), Some(KNOWLEDGE_DENIED));
+        assert!(!base_index_root().exists());
+        crate::org::phase5_knowledge_lease(u64::MAX).await;
+        let status = rebuild_inner(None, true).await.unwrap();
+        assert_eq!(status.file_count, 0);
+        assert!(index_root().exists());
+    }
+
+    #[test]
+    fn expired_rebuild_permission_blocks_scan_and_removes_staged_generation() {
+        let deny = || Err(KNOWLEDGE_DENIED.to_string());
+        assert_eq!(scan_files(&deny).unwrap_err(), KNOWLEDGE_DENIED);
+        let temp = tempfile::tempdir().unwrap();
+        let indexes = temp.path().join("indexes");
+        let path = temp.path().join("a.md");
+        std::fs::write(&path, "content").unwrap();
+        let files = vec![SourceFile {
+            path,
+            source_id: "source".into(),
+            source_label: "local".into(),
+        }];
+        let checks = std::cell::Cell::new(0);
+        let result = sync_files(temp.path(), &indexes, files, false, false, &|| {
+            checks.set(checks.get() + 1);
+            if checks.get() > 2 {
+                deny()
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(result.unwrap_err(), KNOWLEDGE_DENIED);
+        assert_eq!(std::fs::read_dir(indexes).unwrap().count(), 0);
+    }
 
     #[test]
     fn office_zip_reader_preserves_reordered_presentation_pages_and_wide_sheet_cells() {
@@ -1846,8 +2278,7 @@ mod tests {
                 title: format!("{id} 资料"),
                 source_id: id.into(),
                 source_label: "旧名称".into(),
-                modified_millis: 1,
-                size: 10,
+                revision: "test".into(),
             });
         }
         (
@@ -1858,6 +2289,8 @@ mod tests {
                 embedding_model: "test".into(),
                 generation: String::new(),
                 index_fingerprint: String::new(),
+                scan_fingerprint: String::new(),
+                retry_files: vec![],
                 warnings: Vec::new(),
                 last_updated_at: Some(1),
                 entries,
@@ -2006,6 +2439,8 @@ mod tests {
             embedding_model: crate::harness::agent_runtime::MEMORY_EMBEDDING_MODEL.to_owned(),
             generation: String::new(),
             index_fingerprint: String::new(),
+            scan_fingerprint: String::new(),
+            retry_files: vec![],
             warnings: Vec::new(),
             last_updated_at: Some(1),
             entries: vec![ManifestEntry {
@@ -2014,8 +2449,7 @@ mod tests {
                 title: "差旅制度".to_owned(),
                 source_id: "personal-notes".to_owned(),
                 source_label: "个人笔记".to_owned(),
-                modified_millis: 1,
-                size: 10,
+                revision: "test".into(),
             }],
         };
         let mapped = map_results(

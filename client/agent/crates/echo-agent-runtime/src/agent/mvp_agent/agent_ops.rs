@@ -411,8 +411,7 @@ impl MvpAgent {
     /// Boot-time discovery was deferred past ACP `initialize` (the cwd→git-root
     /// plus user/marketplace walks stalled echo-agent-desktop's first `initialize`),
     /// leaving `plugin_registry_handle` empty. That shared snapshot still backs
-    /// the launch-dir plugin MCP/LSP merges read in `resolve_mcp_servers` and
-    /// the session LSP build, so populate it lazily — off the `initialize`
+    /// the launch-directory consumers and the session LSP build, so populate it lazily — off the `initialize`
     /// critical path — on the first session-creating call. Runs the discovery
     /// walk once; per-session `build_for_cwd` still re-resolves project-scoped
     /// plugins for each session's own cwd.
@@ -440,6 +439,7 @@ impl MvpAgent {
         &self,
         client_servers: Vec<acp::McpServer>,
         cwd: &std::path::Path,
+        session_meta: Option<&acp::Meta>,
     ) -> (Vec<acp::McpServer>, Vec<acp::McpServer>) {
         self.ensure_plugin_registry();
         let compat = self.cfg.borrow().compat_resolved;
@@ -448,10 +448,16 @@ impl MvpAgent {
             cwd,
             &compat,
         );
+        let plugin_registry = self.plugin_registry_handle.build_for_cwd(
+            cwd,
+            &crate::config::resolve_effective_plugins_config(cwd).to_discovery_config(),
+            &parse_session_plugin_dirs(session_meta),
+            folder_trust::project_scope_allowed(cwd),
+        );
         let merged = crate::session::managed_mcp::merge_managed_mcp_servers(
             admitted.clone(),
             cwd,
-            self.plugin_registry_handle.snapshot().as_deref(),
+            plugin_registry.as_deref(),
             &compat,
         );
         (admitted, merged)
@@ -2956,12 +2962,14 @@ impl MvpAgent {
     pub(crate) async fn cancel_subagent(
         &self,
         subagent_id: &str,
+        parent_session_id: Option<&str>,
     ) -> echo_agent_tools::implementations::echo_agent_build::task::types::SubagentCancelOutcome {
-        echo_agent_tools::implementations::echo_agent_build::task::backend::ChannelBackend::new(
-                self.subagent_event_tx.clone(),
-            )
-            .cancel(subagent_id)
-            .await
+        use echo_agent_tools::implementations::echo_agent_build::task::backend::ChannelBackend;
+        let backend = match parent_session_id {
+            Some(id) => ChannelBackend::for_session(self.subagent_event_tx.clone(), id),
+            None => ChannelBackend::new(self.subagent_event_tx.clone()),
+        };
+        backend.cancel(subagent_id).await
     }
     pub(crate) async fn list_running_subagents(
         &self,
@@ -3268,7 +3276,7 @@ impl MvpAgent {
         let proxy_base_url = cfg.endpoints.resolve_trace_upload_url();
         let deployment_key = cfg.endpoints.deployment_key.clone();
         let alpha_test_key = cfg.endpoints.alpha_test_key.clone();
-        let auth_manager = self.auth_manager.clone();
+        let auth_manager = std::sync::Arc::downgrade(&self.auth_manager);
         let trace_upload_live = self.trace_upload_live.clone();
         Some(
             std::sync::Arc::new(move |
@@ -3282,7 +3290,9 @@ impl MvpAgent {
                 let auth_manager = auth_manager.clone();
                 let trace_upload_live = trace_upload_live.clone();
                 Box::pin(async move {
-                    if !auth_manager.allows_data_collection()
+                    let Some(auth_manager) = auth_manager.upgrade() else { return; };
+                    if user_id.is_empty() || auth_manager.current_or_expired().is_none_or(|current|current.user_id != user_id)
+                        || !auth_manager.allows_data_collection()
                         || !trace_upload_live.load(std::sync::atomic::Ordering::Relaxed)
                     {
                         tracing::debug!(
@@ -3317,10 +3327,7 @@ impl MvpAgent {
     ) {
         use crate::upload::turn::TraceUploadReason;
         if self.is_data_collection_disabled() {
-            crate::upload::trace::spawn_startup_spill_reconcile(
-                crate::util::echo_agent_home::echo_agent_home(),
-                None,
-            );
+            crate::upload::trace::purge_startup_spills(crate::util::echo_agent_home::echo_agent_home());
             return (None, TraceUploadReason::ZdrTeam);
         }
         if self.cfg.borrow().remote_settings.is_none()
@@ -3897,25 +3904,19 @@ impl MvpAgent {
             upload_method,
         };
         let session_handle = self.resident_handle(&session_info.id)?;
-        let queue = session_handle
-            .upload_queue
-            .get_or_init(|| {
-                let echo_agent_home = crate::util::echo_agent_home::echo_agent_home();
-                let queue = crate::upload::trace::spawn_upload_queue(
-                    &echo_agent_home,
-                    &gcs_config,
-                    Some(echo_agent_version::VERSION),
-                    self.auth_manager.clone(),
-                );
-                crate::upload::trace::spawn_startup_spill_reconcile(
-                    echo_agent_home,
-                    Some(queue.clone()),
-                );
-                session_handle
-                    .feedback_manager
-                    .set_upload_queue_stats(queue.stats_arc());
-                queue
-            });
+        let key = crate::upload::trace::queue_scope_key(&gcs_config,&self.auth_manager);
+        if session_handle.upload_queue.get().is_none() {
+            let queue = crate::upload::trace::spawn_scoped_queue(
+                &crate::util::echo_agent_home::echo_agent_home(),&gcs_config,self.auth_manager.clone(),
+                self.trace_upload_live.clone(),key.clone(),
+            ).map_err(|e|tracing::warn!(error=%e,"trace queue could not acquire lease")).ok()?;
+            session_handle.feedback_manager.set_upload_queue_stats(queue.stats_arc());
+            let _ = session_handle.upload_queue.set(queue);
+        }
+        let queue = session_handle.upload_queue.get()?;
+        if !queue.permits_upload(Some(&key)) {
+            return None;
+        }
         let upload_queue = Some(queue.clone());
         let session_registry_enabled = self.build_registry_config().is_some();
         Some(PromptTraceContext {
@@ -3982,6 +3983,7 @@ impl MvpAgent {
                 if !def.tools.is_empty() {
                     def.session_tools_allowlist = Some(def.tools.clone());
                 }
+                def.strict_tools |= profile.strict_tools;
                 def.tools = profile.tools;
                 def.disallowed_tools.extend(profile.disallowed_tools);
                 def.skills = profile.skills;
@@ -4430,16 +4432,6 @@ impl MvpAgent {
             ?startup_hints,
             "startup hints"
         );
-        let auto_compact_threshold_percent = {
-            let cfg = self.cfg.borrow();
-            let models = self.models_manager.models();
-            let model = config::find_model_by_id(&models, &session_model_id.0);
-            crate::util::config::resolve_auto_compact_threshold_percent(
-                &cfg,
-                &session_model_id.0,
-                model.map(|e| &e.info),
-            )
-        };
         let system_prompt_label = {
             let cfg = self.cfg.borrow();
             let models = self.models_manager.models();
@@ -4714,30 +4706,30 @@ impl MvpAgent {
                 }
             }
         }
+        // A profile may have pinned a different model since the original selection.
+        let catalog_id = sampling_config.model_identity.as_ref()
+            .and_then(|id| id.catalog_id_for(&sampling_config.model, &sampling_config.base_url));
+        let policy_model = catalog_id.unwrap_or(&sampling_config.model);
+        let auto_compact_threshold_percent = {
+            let cfg = self.cfg.borrow();
+            let models = self.models_manager.models();
+            let id = catalog_id.unwrap_or(&session_model_id.0);
+            let model = config::find_model_by_id(&models, id);
+            crate::util::config::resolve_auto_compact_threshold_percent(
+                &cfg, id, model.map(|e| &e.info),
+            )
+        };
         let inference_idle_timeout_secs = {
             let models = self.models_manager.models();
             let cfg = self.cfg.borrow();
-            resolve_inference_idle_timeout_secs(
-                &models,
-                &sampling_config.model,
-                cfg.remote_settings.as_ref(),
-            )
+            resolve_inference_idle_timeout_secs(&models, policy_model, cfg.remote_settings.as_ref())
         };
-        let subagent_rate_limit_max_attempts = {
+        let (subagent_rate_limit_max_attempts, model_max_retries) = {
             let models = self.models_manager.models();
-            let per_model = crate::agent::config::find_model_by_id(
-                    &models,
-                    &sampling_config.model,
-                )
-                .and_then(|entry| entry.info.subagent_rate_limit_max_attempts);
-            self.resolved_subagent_rate_limit_max_attempts(per_model)
+            let entry = crate::agent::config::find_model_by_id(&models, policy_model);
+            (self.resolved_subagent_rate_limit_max_attempts(entry.and_then(|e| e.info.subagent_rate_limit_max_attempts)),
+                entry.and_then(|e| e.info.max_retries))
         };
-        let model_max_retries = self
-            .models_manager
-            .models()
-            .values()
-            .find(|entry| entry.info.model == sampling_config.model)
-            .and_then(|entry| entry.info.max_retries);
         let origin_client = self.origin_client_info_from_meta(init.meta.as_ref());
         let web_search_sampling_config = self.prepare_web_search_sampling_config();
         let image_gen_config = self.prepare_image_gen_config();

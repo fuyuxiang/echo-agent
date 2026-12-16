@@ -61,7 +61,8 @@ pub fn to_system_reminder_sync(
     to_system_reminder_inner(
         ctx,
         discovered_agents_md,
-        skills,
+        echo_agent_tools::types::skill_discovery_tracker::format_compaction_skill_listing(skills)
+            .as_deref(),
         &[],
         subagent_tool_names,
         mcp_tool_names,
@@ -76,7 +77,7 @@ pub fn to_system_reminder_sync(
 pub async fn to_system_reminder(
     ctx: &CompactionStateContext,
     discovered_agents_md: &[PathBuf],
-    skills: &[echo_agent_tools::implementations::skills::types::SkillInfo],
+    skill_listing: Option<&str>,
     memory_backend: Option<&dyn echo_agent_tools::types::memory_backend::MemoryBackend>,
     subagent_tool_names: Option<&SubagentToolNames>,
     mcp_tool_names: Option<&McpToolNames>,
@@ -99,7 +100,7 @@ pub async fn to_system_reminder(
     to_system_reminder_inner(
         ctx,
         discovered_agents_md,
-        skills,
+        skill_listing,
         &memory_results,
         subagent_tool_names,
         mcp_tool_names,
@@ -111,7 +112,7 @@ pub async fn to_system_reminder(
 fn to_system_reminder_inner(
     ctx: &CompactionStateContext,
     discovered_agents_md: &[PathBuf],
-    skills: &[echo_agent_tools::implementations::skills::types::SkillInfo],
+    skill_listing: Option<&str>,
     memory_results: &[echo_agent_tools::types::memory_backend::MemorySearchResult],
     subagent_tool_names: Option<&SubagentToolNames>,
     mcp_tool_names: Option<&McpToolNames>,
@@ -149,13 +150,8 @@ fn to_system_reminder_inner(
         ));
     }
 
-    // Available skills (startup + dynamically discovered, from SkillManager).
-    // Reuse the standard listing renderer so the post-compaction listing matches
-    // the startup `<system-reminder>` (no hard-coded tool name, includes
-    // `Use when:` triggers and `Absolute path:`).
-    if let Some(listing) =
-        echo_agent_tools::types::skill_discovery_tracker::format_compaction_skill_listing(skills)
-    {
+    // Reuse the session render parameters, including display path and byte budget.
+    if let Some(listing) = skill_listing.filter(|text| !text.is_empty()) {
         sections.push(format!("## Available Skills\n{listing}"));
     }
 

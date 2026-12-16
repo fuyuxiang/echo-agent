@@ -56,24 +56,59 @@ fn compaction_mode_label(
 /// Cheap fingerprint of a conversation prefix for prefire NOTE₁ validity. A
 /// mismatch means the prefix changed (edit / rewind / branch) since pass-1, so
 /// the cached NOTE₁ no longer summarizes the current prefix and must be dropped.
-fn fingerprint_prefix(items: &[ConversationItem]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    items.len().hash(&mut h);
-    for it in items {
-        let tag: u8 = match it {
-            ConversationItem::System(_) => 0,
-            ConversationItem::User(_) => 1,
-            ConversationItem::Assistant(_) => 2,
-            ConversationItem::ToolResult(_) => 3,
-            ConversationItem::BackendToolCall(_) => 4,
-            ConversationItem::Reasoning(_) => 5,
-        };
-        tag.hash(&mut h);
-        it.text_content().hash(&mut h);
+fn fingerprint_prefix(items: &[ConversationItem]) -> Option<u64> {
+    use std::hash::Hasher;
+    struct Fingerprint(std::collections::hash_map::DefaultHasher);
+    impl std::io::Write for Fingerprint {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.write(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
-    h.finish()
+    // Include images, tool identities, arguments and message provenance
+    // without allocating another JSON copy of a long prefix.
+    let mut digest = Fingerprint(Default::default());
+    serde_json::to_writer(&mut digest, items).ok()?;
+    Some(digest.0.finish())
 }
+
+#[test]
+fn prefire_fingerprint_includes_images_tool_ids_and_arguments() {
+    let image = |url: &str| {
+        ConversationItem::user_with_parts(vec![crate::sampling::ContentPart::Image {
+            url: url.to_string().into(),
+        }])
+    };
+    assert_ne!(
+        fingerprint_prefix(&[image("a")]),
+        fingerprint_prefix(&[image("b")])
+    );
+    let tool = |arguments: &str| {
+        ConversationItem::Assistant(crate::sampling::AssistantItem {
+            content: "".into(),
+            tool_calls: vec![crate::sampling::ToolCall {
+                id: "id".into(),
+                name: "tool".into(),
+                arguments: arguments.to_string().into(),
+            }],
+            model_id: None,
+            model_fingerprint: None,
+            reasoning_effort: None,
+        })
+    };
+    assert_ne!(
+        fingerprint_prefix(&[tool("a")]),
+        fingerprint_prefix(&[tool("b")])
+    );
+    assert_ne!(
+        fingerprint_prefix(&[ConversationItem::tool_result("a", "same")]),
+        fingerprint_prefix(&[ConversationItem::tool_result("b", "same")])
+    );
+}
+
 /// Outcome of a background prefire pass-1 run, recorded on the
 /// `session.prefire_pass1` span as `compaction_prefire_outcome`.
 /// [`PrefireOutcome::as_str`] values are stable telemetry keys
@@ -152,7 +187,15 @@ impl SessionActor {
             }
         };
         let tool_defs = self.prepare_tool_definitions().await;
-        let tools = self.turn_base_tool_specs(&tool_defs);
+        let tools = if matches!(sampling_config.api_backend, ApiBackend::Messages)
+            && matches!(
+                self.compaction.tool_choice,
+                crate::util::config::CompactionToolChoice::None
+            ) {
+            Vec::new()
+        } else {
+            self.turn_base_tool_specs(&tool_defs)
+        };
         let compaction_tool_tokens = echo_agent_chat_state::estimate_tool_specs_tokens(&tools);
         let wall_clock_budget_secs = self
             .agent
@@ -169,7 +212,7 @@ impl SessionActor {
             client,
             self.session_info.id.clone(),
             &sampling_config,
-            self.inference_idle_timeout,
+            self.sampling_idle_timeout(&sampling_config),
             wall_clock_budget_secs,
             self.compaction.tool_choice,
             &cancel,
@@ -292,10 +335,13 @@ impl SessionActor {
             return attempted(PrefireOutcome::EmptyNote1, None);
         }
         let note1_chars = note1.chars().count();
+        let Some(fingerprint) = fingerprint_prefix(&conversation[..split.split_idx]) else {
+            return attempted(PrefireOutcome::SampleFailed, None);
+        };
         let cache = AsyncCompactionCache {
             note1,
             prefix_len: split.split_idx,
-            fingerprint: fingerprint_prefix(&conversation[..split.split_idx]),
+            fingerprint,
             model_slug,
             pass1_latency_ms,
         };
@@ -357,7 +403,7 @@ impl SessionActor {
         if cache.prefix_len == 0
             || cache.prefix_len > live.len()
             || cache.model_slug != model_slug
-            || fingerprint_prefix(&live[..cache.prefix_len]) != cache.fingerprint
+            || fingerprint_prefix(&live[..cache.prefix_len]) != Some(cache.fingerprint)
         {
             tracing::Span::current().record("compaction_prefire_stale", true);
             tracing::info!(
@@ -1016,8 +1062,15 @@ impl SessionActor {
             .into_iter()
             .filter(|td| !backend_search_active || td.function.name != "web_search")
             .collect();
-        let compaction_tool_tokens =
-            echo_agent_chat_state::estimate_tool_definitions_tokens(&effective_tool_defs);
+        let compaction_tool_tokens = if matches!(sampling_config.api_backend, ApiBackend::Messages)
+            && matches!(
+                self.compaction.tool_choice,
+                crate::util::config::CompactionToolChoice::None
+            ) {
+            0
+        } else {
+            echo_agent_chat_state::estimate_tool_definitions_tokens(&effective_tool_defs)
+        };
         let compaction_tools: Vec<echo_agent_sampling_types::ToolSpec> = effective_tool_defs
             .into_iter()
             .map(echo_agent_sampling_types::ToolSpec::from)
@@ -1082,7 +1135,7 @@ impl SessionActor {
             sampling_client,
             self.session_info.id.clone(),
             sampling_config.clone(),
-            self.inference_idle_timeout,
+            self.sampling_idle_timeout(&sampling_config),
             wall_clock_budget_secs,
             self.compaction.tool_choice,
             cancel.clone(),
@@ -1297,12 +1350,12 @@ impl SessionActor {
         let generate_session_compact = compact_output.content.clone();
         let user_message_prefix = self.build_user_message_prefix().await;
         let conversation = self.chat_state_handle.get_conversation().await;
-        let (discovered_agents_md, all_skills_for_compaction, _agent_edited_paths, state_context) =
+        let (discovered_agents_md, skill_listing, _agent_edited_paths, state_context) =
             if use_short_prompt {
                 let empty_edited: std::collections::BTreeSet<String> = Default::default();
                 let ctx =
                     CompactionStateContext::build(&conversation, CompactionInputs::default()).await;
-                (Vec::<std::path::PathBuf>::new(), vec![], empty_edited, ctx)
+                (Vec::<std::path::PathBuf>::new(), None, empty_edited, ctx)
             } else {
                 let agents_md: Vec<std::path::PathBuf> = self
                     .agent
@@ -1312,7 +1365,14 @@ impl SessionActor {
                     .await
                     .into_iter()
                     .collect();
-                let skills = self.slash_skills_for_resolve().await;
+                let skills = if self.is_chat_kind {
+                    None
+                } else {
+                    self.tool_bridge_handle()
+                        .skill_listing_snapshot()
+                        .await
+                        .map(|snapshot| snapshot.text)
+                };
                 let edited_paths = self.chat_state_handle.get_agent_edited_paths().await;
                 let ctx = {
                     let bridge_tasks = self
@@ -1527,7 +1587,7 @@ impl SessionActor {
             to_system_reminder(
                 &state_context,
                 &discovered_agents_md,
-                &all_skills_for_compaction,
+                skill_listing.as_deref(),
                 memory_ref,
                 subagent_tool_names.as_ref(),
                 mcp_tool_names.as_ref(),

@@ -130,12 +130,15 @@ enum TerminalCommand {
 
     /// Get snapshot of a background task (by task_id from RunBackground).
     GetTask {
+        owner: Option<String>,
         task_id: String,
         reply: oneshot::Sender<Option<TaskSnapshot>>,
     },
 
     /// Kill a background task.
     Kill {
+        owner: Option<String>,
+        monitor: Option<(std::time::SystemTime, Option<String>)>,
         task_id: String,
         source: KillSource,
         reply: oneshot::Sender<KillOutcome>,
@@ -160,6 +163,7 @@ enum TerminalCommand {
 
     /// Wait for a background task to finish, with optional timeout.
     WaitForCompletion {
+        owner: Option<String>,
         task_id: String,
         timeout: Option<Duration>,
         reply: oneshot::Sender<Option<TaskSnapshot>>,
@@ -167,6 +171,7 @@ enum TerminalCommand {
 
     /// List all known background tasks.
     ListTasks {
+        owner: Option<String>,
         reply: oneshot::Sender<Vec<TaskSnapshot>>,
     },
 
@@ -390,7 +395,11 @@ impl ProcessState {
     /// Flush and truncate the output file to [`MAX_RETAINED_OUTPUT_FILE_BYTES`].
     async fn flush_and_truncate_output_file(&mut self) {
         if let Some(ref mut file) = self.file_handle {
-            let _ = file.flush().await;
+            if let Err(error) = file.flush().await {
+                tracing::warn!(%error, "Terminal log flush failed");
+                self.file_handle = None;
+                return;
+            }
             if self.total_bytes as u64 > MAX_RETAINED_OUTPUT_FILE_BYTES {
                 let _ = file.set_len(MAX_RETAINED_OUTPUT_FILE_BYTES).await;
                 // Seek to new end so post-exit drain appends correctly.
@@ -425,11 +434,12 @@ impl ProcessState {
     /// Uses async I/O to read output from disk for completed background tasks.
     async fn to_task_snapshot(&self, task_id: &str) -> TaskSnapshot {
         let swept = matches!(self.lifecycle, Lifecycle::Swept { .. });
-        let (output, short_of_full_log) = if swept && !self.output_file.as_os_str().is_empty() {
-            task_log::read_prefix(&self.output_file, task_log::MAX_SNAPSHOT_BYTES).await
-        } else {
-            (self.ring_output(), false)
-        };
+        let (output, short_of_full_log) =
+            if swept && self.file_handle.is_some() && !self.output_file.as_os_str().is_empty() {
+                task_log::read_prefix(&self.output_file, task_log::MAX_SNAPSHOT_BYTES).await
+            } else {
+                (self.ring_output(), false)
+            };
 
         TaskSnapshot {
             task_id: task_id.to_string(),
@@ -985,6 +995,20 @@ impl LocalTerminalActor {
         }
     }
 
+    fn owner_matches(&self, task_id: &str, owner: Option<&str>) -> bool {
+        owner.is_none_or(|expected| {
+            self.processes
+                .get(task_id)
+                .map(|p| p.owner_session_id.as_deref())
+                .or_else(|| {
+                    self.completed_task_snapshots
+                        .get(task_id)
+                        .map(|p| p.owner_session_id.as_deref())
+                })
+                == Some(Some(expected))
+        })
+    }
+
     async fn handle_command(&mut self, cmd: TerminalCommand) {
         match cmd {
             TerminalCommand::Run { request, reply } => {
@@ -993,7 +1017,15 @@ impl LocalTerminalActor {
             TerminalCommand::RunBackground { request, reply } => {
                 self.handle_run_background(request, reply).await;
             }
-            TerminalCommand::GetTask { task_id, reply } => {
+            TerminalCommand::GetTask {
+                task_id,
+                owner,
+                reply,
+            } => {
+                if !self.owner_matches(&task_id, owner.as_deref()) {
+                    let _ = reply.send(None);
+                    return;
+                }
                 let snapshot = match self.processes.get(&task_id) {
                     Some(p) => Some(p.to_task_snapshot(&task_id).await),
                     None => self.completed_task_snapshots.get(&task_id).cloned(),
@@ -1002,28 +1034,51 @@ impl LocalTerminalActor {
             }
             TerminalCommand::Kill {
                 task_id,
+                owner,
+                monitor,
                 source,
                 reply,
             } => {
+                if !self.owner_matches(&task_id, owner.as_deref())
+                    || monitor.is_some_and(|(started, expected)| {
+                        !self.processes.get(&task_id).is_some_and(|p| {
+                            p.kind == crate::computer::types::TaskKind::Monitor
+                                && p.start_wall_time == started
+                                && p.owner_session_id == expected
+                        })
+                    })
+                {
+                    let _ = reply.send(KillOutcome::NotFound);
+                    return;
+                }
                 let outcome = self.handle_kill(&task_id, source).await;
                 let _ = reply.send(outcome);
             }
             TerminalCommand::WaitForCompletion {
                 task_id,
+                owner,
                 timeout,
                 reply,
             } => {
+                if !self.owner_matches(&task_id, owner.as_deref()) {
+                    let _ = reply.send(None);
+                    return;
+                }
                 self.handle_wait_for_completion(task_id, timeout, reply)
                     .await;
             }
-            TerminalCommand::ListTasks { reply } => {
+            TerminalCommand::ListTasks { owner, reply } => {
                 let mut snapshots =
                     Vec::with_capacity(self.processes.len() + self.completed_task_snapshots.len());
                 for (id, p) in &self.processes {
-                    snapshots.push(p.to_task_snapshot(id).await);
+                    if owner.is_none() || owner == p.owner_session_id {
+                        snapshots.push(p.to_task_snapshot(id).await);
+                    }
                 }
                 for snap in self.completed_task_snapshots.values() {
-                    snapshots.push(snap.clone());
+                    if owner.is_none() || owner == snap.owner_session_id {
+                        snapshots.push(snap.clone());
+                    }
                 }
                 let _ = reply.send(snapshots);
             }
@@ -1218,10 +1273,6 @@ impl LocalTerminalActor {
             return KillOutcome::AlreadyExited;
         }
 
-        // Mark as explicitly killed BEFORE sending the kill signal so the
-        // exit watcher's snapshot carries the flag.
-        process.explicitly_killed = true;
-
         // Kill the process and finalize its state in one shot.
         let outcome = kill_and_finalize(process).await;
 
@@ -1245,7 +1296,8 @@ impl LocalTerminalActor {
         }
 
         if let Some(process) = self.processes.get_mut(terminal_id) {
-            process.kill_result_delivered = source.marks_result_delivered(any_delivered);
+            process.kill_result_delivered = any_delivered
+                || (matches!(outcome, KillOutcome::Killed) && source.marks_result_delivered(false));
             if !any_delivered {
                 process.block_waited = false;
             }
@@ -1663,9 +1715,15 @@ impl LocalTerminalActor {
                 if process.end_wall_time.is_none() {
                     process.end_wall_time = Some(std::time::SystemTime::now());
                 }
-                // The log file has everything, and a drained task adds no more.
-                process.output_buffer.clear();
-                process.front_buffer = None;
+                // A failed log never replaces the bounded in-memory snapshot.
+                if process.file_handle.is_some() {
+                    process.output_buffer.clear();
+                    process.front_buffer = None;
+                } else {
+                    process.output_byte_limit =
+                        process.output_byte_limit.min(task_log::MAX_SNAPSHOT_BYTES);
+                    process.maybe_truncate();
+                }
                 newly_completed.push(task_id.clone());
             }
         }
@@ -1855,8 +1913,15 @@ impl LocalTerminalActor {
             process.output_buffer.extend_from_slice(&new_bytes);
             process.total_bytes += new_bytes.len();
             if let Some(ref mut file) = process.file_handle {
-                let _ = file.write_all(&new_bytes).await;
-                let _ = file.flush().await;
+                if let Err(error) = async {
+                    file.write_all(&new_bytes).await?;
+                    file.flush().await
+                }
+                .await
+                {
+                    tracing::warn!(%terminal_id, %error, "Terminal log write failed");
+                    process.file_handle = None;
+                }
             }
         }
 
@@ -2223,6 +2288,12 @@ impl LocalTerminalActor {
                 // Only reparent backgrounded, still-running tasks. Foreground
                 // processes keep the child's owner_session_id so the subsequent
                 // kill_foreground_commands_by_owner call can reap them.
+                if let Some(waiters) = self.completion_waiters.remove(task_id) {
+                    for waiter in waiters {
+                        let _ = waiter.reply.send(None);
+                    }
+                    process.block_waited = false;
+                }
                 process.owner_session_id = Some(new_owner_session_id.to_string());
                 process.notification_handle = new_handle.clone();
 
@@ -2319,6 +2390,7 @@ impl LocalTerminalActor {
 /// It sends commands to the actor via channels - no mutex locks needed.
 #[derive(Clone)]
 pub struct LocalTerminalBackend {
+    owner: Option<String>,
     cmd_tx: mpsc::Sender<TerminalCommand>,
     cancel_token: CancellationToken,
 }
@@ -2583,6 +2655,7 @@ impl LocalTerminalBackend {
         }
 
         Self {
+            owner: None,
             cmd_tx,
             cancel_token,
         }
@@ -2601,7 +2674,34 @@ impl Default for LocalTerminalBackend {
 
 #[async_trait::async_trait]
 impl TerminalBackend for LocalTerminalBackend {
-    async fn run(&self, request: TerminalRunRequest) -> Result<TerminalRunResult, ComputerError> {
+    fn for_owner(&self, owner: &str) -> Option<std::sync::Arc<dyn TerminalBackend>> {
+        let mut view = self.clone();
+        view.owner = Some(owner.to_owned());
+        Some(std::sync::Arc::new(view))
+    }
+
+    async fn stop_monitor(&self, snapshot: &TaskSnapshot) -> KillOutcome {
+        let (reply, result) = oneshot::channel();
+        let command = TerminalCommand::Kill {
+            owner: self.owner.clone(),
+            monitor: Some((snapshot.start_time, snapshot.owner_session_id.clone())),
+            task_id: snapshot.task_id.clone(),
+            source: KillSource::ClientUi,
+            reply,
+        };
+        if self.cmd_tx.send(command).await.is_err() {
+            return KillOutcome::NotFound;
+        }
+        result.await.unwrap_or(KillOutcome::NotFound)
+    }
+
+    async fn run(
+        &self,
+        mut request: TerminalRunRequest,
+    ) -> Result<TerminalRunResult, ComputerError> {
+        if let Some(owner) = &self.owner {
+            request.owner_session_id = Some(owner.clone());
+        }
         let (reply_tx, reply_rx) = oneshot::channel();
 
         self.cmd_tx
@@ -2619,8 +2719,11 @@ impl TerminalBackend for LocalTerminalBackend {
 
     async fn run_background(
         &self,
-        request: TerminalRunRequest,
+        mut request: TerminalRunRequest,
     ) -> Result<BackgroundHandle, ComputerError> {
+        if let Some(owner) = &self.owner {
+            request.owner_session_id = Some(owner.clone());
+        }
         let (reply_tx, reply_rx) = oneshot::channel();
 
         self.cmd_tx
@@ -2640,6 +2743,7 @@ impl TerminalBackend for LocalTerminalBackend {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(TerminalCommand::GetTask {
+                owner: self.owner.clone(),
                 task_id: task_id.to_string(),
                 reply: reply_tx,
             })
@@ -2658,6 +2762,8 @@ impl TerminalBackend for LocalTerminalBackend {
         if self
             .cmd_tx
             .send(TerminalCommand::Kill {
+                owner: self.owner.clone(),
+                monitor: None,
                 task_id: task_id.to_string(),
                 source,
                 reply: reply_tx,
@@ -2678,6 +2784,7 @@ impl TerminalBackend for LocalTerminalBackend {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(TerminalCommand::WaitForCompletion {
+                owner: self.owner.clone(),
                 task_id: task_id.to_string(),
                 timeout,
                 reply: reply_tx,
@@ -2691,7 +2798,10 @@ impl TerminalBackend for LocalTerminalBackend {
         let (reply_tx, reply_rx) = oneshot::channel();
         if self
             .cmd_tx
-            .send(TerminalCommand::ListTasks { reply: reply_tx })
+            .send(TerminalCommand::ListTasks {
+                owner: self.owner.clone(),
+                reply: reply_tx,
+            })
             .await
             .is_err()
         {
@@ -2898,7 +3008,10 @@ async fn drain_remaining_output(process: &mut ProcessState) {
                         process.output_buffer.extend_from_slice(&buf[..n]);
                         process.total_bytes += n;
                         if let Some(ref mut file) = process.file_handle {
-                            let _ = file.write_all(&buf[..n]).await;
+                            if let Err(error) = file.write_all(&buf[..n]).await {
+                                tracing::warn!(%error, "Terminal log drain failed");
+                                process.file_handle = None;
+                            }
                         }
                     }
                 }
@@ -2914,7 +3027,10 @@ async fn drain_remaining_output(process: &mut ProcessState) {
                         process.output_buffer.extend_from_slice(&buf[..n]);
                         process.total_bytes += n;
                         if let Some(ref mut file) = process.file_handle {
-                            let _ = file.write_all(&buf[..n]).await;
+                            if let Err(error) = file.write_all(&buf[..n]).await {
+                                tracing::warn!(%error, "Terminal log drain failed");
+                                process.file_handle = None;
+                            }
                         }
                     }
                 }
@@ -2959,7 +3075,10 @@ async fn take_available_output(process: &mut ProcessState) {
     process.output_buffer.extend_from_slice(&collected);
     process.total_bytes += collected.len();
     if let Some(file) = process.file_handle.as_mut() {
-        let _ = file.write_all(&collected).await;
+        if let Err(error) = file.write_all(&collected).await {
+            tracing::warn!(%error, "Final terminal log write failed");
+            process.file_handle = None;
+        }
     }
     process.maybe_truncate();
 }
@@ -3041,6 +3160,8 @@ async fn kill_and_finalize(process: &mut ProcessState) -> KillOutcome {
         Ok(None) => {} // still running, proceed to kill
     }
 
+    // The natural-exit check above wins over a stale stop request.
+    process.explicitly_killed = true;
     // Two-phase kill: SIGTERM → 1s grace → SIGKILL (bounded waits)
     graceful_kill_and_wait(process).await;
 
@@ -5787,6 +5908,120 @@ export ECHO_WARMUP_TEST_VALUE=ready
             "block_waited must remain true when at least one waiter received \
              the completion — auto-wake would be redundant"
         );
+    }
+
+    #[tokio::test]
+    async fn stop_monitor_requires_current_owner_and_start_time() {
+        let backend = LocalTerminalBackend::new();
+        let mut req = make_request("sleep 60");
+        req.kind = crate::computer::types::TaskKind::Monitor;
+        req.owner_session_id = Some("child".into());
+        let id = backend.run_background(req).await.unwrap().task_id;
+        let snapshot = backend.get_task(&id).await.unwrap();
+        let mut stale = snapshot.clone();
+        stale.owner_session_id = None;
+        assert_eq!(backend.stop_monitor(&stale).await, KillOutcome::NotFound);
+        assert_eq!(backend.stop_monitor(&snapshot).await, KillOutcome::Killed);
+    }
+
+    #[tokio::test]
+    async fn scoped_terminal_rejects_foreign_get_wait_kill_and_list() {
+        let backend = LocalTerminalBackend::new();
+        let child = backend.for_owner("child").unwrap();
+        // Other tool families can omit the owner. Never trust a stale
+        // request-level value over the session-bound backend view.
+        let mut req = make_request("sleep 60");
+        req.owner_session_id = Some("sibling".into());
+        let id = child.run_background(req).await.unwrap().task_id;
+        let sibling = backend.for_owner("sibling").unwrap();
+        assert!(sibling.get_task(&id).await.is_none());
+        assert!(
+            sibling
+                .wait_for_completion(&id, Some(Duration::ZERO))
+                .await
+                .is_none()
+        );
+        assert!(sibling.list_tasks().await.is_empty());
+        assert_eq!(sibling.kill_task(&id).await, KillOutcome::NotFound);
+        assert!(!child.get_task(&id).await.unwrap().block_waited);
+        assert_eq!(child.kill_task(&id).await, KillOutcome::Killed);
+    }
+
+    #[tokio::test]
+    async fn failed_log_open_keeps_completed_output_and_natural_exit_status() {
+        let backend = LocalTerminalBackend::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = make_request("echo still-visible");
+        req.output_file = dir.path().to_path_buf();
+        let id = backend.run_background(req).await.unwrap().task_id;
+        backend
+            .wait_for_completion(&id, Some(Duration::from_secs(10)))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(backend.kill_task(&id).await, KillOutcome::AlreadyExited);
+        let snapshot = backend.get_task(&id).await.unwrap();
+        assert!(snapshot.output.contains("still-visible"));
+        assert!(!snapshot.explicitly_killed);
+        assert_eq!(snapshot.exit_code, Some(0));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn phase5_natural_exit_precedes_stop_before_poll_and_preserves_model_result() {
+        use crate::implementations::task_output::tool::snapshot_to_result;
+        let dir = tempfile::tempdir().unwrap();
+        let (_tx, rx) = mpsc::channel(4);
+        let mut actor = LocalTerminalActor::new(
+            rx,
+            CancellationToken::new(),
+            CgroupGuard::noop(),
+            MemoryMonitor::noop(),
+            false,
+            false,
+            SearchShadowConfig::default(),
+            Duration::from_secs(60),
+            Duration::from_secs(30),
+            65536,
+            crate::util::global_process_scope().clone(),
+            None,
+            None,
+        );
+        actor.login_env = Some(HashMap::new());
+        for (code, expected) in [(0, "completed"), (7, "failed")] {
+            let mut request = make_request(&format!("printf phase5; exit {code}"));
+            request.working_directory = dir.path().to_owned();
+            request.output_file = dir.path().join(format!("exit-{code}.log"));
+            let (tx, rx) = oneshot::channel();
+            actor.handle_run_background(request, tx).await;
+            let handle = rx.await.unwrap().unwrap();
+            let id = &handle.task_id;
+            // Stop polling at the precise interval between OS exit and actor finalization.
+            let process = actor.processes.get_mut(id).unwrap();
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(5), process.child.wait())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .code(),
+                Some(code)
+            );
+            assert!(!process.lifecycle.has_exited());
+            assert_eq!(
+                actor.handle_kill(id, KillSource::ClientUi).await,
+                KillOutcome::AlreadyExited
+            );
+            let snapshot = actor.processes.get(id).unwrap().to_task_snapshot(id).await;
+            let result = snapshot_to_result(snapshot, "read_file", 4096);
+            assert_eq!(result.status, expected);
+            assert_eq!(result.exit_code, Some(code));
+            assert!(result.output.contains("phase5"));
+            assert!(
+                std::fs::read_to_string(handle.output_file)
+                    .unwrap()
+                    .contains("phase5")
+            );
+        }
     }
 
     #[tokio::test]

@@ -146,8 +146,11 @@ impl ResourceCategory {
 /// Type-erased serialize closure for a registered resource.
 type SerializeFn = Box<dyn Fn(&(dyn Any + Send + Sync)) -> Option<serde_json::Value> + Send + Sync>;
 /// Type-erased deserialize closure for a registered resource.
-type DeserializeFn =
-    Box<dyn Fn(serde_json::Value, &mut HashMap<TypeId, Box<dyn Any + Send + Sync>>) + Send + Sync>;
+type DeserializeFn = Box<
+    dyn Fn(serde_json::Value, &mut HashMap<TypeId, Box<dyn Any + Send + Sync>>) -> bool
+        + Send
+        + Sync,
+>;
 /// Metadata for a registered (serializable) resource.
 ///
 /// Stores the `TypeId`, string key, category, and type-erased
@@ -274,6 +277,9 @@ impl Resources {
                 |val: serde_json::Value, data: &mut HashMap<TypeId, Box<dyn Any + Send + Sync>>| {
                     if let Ok(p) = serde_json::from_value::<Params<T>>(val) {
                         data.insert(TypeId::of::<Params<T>>(), Box::new(p));
+                        true
+                    } else {
+                        false
                     }
                 },
             ),
@@ -310,6 +316,9 @@ impl Resources {
                 |val: serde_json::Value, data: &mut HashMap<TypeId, Box<dyn Any + Send + Sync>>| {
                     if let Ok(s) = serde_json::from_value::<State<T>>(val) {
                         data.insert(TypeId::of::<State<T>>(), Box::new(s));
+                        true
+                    } else {
+                        false
                     }
                 },
             ),
@@ -357,15 +366,21 @@ impl Resources {
     ///
     /// Unknown keys are silently ignored. Missing keys leave the resource
     /// at its current value (or absent).
-    pub fn load_from(&mut self, data: HashMap<String, HashMap<String, serde_json::Value>>) {
+    /// Returns false for malformed values, while still loading healthy siblings.
+    pub fn load_from(&mut self, data: HashMap<String, HashMap<String, serde_json::Value>>) -> bool {
+        let mut complete = true;
         for entry in &self.entries {
             let category_key = entry.category.as_str();
             if let Some(cat_map) = data.get(category_key)
                 && let Some(val) = cat_map.get(&entry.id)
             {
-                (entry.deserialize_fn)(val.clone(), &mut self.data);
+                if !(entry.deserialize_fn)(val.clone(), &mut self.data) {
+                    tracing::warn!(category_key, key = %entry.id, "Invalid resource snapshot entry");
+                    complete = false;
+                }
             }
         }
+        complete
     }
     /// Get a registered resource's value as JSON, by category and key.
     ///
@@ -388,8 +403,7 @@ impl Resources {
     pub fn set_json(&mut self, category: &str, key: &str, val: serde_json::Value) -> bool {
         for entry in &self.entries {
             if entry.category.as_str() == category && entry.id == key {
-                (entry.deserialize_fn)(val, &mut self.data);
-                return true;
+                return (entry.deserialize_fn)(val, &mut self.data);
             }
         }
         false

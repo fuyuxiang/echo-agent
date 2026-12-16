@@ -420,8 +420,7 @@ fn ext_method_no_client(err: &acp::Error) -> bool {
     )
 }
 /// Model-facing turn injected after a resumed plan is approved.
-const PLAN_APPROVED_IMPLEMENT_MESSAGE: &str =
-    "The user approved the plan. Implement the plan in plan.md.";
+const PLAN_APPROVED_IMPLEMENT_MESSAGE: &str = "The user approved the following plan. Implement only this approved snapshot. Changes to plan.md after approval require separate confirmation.";
 /// Shared "revise the plan" message for the request-changes outcome, used by
 /// both the mid-turn intercept and the resume re-park.
 fn revise_plan_message(feedback: &str) -> String {
@@ -800,6 +799,11 @@ impl SessionActor {
         let workspace_ops = self.workspace_ops.clone();
         let pending_interjections = self.pending_interjections.clone();
         let session_id: Arc<str> = Arc::from(&*self.session_info.id.0);
+        let batch_prompt = self
+            .current_prompt_id
+            .lock()
+            .expect("current_prompt_id mutex poisoned")
+            .clone();
         let dispatch_futures: Vec<_> = approved
             .iter()
             .enumerate()
@@ -813,6 +817,8 @@ impl SessionActor {
                 let blocking_wait_depth = self.tool_context.blocking_wait_depth.clone();
                 let interruptible =
                     is_interruptible_wait_tool(&prepared.tool_name, &prepared.parsed_args);
+                tracing::debug!(session_id = %session_id, prompt_id = ?batch_prompt, tool_call_id = %prepared.call_id,
+                    mcp = crate::session::mcp_servers::parse_mcp_tool_name(&prepared.tool_name).is_some(), "actor tool dispatch");
                 let parallel = interruptible || self.parallel_tool(&prepared);
                 let mutation_path = self.tool_mutation_path(&prepared);
                 let tools_execute_span = tracing::Span::current();
@@ -857,7 +863,7 @@ impl SessionActor {
                                 result = call_with_auth_retry(
                                     am.as_ref(),
                                     Some(&shared_recovery),
-                                    &prepared.tool_name,
+                                    prepared.dispatch_target_name.as_deref().unwrap_or(&prepared.tool_name),
                                     run_tool,
                                 ) => result,
                                 _ = wait_for_pending_interjection(&pending_interjections) => {
@@ -875,7 +881,7 @@ impl SessionActor {
                         call_with_auth_retry(
                             am.as_ref(),
                             Some(&shared_recovery),
-                            &prepared.tool_name,
+                            prepared.dispatch_target_name.as_deref().unwrap_or(&prepared.tool_name),
                             run_tool,
                         )
                         .instrument(tool_span)
@@ -908,7 +914,9 @@ impl SessionActor {
         )>();
         let drainer =
             tokio::spawn(dispatch_approved(dispatch_futures, dispatch_tx).in_current_span());
+        let abort_dispatch = drainer.abort_handle();
         let _drainer_guard = crate::util::AbortOnDrop(drainer);
+        let mut projection_error = None;
         while let Some((idx, result, duration_ms)) = dispatch_rx.recv().await {
             let prepared = approved_slots[idx]
                 .take()
@@ -1008,7 +1016,11 @@ impl SessionActor {
                             self.push_system_reminder(reason);
                         }
                         for path in &prepared.output_targets {
-                            task.record_write(path);
+                            task.record_write(
+                                path,
+                                self.file_state_tracker
+                                    .active_tool_digest(path, task.workspace_root()),
+                            );
                         }
                         if let Some(path) = office_output {
                             if let Err(reason) = task.record_receipt(path, &tool_result.prompt_text)
@@ -1037,8 +1049,17 @@ impl SessionActor {
                             &prepared.model_id,
                             &prepared.parsed_args,
                         )
-                        .await?;
-                    deferred_followups.extend(followups);
+                        .await;
+                    match followups {
+                        Ok(items) => deferred_followups.extend(items),
+                        Err(error) => {
+                            // Stop dispatch, but finish reporting this call and preserve
+                            // results already returned by parallel tools.
+                            abort_dispatch.abort();
+                            dispatch_rx.close();
+                            projection_error.get_or_insert(error);
+                        }
+                    }
                     if prepared.tool_name == "search_tool" {
                         let pi = self.chat_state_handle.get_prompt_index().await as i64;
                         self.last_search_prompt_index
@@ -1207,6 +1228,14 @@ impl SessionActor {
                 _ => {}
             }
         }
+        if let Some(error) = projection_error {
+            return Err(error);
+        }
+        if approved_slots.iter().any(Option::is_some) {
+            return Err(
+                acp::Error::internal_error().data("工具执行中断，结果未知，请先核验操作结果。")
+            );
+        }
         Ok(())
     }
 
@@ -1348,42 +1377,16 @@ impl SessionActor {
         let mut raw_input = match &parse_result {
             Ok(value) => value.clone(),
             Err(e) => {
-                if let Some(objects) = crate::session::helpers::tool_input_parsing::try_extract_concatenated_json_objects(
-                    &call.function.arguments,
-                ) {
-                    let total_count = objects.len();
-                    if objects.is_empty() {
-                        json!({ "raw": call.function.arguments.clone() })
-                    } else {
-                        let best_match = objects[0].clone();
-                        let mut selected_index = 0;
-                        let mut matched_tool = false;
-                        let bridge = self.agent.borrow().tool_bridge().clone();
-                        for (idx, obj) in objects.iter().enumerate() {
-                            if bridge
-                                .try_parse(&call.function.name, obj.clone())
-                                .await
-                                .is_ok()
-                            {
-                                selected_index = idx;
-                                matched_tool = true;
-                                break;
-                            }
-                        }
-                        tracing::warn!(
-                            tool_name = %call.function.name,
-                            call_id = %call.id,
-                            total_objects = total_count,
-                            selected_index,
-                            matched_named_tool = matched_tool,
-                            "Detected concatenated JSON in tool arguments — \
-                            extracting best matching object (index {selected_index}/{total_count}). \
-                            The model should use separate tool calls instead of \
-                            concatenating JSON objects."
-                        );
-                        concatenated_json_count = total_count;
-                        best_match
-                    }
+                if let Some((first, count)) = first_concatenated_input(args_str) {
+                    tracing::warn!(
+                        tool_name = %call.function.name,
+                        call_id = %call.id,
+                        total_objects = count,
+                        selected_index = 0,
+                        "Detected concatenated JSON. Only the first object will be validated."
+                    );
+                    concatenated_json_count = count;
+                    first
                 } else {
                     tracing::warn!(
                         "Failed to parse arguments as JSON ({}), wrapping in 'raw' field",
@@ -1949,6 +1952,7 @@ impl SessionActor {
             PlanFileRead::Present(s) => Some(s.clone()),
             PlanFileRead::Absent | PlanFileRead::Unreadable => None,
         };
+        let mut approved_plan = None;
         if should_intercept_exit_plan_approval(
             is_exit_plan_mode,
             is_cursor_switch_to_agent,
@@ -2008,6 +2012,7 @@ impl SessionActor {
                         return Ok(Err(ToolLoop::Continue));
                     }
                     ResumeAction::LeaveAndImplement => {
+                        approved_plan = Some(plan_content);
                         tracing::info!("[exit_plan_mode] user approved — executing tool");
                     }
                 },
@@ -2060,6 +2065,7 @@ impl SessionActor {
             })
             .unwrap_or(false);
         let prepared = PreparedToolCall {
+            approved_plan,
             call_id: call.id.clone(),
             tool_call_id,
             tool_name: call.function.name.clone(),
@@ -2190,7 +2196,7 @@ impl SessionActor {
             "[exit_plan_mode] re-parking approval after resume"
         );
         let parsed = match self
-            .request_plan_approval(&tool_call_id, Some(plan_content))
+            .request_plan_approval(&tool_call_id, Some(plan_content.clone()))
             .await
         {
             Ok(parsed) => parsed,
@@ -2213,7 +2219,7 @@ impl SessionActor {
                 tracing::info!("[exit_plan_mode] resume: user approved plan");
                 self.leave_plan_mode_to_default();
                 self.start_resume_turn(
-                    PLAN_APPROVED_IMPLEMENT_MESSAGE.to_string(),
+                    format!("{PLAN_APPROVED_IMPLEMENT_MESSAGE}\n\n{plan_content}"),
                     PromptMode::Agent,
                     completion_tx,
                 )
@@ -2952,12 +2958,24 @@ impl SessionActor {
             self.send_update(acp::SessionUpdate::Plan(acp_plan), None)
                 .await;
         }
+        // Keep raw ACP receipts intact. Apply the scope reminder only to
+        // the two internal Task notices after emitting their updates.
+        if matches!(result.output, ToolsToolOutput::Text(_))
+            && self
+                .agent
+                .borrow()
+                .tool_bridge()
+                .tool_kind(effective_tool_name)
+                == Some(echo_agent_tools::types::tool::ToolKind::Task)
+        {
+            constrain_background_notice(&mut result.prompt_text);
+        }
         #[allow(unused_mut)]
         let mut prompt_text = if concatenated_json_count > 0 && !self.is_cursor_harness() {
             let remaining = concatenated_json_count - 1;
             format!(
                 "{}\n\n<system-reminder>\nIMPORTANT: Your tool call contained {} concatenated JSON \
-                 objects, but only the best-matching one was executed. The remaining {} \
+                 objects, but only the first one was selected. The remaining {} \
                  were ignored. You MUST use separate tool calls (one per operation) \
                  instead of concatenating multiple JSON objects in a single call's \
                  arguments. Make {} individual tool call{} for the remaining \
@@ -3047,7 +3065,13 @@ impl SessionActor {
         }
         let prompt_text = self
             .bound_tool_text(prompt_text, call_id, self.tool_text_cap().await)
-            .await?;
+            .await
+            .inspect_err(|_| {
+                self.chat_state_handle.push_tool_result(ConversationItem::tool_result(
+                    call_id.to_string(),
+                    "The tool returned, but its full output could not be saved. Verify the outcome and any side effects before retrying.",
+                ));
+            })?;
         let tool_chat = if inline_images.is_empty() {
             ConversationItem::tool_result(call_id.to_string(), prompt_text)
         } else {
@@ -3558,6 +3582,31 @@ fn execute_tool_call_parts(
         ))],
     )
 }
+
+// Selection is independent of the tool schema. A later well-formed write
+// must never replace a malformed first object before approval.
+fn first_concatenated_input(arguments: &str) -> Option<(serde_json::Value, usize)> {
+    use crate::session::helpers::tool_input_parsing::try_extract_concatenated_json_objects;
+    let objects = try_extract_concatenated_json_objects(arguments)?;
+    let count = objects.len();
+    Some((objects.into_iter().next()?, count))
+}
+
+#[test]
+fn concatenated_input_never_promotes_a_later_operation() {
+    for first in [r#"{"path":"a"}"#, r#"{"wrong":true}"#] {
+        for next in [r#"{"path":"b"}"#, r#"{"missing":"field"}"#] {
+            let (value, count) = first_concatenated_input(&format!("{first}{next}")).unwrap();
+            assert_eq!(count, 2);
+            assert_eq!(
+                value,
+                serde_json::from_str::<serde_json::Value>(first).unwrap()
+            );
+        }
+    }
+    assert!(first_concatenated_input(r#"{"path":"a"}"#).is_none());
+}
+
 #[cfg(test)]
 mod execute_tool_call_parts_tests {
     use super::execute_tool_call_parts;
@@ -4105,5 +4154,51 @@ mod wait_interrupt_tests {
         );
         drop(new);
         assert_eq!(depth.depth(), 0);
+    }
+}
+
+fn constrain_background_notice(text: &mut String) {
+    if (text.starts_with("Subagent started in background.\n")
+        || text.starts_with(
+            "Subagent took longer than the foreground budget and was moved to the background",
+        ))
+        && let Some(prefix) =
+            text.strip_suffix(echo_agent_tool_types::BACKGROUND_SUBAGENT_CONTINUE_PARENT_WORK)
+    {
+        *text = format!(
+            "{prefix}Continue independent parent work only if the latest user instructions still request it, within their current scope and restrictions."
+        );
+    }
+}
+
+#[test]
+fn background_receipt_preserves_polling_and_defers_to_latest_scope() {
+    let naming = echo_agent_tool_types::BackgroundNoticeNaming {
+        task_output_tool: "task_output",
+        task_ids_param: "ids",
+        timeout_ms_param: "timeout",
+    };
+    for original in [
+        echo_agent_tool_types::format_subagent_started_background(
+            "child",
+            "type",
+            "只审查",
+            &naming,
+            true,
+        ),
+        echo_agent_tool_types::format_subagent_auto_backgrounded(
+            "child",
+            "type",
+            "review only",
+            &naming,
+            true,
+            true,
+        ),
+    ] {
+        let mut projected = original.clone();
+        constrain_background_notice(&mut projected);
+        assert!(original.contains(echo_agent_tool_types::BACKGROUND_SUBAGENT_CONTINUE_PARENT_WORK));
+        assert!(projected.contains("latest user instructions"));
+        assert!(projected.contains("task_output") && projected.contains("child"));
     }
 }

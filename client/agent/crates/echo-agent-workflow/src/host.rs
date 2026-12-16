@@ -53,6 +53,8 @@ pub enum HostError {
     AgentCallQuotaExceeded { requested: u64, maximum: u64 },
     #[error("workflow token budget exceeded")]
     BudgetExceeded,
+    #[error("workflow cancelled before dispatch")]
+    NotDispatched,
     #[error("workflow cancelled")]
     Cancelled,
     #[error("unsupported in this context: {0}")]

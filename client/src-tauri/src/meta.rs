@@ -346,6 +346,59 @@ fn validate_continuation(id: &str, origin: &SessionContinuation) -> Result<(), S
     Ok(())
 }
 
+pub(crate) fn reserve_continuation(id: &str, origin: &SessionContinuation) -> Result<bool, String> {
+    reserve_continuation_at(&state_path(), id, origin)
+}
+
+fn reserve_continuation_at(
+    path: &Path,
+    id: &str,
+    origin: &SessionContinuation,
+) -> Result<bool, String> {
+    validate_continuation(id, origin)?;
+    update_state_at(path, |state| {
+        if let Some(prior) = state.session_continuations.get(id) {
+            return if prior == origin {
+                Ok((false, false))
+            } else {
+                Err("接续重试请求与原请求不一致".into())
+            };
+        }
+        if state.session_workspaces.contains_key(id)
+            || state.session_permission_modes.contains_key(id)
+            || state.session_projects.contains_key(id)
+            || state.session_agent_modes.contains_key(id)
+            || state.expert_sessions.contains_key(id)
+        {
+            return Err("接续目标已被其他会话占用".into());
+        }
+        state
+            .session_continuations
+            .insert(id.into(), origin.clone());
+        Ok((true, true))
+    })
+}
+
+pub(crate) fn reject_continuation(id: &str, origin: &SessionContinuation) -> Result<(), String> {
+    reject_continuation_at(&state_path(), id, origin)
+}
+
+fn reject_continuation_at(
+    path: &Path,
+    id: &str,
+    origin: &SessionContinuation,
+) -> Result<(), String> {
+    update_state_at(path, |state| {
+        if state.session_continuations.get(id) != Some(origin)
+            || state.session_workspaces.contains_key(id)
+        {
+            return Ok(((), false));
+        }
+        state.session_continuations.remove(id);
+        Ok(((), true))
+    })
+}
+
 pub fn save_continuation(
     id: &str,
     origin: SessionContinuation,
@@ -357,12 +410,12 @@ pub fn save_continuation(
     crate::agents_store::copy_session_definition(source, id)?;
     let project = crate::projects::session_project_id(source)?;
     update_state_at(&state_path(), |state| {
-        if state.session_continuations.contains_key(id) {
+        if state.session_continuations.get(id) != Some(&origin) {
+            return Err("接续重试请求与原请求不一致".into());
+        }
+        if state.session_workspaces.contains_key(id) {
             return Ok(((), false));
         }
-        state
-            .session_continuations
-            .insert(id.into(), origin.clone());
         if let Some(binding) = state.expert_sessions.get(source).cloned() {
             state.expert_sessions.insert(id.into(), binding);
         }
@@ -1545,4 +1598,33 @@ mod tests {
         };
         assert!(validate_state(&too_many).is_err());
     }
+}
+
+#[test]
+fn only_the_owner_can_release_an_uncommitted_continuation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    let origin = SessionContinuation {
+        parent_session_id: "parent".into(),
+        parent_title: "Parent".into(),
+        prompt_index: 0,
+        inherited_turn_count: 1,
+        before_prompt: false,
+        prompt_id: Some("p1".into()),
+        temporary_title: "Child".into(),
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    assert!(reserve_continuation_at(&path, "child", &origin).unwrap());
+    assert!(!reserve_continuation_at(&path, "child", &origin).unwrap());
+    let mut stale = origin.clone();
+    stale.prompt_id = Some("old".into());
+    reject_continuation_at(&path, "child", &stale).unwrap();
+    assert!(reserve_continuation_at(&path, "child", &stale).is_err());
+    reject_continuation_at(&path, "child", &origin).unwrap();
+    let state = read_state_from(&path, true).unwrap();
+    assert!(
+        state.session_continuations.is_empty()
+            && state.session_permission_modes.is_empty()
+            && state.session_workspaces.is_empty()
+    );
 }

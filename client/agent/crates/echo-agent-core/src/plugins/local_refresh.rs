@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::git_install::{
-    copy_dir_recursive, discover_plugins_in_dir, remove_repo_path, repo_plugin_map,
+    copy_dir_recursive, discover_plugins_with_logical_root, remove_repo_path, repo_plugin_map,
 };
 use super::install_registry::{InstallError, InstallKind, InstallRegistry, RepoPlugin};
 use super::trust::TrustStore;
@@ -209,7 +209,7 @@ fn recopy_local_install(
         }
     })?;
 
-    let discovered = match discover_plugins_in_dir(&tmp, subdir) {
+    let discovered = match discover_plugins_with_logical_root(&tmp, subdir, dest) {
         Ok(plugins) => plugins,
         Err(e) => {
             let _ = remove_repo_path(&tmp);
@@ -399,6 +399,31 @@ mod tests {
             },
         );
         installed
+    }
+
+    #[test]
+    #[serial(home_env)]
+    fn refresh_convention_root_uses_installed_directory_name() {
+        let (_home_tmp, home, _home_guard) = home_tempdir();
+        let source = home.join(".claude").join("demo-plugin");
+        write_agent_md(&source, "old");
+        let mut registry =
+            InstallRegistry::empty(home.join(".echo-agent").join("installed-plugins"));
+        let installed = register_local_install(&mut registry, &source, None);
+        write_agent_md(&source, "new");
+        let trust = TrustStore::load_from(home.join(".echo-agent").join("trusted-plugins"));
+        assert_eq!(
+            refresh_local_installs(&mut registry, &trust, true).refreshed,
+            1
+        );
+        assert!(installed.repo_path.join("agents/new.md").is_file());
+        write_plugin_json(&source, "changed-name");
+        write_agent_md(&source, "rejected");
+        assert_eq!(
+            refresh_local_installs(&mut registry, &trust, true).refreshed,
+            0
+        );
+        assert!(!installed.repo_path.join("agents/rejected.md").exists());
     }
 
     #[test]

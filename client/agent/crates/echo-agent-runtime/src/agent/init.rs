@@ -51,7 +51,9 @@ pub fn bootstrap(
 
     // Refresh on every auth refresh — the FSEvents watcher can silently die after
     // macOS sleep, stranding the catalog on bundled defaults.
-    models_manager.start_auth_refresh_watcher(auth_manager.refresh_notifier());
+    if !auth_manager.provider_only() {
+        models_manager.start_auth_refresh_watcher(auth_manager.refresh_notifier());
+    }
 
     Ok((cfg, models_manager))
 }

@@ -1325,3 +1325,51 @@ async fn reasoning_only_doomloop_turn_captures_every_generation_as_segments() {
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn phase5_merged_chunk_identity_matches_acp_and_persistence_across_turns() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let ReplaySendUpdateFixture {
+                actor,
+                mut event_rx,
+                sent,
+                mut persistence_rx,
+            } = make_replay_send_update_fixture().await;
+            let mut buffer = ReplayBuffer::new(actor.buffering_settings.clone());
+            let mut ids = std::collections::HashSet::new();
+            for (index, prompt) in ["p-one", "p-two"].into_iter().enumerate() {
+                *actor.current_prompt_id.lock().unwrap() = Some(prompt.to_owned());
+                *actor.tool_context.prompt_index.lock().await = index;
+                actor.send_update(agent_msg_update("left"), Some(4)).await;
+                actor.send_update(agent_msg_update("right"), Some(5)).await;
+                while let Ok(event) = event_rx.try_recv() {
+                    if let SessionEvent::Notification(notification) = event {
+                        let _ = buffer.consume_chunk(notification);
+                    }
+                }
+                actor.emit_buffered(buffer.flush().unwrap()).await;
+                tokio::task::yield_now().await;
+                let delivered = sent.lock().await[index].clone();
+                assert_eq!(extract_text(&delivered).as_deref(), Some("leftright"));
+                let metadata = delivered.meta.as_ref().unwrap();
+                assert_eq!(metadata["promptId"], prompt);
+                assert_eq!(metadata["promptIndex"], index);
+                assert_eq!(metadata["chunkIdRange"], serde_json::json!([[4, 5]]));
+                assert!(!metadata.contains_key("chunkId"));
+                assert!(ids.insert(metadata["eventId"].as_str().unwrap().to_owned()));
+                let receipts: Vec<_> = std::iter::from_fn(|| persistence_rx.try_recv().ok())
+                    .filter_map(|msg| match msg {
+                        PersistenceMsg::Update(crate::session::storage::SessionUpdate::Acp(n)) => {
+                            Some(n)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(receipts.len(), 1);
+                assert_eq!(delivered.session_id, receipts[0].session_id);
+                assert_eq!(delivered.meta, receipts[0].meta);
+            }
+        })
+        .await;
+}

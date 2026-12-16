@@ -143,9 +143,18 @@ fn purge_skill_dirs_matching(echo_agent_home: &std::path::Path, known: &[(&str, 
     names.dedup();
 
     for name in names {
-        let dir = echo_agent_home.join("skills").join(name);
-        // Absent or unreadable: nothing provably ours.
-        let Ok(content) = std::fs::read_to_string(dir.join("SKILL.md")) else {
+        let root = echo_agent_home.join("skills");
+        let dir = root.join(name);
+        let entry = dir.join("SKILL.md");
+        // Historical releases only identify the entry document. Never infer
+        // ownership of adjacent files or follow links through either directory.
+        if !std::fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_dir())
+            || !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir())
+            || !std::fs::symlink_metadata(&entry).is_ok_and(|meta| meta.is_file())
+        {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&entry) else {
             continue;
         };
         let on_disk = sha256_hex(content.as_bytes());
@@ -156,7 +165,13 @@ fn purge_skill_dirs_matching(echo_agent_home: &std::path::Path, known: &[(&str, 
         if !managed {
             continue;
         }
-        match std::fs::remove_dir_all(&dir) {
+        let alone = std::fs::read_dir(&dir)
+            .is_ok_and(|mut files| files.all(|file| file.is_ok_and(|file| file.path() == entry)));
+        if !alone || !std::fs::read_to_string(&entry).is_ok_and(|current| current == content) {
+            tracing::warn!(name, "keeping extracted skill with unverified files");
+            continue;
+        }
+        match std::fs::remove_file(&entry).and_then(|_| std::fs::remove_dir(&dir)) {
             Ok(()) => {
                 tracing::info!(name, "removed stale extracted platform skill");
             }
@@ -265,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn purge_removes_any_managed_generation_with_companions() {
+    fn purge_keeps_unknown_companions_and_only_removes_bare_managed_skills() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
         let dir = write_skill(home, "create-skill", OLDER_EXTRACTED_BODY);
@@ -274,7 +289,28 @@ mod tests {
 
         purge_with_test_table(home);
 
+        assert!(dir.join("SKILL.md").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("scripts/gen.py")).unwrap(),
+            "print()"
+        );
+        std::fs::remove_file(dir.join("scripts/gen.py")).unwrap();
+        std::fs::remove_dir(dir.join("scripts")).unwrap();
+        purge_with_test_table(home);
+        purge_with_test_table(home);
         assert!(!dir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn purge_skips_linked_skill_directories() {
+        let home = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let dir = write_skill(other.path(), "create-skill", OLDER_EXTRACTED_BODY);
+        std::os::unix::fs::symlink(other.path().join("skills"), home.path().join("skills"))
+            .unwrap();
+        purge_with_test_table(home.path());
+        assert!(dir.join("SKILL.md").exists());
     }
 
     #[test]

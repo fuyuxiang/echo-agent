@@ -613,6 +613,7 @@ fn write_json(path: &Path, body: &str) -> Result<(), String> {
 }
 
 const MAX_AUTOMATION_STORE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_TERMINAL_FACT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_AUTOMATION_RECORD_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_AUTOMATION_SKILL_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -956,13 +957,43 @@ fn append_run_started(
 }
 
 /// Durably append a queued dispatch and return its id.
+// Manual admissions may overlap a retried startup scan. Publish ownership
+// while holding record_access so that an active row is never seen as orphaned.
+struct ManualRun(String);
+
+fn manual_runs() -> &'static Mutex<HashMap<String, echo_agent_acp::AcpAgentTx>> {
+    static RUNS: OnceLock<Mutex<HashMap<String, echo_agent_acp::AcpAgentTx>>> = OnceLock::new();
+    RUNS.get_or_init(Default::default)
+}
+
+impl ManualRun {
+    fn register(id: String, tx: &echo_agent_acp::AcpAgentTx) -> Self {
+        manual_runs().lock().unwrap().insert(id.clone(), tx.clone());
+        Self(id)
+    }
+    fn active(id: &str, tx: &echo_agent_acp::AcpAgentTx) -> bool {
+        manual_runs()
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|owner| owner.same_channel(tx))
+    }
+}
+
+impl Drop for ManualRun {
+    fn drop(&mut self) {
+        manual_runs().lock().unwrap().remove(&self.0);
+    }
+}
+
 fn record_run_started(
+    tx: &echo_agent_acp::AcpAgentTx,
     automation: &Automation,
     started_at: &str,
     cwd: &Path,
     scheduled_for: Option<&str>,
     resolved_model_id: &str,
-) -> Result<String, String> {
+) -> Result<ManualRun, String> {
     let _guard = record_access().lock().unwrap();
     let mut records = read_records()?;
     if records.records.iter().any(|record| {
@@ -980,7 +1011,7 @@ fn record_run_started(
         Some(resolved_model_id),
     );
     write_records(&mut records)?;
-    Ok(id)
+    Ok(ManualRun::register(id, tx))
 }
 
 /// Link the newly-created session while the automation is still running.
@@ -1028,15 +1059,6 @@ fn mark_record_running(record_id: &str, resolved_model_id: &str) -> Result<(), S
         }
     }
     write_records(&mut records)
-}
-
-fn record_session_id(record_id: &str) -> Result<Option<String>, String> {
-    let _guard = record_access().lock().unwrap();
-    Ok(read_records()?
-        .records
-        .into_iter()
-        .find(|record| record.id == record_id)
-        .and_then(|record| record.session_id))
 }
 
 fn record_recovery(record_id: &str) -> Result<Option<(String, String)>, String> {
@@ -1139,13 +1161,14 @@ fn record_run_finished(
     session_id: Option<&str>,
     error: Option<&str>,
 ) -> bool {
-    record_run_finished_with_cleanup(record_id, ok, session_id, error, None)
+    record_run_finished_with_cleanup(record_id, ok, session_id, None, error, None)
 }
 
 fn record_run_finished_with_cleanup(
     record_id: &str,
     ok: bool,
     session_id: Option<&str>,
+    prompt_id: Option<&str>,
     error: Option<&str>,
     cleanup: Option<AutomationRunCleanup>,
 ) -> bool {
@@ -1158,7 +1181,7 @@ fn record_run_finished_with_cleanup(
     {
         return false;
     }
-    let mut fact = TerminalFact::new(record_id, session_id, None, ok, error, false);
+    let mut fact = TerminalFact::new(record_id, session_id, prompt_id, ok, error, false);
     fact.cleanup = cleanup;
     match persist_terminal(fact) {
         Ok(completion) => completion.is_some(),
@@ -1185,7 +1208,8 @@ fn pending_terminal(record_id: &str) -> Result<Option<TerminalFact>, String> {
     if let Some(fact) = pending_terminals().lock().unwrap().get(record_id).cloned() {
         return Ok(Some(fact));
     }
-    let Some(body) = read_bounded_string(&terminal_path(record_id)?, 64 * 1024)? else {
+    let Some(body) = read_bounded_string(&terminal_path(record_id)?, MAX_TERMINAL_FACT_BYTES)?
+    else {
         return Ok(None);
     };
     let fact: TerminalFact = serde_json::from_str(&body).map_err(|e| e.to_string())?;
@@ -1389,7 +1413,8 @@ pub(crate) fn prepare_restored_terminals(home: &Path) -> Result<(), String> {
             if entry.path().extension().is_none_or(|e| e != "json") {
                 continue;
             }
-            let bytes = crate::shell_fs::read_regular_file_bounded(&entry.path(), 4 * 1024 * 1024)?;
+            let bytes =
+                crate::shell_fs::read_regular_file_bounded(&entry.path(), MAX_TERMINAL_FACT_BYTES)?;
             let mut fact: TerminalFact =
                 serde_json::from_slice(&bytes).map_err(|e| format!("自动化完成事实损坏：{e}"))?;
             let expected_name = format!("{:x}.json", Sha256::digest(fact.record_id.as_bytes()));
@@ -1590,10 +1615,18 @@ fn completion_for_record(record: &AutomationRunRecord) -> AutomationCompletion {
         },
     }
 }
+fn encode_terminal_fact(fact: &TerminalFact) -> Result<String, String> {
+    let body = serde_json::to_string(fact).map_err(|e| e.to_string())?;
+    if body.len() as u64 > MAX_TERMINAL_FACT_BYTES {
+        return Err("自动化完成事实超过可恢复大小，保留待核对".into());
+    }
+    Ok(body)
+}
+
 fn write_terminal_fact(fact: &TerminalFact) -> Result<(), String> {
     write_json(
         &terminal_path(&fact.record_id)?,
-        &serde_json::to_string(fact).map_err(|e| e.to_string())?,
+        &encode_terminal_fact(fact)?,
     )
 }
 
@@ -1635,6 +1668,8 @@ fn persist_terminal(fact: TerminalFact) -> Result<Option<AutomationCompletion>, 
         .clone();
     // Even if history cannot be read, a known current prompt's fact survives.
     write_terminal_fact(&fact)?;
+    tracing::debug!(record_id = %fact.record_id, session_id = ?fact.session_id, prompt_id = ?fact.prompt_id,
+        ok = fact.ok, interrupted = fact.interrupted, "automation terminal persisted");
     let mut records = read_records()?;
     let result =
         persist_terminal_transition(&mut records, &mut fact, write_terminal_fact, write_records);
@@ -1751,8 +1786,19 @@ fn load_pending_terminals() {
             if path.extension().and_then(|s| s.to_str()) != Some("json") {
                 continue;
             }
-            if let Ok(Some(body)) = read_bounded_string(&path, 64 * 1024) {
-                if let Ok(fact) = serde_json::from_str::<TerminalFact>(&body) {
+            let body = match read_bounded_string(&path, MAX_TERMINAL_FACT_BYTES) {
+                Ok(Some(body)) => body,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::error!(%error, receipt = ?path.file_name(), "automation receipt unavailable");
+                    continue;
+                }
+            };
+            match serde_json::from_str::<TerminalFact>(&body) {
+                Err(error) => {
+                    tracing::error!(%error, receipt = ?path.file_name(), "invalid automation receipt")
+                }
+                Ok(fact) => {
                     if !fact.restored_orphan
                         && terminal_path(&fact.record_id).ok().as_ref() == Some(&path)
                     {
@@ -2167,9 +2213,16 @@ async fn cleanup_expired_session(
     app: &AppHandle,
     tx: Option<&echo_agent_acp::AcpAgentTx>,
     session_id: &str,
+    launch_full_access: bool,
 ) -> Result<(), String> {
-    // Revoke desktop auto-approval before waiting for any lock or transport.
-    let had_full_access = full_access_sessions().lock().unwrap().remove(session_id);
+    let state = app.state::<HarnessState>();
+    let revoke = || full_access_sessions().lock().unwrap().remove(session_id);
+    let had_full_access = match tx {
+        Some(tx) => state
+            .with_current_runtime(tx, revoke)
+            .ok_or("agent not initialized")?,
+        None => false,
+    } || launch_full_access;
     let outcome = run_session_cleanup(
         AUTOMATION_CLEANUP_BUDGET,
         AUTOMATION_PERMISSION_CLEANUP_BUDGET,
@@ -2195,8 +2248,9 @@ async fn cleanup_expired_session(
             quarantine_permission_failure(app, tx, error);
         }
     }
-    app.state::<HarnessState>()
-        .forget_session_workspace(session_id);
+    if let Some(tx) = tx {
+        state.with_current_runtime(tx, || state.forget_session_workspace(session_id));
+    }
     outcome.result()
 }
 
@@ -2208,13 +2262,19 @@ async fn release_full_access_session(
     // Ordinary completion keeps the permission transition ordering. The
     // deadline and forced close belong to cleanup_expired_session, so a slow
     // unrelated transition cannot turn a successful run into a Runtime stop.
-    let reset =
-        restore_launch_permissions(tx, session_id, is_full_access_session(session_id)).await;
+    let state = app.state::<HarnessState>();
+    let Some(full_access) = state.with_current_runtime(tx, || is_full_access_session(session_id))
+    else {
+        return;
+    };
+    let reset = restore_launch_permissions(tx, session_id, full_access).await;
     if let Err(error) = reset {
         tracing::warn!(%error, %session_id, "failed to restore automation session permission mode");
         quarantine_permission_failure(app, tx, &error);
     }
-    full_access_sessions().lock().unwrap().remove(session_id);
+    state.with_current_runtime(tx, || {
+        full_access_sessions().lock().unwrap().remove(session_id)
+    });
 }
 
 pub fn clear_runtime_sessions() {
@@ -2289,6 +2349,14 @@ fn read_persisted_turn_completion(
     let session_id = record.session_id.as_deref()?;
     let prompt_id = record.prompt_id.as_deref()?;
     let directory = run_session_directory(record)?;
+    read_session_completion(&directory, session_id, prompt_id)
+}
+
+pub(crate) fn read_session_completion(
+    directory: &Path,
+    session_id: &str,
+    prompt_id: &str,
+) -> Option<crate::harness::bridge::CompleteEvent> {
     // The latest automation turn necessarily lies near the tail. An older
     // matching receipt outside this budget leaves the run for user review.
     use std::io::{Seek, SeekFrom};
@@ -2322,22 +2390,19 @@ fn has_recovery_checkpoint(record: &AutomationRunRecord) -> bool {
         })
 }
 
-fn interrupted_run_candidates() -> Vec<AutomationRunRecord> {
+fn interrupted_run_candidates(
+    tx: &echo_agent_acp::AcpAgentTx,
+) -> Result<Vec<AutomationRunRecord>, String> {
     let _guard = record_access().lock().unwrap();
-    match read_records() {
-        Ok(records) => records
-            .records
-            .into_iter()
-            .filter(|record| {
-                record.status == "running"
-                    && !pending_terminals().lock().unwrap().contains_key(&record.id)
-            })
-            .collect::<Vec<_>>(),
-        Err(error) => {
-            tracing::error!(%error, "failed to read automation records during startup recovery");
-            Vec::new()
-        }
-    }
+    Ok(read_records()?
+        .records
+        .into_iter()
+        .filter(|record| {
+            record.status == "running"
+                && !ManualRun::active(&record.id, tx)
+                && !pending_terminals().lock().unwrap().contains_key(&record.id)
+        })
+        .collect())
 }
 
 fn requeue_interrupted_record(
@@ -2365,8 +2430,8 @@ async fn recover_interrupted_runs(
     app: &AppHandle,
     tx: &echo_agent_acp::AcpAgentTx,
     candidates: Vec<AutomationRunRecord>,
-) {
-    let decisions = match tokio::task::spawn_blocking(move || {
+) -> Result<(), String> {
+    let decisions = tokio::task::spawn_blocking(move || {
         candidates
             .into_iter()
             .map(|record| {
@@ -2377,25 +2442,19 @@ async fn recover_interrupted_runs(
             .collect::<Vec<_>>()
     })
     .await
-    {
-        Ok(results) => results,
-        Err(error) => {
-            tracing::error!(%error, "failed to inspect automation run receipts");
-            return;
-        }
-    };
+    .map_err(|error| error.to_string())?;
     for (stale, completion, checkpoint) in decisions {
         if !runtime_channel_is_current(app, tx) {
-            return;
+            return Ok(());
         }
         if let Some(completion) = completion {
-            crate::harness::bridge::handle_prompt_complete(app, completion).await;
+            app.state::<HarnessState>().dispatch_if_current(tx, || {
+                crate::harness::bridge::handle_prompt_complete(app, completion);
+            });
             continue;
         }
         let _guard = record_access().lock().unwrap();
-        let Ok(mut records) = read_records() else {
-            continue;
-        };
+        let mut records = read_records()?;
         let Some(record) = records.records.iter_mut().find(|record| {
             record.id == stale.id
                 && record.status == "running"
@@ -2429,10 +2488,7 @@ async fn recover_interrupted_runs(
             }
             continue;
         };
-        if let Err(error) = write_records(&mut records) {
-            tracing::error!(%error, "failed to persist interrupted automation recovery");
-            continue;
-        }
+        write_records(&mut records)?;
         active_run_prompts()
             .lock()
             .unwrap()
@@ -2440,6 +2496,7 @@ async fn recover_interrupted_runs(
         drop(_guard);
         emit_automation_update(app, event);
     }
+    Ok(())
 }
 
 fn runtime_channel_is_current(app: &AppHandle, tx: &echo_agent_acp::AcpAgentTx) -> bool {
@@ -2847,7 +2904,23 @@ fn require_automation_cwd(
     let candidate = first_cwd(automation)
         .map(PathBuf::from)
         .unwrap_or_else(|| default_cwd.to_path_buf());
-    filesystem.require_workspace(&candidate.to_string_lossy())
+    require_bound_automation_cwd(filesystem, automation, &candidate)
+}
+
+fn require_bound_automation_cwd(
+    filesystem: &crate::shell_fs::FilesystemAccess,
+    automation: &Automation,
+    candidate: &Path,
+) -> Result<PathBuf, String> {
+    let canonical = filesystem.require_workspace(&candidate.to_string_lossy())?;
+    // The explicitly selected workspace was canonicalized at save time.
+    // Re-resolving both sides would follow a redirect on both sides.
+    if let Some(expected) = first_cwd(automation) {
+        if Path::new(&expected) != canonical || candidate != canonical {
+            return Err("自动化工作目录已变化，请重新选择并保存工作目录".into());
+        }
+    }
+    Ok(canonical)
 }
 
 fn validate_weekdays(days: &[String]) -> Result<(), String> {
@@ -3318,7 +3391,7 @@ pub async fn automation_run_retry_cleanup(
     update.phase = "cleanup".into();
     emit_automation_update(&app, update.clone());
     let tx = state.tx.lock().unwrap().clone();
-    let result = cleanup_expired_session(&app, tx.as_ref(), session_id).await;
+    let result = cleanup_expired_session(&app, tx.as_ref(), session_id, false).await;
     let saved = set_run_cleanup(
         &id,
         AutomationRunCleanup {
@@ -3971,9 +4044,11 @@ pub fn automations_set_workflow_skill(
                     None => crate::paths::default_workspace_dir()?,
                 },
             };
-            let cwd = app
-                .state::<crate::shell_fs::FilesystemAccess>()
-                .require_workspace(&cwd.to_string_lossy())?;
+            let cwd = require_bound_automation_cwd(
+                &app.state::<crate::shell_fs::FilesystemAccess>(),
+                &before,
+                &cwd,
+            )?;
             let model = crate::harness::commands::resolve_automation_model_id(
                 Some(&app),
                 &state,
@@ -4251,7 +4326,8 @@ pub async fn automations_run(
     )?;
 
     let started = now_local().to_rfc3339();
-    let record_id = record_run_started(&automation, &started, &cwd, None, &resolved_model_id)?;
+    let owner = record_run_started(&tx, &automation, &started, &cwd, None, &resolved_model_id)?;
+    let record_id = owner.0.clone();
 
     // Mark last-run.
     let update_result = (|| {
@@ -4282,13 +4358,10 @@ pub async fn automations_run(
     }
     emit_run_update(&app, &automation, &record_id, &cwd, RunUpdate::Queued);
     let task_record_id = record_id.clone();
-    tauri::async_runtime::spawn(execute_automation_run(
-        app,
-        tx,
-        automation,
-        cwd,
-        task_record_id,
-    ));
+    tauri::async_runtime::spawn(async move {
+        let _owner = owner;
+        execute_automation_run(app, tx, automation, cwd, task_record_id).await;
+    });
     // The command acknowledges durable dispatch, not completion. The run record
     // and notification stream are the authoritative lifecycle surface.
     Ok(record_id)
@@ -4325,10 +4398,11 @@ async fn execute_automation_run(
     // Re-resolve immediately before dispatch. A queued record is durable data,
     // not a capability, and must not regain authority merely by surviving a
     // restart or by containing an attacker-edited cwd.
-    let cwd = match app
-        .state::<crate::shell_fs::FilesystemAccess>()
-        .require_workspace(&cwd.to_string_lossy())
-    {
+    let cwd = match require_bound_automation_cwd(
+        &app.state::<crate::shell_fs::FilesystemAccess>(),
+        &automation,
+        &cwd,
+    ) {
         Ok(cwd) => cwd,
         Err(error) => {
             let error = format!("自动化工作区授权校验失败：{error}");
@@ -4454,7 +4528,7 @@ async fn execute_automation_run(
 
     // Kept outside the timeout future so every error/cancellation still holds
     // the session fence until launch-only permissions have been restored.
-    let mut session_guard = None;
+    let mut session = AutomationRunSession::default();
     let recovery_session = recovery.ok().flatten().map(|(session, _)| session);
     let result = {
         let state = app.state::<HarnessState>();
@@ -4472,7 +4546,7 @@ async fn execute_automation_run(
                     recovery_session: recovery_session.as_deref(),
                     prompt: &prompt,
                 },
-                &mut session_guard,
+                &mut session,
             ),
         )
         .await
@@ -4480,23 +4554,27 @@ async fn execute_automation_run(
 
     match result {
         Ok(Ok((session_id, completion))) => {
-            crate::harness::bridge::handle_prompt_complete(&app, completion).await;
-            release_full_access_session(&app, &tx, &session_id).await;
+            let prompt_id = completion.prompt_id.clone();
+            app.state::<HarnessState>().dispatch_if_current(&tx, || {
+                crate::harness::bridge::handle_prompt_complete(&app, completion);
+            });
+            if let Some(run) = session
+                .target(&tx, &record_id)
+                .filter(|run| run.session_id == session_id && run.prompt_id == prompt_id)
+            {
+                release_full_access_session(&app, &tx, &run.session_id).await;
+            }
         }
         Ok(Err(error)) => {
-            if !runtime_channel_is_current(&app, &tx) {
+            if !app.state::<HarnessState>().is_runtime_current(&tx) {
                 return;
             }
-            match record_session_id(&record_id) {
-                Ok(Some(session_id)) => {
-                    release_full_access_session(&app, &tx, &session_id).await;
+            if let Some(run) = session.target(&tx, &record_id) {
+                release_full_access_session(&app, &tx, &run.session_id).await;
+                app.state::<HarnessState>().with_current_runtime(&tx, || {
                     app.state::<HarnessState>()
-                        .forget_session_workspace(&session_id);
-                }
-                Ok(None) => {}
-                Err(read_error) => {
-                    tracing::error!(error = %read_error, %record_id, "failed to read failed automation session");
-                }
+                        .forget_session_workspace(&run.session_id);
+                });
             }
             if record_run_finished(&record_id, false, None, Some(&error)) {
                 if let Some(completion) = pending_terminal(&record_id)
@@ -4510,28 +4588,35 @@ async fn execute_automation_run(
             }
         }
         Err(_) => {
-            if !runtime_channel_is_current(&app, &tx) {
-                return;
-            }
             let error = format!(
                 "执行超过 {} 分钟，本次运行已超时",
                 AUTOMATION_RUN_TIMEOUT.as_secs() / 60
             );
-            let session_id = record_session_id(&record_id).ok().flatten();
+            let run = session.target(&tx, &record_id);
+            let session_id = run.map(|run| run.session_id.as_str());
+            // Revoke first, even if writing the timeout outbox stalls or fails.
+            let Some(had_full_access) = app
+                .state::<HarnessState>()
+                .with_current_runtime(&tx, || run.is_some_and(OwnedRunSession::revoke))
+            else {
+                return;
+            };
             let publication_hold = TimeoutPublicationHold::new(&record_id);
             // The timeout wins before cancellation emits a generic stopped fact.
             // Cleanup is separately durable so failures remain safely retryable.
             record_run_finished_with_cleanup(
                 &record_id,
                 false,
-                session_id.as_deref(),
+                session_id,
+                run.filter(|run| run.recorded)
+                    .map(|run| run.prompt_id.as_str()),
                 Some(&error),
-                session_id.as_ref().map(|_| AutomationRunCleanup {
+                session_id.map(|_| AutomationRunCleanup {
                     status: AutomationCleanupStatus::Running,
                     error: None,
                 }),
             );
-            if let Some(session_id) = &session_id {
+            if let Some(session_id) = session_id {
                 emit_run_update(
                     &app,
                     &automation,
@@ -4539,7 +4624,8 @@ async fn execute_automation_run(
                     &cwd,
                     RunUpdate::Cleanup { session_id },
                 );
-                let result = cleanup_expired_session(&app, Some(&tx), session_id).await;
+                let result =
+                    cleanup_expired_session(&app, Some(&tx), session_id, had_full_access).await;
                 if let Err(reason) = &result {
                     tracing::error!(%record_id, %session_id, %reason, "automation timeout cleanup incomplete");
                 }
@@ -4648,6 +4734,67 @@ async fn resume_automation_session(
     .map_err(|e| e.to_string())
 }
 
+/// Held by the caller of timeout. Waiting for a reused session's turn lock
+/// grants no authority to close it, even if history already names that session.
+#[derive(Default)]
+struct AutomationRunSession {
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    owned: Option<OwnedRunSession>,
+}
+
+struct OwnedRunSession {
+    sender: echo_agent_acp::AcpAgentTx,
+    record_id: String,
+    session_id: String,
+    prompt_id: String,
+    recorded: bool,
+    full_access: bool,
+}
+
+impl OwnedRunSession {
+    fn revoke(&self) -> bool {
+        full_access_sessions()
+            .lock()
+            .unwrap()
+            .remove(&self.session_id)
+            || self.full_access
+    }
+}
+
+impl AutomationRunSession {
+    fn claim(
+        &mut self,
+        sender: &echo_agent_acp::AcpAgentTx,
+        record_id: &str,
+        session_id: &str,
+        prompt_id: &str,
+        full_access: bool,
+        recorded: bool,
+    ) {
+        self.owned = Some(OwnedRunSession {
+            sender: sender.clone(),
+            record_id: record_id.into(),
+            session_id: session_id.into(),
+            prompt_id: prompt_id.into(),
+            recorded,
+            full_access,
+        });
+    }
+
+    fn target(
+        &self,
+        sender: &echo_agent_acp::AcpAgentTx,
+        record_id: &str,
+    ) -> Option<&OwnedRunSession> {
+        self.owned.as_ref().filter(|run| {
+            run.sender.same_channel(sender)
+                && run.record_id == record_id
+                && active_run_for_prompt(&run.session_id, &run.prompt_id)
+                    .is_none_or(|owner| owner == record_id)
+        })
+    }
+}
+
 struct AutomationRunRequest<'a> {
     automation: &'a Automation,
     cwd: &'a Path,
@@ -4663,7 +4810,7 @@ async fn run_automation_once(
     state: &HarnessState,
     tx: &echo_agent_acp::AcpAgentTx,
     request: AutomationRunRequest<'_>,
-    session_guard: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+    session: &mut AutomationRunSession,
 ) -> Result<(String, crate::harness::bridge::CompleteEvent), String> {
     let AutomationRunRequest {
         automation,
@@ -4706,7 +4853,7 @@ async fn run_automation_once(
     };
     if let Some(session_id) = &existing {
         let lock = session_turn_lock(session_id);
-        *session_guard = Some(match lock.clone().try_lock_owned() {
+        session.guard = Some(match lock.clone().try_lock_owned() {
             Ok(guard) => guard,
             Err(_) => {
                 set_run_waiting(record_id, Some("等待专属会话中的当前对话结束"))?;
@@ -4746,6 +4893,11 @@ async fn run_automation_once(
     let permission_guard = crate::harness::permission_config::permission_transition_lock()
         .lock()
         .await;
+    require_bound_automation_cwd(
+        &app.state::<crate::shell_fs::FilesystemAccess>(),
+        automation,
+        cwd,
+    )?;
     let target_mode = crate::harness::permission_config::permission_mode_for_session();
     let (session_id, mut admission) = if let Some(session_id) = existing {
         // Do not replay into an already-live actor; resume persisted history
@@ -4764,12 +4916,17 @@ async fn run_automation_once(
         // Persist identity before elevating an existing actor. Even a partial
         // permission-sync failure can then be found and revoked by the caller.
         record_run_session(record_id, &session_id, &prompt_id)?;
-        if full_access {
-            full_access_sessions()
-                .lock()
-                .unwrap()
-                .insert(session_id.clone());
-        }
+        session.claim(tx, record_id, &session_id, &prompt_id, full_access, true);
+        state
+            .with_current_runtime(tx, || {
+                if full_access {
+                    full_access_sessions()
+                        .lock()
+                        .unwrap()
+                        .insert(session_id.clone());
+                }
+            })
+            .ok_or("agent not initialized")?;
         crate::harness::permission_config::sync_runtime_session_permission_mode(
             tx,
             &session_id,
@@ -4791,7 +4948,10 @@ async fn run_automation_once(
         )
         .await
         .map_err(|e| e.to_string())?;
-        *session_guard = Some(session_turn_lock(&session_id).lock_owned().await);
+        // This newly allocated actor belongs exclusively to this run, even
+        // if timeout interrupts binding or the permission rollback below.
+        session.claim(tx, record_id, &session_id, &prompt_id, full_access, false);
+        session.guard = Some(session_turn_lock(&session_id).lock_owned().await);
         (session_id, None)
     };
     if let Err(failure) = commit_created_automation_session(
@@ -4801,7 +4961,9 @@ async fn run_automation_once(
         &target_mode,
         || {
             let project = (!recovering).then_some(automation.project_id.as_deref()).flatten();
-            state.record_session_workspace_with_project(&session_id, cwd, project)
+            crate::meta::bind_session_scope(&session_id, cwd, project)?;
+            state.with_current_runtime(tx, || state.remember_bound_session_workspace(&session_id, cwd))
+                .ok_or_else(|| "agent not initialized".to_string())
         },
         || {
             // Once a run's prompt ID is visible, Stop must be able to
@@ -4809,6 +4971,9 @@ async fn run_automation_once(
             if admission.is_none() {
                 admission = Some(HostPromptAdmission::begin(&session_id, &prompt_id)?);
                 record_run_session(record_id, &session_id, &prompt_id)?;
+                if let Some(run) = &mut session.owned {
+                    run.recorded = true;
+                }
             }
             if weekly_report { Ok(()) } else { bind_dedicated_session(automation, &session_id) }
         },
@@ -4829,7 +4994,13 @@ async fn run_automation_once(
         if let Some(reset_error) = failure.permission_reset_error {
             tracing::error!(session_id, error = %reset_error, "automation commit cleanup quarantined Runtime");
         }
-        state.forget_session_workspace(&session_id);
+        // commit_created_automation_session already reset and cancelled it.
+        state.with_current_runtime(tx, || {
+            if let Some(run) = session.owned.take() {
+                run.revoke();
+            }
+            state.forget_session_workspace(&session_id);
+        });
         return Err(failure.error);
     }
     let admission = admission.ok_or("定时任务的回合尚未准备好")?;
@@ -4844,13 +5015,17 @@ async fn run_automation_once(
             .ok()
             .flatten();
     }
-    emit_automation_update(app, update);
-    if full_access {
-        full_access_sessions()
-            .lock()
-            .unwrap()
-            .insert(session_id.clone());
-    }
+    state
+        .with_current_runtime(tx, || {
+            emit_automation_update(app, update);
+            if full_access {
+                full_access_sessions()
+                    .lock()
+                    .unwrap()
+                    .insert(session_id.clone());
+            }
+        })
+        .ok_or("agent not initialized")?;
     drop(permission_guard);
     if let (false, Some(expert_id), Some(expert_name)) = (
         weekly_report,
@@ -5260,6 +5435,7 @@ fn advance_recovered_occurrence(
 /// For a crash between writing the queue row and advancing the schedule, also
 /// reconcile that exact occurrence so it cannot be fired twice.
 fn recover_queued_dispatches(
+    tx: &echo_agent_acp::AcpAgentTx,
     default_cwd: &Path,
     filesystem: &crate::shell_fs::FilesystemAccess,
 ) -> Result<(Vec<AutomationDispatch>, Vec<RejectedAutomationDispatch>), String> {
@@ -5273,11 +5449,11 @@ fn recover_queued_dispatches(
     let mut rejected = Vec::new();
     let pending = pending_terminals().lock().unwrap();
 
-    for record in records
-        .records
-        .iter()
-        .filter(|record| record.status == "queued" && !pending.contains_key(&record.id))
-    {
+    for record in records.records.iter().filter(|record| {
+        record.status == "queued"
+            && !pending.contains_key(&record.id)
+            && !ManualRun::active(&record.id, tx)
+    }) {
         let Some(automation) = store
             .automations
             .iter_mut()
@@ -5300,7 +5476,8 @@ fn recover_queued_dispatches(
             .map(PathBuf::from)
             .or_else(|| first_cwd(automation).map(PathBuf::from))
             .unwrap_or_else(|| default_cwd.to_path_buf());
-        let cwd = match filesystem.require_workspace(&claimed_cwd.to_string_lossy()) {
+        let snapshot = record.automation_snapshot.as_ref().unwrap_or(automation);
+        let cwd = match require_bound_automation_cwd(filesystem, snapshot, &claimed_cwd) {
             Ok(cwd) => cwd,
             Err(error) => {
                 rejected.push(RejectedAutomationDispatch {
@@ -5385,10 +5562,11 @@ pub async fn scheduler_tick(app: &AppHandle, tx: &echo_agent_acp::AcpAgentTx, de
                 Some(&claim.scheduled_for),
                 claim.automation.model_id.as_deref(),
             );
-            let cwd = match app
-                .state::<crate::shell_fs::FilesystemAccess>()
-                .require_workspace(&claimed_cwd.to_string_lossy())
-            {
+            let cwd = match require_bound_automation_cwd(
+                &app.state::<crate::shell_fs::FilesystemAccess>(),
+                &claim.automation,
+                &claimed_cwd,
+            ) {
                 Ok(cwd) => cwd,
                 Err(error) => {
                     rejected_dispatches.push(RejectedAutomationDispatch {
@@ -5475,31 +5653,47 @@ pub fn start_scheduler(
 ) -> tauri::async_runtime::JoinHandle<()> {
     retry_terminal_completions(&app);
     recover_interrupted_cleanups();
-    let interrupted = interrupted_run_candidates();
     tauri::async_runtime::spawn(async move {
-        recover_interrupted_runs(&app, &tx, interrupted).await;
-        // Give the renderer time to subscribe to interaction events before a
-        // recovered unattended turn can request input.
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        if !runtime_channel_is_current(&app, &tx) {
-            return;
+        // Only retry the unfinished startup stage. Normal scheduling begins
+        // after the durable queue has been handed off exactly once.
+        while runtime_channel_is_current(&app, &tx) {
+            let recovered = match interrupted_run_candidates(&tx) {
+                Ok(candidates) => recover_interrupted_runs(&app, &tx, candidates).await,
+                Err(error) => Err(error),
+            };
+            let Err(error) = recovered else { break };
+            tracing::error!(%error, "retrying interrupted automation recovery");
+            tokio::time::sleep(AUTOMATION_SCHEDULER_POLL_INTERVAL).await;
+            retry_terminal_completions(&app);
         }
-        let filesystem = app.state::<crate::shell_fs::FilesystemAccess>();
-        match recover_queued_dispatches(&default_cwd, &filesystem) {
-            Ok((dispatches, rejected)) => {
-                finish_rejected_dispatches(&app, rejected);
-                for dispatch in dispatches {
-                    tauri::async_runtime::spawn(execute_automation_run(
-                        app.clone(),
-                        tx.clone(),
-                        dispatch.automation,
-                        dispatch.cwd,
-                        dispatch.record_id,
-                    ));
-                }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        loop {
+            if !runtime_channel_is_current(&app, &tx) {
+                return;
             }
-            Err(error) => {
-                tracing::error!(%error, "failed to recover queued automation runs");
+            let filesystem = app.state::<crate::shell_fs::FilesystemAccess>();
+            match recover_queued_dispatches(&tx, &default_cwd, &filesystem) {
+                Ok((dispatches, rejected)) => {
+                    if !runtime_channel_is_current(&app, &tx) {
+                        return;
+                    }
+                    finish_rejected_dispatches(&app, rejected);
+                    for dispatch in dispatches {
+                        tauri::async_runtime::spawn(execute_automation_run(
+                            app.clone(),
+                            tx.clone(),
+                            dispatch.automation,
+                            dispatch.cwd,
+                            dispatch.record_id,
+                        ));
+                    }
+                    break;
+                }
+                Err(error) => {
+                    tracing::error!(%error, "retrying queued automation recovery");
+                    tokio::time::sleep(AUTOMATION_SCHEDULER_POLL_INTERVAL).await;
+                    retry_terminal_completions(&app);
+                }
             }
         }
         let mut interval = tokio::time::interval(AUTOMATION_SCHEDULER_POLL_INTERVAL);
@@ -6699,6 +6893,108 @@ mod tests {
                 .to_string_lossy()
                 .into_owned()]
         );
+    }
+
+    #[test]
+    fn startup_retry_excludes_current_manual_runs_only() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (replacement, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        let owner = ManualRun::register("manual-run-test".into(), &tx);
+        assert!(ManualRun::active("manual-run-test", &tx));
+        assert!(!ManualRun::active("manual-run-test", &replacement));
+        drop(owner);
+        assert!(!ManualRun::active("manual-run-test", &tx));
+    }
+
+    #[test]
+    fn phase5_terminal_restart_preserves_large_failure_and_external_claim() {
+        let Some(step) = crate::providers::phase5_restart(&["finish", "claim", "restart"]) else {
+            return;
+        };
+        let message = "错误".repeat(8000);
+        if step == "finish" {
+            let (mut records, _) = terminal_fixture();
+            write_records(&mut records).unwrap();
+            let outcome =
+                complete_run_for_session("session", "first-prompt", false, Some(&message));
+            let AutomationCompletionOutcome::Persisted(done) = outcome else {
+                panic!("{outcome:?}")
+            };
+            assert_eq!(done.event.error.as_deref(), Some(message.as_str()));
+            assert!(
+                std::fs::metadata(terminal_path(&done.event.record_id).unwrap())
+                    .unwrap()
+                    .len()
+                    > 65536
+            );
+            return;
+        }
+        let records = read_records().unwrap();
+        assert_eq!(records.records.len(), 1);
+        let id = &records.records[0].id;
+        assert_eq!(records.records[0].status, "failed");
+        let mut fact = pending_terminal(id).unwrap().unwrap();
+        assert_eq!(fact.error.as_deref(), Some(message.as_str()));
+        pending_terminals().lock().unwrap().clear();
+        load_pending_terminals();
+        assert_eq!(pending_terminals().lock().unwrap().len(), 1);
+        fact = pending_terminal(id).unwrap().unwrap();
+        if step == "claim" {
+            fact.publication_approved = Some(true);
+            assert!(claim_external_attempt(&mut fact, true, write_terminal_fact).unwrap());
+        } else {
+            assert_eq!(fact.publication_approved, Some(true));
+            assert!(!claim_external_attempt(&mut fact, true, write_terminal_fact).unwrap());
+            let done = persist_terminal(fact).unwrap().unwrap();
+            assert_eq!(done.event.error.as_deref(), Some(message.as_str()));
+            assert_eq!(done.event.status, "failed");
+        }
+    }
+
+    #[test]
+    fn large_terminal_receipt_remains_readable_after_restart() {
+        let (mut records, mut fact) = terminal_fixture();
+        fact.ok = false;
+        fact.error = Some("证据".repeat(8000));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("receipt.json");
+        persist_terminal_transition(
+            &mut records,
+            &mut fact,
+            |fact| write_json(&path, &encode_terminal_fact(fact)?),
+            |_| Ok(()),
+        )
+        .unwrap();
+        let body = read_bounded_string(&path, MAX_TERMINAL_FACT_BYTES)
+            .unwrap()
+            .unwrap();
+        assert!(body.len() > 65536);
+        let restored: TerminalFact = serde_json::from_str(&body).unwrap();
+        assert_eq!(restored.error, fact.error);
+        fact.error = Some("x".repeat(MAX_TERMINAL_FACT_BYTES as usize));
+        assert!(encode_terminal_fact(&fact).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn automation_workspace_is_pinned_even_if_redirect_target_is_authorized() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().canonicalize().unwrap().join("a");
+        let b = tmp.path().canonicalize().unwrap().join("b");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let fs = crate::shell_fs::FilesystemAccess::default();
+        fs.authorize_workspace(&a.to_string_lossy()).unwrap();
+        fs.authorize_workspace(&b.to_string_lossy()).unwrap();
+        let task = Automation {
+            cwds: vec![a.to_string_lossy().into_owned()],
+            ..test_automation()
+        };
+        assert!(require_bound_automation_cwd(&fs, &task, &a).is_ok());
+        assert!(require_bound_automation_cwd(&fs, &task, &b).is_err());
+        std::fs::rename(&a, tmp.path().join("old")).unwrap();
+        std::os::unix::fs::symlink(&b, &a).unwrap();
+        assert!(require_automation_cwd(&fs, &task, &b).is_err());
     }
 
     #[test]
@@ -7991,6 +8287,103 @@ mod tests {
         .unwrap();
         assert_eq!(fact.completion.as_ref().unwrap().event.status, "success");
         assert!(!apply_terminal_fact(&mut recovered, &fact).unwrap());
+    }
+
+    #[tokio::test]
+    async fn timeout_cleanup_owns_only_the_session_acquired_by_this_attempt() {
+        let (client, _actor) = echo_agent_acp::acp_channels();
+        let (other, _other_actor) = echo_agent_acp::acp_channels();
+        let sid = "timeout-owned-session";
+        let lock = session_turn_lock(sid);
+        let interactive = lock.clone().lock_owned().await;
+        let mut session = AutomationRunSession::default();
+        let waiting = tokio::time::timeout(std::time::Duration::from_millis(5), async {
+            session.guard = Some(lock.clone().lock_owned().await);
+            session.claim(&client.tx, "run", sid, "turn", true, true);
+        })
+        .await;
+        assert!(waiting.is_err());
+        assert!(session.target(&client.tx, "run").is_none());
+        drop(interactive);
+
+        for recorded in [false, true] {
+            let mut session = AutomationRunSession::default();
+            let timed_out = tokio::time::timeout(std::time::Duration::from_millis(5), async {
+                session.guard = Some(lock.clone().lock_owned().await);
+                session.claim(&client.tx, "run", sid, "turn", true, recorded);
+                full_access_sessions().lock().unwrap().insert(sid.into());
+                std::future::pending::<()>().await;
+            })
+            .await;
+            assert!(timed_out.is_err());
+            assert!(lock.try_lock().is_err());
+            assert!(session.target(&other.tx, "run").is_none());
+            assert!(session.target(&client.tx, "another").is_none());
+            let run = session.target(&client.tx, "run").unwrap();
+            assert_eq!(run.session_id, sid);
+            assert_eq!(run.recorded, recorded);
+            assert!(run.revoke());
+            assert!(!is_full_access_session(sid));
+            let mut calls = 0;
+            let result = run_session_cleanup(
+                std::time::Duration::from_secs(1),
+                std::time::Duration::from_millis(100),
+                async { Ok(()) },
+                async {
+                    calls += 1;
+                    Ok(())
+                },
+                async { Ok(()) },
+            )
+            .await;
+            assert!(result.result().is_ok());
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn timeout_cleanup_identity_survives_history_failure_and_rejects_another_prompt() {
+        let (client, _actor) = echo_agent_acp::acp_channels();
+        let (mut records, original) = terminal_fixture();
+        let mut session = AutomationRunSession::default();
+        session.claim(
+            &client.tx,
+            &original.record_id,
+            "session",
+            "first-prompt",
+            true,
+            true,
+        );
+        let run = session.target(&client.tx, &original.record_id).unwrap();
+        let mut fact = TerminalFact::new(
+            &run.record_id,
+            Some(&run.session_id),
+            Some(&run.prompt_id),
+            false,
+            Some("timeout"),
+            false,
+        );
+        fact.cleanup = Some(AutomationRunCleanup {
+            status: AutomationCleanupStatus::Running,
+            error: None,
+        });
+        let mut durable = String::new();
+        assert!(persist_terminal_transition(
+            &mut records,
+            &mut fact,
+            |fact| {
+                durable = serde_json::to_string(fact).unwrap();
+                Ok(())
+            },
+            |_| Err("history unavailable".into())
+        )
+        .is_err());
+        let fact: TerminalFact = serde_json::from_str(&durable).unwrap();
+        assert_eq!(fact.session_id, original.session_id);
+        assert_eq!(fact.prompt_id, original.prompt_id);
+        assert!(fact.cleanup.is_some());
+        records.records[0].prompt_id = Some("replacement".into());
+        assert!(apply_terminal_fact(&mut records, &fact).is_err());
     }
 
     #[tokio::test]

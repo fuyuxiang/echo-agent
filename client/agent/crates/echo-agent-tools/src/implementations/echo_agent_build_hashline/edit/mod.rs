@@ -315,7 +315,7 @@ impl echo_agent_tool_runtime::Tool for HashlineEditTool {
             let hints_enabled = res.get::<PathNotFoundHints>().is_some_and(|h| h.0);
             let notifications = res
                 .get::<NotificationHandle>()
-                .map(|handle| handle.0.clone());
+                .map(|handle| handle.0.for_file_writes());
             (cwd, display_cwd, fs, scheme, hints_enabled, notifications)
         };
 
@@ -324,6 +324,11 @@ impl echo_agent_tool_runtime::Tool for HashlineEditTool {
         // Error-preserving variant: the Err arm drives new-file creation.
         let path = match crate::util::fs::try_canonicalize(&joined_path).await {
             Ok(p) => p,
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Ok(crate::types::output::SearchReplaceOutput::InvalidInput(
+                    format!("Failed to resolve file: {error}"),
+                ));
+            }
             Err(_) => {
                 // Try unicode-confusable resolution before giving up.
                 // Used in search_replace.
@@ -333,10 +338,13 @@ impl echo_agent_tool_runtime::Tool for HashlineEditTool {
                 } else {
                     // For Write ops on new files, allow creation.
                     if input.edits.len() == 1
-                        && let HashlineOp::Write { ref content } = input.edits[0]
+                        && let HashlineOp::Write { .. } = input.edits[0]
                     {
-                        let created = matches!(fs.file_exists(&joined_path).await, Ok(false));
-                        if let Err(e) = fs.write_file(&joined_path, content.as_bytes()).await {
+                        let r = apply::apply_edits("", &input.edits, &joined_path, &*scheme);
+                        let Some(content) = &r.new_content else {
+                            return Ok(to_search_replace(r.output, &joined_path, "", None, vec![]));
+                        };
+                        if let Err(e) = fs.create_file(&joined_path, content.as_bytes()).await {
                             let display_path = display_dcwd.join(&input.file_path);
                             return Ok(match e.io_error_kind() {
                                 Some(std::io::ErrorKind::NotFound) => {
@@ -361,11 +369,10 @@ impl echo_agent_tool_runtime::Tool for HashlineEditTool {
                                 absolute_path: abs.clone(),
                                 content: content.clone(),
                                 previous_content: None,
-                                is_new_file: created,
+                                is_new_file: true,
                                 is_deleted: false,
                             });
                         }
-                        let r = apply::apply_edits(content, &input.edits, &abs, &*scheme);
                         let edit_details = r.edit_details;
                         return Ok(to_search_replace(
                             r.output,
@@ -411,7 +418,11 @@ impl echo_agent_tool_runtime::Tool for HashlineEditTool {
                 });
             }
         };
-        let old_content = String::from_utf8_lossy(&file_bytes).into_owned();
+        let Ok(old_content) = String::from_utf8(file_bytes) else {
+            return Ok(crate::types::output::SearchReplaceOutput::InvalidInput(
+                "Cannot edit a file containing invalid UTF-8.".to_owned(),
+            ));
+        };
 
         let apply_result = apply::apply_edits(&old_content, &input.edits, &path, &*scheme);
 
@@ -555,6 +566,58 @@ mod tests {
             }
             other => panic!("Expected FileNotFound, got {:?}", other),
         }
+    }
+
+    #[tokio::test]
+    async fn hashline_rejects_invalid_creation_before_writing_and_keeps_untouched_bytes() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("test.txt");
+        let run = |op| {
+            echo_agent_tool_runtime::Tool::run(
+                &HashlineEditTool,
+                test_ctx(test_resources(tmp.path()).into_shared()),
+                HashlineEditInput {
+                    file_path: "test.txt".into(),
+                    edits: vec![op],
+                },
+            )
+        };
+        let invalid = HashlineOp::Write {
+            content: "22:abc:rst→copied".into(),
+        };
+        assert!(matches!(
+            run(invalid).await.unwrap(),
+            SearchReplaceOutput::InvalidInput(_)
+        ));
+        assert!(!path.exists());
+        let original = "a\r\nb\nc\r\n";
+        assert!(matches!(
+            run(HashlineOp::Write {
+                content: original.into()
+            })
+            .await
+            .unwrap(),
+            SearchReplaceOutput::EditsApplied(_)
+        ));
+        let append = || HashlineOp::InsertAfter {
+            anchor: "EOF".into(),
+            content: "d".into(),
+        };
+        assert!(matches!(
+            run(append()).await.unwrap(),
+            SearchReplaceOutput::EditsApplied(_)
+        ));
+        assert!(
+            std::fs::read(&path)
+                .unwrap()
+                .starts_with(original.as_bytes())
+        );
+        std::fs::write(&path, b"\xffinvalid").unwrap();
+        assert!(matches!(
+            run(append()).await.unwrap(),
+            SearchReplaceOutput::InvalidInput(_)
+        ));
+        assert_eq!(std::fs::read(path).unwrap(), b"\xffinvalid");
     }
 
     /// Integration: same-anchor insertions preserve request order on disk.

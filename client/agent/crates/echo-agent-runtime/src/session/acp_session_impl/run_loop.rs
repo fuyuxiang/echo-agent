@@ -707,6 +707,9 @@ pub(super) async fn run_session(
         None => tokio::time::sleep(std::time::Duration::MAX),
     };
     tokio::pin!(dream_check_sleep);
+    let mut chat_available = true;
+    let mut model_switch_open = true;
+    let mut events_open = true;
     loop {
         tokio::select! {
                 biased;
@@ -757,14 +760,16 @@ pub(super) async fn run_session(
                 // user action that resets expectations. `.changed()`
                 // only resolves on switches AFTER subscription, so
                 // there is no stored-permit hazard.
-                changed = model_switch_rx.changed() => {
+                changed = model_switch_rx.changed(), if model_switch_open => {
                     if changed.is_ok() {
                         let new_gen = *model_switch_rx.borrow_and_update();
                         session.handle_model_switch_for_laziness(new_gen).await;
+                    } else {
+                        model_switch_open = false;
                     }
                 }
                 // ChatStateActor events — coordination signals for session-level concerns.
-                event = chat_state_event_rx.recv() => {
+                event = chat_state_event_rx.recv(), if chat_available => {
                     match event {
                         Some(echo_agent_chat_state::ChatStateEvent::ConversationReset { new_len }) => {
                             // Reset idle-flush counter so next idle period flushes the new state.
@@ -806,11 +811,19 @@ pub(super) async fn run_session(
                             // consumers query the actor directly when they need them.
                         }
                         None => {
-                            // Actor shut down — no more events.
+                            chat_available = false;
+                            tracing::error!(session_id = %session.session_info.id, "chat state actor closed");
+                            let _ = session.cancel_running_task(crate::session::CancelOptions {
+                                cancel_subagents: true,
+                                kill_background_tasks: true,
+                                trigger: Some(crate::session::CancelTrigger::Shutdown),
+                                ..Default::default()
+                            }).await;
                         }
                     }
                 }
-                maybe_event = event_rx.recv() => {
+                maybe_event = event_rx.recv(), if events_open => {
+                    events_open = maybe_event.is_some();
                     if let Some(event) = maybe_event {
                         match event {
                             SessionEvent::Notification(notification) => {
@@ -918,6 +931,10 @@ pub(super) async fn run_session(
                             session.set_tool_overrides(overrides);
                         }
                         SessionCommand::Prompt { prompt_id, prompt_blocks, prompt_mode, artifact_upload_ctx, client_identifier, screen_mode, verbatim, traceparent, json_schema, send_now, admission, tool_overrides_update, respond_to, persist_ack, parsed_prompt_tx } => {
+                            if !chat_available {
+                                let _ = respond_to.send(Err(acp::Error::internal_error().data("会话状态服务已关闭")));
+                                continue;
+                            }
                             if history_edit.is_some() {
                                 let busy = state_is_busy(&*session.state.lock().await)
                                     || !session.pending_interactions.lock().unwrap().is_empty()
@@ -1003,7 +1020,25 @@ pub(super) async fn run_session(
                                 echo_agent_file_utils::trace_context::link_current_span_to_meta(&meta);
                             }
                             let (trace_gcs_config, artifact_tracker) = match artifact_upload_ctx {
-                                Some(tu) => (Some(tu.gcs_config), Some(tu.artifact_tracker)),
+                                Some(tu) if tu.before.is_some() && history_edit.is_some() => {
+                                    // Historical edits may still fail rewind validation in turn.rs.
+                                    // Do not export their input or a pre-rewind session snapshot.
+                                    (None, None)
+                                }
+                                Some(tu) => {
+                                    if let Some((next_trace_turn, start)) = tu.before {
+                                        if let Some(notification) = replay_buffer.flush() {
+                                            session.emit_buffered(notification).await;
+                                        }
+                                        let (one_shot, copy) = tokio::sync::oneshot::channel();
+                                        let _ = session.notifications.persistence_tx.send(PersistenceMsg::CopyFile {one_shot});
+                                        let _ = session.notifications.persistence_tx.send(PersistenceMsg::NextTraceTurn {
+                                            next_trace_turn, request_id:Some(prompt_id.clone()),
+                                        });
+                                        start(copy);
+                                    }
+                                    (Some(tu.gcs_config),Some(tu.artifact_tracker))
+                                },
                                 None => (None, None),
                             };
                             let cancel_for_send_now = session
@@ -1338,16 +1373,21 @@ pub(super) async fn run_session(
                             // Completion and slot release are handled by this same loop.
                             // Reject a stale desktop stop before touching the next turn.
                             if let Some(expected) = options.expected_prompt_id.as_deref() {
-                                let state = session.state.lock().await;
-                                let active_prompt = state.running_prompt_id().or_else(|| {
-                                    state.pending_inputs.front().map(|input| input.prompt_id.as_str())
-                                });
-                                if active_prompt != Some(expected) {
-                                    tracing::debug!(prompt_id = expected, "ignored stale named cancel");
-                                    if let Some(acknowledged) = cancellation_ack {
-                                        acknowledged.notify_processed(true);
+                                use super::prompt_queue::NamedCancel;
+                                match session.resolve_named_cancel(expected, &options).await {
+                                    NamedCancel::StopTurn => {}
+                                    outcome => {
+                                        let stale = matches!(outcome, NamedCancel::Stale);
+                                        if stale {
+                                            tracing::debug!(prompt_id = expected, "ignored stale named cancel");
+                                        } else {
+                                            SessionActor::maybe_start_running_task(session.clone(), completion_tx.clone()).await;
+                                        }
+                                        if let Some(acknowledged) = cancellation_ack {
+                                            acknowledged.notify_processed(stale);
+                                        }
+                                        continue;
                                     }
-                                    continue;
                                 }
                             }
                             // Flush the actor-owned replay buffer before tearing
@@ -1524,28 +1564,22 @@ pub(super) async fn run_session(
                             yolo_mode,
                             auto_mode,
                             prompt_on_auto_deny,
-                            respond_to,
+                            mut respond_to,
                         } => {
                             let auto_mode = auto_mode
                                 && !yolo_mode
                                 && crate::util::config::auto_permission_mode_enabled_from_disk();
                             let was_yolo = session.permissions.is_yolo_mode();
-                            // Clear both modes first so observers never see two
-                            // mutually-exclusive bypass mechanisms enabled.
-                            session.permissions.set_auto_mode(false);
-                            session.permissions.set_llm_side_query_wired(false);
-                            session.permissions.set_yolo_mode(false);
-                            session.permissions.set_prompt_on_auto_deny(prompt_on_auto_deny);
-                            if yolo_mode {
-                                session.permissions.set_yolo_mode(true);
-                            } else if auto_mode {
-                                session.permissions.set_auto_mode(true);
+                            let Some((actual_yolo, actual_auto)) = (tokio::select! {
+                                biased;
+                                _ = respond_to.closed() => None,
+                                result = session.permissions.apply_mode(yolo_mode, auto_mode, prompt_on_auto_deny) => result,
+                            }) else { continue; };
+                            if actual_auto {
                                 session.wire_permission_auto_llm_classifier().await;
                             } else {
                                 session.permissions.set_llm_side_query_wired(false);
                             }
-                            let actual_yolo = session.permissions.is_yolo_mode();
-                            let actual_auto = session.permissions.is_auto_mode();
                             if let Some(enabled) = yolo_toggle_report(was_yolo, actual_yolo) {
                                 session.emit_event(
                                     crate::session::events::Event::YoloToggled { enabled },
@@ -1900,7 +1934,7 @@ pub(super) async fn run_session(
                                 let _ = respond_to.send(Ok(()));
                             });
                         }
-                        SessionCommand::ToggleMcpTool { server_name, tool_name, enabled, is_managed_gateway, respond_to } => {
+                        SessionCommand::ToggleMcpTool { server_name, tool_name, enabled, is_managed_gateway, session_only, respond_to } => {
                             if is_managed_gateway {
                                 let mut disabled_tools = crate::util::config::get_all_mcp_disabled_tools(std::path::Path::new(&session.session_info.cwd));
                                 if tool_name.is_empty() {
@@ -1936,28 +1970,18 @@ pub(super) async fn run_session(
                                     .await;
                                 session.refresh_goal_harness_enabled().await;
 
-                                let disabled_vec: Vec<String> = if tool_name.is_empty() {
-                                    disabled_tools
-                                        .get(crate::util::config::MANAGED_GATEWAY_DISABLED_CONNECTORS_KEY)
-                                        .map(|s| s.iter().cloned().collect())
-                                        .unwrap_or_default()
-                                } else {
-                                    disabled_tools
-                                        .get(&server_name)
-                                        .map(|s| s.iter().cloned().collect())
-                                        .unwrap_or_default()
-                                };
                                 let notifications = session.notifications.gateway.clone();
                                 let session_id = session.session_info.id.0.clone();
-                                let server_for_persist = if tool_name.is_empty() {
-                                    crate::util::config::MANAGED_GATEWAY_DISABLED_CONNECTORS_KEY.to_string()
+                                let (server_for_persist, tool_for_persist) = if tool_name.is_empty() {
+                                    (crate::util::config::MANAGED_GATEWAY_DISABLED_CONNECTORS_KEY.to_string(), server_name)
                                 } else {
-                                    server_name.clone()
+                                    (server_name, tool_name)
                                 };
                                 tokio::task::spawn_local(async move {
-                                    if let Err(e) = crate::util::config::save_mcp_disabled_tools(
+                                    if let Err(e) = crate::util::config::save_mcp_tool_enabled(
                                         &server_for_persist,
-                                        &disabled_vec,
+                                        &tool_for_persist,
+                                        enabled,
                                     ).await {
                                         tracing::warn!(
                                             server = server_for_persist.as_str(),
@@ -2042,12 +2066,6 @@ pub(super) async fn run_session(
                                     .insert(tool_name.clone());
                             }
 
-                            // Collect the new disabled set for this server before dropping lock.
-                            let disabled_vec: Vec<String> = mcp_state
-                                .disabled_tools
-                                .get(&server_name)
-                                .map(|s| s.iter().cloned().collect())
-                                .unwrap_or_default();
                             drop(mcp_state);
 
                             session.refresh_mcp_snapshot_and_schedule_reminder().await;
@@ -2058,9 +2076,10 @@ pub(super) async fn run_session(
                             let session_id = session.session_info.id.0.clone();
                             let server_for_persist = server_name.clone();
                             tokio::task::spawn_local(async move {
-                                if let Err(e) = crate::util::config::save_mcp_disabled_tools(
+                                if !session_only && let Err(e) = crate::util::config::save_mcp_tool_enabled(
                                     &server_for_persist,
-                                    &disabled_vec,
+                                    &tool_name,
+                                    enabled,
                                 ).await {
                                     tracing::warn!(
                                         server = server_for_persist.as_str(),
@@ -2587,6 +2606,8 @@ pub(super) async fn run_session(
                                         kill_background_tasks: true,
                                         history: crate::session::CancelHistoryDisposition::Keep,
                                         expected_prompt_id: None,
+                                        withdraw_queued: false,
+                                        previous_prompt_id: None,
                                         trigger: Some(crate::session::CancelTrigger::Shutdown),
                                         user_initiated: false,
                                         acknowledged: None,
@@ -2627,7 +2648,14 @@ pub(super) async fn run_session(
                             // Hooks, memory, replay and feedback can all queue
                             // writes. The final barrier must follow all of them.
                             if let Some(completion) = checked_shutdown {
-                                if session.is_chat_kind {
+                                if !chat_available {
+                                    if !session.is_chat_kind {
+                                        let _ = flush_shutdown_persistence(
+                                            &session.notifications.persistence_tx, true,
+                                        ).await;
+                                    }
+                                    completion.send_replace(Some(Err("会话状态服务已关闭，无法确认保存".to_string())));
+                                } else if session.is_chat_kind {
                                     // Thin chat sessions explicitly use a noop
                                     // persistence handle and own no disk history.
                                     completion.send_replace(Some(Ok(())));
@@ -2669,7 +2697,7 @@ pub(super) async fn run_session(
                     let turn_ran = !matches!(
                         &result,
                         Ok(PromptTurnOk {
-                            completion_kind: PromptCompletionKind::RemovedFromQueue,
+                            completion_kind: PromptCompletionKind::RemovedFromQueue | PromptCompletionKind::AbsorbedFromQueue,
                             ..
                         })
                     );

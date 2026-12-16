@@ -1621,8 +1621,7 @@ fn repair_history_strips_displaced_result_and_backfills_call() {
             assert_eq!(a.tool_calls[0].id.as_ref(), "call_D");
             assert_eq!(tr.tool_call_id, "call_D");
             assert!(
-                tr.content
-                    .contains("halted by the harness (history_repair)"),
+                tr.content.contains("outcome is unknown"),
                 "expected synthetic wording, got: {}",
                 tr.content
             );
@@ -1652,7 +1651,8 @@ fn repair_history_strips_result_split_by_assistant_item() {
         })
         .collect();
     assert_eq!(results.len(), 1);
-    assert!(results[0].content.contains("halted by the harness"));
+    assert!(results[0].content.contains("outcome is unknown"));
+    assert!(!results[0].content.contains("halted by the harness"));
 }
 /// A result whose owner lives before an *earlier, separate* result run
 /// must be stripped: the intervening run flushed the assistant message.

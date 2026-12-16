@@ -145,7 +145,8 @@ pub(super) fn cancel_reason_for_completion(
         // `Completed` fires `Stop`; the other two never ran a turn.
         PromptCompletionKind::Completed
         | PromptCompletionKind::Rewound
-        | PromptCompletionKind::RemovedFromQueue => None,
+        | PromptCompletionKind::RemovedFromQueue
+        | PromptCompletionKind::AbsorbedFromQueue => None,
     }
 }
 

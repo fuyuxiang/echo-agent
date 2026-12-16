@@ -23,6 +23,33 @@ use super::types::{
 use crate::register_resource;
 use echo_agent_tool_runtime::ToolError;
 
+pub type SpawnResult = futures::future::BoxFuture<'static, Result<SubagentResult, ToolError>>;
+pub type TaskEpoch = Arc<parking_lot::Mutex<u64>>;
+
+// Stop and the toolset build separate backend handles for the same mailbox.
+// Weak entries keep neither the mailbox nor an ended session alive.
+fn session_epoch(tx: &mpsc::UnboundedSender<SubagentEvent>, parent: &str) -> TaskEpoch {
+    type Entry = (
+        mpsc::WeakUnboundedSender<SubagentEvent>,
+        String,
+        std::sync::Weak<parking_lot::Mutex<u64>>,
+    );
+    static EPOCHS: parking_lot::Mutex<Vec<Entry>> = parking_lot::Mutex::new(Vec::new());
+    let mut epochs = EPOCHS.lock();
+    epochs.retain(|(_, _, epoch)| epoch.strong_count() > 0);
+    for (sender, session, epoch) in epochs.iter() {
+        if session == parent
+            && sender.upgrade().is_some_and(|s| s.same_channel(tx))
+            && let Some(epoch) = epoch.upgrade()
+        {
+            return epoch;
+        }
+    }
+    let epoch = Arc::new(parking_lot::Mutex::new(0));
+    epochs.push((tx.downgrade(), parent.to_owned(), Arc::downgrade(&epoch)));
+    epoch
+}
+
 /// Abstraction over the mechanism used to spawn, query, and cancel subagents.
 ///
 /// Injected into `Resources` as [`SubagentBackendResource`] so that
@@ -30,12 +57,12 @@ use echo_agent_tool_runtime::ToolError;
 /// identically regardless of the underlying transport.
 #[async_trait::async_trait]
 pub trait SubagentBackend: Send + Sync + 'static {
-    /// Spawn a subagent and await its result.
-    ///
-    /// For blocking mode the caller awaits the returned future directly.
-    /// For background mode the caller spawns a tokio task around this call
-    /// and drops the receiver immediately.
-    async fn spawn(&self, request: SubagentRequest) -> Result<SubagentResult, ToolError>;
+    /// Submit before returning, so detaching the result waiter cannot defer admission.
+    fn spawn(&self, request: SubagentRequest) -> SpawnResult;
+
+    fn task_epoch(&self) -> Option<TaskEpoch> {
+        None
+    }
 
     /// Query the current state of a subagent by ID.
     ///
@@ -88,6 +115,28 @@ pub trait SubagentBackend: Send + Sync + 'static {
 pub struct SubagentBackendResource(pub Arc<dyn SubagentBackend>);
 
 impl SubagentBackendResource {
+    pub(super) fn capture_admission(&self) -> Option<u64> {
+        self.0.task_epoch().map(|epoch| *epoch.lock())
+    }
+
+    pub(super) fn submit_task(
+        &self,
+        expected: Option<u64>,
+        request: SubagentRequest,
+    ) -> Result<SpawnResult, ToolError> {
+        let epoch = self.0.task_epoch();
+        let current = epoch.as_ref().map(|epoch| epoch.lock());
+        if let Some(current) = current.as_deref()
+            && (Some(*current) != expected || *current % 2 != 0)
+        {
+            return Err(ToolError::custom(
+                "cancelled",
+                "Parent session stopped during task validation",
+            ));
+        }
+        Ok(self.0.spawn(request))
+    }
+
     pub fn backend(&self) -> &dyn SubagentBackend {
         self.0.as_ref()
     }
@@ -114,6 +163,7 @@ register_resource!(
 pub struct ChannelBackend {
     tx: mpsc::UnboundedSender<SubagentEvent>,
     parent_session_id: Option<Arc<str>>,
+    epoch: Option<TaskEpoch>,
 }
 
 impl ChannelBackend {
@@ -121,6 +171,7 @@ impl ChannelBackend {
         Self {
             tx,
             parent_session_id: None,
+            epoch: None,
         }
     }
 
@@ -129,9 +180,11 @@ impl ChannelBackend {
         tx: mpsc::UnboundedSender<SubagentEvent>,
         parent_session_id: impl Into<Arc<str>>,
     ) -> Self {
+        let parent_session_id = parent_session_id.into();
         Self {
+            epoch: Some(session_epoch(&tx, &parent_session_id)),
             tx,
-            parent_session_id: Some(parent_session_id.into()),
+            parent_session_id: Some(parent_session_id),
         }
     }
 
@@ -184,6 +237,9 @@ impl ChannelBackend {
         let Some(parent_session_id) = self.parent_session_id() else {
             return false;
         };
+        // Odd epochs are closed. Submit and the sweep are ordered by this lock.
+        let mut epoch = self.epoch.as_ref().unwrap().lock();
+        *epoch |= 1;
         self.tx
             .send(SubagentEvent::Cancel(SubagentCancelRequest {
                 parent_session_id: Some(parent_session_id),
@@ -198,6 +254,10 @@ impl ChannelBackend {
         let Some(parent_session_id) = self.parent_session_id() else {
             return false;
         };
+        let mut epoch = self.epoch.as_ref().unwrap().lock();
+        if *epoch % 2 != 0 {
+            *epoch = epoch.wrapping_add(1);
+        }
         self.tx
             .send(SubagentEvent::OpenSpawnAdmission { parent_session_id })
             .is_ok()
@@ -326,42 +386,50 @@ impl Drop for CancelResultReceiverOnDrop {
 
 #[async_trait::async_trait]
 impl SubagentBackend for ChannelBackend {
-    async fn spawn(&self, mut request: SubagentRequest) -> Result<SubagentResult, ToolError> {
+    fn task_epoch(&self) -> Option<TaskEpoch> {
+        self.epoch.clone()
+    }
+
+    fn spawn(&self, mut request: SubagentRequest) -> SpawnResult {
         if let Some(parent_session_id) = self.parent_session_id.as_deref() {
             request.parent_session_id = parent_session_id.to_owned();
         }
         let (respond_to, response_rx) = oneshot::channel();
         let cancel_on_receiver_drop = request.owner.is_workflow();
         let cancel_token = request.cancel_token.clone();
-        self.tx
+        if self
+            .tx
             .send(SubagentEvent::Spawn(SubagentSpawnRequest {
                 request: Box::new(request),
                 result_tx: respond_to,
             }))
-            .map_err(|_| {
-                ToolError::custom(
-                    "channel_closed",
-                    "Subagent coordinator channel closed — cannot spawn subagent",
-                )
-            })?;
+            .is_err()
+        {
+            return Box::pin(std::future::ready(Err(ToolError::custom(
+                "channel_closed",
+                "Subagent coordinator channel closed — cannot spawn subagent",
+            ))));
+        }
 
         let mut receiver_guard = cancel_on_receiver_drop.then(|| CancelResultReceiverOnDrop {
             cancel_token: cancel_token.clone(),
             armed: true,
         });
-        let result = response_rx.await;
-        if result.is_ok() {
-            if let Some(guard) = receiver_guard.as_mut() {
-                guard.armed = false;
+        Box::pin(async move {
+            let result = response_rx.await;
+            if result.is_ok() {
+                if let Some(guard) = receiver_guard.as_mut() {
+                    guard.armed = false;
+                }
+            } else if cancel_on_receiver_drop {
+                cancel_token.cancel();
             }
-        } else if cancel_on_receiver_drop {
-            cancel_token.cancel();
-        }
-        result.map_err(|_| {
-            ToolError::custom(
-                "channel_closed",
-                "Subagent result channel dropped — child session may have crashed",
-            )
+            result.map_err(|_| {
+                ToolError::custom(
+                    "channel_closed",
+                    "Subagent result channel dropped — child session may have crashed",
+                )
+            })
         })
     }
 

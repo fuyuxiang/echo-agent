@@ -230,7 +230,11 @@ impl SessionActor {
         let result = match result {
             Ok(mut ok) => {
                 ok.tool_overrides = self.effective_tool_overrides();
-                if !matches!(ok.completion_kind, PromptCompletionKind::RemovedFromQueue) {
+                if !matches!(
+                    ok.completion_kind,
+                    PromptCompletionKind::RemovedFromQueue
+                        | PromptCompletionKind::AbsorbedFromQueue
+                ) {
                     ok.last_model_usage = self.chat_state_handle.get_last_turn_usage().await;
                 }
                 Ok(ok)
@@ -241,6 +245,7 @@ impl SessionActor {
             }
             result => result,
         };
+        tracing::debug!(session_id = %self.session_info.id, %prompt_id, ok = result.is_ok(), "actor prompt finalized");
         let became_idle = {
             let mut current_prompt_id = self
                 .current_prompt_id
@@ -278,7 +283,8 @@ impl SessionActor {
         let finalizes_turn = !matches!(
             result,
             Ok(PromptTurnOk {
-                completion_kind: PromptCompletionKind::RemovedFromQueue,
+                completion_kind: PromptCompletionKind::RemovedFromQueue
+                    | PromptCompletionKind::AbsorbedFromQueue,
                 ..
             })
         );

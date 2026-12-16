@@ -259,12 +259,8 @@ fn bash_safe_quote(s: &str) -> String {
 /// binary was removed (revalidation) or is only reachable through the shell's
 /// richer `PATH`.
 ///
-/// `exec -a` runs inside a subshell so a top-level call can't replace the wrapper
-/// shell (it must survive to dump state); a call already inside a subshell
-/// (`BASH_SUBSHELL > 0`, bash) execs directly to skip a fork. `${ZSH_VERSION-}`
-/// keeps the probe `set -u`-safe (a bare `$ZSH_VERSION` aborts bash under
-/// nounset). `exec -a` gives the binary the `find`/`grep` argv0 (ps display +
-/// ugrep grep-personality) in both bash and zsh. The trailing
+/// Always use a nested subshell: an enclosing command substitution may
+/// still have more commands to run. Keep argv0 for grep personality. The trailing
 /// `__echo_agent_shadow_{name}=1` marks this as a harness shadow so `restore_command`
 /// only ever removes our own function — never a user's.
 fn shell_function(
@@ -300,11 +296,7 @@ fn shell_function(
            local __echo_agent_bin={qpref}; \
            [ -x \"$__echo_agent_bin\" ] || __echo_agent_bin=$(command -v {bin_name} 2>/dev/null) || __echo_agent_bin=''; \
            if [ -z \"$__echo_agent_bin\" ]; then command {name} \"$@\"; return; fi; \
-           if [[ -z ${{ZSH_VERSION-}} ]] && (( BASH_SUBSHELL > 0 )); then \
-             exec -a {name} \"$__echo_agent_bin\" {prepend}\"$@\"; \
-           else \
-             (exec -a {name} \"$__echo_agent_bin\" {prepend}\"$@\"); \
-           fi; \
+           (exec -a {name} \"$__echo_agent_bin\" {prepend}\"$@\"); \
          }}; \
          __echo_agent_shadow_{name}=1"
     )
@@ -336,13 +328,10 @@ mod tests {
         // Self-heal: live-PATH lookup + OS fallback.
         assert!(fn_body.contains("command -v bfs"));
         assert!(fn_body.contains("command find \"$@\""));
-        assert!(fn_body.contains("BASH_SUBSHELL > 0"));
+        assert!(!fn_body.contains("BASH_SUBSHELL"));
         assert!(fn_body.contains("(exec -a find"));
         // Marker so `restore_command` only removes our own shadow.
         assert!(fn_body.contains("__echo_agent_shadow_find=1"));
-        // set -u-safe zsh probe (a bare $ZSH_VERSION aborts bash under nounset).
-        assert!(fn_body.contains("${ZSH_VERSION-}"));
-        assert!(!fn_body.contains("[[ -n $ZSH_VERSION ]]"));
     }
 
     #[test]
@@ -590,11 +579,31 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello world");
     }
 
-    /// Command substitution runs with `BASH_SUBSHELL > 0`, taking the direct
-    /// `exec -a` branch; it must still forward args and succeed under `set -u`,
-    /// and the outer shell must survive (so its state dump can run).
     #[test]
-    fn shadow_execs_directly_in_subshell_bash() {
+    fn shadow_keeps_subshell_tail_commands_and_status() {
+        let Ok(bash) = which::which("bash") else {
+            return;
+        };
+        for name in ["find", "grep"] {
+            let inject = shell_function(name, "search", Some(Path::new("/bin/echo")), &[]);
+            for script in [
+                format!("{inject}; ({name} hit; echo AFTER; exit 7)"),
+                format!(
+                    "{inject}; value=$({name} hit; echo AFTER; exit 7); code=$?; echo \"$value\"; exit $code"
+                ),
+            ] {
+                let out = std::process::Command::new(&bash)
+                    .args(["-c", &script])
+                    .output()
+                    .unwrap();
+                assert_eq!(out.status.code(), Some(7));
+                assert_eq!(out.stdout, b"hit\nAFTER\n");
+            }
+        }
+    }
+
+    #[test]
+    fn shadow_returns_from_subshell_bash() {
         let Ok(bash) = which::which("bash") else {
             return;
         };

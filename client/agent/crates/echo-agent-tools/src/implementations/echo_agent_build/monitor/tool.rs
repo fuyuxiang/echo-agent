@@ -292,6 +292,8 @@ pub(crate) async fn run_monitor_pipeline(
                     &rate_limiter,
                     notification_handle,
                     owner_session_id.as_deref(),
+                    terminal.as_ref(),
+                    snapshot.as_ref(),
                 )
                 .await;
             }
@@ -307,6 +309,8 @@ pub(crate) async fn run_monitor_pipeline(
                     &rate_limiter,
                     notification_handle,
                     owner_session_id.as_deref(),
+                    terminal.as_ref(),
+                    snapshot.as_ref(),
                 )
                 .await;
             }
@@ -369,10 +373,12 @@ async fn process_event(
     rate_limiter: &Arc<Mutex<MonitorRateLimiter>>,
     notification_handle: &ToolNotificationHandle,
     owner_session_id: Option<&str>,
+    terminal: &dyn crate::computer::types::TerminalBackend,
+    snapshot: Option<&crate::computer::types::TaskSnapshot>,
 ) {
     let owner = || owner_session_id.map(str::to_string);
-    let mut rl = rate_limiter.lock().await;
-    match rl.process_event(description) {
+    let outcome = rate_limiter.lock().await.process_event(description);
+    match outcome {
         RateLimitOutcome::Allowed { catch_up_notice } => {
             if let Some(notice) = catch_up_notice {
                 let wrapped = event::wrap_monitor_event(description, &notice, task_id);
@@ -397,6 +403,17 @@ async fn process_event(
             // Silently dropped.
         }
         RateLimitOutcome::AutoKill { message } => {
+            use crate::computer::types::KillOutcome;
+            let Some(snapshot) = snapshot.filter(|task| !task.completed) else {
+                return;
+            };
+            let message = match terminal.stop_monitor(snapshot).await {
+                KillOutcome::Killed => message,
+                KillOutcome::AlreadyExited => return,
+                KillOutcome::NotFound => {
+                    "[Monitor output suppressed -- process stop not confirmed.]".to_owned()
+                }
+            };
             let wrapped = event::wrap_monitor_event(description, &message, task_id);
             notification_handle.send_monitor_event(MonitorEvent {
                 task_id: task_id.to_string(),

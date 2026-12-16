@@ -1023,14 +1023,7 @@ impl AgentBuilder {
             if has_bare_deny {
                 definition.allowed_subagent_types = Some(vec![]);
             } else {
-                let denied_types: Vec<String> = definition
-                    .disallowed_tools
-                    .iter()
-                    .filter_map(|d| AGENT_TASK_CLASSIFIER_RE.captures(d)?.get(1))
-                    .flat_map(|m| m.as_str().split(','))
-                    .map(|s| s.trim().to_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect();
+                let denied_types = definition.denied_subagent_types();
                 if !denied_types.is_empty()
                     && let Some(ref mut allowed) = definition.allowed_subagent_types
                 {
@@ -1215,7 +1208,7 @@ impl AgentBuilder {
         let system_prompt = prompt_context
             .render(&tool_bridge)
             .await
-            .unwrap_or_default();
+            .ok_or_else(|| AgentBuildError::ToolError("Cannot render system prompt".into()))?;
         if let Some(rendered) = tool_bridge
             .render_prompt(&definition.description, &prompt_context.placeholders())
             .await
@@ -2118,6 +2111,16 @@ mod tests {
         assert!(!applied.0.auto_background_on_timeout);
         assert_eq!(applied.0.max_timeout_secs, Some(36_000.0));
         assert!(!applied.0.allow_background_operator);
+    }
+    #[tokio::test]
+    async fn dynamic_subagent_discovery_preserves_type_exclusions() {
+        let mut explicit: Vec<String> = AGENT_TOOLS_BASE.iter().map(|s| s.to_string()).collect();
+        explicit.push("Agent".into());
+        for tools in [vec![], explicit] {
+            let agent = build_with_tools(tools, vec!["Agent(eXplore)".into()]).await;
+            assert_eq!(agent.definition().allowed_subagent_types, None);
+            assert_eq!(agent.definition().denied_subagent_types(), ["explore"]);
+        }
     }
     #[tokio::test]
     async fn disallowed_agent_type_strips_from_allowed() {

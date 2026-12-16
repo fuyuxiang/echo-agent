@@ -819,6 +819,7 @@ impl SessionActor {
     pub(super) async fn setup_goal(&self, objective: &str, token_budget: Option<i64>) -> String {
         self.setup_goal_with_inputs(objective, token_budget, None)
             .await
+            .unwrap_or_else(|message| message)
     }
 
     pub(super) async fn setup_goal_with_inputs(
@@ -826,7 +827,7 @@ impl SessionActor {
         objective: &str,
         token_budget: Option<i64>,
         inputs: Option<Vec<echo_agent_tools::desktop_outputs::AttachmentSnapshot>>,
-    ) -> String {
+    ) -> Result<String, String> {
         let goal_id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().to_rfc3339();
         let token_baseline = self.chat_state_handle.get_total_tokens().await as i64;
@@ -836,7 +837,7 @@ impl SessionActor {
         {
             let mut tracker = self.goal_tracker.lock();
             tracker.create_goal(
-                goal_id,
+                goal_id.clone(),
                 objective.to_owned(),
                 token_budget,
                 token_baseline,
@@ -867,13 +868,31 @@ impl SessionActor {
 
         self.maybe_run_goal_planner(objective).await;
 
+        // Planning can pause, cancel or replace this goal. Never start an
+        // implementation turn for anything except the original active goal.
+        let check = || {
+            let tracker = self.goal_tracker.lock();
+            match tracker.snapshot() {
+                Some(goal) if goal.goal_id == goal_id => {
+                    if goal.status == crate::session::goal_tracker::GoalStatus::Active {
+                        Ok(())
+                    } else {
+                        Err(goal
+                            .pause_message
+                            .clone()
+                            .unwrap_or_else(|| "目标已暂停。".to_owned()))
+                    }
+                }
+                _ => Err("长期目标已变化，请在目标栏重新确认".to_owned()),
+            }
+        };
+        check()?;
         let names = self.resolve_goal_tool_names().await;
+        check()?;
         let planner_enabled = self.goal_planner_enabled;
         let body = {
             let tracker = self.goal_tracker.lock();
-            let o = tracker
-                .snapshot()
-                .expect("create_goal must populate the orchestration snapshot");
+            let o = tracker.snapshot().expect("checked active goal");
             let plan_path = goal_reminder_plan_path(planner_enabled, o);
             let scratch_dir = crate::session::goal_tracker::implementer_scratch_dir(&o.verifier_id);
             let scratch = scratch_dir.to_string_lossy();
@@ -899,7 +918,9 @@ impl SessionActor {
                 )
             }
         };
-        format!("<system-reminder>\n{body}\nStart now.\n</system-reminder>\n\n")
+        Ok(format!(
+            "<system-reminder>\n{body}\nStart now.\n</system-reminder>\n\n"
+        ))
     }
 
     pub(super) fn desktop_goal_inputs(

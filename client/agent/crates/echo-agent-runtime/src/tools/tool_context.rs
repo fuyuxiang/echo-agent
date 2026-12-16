@@ -134,10 +134,18 @@ pub(crate) fn subagent_foreground_wait(
         move || Box::new(BlockingWaitGuard::enter(Arc::clone(&state))),
     )
 }
+/// Atomically published with each plugin reload to keep child discovery
+/// and inherited server configs on the same parent snapshot.
+pub(crate) struct SessionPlugins {
+    pub registry: Option<Arc<echo_agent_core::plugins::PluginRegistry>>,
+    pub reloaded_servers: Option<Vec<acp::McpServer>>,
+}
+
 /// Session-level context. NOT used for tool execution (bridge handles that).
 /// Holds ACP gateway, cwd, hunk tracker, etc. for session infrastructure.
 #[derive(Clone)]
 pub struct ToolContext {
+    pub(crate) session_plugins: Arc<arc_swap::ArcSwapOption<SessionPlugins>>,
     pub gateway: Option<GatewaySender>,
     pub session_id: Option<acp::SessionId>,
     pub fs: AsyncFsWrapper,
@@ -289,6 +297,7 @@ impl ToolContext {
             session_env: Arc::new(session_env),
             hunk_tracker_handle,
             hunk_tracking_enabled: true,
+            session_plugins: Arc::new(arc_swap::ArcSwapOption::empty()),
             prompt_index: Arc::new(tokio::sync::Mutex::new(0)),
             subagent_depth: 0,
             subagent_event_tx: None,
@@ -383,6 +392,7 @@ mod tests {
                 session_env: Arc::new(HashMap::new()),
                 hunk_tracker_handle: HunkTrackerHandle::noop(),
                 hunk_tracking_enabled: true,
+                session_plugins: Arc::new(arc_swap::ArcSwapOption::empty()),
                 prompt_index: Arc::new(tokio::sync::Mutex::new(0)),
                 subagent_depth: 0,
                 subagent_event_tx: None,

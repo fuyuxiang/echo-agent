@@ -383,7 +383,7 @@ impl BackendToolCallItem {
                     .as_deref()
                     .map(|c| {
                         if c.len() > 100 {
-                            format!("{}...", &c[..100])
+                            format!("{}...", truncate_bytes(c, 100))
                         } else {
                             c.to_string()
                         }
@@ -1547,9 +1547,14 @@ pub fn inject_streaming_reasoning_fallback(items: &mut Vec<ConversationItem>, te
         return;
     }
     let any_with_text = items.iter().any(|i| match i {
-        ConversationItem::Reasoning(r) => r.summary.iter().any(|sp| match sp {
-            rs::SummaryPart::SummaryText(t) => !t.text.is_empty(),
-        }),
+        ConversationItem::Reasoning(r) => {
+            r.summary.iter().any(|sp| match sp {
+                rs::SummaryPart::SummaryText(t) => !t.text.is_empty(),
+            }) || r
+                .content
+                .as_ref()
+                .is_some_and(|parts| parts.iter().any(|p| !p.text.is_empty()))
+        }
         _ => false,
     });
     if any_with_text {
@@ -2016,6 +2021,56 @@ fn conversation_truncate_progressive(
     conversation.len()
 }
 
+fn remap_cwd_text(text: &str, from: &str, to: &str) -> String {
+    let mut result = String::new();
+    let mut start = 0;
+    for (offset, _) in text.match_indices(from) {
+        let end = offset + from.len();
+        let left = text[..offset].chars().next_back();
+        let mut suffix = text[end..].chars();
+        let right = suffix.next();
+        let sentence_end = right == Some('.') && suffix.next().is_none_or(char::is_whitespace);
+        if left.is_none_or(|c| c.is_whitespace() || "'\x22`([<=:".contains(c))
+            && (sentence_end
+                || right.is_none_or(|c| c.is_whitespace() || "/\\'\x22`)]>,:;".contains(c)))
+        {
+            result.push_str(&text[start..offset]);
+            result.push_str(to);
+            start = end;
+        }
+    }
+    result.push_str(&text[start..]);
+    result
+}
+
+// Decode first: Windows separators and quotes in either root must survive
+// JSON round trips. Never rewrite patches, replacement text or unknown fields.
+fn remap_cwd_arguments(args: &str, from: &str, to: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(args).ok()?;
+    let mut changed = false;
+    for (key, field) in value.as_object_mut()? {
+        if matches!(
+            key.as_str(),
+            "file_path"
+                | "target_file"
+                | "path"
+                | "cwd"
+                | "workdir"
+                | "working_directory"
+                | "command"
+        ) && let Some(text) = field.as_str()
+            && text.contains(from)
+        {
+            let next = remap_cwd_text(text, from, to);
+            if next != text {
+                *field = next.into();
+                changed = true;
+            }
+        }
+    }
+    changed.then(|| value.to_string())
+}
+
 /// Transform CWD paths in conversation items (used for forked sessions).
 /// This replaces source_cwd with target_cwd in text content.
 pub fn transform_conversation_cwd(
@@ -2023,11 +2078,15 @@ pub fn transform_conversation_cwd(
     source_cwd: &str,
     target_cwd: &str,
 ) {
+    if source_cwd.is_empty() || source_cwd == target_cwd {
+        return;
+    }
     for item in items.iter_mut() {
         match item {
             ConversationItem::System(s) => {
                 if s.content.contains(source_cwd) {
-                    s.content = Arc::<str>::from(s.content.replace(source_cwd, target_cwd));
+                    s.content =
+                        Arc::<str>::from(remap_cwd_text(&s.content, source_cwd, target_cwd));
                 }
             }
             ConversationItem::User(u) => {
@@ -2035,31 +2094,27 @@ pub fn transform_conversation_cwd(
                     if let ContentPart::Text { text } = part
                         && text.contains(source_cwd)
                     {
-                        *text = Arc::<str>::from(text.replace(source_cwd, target_cwd));
+                        *text = Arc::<str>::from(remap_cwd_text(&text, source_cwd, target_cwd));
                     }
                 }
             }
             ConversationItem::Assistant(a) => {
                 if a.content.contains(source_cwd) {
-                    a.content = Arc::<str>::from(a.content.replace(source_cwd, target_cwd));
+                    a.content =
+                        Arc::<str>::from(remap_cwd_text(&a.content, source_cwd, target_cwd));
                 }
-                // Tool call arguments contain file paths that must also be rewritten.
-                // The arguments field is a JSON-encoded string; source_cwd appears as
-                // a literal substring (serde_json does not escape `/`), so str::replace
-                // is safe. This is needed in both directions:
-                //   Forward (root → worktree): so the fork session's history uses worktree paths.
-                //   Reverse (worktree → root): so the synced-back session doesn't reference
-                //     a deleted worktree directory on the next turn.
                 for tc in &mut a.tool_calls {
-                    if tc.arguments.contains(source_cwd) {
-                        tc.arguments =
-                            Arc::<str>::from(tc.arguments.replace(source_cwd, target_cwd));
+                    if let Some(updated) =
+                        remap_cwd_arguments(&tc.arguments, source_cwd, target_cwd)
+                    {
+                        tc.arguments = updated.into();
                     }
                 }
             }
             ConversationItem::ToolResult(t) => {
                 if t.content.contains(source_cwd) {
-                    t.content = Arc::<str>::from(t.content.replace(source_cwd, target_cwd));
+                    t.content =
+                        Arc::<str>::from(remap_cwd_text(&t.content, source_cwd, target_cwd));
                 }
             }
             // Backend tool calls don't contain workspace paths — no-op.
@@ -2071,7 +2126,7 @@ pub fn transform_conversation_cwd(
                     match sp {
                         rs::SummaryPart::SummaryText(t) => {
                             if t.text.contains(source_cwd) {
-                                t.text = t.text.replace(source_cwd, target_cwd);
+                                t.text = remap_cwd_text(&t.text, source_cwd, target_cwd);
                             }
                         }
                     }
@@ -2079,7 +2134,7 @@ pub fn transform_conversation_cwd(
                 if let Some(ref mut content) = r.content {
                     for c in content.iter_mut() {
                         if c.text.contains(source_cwd) {
-                            c.text = c.text.replace(source_cwd, target_cwd);
+                            c.text = remap_cwd_text(&c.text, source_cwd, target_cwd);
                         }
                     }
                 }
@@ -2099,20 +2154,12 @@ pub fn transform_conversation_cwd(
 /// model needs to know whether to retry, switch strategy, or treat the
 /// failure as terminal.
 ///
-/// A `PostProcessingFailed` variant existed in an earlier revision for
-/// a mid-turn tool post-processing error path. It is now intentionally
-/// absent because that path no longer returns `Err` between
-/// `tool_completed` and `push_tool_result` — every error mode is
-/// degraded inline. The variant would have shipped without any
-/// production producer. If a future error path between
-/// `tool_completed` and `push_tool_result` is added, add a fresh
-/// variant here so [`synthetic_dangling_result_text`]'s exhaustive
-/// match flags every renderer.
+/// A missing result alone does not establish whether a tool was dispatched.
 #[derive(Debug, Clone, Copy)]
 pub enum DanglingToolCallReason {
-    /// User pressed Ctrl+C / aborted, or the cause cannot be determined.
-    ///
-    /// Default fallback when no more specific reason is plumbed through.
+    /// No reliable evidence of why the result is missing.
+    OutcomeUnknown,
+    /// Explicit user cancellation, possibly after the tool started.
     UserCancelled,
     /// Harness halted the turn (internal error, policy guard, etc.).
     ///
@@ -2244,11 +2291,14 @@ fn synthetic_dangling_result_text(name: &str, reason: DanglingToolCallReason) ->
     // Exhaustive match — no `_ =>` guard — so adding a new variant is a
     // compile-time error at every call site that renders these messages.
     match reason {
-        DanglingToolCallReason::UserCancelled => {
-            format!("Tool execution was cancelled by the user (tool `{name}` was not executed).")
-        }
+        DanglingToolCallReason::OutcomeUnknown => format!(
+            "Tool `{name}` has no recorded result. Its outcome is unknown. Verify any side effects before retrying.",
+        ),
+        DanglingToolCallReason::UserCancelled => format!(
+            "Tool execution was cancelled by the user. The outcome is unknown for `{name}`. Verify any side effects before retrying.",
+        ),
         DanglingToolCallReason::HarnessHalted { class } => format!(
-            "Tool execution was halted by the harness ({class}); the tool `{name}` was not executed.",
+            "Tool execution was halted by the harness ({class}); the outcome is unknown for `{name}`. Verify any side effects before retrying.",
         ),
     }
 }
@@ -2800,6 +2850,45 @@ mod tests {
     }
 
     #[test]
+    fn messages_projection_preserves_pairs_and_explicit_disable() {
+        let mut request = ConversationRequest::default();
+        let ids = ["demo.1", "demo_1", "demo/1"];
+        request.items.push(ConversationItem::assistant_tool_calls(
+            ids.iter()
+                .map(|id| ToolCall {
+                    id: (*id).into(),
+                    name: "read".into(),
+                    arguments: "{}".into(),
+                })
+                .collect(),
+        ));
+        for id in ids {
+            request.items.push(ConversationItem::tool_result(id, "ok"));
+        }
+        request.tools.push(ToolSpec {
+            name: "read".into(),
+            description: None,
+            parameters: serde_json::json!({}),
+        });
+        let project = |r: &ConversationRequest| {
+            serde_json::to_value(crate::build_messages_request(r)).unwrap()
+        };
+        let wire = project(&request);
+        assert_eq!(wire, project(&request));
+        assert!(wire["tools"].is_array());
+        let calls = &wire["messages"][0]["content"];
+        let results = &wire["messages"][1]["content"];
+        assert_eq!(calls[1]["id"], "demo_1");
+        for i in 0..3 {
+            assert_eq!(calls[i]["id"], results[i]["tool_use_id"]);
+            assert_ne!(calls[i]["id"], calls[(i + 1) % 3]["id"]);
+        }
+        request.tool_choice = Some(ConversationToolChoice::None);
+        let disabled = project(&request);
+        assert!(disabled["tools"].is_null() && disabled["tool_choice"].is_null());
+    }
+
+    #[test]
     fn test_tool_definition_from_tool_spec() {
         let spec = ToolSpec {
             name: "my_tool".to_string(),
@@ -2953,6 +3042,10 @@ mod tests {
         assert_eq!(e.len(), 5); // 4 + 1
         assert_eq!(truncate_bytes(e, 5), "🎉!");
         assert_eq!(truncate_bytes(e, 4), "🎉");
+        assert_eq!(
+            truncate_bytes(&format!("{}🎉", "x".repeat(99)), 100).len(),
+            99
+        );
         assert_eq!(truncate_bytes(e, 3), ""); // 3 < 4, walks back to 0
     }
 
@@ -3560,13 +3653,24 @@ mod tests {
 
         transform_conversation_cwd(&mut items, "/home/user/myproject", "/new/path");
 
-        // Both paths get transformed because str::replace does substring matching.
-        // "/home/user/myproject-extra" contains "/home/user/myproject" as a prefix,
-        // so it becomes "/new/path-extra" — this is Open Question 3 (false positives).
         assert_eq!(
             items[0].text_content(),
-            "/new/path-extra/src/main.rs and /new/path/src/lib.rs"
+            "/home/user/myproject-extra/src/main.rs and /new/path/src/lib.rs"
         );
+    }
+
+    #[test]
+    fn transform_cwd_decodes_json_paths_without_rewriting_file_contents() {
+        assert_eq!(
+            remap_cwd_text("in /p. /p.md /p.git /p.", "/p", "/q"),
+            "in /q. /p.md /p.git /q."
+        );
+        let args = serde_json::json!({"path":r"C:\repo\a", "new_string":r"C:\repo\a"});
+        let next = remap_cwd_arguments(&args.to_string(), r"C:\repo", "/a\"b").unwrap();
+        let value: serde_json::Value = serde_json::from_str(&next).unwrap();
+        assert_eq!(value["path"], "/a\"b\\a");
+        assert_eq!(value["new_string"], args["new_string"]);
+        assert!(remap_cwd_arguments("{broken", "broken", "other").is_none());
     }
 
     #[test]
@@ -4192,7 +4296,7 @@ mod tests {
             assert_eq!(
                 tr.content.as_ref(),
                 "Tool execution was halted by the harness (policy_guard); \
-                 the tool `run_terminal_cmd` was not executed.",
+                 the outcome is unknown for `run_terminal_cmd`. Verify any side effects before retrying.",
             );
             assert!(!tr.content.contains("user"));
         });

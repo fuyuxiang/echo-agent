@@ -83,21 +83,23 @@ pub fn format_compact_summary(summary: &str) -> String {
 
 /// Peel leading drafting scratchpad off an extracted `<summary>` block.
 ///
-/// A markdown "**Analysis**"-style header has no opening `<analysis>` tag for
-/// step 1 to catch; it ends at an orphan `</analysis>`. Everything up to and
-/// including the *last* `</analysis>` is dropped, so a scratchpad that itself
-/// quotes `</analysis>` mid-reasoning is still removed whole. The peel is
-/// skipped when the block already starts with a numbered section — including a
-/// markdown-decorated one like `## 1.` or `**1.**` — so a `</analysis>` merely
-/// echoed inside a real section never truncates the summary. Any leftover
-/// leading `<summary>` wrapper is then unwrapped.
+/// Only a recognized drafting header and a standalone closing line
+/// delimit a scratchpad. Quoted tags inside body text are neutralized below.
 fn strip_leading_scratchpad(inner: &str) -> String {
     let mut s = inner.trim();
     let lead = s.trim_start_matches(['#', '*', '-', '>', ' ', '\t']);
-    if !lead.starts_with(|c: char| c.is_ascii_digit())
-        && let Some(pos) = s.rfind("</analysis>")
-    {
-        s = s[pos + "</analysis>".len()..].trim_start();
+    if lead.starts_with("Analysis:") || lead.starts_with("Analysis (internal reasoning") {
+        let Some((_, body)) = s.match_indices("</analysis>").find_map(|(offset, tag)| {
+            let prefix = &s[..offset];
+            let tail = &s[offset + tag.len()..];
+            (prefix.rsplit('\n').next()?.trim().is_empty()
+                && tail.split('\n').next()?.trim().is_empty())
+            .then_some((prefix, tail))
+        }) else {
+            // Ambiguous draft: reject through the existing minimum seed check.
+            return String::new();
+        };
+        s = body.trim_start();
     }
     if let Some(rest) = s.strip_prefix("<summary>") {
         s = rest.trim_start();
@@ -158,6 +160,20 @@ mod tests {
             "y".repeat(500)
         );
         assert!(!is_degenerate_summary(&long));
+    }
+
+    #[test]
+    fn unnumbered_constraint_survives_quoted_closing_tag() {
+        for constraint in ["仅审查，不修改文件", "Review only"] {
+            let raw = format!(
+                "<summary>{constraint}\nQuoted </analysis> example\n{}\n</summary>",
+                "next ".repeat(140)
+            );
+            let cleaned = format_compact_summary(&raw);
+            assert!(cleaned.contains(constraint));
+            assert!(!cleaned.contains("</analysis>"));
+            assert!(!is_degenerate_summary(&raw));
+        }
     }
 
     #[test]

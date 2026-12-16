@@ -155,6 +155,8 @@ impl FakeGateway {
 async fn request(handle: &PermissionHandle, access: AccessKind, id: &str) -> Decision {
     let (tx, rx) = oneshot::channel();
     let cmd = PermissionCommand::Request {
+        classifier_turns: Default::default(),
+        decisions: Default::default(),
         access,
         tool_call_update: tool_call_update(id, "mcp"),
         path_context: None,

@@ -26,6 +26,7 @@ mod document_export;
 mod document_store;
 mod document_verification;
 mod document_workspace;
+mod embedded_mcp;
 mod expert_avatar;
 mod ext;
 mod groups;
@@ -308,7 +309,8 @@ pub(crate) fn abort_prepared_exit(app: &tauri::AppHandle, error: String, runtime
         let _ = app.emit("desktop://runtime-restart-required", ());
     }
     EXIT_IN_PROGRESS.store(false, Ordering::Release);
-    show_main_window(app);
+    webview_recovery::resume_after_exit_cancel(app);
+    reveal_main_window(app);
     let message = format!("未退出，应用已保留：{error}");
     tracing::error!(%message, "exit preparation failed");
     let _ = app.emit(
@@ -382,6 +384,7 @@ pub(crate) async fn prepare_application_exit(app: &tauri::AppHandle) -> Result<(
         .unwrap_or_else(|_| Err("后台任务状态读取超时".into()));
     if !desktop_tray::confirm_active_exit(app, activity).await {
         EXIT_IN_PROGRESS.store(false, Ordering::Release);
+        webview_recovery::resume_after_exit_cancel(app);
         return Err("已取消退出，任务继续运行".into());
     }
     host_watchdog::prepare_exit();
@@ -523,6 +526,11 @@ fn show_main_window(app: &tauri::AppHandle) {
     {
         webview_recovery::retry(app);
     }
+    reveal_main_window(app);
+}
+
+fn reveal_main_window(app: &tauri::AppHandle) {
+    use tauri::Manager;
     let handle = app.clone();
     if let Err(error) = app.run_on_main_thread(move || {
         if let Some(window) = handle.get_webview_window("main") {

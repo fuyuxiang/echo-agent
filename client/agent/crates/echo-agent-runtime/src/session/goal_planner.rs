@@ -94,6 +94,49 @@ pub(crate) struct RoleRenderedPrompt {
     /// Rendered for the DEFAULT/parent toolset the explicit-pair fail-open
     /// retry falls back to.
     pub fallback: String,
+    pub retry_selected: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+/// Each logical spawn owns two private output directories. A retry writes
+/// into the second one even when the failed child is still unwinding.
+pub(super) struct RoleOutputs {
+    first: tempfile::TempDir,
+    retry: tempfile::TempDir,
+    retry_selected: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RoleOutputs {
+    pub(super) fn new(parent: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            first: tempfile::tempdir_in(parent)?,
+            retry: tempfile::tempdir_in(parent)?,
+            retry_selected: Default::default(),
+        })
+    }
+
+    pub(super) fn path(&self, target: &Path) -> PathBuf {
+        let dir = if self
+            .retry_selected
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            &self.retry
+        } else {
+            &self.first
+        };
+        dir.path()
+            .join(target.file_name().expect("role output file"))
+    }
+
+    pub(super) fn render(&self, primary: String, fallback: String) -> RoleRenderedPrompt {
+        RoleRenderedPrompt {
+            primary,
+            fallback: fallback.replace(
+                self.first.path().to_string_lossy().as_ref(),
+                self.retry.path().to_string_lossy().as_ref(),
+            ),
+            retry_selected: Some(self.retry_selected.clone()),
+        }
+    }
 }
 
 /// A spawn error the fail-open wrapper can inspect to decide whether a
@@ -184,6 +227,9 @@ where
     }
     // Retry on the session harness — use the matching `fallback` render so the
     // prompt names the toolset the retry actually runs on.
+    if let Some(selected) = prompt.retry_selected {
+        selected.store(true, std::sync::atomic::Ordering::Release);
+    }
     spawn(None, None, prompt.fallback).await
 }
 
@@ -482,6 +528,7 @@ pub(crate) async fn run_goal_planner(
         full
     };
     let prompt = RoleRenderedPrompt {
+        retry_selected: None,
         primary: render(inputs.tool_names),
         fallback: render(inputs.inherit_tool_names),
     };
@@ -1074,6 +1121,7 @@ mod tests {
     /// the struct inline instead.
     fn role_prompt(p: &str) -> RoleRenderedPrompt {
         RoleRenderedPrompt {
+            retry_selected: None,
             primary: p.to_string(),
             fallback: p.to_string(),
         }
@@ -1221,6 +1269,7 @@ mod tests {
             &ov,
             None,
             RoleRenderedPrompt {
+                retry_selected: None,
                 primary: "PRIMARY".to_string(),
                 fallback: "FALLBACK".to_string(),
             },

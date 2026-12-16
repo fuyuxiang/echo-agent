@@ -486,7 +486,16 @@ pub fn merge_rewind_points_from(
     points.sort_by_key(|p| p.prompt_index);
     // Enforce one point per prompt_index, guarding a corrupt/legacy file with
     // duplicate-index lines (the normal append-once-per-prompt flow never hits this).
-    points.dedup_by_key(|p| p.prompt_index);
+    points.dedup_by(|later, first| {
+        if later.prompt_index != first.prompt_index {
+            return false;
+        }
+        // Duplicate prompts cannot prove which writes actually happened.
+        for after in first.after_snapshots.values_mut() {
+            after.tool_verified = false;
+        }
+        true
+    });
     let split = points.partition_point(|p| p.prompt_index < target_index);
     // Indices >= target_index, ascending (so after-snapshots keep the latest).
     let to_merge = points.split_off(split);
@@ -496,8 +505,28 @@ pub fn merge_rewind_points_from(
     {
         // Consume `to_merge` by value — move the large file-content snapshots into
         // `previous` instead of cloning (MEMORY.md).
-        for merged in to_merge {
+        for mut merged in to_merge {
+            // A verified final write alone cannot attest to edits between prompts.
+            // Compare before moving either map, preserving None (deleted) vs. absent.
+            for (path, after) in &mut merged.after_snapshots {
+                after.tool_verified &= match (
+                    merged.file_snapshots.get(path),
+                    previous.file_snapshots.contains_key(path),
+                    previous.after_snapshots.get(path),
+                ) {
+                    (Some(before), true, Some(last)) => {
+                        last.tool_verified && last.content == before.content
+                    }
+                    (Some(_), false, None) => true,
+                    _ => false,
+                };
+            }
             for (path, snapshot) in merged.file_snapshots {
+                if !merged.after_snapshots.contains_key(&path)
+                    && let Some(last) = previous.after_snapshots.get_mut(&path)
+                {
+                    last.tool_verified = false;
+                }
                 // or_insert: we own `snapshot`; earliest before-snapshot wins.
                 previous.file_snapshots.entry(path).or_insert(snapshot);
             }
@@ -529,9 +558,9 @@ pub fn merge_rewind_points_from(
 #[derive(Debug)]
 pub struct FileStateTracker {
     /// All rewind points for this session, indexed by prompt_index
-    rewind_points: Arc<Mutex<HashMap<usize, RewindPoint>>>,
-    /// Current prompt index being processed
-    current_prompt_index: Arc<Mutex<Option<usize>>>,
+    rewind_points: Arc<parking_lot::Mutex<HashMap<usize, RewindPoint>>>,
+    /// Epoch and index. An index may be reused after a rewind.
+    prompt: parking_lot::Mutex<(u64, Option<usize>)>,
     /// Deferred historical source: `Some(path)` until the points are lazily
     /// loaded (then `None`); `None` from the start without a lazy source.
     lazy_source: Arc<Mutex<Option<PathBuf>>>,
@@ -547,8 +576,8 @@ impl FileStateTracker {
     /// Create a new file state tracker
     pub fn new() -> Self {
         Self {
-            rewind_points: Arc::new(Mutex::new(HashMap::new())),
-            current_prompt_index: Arc::new(Mutex::new(None)),
+            rewind_points: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            prompt: parking_lot::Mutex::new((0, None)),
             lazy_source: Arc::new(Mutex::new(None)),
         }
     }
@@ -558,8 +587,8 @@ impl FileStateTracker {
     /// empty and live captures win over disk on load (`or_insert`), never clobbered.
     pub fn with_lazy_source(lazy_path: PathBuf) -> Self {
         Self {
-            rewind_points: Arc::new(Mutex::new(HashMap::new())),
-            current_prompt_index: Arc::new(Mutex::new(None)),
+            rewind_points: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            prompt: parking_lot::Mutex::new((0, None)),
             lazy_source: Arc::new(Mutex::new(Some(lazy_path))),
         }
     }
@@ -592,7 +621,7 @@ impl FileStateTracker {
             }
         };
         if !loaded.is_empty() {
-            let mut points = self.rewind_points.lock().await;
+            let mut points = self.rewind_points.lock();
             for p in loaded {
                 points.entry(p.prompt_index).or_insert(p);
             }
@@ -603,11 +632,12 @@ impl FileStateTracker {
 
     /// Start tracking a new prompt
     pub async fn begin_prompt(&self, prompt_index: usize) {
-        let mut current = self.current_prompt_index.lock().await;
-        *current = Some(prompt_index);
+        let mut current = self.prompt.lock();
+        current.0 = current.0.wrapping_add(1);
+        current.1 = Some(prompt_index);
 
         // Create a new rewind point for this prompt if it doesn't exist
-        let mut points = self.rewind_points.lock().await;
+        let mut points = self.rewind_points.lock();
         points
             .entry(prompt_index)
             .or_insert_with(|| RewindPoint::new(prompt_index));
@@ -621,13 +651,15 @@ impl FileStateTracker {
     pub async fn end_prompt(&self, fs: &AsyncFsWrapper, prompt_index: usize) {
         // Clear internal current-prompt tracking.
         {
-            let mut current = self.current_prompt_index.lock().await;
-            *current = None;
+            let mut current = self.prompt.lock();
+            if current.1 == Some(prompt_index) {
+                current.1 = None;
+            }
         }
 
         // Capture after-snapshots for all files that were touched
         let paths_to_capture: Vec<FlexiblePath> = {
-            let points = self.rewind_points.lock().await;
+            let points = self.rewind_points.lock();
             if let Some(point) = points.get(&prompt_index) {
                 point
                     .file_snapshots
@@ -654,7 +686,7 @@ impl FileStateTracker {
 
             let snapshot = FileSnapshot::new_flexible(flex_path, content);
 
-            let mut points = self.rewind_points.lock().await;
+            let mut points = self.rewind_points.lock();
             if let Some(point) = points.get_mut(&prompt_index) {
                 point.set_after_snapshot(snapshot);
             }
@@ -683,12 +715,11 @@ impl FileStateTracker {
             return Ok(());
         };
 
-        let current = self.current_prompt_index.lock().await;
-        let Some(prompt_index) = *current else {
+        let (epoch, current) = *self.prompt.lock();
+        let Some(prompt_index) = current else {
             // Not currently processing a prompt, skip capture
             return Ok(());
         };
-        drop(current); // Release lock before async operations
 
         // Read current file content (or None if it doesn't exist)
         let content = fs
@@ -699,8 +730,12 @@ impl FileStateTracker {
 
         let snapshot = FileSnapshot::new(rel_path, content);
 
-        // Add to the current rewind point
-        let mut points = self.rewind_points.lock().await;
+        // Never attach a delayed preimage to a reused prompt index.
+        let active = self.prompt.lock();
+        if *active != (epoch, Some(prompt_index)) {
+            return Ok(());
+        }
+        let mut points = self.rewind_points.lock();
         if let Some(point) = points.get_mut(&prompt_index) {
             point.add_snapshot(snapshot);
         }
@@ -728,12 +763,11 @@ impl FileStateTracker {
             return Ok(());
         };
 
-        let current = self.current_prompt_index.lock().await;
-        let Some(prompt_index) = *current else {
+        let (epoch, current) = *self.prompt.lock();
+        let Some(prompt_index) = current else {
             // Not currently processing a prompt, skip capture
             return Ok(());
         };
-        drop(current); // Release lock before async operations
 
         // Read current file content (or None if it doesn't exist)
         let content = fs
@@ -744,8 +778,12 @@ impl FileStateTracker {
 
         let snapshot = FileSnapshot::new(rel_path, content);
 
-        // Add to the current rewind point
-        let mut points = self.rewind_points.lock().await;
+        // Never attach a delayed preimage to a reused prompt index.
+        let active = self.prompt.lock();
+        if *active != (epoch, Some(prompt_index)) {
+            return Ok(());
+        }
+        let mut points = self.rewind_points.lock();
         if let Some(point) = points.get_mut(&prompt_index) {
             point.add_snapshot(snapshot);
         }
@@ -775,7 +813,7 @@ impl FileStateTracker {
 
         let snapshot = FileSnapshot::new(rel_path, content);
 
-        let mut points = self.rewind_points.lock().await;
+        let mut points = self.rewind_points.lock();
         let point = points
             .entry(prompt_index)
             .or_insert_with(|| RewindPoint::new(prompt_index));
@@ -790,13 +828,69 @@ impl FileStateTracker {
         before: Option<String>,
         after: Option<String>,
     ) {
+        self.record_tool_write_now(prompt_index, path, cwd, before, after);
+    }
+
+    pub fn current_write_epoch(&self) -> u64 {
+        self.prompt.lock().0
+    }
+
+    /// The producer calls this before reporting completion. End-of-turn and
+    /// rewind cannot overtake the verification or reuse its index.
+    pub fn record_bound_write(
+        &self,
+        epoch: u64,
+        path: &Path,
+        cwd: &Path,
+        contents: Option<(Option<String>, Option<String>)>,
+    ) -> Option<usize> {
+        let active = self.prompt.lock();
+        let index = active.1?;
+        if active.0 != epoch {
+            return None;
+        }
+        if let Some((before, after)) = contents {
+            self.record_tool_write_now(index, path, cwd, before, after);
+        }
+        Some(index)
+    }
+
+    /// Only a producer-verified postimage in the active turn can authorize
+    /// delivery. Never derive evidence by reopening a possibly replaced path.
+    pub fn active_tool_digest(&self, path: &Path, cwd: &Path) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let relative =
+            RelPathBuf::from_absolute(dunce::simplified(cwd), dunce::simplified(path)).ok()?;
+        let text = {
+            let active = self.prompt.lock();
+            let points = self.rewind_points.lock();
+            let after = points
+                .get(&active.1?)?
+                .after_snapshots
+                .get(&FlexiblePath::Relative(relative))?;
+            if !after.tool_verified {
+                return None;
+            }
+            after.content.clone()?
+        };
+        Some(format!("{:x}", Sha256::digest(text.as_bytes())))
+    }
+
+    fn record_tool_write_now(
+        &self,
+        prompt_index: usize,
+        path: &Path,
+        cwd: &Path,
+        before: Option<String>,
+        after: Option<String>,
+    ) {
         let Ok(relative) =
             RelPathBuf::from_absolute(dunce::simplified(cwd), dunce::simplified(path))
         else {
             return;
         };
         let key = FlexiblePath::Relative(relative.clone());
-        let mut points = self.rewind_points.lock().await;
+        let mut points = self.rewind_points.lock();
         let point = points
             .entry(prompt_index)
             .or_insert_with(|| RewindPoint::new(prompt_index));
@@ -816,7 +910,7 @@ impl FileStateTracker {
     /// Get all rewind points (materializes the deferred historical set).
     pub async fn get_rewind_points(&self) -> Vec<RewindPoint> {
         self.ensure_historical_loaded().await;
-        let points = self.rewind_points.lock().await;
+        let points = self.rewind_points.lock();
         let mut result: Vec<RewindPoint> = points.values().cloned().collect();
         result.sort_by_key(|p| p.prompt_index);
         result
@@ -834,7 +928,7 @@ impl FileStateTracker {
     pub async fn get_rewind_point_metas(&self) -> Vec<RewindPointMeta> {
         let source = self.lazy_source.lock().await;
         let mut metas: HashMap<usize, RewindPointMeta> = {
-            let points = self.rewind_points.lock().await;
+            let points = self.rewind_points.lock();
             points
                 .values()
                 .map(|p| {
@@ -872,7 +966,7 @@ impl FileStateTracker {
     /// the historical load: this is the live persistence path (a just-completed
     /// prompt's point is always in memory), so resume-then-work stays fast.
     pub async fn get_rewind_point(&self, prompt_index: usize) -> Option<RewindPoint> {
-        let points = self.rewind_points.lock().await;
+        let points = self.rewind_points.lock();
         points.get(&prompt_index).cloned()
     }
 
@@ -886,7 +980,7 @@ impl FileStateTracker {
         };
         self.ensure_historical_loaded().await;
         let key = FlexiblePath::Relative(relative);
-        let points = self.rewind_points.lock().await;
+        let points = self.rewind_points.lock();
         let mut versions = points
             .values()
             .filter_map(|point| {
@@ -914,14 +1008,18 @@ impl FileStateTracker {
 
     /// Get the current prompt index being tracked
     pub async fn current_prompt_index(&self) -> Option<usize> {
-        *self.current_prompt_index.lock().await
+        self.prompt.lock().1
     }
 
     /// Clear all rewind points after (and including) the specified prompt index.
     /// This is used when rewinding to truncate future history.
     pub async fn truncate_from(&self, prompt_index: usize) {
         self.ensure_historical_loaded().await;
-        let mut points = self.rewind_points.lock().await;
+        let mut current = self.prompt.lock();
+        if current.1.is_some_and(|index| index >= prompt_index) {
+            current.1 = None;
+        }
+        let mut points = self.rewind_points.lock();
         points.retain(|&idx, _| idx < prompt_index);
     }
 
@@ -939,7 +1037,11 @@ impl FileStateTracker {
     /// points are simply cleared.
     pub async fn merge_and_remove_from(&self, target_index: usize) {
         self.ensure_historical_loaded().await;
-        let mut points = self.rewind_points.lock().await;
+        let mut current = self.prompt.lock();
+        if current.1.is_some_and(|index| index >= target_index) {
+            current.1 = None;
+        }
+        let mut points = self.rewind_points.lock();
         // Move the points out (no clone), merge, then rebuild the map.
         let all: Vec<RewindPoint> = std::mem::take(&mut *points).into_values().collect();
         for p in merge_rewind_points_from(all, target_index) {
@@ -950,7 +1052,7 @@ impl FileStateTracker {
     /// Get the maximum prompt index that has a rewind point
     pub async fn max_prompt_index(&self) -> Option<usize> {
         self.ensure_historical_loaded().await;
-        let points = self.rewind_points.lock().await;
+        let points = self.rewind_points.lock();
         points.keys().max().copied()
     }
 
@@ -958,7 +1060,7 @@ impl FileStateTracker {
     /// This should be called before saving/persisting the session to ensure portability.
     pub async fn normalize_all_to_relative(&self, root: &Path) {
         self.ensure_historical_loaded().await;
-        let mut points = self.rewind_points.lock().await;
+        let mut points = self.rewind_points.lock();
         for point in points.values_mut() {
             point.normalize_to_relative(root);
         }
@@ -968,7 +1070,7 @@ impl FileStateTracker {
     /// This is useful when saving sessions to ensure all paths are portable.
     pub async fn get_rewind_points_normalized(&self, root: &Path) -> Vec<RewindPoint> {
         self.ensure_historical_loaded().await;
-        let points = self.rewind_points.lock().await;
+        let points = self.rewind_points.lock();
         let mut result: Vec<RewindPoint> = points
             .values()
             .map(|p| {
@@ -1846,6 +1948,41 @@ mod tests {
             m0.after_snapshots.get(&after_key).unwrap().content,
             Some("p1-after".into())
         );
+    }
+
+    #[test]
+    fn merge_verification_requires_continuous_writes_even_after_reload() {
+        let path = RelPathBuf::new("a.rs").unwrap();
+        let key = FlexiblePath::Relative(path.clone());
+        let point = |index, before: Option<&str>, after: Option<&str>| {
+            let mut p = RewindPoint::new(index);
+            p.add_snapshot(FileSnapshot::new(path.clone(), before.map(String::from)));
+            let mut end = FileSnapshot::new(path.clone(), after.map(String::from));
+            end.tool_verified = true;
+            p.set_after_snapshot(end);
+            p
+        };
+        let start = point(0, None, Some("A"));
+        let changed = point(1, Some("B"), Some("C"));
+        let folded = merge_rewind_points_from(vec![start.clone(), changed], 1);
+        let disk = write_rewind_file(&folded);
+        let mut reloaded = read_rewind_points_file(disk.path()).unwrap();
+        assert!(!reloaded[0].after_snapshots[&key].tool_verified);
+        reloaded.push(point(1, Some("C"), Some("D")));
+        assert!(!merge_rewind_points_from(reloaded, 1)[0].after_snapshots[&key].tool_verified);
+
+        let deleted = point(1, Some("A"), None);
+        let recreated = point(2, None, Some("C"));
+        let merge = |p| merge_rewind_points_from(p, 1)[0].after_snapshots[&key].tool_verified;
+        assert!(merge(vec![
+            start.clone(),
+            deleted.clone(),
+            recreated.clone()
+        ]));
+        assert!(!merge(vec![start.clone(), start.clone(), deleted.clone()]));
+        let mut missing = deleted;
+        missing.after_snapshots.clear();
+        assert!(!merge(vec![start, missing, recreated]));
     }
 
     #[test]

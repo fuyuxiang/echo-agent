@@ -223,28 +223,55 @@ async fn channel_backend_cancel_closed_channel() {
     assert!(matches!(outcome, SubagentCancelOutcome::NotFound));
 }
 
+fn request_for(owner: super::super::types::SubagentOwner) -> SubagentRequest {
+    SubagentRequest {
+        id: "drop-owner-test".to_string(),
+        prompt: "test".to_string(),
+        description: "test".to_string(),
+        subagent_type: "general-purpose".to_string(),
+        parent_session_id: "parent".to_string(),
+        parent_prompt_id: None,
+        resume_from: None,
+        cwd: None,
+        runtime_overrides: Default::default(),
+        run_in_background: false,
+        surface_completion: false,
+        await_to_completion: true,
+        fork_context: false,
+        owner,
+        cancel_token: tokio_util::sync::CancellationToken::new(),
+    }
+}
+
+#[tokio::test]
+async fn stop_reopen_rejects_stale_validations_and_submits_before_waiting() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let backend = ChannelBackend::for_session(tx.clone(), "parent").into_resource();
+    let control = ChannelBackend::for_session(tx, "parent");
+    let old = backend.capture_admission();
+    assert!(control.request_cancel_parent_session(oneshot::channel().0));
+    assert!(control.open_spawn_admission());
+    assert!(matches!(rx.try_recv(), Ok(SubagentEvent::Cancel(_))));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(SubagentEvent::OpenSpawnAdmission { .. })
+    ));
+    let request = || request_for(super::super::types::SubagentOwner::Task);
+    assert!(backend.submit_task(old, request()).is_err());
+    assert!(rx.try_recv().is_err());
+    let current = backend.capture_admission();
+    assert!(control.open_spawn_admission());
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(SubagentEvent::OpenSpawnAdmission { .. })
+    ));
+    let waiter = backend.submit_task(current, request()).unwrap();
+    assert!(matches!(rx.try_recv(), Ok(SubagentEvent::Spawn(_))));
+    drop(waiter);
+}
+
 #[tokio::test]
 async fn workflow_spawn_future_drop_cancels_but_task_drop_does_not() {
-    fn request_for(owner: super::super::types::SubagentOwner) -> SubagentRequest {
-        SubagentRequest {
-            id: "drop-owner-test".to_string(),
-            prompt: "test".to_string(),
-            description: "test".to_string(),
-            subagent_type: "general-purpose".to_string(),
-            parent_session_id: "parent".to_string(),
-            parent_prompt_id: None,
-            resume_from: None,
-            cwd: None,
-            runtime_overrides: Default::default(),
-            run_in_background: false,
-            surface_completion: false,
-            await_to_completion: true,
-            fork_context: false,
-            owner,
-            cancel_token: tokio_util::sync::CancellationToken::new(),
-        }
-    }
-
     for (owner, should_cancel) in [
         (super::super::types::SubagentOwner::Task, false),
         (super::super::types::SubagentOwner::workflow("wf-1"), true),

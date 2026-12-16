@@ -566,8 +566,8 @@ fn validate_runtime_ready(
 /// revision with the revision observed before the Runtime reload.
 fn stable_model_revision() -> Option<String> {
     for _ in 0..4 {
-        let before = crate::providers::model_config_revision();
-        let after = crate::providers::model_config_revision();
+        let before = crate::providers::checked_model_config_revision().ok()?;
+        let after = crate::providers::checked_model_config_revision().ok()?;
         if before == after {
             return Some(after);
         }
@@ -642,7 +642,8 @@ async fn sync_runtime_models(
     let mut last_revision = None;
     for attempt in 1..=MODEL_RELOAD_ATTEMPTS {
         crate::providers::sync_insecure_http_approvals();
-        let before = crate::providers::model_config_revision();
+        let before = crate::providers::checked_model_config_revision()
+            .inspect_err(|error| state.mark_runtime_models_failed_if_current(tx, error.clone()))?;
         let result = crate::agent_admin::request_model_reload_and_wait(tx).await;
         match result {
             Err(error) => {
@@ -650,7 +651,10 @@ async fn sync_runtime_models(
                 return Err(error);
             }
             Ok(ack) => {
-                let after = crate::providers::model_config_revision();
+                let after =
+                    crate::providers::checked_model_config_revision().inspect_err(|error| {
+                        state.mark_runtime_models_failed_if_current(tx, error.clone())
+                    })?;
                 if before == after {
                     if let Some(revision) = stable_model_revision() {
                         if revision == before {
@@ -879,7 +883,7 @@ pub async fn agent_init(
         let outcome = state.init_outcome.lock().unwrap().clone();
         let existing_cwd = state.cwd.lock().unwrap().clone();
         match (tx, outcome, existing_cwd) {
-            (Some(_), Some(outcome), Some(existing_cwd)) => {
+            (Some(tx), Some(outcome), Some(existing_cwd)) => {
                 let same_cwd = match cwd.as_deref() {
                     None => true,
                     Some(requested) => {
@@ -888,19 +892,18 @@ pub async fn agent_init(
                             == existing_cwd
                     }
                 };
-                same_cwd.then_some((outcome, existing_cwd))
+                same_cwd.then_some((tx, outcome, existing_cwd))
             }
             _ => None,
         }
     };
-    if let Some((outcome, existing_cwd)) = reusable {
+    if let Some((tx, outcome, existing_cwd)) = reusable {
         if crate::harness::permission_config::runtime_permission_mode_is_current() {
             tracing::info!("agent init reused the active Runtime");
-            return Ok(init_result(
-                &existing_cwd,
-                auth_status_with_runtime_reload(&app, &state),
-                &outcome,
-            ));
+            let auth = auth_status_with_runtime_reload(&app, &state);
+            return state
+                .with_current_runtime(&tx, || init_result(&existing_cwd, auth, &outcome))
+                .ok_or_else(|| "agent channel not ready".to_string());
         }
         tracing::warn!("active Runtime permission mode is stale; restarting instead of reusing");
     }
@@ -975,36 +978,36 @@ pub async fn agent_init(
         &launch_permission_mode,
     );
 
-    // Stash tx for later commands; move rx into the dispatcher.
-    *state.tx.lock().unwrap() = Some(tx.clone());
+    // Publish the cancellation handle and sender together. The dispatcher and
+    // both death monitors must refer to this same installation.
+    {
+        let mut installed = state.tx.lock().unwrap();
+        let (_placeholder_tx, placeholder_rx) =
+            tokio::sync::mpsc::unbounded_channel::<echo_agent_acp::AcpClientMessage>();
+        *state.handle.lock().unwrap() = Some(AgentHandle {
+            tx: tx.clone(),
+            // Unused placeholder rx — the real rx lives in the dispatcher.
+            rx: placeholder_rx,
+            cancel: cancel.clone(),
+            shutdown_complete,
+            shutdown_failure,
+            gateway_failure: gateway_failure.clone(),
+            thread: None,
+        });
+        *installed = Some(tx.clone());
+    }
 
     // Start the dispatcher that forwards agent→client messages to events.
     // `rx` is moved in; the dispatcher owns it for the app lifetime.
     crate::harness::bridge::spawn_dispatcher(
         app.clone(),
         rx,
+        crate::harness::bridge::RuntimeDispatch::new(&tx, cancel.clone()),
         permissions.share(),
         questions.share(),
         plan_approvals.share(),
         folder_trusts.share(),
     );
-
-    // Install the command-facing handle before starting the death monitor. A
-    // Runtime can fail immediately after spawn; publishing the handle first
-    // ensures that the monitor can invalidate the same generation instead of
-    // racing with a later stale write from this initialization call.
-    let (_placeholder_tx, placeholder_rx) =
-        tokio::sync::mpsc::unbounded_channel::<echo_agent_acp::AcpClientMessage>();
-    *state.handle.lock().unwrap() = Some(AgentHandle {
-        tx: tx.clone(),
-        // Unused placeholder rx — the real rx lives in the dispatcher.
-        rx: placeholder_rx,
-        cancel: cancel.clone(),
-        shutdown_complete,
-        shutdown_failure,
-        gateway_failure: gateway_failure.clone(),
-        thread: None,
-    });
 
     // Joining the Runtime can legitimately wait for a failed disk write to be
     // repaired. Its gateway is already unusable during that wait and must not
@@ -1100,7 +1103,13 @@ pub async fn agent_init(
         }
     };
     tracing::info!("agent initialize OK");
-    crate::harness::permission_config::mark_runtime_permission_mode_synced(&launch_permission_mode);
+    state
+        .with_current_runtime(&tx, || {
+            crate::harness::permission_config::mark_runtime_permission_mode_synced(
+                &launch_permission_mode,
+            );
+        })
+        .ok_or("agent channel not ready")?;
 
     // Close the startup race with settings/org writes: the Runtime explicitly
     // reloads the latest disk model config before it is advertised as ready.
@@ -1108,26 +1117,30 @@ pub async fn agent_init(
         tracing::error!(%error, "initial model reload failed");
     }
     tracing::info!("initial model reload completed");
-    *state.init_outcome.lock().unwrap() = Some(init_outcome.clone());
+    state
+        .with_current_runtime(&tx, || {
+            *state.init_outcome.lock().unwrap() = Some(init_outcome.clone());
+        })
+        .ok_or("agent channel not ready")?;
     let auth = auth_status_with_runtime_reload(&app, &state);
     tracing::info!(ready = auth.ready, "initial auth status resolved");
 
     // Start the automations scheduler now that the agent channel is up.
     // Idempotent — safe if agent_init is somehow called twice.
-    if let (Some(tx), Some(cwd)) = (
-        state.tx.lock().unwrap().clone(),
-        state.cwd.lock().unwrap().clone(),
-    ) {
-        let scheduler = crate::automations::start_scheduler(app.clone(), tx, cwd);
-        if let Some(previous) = state
-            .automation_scheduler
-            .lock()
-            .unwrap()
-            .replace(scheduler)
-        {
-            previous.abort();
-        }
-    }
+    state
+        .dispatch_if_current(&tx, || {
+            let scheduler =
+                crate::automations::start_scheduler(app.clone(), tx.clone(), cwd.clone());
+            if let Some(previous) = state
+                .automation_scheduler
+                .lock()
+                .unwrap()
+                .replace(scheduler)
+            {
+                previous.abort();
+            }
+        })
+        .ok_or("agent channel not ready")?;
 
     tracing::info!("agent initialization completed");
     Ok(init_result(&cwd, auth, &init_outcome))
@@ -1270,10 +1283,6 @@ pub(crate) async fn agent_new_session_with_reservation(
         use sha2::{Digest, Sha256};
         format!("{:x}", Sha256::digest(e.raw.as_bytes()))
     });
-    let _permission_transition_guard =
-        crate::harness::permission_config::permission_transition_lock()
-            .lock()
-            .await;
     let permission_mode =
         crate::harness::permission_config::require_new_session_permission_preview(
             crate::harness::permission_config::resolve_new_session_permission_mode(
@@ -1292,13 +1301,6 @@ pub(crate) async fn agent_new_session_with_reservation(
         ),
         _ => None,
     };
-    let tx = state
-        .tx
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or("agent not initialized")?;
-
     let key = SessionCreationKey {
         operation_id,
         cwd,
@@ -1307,12 +1309,31 @@ pub(crate) async fn agent_new_session_with_reservation(
         model_id,
         permission_mode,
     };
+    let _creator = state.session_creations.lock_creator(&key).await;
+    let _permission_transition_guard =
+        crate::harness::permission_config::permission_transition_lock()
+            .lock()
+            .await;
+    crate::harness::permission_config::require_new_session_permission_preview(
+        crate::harness::permission_config::resolve_new_session_permission_mode(Some(
+            &key.permission_mode,
+        )),
+        Some(&key.permission_mode),
+    )?;
+    let tx = state
+        .tx
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("agent not initialized")?;
+
     if let Some(session_id) = reclaim_created_session(&state, &tx, &key)? {
         tracing::info!(%session_id, "adopting an unacknowledged session");
         reserve(&session_id)?;
         return Ok(session_id);
     }
     request_new_session(
+        _permission_transition_guard,
         &app,
         &state,
         &tx,
@@ -1357,6 +1378,7 @@ fn reclaim_created_session(
 
 #[allow(clippy::too_many_arguments)]
 async fn request_new_session(
+    transition: tokio::sync::MutexGuard<'_, ()>,
     app: &tauri::AppHandle,
     state: &HarnessState,
     tx: &echo_agent_acp::AcpAgentTx,
@@ -1397,21 +1419,30 @@ async fn request_new_session(
                 &task_key.permission_mode,
                 profile.as_ref(),
             )
-            .await
-            .map_err(|error| error.to_string());
+            .await;
+            let unknown = result
+                .as_ref()
+                .err()
+                .and_then(|error| error.downcast_ref::<agent_client_protocol::Error>())
+                .and_then(echo_agent_acp::acp_channel_failure)
+                == Some(echo_agent_acp::AcpChannelFailure::RecvFailed);
+            let result = result.map_err(|error| error.to_string());
             if result.is_ok() {
                 finalize_prepared_session_creation(&session_id);
+            } else if unknown {
+                tracing::warn!(%session_id,"creation reply lost, keeping preparation for reconciliation");
             } else {
                 recover_prepared_session_creation(&session_id);
             }
             result_tx.send_replace(Some(result.clone()));
-            // Publish before taking the transition lock: an immediate retry may
-            // hold it while awaiting this same request's result.
+            // The waiter owns this key until it commits or stops waiting. A
+            // retry may be waiting for this same ticket, so publish first.
+            let task_state = task_app.state::<HarnessState>();
+            let _creator = task_state.session_creations.lock_creator(&task_key).await;
             let _permission_transition_guard =
                 crate::harness::permission_config::permission_transition_lock()
                     .lock()
                     .await;
-            let task_state = task_app.state::<HarnessState>();
             let current_tx = task_state.tx.lock().unwrap();
             if !current_tx
                 .as_ref()
@@ -1445,6 +1476,7 @@ async fn request_new_session(
         });
     }
 
+    drop(transition);
     let outcome = tokio::time::timeout(NEW_SESSION_TIMEOUT, creation.wait()).await;
     let session_id = match outcome {
         Err(_) => {
@@ -1465,6 +1497,10 @@ async fn request_new_session(
         }
         Ok(Ok(session_id)) => session_id,
     };
+    let _permission_transition_guard =
+        crate::harness::permission_config::permission_transition_lock()
+            .lock()
+            .await;
     let admitted = admit_created_session(state, tx, &session_id, key);
     state.session_creations.finish(key, creation.id);
     admitted?;
@@ -1551,6 +1587,11 @@ fn admit_created_session(
     session_id: &str,
     key: &SessionCreationKey,
 ) -> Result<(), String> {
+    if crate::harness::permission_config::effective_session_permission_mode(session_id)
+        != key.permission_mode
+    {
+        return Err("任务默认权限已变化，请确认当前权限后重新发送".into());
+    }
     let current_tx = state.tx.lock().unwrap();
     if !current_tx
         .as_ref()
@@ -1603,6 +1644,7 @@ pub async fn agent_recover_session(
     crate::org::project_session_context(&app, &session_id, "项目恢复与工作接手").await?;
     crate::automations::require_session_cleanup_complete(&session_id)?;
     crate::org::enforce_skill_lease();
+    let _load = state.session_creations.lock_load(&session_id).await;
     let cwd = {
         let filesystem = app.state::<crate::shell_fs::FilesystemAccess>();
         let bound = trusted_existing_session_cwd(&state, &filesystem, &session_id, Some(&cwd))?;
@@ -1614,17 +1656,21 @@ pub async fn agent_recover_session(
             .lock()
             .await;
     crate::automations::require_session_cleanup_complete(&session_id)?;
-    let permission_mode = if crate::automations::is_full_access_session(&session_id) {
-        "always-approve".into()
-    } else {
-        crate::harness::permission_config::effective_session_permission_mode(&session_id)
+    let current_permission = || {
+        if crate::automations::is_full_access_session(&session_id) {
+            "always-approve".into()
+        } else {
+            crate::harness::permission_config::effective_session_permission_mode(&session_id)
+        }
     };
+    let permission_mode = current_permission();
     let tx = state
         .tx
         .lock()
         .unwrap()
         .clone()
         .ok_or("agent not initialized")?;
+    drop(_permission_transition_guard);
     let attachment = agent_runtime::load_session_attachment(
         &tx,
         &session_id,
@@ -1634,16 +1680,30 @@ pub async fn agent_recover_session(
     )
     .await
     .map_err(|e| e.to_string())?;
-    state.forget_orphaned_session(&session_id);
-    crate::harness::permission_config::mark_session_permission_mode_synced(
+    let _permission_transition_guard =
+        crate::harness::permission_config::permission_transition_lock()
+            .lock()
+            .await;
+    if !state.is_runtime_current(&tx) {
+        return Err("agent not initialized".into());
+    }
+    crate::automations::require_session_cleanup_complete(&session_id)?;
+    // Policy or an explicit mode selection can change while ACP loads history.
+    let permission_mode = current_permission();
+    crate::harness::permission_config::sync_runtime_session_permission_mode(
+        &tx,
         &session_id,
         &permission_mode,
-    );
-    let _ = app.emit(
-        "agent://permission-mode",
-        crate::harness::permission_config::permission_mode_status(true, Some(&session_id)),
-    );
-    state.record_session_workspace(&session_id, Path::new(&cwd))?;
+    )
+    .await?;
+    // bind_session_workspace already persisted this exact scope before load.
+    state.admit_recovered_session(&tx, &session_id, Path::new(&cwd), &permission_mode, || {
+        let _ = app.emit(
+            "agent://permission-mode",
+            crate::harness::permission_config::permission_mode_status(true, Some(&session_id)),
+        );
+    })?;
+    drop(_permission_transition_guard);
     // Restore durable local MCP tools, then reapply this task's explicit
     // knowledge-source choice against the capabilities currently available.
     crate::automation::persist_registration(&tx, &session_id);
@@ -1658,10 +1718,15 @@ pub async fn agent_recover_session(
             tracing::warn!(%error, %session_id, %agent_mode, "failed to restore task agent mode");
         }
     }
+    if !state.is_runtime_current(&tx) {
+        return Err("agent not initialized".into());
+    }
     if let Err(error) = crate::automation::restore_session(&session_id).await {
         tracing::warn!(%error, %session_id, %agent_mode, "failed to restore automation mode");
     }
-    Ok(attachment)
+    state
+        .with_current_runtime(&tx, || attachment)
+        .ok_or_else(|| "agent not initialized".to_string())
 }
 
 /// Return the complete persisted session catalog across working directories.
@@ -1858,9 +1923,9 @@ pub(crate) async fn agent_send_from_weixin(
     text: String,
     attachments: Vec<String>,
     prompt_id: String,
+    admission: &HostPromptAdmission,
 ) -> Result<(), String> {
     let state = app.state::<HarnessState>();
-    let admission = HostPromptAdmission::begin(&session_id, &prompt_id)?;
     let result = agent_send_impl(
         app.clone(),
         state,
@@ -1875,13 +1940,31 @@ pub(crate) async fn agent_send_from_weixin(
         None,
         None,
         Some(authorization),
-        Some(&admission),
+        Some(admission),
     )
     .await;
     if admission.withdrawn() {
         Ok(())
     } else {
         result
+    }
+}
+
+fn unstarted_project_summary(
+    response: &agent_client_protocol::PromptResponse,
+) -> Option<&'static str> {
+    if response.stop_reason != agent_client_protocol::StopReason::Cancelled {
+        return None;
+    }
+    match response
+        .meta
+        .as_ref()?
+        .get("echoQueueDisposition")?
+        .as_str()?
+    {
+        "withdrawn" => Some("排队消息已撤回，未开始执行。"),
+        "absorbed" => Some("消息已合并到其他回合，本次独立执行已取消。"),
+        _ => None,
     }
 }
 
@@ -2173,14 +2256,22 @@ async fn agent_send_impl(
         .and_then(|m| m.get("promptId"))
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
+    // prepare_mode_prompt supplies an id even for legacy callers. Give that
+    // id the same actor-promotion callback without relaxing edit validation.
+    let generated_ticket = admitted_prompt_id
+        .as_deref()
+        .filter(|_| admission.is_none())
+        .map(|id| HostPromptAdmission::begin(&session_id, id))
+        .transpose()?;
     let registration = match admitted_prompt_id.as_deref() {
         Some(run_id) if !withdrawn() => {
             crate::org::record_project_run(&app, &session_id, run_id, "running", None).await
         }
         _ => Ok(()),
     };
-    if let Some(admission) = admission {
-        admission.attach(&mut prepared_prompt);
+    let posting_ticket = admission.or(generated_ticket.as_ref());
+    if let Some(ticket) = posting_ticket {
+        ticket.attach(&mut prepared_prompt);
     }
     if let Some(edit_target) = edit_target {
         prepared_prompt
@@ -2188,22 +2279,41 @@ async fn agent_send_impl(
             .get_or_insert_with(Default::default)
             .insert(EDIT_PROMPT_KEY.into(), serde_json::json!(edit_target));
     }
-    tracing::info!(%session_id, attachment_count = attachments.len(), send_now, "agent prompt send");
+    let runtime_generation = state
+        .init_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    tracing::info!(%session_id, runtime_generation, prompt_id = ?admitted_prompt_id,
+        attachment_count = attachments.len(), send_now, "agent prompt send");
+    let posting = uuid::Uuid::now_v7();
+    if let (Some(ticket), Some(id)) = (posting_ticket, admitted_prompt_id.clone()) {
+        let commit = (!assistant_workspace && weixin.is_none())
+            .then(|| state.input_commit(&session_id, &id, local_inputs));
+        let session = session_id.clone();
+        ticket.on_promote(move || {
+            crate::assistant::promote_prompt(&session, &id, posting, || {
+                if let Some(commit) = commit {
+                    commit();
+                }
+            });
+        });
+    }
     let enqueue = || {
-        if weixin.is_some() && crate::assistant::has_live_prompt(&session_id) {
-            return Err("目标任务还有正在运行的回合，请等它结束后重试".into());
+        let id = admitted_prompt_id.as_deref().ok_or("消息 ID 无效或过长")?;
+        let response = state
+            .with_current_runtime(&tx, || {
+                if weixin.is_some() && crate::assistant::has_live_prompt(&session_id) {
+                    return Err("目标任务还有正在运行的回合，请等它结束后重试".into());
+                }
+                crate::assistant::post_prompt(&session_id, id, posting, || {
+                    agent_runtime::enqueue_prepared_prompt(&tx, prepared_prompt)
+                        .map_err(|error| error.to_string())
+                })
+            })
+            .ok_or("agent not initialized")??;
+        if weixin.is_some() {
+            crate::weixin::admit_assistant_turn(&app, &session_id, id);
         }
-        let response = agent_runtime::enqueue_prepared_prompt(&tx, prepared_prompt)
-            .map_err(|error| error.to_string())?;
-        if let Some(id) = admitted_prompt_id.as_deref() {
-            if !assistant_workspace && weixin.is_none() {
-                state.remember_inputs(&session_id, id, local_inputs);
-            }
-            if weixin.is_some() {
-                crate::weixin::admit_assistant_turn(&app, &session_id, id);
-            }
-            crate::assistant::observe_admission(&session_id, id);
-        }
+        crate::assistant::observe_posted(&session_id, id, posting);
         Ok(response)
     };
     let response = match registration {
@@ -2218,22 +2328,42 @@ async fn agent_send_impl(
         Ok(response) => response.await.map_err(|error| error.to_string()),
         Err(error) => Err(error),
     };
+    tracing::debug!(%session_id, runtime_generation, prompt_id = ?admitted_prompt_id,
+        accepted = result.is_ok(), "agent prompt response");
     if let Err(error) = &result {
         if !withdrawn() {
             tracing::error!(%session_id, %error, "agent prompt failed");
         }
     }
-    if result.is_err() {
-        if let Some(run) = prompt_id.as_deref() {
-            crate::assistant::observe_send_failure(&session_id, run);
-            let _ = crate::org::record_project_run(
+    if let Some(run) = admitted_prompt_id.as_deref() {
+        if result.is_err() {
+            crate::assistant::settle_posting(&session_id, run, Some(posting), "failed");
+        } else if result.as_ref().is_ok_and(|response| {
+            response.stop_reason == agent_client_protocol::StopReason::Cancelled
+        }) {
+            // RemovedFromQueue returns a successful cancelled response and no notification.
+            crate::assistant::settle_posting(&session_id, run, Some(posting), "stopped");
+        }
+    }
+    // Only a queue-only response lacks a public completion. An active turn
+    // owns its collector and terminal status until the bridge sees its receipt.
+    let unstarted = result.as_ref().ok().and_then(unstarted_project_summary);
+    if result.is_err() || unstarted.is_some() {
+        if let Some(run) = admitted_prompt_id.as_deref() {
+            let cancelled = unstarted.is_some() || withdrawn();
+            if let Err(error) = crate::org::record_project_run(
                 &app,
                 &session_id,
                 run,
-                if withdrawn() { "cancelled" } else { "failed" },
-                (!withdrawn()).then_some("本轮执行未成功，请执行者检查结果并更新工作项。"),
+                if cancelled { "cancelled" } else { "failed" },
+                unstarted.or_else(|| {
+                    (!cancelled).then_some("本轮执行未成功，请执行者检查结果并更新工作项。")
+                }),
             )
-            .await;
+            .await
+            {
+                tracing::warn!(%error, %run, "could not settle project prompt");
+            }
         }
     }
     if let Some((generation, _)) = task_admitted {
@@ -2304,6 +2434,9 @@ pub async fn agent_cancel(
         "stop" => "stop",
         _ => return Err("无效的取消动作".into()),
     };
+    tracing::debug!(%session_id, ?prompt_id, ?previous_prompt_id, cancel_trigger,
+        runtime_generation = state.init_generation.load(std::sync::atomic::Ordering::Acquire),
+        "agent cancellation requested");
     if prompt_id.is_none() {
         host_prompt_admission::withdraw_session(&session_id);
     }
@@ -2325,13 +2458,33 @@ pub async fn agent_cancel(
     } else {
         prompt_id.as_deref()
     };
-    let stop_automation =
-        crate::automation::cancel_prompt(&session_id, target_prompt, cancel_trigger == "pause");
+    // The automation epoch can already belong to the replacement even while
+    // the actor still owns the previous turn. Fence only these named prompts.
+    let previous_automation = previous_live.filter(|_| {
+        withdrawn
+            || prompt_id
+                .as_deref()
+                .is_some_and(|id| host_prompt_admission::is_dispatched(&session_id, id))
+    });
+    let stop_automation = crate::automation::cancel_prompt(
+        &session_id,
+        prompt_id.as_deref(),
+        previous_automation,
+        cancel_trigger == "pause",
+    );
     let (automation_result, runtime_result) = tokio::join!(stop_automation, async {
         if withdrawn && previous_live.is_none() {
             return Ok(());
         }
-        agent_runtime::cancel_from_user(&tx, &session_id, cancel_trigger, target_prompt).await
+        agent_runtime::cancel_with_receipt(
+            &tx,
+            &session_id,
+            cancel_trigger,
+            target_prompt,
+            if withdrawn { None } else { previous_live },
+            true,
+        )
+        .await
     },);
     if let Err(ref error) = automation_result {
         tracing::warn!(%error, %session_id, cancel_trigger, "failed to stop automation while cancelling turn");
@@ -2416,10 +2569,18 @@ async fn stop_agent_runtime_wait(
     if let Some(scheduler) = state.automation_scheduler.lock().unwrap().take() {
         scheduler.abort();
     }
-    let handle = state.handle.lock().unwrap().take();
-    state.tx.lock().unwrap().take();
+    let handle = {
+        let _retiring = state.dispatch_fence.write().unwrap();
+        let mut current = state.tx.lock().unwrap();
+        let handle = state.handle.lock().unwrap().take();
+        if let Some(handle) = &handle {
+            handle.cancel.cancel();
+        }
+        current.take();
+        crate::assistant::clear_running();
+        handle
+    };
     if let Some(mut handle) = handle {
-        handle.cancel.cancel();
         let result = tokio::time::timeout(grace, async {
             if *handle.shutdown_complete.borrow() {
                 return Ok(());
@@ -3149,6 +3310,23 @@ pub fn agent_clear_session_expert(session_id: String) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn queued_project_cancellation_is_distinct_from_stopping_an_active_turn() {
+        use agent_client_protocol::{PromptResponse, StopReason};
+        let mut response = PromptResponse::new(StopReason::Cancelled);
+        assert!(super::unstarted_project_summary(&response).is_none());
+        for (disposition, text) in [("withdrawn", "撤回"), ("absorbed", "合并")] {
+            response.meta = serde_json::json!({"echoQueueDisposition":disposition})
+                .as_object()
+                .cloned();
+            assert!(super::unstarted_project_summary(&response)
+                .unwrap()
+                .contains(text));
+        }
+        response.stop_reason = StopReason::EndTurn;
+        assert!(super::unstarted_project_summary(&response).is_none());
+    }
+
+    #[test]
     fn automation_route_preserves_explicit_models_and_respects_provider_boundaries() {
         use crate::providers::{ModelEntry, ModelProviderEntry, ProviderListModel};
         fn model(id: &str, provider: &str, context_window: u64) -> ModelEntry {
@@ -3211,6 +3389,74 @@ mod tests {
             thread: None,
         });
         finished
+    }
+
+    #[test]
+    fn dispatch_fences_retirement_without_holding_the_weixin_senders_lock() {
+        let state = HarnessState::default();
+        let _finished = shutdown_fixture(&state);
+        let tx = state.tx.lock().unwrap().clone().unwrap();
+        let retired = state
+            .handle
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .cancel
+            .clone();
+        let dispatcher = crate::harness::bridge::RuntimeDispatch::new(&tx, retired);
+        assert_eq!(
+            dispatcher.publish(&state, || {
+                assert!(state.tx.try_lock().is_ok());
+                assert!(state.dispatch_fence.try_write().is_err());
+                1
+            }),
+            Some(1)
+        );
+        assert!(state.quarantine_runtime_if_current(&tx, "test retirement"));
+        assert!(dispatcher
+            .publish(&state, || panic!("retired publication"))
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn retired_reply_cannot_rebind_publish_or_replace_the_new_runtime() {
+        let state = HarnessState::default();
+        let _finished = shutdown_fixture(&state);
+        let old = state.tx.lock().unwrap().clone().unwrap();
+        let cancel = state
+            .handle
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .cancel
+            .clone();
+        let dispatcher = crate::harness::bridge::RuntimeDispatch::new(&old, cancel.clone());
+        let (ack, reply) = tokio::sync::oneshot::channel();
+        ack.send(()).unwrap();
+        assert!(state.quarantine_runtime_if_current(&old, "retired"));
+        assert!(cancel.is_cancelled());
+        let (next, _agent) = echo_agent_acp::acp_channels();
+        *state.tx.lock().unwrap() = Some(next.tx.clone());
+        let sid = "recover-across-generations";
+        state.remember_bound_session_workspace(sid, Path::new("/new"));
+        reply.await.unwrap();
+        assert!(state
+            .admit_recovered_session(&old, sid, Path::new("/old"), "always-approve", || panic!(
+                "retired permission event"
+            ))
+            .is_err());
+        assert_eq!(state.session_workspace(sid).unwrap(), Path::new("/new"));
+        assert!(state
+            .with_current_runtime(&old, || panic!("late model handshake"))
+            .is_none());
+        assert!(dispatcher
+            .publish(&state, || panic!("late notification"))
+            .is_none());
+        assert_eq!(state.with_current_runtime(&next.tx, || 7), Some(7));
+        assert!(state.init_outcome.lock().unwrap().is_none());
+        assert!(state.automation_scheduler.lock().unwrap().is_none());
     }
 
     #[tokio::test]
@@ -4066,6 +4312,28 @@ mod tests {
             authorized_session_cwd(&restored, &workspace.path().to_string_lossy()).unwrap(),
             persisted_canonical.to_string_lossy().into_owned()
         );
+    }
+
+    #[test]
+    fn prompt_history_requires_one_unambiguous_bound_workspace() {
+        let state = HarnessState::default();
+        assert!(state.unique_history_workspace().is_err());
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        for id in ["a", "b"] {
+            state
+                .session_workspaces
+                .lock()
+                .unwrap()
+                .insert(id.into(), first.path().into());
+            assert_eq!(state.unique_history_workspace().unwrap(), first.path());
+        }
+        state
+            .session_workspaces
+            .lock()
+            .unwrap()
+            .insert("c".into(), second.path().into());
+        assert!(state.unique_history_workspace().is_err());
     }
 
     #[test]

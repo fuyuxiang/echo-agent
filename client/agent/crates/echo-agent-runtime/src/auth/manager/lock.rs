@@ -298,9 +298,21 @@ fn blocking_acquire(lock_path: &Path) -> io::Result<File> {
         .truncate(false)
         .open(lock_path)?;
 
+    // A dropped async ticket cannot abort spawn_blocking. Bound each shared
+    // wait round; subscribed callers may rejoin until their own deadline.
+    let started = std::time::Instant::now();
     loop {
-        match file.lock_exclusive() {
+        if started.elapsed() >= StdDuration::from_secs(1) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "auth lock still busy",
+            ));
+        }
+        match file.try_lock_exclusive() {
             Ok(()) => break,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(StdDuration::from_millis(15));
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => {
                 unified_log::warn(

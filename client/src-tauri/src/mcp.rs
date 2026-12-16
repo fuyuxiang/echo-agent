@@ -297,7 +297,7 @@ pub async fn mcp_list_with_tx(
     mcp_list_with_tx_cache(tx, session_id, true).await
 }
 
-async fn mcp_list_with_tx_cache(
+pub(crate) async fn mcp_list_with_tx_cache(
     tx: &echo_agent_acp::AcpAgentTx,
     session_id: Option<String>,
     cache: bool,
@@ -431,6 +431,7 @@ pub async fn mcp_setup(
     validate_server_name(&name)?;
     validate_session_id(&session_id)?;
     validate_setup_values(&values)?;
+    let _mutation = acquire_mcp_mutation().await?;
     state.session_workspace(&session_id)?;
     let tx = state
         .tx
@@ -458,6 +459,16 @@ pub async fn mcp_toggle_tool(
     tool_name: String,
     enabled: bool,
 ) -> Result<(), String> {
+    toggle_session_tool(&state, session_id, server_name, tool_name, enabled).await
+}
+
+pub(crate) async fn toggle_session_tool(
+    state: &HarnessState,
+    session_id: String,
+    server_name: String,
+    tool_name: String,
+    enabled: bool,
+) -> Result<(), String> {
     require_user_managed_mcp(&server_name)?;
     validate_server_name(&server_name)?;
     validate_session_id(&session_id)?;
@@ -473,6 +484,7 @@ pub async fn mcp_toggle_tool(
         "session_id": session_id,
         "server_name": server_name,
         "tool_name": tool_name,
+        "session_only": true,
         "enabled": enabled,
     }));
     let _: acp::ExtResponse = call_ext_value(&tx, "echo.agent/mcp/toggle_tool", params)
@@ -486,7 +498,12 @@ async fn apply_upsert(
     server: &McpUpsertRequest,
 ) -> Result<McpMutationResult, String> {
     validate_upsert_request(server)?;
-    let _ = read_mirror_servers()?;
+    let mut mirror = read_mirror_servers()?;
+    mirror.insert(server.name.clone(), request_to_mirror_json(server));
+    if mirror.keys().filter(|key| !is_app_managed_mcp(key)).count() > MAX_MCP_SERVERS {
+        return Err(format!("MCP 服务数量超过 {MAX_MCP_SERVERS} 个的上限"));
+    }
+    checked_editor_servers(&serde_json::json!({"mcpServers": mirror}))?;
     persist_mcp_document(std::slice::from_ref(server), &[])?;
     let mut result =
         finish_live_mutation(tx, &server.name, server.enabled != Some(false), false).await;
@@ -1000,8 +1017,11 @@ fn read_bounded_text(path: &Path, max_bytes: usize, label: &str) -> Result<Optio
 }
 
 fn user_config_has_server(name: &str) -> Result<bool, String> {
-    let Some(content) =
-        read_bounded_text(&runtime_config_path(), MAX_MCP_CONFIG_BYTES, "config.toml")?
+    let Some(content) = read_bounded_text(
+        &runtime_config_path(),
+        crate::providers::MAX_RUNTIME_CONFIG_BYTES as usize,
+        "config.toml",
+    )?
     else {
         return Ok(false);
     };
@@ -1025,11 +1045,14 @@ fn user_config_has_server(name: &str) -> Result<bool, String> {
 }
 
 fn read_user_config_requests() -> Result<Vec<McpUpsertRequest>, String> {
-    let content =
-        match read_bounded_text(&runtime_config_path(), MAX_MCP_CONFIG_BYTES, "config.toml")? {
-            Some(content) => content,
-            None => return Ok(Vec::new()),
-        };
+    let content = match read_bounded_text(
+        &runtime_config_path(),
+        crate::providers::MAX_RUNTIME_CONFIG_BYTES as usize,
+        "config.toml",
+    )? {
+        Some(content) => content,
+        None => return Ok(Vec::new()),
+    };
     parse_user_config_requests(&content)
 }
 
@@ -1241,6 +1264,23 @@ pub async fn mcp_config_read() -> Result<McpConfigFile, String> {
     })
 }
 
+fn checked_editor_servers(
+    document: &serde_json::Value,
+) -> Result<&serde_json::Map<String, serde_json::Value>, String> {
+    let map = document
+        .get("mcpServers")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| "\"mcpServers\" 必须是 JSON 对象".to_owned())?;
+    if serde_json::to_vec_pretty(document)
+        .map_err(|e| e.to_string())?
+        .len()
+        > MAX_MCP_CONFIG_BYTES
+    {
+        return Err("MCP 配置编辑内容超过 2 MiB 安全上限".into());
+    }
+    Ok(map)
+}
+
 /// Validate the complete document, persist every entry to canonical Runtime
 /// config and update the private JSON mirror. With an active session, changes
 /// are also hot-applied; without one they take effect on the next session.
@@ -1267,16 +1307,7 @@ pub async fn mcp_config_save(
     if !parsed.is_object() {
         return Err("配置文件顶层必须是 JSON 对象".into());
     }
-    let map = parsed
-        .get("mcpServers")
-        .map(|servers| {
-            servers
-                .as_object()
-                .ok_or_else(|| "\"mcpServers\" 必须是 JSON 对象".to_string())
-        })
-        .transpose()?
-        .cloned()
-        .unwrap_or_default();
+    let map = checked_editor_servers(&parsed)?;
     if map.len() > MAX_MCP_SERVERS {
         return Err(format!("MCP 服务数量超过 {MAX_MCP_SERVERS} 个的上限"));
     }
@@ -1284,7 +1315,7 @@ pub async fn mcp_config_save(
     // Validate the complete document before any mutation. One malformed entry
     // must never leave a half-applied config.
     let mut requests = Vec::with_capacity(map.len());
-    for (name, config) in &map {
+    for (name, config) in map {
         let request =
             json_to_upsert(name, config).map_err(|e| format!("MCP 服务「{name}」配置无效：{e}"))?;
         validate_upsert_request(&request)
@@ -1302,6 +1333,16 @@ pub async fn mcp_config_save(
         confirm_stdio_execution(&app, &changed_stdio)?;
     }
 
+    let mut preview = parsed.clone();
+    let mut managed = read_mirror_servers()?;
+    managed.retain(|name, _| is_app_managed_mcp(name));
+    if !managed.is_empty() {
+        preview["mcpServers"]
+            .as_object_mut()
+            .expect("validated map")
+            .append(&mut managed);
+        checked_editor_servers(&preview)?;
+    }
     let previous = read_user_mirror_servers()?;
     let mut removed: Vec<String> = previous
         .into_iter()
@@ -1513,6 +1554,16 @@ fn apply_mcp_document(
         if disabled_tools.is_empty() {
             table.remove("disabled_mcp_tools");
         }
+    }
+    // Validate the candidate through the same decoder as the editor, before
+    // publishing TOML. A deletion alone must still be able to reduce an old store.
+    if !requests.is_empty() {
+        let next = parse_user_config_requests(&toml::to_string(root).map_err(|e| e.to_string())?)?;
+        let servers = next
+            .iter()
+            .map(|r| (r.name.clone(), request_to_mirror_json(r)))
+            .collect::<serde_json::Map<_, _>>();
+        checked_editor_servers(&serde_json::json!({"mcpServers": servers}))?;
     }
     Ok(changes)
 }
@@ -2212,6 +2263,35 @@ pub async fn mcp_auth_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_requires_explicit_servers_and_rejects_oversized_candidates() {
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"mcpServer":{}}),
+            serde_json::json!({"mcpServers":[]}),
+        ] {
+            assert!(checked_editor_servers(&invalid).is_err());
+        }
+        assert!(
+            checked_editor_servers(&serde_json::json!({"other":true,"mcpServers":{}}))
+                .unwrap()
+                .is_empty()
+        );
+        let mut config: toml::Value = "".parse().unwrap();
+        let requests = (0..=MAX_MCP_SERVERS)
+            .map(|n| {
+                json_to_upsert(
+                    &format!("fixture{n}"),
+                    &serde_json::json!({"url":"https://fixture.invalid/mcp"}),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        apply_mcp_document(&mut config, &requests[..MAX_MCP_SERVERS], &[]).unwrap();
+        apply_mcp_document(&mut config, &requests[..1], &[]).unwrap();
+        assert!(apply_mcp_document(&mut config, &requests[MAX_MCP_SERVERS..], &[]).is_err());
+    }
 
     #[test]
     fn deleted_mcp_instances_stay_revoked_when_the_name_is_reused() {

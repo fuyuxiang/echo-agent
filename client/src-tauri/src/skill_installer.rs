@@ -770,8 +770,16 @@ fn inspect_prepared(prepared: &PreparedPackage) -> Result<SkillPackageInspection
         .ok_or("技能包根目录缺少 SKILL.md")?;
     let markdown = read_skill_text(&skill_file.absolute, MAX_FILE_BYTES)
         .map_err(|e| format!("SKILL.md 必须是 UTF-8 文本：{e}"))?;
+    // The inspection and installation snapshots have different UUIDs. Only
+    // the selected root or original source can supply a stable fallback.
+    let source = Path::new(&prepared.source_path);
+    let logical_root = match &prepared.package_root {
+        Some(relative) => PathBuf::from(relative),
+        None if source.is_dir() => source.to_path_buf(),
+        None => source.with_extension(""),
+    };
     let (name, description, version, mut warnings) =
-        parse_skill_metadata(&markdown, &prepared.root)?;
+        parse_skill_metadata(&markdown, &logical_root)?;
     let capability = inspect_capability(&prepared.root, None);
     if capability.state == SkillCapabilityState::Invalid {
         let reason = capability
@@ -781,13 +789,9 @@ fn inspect_prepared(prepared: &PreparedPackage) -> Result<SkillPackageInspection
             .unwrap_or("能力清单无效");
         return Err(format!("技能能力清单无效：{reason}"));
     }
-    let (mut risk_level, mut findings) = scan_risk(&files)?;
+    let mut findings = scan_risk(&files)?;
     add_capability_risk_findings(&capability, &mut findings);
-    risk_level = findings
-        .iter()
-        .map(|finding| finding.level)
-        .max()
-        .unwrap_or(risk_level);
+    let risk_level = summarize_findings(&mut findings);
     if findings.is_empty() {
         warnings.push("静态检查未发现明显风险；技能仍可能指导 Agent 执行外部操作".into());
     }
@@ -1163,7 +1167,20 @@ fn first_body_paragraph(markdown: &str) -> Option<String> {
         .map(|line| line.chars().take(240).collect())
 }
 
-fn scan_risk(files: &[PackageFile]) -> Result<(SkillRiskLevel, Vec<SkillRiskFinding>), String> {
+fn summarize_findings(findings: &mut Vec<SkillRiskFinding>) -> SkillRiskLevel {
+    let highest = findings
+        .iter()
+        .map(|f| f.level)
+        .max()
+        .unwrap_or(SkillRiskLevel::Low);
+    if findings.len() > 50 {
+        findings.sort_by_key(|f| std::cmp::Reverse(f.level));
+        findings.truncate(50);
+    }
+    highest
+}
+
+fn scan_risk(files: &[PackageFile]) -> Result<Vec<SkillRiskFinding>, String> {
     let mut findings = Vec::new();
     let script_exts = [
         "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "py", "js", "mjs", "cjs", "ts",
@@ -1207,12 +1224,7 @@ fn scan_risk(files: &[PackageFile]) -> Result<(SkillRiskLevel, Vec<SkillRiskFind
         };
         scan_instruction_risk(&text, &relative, &mut findings, &mut dedupe);
     }
-    let risk = findings
-        .iter()
-        .map(|f| f.level)
-        .max()
-        .unwrap_or(SkillRiskLevel::Low);
-    Ok((risk, findings))
+    Ok(findings)
 }
 
 pub(crate) fn instruction_needs_review(text: &str) -> bool {
@@ -1293,7 +1305,7 @@ fn add_finding(
     path: &str,
 ) {
     let key = format!("{code}:{path}");
-    if dedupe.insert(key) && findings.len() < 50 {
+    if dedupe.insert(key) {
         findings.push(SkillRiskFinding {
             level,
             code: code.into(),
@@ -1499,6 +1511,49 @@ mod tests {
             format!("---\nname: test-skill\ndescription: test\nversion: 1.2.3\n---\n{body}"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn late_high_finding_survives_detail_limit() {
+        let mut findings = Vec::new();
+        let mut dedupe = HashSet::new();
+        assert_eq!(summarize_findings(&mut findings), SkillRiskLevel::Low);
+        for i in 0..50 {
+            add_finding(
+                &mut findings,
+                &mut dedupe,
+                SkillRiskLevel::Medium,
+                "sample",
+                "",
+                &i.to_string(),
+            );
+        }
+        add_finding(
+            &mut findings,
+            &mut dedupe,
+            SkillRiskLevel::High,
+            "late",
+            "",
+            "last",
+        );
+        assert_eq!(summarize_findings(&mut findings), SkillRiskLevel::High);
+        assert_eq!(findings.len(), 50);
+        assert!(findings.iter().any(|f| f.code == "late"));
+    }
+
+    #[test]
+    fn unnamed_skill_reinstall_uses_original_stem() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.md");
+        fs::write(&path, "Summarize reports.").unwrap();
+        for expected_update in [false, true] {
+            let prepared = prepare_package(&path).unwrap();
+            let inspection = inspect_prepared(&prepared).unwrap();
+            assert_eq!(inspection.name, "report");
+            let installed =
+                install_prepared(&prepared, inspection, &dir.path().join("managed")).unwrap();
+            assert_eq!(installed.updated, expected_update);
+        }
     }
 
     #[test]

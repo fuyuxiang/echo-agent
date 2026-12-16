@@ -53,6 +53,19 @@ pub(super) async fn dispatch_tool(
         &prepared.tool_call_id.0,
         Some(session_id),
     );
+    if let Some(snapshot) = &prepared.approved_plan {
+        if !matches!(
+            workspace_ops,
+            echo_agent_workspace::WorkspaceOps::Local { .. }
+        ) {
+            return Err(echo_agent_tool_runtime::ToolError::invalid_arguments(
+                "无法将审批快照交给远端工作区，请重新确认计划",
+            ));
+        }
+        return echo_agent_tools::implementations::echo_agent_build::exit_plan_mode::with_approved_plan(
+            snapshot.clone(), dispatch,
+        ).await;
+    }
     match &prepared.workspace_edit {
         Some(edit) => edit.clone().run(dispatch).await.map_err(|error| {
             echo_agent_tool_runtime::ToolError::invalid_arguments(error.to_string())

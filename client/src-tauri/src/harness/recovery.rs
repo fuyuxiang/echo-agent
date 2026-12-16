@@ -84,15 +84,23 @@ impl HarnessState {
         }))
     }
 
-    pub(super) fn remember_inputs(&self, session: &str, id: &str, inputs: Option<Inputs>) {
-        let mut entries = self
-            .recovery_inputs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        entries.remove(session);
-        if let Some(mut inputs) = inputs {
-            inputs.prompt = id.into();
-            entries.insert(session.into(), inputs);
+    pub(super) fn input_commit(
+        &self,
+        session: &str,
+        id: &str,
+        inputs: Option<Inputs>,
+    ) -> impl FnOnce() + Send + 'static {
+        let entries = self.recovery_inputs.clone();
+        let session = session.to_owned();
+        let id = id.to_owned();
+        move || {
+            let mut entries = entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mut inputs) = inputs {
+                inputs.prompt = id;
+                entries.insert(session, inputs);
+            } else {
+                entries.remove(&session);
+            }
         }
     }
 }
@@ -150,7 +158,10 @@ mod tests {
             .prepare_inputs(&access, "s", &root, None, original.clone())
             .await
             .unwrap();
-        state.remember_inputs("s", "a", inputs);
+        state.input_commit("s", "a", inputs)();
+        // A queued replacement with no attachments must not erase A on withdrawal.
+        let pending = state.input_commit("s", "b", None);
+        drop(pending);
         let resumed = state
             .prepare_inputs(&access, "s", &root, Some("a"), vec![])
             .await

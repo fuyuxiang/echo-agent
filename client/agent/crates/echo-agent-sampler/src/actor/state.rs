@@ -18,6 +18,7 @@ use crate::types::RequestId;
 /// per-request task). The completion oneshot is moved into the
 /// per-request task at spawn time and is therefore not stored here.
 pub(crate) struct ActiveRequest {
+    pub(crate) task: tokio::task::Id,
     pub(crate) cancel_token: CancellationToken,
 }
 
@@ -48,11 +49,16 @@ impl ActorState {
         self.active_requests.insert(request_id, active)
     }
 
-    /// Remove a request from the active set without cancelling its
-    /// token. Used by the cleanup signal sent from per-request tasks
-    /// when they exit normally.
-    pub(crate) fn remove(&mut self, request_id: &RequestId) -> Option<ActiveRequest> {
-        self.active_requests.remove(request_id)
+    fn owns(&self, id: &RequestId, task: tokio::task::Id) -> bool {
+        self.active_requests
+            .get(id)
+            .is_some_and(|active| active.task == task)
+    }
+
+    pub(crate) fn finish(&mut self, id: &RequestId, task: tokio::task::Id) {
+        if self.owns(id, task) {
+            self.active_requests.remove(id);
+        }
     }
 
     /// Cancel and remove an in-flight request.
@@ -122,13 +128,14 @@ mod tests {
         assert!(!state.cancel(&RequestId::from("unknown")));
     }
 
-    #[test]
-    fn register_then_cancel_removes() {
+    #[tokio::test]
+    async fn register_then_cancel_removes() {
         let mut state = ActorState::new(cfg(), RetryPolicy::default());
         let id = RequestId::from("req-1");
         state.register(
             id.clone(),
             ActiveRequest {
+                task: tokio::spawn(async {}).id(),
                 cancel_token: CancellationToken::new(),
             },
         );
@@ -137,17 +144,27 @@ mod tests {
         assert_eq!(state.active_requests.len(), 0);
     }
 
-    #[test]
-    fn register_returns_previous_when_same_id() {
+    #[tokio::test]
+    async fn register_returns_previous_when_same_id() {
         let mut state = ActorState::new(cfg(), RetryPolicy::default());
         let id = RequestId::from("req-1");
         let first = ActiveRequest {
+            task: tokio::spawn(async {}).id(),
             cancel_token: CancellationToken::new(),
         };
         let second = ActiveRequest {
+            task: tokio::spawn(async {}).id(),
             cancel_token: CancellationToken::new(),
         };
+        let old = first.task;
+        let current = second.task;
         assert!(state.register(id.clone(), first).is_none());
-        assert!(state.register(id.clone(), second).is_some());
+        let previous = state.register(id.clone(), second).unwrap();
+        previous.cancel_token.cancel();
+        state.finish(&id, old);
+        assert!(state.owns(&id, current));
+        assert!(!state.active_requests[&id].cancel_token.is_cancelled());
+        state.finish(&id, current);
+        assert!(state.active_requests.is_empty());
     }
 }

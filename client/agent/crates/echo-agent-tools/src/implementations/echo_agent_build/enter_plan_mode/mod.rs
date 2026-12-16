@@ -188,8 +188,15 @@ async fn probe_or_create_empty_plan_file(
         Ok(bytes) if bytes.is_empty() => PlanFileSeedStatus::Empty,
         Ok(_) => PlanFileSeedStatus::NonEmpty,
         Err(e) if e.io_error_kind() == Some(std::io::ErrorKind::NotFound) => {
-            match fs.write_file(path, b"").await {
+            match fs.create_file(path, b"").await {
                 Ok(()) => PlanFileSeedStatus::Empty,
+                Err(e) if e.io_error_kind() == Some(std::io::ErrorKind::AlreadyExists) => {
+                    match fs.read_file(path).await {
+                        Ok(bytes) if bytes.is_empty() => PlanFileSeedStatus::Empty,
+                        Ok(_) => PlanFileSeedStatus::NonEmpty,
+                        Err(_) => PlanFileSeedStatus::Missing(PlanFileSeedFailure::Inaccessible),
+                    }
+                }
                 Err(e) => {
                     tracing::warn!(
                         error = %e,
@@ -271,6 +278,10 @@ mod tests {
         }
 
         async fn write_file(&self, _path: &Path, _data: &[u8]) -> Result<(), ComputerError> {
+            panic!("seeding a plan may never truncate an existing file")
+        }
+
+        async fn create_file(&self, _path: &Path, _data: &[u8]) -> Result<(), ComputerError> {
             self.writes.fetch_add(1, Ordering::SeqCst);
             self.write.clone()
         }
@@ -530,6 +541,34 @@ mod tests {
 
         let bytes = fs.read_file(&plan_path).await.unwrap();
         assert_eq!(bytes, b"");
+    }
+
+    #[tokio::test]
+    async fn plan_creation_rechecks_a_concurrent_winner_without_overwriting() {
+        struct Race;
+        #[async_trait::async_trait]
+        impl AsyncFileSystem for Race {
+            async fn read_file(&self, path: &Path) -> Result<Vec<u8>, ComputerError> {
+                LocalFs.read_file(path).await
+            }
+            async fn write_file(&self, _: &Path, _: &[u8]) -> Result<(), ComputerError> {
+                unreachable!()
+            }
+            async fn create_file(&self, path: &Path, bytes: &[u8]) -> Result<(), ComputerError> {
+                std::fs::write(path, b"user plan")?;
+                LocalFs.create_file(path, bytes).await
+            }
+            async fn delete_file(&self, _: &Path) -> Result<(), ComputerError> {
+                unreachable!()
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("plan.md");
+        assert!(matches!(
+            probe_or_create_empty_plan_file(&Race, &path).await,
+            PlanFileSeedStatus::NonEmpty
+        ));
+        assert_eq!(std::fs::read(path).unwrap(), b"user plan");
     }
 
     #[tokio::test]

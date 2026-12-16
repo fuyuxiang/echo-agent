@@ -250,7 +250,9 @@ export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps)
         onToast?.(message);
         return;
       }
-      const message = semantic?.state === "degraded"
+      const message = semantic?.warnings?.length
+        ? "索引已刷新，部分资料可能未更新，请查看索引提示"
+        : semantic?.state === "degraded"
         ? "索引已刷新，部分搜索能力暂时不可用，可继续使用关键词搜索"
         : semantic || res.length > 0 ? "知识库已更新，可以搜索最新内容" : "暂无可更新的知识源";
       setRebuildNotice(message);

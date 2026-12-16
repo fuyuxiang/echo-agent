@@ -705,7 +705,10 @@ pub fn project_conversation_snapshot(
         update_document_visibility(&connection, &allowed.documents)?;
         prune_document_cache(&connection, &allowed.documents)?;
     }
-    let mut snapshot = read_page(&connection, before)?;
+    let mut snapshot = {
+        let tx = connection.transaction().map_err(error)?;
+        read_page(&tx, before)?
+    };
     for message in &mut snapshot.messages {
         allowed.project_message(message);
     }
@@ -1192,30 +1195,48 @@ struct Job {
     model_id: Option<String>,
 }
 
-fn claim(project_id: &str) -> Result<Option<Job>, String> {
-    let mut connection = project_database(project_id)?;
+// Caller owns ACTIVE for this entire project, so a running row left
+// before this claim has no worker. Never infer a result or rerun it.
+fn claim_next(connection: &mut Connection) -> Result<Option<Job>, String> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(error)?;
-    let first: Option<(String, String, Option<String>)> = tx.query_row(
+    tx.execute(
+        "UPDATE replies SET state='uncertain', error='上次回复中断，需核对此议题后再重试'
+         WHERE state='running' AND epoch=?1",
+        [epoch()],
+    )
+    .map_err(error)?;
+    loop {
+        let first: Option<(String, String, Option<String>)> = tx.query_row(
         "SELECT message_id,input,model_id FROM replies WHERE state='queued' ORDER BY rowid LIMIT 1",
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).optional().map_err(error)?;
-    let Some((message_id, input, model_id)) = first else {
-        return Ok(None);
-    };
-    tx.execute(
-        "UPDATE replies SET state='running',epoch=?2 WHERE message_id=?1",
-        params![message_id, epoch()],
-    )
-    .map_err(error)?;
-    tx.commit().map_err(error)?;
-    Ok(Some(Job {
-        message_id,
-        input: decode(&input)?,
-        model_id,
-    }))
+        let Some((message_id, input, model_id)) = first else {
+            tx.commit().map_err(error)?;
+            return Ok(None);
+        };
+        let input = match decode(&input) {
+            Ok(input) => input,
+            Err(reason) => {
+                tracing::warn!(%reason, %message_id, "invalid queued project input");
+                tx.execute("UPDATE replies SET state='failed',error='无法读取待处理请求，请核对原消息' WHERE message_id=?1 AND state='queued'", [&message_id]).map_err(error)?;
+                continue;
+            }
+        };
+        tx.execute(
+            "UPDATE replies SET state='running',epoch=?2 WHERE message_id=?1",
+            params![message_id, epoch()],
+        )
+        .map_err(error)?;
+        tx.commit().map_err(error)?;
+        return Ok(Some(Job {
+            message_id,
+            input,
+            model_id,
+        }));
+    }
 }
 
 fn finish(project_id: &str, job: &Job, result: Result<(), String>) -> Result<(), String> {
@@ -1234,6 +1255,16 @@ fn finish(project_id: &str, job: &Job, result: Result<(), String>) -> Result<(),
     Ok(())
 }
 
+struct ActiveProject(String);
+impl Drop for ActiveProject {
+    fn drop(&mut self) {
+        ACTIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|id| id != &self.0);
+    }
+}
+
 fn kick(app: AppHandle, project_id: String) {
     let Ok(mut active) = ACTIVE.lock() else {
         return;
@@ -1243,10 +1274,11 @@ fn kick(app: AppHandle, project_id: String) {
     }
     active.push_back(project_id.clone());
     drop(active);
+    let lease = ActiveProject(project_id.clone());
     tauri::async_runtime::spawn(async move {
         let mut drained = false;
         while let Ok(_permit) = WORKERS.acquire().await {
-            match claim(&project_id) {
+            match project_database(&project_id).and_then(|mut c| claim_next(&mut c)) {
                 Ok(Some(job)) => {
                     emit(&app, &project_id);
                     let result = tokio::time::timeout(
@@ -1255,7 +1287,15 @@ fn kick(app: AppHandle, project_id: String) {
                     )
                     .await
                     .unwrap_or_else(|_| Err("本轮回复超时，请核对已返回的内容后重试".into()));
-                    if let Err(error) = finish(&project_id, &job, result) {
+                    let mut saved = finish(&project_id, &job, result.clone());
+                    for delay in [100, 500, 2000] {
+                        if saved.is_ok() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                        saved = finish(&project_id, &job, result.clone());
+                    }
+                    if let Err(error) = saved {
                         tracing::warn!(%error, "project chat reply state could not be recorded");
                         break;
                     }
@@ -1271,9 +1311,7 @@ fn kick(app: AppHandle, project_id: String) {
                 }
             }
         }
-        if let Ok(mut active) = ACTIVE.lock() {
-            active.retain(|id| id != &project_id);
-        }
+        drop(lease);
         if !drained {
             return;
         }
@@ -2670,6 +2708,72 @@ mod tests {
         assert_eq!(
             reference_title(&connection, &project, &reference).unwrap(),
             "本机原任务"
+        );
+    }
+
+    #[test]
+    fn project_page_reads_one_history_revision() {
+        let (dir, mut connection) = database();
+        connection.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+        let other = open(&dir.path().join("test.sqlite")).unwrap();
+        let tx = connection.transaction().unwrap();
+        let old = read_page(&tx, None).unwrap();
+        other
+            .execute(
+                "INSERT OR REPLACE INTO document_visibility VALUES(1,'[]',9)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            read_page(&tx, None).unwrap().history_revision,
+            old.history_revision
+        );
+        drop(tx);
+        assert_eq!(read_page(&connection, None).unwrap().history_revision, 9);
+    }
+
+    #[test]
+    fn same_epoch_orphan_and_bad_input_do_not_block_next_project_reply() {
+        let (_dir, mut connection) = database();
+        for id in ["orphan", "bad", "good"] {
+            let input = SendInput {
+                collaborate: false,
+                client_request_id: id.into(),
+                text: "@Echo 核对".into(),
+                mention_ids: vec![ECHO.into()],
+                reply_to: None,
+                attachment_ids: Vec::new(),
+                references: Vec::new(),
+            };
+            let item =
+                add_message(&mut connection, "project", &Value::Null, input, None, true).unwrap();
+            if id == "orphan" {
+                connection
+                    .execute(
+                        "UPDATE replies SET state='running', epoch=?2 WHERE message_id=?1",
+                        params![item.id, epoch()],
+                    )
+                    .unwrap();
+            } else if id == "bad" {
+                connection
+                    .execute(
+                        "UPDATE replies SET input='{' WHERE message_id=?1",
+                        [&item.id],
+                    )
+                    .unwrap();
+            }
+        }
+        assert!(claim_next(&mut connection).unwrap().is_some());
+        let tx = connection.transaction().unwrap();
+        let page = read_page(&tx, None).unwrap();
+        assert_eq!(page.pending_replies, 1);
+        assert_eq!(page.reply_failures.len(), 2);
+        assert_eq!(
+            page.reply_failures
+                .iter()
+                .filter(|failure| failure.uncertain)
+                .count(),
+            1
         );
     }
 

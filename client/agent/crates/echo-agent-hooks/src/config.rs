@@ -31,6 +31,13 @@ impl HooksMap {
         let mut events: HashMap<HookEventName, Vec<MatcherGroup>> = HashMap::new();
         let mut skipped_events = Vec::new();
 
+        let mut entries: Vec<_> = entries.into_iter().collect();
+        entries.sort_by(|(a, _), (b, _)| {
+            let rank = |key: &str| {
+                HookEventName::parse_key(key).map(|event| (event, event.alias_order(key)))
+            };
+            rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+        });
         for (key, val) in entries {
             let event_name = match HookEventName::parse_key(&key) {
                 Some(name) => name,
@@ -41,7 +48,12 @@ impl HooksMap {
             };
 
             match parse_groups(val) {
-                Ok(groups) => events.entry(event_name).or_default().extend(groups),
+                Ok(groups) => {
+                    if events.contains_key(&event_name) {
+                        tracing::warn!(event = %key, "hooks: merging aliases in declared order");
+                    }
+                    events.entry(event_name).or_default().extend(groups);
+                }
                 Err(detail) => match group_errors {
                     GroupErrorPolicy::Fail => {
                         return Err(format!(
@@ -829,6 +841,12 @@ mod tests {
         let (specs, errors) = parse_hook_file(json, Path::new("/tmp/test.json"));
         assert!(errors.is_empty());
         assert_eq!(specs.len(), 2, "both groups must survive the key collision");
+        for _ in 0..32 {
+            let (again, _) = parse_hook_file(json, Path::new("/tmp/test.json"));
+            assert_eq!(again[0].command, Some(PathBuf::from("a.sh")));
+            assert_eq!(again[1].command, Some(PathBuf::from("b.sh")));
+            assert_eq!(again[0].name, specs[0].name);
+        }
     }
 
     #[test]

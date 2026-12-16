@@ -37,7 +37,7 @@ const fn default_true() -> bool {
 }
 
 /// Skill info returned by the list extension method.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SkillInfo {
     /// Command identity: slash name, dedup key, listing label. Plugin skills
     /// and same-scope name-collision losers (`dedupe_skills` re-key) use the

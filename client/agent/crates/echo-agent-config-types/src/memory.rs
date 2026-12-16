@@ -505,11 +505,8 @@ impl Default for MemoryWatcherConfig {
 
 /// Garbage collection for orphaned workspace memory directories (`[memory.gc]`).
 ///
-/// On session init, directories under `~/.echo-agent/memory/` are scanned:
-/// - `tmp*` dirs: empty ones removed unconditionally, non-empty ones removed
-///   after 7 days.
-/// - Other workspaces with no session files: removed after `max_age_days`.
-/// - Non-empty non-tmp workspaces: never touched.
+/// On session init, only empty workspace directories older than
+/// `max_age_days` are removed. The current workspace and flat roots are skipped.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct MemoryGcConfig {

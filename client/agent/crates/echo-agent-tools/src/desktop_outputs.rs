@@ -11,8 +11,10 @@ use std::{
 };
 
 const JOURNAL: &str = "desktop-outputs.json";
+const REVIEW: &str = "desktop-output-review.json";
 const MAX_ROWS: usize = 384;
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
+const JSON_VALIDATION_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -127,11 +129,78 @@ fn stamp(root: &Path, path: &Path) -> Option<(u64, u128)> {
     ))
 }
 
+/// Validate only a caller-authorized write target. The digest comes from
+/// the tool postimage or the host receipt, never from the observed directory.
+pub fn matches_write(root: &Path, path: &Path, expected: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let Some(before) = stamp(root, path) else {
+        return false;
+    };
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == before.0)
+    {
+        return false;
+    }
+    let mut hash = Sha256::new();
+    io::copy(&mut file.take(before.0.saturating_add(1)), &mut hash).ok() == Some(before.0)
+        && format!("{:x}", hash.finalize()) == expected
+        && stamp(root, path) == Some(before)
+}
+
 fn extension(path: &Path) -> String {
     path.extension()
         .and_then(|e| e.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase()
+}
+
+// IgnoredAny skips decoding strings, accepting invalid UTF-8 and unpaired
+// surrogates. Decode every key and value without retaining a whole JSON tree.
+struct CheckedJson;
+
+impl<'de> Deserialize<'de> for CheckedJson {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        de.deserialize_any(Self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for CheckedJson {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        while map.next_entry::<Self, Self>()?.is_some() {}
+        Ok(self)
+    }
 }
 
 /// Check container structure, not merely a PK header. Do not extract archives.
@@ -159,8 +228,13 @@ pub fn readable(path: &Path) -> bool {
         "docx" => "word/document.xml",
         "xlsx" => "xl/workbook.xml",
         "pptx" => "ppt/presentation.xml",
-        "json" if meta.len() <= MAX_BYTES => {
-            return serde_json::from_reader::<_, serde_json::Value>(file.take(MAX_BYTES)).is_ok();
+        "json" => {
+            if meta.len() > JSON_VALIDATION_BYTES {
+                return false;
+            }
+            let mut reader = std::io::BufReader::new(file.take(JSON_VALIDATION_BYTES + 1));
+            return serde_json::from_reader::<_, CheckedJson>(&mut reader).is_ok()
+                && reader.get_ref().limit() > 0;
         }
         _ => return file.read_exact(&mut [0]).is_ok(),
     };
@@ -258,74 +332,65 @@ fn snapshot(root: &Path, declared: &[PathBuf]) -> BTreeMap<PathBuf, (u64, u128)>
     for p in declared {
         add(p.clone())
     }
-    // A shared project may be edited by another session. Never attribute its
-    // ambient changes. Only scan the desktop's private Tasks/<uuid> workspace.
-    if root
-        .parent()
-        .and_then(Path::file_name)
-        .is_some_and(|p| p == "Tasks")
-        && root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| uuid::Uuid::parse_str(n).is_ok())
-    {
-        for sub in ["", "output", "outputs", "输出", "成果", "EchoAgent成果"] {
-            let dir = root.join(sub);
-            if !sub.is_empty() && !within(root, &dir) {
-                continue;
-            }
-            let Ok(entries) = fs::read_dir(dir) else {
-                continue;
-            };
-            for e in entries.take(512).flatten() {
-                let p = e.path();
-                if e.file_name()
-                    .to_str()
-                    .is_some_and(|n| !n.starts_with(['.', '~']))
-                    && matches!(
-                        extension(&p).as_str(),
-                        "docx"
-                            | "xlsx"
-                            | "pptx"
-                            | "pdf"
-                            | "csv"
-                            | "tsv"
-                            | "odt"
-                            | "ods"
-                            | "odp"
-                            | "rtf"
-                            | "md"
-                            | "txt"
-                            | "html"
-                            | "png"
-                            | "jpg"
-                            | "jpeg"
-                            | "webp"
-                            | "zip"
-                    )
-                {
-                    add(p)
-                }
-            }
-        }
-    }
     files
 }
 
-fn load(folder: &Path) -> io::Result<Vec<Output>> {
-    let p = folder.join(JOURNAL);
+// Preserve the public Tauri response shape. Extra identity data stays in
+// the local journal so history can detect replacements without rereading files.
+#[derive(Serialize, Deserialize)]
+struct JournalRow {
+    #[serde(flatten)]
+    row: Output,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
+}
+
+fn identity(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok().filter(|m| m.is_file())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!(
+            "{}:{}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(format!(
+            "{:?}:{:?}",
+            meta.created().ok(),
+            meta.modified().ok()?
+        ))
+    }
+}
+
+fn load(folder: &Path) -> io::Result<Vec<JournalRow>> {
+    load_file(folder, JOURNAL)
+}
+
+fn load_file(folder: &Path, name: &str) -> io::Result<Vec<JournalRow>> {
+    let p = folder.join(name);
     match fs::symlink_metadata(&p) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         Ok(m) if m.is_file() && m.len() <= MAX_BYTES => {}
         _ => return Err(io::Error::other("无效的交付记录")),
     }
-    serde_json::from_reader(fs::File::open(p)?.take(MAX_BYTES)).map_err(io::Error::other)
+    let reader = io::BufReader::new(fs::File::open(p)?.take(MAX_BYTES));
+    serde_json::from_reader(reader).map_err(io::Error::other)
 }
 
 pub fn list(folder: &Path, cwd: &Path) -> io::Result<Vec<Output>> {
     let root = dunce::canonicalize(cwd)?;
-    let mut rows = load(folder)?;
-    rows.retain_mut(|r| {
+    current_rows(&root, load(folder)?)
+}
+
+fn current_rows(root: &Path, mut rows: Vec<JournalRow>) -> io::Result<Vec<Output>> {
+    rows.retain_mut(|entry| {
+        let r = &mut entry.row;
         if !r.path.starts_with(&root)
             || r.path
                 .components()
@@ -333,9 +398,14 @@ pub fn list(folder: &Path, cwd: &Path) -> io::Result<Vec<Output>> {
         {
             return false;
         }
-        if let Some((size, modified)) = stamp(&root, &r.path) {
+        if let Some((size, modified)) = stamp(root, &r.path) {
             let millis = (modified / 1_000_000) as u64;
-            r.removed |= size != r.size || millis != r.produced_at;
+            r.removed |= size != r.size
+                || millis != r.produced_at
+                || entry
+                    .identity
+                    .as_ref()
+                    .is_some_and(|id| identity(&r.path).as_ref() != Some(id));
             r.size = size;
             r.produced_at = millis;
         } else {
@@ -344,12 +414,152 @@ pub fn list(folder: &Path, cwd: &Path) -> io::Result<Vec<Output>> {
         }
         true
     });
+    Ok(rows.into_iter().map(|entry| entry.row).collect())
+}
+
+// Review entries are display hints. Never put them in the delivery journal:
+// its readers also include automation and external delivery consumers.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayOutput {
+    #[serde(flatten)]
+    pub output: Output,
+    pub pending_verification: bool,
+}
+
+pub fn list_for_display(folder: &Path, cwd: &Path) -> io::Result<Vec<DisplayOutput>> {
+    let root = dunce::canonicalize(cwd)?;
+    let mut rows = list(folder, &root)?
+        .into_iter()
+        .map(|output| DisplayOutput {
+            output,
+            pending_verification: false,
+        })
+        .collect::<Vec<_>>();
+    let review = match load_file(folder, REVIEW) {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "Could not read pending output review");
+            return Ok(rows);
+        }
+    };
+    for output in current_rows(&root, review)? {
+        if !rows.iter().any(|existing| {
+            !existing.output.removed
+                && existing.output.path == output.path
+                && existing.output.prompt_id == output.prompt_id
+        }) {
+            rows.push(DisplayOutput {
+                output,
+                pending_verification: true,
+            });
+        }
+    }
     Ok(rows)
+}
+
+/// Keep unresolved paths attached to their original reply across later turns.
+/// Inspect only explicitly declared, non-refused paths, never the workspace.
+pub fn publish_review(
+    folder: &Path,
+    cwd: &Path,
+    session: &str,
+    prompt: &str,
+    candidates: &[PathBuf],
+) -> io::Result<()> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let root = dunce::canonicalize(cwd)?;
+    let mut rows: Vec<JournalRow> = Vec::new();
+    for path in candidates.iter().take(20) {
+        if rows.iter().any(|entry| entry.row.path == *path)
+            || is_input(session, path)
+            || !path.strip_prefix(&root).is_ok_and(|relative| {
+                relative
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+            })
+        {
+            continue;
+        }
+        let Some((size, modified)) = stamp(&root, path) else {
+            if fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+                rows.push(JournalRow {
+                    row: Output {
+                        path: path.clone(),
+                        prompt_id: prompt.into(),
+                        size: 0,
+                        produced_at: 0,
+                        removed: true,
+                    },
+                    identity: None,
+                });
+            }
+            continue;
+        };
+        if size == 0 {
+            continue;
+        }
+        let Some(id) = identity(path) else { continue };
+        if !readable(path) || identity(path).as_ref() != Some(&id) {
+            continue;
+        }
+        rows.push(JournalRow {
+            row: Output {
+                path: path.clone(),
+                prompt_id: prompt.into(),
+                size,
+                produced_at: (modified / 1_000_000) as u64,
+                removed: false,
+            },
+            identity: Some(id),
+        });
+    }
+    merge_review(folder, rows, &[])
+}
+
+fn merge_review(folder: &Path, updates: Vec<JournalRow>, verified: &[PathBuf]) -> io::Result<()> {
+    if updates.is_empty() && verified.is_empty() {
+        return Ok(());
+    }
+    // Serialize only the short read/modify/replace, never file verification.
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rows = load_file(folder, REVIEW)?;
+    let previous_len = rows.len();
+    rows.retain(|entry| {
+        !verified.contains(&entry.row.path)
+            && !updates.iter().any(|new| new.row.path == entry.row.path)
+    });
+    if updates.is_empty() && rows.len() == previous_len {
+        return Ok(());
+    }
+    rows.extend(updates);
+    rows.drain(0..rows.len().saturating_sub(MAX_ROWS));
+    // Bound both the number of hints and the serialized size for long paths.
+    let mut bytes = serde_json::to_vec(&rows)?;
+    if bytes.len() > MAX_BYTES as usize {
+        let mut excess = bytes.len() - MAX_BYTES as usize;
+        let mut start = 0;
+        while excess > 0 && start + 1 < rows.len() {
+            excess = excess.saturating_sub(serde_json::to_vec(&rows[start])?.len() + 1);
+            start += 1;
+        }
+        if excess > 0 {
+            return Err(io::Error::other("待核实记录过大"));
+        }
+        bytes = serde_json::to_vec(&rows[start..])?;
+    }
+    fs::create_dir_all(folder)?;
+    let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+    io::Write::write_all(&mut temp, &bytes)?;
+    temp.persist(folder.join(REVIEW))?;
+    Ok(())
 }
 
 pub struct Observation {
     root: PathBuf,
-    declared: Vec<PathBuf>,
     before: BTreeMap<PathBuf, (u64, u128)>,
 }
 impl Observation {
@@ -360,11 +570,7 @@ impl Observation {
             .filter_map(|p| p.strip_prefix(cwd).ok().map(|r| root.join(r)))
             .collect::<Vec<_>>();
         let before = snapshot(&root, &declared);
-        Ok(Self {
-            root,
-            declared,
-            before,
-        })
+        Ok(Self { root, before })
     }
     pub fn publish(self, folder: &Path, prompt: &str) -> io::Result<()> {
         self.publish_written(folder, prompt, &[]).map(|_| ())
@@ -373,49 +579,86 @@ impl Observation {
     /// Only the runtime supplies successfully executed workspace write targets.
     /// A proposed plan or a path appearing in conversation is not evidence.
     pub fn publish_written(
-        mut self,
+        self,
         folder: &Path,
         prompt: &str,
         written: &[PathBuf],
     ) -> io::Result<Vec<PathBuf>> {
-        for path in written {
-            if path.starts_with(&self.root) && !self.declared.contains(path) {
-                self.declared.push(path.clone());
-            }
-        }
-        let after = snapshot(&self.root, &self.declared);
+        self.publish_inner(folder, prompt, written, None)
+    }
+
+    pub fn publish_bound(
+        self,
+        folder: &Path,
+        prompt: &str,
+        written: &[PathBuf],
+        hashes: &BTreeMap<PathBuf, String>,
+    ) -> io::Result<Vec<PathBuf>> {
+        self.publish_inner(folder, prompt, written, Some(hashes))
+    }
+
+    fn publish_inner(
+        mut self,
+        folder: &Path,
+        prompt: &str,
+        written: &[PathBuf],
+        hashes: Option<&BTreeMap<PathBuf, String>>,
+    ) -> io::Result<Vec<PathBuf>> {
+        // The caller supplies confirmed, non-refused write targets. Ambient
+        // changes (including in Tasks/<uuid>) have no trustworthy author.
+        self.before.retain(|path, _| written.contains(path));
+        let after = snapshot(&self.root, written);
         let mut changes = Vec::new();
         for (path, &(size, time)) in &after {
             if self.before.get(path) == after.get(path) {
                 continue;
             }
-            changes.push(Output {
-                path: path.clone(),
-                prompt_id: prompt.into(),
-                size,
-                produced_at: (time / 1_000_000) as u64,
-                removed: !readable(path) || stamp(&self.root, path) != after.get(path).copied(),
+            let bound_identity = identity(path);
+            let mismatched = hashes.is_some_and(|m| {
+                !m.get(path)
+                    .is_some_and(|hash| matches_write(&self.root, path, hash))
+            });
+            changes.push(JournalRow {
+                row: Output {
+                    path: path.clone(),
+                    prompt_id: prompt.into(),
+                    size,
+                    produced_at: (time / 1_000_000) as u64,
+                    removed: mismatched
+                        || bound_identity.is_none()
+                        || !readable(path)
+                        || stamp(&self.root, path) != after.get(path).copied()
+                        || identity(path) != bound_identity,
+                },
+                identity: bound_identity,
             });
         }
         for p in self.before.keys().filter(|p| !after.contains_key(*p)) {
-            changes.push(Output {
-                path: p.clone(),
-                prompt_id: prompt.into(),
-                size: 0,
-                produced_at: 0,
-                removed: true,
+            changes.push(JournalRow {
+                row: Output {
+                    path: p.clone(),
+                    prompt_id: prompt.into(),
+                    size: 0,
+                    produced_at: 0,
+                    removed: true,
+                },
+                identity: None,
             });
         }
         if changes.is_empty() {
             return Ok(Vec::new());
         }
-        let verified = changes
-            .iter()
-            .filter(|row| !row.removed)
-            .map(|row| row.path.clone())
-            .collect();
         let mut rows = load(folder)?;
-        rows.retain(|r| !changes.iter().any(|other| other.path == r.path));
+        let mut verified = Vec::new();
+        for change in &mut changes {
+            if !change.row.removed {
+                change.row.removed = identity(&change.row.path) != change.identity;
+                if !change.row.removed {
+                    verified.push(change.row.path.clone());
+                }
+            }
+        }
+        rows.retain(|r| !changes.iter().any(|other| other.row.path == r.row.path));
         rows.extend(changes);
         rows.drain(0..rows.len().saturating_sub(MAX_ROWS));
         let mut temp = tempfile::NamedTempFile::new_in(folder)?;
@@ -424,6 +667,11 @@ impl Observation {
             return Err(io::Error::other("交付记录过大"));
         }
         temp.persist(folder.join(JOURNAL))?;
+        // Only a committed, verified write resolves a previous hint. Failure
+        // to clean up display metadata must not invalidate the real receipt.
+        if let Err(error) = merge_review(folder, Vec::new(), &verified) {
+            tracing::warn!(%error, "Could not clear verified output review");
+        }
         Ok(verified)
     }
 }
@@ -454,17 +702,21 @@ mod tests {
             .join(uuid::Uuid::now_v7().to_string());
         fs::create_dir_all(&workspace).unwrap();
         fs::write(workspace.join("input.txt"), "original").unwrap();
-        let output = workspace.join("summary.txt");
+        let output = dunce::canonicalize(&workspace).unwrap().join("summary.txt");
         let before = Observation::begin(&workspace, &[]).unwrap();
         fs::write(&output, "one").unwrap();
         fs::write(workspace.join("script.py"), "print(1)").unwrap();
-        before.publish(tmp.path(), "first").unwrap();
+        before
+            .publish_written(tmp.path(), "first", std::slice::from_ref(&output))
+            .unwrap();
         let rows = list(tmp.path(), &workspace).unwrap();
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].removed);
         let before = Observation::begin(&workspace, &[]).unwrap();
         fs::write(&output, "revised").unwrap();
-        before.publish(tmp.path(), "edit").unwrap();
+        before
+            .publish_written(tmp.path(), "edit", std::slice::from_ref(&output))
+            .unwrap();
         let rows = list(tmp.path(), &workspace).unwrap();
         assert_eq!(rows[0].prompt_id, "edit");
         assert_eq!(rows[0].size, 7);
@@ -473,13 +725,172 @@ mod tests {
     }
 
     #[test]
+    fn ambient_task_changes_are_not_output_evidence_and_json_needs_valid_eof() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp
+            .path()
+            .join("Tasks")
+            .join(uuid::Uuid::now_v7().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("report.json");
+        let observation = Observation::begin(&root, std::slice::from_ref(&file)).unwrap();
+        fs::write(&file, "{}").unwrap();
+        assert!(
+            observation
+                .publish_written(tmp.path(), "p", &[])
+                .unwrap()
+                .is_empty()
+        );
+        assert!(list(tmp.path(), &root).unwrap().is_empty());
+        let large = format!("{{}}{}", " ".repeat(MAX_BYTES as usize));
+        fs::write(&file, &large).unwrap();
+        assert!(readable(&file));
+        fs::write(&file, format!("{large}invalid")).unwrap();
+        assert!(!readable(&file));
+    }
+
+    #[test]
+    fn json_checks_nested_strings_and_keys_even_with_a_matching_write_hash() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let path = root.join("report.json");
+        for data in [
+            b"{\"label\":\"\xff\"}".as_slice(),
+            b"{\"\xff\":1}",
+            br#"{"nested":[{"label":"\uD800"}]}"#,
+            br#"{"\uDC00":null}"#,
+            br#"{"value":"\uD800\uD800"}"#,
+            br#"[1e500]"#,
+        ] {
+            fs::write(&path, data).unwrap();
+            let verified = Observation::begin(&root, &[])
+                .unwrap()
+                .publish_bound(
+                    &root,
+                    "invalid",
+                    std::slice::from_ref(&path),
+                    &BTreeMap::from([(path.clone(), format!("{:x}", Sha256::digest(data)))]),
+                )
+                .unwrap();
+            assert!(verified.is_empty(), "{data:?}");
+            publish_review(&root, &root, "s", "invalid", std::slice::from_ref(&path)).unwrap();
+            assert!(load_file(&root, REVIEW).unwrap().is_empty());
+        }
+        let mut valid = r#"{"标题":["\uD83D\uDE00",true,null,0,-2,1.25,{}]}"#
+            .as_bytes()
+            .to_vec();
+        valid.resize(JSON_VALIDATION_BYTES as usize, b' ');
+        fs::write(&path, &valid).unwrap();
+        assert!(readable(&path));
+        valid.push(b' ');
+        fs::write(&path, valid).unwrap();
+        assert!(!readable(&path));
+    }
+
+    #[test]
+    fn review_candidates_are_never_verified_and_expire_on_replacement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let path = root.join("report.csv");
+        fs::write(&path, "col1,col2").unwrap();
+        let publish =
+            || publish_review(&root, &root, "s", "p", std::slice::from_ref(&path)).unwrap();
+        let inputs = bind_inputs("s", &[path.to_string_lossy().into_owned()]);
+        publish();
+        assert!(list_for_display(&root, &root).unwrap().is_empty());
+        drop(inputs);
+        publish();
+        assert!(list(&root, &root).unwrap().is_empty());
+        let visible = list_for_display(&root, &root).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert!(visible[0].pending_verification);
+        fs::write(&path, "replacement").unwrap();
+        assert!(list_for_display(&root, &root).unwrap()[0].output.removed);
+        fs::remove_file(&path).unwrap();
+        publish();
+        let missing = list_for_display(&root, &root).unwrap();
+        assert!(missing[0].output.removed && missing[0].pending_verification);
+        assert_eq!(missing[0].output.size, 0);
+        publish_review(&root, &root, "s", "next", &[]).unwrap();
+        let retained = list_for_display(&root, &root).unwrap();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].output, missing[0].output);
+    }
+
+    #[test]
+    fn reviews_survive_unrelated_turns_and_only_verified_writes_resolve_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let a = root.join("a.csv");
+        let b = root.join("b.csv");
+        fs::write(&a, "pending").unwrap();
+        let publish = |id, paths: &[PathBuf]| publish_review(&root, &root, "s", id, paths).unwrap();
+        publish("first", std::slice::from_ref(&a));
+        publish("chat", &[]);
+        publish("second", &[b.clone(), b.clone()]);
+        let visible = list_for_display(&root, &root).unwrap();
+        assert_eq!(visible.len(), 2);
+        assert!(visible.iter().all(|row| row.pending_verification));
+        assert_eq!(visible[0].output.prompt_id, "first");
+        assert!(!visible[0].output.removed);
+        assert_eq!(visible[1].output.prompt_id, "second");
+        assert!(visible[1].output.removed);
+        assert!(list(&root, &root).unwrap().is_empty());
+
+        publish("retry", std::slice::from_ref(&a));
+        let write = || Observation::begin(&root, &[]).unwrap();
+        write()
+            .publish_bound(&root, "failed", std::slice::from_ref(&a), &BTreeMap::new())
+            .unwrap();
+        let pending = load_file(&root, REVIEW).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[1].row.prompt_id, "retry");
+        write()
+            .publish_written(&root, "success", std::slice::from_ref(&a))
+            .unwrap();
+        let visible = list_for_display(&root, &root).unwrap();
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0].output.prompt_id, "success");
+        assert!(!visible[0].pending_verification);
+        assert_eq!(visible[1].output.path, b);
+        assert!(visible[1].pending_verification);
+        assert_eq!(list(&root, &root).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn review_history_evicts_oldest_hints_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let paths = (0..=MAX_ROWS)
+            .map(|i| root.join(format!("{i}.csv")))
+            .collect::<Vec<_>>();
+        for batch in paths.chunks(20) {
+            publish_review(&root, &root, "s", "prompt", batch).unwrap();
+        }
+        let rows = load_file(&root, REVIEW).unwrap();
+        assert_eq!(rows.len(), MAX_ROWS);
+        assert_eq!(rows.first().unwrap().row.path, paths[1]);
+        assert_eq!(rows.last().unwrap().row.path, paths[MAX_ROWS]);
+
+        let long_id = "p".repeat(MAX_BYTES as usize / 2);
+        publish_review(&root, &root, "s", &long_id, &paths[..2]).unwrap();
+        let rows = load_file(&root, REVIEW).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].row.path, paths[1]);
+        assert!(fs::metadata(root.join(REVIEW)).unwrap().len() <= MAX_BYTES);
+    }
+
+    #[test]
     fn shared_projects_only_register_requested_outputs() {
         let tmp = tempfile::tempdir().unwrap();
-        let output = tmp.path().join("final.txt");
+        let output = dunce::canonicalize(tmp.path()).unwrap().join("final.txt");
         let before = Observation::begin(tmp.path(), std::slice::from_ref(&output)).unwrap();
         fs::write(tmp.path().join("private.txt"), "other work").unwrap();
         fs::write(&output, "done").unwrap();
-        before.publish(tmp.path(), "p").unwrap();
+        before
+            .publish_written(tmp.path(), "p", std::slice::from_ref(&output))
+            .unwrap();
         assert_eq!(list(tmp.path(), tmp.path()).unwrap().len(), 1);
     }
 
@@ -494,7 +905,9 @@ mod tests {
         let link = dir.join("output.txt");
         let before = Observation::begin(&dir, std::slice::from_ref(&link)).unwrap();
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        before.publish(tmp.path(), "p").unwrap();
+        before
+            .publish_written(tmp.path(), "p", std::slice::from_ref(&link))
+            .unwrap();
         assert!(list(tmp.path(), &dir).unwrap().is_empty());
     }
 }

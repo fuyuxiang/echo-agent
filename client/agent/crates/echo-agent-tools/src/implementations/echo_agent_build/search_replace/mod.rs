@@ -170,7 +170,7 @@ pub(crate) async fn run_search_replace(
         };
         display_cwd = res.get::<DisplayCwd>().map(|d| d.0.clone());
         fs = res.require::<FileSystem>()?.0.clone();
-        notification_handle = res.require::<NotificationHandle>()?.0.clone();
+        notification_handle = res.require::<NotificationHandle>()?.0.for_file_writes();
         hints_enabled = res.get::<PathNotFoundHints>().is_some_and(|h| h.0);
     }
     let resolved = resolve_model_path(&cwd, display_cwd.as_deref(), &input.file_path);
@@ -306,6 +306,15 @@ async fn handle_new_file_creation(
 ) -> Result<SearchReplaceOutput, echo_agent_tool_runtime::ToolError> {
     let (created, old_text) = match fs.read_file(path).await {
         Ok(bytes) => (false, Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(error)
+            if empty_old_string_does_not_override
+                && error.io_error_kind() != Some(std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(SearchReplaceOutput::InvalidInput(format!(
+                "Error: failed to check {} before creating it: {error}",
+                input.file_path
+            )));
+        }
         Err(error) => (
             error.io_error_kind() == Some(std::io::ErrorKind::NotFound),
             None,
@@ -328,7 +337,12 @@ async fn handle_new_file_creation(
             old_string_name
         )));
     }
-    if let Err(e) = fs.write_file(path, input.new_string.as_bytes()).await {
+    let write = if created && empty_old_string_does_not_override {
+        fs.create_file(path, input.new_string.as_bytes()).await
+    } else {
+        fs.write_file(path, input.new_string.as_bytes()).await
+    };
+    if let Err(e) = write {
         return Ok(match e.io_error_kind() {
             Some(std::io::ErrorKind::NotFound) => {
                 let display_dcwd = display_cwd_or_cwd(cwd, display_cwd);
@@ -562,7 +576,11 @@ async fn handle_replacement(
             return Ok(output);
         }
     };
-    let old_text = String::from_utf8_lossy(&bytes).into_owned();
+    let Ok(old_text) = String::from_utf8(bytes) else {
+        return Ok(SearchReplaceOutput::InvalidInput(
+            "Error: cannot edit a file containing invalid UTF-8.".to_owned(),
+        ));
+    };
     let has_crlf = old_text.contains("\r\n");
     let match_text: std::borrow::Cow<'_, str> = if has_crlf {
         std::borrow::Cow::Owned(old_text.replace("\r\n", "\n"))
@@ -573,7 +591,7 @@ async fn handle_replacement(
         .match_indices(&input.old_string)
         .map(|(index, _)| index)
         .collect();
-    let mut used_normalized_fallback = false;
+    let mut fallback_matches = None;
     if positions.is_empty() {
         let fallback_enabled = {
             let res = resources.lock().await;
@@ -598,7 +616,7 @@ async fn handle_replacement(
                         .iter()
                         .map(|m| m.original_start)
                         .collect();
-                    used_normalized_fallback = true;
+                    fallback_matches = Some(normalized_matches);
                 }
                 NormalizedMatchResult::Ambiguous => {
                     let old_string_name =
@@ -677,23 +695,9 @@ async fn handle_replacement(
             replace_all_name
         )));
     }
-    let (new_text, new_positions) = if used_normalized_fallback {
-        let normalized_matches =
-            match find_normalized_match_positions(&match_text, &input.old_string) {
-                NormalizedMatchResult::Matches(m) => m,
-                _ => {
-                    return Ok(SearchReplaceOutput::NoMatchesFound(
-                        crate::types::output::NoMatchesFoundError {
-                            message:
-                                "Internal error: normalized match disappeared on re-evaluation"
-                                    .to_string(),
-                            file_path: path.to_path_buf(),
-                            file_snapshot_at_edit: None,
-                        },
-                    ));
-                }
-            };
-        replace_normalized_matches(&match_text, &normalized_matches, &input.new_string)
+    let used_normalized_fallback = fallback_matches.is_some();
+    let (new_text, new_positions) = if let Some(normalized_matches) = &fallback_matches {
+        replace_normalized_matches(&match_text, normalized_matches, &input.new_string)
     } else {
         replace_using_positions(
             &match_text,
@@ -734,7 +738,14 @@ async fn handle_replacement(
     });
     let edits = build_edit_details(
         &new_text,
-        &input.old_string,
+        &old_text,
+        positions.iter().enumerate().map(|(i, &start)| {
+            let len = fallback_matches
+                .as_ref()
+                .map_or(input.old_string.len(), |m| m[i].original_len);
+            start..start + len
+        }),
+        has_crlf,
         &input.new_string,
         &new_positions,
         CONTEXT_LINES,
@@ -1063,6 +1074,35 @@ mod tests {
             "harness skip_read_before_edit config must validate against SearchReplaceParams",
         );
     }
+    #[tokio::test]
+    async fn replacement_preserves_invalid_utf8_and_exclusive_creators_do_not_overwrite() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("test.txt");
+        std::fs::write(&path, b"\xffold\n").unwrap();
+        let resources = test_resources(tmp.path()).into_shared();
+        let result = echo_agent_tool_runtime::Tool::run(
+            &SearchReplaceTool,
+            test_ctx(resources),
+            make_input("test.txt", "old", "new"),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, SearchReplaceOutput::InvalidInput(_)));
+        assert_eq!(std::fs::read(path).unwrap(), b"\xffold\n");
+
+        use crate::computer::types::AsyncFileSystem;
+        let path = tmp.path().join("new.txt");
+        let (a, b) = tokio::join!(
+            LocalFs.create_file(&path, b"a"),
+            LocalFs.create_file(&path, b"b")
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            if a.is_ok() { b"a" } else { b"b" }
+        );
+    }
+
     /// Consecutive edits to the same file succeed without any prior read.
     #[tokio::test]
     async fn consecutive_edits_succeed_without_prior_read() {
@@ -2570,6 +2610,31 @@ neutTest_set);
     /// Files with CRLF (\r\n) line endings should match against LF-only
     /// old_string (since read_file strips \r), and CRLF should be preserved
     /// after the edit.
+    #[tokio::test]
+    async fn bulk_replacements_report_old_and_new_lines_independently() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(
+            tmp.path().join("test.txt"),
+            "one\r\nold\r\nthree\r\nold\r\n",
+        )
+        .unwrap();
+        let mut input = make_input("test.txt", "old", "new\nextra");
+        input.replace_all = true;
+        let result = echo_agent_tool_runtime::Tool::run(
+            &SearchReplaceTool,
+            test_ctx(test_resources(tmp.path()).into_shared()),
+            input,
+        )
+        .await
+        .unwrap();
+        let SearchReplaceOutput::EditsApplied(applied) = result else {
+            panic!("expected edits")
+        };
+        let detail = &applied.edits.details[1];
+        assert_eq!((detail.old_line, detail.new_line), (4, 5));
+        assert_eq!(detail.old_string, "old");
+    }
+
     #[tokio::test]
     async fn crlf_multiline_match_preserves_line_endings() {
         let tmp = TempDir::new().unwrap();

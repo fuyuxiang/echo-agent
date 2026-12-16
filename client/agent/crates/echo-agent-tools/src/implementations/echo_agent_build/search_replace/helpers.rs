@@ -96,13 +96,30 @@ pub(crate) fn replace_using_positions(
 /// Build edit details for each replacement.
 pub(crate) fn build_edit_details(
     new_text: &str,
-    old_string: &str,
+    old_text: &str,
+    original_ranges: impl Iterator<Item = std::ops::Range<usize>>,
+    normalized_crlf: bool,
     new_string: &str,
     new_positions: &[usize],
     context_lines: usize,
 ) -> Vec<SearchReplaceEditDetail> {
     let mut details: Vec<SearchReplaceEditDetail> = Vec::with_capacity(new_positions.len());
-    for &start_pos in new_positions {
+    let cr_offsets: Vec<_> = if normalized_crlf {
+        old_text
+            .match_indices("\r\n")
+            .enumerate()
+            .map(|(index, (offset, _))| offset - index)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let raw = |index| index + cr_offsets.partition_point(|&cr| cr < index);
+    let line_breaks: Vec<_> = old_text
+        .match_indices('\n')
+        .map(|(offset, _)| offset)
+        .collect();
+    for (&start_pos, original) in new_positions.iter().zip(original_ranges) {
+        let old_start = raw(original.start);
         let (_snippet, context_before, context_after) =
             render_snippet(new_text, new_string, start_pos, context_lines);
         let line_range_new = compute_line_range(new_text, start_pos, new_string);
@@ -115,8 +132,8 @@ pub(crate) fn build_edit_details(
         let line_prefix = new_text[line_start..start_pos].to_owned();
 
         details.push(SearchReplaceEditDetail {
-            old_string: old_string.to_owned(),
-            old_line: line_range_new.start_line + 1,
+            old_string: old_text[old_start..raw(original.end)].to_owned(),
+            old_line: line_breaks.partition_point(|&pos| pos < old_start) + 1,
             new_string: new_string.to_owned(),
             new_line: line_range_new.start_line + 1,
             context_before,

@@ -18,7 +18,7 @@ pub(super) fn format_memory_search_results(results: &[MemorySearchResult]) -> St
         let staleness = format_staleness_note(&r.source, r.created_at);
         output.push_str(&format!(
             "\n### Result {} (score: {:.2}, source: {})\n**File:** {} (lines {}-{})\n{}```\n{}\n```\n",
-            i + 1, r.score, r.source, r.path, r.start_line, r.end_line, staleness, r.snippet,
+            i + 1, r.score, r.source, r.path, r.start_line.saturating_add(1).min(r.end_line), r.end_line, staleness, r.snippet,
         ));
     }
     output
@@ -55,7 +55,7 @@ mod tests {
         };
         let text = format_memory_search_results(&[result]);
         assert!(text.contains("Found 1 memory result(s)"));
-        assert!(text.contains("**File:** memory.md (lines 4-5)"));
+        assert!(text.contains("**File:** memory.md (lines 5-5)"));
         assert!(text.contains("ACTIVE_FACT 中文 😀"));
         assert!(!text.contains("noReliableMemory"));
     }

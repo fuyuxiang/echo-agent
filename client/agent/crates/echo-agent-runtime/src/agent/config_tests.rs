@@ -6749,6 +6749,32 @@ default = "echo-agent-4.5"
 ///
 /// After the Layer 4 slug propagation fix, both keys should have 500k.
 #[test]
+fn slug_propagation_respects_explicit_defaults_on_separate_connections() {
+    let raw: toml::Value = toml::from_str(&format!(
+        r#"
+        [model.one]
+        model = "same"
+        context_window = 500000
+        base_url = "https://one.invalid/v1"
+        [model.two]
+        model = "same"
+        context_window = {}
+        base_url = "https://two.invalid/v1"
+        api_backend = "responses"
+    "#,
+        DEFAULT_CONTEXT_WINDOW
+    ))
+    .unwrap();
+    let config = Config::new_from_toml_cfg(&raw).unwrap();
+    let catalog = resolve_model_list(&config, None);
+    assert_eq!(
+        catalog["two"].info.context_window.get(),
+        DEFAULT_CONTEXT_WINDOW
+    );
+    assert_eq!(catalog["one"].info.context_window.get(), 500000);
+}
+
+#[test]
 fn slug_propagation_enterprise_managed_config_key_mismatch() {
     let default_cw = DEFAULT_CONTEXT_WINDOW;
     let raw: toml::Value = toml::from_str(
@@ -7721,4 +7747,27 @@ fn a_status_line_the_parser_could_not_read_in_full_reaches_echo_agent_inspect() 
         1
     );
     assert_eq!(cfg.ui.theme.as_deref(), Some("kanagawa"));
+}
+
+#[test]
+#[serial]
+fn second_resolution_preserves_subagent_sampling_limit() {
+    clear_runtime_env_vars();
+    let raw: toml::Value =
+        toml::from_str("[subagents]\nenabled=true\nmax_concurrent=4\nsampling_limit=1").unwrap();
+    let mut config = Config::new_from_toml_cfg(&raw).unwrap();
+    config.resolve_runtime_fields(&RuntimeResolutionContext {
+        raw_config: &raw,
+        remote_settings: None,
+        is_headless: false,
+        cli_subagents: None,
+        cli_web_search_model: None,
+        cli_session_summary_model: None,
+        memory_enabled_override: None,
+        disable_web_search: false,
+        todo_gate: false,
+        laziness_debug_log: None,
+        storage_mode: None,
+    });
+    assert_eq!(config.subagents_sampling_limit, 1);
 }

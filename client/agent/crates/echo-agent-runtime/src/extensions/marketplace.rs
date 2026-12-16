@@ -1320,7 +1320,12 @@ fn default_skills_repo_keys<'a>(
         .filter_map(|(key, repo)| {
             repo.marketplace
                 .as_ref()
-                .filter(|mp| is_default_skills_plugin_subdir(&mp.plugin_subdir))
+                .filter(|mp| {
+                    is_default_skills_plugin_subdir(&mp.plugin_subdir)
+                        && echo_agent_plugin_marketplace::is_official_source_url(
+                            &mp.source_url_or_path,
+                        )
+                })
                 .map(|_| key)
         })
         .collect()
@@ -1390,36 +1395,48 @@ fn purge_default_skills_installs_impl(
         .map(|k| k.to_string())
         .collect();
 
-    for key in &keys {
-        let path = registry
-            .get_repo(key)
-            .map(|r| r.path.clone())
-            .unwrap_or_else(|| registry.install_dir().join(key));
-        if path.exists()
-            && let Err(e) = std::fs::remove_dir_all(&path)
+    // Never recursively delete paths supplied by a copied registry. Even an
+    // official install can contain local edits, so retain an intact archive.
+    for key in keys {
+        let root = registry.install_dir();
+        let Some(repo) = registry.get_repo(&key) else {
+            return;
+        };
+        let path = repo.path.clone();
+        if std::path::Path::new(&key).file_name() != Some(std::ffi::OsStr::new(&key))
+            || path != root.join(&key)
+            || !std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir())
         {
-            let _ = std::fs::remove_file(&path);
-            if path.exists() {
-                tracing::warn!(
-                    error = %e,
-                    path = %path.display(),
-                    repo_key = %key,
-                    "failed to remove default-skills install dir"
-                );
-            }
-        }
-        registry.remove(key);
-    }
-
-    if !keys.is_empty() {
-        if let Err(e) = registry.save() {
-            tracing::warn!(error = %e, "failed to save registry after default-skills purge");
+            tracing::warn!("skipping default-skills migration: install location mismatch");
             return;
         }
-        tracing::info!(
-            count = keys.len(),
-            "purged legacy default-skills marketplace installs"
-        );
+        let archive =
+            echo_agent_home.join(format!(".default-skills-backup-{}", uuid::Uuid::new_v4()));
+        let archived = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {
+                if let Err(e) = std::fs::rename(&path, &archive) {
+                    tracing::warn!(error=%e,"could not archive legacy default skills");
+                    return;
+                }
+                true
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            _ => {
+                tracing::warn!("skipping default-skills migration: unexpected file type");
+                return;
+            }
+        };
+        registry.remove(&key);
+        if let Err(e) = registry.save() {
+            if archived
+                && !path.try_exists().unwrap_or(true)
+                && let Err(rollback) = std::fs::rename(&archive, &path)
+            {
+                tracing::warn!(error=%rollback, ?archive, "legacy skills retained in backup");
+            }
+            tracing::warn!(error = %e, "failed to save registry after default-skills migration");
+            return;
+        }
     }
 
     if let Err(e) = set_default_skills_installs_purged(&config_path) {
@@ -1934,7 +1951,7 @@ mod default_skills_purge_tests {
                 },
             )]),
             marketplace: plugin_subdir.map(|subdir| MarketplaceProvenance {
-                source_url_or_path: "https://example.com/market.git".into(),
+                source_url_or_path: echo_agent_plugin_marketplace::OFFICIAL_SOURCE_GIT_URL.into(),
                 canonical_source_identity: None,
                 source_display_name: "Test".into(),
                 plugin_subdir: subdir.into(),
@@ -2038,6 +2055,37 @@ mod default_skills_purge_tests {
     }
 
     #[test]
+    fn purge_preserves_copied_and_third_party_installs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let root = home.join("installed-plugins");
+        let outside = home.join("other-profile");
+        let local = root.join("local");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        let mut repo = repo_at(&local, Some("default-skills"));
+        repo.marketplace.as_mut().unwrap().source_url_or_path =
+            "https://example.com/market.git".into();
+        let mut registry = InstallRegistry::empty(root.clone());
+        registry.insert("local".into(), repo);
+        registry.insert(
+            "other-profile".into(),
+            repo_at(&outside, Some("default-skills")),
+        );
+        registry.save().unwrap();
+        purge_default_skills_installs_impl(home, move || Ok(registry));
+        assert!(local.is_dir() && outside.is_dir());
+        assert!(!read_default_skills_installs_purged(
+            &home.join("config.toml")
+        ));
+        assert!(
+            InstallRegistry::load_from(root)
+                .get_repo("other-profile")
+                .is_some()
+        );
+    }
+
+    #[test]
     fn purge_removes_default_skills_retains_others_and_sets_flag() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
@@ -2069,6 +2117,12 @@ mod default_skills_purge_tests {
             !ds_path.exists(),
             "default-skills install dir must be removed"
         );
+        assert!(std::fs::read_dir(home).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".default-skills-backup-")
+                && std::fs::read(e.path().join("marker")).unwrap() == b"ds"
+        }));
         assert!(other_path.exists(), "non-matching install must be retained");
 
         let reloaded = InstallRegistry::load_from(install_dir.clone());

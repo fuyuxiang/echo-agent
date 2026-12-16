@@ -15,7 +15,9 @@ pub(super) struct DesktopDelivery {
     // Writes can finish before a declaration in the same turn. Keep unrelated
     // edits out of the persistent delivery journal.
     #[serde(skip)]
-    recent_writes: std::collections::BTreeSet<PathBuf>,
+    recent_writes: std::collections::BTreeMap<PathBuf, String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    write_hashes: std::collections::BTreeMap<PathBuf, String>,
     #[serde(skip)]
     pub continuing: bool,
     /// Only a successful host-bound operation supplies a digest. A journal
@@ -111,6 +113,16 @@ impl DesktopDelivery {
         }
     }
 
+    pub(super) fn filter_refused_sources(
+        &self,
+        task: &mut echo_agent_tools::implementations::read_file::document::DocumentTask,
+    ) {
+        task.required_sources
+            .retain(|path| !self.blocks_read(Path::new(path)));
+        task.documents
+            .retain(|path, _| !self.blocks_read(Path::new(path)));
+    }
+
     pub(super) fn blocks_read(&self, path: &Path) -> bool {
         self.declined.as_deref() == Some("read_file")
             || self
@@ -174,8 +186,11 @@ impl DesktopDelivery {
         self.plan_only = false;
         self.written_by
             .retain(|p, _| paths.contains(p) || self.receipts.contains_key(p));
+        self.write_hashes
+            .retain(|p, _| self.written_by.contains_key(p));
         for p in &paths {
-            if self.recent_writes.contains(p) {
+            if let Some(hash) = self.recent_writes.get(p) {
+                self.write_hashes.insert(p.clone(), hash.clone());
                 self.written_by.insert(p.clone(), self.prompt_id.clone());
             }
         }
@@ -197,11 +212,21 @@ impl DesktopDelivery {
         Ok(())
     }
 
-    pub(super) fn record_write(&mut self, path: &Path) {
-        if path.starts_with(&self.workspace) {
-            self.recent_writes.insert(path.to_owned());
+    pub(super) fn workspace_root(&self) -> &Path {
+        &self.workspace
+    }
+
+    pub(super) fn record_write(&mut self, path: &Path, digest: Option<String>) {
+        if !path.starts_with(&self.workspace) {
+            return;
         }
+        self.recent_writes.remove(path);
+        self.write_hashes.remove(path);
+        self.written_by.remove(path);
+        let Some(digest) = digest else { return };
+        self.recent_writes.insert(path.to_owned(), digest.clone());
         if self.receipts.contains_key(path) || self.expected_outputs.iter().any(|p| p == path) {
+            self.write_hashes.insert(path.to_owned(), digest);
             self.written_by
                 .insert(path.to_path_buf(), self.prompt_id.clone());
         }
@@ -219,7 +244,8 @@ impl DesktopDelivery {
             .filter(|(path, id)| **id == self.prompt_id && !self.blocks_read(path))
             .map(|(path, _)| path.clone())
             .collect::<Vec<_>>();
-        let mut verified = observation.publish_written(folder, &self.prompt_id, &current)?;
+        let mut verified =
+            observation.publish_bound(folder, &self.prompt_id, &current, &self.write_hashes)?;
         if self.continuing && !self.written_by.is_empty() {
             for row in desktop_outputs::list(folder, &self.workspace)? {
                 if !row.removed
@@ -227,6 +253,9 @@ impl DesktopDelivery {
                     && self.written_by.get(&row.path) == Some(&row.prompt_id)
                     && self.expected_outputs.contains(&row.path)
                     && !self.blocks_read(&row.path)
+                    && self.write_hashes.get(&row.path).is_some_and(|digest| {
+                        desktop_outputs::matches_write(&self.workspace, &row.path, digest)
+                    })
                     && desktop_outputs::readable(&row.path)
                 {
                     verified.push(row.path);
@@ -236,7 +265,28 @@ impl DesktopDelivery {
         Ok(verified)
     }
 
-    pub(super) fn unverified(&self, verified: &[PathBuf]) -> Vec<String> {
+    pub(super) fn publish_review(
+        &self,
+        folder: &Path,
+        session: &str,
+        verified: &[PathBuf],
+    ) -> std::io::Result<()> {
+        let candidates = self
+            .unverified_paths(verified)
+            .into_iter()
+            .filter(|path| !self.blocks(&Refusal::Write(vec![path.to_path_buf()])))
+            .cloned()
+            .collect::<Vec<_>>();
+        echo_agent_tools::desktop_outputs::publish_review(
+            folder,
+            &self.workspace,
+            session,
+            &self.prompt_id,
+            &candidates,
+        )
+    }
+
+    fn unverified_paths(&self, verified: &[PathBuf]) -> Vec<&PathBuf> {
         if self.plan_only
             && !self
                 .expected_outputs
@@ -248,6 +298,12 @@ impl DesktopDelivery {
         self.expected_outputs
             .iter()
             .filter(|p| !self.receipts.contains_key(*p) && !verified.contains(p))
+            .collect()
+    }
+
+    pub(super) fn unverified(&self, verified: &[PathBuf]) -> Vec<String> {
+        self.unverified_paths(verified)
+            .into_iter()
             .map(|p| {
                 p.strip_prefix(&self.workspace)
                     .unwrap_or(p)
@@ -271,7 +327,7 @@ impl DesktopDelivery {
         }
         self.receipts
             .insert(path.into(), digest.to_ascii_lowercase());
-        self.record_write(path);
+        self.record_write(path, Some(digest.to_ascii_lowercase()));
         Ok(())
     }
 
@@ -498,6 +554,77 @@ mod tests {
         assert!(!restored.begin_goal(root, "d", "other".into()).has_refusal());
     }
 
+    fn hash(data: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(data))
+    }
+
+    #[test]
+    fn phase5_task_folder_refused_external_changes_stay_missing_after_resume() {
+        use echo_agent_tools::desktop_outputs::{list, Observation};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let root = folder.join("Tasks/018e927e-5953-7817-8b19-9b41c9b51dc4");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let allowed = root.join("mine.txt");
+        let refused = root.join("external.txt");
+        let mut d = DesktopDelivery::default().begin_turn(&root, "a", None);
+        d.declare_outputs(&["mine.txt".into(), "external.txt".into()])
+            .unwrap();
+        let before = Observation::begin(&root, &[]).unwrap();
+        d.refuse(Refusal::Read(refused.clone()));
+        std::fs::write(&refused, "ambient").unwrap();
+        std::fs::write(&allowed, "first").unwrap();
+        d.record_write(&allowed, Some(hash(b"first")));
+        let verified = d.publish_outputs(before, folder).unwrap();
+        assert_eq!(verified, vec![allowed.clone()]);
+        assert_eq!(d.unverified(&verified), ["external.txt"]);
+        d.save(folder).unwrap();
+
+        let resumed = DesktopDelivery::load(folder)
+            .unwrap()
+            .begin_turn(&root, "b", Some("a"));
+        assert!(resumed.blocks_read(&refused));
+        let before = Observation::begin(&root, &[]).unwrap();
+        std::fs::write(&refused, "other").unwrap();
+        std::fs::write(&allowed, "other").unwrap();
+        let verified = resumed.publish_outputs(before, folder).unwrap();
+        assert!(verified.is_empty());
+        assert_eq!(resumed.unverified(&verified), ["mine.txt", "external.txt"]);
+        let rows = list(folder, &root).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, allowed);
+        assert_eq!(rows[0].prompt_id, "a");
+    }
+
+    #[test]
+    fn output_replaced_after_write_is_not_verified_even_at_same_size_and_mtime() {
+        use echo_agent_tools::desktop_outputs::Observation;
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let path = root.join("summary.txt");
+        let mut d = DesktopDelivery::default().begin_turn(&root, "a", None);
+        let observation = Observation::begin(&root, &[]).unwrap();
+        std::fs::write(&path, "first").unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        d.record_write(&path, Some(hash(b"first")));
+        d.declare_outputs(&["summary.txt".into()]).unwrap();
+        std::fs::write(&path, "other").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert!(d.publish_outputs(observation, &root).unwrap().is_empty());
+        assert_eq!(d.unverified(&[]), ["summary.txt"]);
+        assert!(echo_agent_tools::desktop_outputs::list(&root, &root)
+            .unwrap()
+            .iter()
+            .all(|r| r.removed));
+    }
+
     #[test]
     fn only_unchanged_outputs_from_this_task_survive_a_pause() {
         use echo_agent_tools::desktop_outputs::Observation;
@@ -510,7 +637,7 @@ mod tests {
         let observe = || Observation::begin(&root, &[]).unwrap();
         let before = observe();
         std::fs::write(&path, "hello").unwrap();
-        d.record_write(&path);
+        d.record_write(&path, Some(hash(b"hello")));
         assert_eq!(
             d.publish_outputs(before, &root).unwrap(),
             vec![path.clone()]
@@ -547,7 +674,7 @@ mod tests {
         let mut task = DesktopDelivery::default().begin_turn(root, "first", None);
         let pending = serde_json::json!({"todos":[{"id":"a","status":"pending"}], "expectedOutputs":["a.txt", "b.txt"]});
         task.update_plan(&pending, false).unwrap();
-        task.record_write(&root.join("unrelated.txt"));
+        task.record_write(&root.join("unrelated.txt"), Some(hash(b"content")));
         assert!(!serde_json::to_string(&task)
             .unwrap()
             .contains("unrelated.txt"));
@@ -563,7 +690,7 @@ mod tests {
         started.update_plan(&pending, true).unwrap();
         assert_eq!(started.unverified(&[]), ["a.txt", "b.txt"]);
         task.declare_outputs(&[]).unwrap();
-        task.record_write(&root.join("a.txt"));
+        task.record_write(&root.join("a.txt"), Some(hash(b"content")));
         task.update_plan(&pending, false).unwrap();
         assert_eq!(task.unverified(&[root.join("a.txt")]), ["b.txt"]);
     }
@@ -616,6 +743,22 @@ mod tests {
         d.refuse(Refusal::Read(root.join("nested")));
         assert!(d.blocks_read(&root.join("nested/secret.txt")));
         assert!(!d.blocks_read(&root.join("other.txt")));
+        let mut task =
+            echo_agent_tools::implementations::read_file::document::DocumentTask::default();
+        let secret = root
+            .join("nested/secret.txt")
+            .to_string_lossy()
+            .into_owned();
+        let allowed = root.join("other.txt").to_string_lossy().into_owned();
+        task.required_sources
+            .extend([secret.clone(), allowed.clone()]);
+        task.documents.insert(secret.clone(), Default::default());
+        d.filter_refused_sources(&mut task);
+        assert!(!task.documents.contains_key(&secret));
+        assert_eq!(
+            task.required_sources.into_iter().collect::<Vec<_>>(),
+            [allowed]
+        );
         assert!(!d.blocks(&Refusal::Local("office_calculate".into())));
         assert!(!d.blocks(&Refusal::Web));
         d.refuse(Refusal::Reads(vec![

@@ -66,14 +66,17 @@ impl CompactionMode {
                  (like exact code snippets, error messages, or content you \
                  generated), read the full transcript at: {loc}"
             ),
-            // Wording mirrors the segment-store continuation note.
-            Self::Segments(_) => format!(
-                "\n\nFull verbatim rollouts of previous segments are available \
-                 at {loc}/segment_*.md.  See {loc}/{INDEX_FILE} for a table of \
-                 contents.  Use read_file or grep to recover specific details \
-                 (exact code, file paths, tool outputs) if this summary is \
-                 insufficient.  Do NOT modify these files."
-            ),
+            Self::Segments(detail) => {
+                let scope = match detail {
+                    CompactionDetail::None => "summaries only, without a message transcript",
+                    _ => "summaries and selected details, which may be truncated",
+                };
+                format!(
+                    "\n\nIf available, {loc}/{INDEX_FILE} lists {loc}/segment_*.md \
+                    ({scope}). Files may be incomplete or missing. Verify tool outcomes against \
+                    current evidence before acting. Do NOT modify these files."
+                )
+            }
         })
     }
 }
@@ -120,6 +123,25 @@ mod tests {
             Some(CompactionDetail::Balanced)
         );
         assert_eq!(CompactionMode::Transcript.segment_detail(), None);
+    }
+
+    #[test]
+    fn segment_hints_do_not_promise_verbatim_recovery() {
+        for detail in [
+            CompactionDetail::None,
+            CompactionDetail::Verbose,
+            CompactionDetail::Minimal,
+        ] {
+            let hint = CompactionMode::Segments(detail)
+                .transcript_hint(Some("/tmp"))
+                .unwrap();
+            assert!(!hint.contains("verbatim"));
+            assert!(hint.contains("incomplete or missing"));
+            assert_eq!(
+                hint.contains("summaries only"),
+                detail == CompactionDetail::None
+            );
+        }
     }
 
     /// Contract: no hint for `Summary`, and never point the model at nothing.

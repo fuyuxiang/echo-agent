@@ -1407,22 +1407,21 @@ mod tests {
         );
     }
 
-    /// The scaffold-marker branch is scoped to evergreen sources: a short
-    /// non-evergreen chunk that merely quotes a marker phrase must be kept,
-    /// while the same text on an evergreen source is filtered.
     #[test]
     fn test_is_content_free_marker_branch_scoped_to_evergreen() {
-        // A short session note that happens to quote a scaffold marker phrase.
         let quotes_marker =
             "Reminder: the template says \"Add any cross-project preferences here\".";
-        assert!(
-            !is_content_free(quotes_marker, "session"),
-            "non-evergreen chunk quoting a marker phrase must NOT be filtered"
-        );
-        assert!(
-            is_content_free(quotes_marker, "global"),
-            "the same short text on an evergreen source is treated as scaffold"
-        );
+        for source in ["session", "global", "workspace"] {
+            assert!(!is_content_free(quotes_marker, source));
+        }
+        // The actual unchanged scaffold is filtered only for evergreen sources.
+        let scaffold = crate::storage::GLOBAL_TEMPLATE;
+        assert!(is_content_free(scaffold, "global"));
+        assert!(!is_content_free(scaffold, "session"));
+        assert!(!is_content_free(
+            &format!("{scaffold}\n{quotes_marker}"),
+            "global"
+        ));
     }
 
     /// Blockquotes are real user content and must NOT be filtered (the user's

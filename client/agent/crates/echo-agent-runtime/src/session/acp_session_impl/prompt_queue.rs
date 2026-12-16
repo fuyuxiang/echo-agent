@@ -1,6 +1,12 @@
 use super::*;
 use echo_agent_lifecycle::ShutdownPolicy;
 
+pub(super) enum NamedCancel {
+    StopTurn,
+    RemovedQueued,
+    Stale,
+}
+
 /// Running-turn display fields for `echo.agent/queue/changed` (clients paint turn-start UI).
 pub(super) struct RunningPromptDisplay {
     pub id: String,
@@ -535,6 +541,57 @@ impl SessionActor {
         state.running_prompt_id() == Some(prompt_id)
     }
 
+    /// The command loop owns promotion and completion. Resolve both names
+    /// against the same queue snapshot before touching any running resources.
+    pub(super) async fn resolve_named_cancel(
+        &self,
+        expected: &str,
+        options: &crate::session::CancelOptions,
+    ) -> NamedCancel {
+        let mut state = self.state.lock().await;
+        let running = state.running_prompt_id();
+        tracing::debug!(session_id = %self.session_info.id, prompt_id = %expected,
+            running_prompt_id = ?running, withdraw = options.withdraw_queued, "actor cancellation target");
+        if running == Some(expected) {
+            return NamedCancel::StopTurn;
+        }
+        if !options.withdraw_queued {
+            return if running.is_none()
+                && state
+                    .pending_inputs
+                    .front()
+                    .is_some_and(|i| i.prompt_id == expected)
+            {
+                NamedCancel::StopTurn
+            } else {
+                NamedCancel::Stale
+            };
+        }
+        let paired = running.is_some() && running == options.previous_prompt_id.as_deref();
+        if let Some(pos) = state
+            .pending_inputs
+            .iter()
+            .position(|item| item.prompt_id == expected && item.is_queue_editable())
+        {
+            let item = state
+                .pending_inputs
+                .remove(pos)
+                .expect("matched under state lock");
+            state.edit_holds.remove(expected);
+            Self::respond_removed_prompt(item.respond_to);
+            self.broadcast_queue_changed(&state);
+            return if paired {
+                NamedCancel::StopTurn
+            } else {
+                NamedCancel::RemovedQueued
+            };
+        }
+        if paired && self.turn_report.absorbed(expected) {
+            return NamedCancel::StopTurn;
+        }
+        NamedCancel::Stale
+    }
+
     /// The running front's user message is not committed yet; a send-now
     /// cancel would invisibly destroy it before the model sees it (Esc/Ctrl+C
     /// still cancels such turns).
@@ -593,7 +650,9 @@ impl SessionActor {
             .find(|item| !item.input_origin.is_synthetic())
             .is_some_and(|next| {
                 state.edit_holds.get(&next.prompt_id).is_none_or(|leases| {
-                    leases.values().all(|since| since.elapsed() >= super::EDIT_HOLD_TTL)
+                    leases
+                        .values()
+                        .all(|since| since.elapsed() >= super::EDIT_HOLD_TTL)
                 })
             })
     }
@@ -660,6 +719,7 @@ impl SessionActor {
             text: text.clone(),
             attachments,
         });
+        self.turn_report.record_absorbed(prompt_id.clone());
         self.broadcast_interjection(&text, Some(&prompt_id));
         self.events
             .emit(crate::session::events::Event::Interjected {
@@ -667,7 +727,7 @@ impl SessionActor {
                 image_count,
                 redirect_kind: crate::session::events::RedirectKind::Interjection,
             });
-        Self::respond_removed_prompt(respond_to);
+        Self::respond_unstarted_prompt(respond_to, PromptCompletionKind::AbsorbedFromQueue);
         tracing::info!(
             ?source,
             prompt_id = %prompt_id,
@@ -746,11 +806,18 @@ impl SessionActor {
     /// dropped sender would look like the running turn failing; the `Ok` lets the client discard it.
     /// It never ran, so token count is `0` and there is no `tool_overrides` echo.
     pub(super) fn respond_removed_prompt(respond_to: oneshot::Sender<PromptTurnResult>) {
+        Self::respond_unstarted_prompt(respond_to, PromptCompletionKind::RemovedFromQueue);
+    }
+
+    fn respond_unstarted_prompt(
+        respond_to: oneshot::Sender<PromptTurnResult>,
+        completion_kind: PromptCompletionKind,
+    ) {
         let _ = respond_to.send(Ok(PromptTurnOk {
             stop_reason: acp::StopReason::Cancelled,
             total_tokens: 0,
             turn_snapshot: None,
-            completion_kind: PromptCompletionKind::RemovedFromQueue,
+            completion_kind,
             structured_output: None,
             usage: None,
             last_model_usage: None,
@@ -1055,7 +1122,11 @@ impl SessionActor {
     pub(crate) async fn handle_hold_edit(&self, id: String, lease_id: Option<uuid::Uuid>) {
         let mut state = self.state.lock().await;
         if Self::has_editable_row(&state, &id) {
-            state.edit_holds.entry(id).or_default().insert(lease_id, tokio::time::Instant::now());
+            state
+                .edit_holds
+                .entry(id)
+                .or_default()
+                .insert(lease_id, tokio::time::Instant::now());
         }
     }
 
@@ -1105,36 +1176,40 @@ impl SessionActor {
     /// Merge consecutive plain prompts into `pending[0]` via
     /// [`echo_agent_prompt_queue::combine_prefix_len`]. `skip_ids` holds rows under
     /// composer edit. Merged-away items complete as
-    /// [`PromptCompletionKind::RemovedFromQueue`].
+    /// [`PromptCompletionKind::AbsorbedFromQueue`].
     pub(super) fn combine_front_pending_inputs(
         pending: &mut std::collections::VecDeque<InputItem>,
         skip_ids: &[&str],
-    ) {
+    ) -> Vec<String> {
         use echo_agent_prompt_queue::{CombineGate, combine_prefix_len};
 
         if pending.len() < 2 {
-            return;
+            return Vec::new();
         }
         let gates: Vec<CombineGate<'_>> = pending.iter().map(Self::combine_gate).collect();
         let n = combine_prefix_len(gates, skip_ids);
         if n < 2 {
-            return;
+            return Vec::new();
         }
+        let mut absorbed = Vec::with_capacity(n - 1);
         for _ in 1..n {
             let Some(next) = pending.remove(1) else {
                 break;
             };
             // The follower's text is folded into the front's turn below, so it
-            // still runs — but its own queue row is gone, so it resolves as
-            // RemovedFromQueue (the same completion a client sees for an
-            // explicit dequeue). The multi-client UI repaints its bubble from
+            // still runs. The multi-client UI repaints its bubble from
             // the promote broadcast's `running_combined_texts`.
-            Self::respond_removed_prompt(next.respond_to);
+            absorbed.push(next.prompt_id);
+            Self::respond_unstarted_prompt(
+                next.respond_to,
+                PromptCompletionKind::AbsorbedFromQueue,
+            );
             let extra = Self::joined_text_blocks(&next.prompt_blocks);
             if let Some(front) = pending.front_mut() {
                 Self::append_text_to_prompt(front, &extra);
             }
         }
+        absorbed
     }
 
     fn combine_gate(item: &InputItem) -> echo_agent_prompt_queue::CombineGate<'_> {

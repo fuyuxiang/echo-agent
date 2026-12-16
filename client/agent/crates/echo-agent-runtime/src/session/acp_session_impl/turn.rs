@@ -309,7 +309,57 @@ fn validate_repaired_provider_tool_calls(
     Ok(())
 }
 
+// Keep tool processing failures distinct until the completion-recovery boundary.
+// The original ACP error still owns the normal turn failure and cleanup path.
+#[derive(Debug, thiserror::Error)]
+enum ConversationTurnError {
+    #[error(transparent)]
+    Ordinary(#[from] acp::Error),
+    #[error(transparent)]
+    ToolExecution(acp::Error),
+}
+
+impl ConversationTurnError {
+    fn into_acp(self) -> acp::Error {
+        match self {
+            Self::Ordinary(error) | Self::ToolExecution(error) => error,
+        }
+    }
+}
+
 impl SessionActor {
+    async fn confirm_automation_checkpoint(&self, call_id: &str, prior_len: usize) -> bool {
+        if self.is_chat_kind || call_id.is_empty() {
+            return false;
+        }
+        let confirm = async {
+            // A query on the actor's FIFO also drains prior tool result writes.
+            let history = self.chat_state_handle.get_conversation().await;
+            if !has_checkpoint_result(&history, call_id, prior_len) {
+                return false;
+            }
+            if crate::session::replay_events::flush_replay_actor(&self.event_tx)
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            let (respond_to, ack) = oneshot::channel();
+            self.notifications
+                .persistence_tx
+                .send(PersistenceMsg::FlushAndSyncAndAck { respond_to })
+                .is_ok()
+                && matches!(ack.await, Ok(Ok(())))
+        };
+        let confirmed = tokio::time::timeout(std::time::Duration::from_secs(10), confirm)
+            .await
+            .unwrap_or(false);
+        if !confirmed {
+            tracing::warn!(%call_id, "skipped unconfirmed automation checkpoint");
+        }
+        confirmed
+    }
+
     /// Repair malformed but recoverable client-side tool calls returned by
     /// third-party OpenAI-compatible endpoints.  Parsing through the actual
     /// registered tools is safer than guessing from names or prompt text.
@@ -1043,9 +1093,17 @@ impl SessionActor {
                                 goal_attachments.clone(),
                             )
                             .await;
-                        std::iter::once(text_block(reminder))
-                            .chain(goal_images)
-                            .collect()
+                        match reminder {
+                            Ok(reminder) => std::iter::once(text_block(reminder))
+                                .chain(goal_images)
+                                .collect(),
+                            Err(message) => {
+                                self.persist_host_turn_user_echo(&original_prompt_text, prompt_id);
+                                self.mark_front_message_committed().await;
+                                self.send_host_turn_slash_command_output(&message).await;
+                                return ok_end_turn(0, None);
+                            }
+                        }
                     }
                     BuiltinAction::GoalResume => {
                         echo_agent_telemetry::session_ctx::log_event(slash_used);
@@ -1852,8 +1910,16 @@ impl SessionActor {
             if let Some(observation) = output_observation {
                 let folder = crate::session::persistence::session_dir(&self.session_info);
                 let task = delivery.clone();
+                let session = self.session_id_string();
+                let completed = matches!(&result, Ok(TurnOutcome::Completed { refusal: None, .. }));
                 match tokio::task::spawn_blocking(move || {
-                    task.publish_outputs(observation, &folder)
+                    let paths = task.publish_outputs(observation, &folder)?;
+                    if completed {
+                        if let Err(error) = task.publish_review(&folder, &session, &paths) {
+                            tracing::warn!(%error, "Could not save output review");
+                        }
+                    }
+                    Ok::<_, std::io::Error>(paths)
                 })
                 .await
                 {
@@ -1874,9 +1940,9 @@ impl SessionActor {
                         "以下计划交付的文件尚未核实，请以实际文件为准：{}",
                         missing.join("、")
                     );
-                    if structured_output.is_some() {
-                        *structured_output = Some(Err(warning));
-                    } else {
+                    // File provenance is independent of JSON/schema validation.
+                    // Surface the warning without replacing a structured result.
+                    if structured_output.is_none() {
                         let text = format!("\n\n{warning}");
                         self.record_assistant_response(
                             ConversationItem::assistant(text.clone()),
@@ -2541,7 +2607,7 @@ impl SessionActor {
         exact_memory_query: Option<&'turn ExactMemoryQuery>,
         run: &'turn mut IdenticalToolCallRun,
     ) -> std::pin::Pin<
-        Box<impl std::future::Future<Output = Result<TurnOutcome, acp::Error>> + 'turn>,
+        Box<impl std::future::Future<Output = Result<TurnOutcome, ConversationTurnError>> + 'turn>,
     > {
         Box::pin(self.process_conversation_turn(
             automation_mode,
@@ -2615,7 +2681,8 @@ impl SessionActor {
                     exact_memory_query,
                     run,
                 )
-                .await;
+                .await
+                .map_err(ConversationTurnError::into_acp);
         }
         let agent_ref = self.agent.borrow();
         let completion_req = match agent_ref.completion_requirement() {
@@ -2631,7 +2698,8 @@ impl SessionActor {
                         None,
                         run,
                     )
-                    .await;
+                    .await
+                    .map_err(ConversationTurnError::into_acp);
             }
         };
         let recovery = match &completion_req.recovery {
@@ -2647,7 +2715,8 @@ impl SessionActor {
                         None,
                         run,
                     )
-                    .await;
+                    .await
+                    .map_err(ConversationTurnError::into_acp);
             }
         };
         let required_tool = completion_req.tool.clone();
@@ -2673,7 +2742,7 @@ impl SessionActor {
                     ..
                 })
         ) {
-            return result;
+            return result.map_err(ConversationTurnError::into_acp);
         }
         if let Ok(TurnOutcome::Completed {
             ref tools_called, ..
@@ -2685,15 +2754,18 @@ impl SessionActor {
                 required_tool,
                 self.session_info.id.0,
             );
-            return result;
+            return result.map_err(ConversationTurnError::into_acp);
         }
         let mut attempt = 0u32;
         loop {
-            attempt += 1;
             let error_desc = match &result {
                 Ok(_) => "Agent finished without completing required task".into(),
-                Err(e) => format!("{e:?}"),
+                Err(ConversationTurnError::Ordinary(error)) => format!("{error:?}"),
+                Err(ConversationTurnError::ToolExecution(_)) => {
+                    return result.map_err(ConversationTurnError::into_acp);
+                }
             };
+            attempt += 1;
             if attempt > recovery.max_retries {
                 tracing::error!(
                     "Auto-recovery exhausted after {attempt} attempts for session {}: {error_desc}",
@@ -2704,7 +2776,7 @@ impl SessionActor {
                     error: error_desc,
                 })
                 .await;
-                return result;
+                return result.map_err(ConversationTurnError::into_acp);
             }
             let delay_ms = std::cmp::min(
                 recovery.base_delay_ms * 2u64.pow(attempt.saturating_sub(1)),
@@ -2749,7 +2821,7 @@ impl SessionActor {
                         ..
                     })
             ) {
-                return result;
+                return result.map_err(ConversationTurnError::into_acp);
             }
             if let Ok(TurnOutcome::Completed {
                 ref tools_called, ..
@@ -2763,7 +2835,7 @@ impl SessionActor {
                     required_tool,
                     self.session_info.id.0,
                 );
-                return result;
+                return result.map_err(ConversationTurnError::into_acp);
             }
         }
     }
@@ -3099,7 +3171,7 @@ impl SessionActor {
         json_schema: Option<serde_json::Value>,
         mut exact_memory_query: Option<&ExactMemoryQuery>,
         identical_tool_calls: &mut IdenticalToolCallRun,
-    ) -> Result<TurnOutcome, acp::Error> {
+    ) -> Result<TurnOutcome, ConversationTurnError> {
         let conv_turn_start = std::time::Instant::now();
         let conv_turn_clock = DualClock::now();
         let mut exact_lookup = if let Some(query) = exact_memory_query {
@@ -3223,7 +3295,7 @@ impl SessionActor {
         let mut tool_turn_count: usize = 1;
         let recovery_file = crate::session::persistence::session_dir(&self.session_info)
             .join("desktop-automation-checkpoint");
-        let mut checkpoint_eligible = false;
+        let mut checkpoint_call: Option<(String, usize)> = None;
         let mut checkpoint_written = false;
         let mut loop_index: u32 = 0;
         let mut todo_gate_fires: u32 = 0;
@@ -3382,7 +3454,7 @@ impl SessionActor {
             {
                 tracing::error!(error = %e, "Pre-sampling auto-compaction failed");
                 if Self::is_auth_compact_error(&e) {
-                    return Err(self.surface_compact_auth_failure(e).await);
+                    return Err(self.surface_compact_auth_failure(e).await.into());
                 }
             }
             let memory_reminder =
@@ -3562,13 +3634,13 @@ impl SessionActor {
                 })),
             );
             if automation_mode == AutomationTurnMode::Checkpoint
-                && checkpoint_eligible
+                && let Some((ref call_id, prior_len)) = checkpoint_call
                 && !checkpoint_written
                 && request.hosted_tools.is_empty()
             {
                 // The tool result must be present in model history before a
                 // replacement Runtime may use it. A failed flush is not a receipt.
-                if self.flush_to_disk().await.is_ok() {
+                if self.confirm_automation_checkpoint(call_id, prior_len).await {
                     match write_automation_checkpoint(&recovery_file, req_id.as_bytes()) {
                         Ok(()) => checkpoint_written = true,
                         Err(error) => {
@@ -3595,11 +3667,12 @@ impl SessionActor {
                 Ok(SamplerTurnOutcome::Response(r, latency)) => (r, latency),
                 Err(error) => {
                     self.tool_context.fail_task_output_usage_closed();
-                    return Err(error);
+                    return Err(error.into());
                 }
                 Ok(SamplerTurnOutcome::CompactAndResubmit) if active_lookup.is_some() => {
                     return Err(acp::Error::internal_error()
-                        .data("当前模型无法处理这次记忆摘录，请更换模型或在记忆管理中查看原文"));
+                        .data("当前模型无法处理这次记忆摘录，请更换模型或在记忆管理中查看原文")
+                        .into());
                 }
                 Ok(SamplerTurnOutcome::CompactAndResubmit) => {
                     auth_retry_schedule.reset_on_success();
@@ -3728,7 +3801,7 @@ impl SessionActor {
                                     "suspended_secs": suspended.as_secs(),
                                 })),
                             );
-                            return Err(self.fail_turn_auth_budget_exhausted(msg).await);
+                            return Err(self.fail_turn_auth_budget_exhausted(msg).await.into());
                         }
                     }
                 }
@@ -3858,7 +3931,7 @@ impl SessionActor {
                     tool_call_count = response.tool_calls().len(),
                     "model provider returned an unrecoverable tool call without a function name"
                 );
-                return Err(error);
+                return Err(error.into());
             }
             if (automation_mode.text_only() && !response.tool_calls().is_empty())
                 || (repairing_json
@@ -3867,11 +3940,13 @@ impl SessionActor {
                         .iter()
                         .any(|tc| !structured_output_tool || tc.name != STRUCTURED_OUTPUT_TOOL))
             {
-                return Err(acp::Error::internal_error().data(if repairing_json {
-                    "调整 JSON 格式时不允许再次调用工具，已有结果已保留。"
-                } else {
-                    "本次汇总仅允许使用现有记录"
-                }));
+                return Err(acp::Error::internal_error()
+                    .data(if repairing_json {
+                        "调整 JSON 格式时不允许再次调用工具，已有结果已保留。"
+                    } else {
+                        "本次汇总仅允许使用现有记录"
+                    })
+                    .into());
             }
             if checkpoint_written {
                 // Invalidate before any new tool or local hook can run.
@@ -3879,7 +3954,7 @@ impl SessionActor {
                     .map_err(|_| acp::Error::internal_error().data("无法关闭旧的恢复检查点"))?;
                 checkpoint_written = false;
             }
-            checkpoint_eligible = false;
+            checkpoint_call = None;
             let mut tool_calls = response.tool_calls().to_vec();
             let over_cap = self.media_gen_over_cap(&tool_calls);
             if echo_agent_tools::media_gen_limits::should_resample_egregious(
@@ -4153,6 +4228,14 @@ impl SessionActor {
             let foreground_shell = automation_mode == AutomationTurnMode::Checkpoint
                 && matches!(step_tool_kinds.as_slice(), [Some(ToolKind::Execute)])
                 && matches!(tool_calls.as_slice(), [tool] if foreground_shell_arguments(&tool.arguments));
+            let checkpoint_candidate = if foreground_shell {
+                Some((
+                    tool_calls[0].id.to_string(),
+                    self.chat_state_handle.get_conversation_len().await,
+                ))
+            } else {
+                None
+            };
             let tool_call_responses: Vec<ToolCallResponse> = tool_calls
                 .into_iter()
                 .map(|tc| ToolCallResponse {
@@ -4178,13 +4261,15 @@ impl SessionActor {
             let execute_tool_calls_result = self
                 .execute_tool_calls_observed(&mut observations, tool_call_responses)
                 .await;
+            let shell_executed = observations.0.len() == 1;
             identical_tool_calls.observe(
                 &observations.signature(requested_count, fallback_signature),
                 &step_tool_name,
                 step_problematic,
                 is_true_noop,
             );
-            checkpoint_eligible = foreground_shell
+            if shell_executed
+                && foreground_shell
                 && matches!(&execute_tool_calls_result, Ok(ToolLoop::Continue))
                 && !tool_bridge
                     .list_background_tasks()
@@ -4194,7 +4279,10 @@ impl SessionActor {
                 && self
                     .outstanding_reply_for_prompt(req_id)
                     .await
-                    .is_none_or(|reply| reply.live_ids.is_empty());
+                    .is_none_or(|reply| reply.live_ids.is_empty())
+            {
+                checkpoint_call = checkpoint_candidate;
+            }
             match execute_tool_calls_result {
                 Ok(ToolLoop::PermissionReject { tool_name, reason }) => {
                     return Ok(TurnOutcome::Cancelled {
@@ -4221,7 +4309,13 @@ impl SessionActor {
                         .await;
                     continue;
                 }
-                _ => {}
+                Ok(ToolLoop::Continue | ToolLoop::NonExistingTool | ToolLoop::ToolParsingError) => {
+                }
+                Err(error) => {
+                    self.chat_state_handle
+                        .repair_dangling_after_harness_halt("tool_execution");
+                    return Err(ConversationTurnError::ToolExecution(error));
+                }
             }
             let next_turn = tool_turn_count + 1;
             if let Some(limit) = self.max_turns
@@ -4242,7 +4336,7 @@ impl SessionActor {
                 if let Err(e) = self.run_compact_only(trigger_info, false).await {
                     tracing::error!(error = %e, "Preflight overflow compaction failed");
                     if Self::is_auth_compact_error(&e) {
-                        return Err(self.surface_compact_auth_failure(e).await);
+                        return Err(self.surface_compact_auth_failure(e).await.into());
                     }
                 }
                 continue;
@@ -4269,6 +4363,32 @@ impl<'a> AutomationTurnMode<'a> {
             _ => None,
         }
     }
+}
+
+fn has_checkpoint_result(items: &[ConversationItem], call_id: &str, prior_len: usize) -> bool {
+    items.windows(2).enumerate().any(|(index, pair)| {
+        index + 1 >= prior_len
+            && matches!(&pair[0], ConversationItem::Assistant(a)
+                if matches!(a.tool_calls.as_slice(), [call] if call.id.as_ref() == call_id))
+            && matches!(&pair[1], ConversationItem::ToolResult(r)
+                if r.tool_call_id == call_id && !r.content.trim().is_empty())
+    })
+}
+
+#[test]
+fn checkpoint_requires_a_fresh_paired_shell_result() {
+    let pair = [
+        ConversationItem::assistant_tool_calls(vec![crate::sampling::ToolCall {
+            id: "shell".into(),
+            name: "bash".to_owned(),
+            arguments: "{}".into(),
+        }]),
+        ConversationItem::tool_result("shell", "output"),
+    ];
+    assert!(has_checkpoint_result(&pair, "shell", 1));
+    assert!(!has_checkpoint_result(&pair, "shell", 2));
+    assert!(!has_checkpoint_result(&pair[1..], "shell", 0));
+    assert!(!has_checkpoint_result(&pair, "other", 1));
 }
 
 fn foreground_shell_arguments(arguments: &str) -> bool {

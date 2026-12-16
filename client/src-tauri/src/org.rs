@@ -654,6 +654,21 @@ pub async fn org_local_kb_sources_set(
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) async fn phase5_knowledge_lease(expires: u64) {
+    let state = shared_state();
+    let mut session = state.inner.session.lock().await;
+    session.profile = Some(OrgProfile {
+        server_url: "https://mock.invalid".into(),
+        username: "fixture".into(),
+        user_id: "fixture".into(),
+        device_id: "fixture".into(),
+        profile_keychain: false,
+    });
+    session.refresh_token = Some("mock".into());
+    session.bootstrap = Some(json!({"policy":{"expiresAt":expires,"allowLocalKnowledge":true}}));
+}
+
 pub(crate) async fn local_knowledge_allowed() -> bool {
     let state = shared_state();
     let session = state.inner.session.lock().await;
@@ -1861,6 +1876,15 @@ async fn sync_organization_model_config_for_context(
     result
 }
 
+async fn publish_knowledge_capability(inner: &OrgInner, generation: u64, enabled: bool) -> bool {
+    let _session = inner.session.lock().await;
+    if inner.account_generation.load(Ordering::SeqCst) != generation {
+        return false;
+    }
+    crate::org_mcp::set_capability_enabled(enabled);
+    true
+}
+
 pub(crate) async fn mcp_json(
     method: Method,
     path: &str,
@@ -1874,7 +1898,7 @@ pub(crate) async fn mcp_json(
         .as_ref()
         .is_err_and(|error| is_organization_capability_failure(error))
     {
-        crate::org_mcp::set_capability_enabled(false);
+        publish_knowledge_capability(&state.inner, context.generation, false).await;
     }
     result
 }
@@ -1894,7 +1918,7 @@ pub(crate) async fn mcp_ask(input: Value, expected_generation: u64) -> Result<Va
         .as_ref()
         .is_err_and(|error| is_organization_capability_failure(error))
     {
-        crate::org_mcp::set_capability_enabled(false);
+        publish_knowledge_capability(&shared_state().inner, expected_generation, false).await;
     }
     result
 }
@@ -1944,27 +1968,22 @@ async fn update_bootstrap_with_context(
     inner: &Arc<OrgInner>,
     expected_context: Option<&AccountContext>,
 ) -> Result<(Value, AccountContext), String> {
-    let capability_context = match expected_context {
-        Some(context) => Some(context.clone()),
-        None => active_account_context(inner).await.ok(),
-    };
+    let generation = expected_context.map_or_else(
+        || inner.account_generation.load(Ordering::SeqCst),
+        |context| context.generation,
+    );
     let result = update_bootstrap_with_context_inner(inner, expected_context).await;
     match result.as_ref() {
-        Ok((bootstrap, _)) => {
-            crate::org_mcp::set_capability_enabled(bootstrap_enables_organization_memory(
-                bootstrap,
-            ));
+        Ok((bootstrap, context)) => {
+            publish_knowledge_capability(
+                inner,
+                context.generation,
+                bootstrap_enables_organization_memory(bootstrap),
+            )
+            .await;
         }
         Err(_) => {
-            // A late failure from an account that has already been replaced
-            // must not detach tools belonging to the new identity.
-            let still_current = match capability_context.as_ref() {
-                Some(context) => require_account_context(inner, context).await.is_ok(),
-                None => true,
-            };
-            if still_current {
-                crate::org_mcp::set_capability_enabled(false);
-            }
+            publish_knowledge_capability(inner, generation, false).await;
         }
     }
     result
@@ -2316,7 +2335,7 @@ pub async fn org_login(
     // The authenticated identity has changed, but its signed bootstrap and
     // shared-scope membership have not been verified yet. Detach the previous
     // account's tools immediately; successful bootstrap below re-enables them.
-    crate::org_mcp::set_capability_enabled(false);
+    publish_knowledge_capability(&state.inner, login_context.generation, false).await;
     crate::org_mcp::reconcile_all_sessions(&app).await;
     notify_skills_changed(&app, "account-switch");
     notify_models_changed(&app, "account-switch");
@@ -2378,7 +2397,7 @@ pub async fn org_login(
 
 #[tauri::command]
 pub async fn org_logout(app: AppHandle, state: State<'_, OrgState>) -> Result<(), String> {
-    crate::org_mcp::set_capability_enabled(false);
+    // clear_local_session revokes capability while holding the session lock.
     // Local logout is the security boundary and must not wait for an offline
     // organization server. Revoke the remote device token afterwards with a
     // short timeout when an access token is available.
@@ -2447,7 +2466,10 @@ pub async fn org_session(
         }
         notify_skills_changed(&app, "session-restore");
     } else {
-        crate::org_mcp::set_capability_enabled(false);
+        let session = state.inner.session.lock().await;
+        if !session_has_credential(&session) {
+            crate::org_mcp::set_capability_enabled(false);
+        }
     }
     crate::org_mcp::reconcile_all_sessions(&app).await;
     let session = state.inner.session.lock().await;
@@ -2579,7 +2601,7 @@ pub async fn org_project_request(
         if let Some(snapshot) = value.as_object_mut() {
             snapshot.insert(
                 "syncWarning".into(),
-                json!("本机有执行记录尚未同步，刷新项目可重试；当前共享进展可能不完整。"),
+                json!("本机仍有执行记录待核对或同步，共享进展可能不完整。刷新项目可继续核对。"),
             );
         }
     }
@@ -2941,7 +2963,9 @@ pub(crate) fn save_project_binding(
 }
 pub(crate) fn copy_project_binding(source: &str, target: &str) -> Result<(), String> {
     if let Some(binding) = project_binding(source)? {
-        save_project_binding(target, &binding)?;
+        if project_binding(target)?.is_none() {
+            save_project_binding(target, &binding)?;
+        }
     }
     Ok(())
 }
@@ -2972,6 +2996,8 @@ pub async fn org_bind_project_session(
 
 #[derive(Clone, Serialize, Deserialize)]
 struct PendingProjectRun {
+    #[serde(default)]
+    local_run: Option<String>,
     #[serde(default)]
     admitted: bool,
     binding: ProjectSessionBinding,
@@ -3083,12 +3109,25 @@ pub(crate) async fn record_project_run(
     status: &str,
     summary: Option<&str>,
 ) -> Result<(), String> {
-    let Some(binding) = project_binding(session)? else {
-        return Ok(());
-    };
-    if status != "running" {
+    let binding = if status == "running" {
+        let Some(binding) = project_binding(session)? else {
+            return Ok(());
+        };
+        binding
+    } else {
         crate::project_output::finish(session, run);
-    }
+        // A late completion belongs to the admitted task even after rebinding.
+        if Uuid::parse_str(run).is_err() {
+            return Ok(());
+        }
+        let Some(admission) = read_project_run(&project_run_journal_path(run)?)? else {
+            return Ok(());
+        };
+        if admission.body["sessionId"] != session {
+            return Err("项目执行记录身份不匹配".into());
+        }
+        admission.binding
+    };
     record_project_run_binding(app, &binding, session, run, status, summary).await?;
     if status == "running" && binding.task_id.is_some() {
         crate::project_output::start(session, run);
@@ -3133,6 +3172,7 @@ fn project_run_transition(
             })
             .unwrap_or_else(|| run.to_string());
         PendingProjectRun {
+            local_run: Some(run.into()),
             admitted: false,
             binding: binding.clone(),
             body: json!({"runId":remote_run,"taskId":task_id,"sessionId":session,"status":status,"summary":""}),
@@ -3144,6 +3184,7 @@ fn project_run_transition(
         if previous.body["status"] != "running" {
             return Ok(None);
         }
+        previous.local_run = Some(run.into());
         previous.body["status"] = json!(status);
         previous.body["summary"] = json!(summary
             .unwrap_or("")
@@ -3224,20 +3265,224 @@ pub(crate) async fn record_project_run_binding(
     Ok(())
 }
 
+fn recover_project_terminal(
+    previous: &PendingProjectRun,
+    session: &str,
+    run: &str,
+    event: &crate::harness::bridge::CompleteEvent,
+) -> Result<Option<PendingProjectRun>, String> {
+    use crate::harness::bridge::{completion_disposition, CompletionDisposition};
+    // Reusing a local id for a retry allocates a different remote id.
+    // An old transcript cannot prove which attempt generated a receipt.
+    if previous.body["runId"] != run
+        || previous.body["sessionId"] != session
+        || event.session_id != session
+        || event.prompt_id != run
+        || !previous.admitted
+    {
+        return Ok(None);
+    }
+    let status = match completion_disposition(event) {
+        CompletionDisposition::Failed => "failed",
+        CompletionDisposition::Stopped | CompletionDisposition::Superseded => "cancelled",
+        CompletionDisposition::Success => "completed",
+    };
+    project_run_transition(
+        Some(previous.clone()),
+        &previous.binding,
+        session,
+        run,
+        status,
+        event.agent_result.as_deref(),
+    )
+}
+
+// Walk a finite snapshot in lexical order. Keep only a cursor and a bit
+// across pages; neither directory enumeration order nor a missing receipt
+// can pin the next refresh to the first batch.
+#[derive(Default, Serialize, Deserialize)]
+struct ProjectRecoveryCursor {
+    after: String,
+    through: String,
+    unresolved: bool,
+}
+
+impl ProjectRecoveryCursor {
+    fn page(&mut self, mut runs: Vec<String>) -> Vec<String> {
+        runs.sort_unstable();
+        if self.through.is_empty() {
+            self.through = runs.last().cloned().unwrap_or_default();
+        }
+        runs.retain(|run| run > &self.after && run <= &self.through);
+        runs.truncate(2048);
+        runs
+    }
+}
+
+async fn recover_project_journals(
+    inner: &Arc<OrgInner>,
+    project_id: &str,
+    context: &AccountContext,
+) -> Result<usize, String> {
+    let home = crate::paths::echo_agent_home_dir();
+    let dir = home.join("project-run-admissions");
+    let key = hex::encode(Sha256::digest(
+        json!([context.account_id, project_id]).to_string(),
+    ));
+    let lock = project_run_lock(&key);
+    let _page_guard = lock.lock().await;
+    let checkpoint = home.join("project-run-cursors").join(format!("{key}.json"));
+    let mut cursor: ProjectRecoveryCursor = std::fs::read(&checkpoint)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let runs = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut runs = vec![];
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name();
+            if let Some(run) = name
+                .to_str()
+                .and_then(|name| name.strip_suffix(".json"))
+                .filter(|run| uuid::Uuid::parse_str(run).is_ok())
+            {
+                runs.push(run.to_owned());
+            }
+        }
+        Ok(runs)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let page = cursor.page(runs);
+    let mut budget = 16;
+    if page.is_empty() {
+        cursor.after.clone_from(&cursor.through);
+    }
+    // Leave time in the snapshot deadline for sending recovered outbox rows.
+    let started = std::time::Instant::now();
+    for (index, id) in page.iter().enumerate() {
+        if budget == 0 || (index > 0 && started.elapsed() >= std::time::Duration::from_millis(800))
+        {
+            break;
+        }
+        cursor.after.clone_from(id);
+        let run = id.as_str();
+        let path = project_run_journal_path(run)?;
+        let lock = project_run_lock(run);
+        let Ok(_guard) = lock.try_lock() else {
+            continue;
+        };
+        let Ok(Some(previous)) = read_project_run(&path) else {
+            continue;
+        };
+        if previous.body["status"] != "running"
+            || previous.binding.account_id != context.account_id
+            || previous.binding.project_id != project_id
+        {
+            continue;
+        }
+        let (Some(session), Some(remote)) = (
+            previous.body["sessionId"].as_str(),
+            previous.body["runId"].as_str(),
+        ) else {
+            cursor.unresolved = true;
+            continue;
+        };
+        let Ok(outbox) = project_outbox_path(remote) else {
+            cursor.unresolved = true;
+            continue;
+        };
+        let Ok(terminal) = read_project_run(&outbox) else {
+            cursor.unresolved = true;
+            continue;
+        };
+        if let Some(terminal) = terminal {
+            if terminal.binding == previous.binding
+                && terminal.body["sessionId"] == session
+                && terminal.body["runId"] == remote
+                && matches!(
+                    terminal.body["status"].as_str(),
+                    Some("completed" | "failed" | "cancelled")
+                )
+            {
+                write_project_run(&path, &terminal)?;
+            } else {
+                cursor.unresolved = true;
+            }
+            continue;
+        }
+        if crate::project_output::active(session, run) {
+            continue;
+        }
+        if remote != run || !previous.admitted {
+            cursor.unresolved = true;
+            continue;
+        }
+        budget -= 1;
+        require_account_context(inner, context).await?;
+        let Some(cwd) = crate::meta::session_workspace(session) else {
+            cursor.unresolved = true;
+            continue;
+        };
+        let Ok(paths) =
+            echo_agent_runtime::session::persistence::session_history_paths(session, cwd.to_str())
+        else {
+            cursor.unresolved = true;
+            continue;
+        };
+        let [directory] = paths.as_slice() else {
+            cursor.unresolved = true;
+            continue;
+        };
+        let Some(event) = crate::automations::read_session_completion(directory, session, run)
+        else {
+            tracing::warn!(%run, "project admission has no verified completion receipt");
+            cursor.unresolved = true;
+            continue;
+        };
+        if let Some(terminal) = recover_project_terminal(&previous, session, run, &event)? {
+            write_project_run(&outbox, &terminal)?;
+            write_project_run(&path, &terminal)?;
+        } else {
+            cursor.unresolved = true;
+        }
+    }
+    if cursor.after < cursor.through {
+        crate::paths::write_private_file(
+            &checkpoint,
+            &serde_json::to_vec(&cursor).map_err(|e| e.to_string())?,
+        )?;
+        Ok(1)
+    } else {
+        remove_project_outbox(&checkpoint)?;
+        Ok(usize::from(cursor.unresolved))
+    }
+}
+
 async fn reconcile_project_runs(
     inner: &Arc<OrgInner>,
     project_id: &str,
     context: &AccountContext,
     deleted: bool,
 ) -> Result<usize, String> {
+    require_account_context(inner, context).await?;
+    let mut remaining = if deleted {
+        0
+    } else {
+        recover_project_journals(inner, project_id, context).await?
+    };
     let dir = crate::paths::echo_agent_home_dir().join("project-run-outbox");
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(remaining),
         Err(error) => return Err(error.to_string()),
     };
     require_account_context(inner, context).await?;
-    let mut remaining = 0;
     let mut attempted = 0;
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -3258,9 +3503,35 @@ async fn reconcile_project_runs(
         {
             continue;
         }
+        let Some(remote) = pending.body["runId"].as_str() else {
+            continue;
+        };
+        if project_outbox_path(remote).ok().as_ref() != Some(&path) {
+            continue;
+        }
+        let run = pending.local_run.as_deref().unwrap_or(remote);
+        let lock = project_run_lock(run);
+        let _guard = lock.lock().await;
+        let Some(confirmed) = read_project_run(&path)? else {
+            continue;
+        };
+        if confirmed.binding != pending.binding || confirmed.body != pending.body {
+            remaining += 1;
+            continue;
+        }
         if deleted {
             remove_project_outbox(&path)?;
             continue;
+        }
+        let journal = project_run_journal_path(run)?;
+        if let Some(previous) = read_project_run(&journal)? {
+            if previous.binding == pending.binding
+                && previous.body["sessionId"] == pending.body["sessionId"]
+                && previous.body["runId"] == remote
+                && previous.body["status"] == "running"
+            {
+                write_project_run(&journal, &pending)?;
+            }
         }
         if attempted >= 128 {
             remaining += 1;
@@ -4982,7 +5253,7 @@ pub(crate) fn managed_skills_metadata() -> Vec<(PathBuf, ManagedSkillMetadata)> 
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    if state.lease_until > 0 && state.lease_until < now {
+    if !skill_lease_valid(&state, now) {
         return Vec::new();
     }
     let Ok(profile) = read_json::<OrgProfile>(&profile_path()) else {
@@ -5734,6 +6005,10 @@ fn skill_precedes(candidate: &InstalledSkill, current: &InstalledSkill) -> bool 
         || (candidate_rank == current_rank && candidate.skill_id < current.skill_id)
 }
 
+fn skill_lease_valid(state: &SkillSyncState, now: u64) -> bool {
+    state.installed.is_empty() || state.lease_until > now
+}
+
 fn suspend_managed_skills(inner: &OrgInner) -> Result<(), String> {
     invalidate_skill_sync(inner);
     if !has_managed_skill_artifacts_at(&crate::paths::echo_agent_home_dir()) {
@@ -5815,7 +6090,7 @@ pub fn enforce_skill_lease() {
                 None => true,
                 Some(account) => !local.account_id.is_empty() && local.account_id != account,
             };
-        let expired = local.lease_until > 0 && local.lease_until < now;
+        let expired = !skill_lease_valid(&local, now);
         if account_mismatch || expired {
             invalidate_skill_sync(&state.inner);
             local = SkillSyncState::default();
@@ -6205,6 +6480,9 @@ async fn sync_skills_for_context(
     }
     local.cursor = next_cursor.to_string();
     local.lease_until = data.get("leaseUntil").and_then(Value::as_u64).unwrap_or(0);
+    if !skill_lease_valid(&local, now_millis()) {
+        return Err("organization Skill lease missing or expired".into());
+    }
     if active_skill_account_id(inner).await? != account_id {
         return Err("organization account changed before Skill commit".into());
     }
@@ -6655,7 +6933,7 @@ fn skill_reporting_snapshot_at(
     let local = read_json_or_default_if_missing::<SkillSyncState>(&path)?;
     validate_skill_state_fields(&local)?;
     if (!local.account_id.is_empty() && local.account_id != context.account_id)
-        || (!local.installed.is_empty() && local.lease_until <= now)
+        || !skill_lease_valid(&local, now)
     {
         return Err(
             "managed Skill reporting inventory is expired or belongs to another account".into(),
@@ -6769,7 +7047,7 @@ fn append_client_receipts(
     }
     let inventory_current = evidence.skills.is_some_and(|local| {
         (local.account_id.is_empty() || local.account_id == context.account_id)
-            && (local.installed.is_empty() || local.lease_until > evidence.now)
+            && skill_lease_valid(local, evidence.now)
             && state
                 .skills_revision
                 .as_ref()
@@ -7265,6 +7543,27 @@ mod tests {
         assert!(!is_organization_capability_failure(
             "knowledge ask: HTTP 400 Bad Request"
         ));
+    }
+
+    #[test]
+    fn managed_skills_require_an_unexpired_positive_lease() {
+        let mut state = SkillSyncState::default();
+        assert!(skill_lease_valid(&state, 100));
+        state
+            .installed
+            .insert("shared".into(), installed("shared", "team", false));
+        for until in [0, 99, 100, 101] {
+            state.lease_until = until;
+            assert_eq!(skill_lease_valid(&state, 100), until > 100);
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_capability_publish_is_rejected_while_holding_the_account_lock() {
+        let inner = test_org_inner("https://memory.example.com");
+        let previous = inner.account_generation.fetch_add(1, Ordering::SeqCst);
+        assert!(!publish_knowledge_capability(&inner, previous, false).await);
+        assert!(!publish_knowledge_capability(&inner, previous, true).await);
     }
 
     #[test]
@@ -7861,6 +8160,101 @@ mod tests {
     }
 
     #[test]
+    fn journal_recovery_progress_survives_missing_receipts_and_restart() {
+        let runs = (0..2065)
+            .rev()
+            .map(|i| format!("{i:04}"))
+            .collect::<Vec<_>>();
+        let mut cursor = ProjectRecoveryCursor::default();
+        let first = cursor.page(runs.clone());
+        assert_eq!(first.len(), 2048);
+        cursor.after = first[2047].clone();
+        let pending = cursor.page(runs.clone());
+        assert_eq!(pending.len(), 17);
+        cursor.after = pending[15].clone();
+        cursor.unresolved = true;
+        let mut restored: ProjectRecoveryCursor =
+            serde_json::from_slice(&serde_json::to_vec(&cursor).unwrap()).unwrap();
+        assert_eq!(restored.page(runs), ["2064"]);
+        assert!(restored.unresolved);
+    }
+
+    #[tokio::test]
+    async fn project_recovery_reaches_a_later_terminal_after_missing_receipts() {
+        const CHILD: &str = "ECHO_PROJECT_CURSOR_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "org::tests::project_recovery_reaches_a_later_terminal_after_missing_receipts",
+                    "--nocapture",
+                ])
+                .env("ECHO_AGENT_HOME", home.path())
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        }
+        let inner = test_org_inner("http://127.0.0.1");
+        let context = active_account_context(&inner).await.unwrap();
+        let binding = project_run_fixture(context.account_id.clone());
+        let session = Uuid::now_v7().to_string();
+        let mut runs = (0..17)
+            .map(|_| Uuid::now_v7().to_string())
+            .collect::<Vec<_>>();
+        runs.sort();
+        for run in &runs {
+            let mut record = project_run_transition(None, &binding, &session, run, "running", None)
+                .unwrap()
+                .unwrap();
+            record.admitted = true;
+            write_project_run(&project_run_journal_path(run).unwrap(), &record).unwrap();
+            if run == &runs[16] {
+                let terminal = project_run_transition(
+                    Some(record),
+                    &binding,
+                    &session,
+                    run,
+                    "cancelled",
+                    Some("已撤回"),
+                )
+                .unwrap()
+                .unwrap();
+                write_project_run(&project_outbox_path(run).unwrap(), &terminal).unwrap();
+            }
+        }
+        let last = project_run_journal_path(&runs[16]).unwrap();
+        assert_eq!(
+            recover_project_journals(&inner, &binding.project_id, &context)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            read_project_run(&last).unwrap().unwrap().body["status"],
+            "running"
+        );
+        for _ in 0..17 {
+            recover_project_journals(&inner, &binding.project_id, &context)
+                .await
+                .unwrap();
+            if read_project_run(&last).unwrap().unwrap().body["status"] == "cancelled" {
+                break;
+            }
+        }
+        assert_eq!(
+            read_project_run(&last).unwrap().unwrap().body["status"],
+            "cancelled"
+        );
+    }
+
+    #[test]
     fn project_runs_do_not_publish_unstarted_cancellations_or_overwrite_retry_history() {
         let binding = project_run_fixture("account".into());
         let session = Uuid::now_v7().to_string();
@@ -7875,6 +8269,19 @@ mod tests {
                 .unwrap()
                 .unwrap();
         running.admitted = true;
+        let event = crate::harness::bridge::parse_complete_event(&json!({
+            "sessionId":session, "promptId":request, "stopReason":"end_turn"
+        }));
+        let terminal = recover_project_terminal(&running, &session, &request, &event)
+            .unwrap()
+            .unwrap();
+        assert_eq!(terminal.body["status"], "completed");
+        assert_eq!(terminal.body["runId"], request);
+        let mut retry = running.clone();
+        retry.body["runId"] = json!(Uuid::now_v7());
+        assert!(recover_project_terminal(&retry, &session, &request, &event)
+            .unwrap()
+            .is_none());
         assert!(project_run_transition(
             Some(running.clone()),
             &binding,
@@ -7962,6 +8369,7 @@ mod tests {
                 axum::serve(listener, router).await.unwrap();
             });
             let pending = PendingProjectRun {
+                local_run: None,
                 admitted: false,
                 binding,
                 body: json!({"runId":run,"sessionId":session,"status":"failed"}),
@@ -8006,6 +8414,7 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         let mut pending = PendingProjectRun {
+            local_run: None,
             admitted: false,
             binding,
             body: json!({"runId":Uuid::now_v7(),"sessionId":Uuid::now_v7(),"status":"completed"}),

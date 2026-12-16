@@ -312,7 +312,9 @@ impl Store {
         Ok(g)
     }
     pub fn get(&self, id: &str) -> Result<Group, String> {
-        Self::read(&self.connect()?, id)
+        let mut c = self.connect()?;
+        let tx = c.transaction().map_err(|e| e.to_string())?;
+        Self::read(&tx, id)
     }
     pub fn header(&self, id: &str) -> Result<Group, String> {
         Self::read_header(&self.connect()?, id)
@@ -479,7 +481,8 @@ impl Store {
         Ok(())
     }
     pub fn find_creation(&self, id: &str) -> Result<Option<Group>, String> {
-        let c = self.connect()?;
+        let mut connection = self.connect()?;
+        let c = connection.transaction().map_err(|e| e.to_string())?;
         let existing: Option<String> = c
             .query_row("SELECT id FROM groups WHERE id=?1", [id], |row| row.get(0))
             .optional()

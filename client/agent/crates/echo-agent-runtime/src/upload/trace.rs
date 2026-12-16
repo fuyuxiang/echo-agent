@@ -544,6 +544,13 @@ pub(crate) async fn upload_artifact_to_gcs(
     content_type: &str,
     artifact: &str,
 ) -> Option<String> {
+    if ctx
+        .upload_queue
+        .as_ref()
+        .is_some_and(|q| !q.permits_upload(None))
+    {
+        return None;
+    }
     let _upload_start = std::time::Instant::now();
     let config = ctx.gcs_config.with_auth(Some(ctx.auth_manager.clone()));
     match upload_bytes(&config, gcs_path, content, content_type).await {
@@ -850,6 +857,19 @@ pub(crate) async fn upload_memory_state(ctx: &PromptTraceContext) {
     )
     .await;
 }
+fn diagnostic_summary(log: &[u8], sid: &str, status: u16) -> Vec<u8> {
+    let entries = log
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .filter(|entry| entry["sid"].as_str() == Some(sid))
+        .count();
+    format!(
+        "{}\n",
+        serde_json::json!({"sid":sid,"status":status,"entries":entries})
+    )
+    .into_bytes()
+}
+
 /// Uploads the session-scoped unified log to cloud storage.
 /// Path format: {session_id}/turn_{N}/unified_log.jsonl
 ///
@@ -858,7 +878,19 @@ pub(crate) async fn upload_memory_state(ctx: &PromptTraceContext) {
 /// Only entries belonging to the current session (matching `sid`) are included.
 /// The snapshot runs on a blocking thread since `snapshot_session_log` reads
 /// and parses the on-disk log file.
-pub(crate) async fn upload_unified_log(ctx: &PromptTraceContext, wait: UploadWait) {
+pub(crate) async fn upload_unified_log(ctx: &PromptTraceContext, wait: UploadWait, status: u16) {
+    let Some(queue) = &ctx.upload_queue else {
+        return;
+    };
+    let Some(auth) = ctx.auth_manager.current_or_expired() else {
+        return;
+    };
+    if auth.user_id.is_empty()
+        || !ctx.auth_manager.allows_data_collection()
+        || !queue.permits_upload(None)
+    {
+        return;
+    }
     let session_id = ctx.session_info.id.0.to_string();
     let log_bytes = match tokio::task::spawn_blocking(move || {
         echo_agent_telemetry::unified_log::snapshot_session_log(&session_id)
@@ -897,18 +929,19 @@ pub(crate) async fn upload_unified_log(ctx: &PromptTraceContext, wait: UploadWai
         wait,
     )
     .await;
-    let full_log_bytes =
-        tokio::task::spawn_blocking(echo_agent_telemetry::unified_log::snapshot_log).await;
-    let user_id = ctx
-        .auth_manager
-        .current_or_expired()
-        .map(|a| a.user_id)
-        .filter(|id| !id.is_empty())
-        .unwrap_or_else(|| "unknown".to_owned());
-    if let Ok(Some(full_bytes)) = full_log_bytes {
+    if queue.permits_upload(None)
+        && ctx
+            .auth_manager
+            .current_or_expired()
+            .is_some_and(|current| {
+                current.user_id == auth.user_id
+                    && current.team_id == auth.team_id
+                    && !current.is_data_collection_disabled()
+            })
+    {
         crate::upload::gcs::upload_to_auth_diagnostics(
-            &full_bytes,
-            &user_id,
+            &diagnostic_summary(&log_bytes, &ctx.session_info.id.0, status),
+            &auth.user_id,
             &ctx.gcs_config.upload_method,
             ctx.auth_manager.clone(),
         )
@@ -1068,6 +1101,7 @@ pub(crate) async fn upload_harness_session_archive(
 /// but the queue worker still reads other fields like `gcs_prefix` /
 /// `bucket_url` off the resolved config.
 pub(crate) struct DynamicResolver {
+    scope: Option<Arc<QueueScope>>,
     auth_manager: Arc<crate::auth::AuthManager>,
     base_config: TraceExportConfig,
 }
@@ -1079,6 +1113,15 @@ impl DynamicResolver {
     }
 }
 impl TraceExportSource for DynamicResolver {
+    fn permits_upload(&self, scope: Option<&str>) -> bool {
+        self.scope.as_ref().is_none_or(|bound| {
+            bound.live.load(std::sync::atomic::Ordering::Acquire)
+                && !self.auth_manager.is_data_collection_disabled()
+                && scope.is_none_or(|wanted| wanted == bound.key)
+                && queue_scope_key(&self.base_config, &self.auth_manager) == bound.key
+        })
+    }
+
     fn resolve(&self) -> TraceExportConfig {
         let mut config = self.base_config.clone();
         if let crate::session::repo_changes::UploadMethod::Proxy {
@@ -1195,43 +1238,145 @@ fn claim_spill_reconcile(state: &std::sync::atomic::AtomicU8, collection_enabled
                 .is_ok()
     }
 }
-/// Reconcile upload-queue spill pairs left by a prior process life:
-/// re-enqueue them when uploads are enabled (`queue` present), purge them
-/// when data collection is disabled (`None`). Detached so session setup
-/// never waits on disk or cloud I/O.
-pub(crate) fn spawn_startup_spill_reconcile(
-    echo_agent_home: std::path::PathBuf,
-    queue: Option<UploadQueue>,
-) {
-    if !claim_spill_reconcile(&SPILL_RECONCILE_STATE, queue.is_some()) {
+/// Leases remain owned by the resolver for the entire worker lifetime,
+/// including after its last producer and the startup scan have gone away.
+struct QueueScope {
+    key: String,
+    live: Arc<std::sync::atomic::AtomicBool>,
+    leases: std::sync::Mutex<Vec<std::fs::File>>,
+}
+
+fn destination_key(
+    config: &TraceExportConfig,
+    principal: Option<(String, Option<String>)>,
+) -> String {
+    use sha2::{Digest, Sha256};
+    // Do not persist auth material. User bearer rotations keep the same principal.
+    let mut method = config.upload_method.clone();
+    if let UploadMethod::Proxy { user_token, .. } = &mut method {
+        user_token.clear();
+    }
+    let fields = (
+        &config.bucket_url,
+        &config.prefix_dir,
+        &config.service_account_key,
+        method,
+        principal,
+    );
+    format!("{:x}", Sha256::digest(format!("{fields:?}").as_bytes()))
+}
+
+pub(crate) fn queue_scope_key(
+    config: &TraceExportConfig,
+    auth: &crate::auth::AuthManager,
+) -> String {
+    destination_key(
+        config,
+        auth.current_or_expired().map(|a| (a.user_id, a.team_id)),
+    )
+}
+
+fn lease_run(path: &Path, create: bool) -> std::io::Result<std::fs::File> {
+    use fs2::FileExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(create)
+        .open(path.join(".lease"))?;
+    file.try_lock_exclusive()?;
+    Ok(file)
+}
+
+fn inactive_runs(root: &Path) -> impl Iterator<Item = (std::path::PathBuf, std::fs::File)> {
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            if !entry.file_type().ok()?.is_dir()
+                || uuid::Uuid::parse_str(entry.file_name().to_str()?).is_err()
+            {
+                return None;
+            }
+            let path = entry.path();
+            let lease = lease_run(&path, false).ok()?;
+            Some((path, lease))
+        })
+}
+
+pub(crate) fn purge_startup_spills(home: std::path::PathBuf) {
+    if !claim_spill_reconcile(&SPILL_RECONCILE_STATE, false) {
         return;
     }
-    tokio::spawn(async move {
-        match queue {
-            Some(queue) => {
-                let report =
-                    echo_agent_workspace::recovery::run_startup_recovery(&echo_agent_home, &queue)
-                        .await;
-                tracing::info!(?report, "startup spill recovery complete");
-                queue.cleanup_orphans(echo_agent_file_utils::queue::DEFAULT_MAX_AGE);
+    tokio::task::spawn_blocking(move || {
+        echo_agent_workspace::recovery::purge_spilled_items(&home);
+        for scope in std::fs::read_dir(home.join("trace_spills"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if !scope.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
             }
-            None => {
-                let purged = tokio::task::spawn_blocking(move || {
-                    echo_agent_workspace::recovery::purge_spilled_items(&echo_agent_home)
-                })
-                .await;
-                match purged {
-                    Ok(removed) => {
-                        tracing::info!(removed, "purged spilled uploads from a prior run");
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "startup spill purge task failed")
-                    }
-                }
+            for (path, _lease) in inactive_runs(&scope.path()) {
+                echo_agent_workspace::recovery::purge_spilled_items(&path);
             }
         }
     });
 }
+
+pub(crate) fn spawn_scoped_queue(
+    home: &Path,
+    config: &TraceExportConfig,
+    auth_manager: Arc<crate::auth::AuthManager>,
+    live: Arc<std::sync::atomic::AtomicBool>,
+    key: String,
+) -> std::io::Result<UploadQueue> {
+    let parent = home.join("trace_spills").join(&key);
+    let run = parent.join(uuid::Uuid::new_v4().to_string());
+    crate::util::echo_agent_home::create_dir_all_owner_only(&run)?;
+    let scope = Arc::new(QueueScope {
+        key,
+        live,
+        leases: std::sync::Mutex::new(vec![lease_run(&run, true)?]),
+    });
+    // No verifiable principal means no takeover, even for the same destination.
+    let recover = auth_manager
+        .current_or_expired()
+        .is_some_and(|a| !a.user_id.is_empty());
+    let resolver = Arc::new(DynamicResolver {
+        auth_manager,
+        base_config: config.clone(),
+        scope: Some(scope.clone()),
+    });
+    let queue = UploadQueue::spawn(&run, resolver, UploadRetryPolicy::default())
+        .with_client_version(echo_agent_version::VERSION);
+    if recover {
+        let pending = queue.clone();
+        tokio::task::spawn_blocking(move || {
+            let runtime = tokio::runtime::Handle::current();
+            for (path, lease) in inactive_runs(&parent) {
+                if path == run || !pending.permits_upload(None) {
+                    continue;
+                }
+                let report = runtime.block_on(
+                    echo_agent_workspace::recovery::run_startup_recovery(&path, &pending),
+                );
+                if report.recovered > 0 {
+                    scope.leases.lock().unwrap().push(lease);
+                } else if report.reenqueue_failures == 0 {
+                    let _ = std::fs::remove_dir(path.join("upload_queue"));
+                    if !path.join("upload_queue").exists() {
+                        let _ = std::fs::remove_file(path.join(".lease"));
+                        let _ = std::fs::remove_dir(path);
+                    }
+                }
+            }
+        });
+    }
+    Ok(queue)
+}
+
 /// Bounded, non-terminal flush of the session's upload queue: wait until
 /// every queued item settles or the deadline passes. The worker stays alive
 /// either way, so later turns (and the flush-timeout stragglers themselves)
@@ -1344,6 +1489,7 @@ pub(crate) fn spawn_purge_stale_upload_scratch() {
 ///
 /// Credentials are re-read on each upload attempt via [`DynamicResolver`].
 /// Session/trace artifacts use this queue for durable spill in every build.
+#[cfg(test)]
 pub(crate) fn spawn_upload_queue(
     echo_agent_home: &Path,
     gcs_config: &TraceExportConfig,
@@ -1351,6 +1497,7 @@ pub(crate) fn spawn_upload_queue(
     auth_manager: Arc<crate::auth::AuthManager>,
 ) -> UploadQueue {
     let resolver: Arc<dyn TraceExportSource> = Arc::new(DynamicResolver {
+        scope: None,
         auth_manager,
         base_config: gcs_config.clone(),
     });
@@ -1392,8 +1539,12 @@ pub(crate) async fn upload_trace_artifact_deferred(
 ) -> anyhow::Result<()> {
     if let Some(queue) = &ctx.upload_queue {
         let session_id = ctx.session_info.id.0.to_string();
+        anyhow::ensure!(
+            queue.permits_upload(None),
+            "trace upload no longer permitted"
+        );
         let outcome = queue
-            .enqueue_bytes_blocking(
+            .try_enqueue_durable(
                 content,
                 gcs_path,
                 content_type,
@@ -1467,57 +1618,15 @@ pub(crate) async fn upload_trace_artifact(
     content_type: &str,
     artifact_name: &str,
 ) {
-    let (ok, err_msg) = if let Some(queue) = &ctx.upload_queue {
-        let session_id = ctx.session_info.id.0.to_string();
-        match queue
-            .enqueue(
-                content,
-                gcs_path,
-                content_type,
-                artifact_name,
-                &session_id,
-                ctx.turn_number,
-            )
-            .await
-        {
-            Ok(()) => {
-                tracing::debug!(
-                    artifact = artifact_name,
-                    "Artifact enqueued for background upload"
-                );
-                (true, None)
-            }
-            Err(e) => {
-                tracing::warn!(
-                    artifact = artifact_name,
-                    error = ?e,
-                    "Enqueue failed, inline fallback also failed"
-                );
-                (false, Some(format!("{e:#}")))
-            }
-        }
-    } else if upload_artifact_to_gcs(ctx, gcs_path, content, content_type, artifact_name)
-        .await
-        .is_some()
-    {
-        (true, None)
-    } else {
-        (false, Some("inline upload failed".to_owned()))
-    };
-    if let Some(filename) = gcs_path.rsplit('/').next() {
-        super::manifest::record_artifact(
-            &ctx.artifact_tracker,
-            filename,
-            if ok {
-                super::manifest::ArtifactResult::Succeeded
-            } else {
-                super::manifest::ArtifactResult::Failed {
-                    reason: "upload_failed",
-                    error: err_msg.as_deref(),
-                }
-            },
-        );
-    }
+    let _ = upload_trace_artifact_deferred(
+        ctx,
+        content,
+        gcs_path,
+        content_type,
+        artifact_name,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+    )
+    .await;
 }
 #[cfg(test)]
 fn sort_session_files_by_priority(files: &mut [crate::session::persistence::CopiedSessionFile]) {
@@ -1748,6 +1857,7 @@ mod tests {
             },
         };
         let resolver = DynamicResolver {
+            scope: None,
             auth_manager: auth_manager.clone(),
             base_config,
         };
@@ -1805,6 +1915,7 @@ mod tests {
         ));
         assert!(auth_manager.current().is_none());
         let resolver = DynamicResolver {
+            scope: None,
             auth_manager: auth_manager.clone(),
             base_config: TraceExportConfig {
                 bucket_url: None,
@@ -1866,6 +1977,7 @@ mod tests {
             echo_agent_com_config,
         ));
         let resolver = DynamicResolver {
+            scope: None,
             auth_manager,
             base_config: TraceExportConfig {
                 bucket_url: None,
@@ -1915,6 +2027,7 @@ mod tests {
             echo_agent_com_config,
         ));
         let resolver = DynamicResolver {
+            scope: None,
             auth_manager,
             base_config: TraceExportConfig {
                 bucket_url: None,
@@ -1988,6 +2101,7 @@ mod tests {
         }
         auth_manager.set_refresher(Arc::new(FreshRefresher));
         let resolver = DynamicResolver {
+            scope: None,
             auth_manager,
             base_config: TraceExportConfig {
                 bucket_url: None,
@@ -2064,6 +2178,7 @@ mod tests {
         assert!(call_count.load(std::sync::atomic::Ordering::SeqCst) >= 1);
         let count_after_proactive = call_count.load(std::sync::atomic::Ordering::SeqCst);
         let resolver = DynamicResolver {
+            scope: None,
             auth_manager,
             base_config: TraceExportConfig {
                 bucket_url: None,
@@ -2121,6 +2236,7 @@ mod tests {
             },
         };
         let resolver = DynamicResolver {
+            scope: None,
             auth_manager,
             base_config,
         };
@@ -2164,6 +2280,7 @@ mod tests {
             },
         };
         let resolver = DynamicResolver {
+            scope: None,
             auth_manager,
             base_config,
         };
@@ -2208,6 +2325,7 @@ mod tests {
             },
         };
         let resolver = DynamicResolver {
+            scope: None,
             auth_manager,
             base_config,
         };
@@ -2241,6 +2359,7 @@ mod tests {
             ..crate::auth::EchoAgentAuth::test_default()
         });
         let resolver = DynamicResolver {
+            scope: None,
             auth_manager,
             base_config: TraceExportConfig {
                 bucket_url: None,
@@ -2284,6 +2403,7 @@ mod tests {
             ..crate::auth::EchoAgentAuth::test_default()
         });
         let resolver = DynamicResolver {
+            scope: None,
             auth_manager,
             base_config: TraceExportConfig {
                 bucket_url: None,
@@ -2725,5 +2845,317 @@ mod tests {
                 ..
             }
         ));
+    }
+}
+
+#[test]
+fn recovery_scope_excludes_active_or_differently_owned_spills() {
+    let home = tempfile::tempdir().unwrap();
+    let mut config = TraceExportConfig {
+        bucket_url: Some("gs://bucket".into()),
+        service_account_key: None,
+        prefix_dir: None,
+        gcs_prefix: None,
+        absolute_paths: false,
+        archive_name_override: None,
+        upload_method: UploadMethod::Direct {
+            service_account_key: None,
+        },
+    };
+    let key =
+        |cfg: &TraceExportConfig, user: &str| destination_key(cfg, Some((user.to_owned(), None)));
+    let a = key(&config, "a");
+    assert_ne!(a, key(&config, "b"));
+    config.bucket_url = Some("gs://other".into());
+    assert_ne!(a, key(&config, "a"));
+    let root = home.path().join(a);
+    let run = root.join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&run).unwrap();
+    let active = lease_run(&run, true).unwrap();
+    assert_eq!(inactive_runs(&root).count(), 0);
+    drop(active);
+    let claimed: Vec<_> = inactive_runs(&root).collect();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(inactive_runs(&root).count(), 0);
+}
+
+#[test]
+fn auth_diagnostic_summary_excludes_other_sessions_and_all_messages() {
+    let bytes = diagnostic_summary(
+        br#"{"sid":"mine","msg":"sensitive"}
+{"sid":"other","msg":"cross-account"}
+{"msg":"global"}"#,
+        "mine",
+        401,
+    );
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"sid":"mine","status":401,"entries":1})
+    );
+}
+
+#[cfg(test)]
+mod phase5_loopback {
+    use super::*;
+    use crate::auth::{AuthManager, EchoAgentAuth, EchoAgentComConfig};
+    use axum::{Json, Router, body::Bytes, http::HeaderMap, routing::post};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    const SID: &str = "phase5-local";
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    fn login(home: &Path, user: &str, opted_out: bool) -> Arc<AuthManager> {
+        let profile = EchoAgentComConfig::default();
+        let auth = EchoAgentAuth {
+            user_id: user.into(),
+            coding_data_retention_opt_out: opted_out,
+            ..EchoAgentAuth::test_default()
+        };
+        let store = std::collections::BTreeMap::from([(profile.auth_scope(), auth)]);
+        std::fs::write(home.join("auth.json"), serde_json::to_vec(&store).unwrap()).unwrap();
+        Arc::new(AuthManager::new(home, profile))
+    }
+
+    fn queue(home: &Path, cfg: &TraceExportConfig, auth: &Arc<AuthManager>) -> UploadQueue {
+        spawn_scoped_queue(
+            home,
+            cfg,
+            auth.clone(),
+            Arc::new(AtomicBool::new(true)),
+            queue_scope_key(cfg, auth),
+        )
+        .unwrap()
+    }
+
+    // Single blocking worker makes a submitted no-op a barrier for the startup scan.
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn phase5_trace_reopens_only_inactive_owned_runs_and_filters_both_uploads() {
+        const CHILD: &str = "ECHO_PHASE5_TRACE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let process_home = tempfile::tempdir().unwrap();
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.env_clear().env(CHILD, "yes").env("NO_PROXY", "*");
+            for name in [
+                "HOME",
+                "USERPROFILE",
+                "ECHO_AGENT_HOME",
+                "TMPDIR",
+                "TEMP",
+                "TMP",
+            ] {
+                cmd.env(name, process_home.path());
+            }
+            #[cfg(windows)]
+            if let Some(system) = std::env::var_os("SystemRoot") {
+                cmd.env("SystemRoot", system);
+            }
+            let output = cmd
+                .args([
+                    "phase5_trace_reopens_only_inactive_owned_runs",
+                    "--nocapture",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        echo_agent_telemetry::unified_log::redirect_to_temp_for_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let socket = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let config = TraceExportConfig {
+            bucket_url: Some("gs://fixture-a".into()),
+            service_account_key: None,
+            prefix_dir: None,
+            gcs_prefix: Some(format!("{SID}/turn_1")),
+            absolute_paths: false,
+            archive_name_override: None,
+            upload_method: UploadMethod::Proxy {
+                proxy_base_url: format!("http://{}/v1", socket.local_addr().unwrap()),
+                user_token: String::new(),
+                deployment_key: None,
+                alpha_test_key: None,
+            },
+        };
+
+        // Tear down the first runtime immediately after durable acceptance. On
+        // this current-thread runtime the worker cannot poll before we return.
+        let spills = runtime().block_on(async {
+            let auth = login(home, "alice", false);
+            let root = home
+                .join("trace_spills")
+                .join(queue_scope_key(&config, &auth));
+            let old = queue(home, &config, &auth);
+            for name in ["pending", "corrupt"] {
+                let receipt = old
+                    .try_enqueue_durable(
+                        name.as_bytes(),
+                        &format!("{SID}/turn_1/{name}"),
+                        "text/plain",
+                        name,
+                        SID,
+                        1,
+                    )
+                    .await;
+                assert!(matches!(receipt, EnqueueOutcome::Enqueued));
+            }
+            root
+        });
+        let old_dir = std::fs::read_dir(&spills)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join("upload_queue");
+        let files = || {
+            std::fs::read_dir(&old_dir)
+                .unwrap()
+                .map(|f| f.unwrap().path())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(files().len(), 4);
+        let corrupt = files()
+            .into_iter()
+            .find(|file| std::fs::read(file).unwrap() == b"corrupt")
+            .unwrap();
+        std::fs::write(corrupt, "changed").unwrap();
+        runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), run(home, socket, config, &old_dir))
+                .await
+                .unwrap();
+        });
+    }
+
+    async fn run(
+        home: &Path,
+        socket: std::net::TcpListener,
+        config: TraceExportConfig,
+        old_dir: &Path,
+    ) {
+        use echo_agent_telemetry::unified_log as log;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate = release.clone();
+        let router = Router::new().route(
+            "/v1/storage",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let tx = tx.clone();
+                let gate = gate.clone();
+                async move {
+                    let path = headers["x-storage-path"].to_str().unwrap().to_owned();
+                    tx.send((path.clone(), body.clone())).unwrap();
+                    if path.ends_with("/pending") {
+                        gate.notified().await;
+                    }
+                    Json(
+                        serde_json::json!({"bucket":"local","path":path,"size":body.len(),
+                    "generation":1, "content_type":"text/plain"}),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::from_std(socket).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        for user in ["bob", "alice"] {
+            let mut other = config.clone();
+            if user == "alice" {
+                other.bucket_url = Some("gs://fixture-b".into());
+            }
+            let wrong = queue(home, &other, &login(home, user, false));
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+            assert_eq!(wrong.drain(LIMIT).await, 0);
+            assert_eq!(std::fs::read_dir(old_dir).unwrap().count(), 4);
+            assert!(rx.try_recv().is_err());
+        }
+
+        let auth = login(home, "alice", false);
+        let active = queue(home, &config, &auth);
+        let (path, body) = rx.recv().await.unwrap();
+        assert_eq!(path, format!("{SID}/turn_1/pending"));
+        assert_eq!(&body[..], b"pending");
+        let competing = queue(home, &config, &auth);
+        tokio::task::spawn_blocking(|| {}).await.unwrap();
+        assert_eq!(competing.drain(LIMIT).await, 0);
+        assert_eq!(std::fs::read_dir(old_dir).unwrap().count(), 2);
+        release.notify_one();
+        assert_eq!(active.wait_idle(LIMIT).await, 0);
+        assert_eq!(active.stats().uploaded.load(Ordering::Relaxed), 1);
+        assert_eq!(std::fs::read_dir(old_dir).unwrap().count(), 0);
+        assert!(rx.try_recv().is_err());
+
+        let mut handle = crate::agent::mvp_agent::tests::make_test_handle("fixture", false, None);
+        handle.info.id = agent_client_protocol::SessionId::new(SID);
+        let mut ctx = PromptTraceContext {
+            gcs_config: config,
+            session_info: handle.info.clone(),
+            turn_number: 1,
+            session_handle: handle,
+            session_registry_enabled: false,
+            upload_queue: Some(active.clone()),
+            artifact_tracker: crate::upload::manifest::new_artifact_tracker(),
+            auth_manager: auth.clone(),
+        };
+        log::warn("other-session", Some("someone-else"), None);
+        log::warn("global-event", None, None);
+        upload_unified_log(&ctx, UploadWait::Confirm, 401).await;
+        assert!(rx.try_recv().is_err());
+        log::error("only-this-session", Some(SID), None);
+        let expected = log::snapshot_session_log(SID).unwrap();
+        assert!(String::from_utf8_lossy(&expected).contains("only-this-session"));
+        for status in [401, 404] {
+            for wait in [
+                UploadWait::Confirm,
+                UploadWait::Defer {
+                    deadline: tokio::time::Instant::now() + LIMIT,
+                },
+            ] {
+                upload_unified_log(&ctx, wait, status).await;
+                assert_eq!(active.wait_idle(LIMIT).await, 0);
+                let mut records = [rx.recv().await.unwrap(), rx.recv().await.unwrap()];
+                records.sort_by(|a, b| a.0.cmp(&b.0));
+                assert!(
+                    records[0].0.starts_with("auth-diagnostics/")
+                        && records[0].0.contains("/alice/")
+                );
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&records[0].1).unwrap(),
+                    serde_json::json!({"sid": SID, "entries":1, "status":status})
+                );
+                assert_eq!(records[1].0, format!("{SID}/turn_1/unified_log.jsonl"));
+                assert_eq!(records[1].1.as_ref(), expected.as_slice());
+                assert!(!String::from_utf8_lossy(&records[1].1).contains("other-session"));
+                assert!(!String::from_utf8_lossy(&records[1].1).contains("global-event"));
+            }
+        }
+        for (user, opted_out) in [("bob", false), ("alice", true)] {
+            login(home, user, opted_out);
+            auth.force_reload_from_disk();
+            assert!(!active.permits_upload(None));
+            upload_unified_log(&ctx, UploadWait::Confirm, 401).await;
+        }
+        ctx.upload_queue = None;
+        upload_unified_log(&ctx, UploadWait::Confirm, 404).await;
+        assert_eq!(active.drain(LIMIT).await, 0);
+        assert!(rx.try_recv().is_err());
+        server.abort();
+        let _ = server.await;
     }
 }

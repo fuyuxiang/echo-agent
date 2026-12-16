@@ -463,7 +463,35 @@ pub fn plugin_agents(registry: &crate::plugins::PluginRegistry) -> Vec<PluginAge
             }
         }
     }
+    let mut counts = HashMap::new();
+    for agent in &agents {
+        *counts.entry(agent.qualified_name.clone()).or_insert(0usize) += 1;
+    }
+    agents.retain(|agent| counts[&agent.qualified_name] == 1);
     agents
+}
+
+/// The displayed name is authoritative. Preserve the old filename as a
+/// lookup alias only if unique. Disabling either spelling covers both.
+pub fn plugin_agent_names(definition: &AgentDefinition) -> Vec<String> {
+    let Some(plugin) = &definition.plugin_name else {
+        return vec![];
+    };
+    let mut names = vec![
+        format!("{plugin}:{}", definition.name),
+        definition.name.clone(),
+    ];
+    if let Some(stem) = definition
+        .source_path
+        .as_deref()
+        .and_then(Path::file_stem)
+        .and_then(|s| s.to_str())
+        && stem != definition.name
+    {
+        names.push(format!("{plugin}:{stem}"));
+        names.push(stem.to_owned());
+    }
+    names
 }
 
 /// Build the complete list of enabled subagents, including plugin agents.
@@ -500,8 +528,10 @@ fn all_subagents_with_plugins_and_home(
                 continue;
             }
 
-            // Toggles key on the qualified name (same name the list shows).
-            if !toggle.get(&agent.qualified_name).copied().unwrap_or(true) {
+            if plugin_agent_names(&agent.definition)
+                .iter()
+                .any(|name| toggle.get(name) == Some(&false))
+            {
                 continue;
             }
 
@@ -553,53 +583,28 @@ fn by_name_in_cwd_with_plugins_and_home(
         return Some(def);
     }
 
-    // Try plugin agents
-    if let Some(registry) = plugins {
-        // Check if name is qualified (plugin-name:agent-name)
-        if let Some((plugin_name, agent_name)) = name.split_once(':')
-            && let Some(plugin) = registry.get(plugin_name)
-            && plugin.enabled
-        {
-            for agent_dir in &plugin.agent_dirs {
-                let agent_file = agent_dir.join(format!("{agent_name}.md"));
-                if agent_file.is_file()
-                    && let Some(mut def) = load_plugin_agent_definition(plugin, &agent_file)
-                {
-                    substitute_plugin_vars(&mut def, plugin);
-                    return Some(def);
-                }
-            }
+    let registry = plugins?;
+    let candidates = plugin_agents(registry);
+    let declared =
+        |agent: &PluginAgent| agent.qualified_name == name || agent.definition.name == name;
+    let has_declared = candidates.iter().any(declared);
+    let mut matches = candidates.into_iter().filter(|agent| {
+        if has_declared {
+            declared(agent)
+        } else {
+            plugin_agent_names(&agent.definition)
+                .iter()
+                .any(|alias| alias == name)
         }
-
-        // Bare name lookup: only resolve if exactly one plugin has this agent.
-        // Ambiguous matches (multiple plugins with same agent name) are rejected.
-        let mut matches: Vec<(&crate::plugins::registry::LoadedPlugin, std::path::PathBuf)> =
-            Vec::new();
-        for plugin in registry.enabled_plugins() {
-            for agent_dir in &plugin.agent_dirs {
-                let agent_file = agent_dir.join(format!("{name}.md"));
-                if agent_file.is_file() {
-                    matches.push((plugin, agent_file));
-                }
-            }
-        }
-        if matches.len() == 1 {
-            let (plugin, agent_file) = &matches[0];
-            if let Some(mut def) = load_plugin_agent_definition(plugin, agent_file) {
-                substitute_plugin_vars(&mut def, plugin);
-                return Some(def);
-            }
-        } else if matches.len() > 1 {
-            let plugin_names: Vec<&str> = matches.iter().map(|(p, _)| p.name.as_str()).collect();
-            tracing::warn!(
-                agent_name = name,
-                plugins = ?plugin_names,
-                "ambiguous bare agent name matches multiple plugins; use qualified name (plugin:agent)"
-            );
-        }
+    });
+    let mut definition = matches.next()?.definition;
+    if matches.next().is_some() {
+        tracing::warn!(agent_name = name, "ambiguous plugin agent name");
+        return None;
     }
-
-    None
+    let plugin = registry.get(definition.plugin_name.as_deref()?)?;
+    substitute_plugin_vars(&mut definition, plugin);
+    Some(definition)
 }
 
 /// Load one plugin-provided agent file, tagged with its owning plugin.
@@ -1496,6 +1501,40 @@ mod tests {
             }
         );
         assert!(entries.iter().any(|e| e.name == "plugin-one:reviewer"));
+    }
+
+    #[test]
+    fn plugin_agent_declared_name_and_file_alias_resolve_the_same_definition() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agents = tmp.path().join("agents");
+        fs::create_dir_all(&agents).unwrap();
+        write_agent_file(&agents, "old-role.md", "new-role", "Plugin role");
+        let registry = make_plugin_registry("plugin-one", PluginScope::User, vec![agents]);
+        for name in [
+            "old-role",
+            "new-role",
+            "plugin-one:new-role",
+            "plugin-one:old-role",
+        ] {
+            let definition =
+                by_name_in_cwd_with_plugins_and_home(name, tmp.path(), Some(&registry), None, None)
+                    .unwrap();
+            assert_eq!(definition.name, "new-role");
+            assert_eq!(definition.plugin_name.as_deref(), Some("plugin-one"));
+            let toggle = HashMap::from([(name.to_owned(), false)]);
+            let available = all_subagents_with_plugins_and_home(
+                tmp.path(),
+                &toggle,
+                Some(&registry),
+                None,
+                None,
+            );
+            assert!(
+                !available
+                    .iter()
+                    .any(|agent| agent.name == "plugin-one:new-role")
+            );
+        }
     }
 
     #[test]

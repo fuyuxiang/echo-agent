@@ -196,7 +196,7 @@ impl echo_agent_tool_runtime::Tool for EditTool {
             (
                 res.get::<DisplayCwd>().map(|d| d.0.clone()),
                 res.require::<FileSystem>()?.0.clone(),
-                res.require::<NotificationHandle>()?.0.clone(),
+                res.require::<NotificationHandle>()?.0.for_file_writes(),
             )
         };
         let tool_call_id = ctx.call_id.as_str().to_owned();
@@ -370,7 +370,11 @@ async fn handle_replacement(
             ));
         }
     };
-    let old_text = String::from_utf8_lossy(&bytes).into_owned();
+    let Ok(old_text) = String::from_utf8(bytes) else {
+        return Ok(SearchReplaceOutput::InvalidInput(
+            "Cannot edit a file containing invalid UTF-8.".into(),
+        ));
+    };
 
     // Find all match positions.
     let positions: Vec<usize> = old_text
@@ -439,7 +443,11 @@ async fn handle_replacement(
     // Build edit details using shared helpers.
     let edits = build_edit_details(
         &new_text,
-        &input.old_string,
+        &old_text,
+        replace_positions
+            .iter()
+            .map(|&start| start..start + input.old_string.len()),
+        false,
         &input.new_string,
         &new_positions,
         CONTEXT_LINES,

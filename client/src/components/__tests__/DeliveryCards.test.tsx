@@ -26,6 +26,38 @@ describe("桌面交付", () => {
     expect(files[0]).toMatchObject({ authorizationPath: output.path, toolCallId: receipt.toolCallId, promptId: "p1", size: 12345 });
     expect(groupDeliveries(files, [reply("已完成")], "/work").get("reply")).toEqual(files);
   });
+  it("待核实文件只提供定位入口，不进入已交付成果或覆盖原回执", () => {
+    const candidate: SessionArtifact = { ...output, verifiedOutput: undefined, pendingVerification: true };
+    expect(collectSessionArtifacts([], "/work", [candidate])).toEqual([]);
+    expect(collectSessionArtifacts([], "/work", [output, candidate])[0].verifiedOutput).toBe(true);
+    const group = groupDeliveries([candidate], [reply("[报告](报告.docx)")], "/work");
+    expect(group.get("reply")).toEqual([candidate]);
+    render(<DeliveryCards files={group.get("reply")!} cwd="/work" onOpen={vi.fn()} />);
+    expect(screen.getByText(/待核实/)).toBeDefined();
+    expect(screen.getByRole("button", { name: "查看 报告.docx 所在位置" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: /预览|更多文件操作/ })).toBeNull();
+  });
+  it("计划文件缺失或已被替换时解释原因，不提供失效入口", () => {
+    const missing = { ...output, pendingVerification: true as const, verifiedOutput: undefined, removed: true, size: 0 };
+    const files = groupDeliveries([missing], [reply("完成")], "/work").get("reply")!;
+    const { rerender } = render(<DeliveryCards files={files} onOpen={vi.fn()} />);
+    expect(screen.getByText("未找到计划交付的文件")).toBeDefined();
+    rerender(<DeliveryCards files={[{ ...missing, size: 12 }]} onOpen={vi.fn()} />);
+    expect(screen.getByText("文件已变化，请重新核实")).toBeDefined();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+  it("跨轮恢复的待核实文件仍归属原回复，后续聊天和回退不接收旧卡片", () => {
+    const first = { ...output, verifiedOutput: undefined, pendingVerification: true as const };
+    const second = { ...first, id: "other", path: "/work/明细.csv", promptId: "p2" };
+    const messages = [reply("报告"), { ...reply("明细"), id: "detail", promptId: "p2" },
+      { ...reply("不涉及文件"), id: "chat", promptId: "p3" }];
+    const groups = groupDeliveries([first, second], messages, "/work");
+    expect(groups.get("reply")).toEqual([first]);
+    expect(groups.get("detail")).toEqual([second]);
+    expect(groups.has("chat")).toBe(false);
+    expect(groupDeliveries([first, second], messages.slice(0, 1), "/work").size).toBe(1);
+    expect(collectSessionArtifacts(messages, "/work", [first, second])).toEqual([]);
+  });
   it("文件直接打开，更多菜单提供另存与定位", () => {
     const open = vi.fn();
     render(<DeliveryCards files={[output]} cwd="/work" onOpen={open} />);

@@ -21,7 +21,13 @@ pub fn select_flush_window(
     // images or executable tool-call pairs that a bounded window may split.
     let messages: Vec<_> =
         echo_agent_chat_state::compaction_utils::prepare_conversation_for_summarization(
-            echo_agent_chat_state::compaction_utils::personal_memory_conversation(messages),
+            echo_agent_chat_state::compaction_utils::personal_memory_conversation(messages)
+                .into_iter()
+                .filter(|item| {
+                    !matches!(item, ConversationItem::User(_))
+                        || echo_agent_chat_state::compaction_utils::is_real_user_turn(item)
+                })
+                .collect(),
         )
         .into_iter()
         .filter(|item| !matches!(item, ConversationItem::System(_)))
@@ -84,6 +90,21 @@ fn bounded_item(mut item: ConversationItem) -> Option<ConversationItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_flush_excludes_environment_and_auto_continue() {
+        let prefix = "<user_info>runtime-only</user_info>";
+        let window = select_flush_window(
+            vec![
+                ConversationItem::user(prefix),
+                ConversationItem::user("__auto_continue__"),
+                ConversationItem::user("actual question"),
+            ],
+            80,
+        );
+        assert_eq!(window.len(), 1);
+        assert_eq!(window[0].text_content(), "actual question");
+    }
 
     #[test]
     fn long_single_user_turn_has_hard_budgets_and_keeps_latest_outcome() {

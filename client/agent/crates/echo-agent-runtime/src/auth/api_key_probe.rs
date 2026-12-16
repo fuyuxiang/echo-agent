@@ -19,13 +19,6 @@ use serde::Deserialize;
 /// Wall-clock budget for the entire probe (all attempts + backoff).
 pub(crate) const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_millis(400);
 
-/// Last 12 chars of a key for diagnostic logs (never the full secret).
-/// Local copy avoids a Bazel-visible import cycle with `auth::model`.
-fn key_suffix(t: &str) -> &str {
-    let len = t.len();
-    if len > 12 { &t[len - 12..] } else { t }
-}
-
 /// Whether `initialize` should HTTP-probe the first-party env key.
 ///
 /// Skip (and treat as usable) when:
@@ -200,7 +193,7 @@ async fn probe_echo_agent_api_key_at_url(
             "elapsed_ms": elapsed_ms,
             "timeout_ms": timeout.as_millis() as u64,
             "attempts": attempts,
-            "key_suffix": key_suffix(key),
+            "key_present": !key.is_empty(),
         })),
     );
 
@@ -366,6 +359,29 @@ mod tests {
 
     fn serve_one_http_response(status_line: &str, body: &[u8]) -> String {
         serve_sequence(vec![(status_line.to_string(), body.to_vec())])
+    }
+
+    #[tokio::test]
+    async fn phase5_probe_records_verdict_without_short_or_unicode_values() {
+        use echo_agent_telemetry::unified_log;
+        unified_log::redirect_to_temp_for_tests();
+        for key in ["qZ7!", "临时值x", "abc值yz"] {
+            let url = serve_one_http_response("HTTP/1.1 401 Unauthorized", b"{}");
+            let verdict = probe_echo_agent_api_key_at_url(key, &url, Duration::from_secs(3)).await;
+            assert_eq!(verdict, ApiKeyProbeVerdict::Unusable);
+            let bytes = unified_log::snapshot_log().unwrap();
+            let log = String::from_utf8_lossy(&bytes);
+            let event = log
+                .lines()
+                .rev()
+                .find(|line| {
+                    line.contains("auth: first-party API key probe") && line.contains("Unusable")
+                })
+                .expect("the verdict must reach the diagnostic writer");
+            assert!(event.contains("key_present"));
+            assert!(!event.contains("key_suffix"));
+            assert!(!log.contains(key));
+        }
     }
 
     #[tokio::test]

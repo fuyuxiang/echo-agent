@@ -609,8 +609,8 @@ impl SessionActor {
         let Some(storage_for_records) = self.memory.storage() else {
             return false;
         };
-        if records::source_blocked(&storage_for_records, source_id).unwrap_or(true) {
-            return true;
+        if let Some(acknowledge) = memory_source_disposition(&storage_for_records, source_id) {
+            return acknowledge;
         }
         // Atomically acquire the flushing lock. If another flush is already
         // running (idle timer, pre-compaction, or user-requested), skip.
@@ -663,9 +663,11 @@ impl SessionActor {
                 80,
             );
 
+            let context = records::extraction_context(&storage_for_records)
+                .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
             let system_prompt = format!("{}\nCurrent local date: {}\nExisting memories (manual and pinned entries must be preserved):\n{}",
                 FLUSH_SYSTEM_PROMPT, chrono::DateTime::from_timestamp(observed_at, 0).map(|time| time.with_timezone(&chrono::Local).to_rfc3339()).unwrap_or_else(|| chrono::Local::now().to_rfc3339()),
-                records::extraction_context(&storage_for_records).unwrap_or_default());
+                context);
             let mut items: Vec<ConversationItem> = vec![ConversationItem::system(system_prompt)];
             tracing::info!(
                 target: echo_agent_telemetry::memory_log::TARGET,
@@ -692,7 +694,11 @@ impl SessionActor {
             );
             let session_id = self.session_info.id.to_string();
             let request = ConversationRequest {
-                preflight: Some(std::sync::Arc::new(crate::session::memory_state::MemoryRequestPolicy { storage: storage_for_records.clone(), extraction: true })),
+                preflight: Some(std::sync::Arc::new(crate::session::memory_state::ExtractionPolicy {
+                    storage: storage_for_records.clone(),
+                    source: source_id.to_owned(),
+                    context_hash: blake3::hash(context.as_bytes()),
+                })),
                 items,
                 model: Some(model),
                 x_echo_agent_conv_id: Some(format!("flush-{}", uuid::Uuid::new_v4())),
@@ -1097,4 +1103,34 @@ impl SessionActor {
             }
         }
     }
+}
+
+/// Some(true) consumes an explicitly forgotten job. A ledger failure
+/// suppresses extraction but must leave the original job for a later retry.
+fn memory_source_disposition(
+    storage: &crate::session::memory::MemoryStorage,
+    source_id: &str,
+) -> Option<bool> {
+    match echo_agent_memory::records::source_blocked(storage, source_id) {
+        Ok(true) => Some(true),
+        Ok(false) => None,
+        Err(_) => {
+            tracing::warn!("memory exclusion ledger unavailable; retaining pending work");
+            Some(false)
+        }
+    }
+}
+
+#[test]
+fn corrupted_exclusion_ledger_defers_memory_job_until_repaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = crate::session::memory::MemoryStorage::with_paths(
+        dir.path().to_owned(),
+        dir.path().join("workspace"),
+    );
+    let ledger = dir.path().join("records.json");
+    std::fs::write(&ledger, "broken").unwrap();
+    assert_eq!(memory_source_disposition(&storage, "source"), Some(false));
+    std::fs::remove_file(ledger).unwrap();
+    assert_eq!(memory_source_disposition(&storage, "source"), None);
 }

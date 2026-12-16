@@ -183,7 +183,8 @@ fn combine_front_merges_consecutive_plain_prompts() {
     let (p3, rx3) = user_item_with_rx("p3", "A");
     let mut pending = std::collections::VecDeque::from([p1, p2, p3]);
 
-    SessionActor::combine_front_pending_inputs(&mut pending, &[]);
+    let absorbed = SessionActor::combine_front_pending_inputs(&mut pending, &[]);
+    assert_eq!(absorbed, ["p2", "p3"]);
 
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].prompt_id, "p1");
@@ -230,7 +231,7 @@ fn combine_front_merges_consecutive_plain_prompts() {
         assert!(matches!(
             rx.try_recv(),
             Ok(Ok(PromptTurnOk {
-                completion_kind: PromptCompletionKind::RemovedFromQueue,
+                completion_kind: PromptCompletionKind::AbsorbedFromQueue,
                 ..
             }))
         ));
@@ -456,6 +457,14 @@ async fn protected_rows_reject_generic_mutations() {
                 state.pending_inputs.push_back(user_item("user-2", "A"));
                 state.edit_holds.entry("parent".into()).or_default().insert(None, held_at);
             }
+            let options = crate::session::CancelOptions {
+                withdraw_queued: true,
+                ..Default::default()
+            };
+            assert!(matches!(
+                actor.resolve_named_cancel("parent", &options).await,
+                super::prompt_queue::NamedCancel::Stale
+            ));
             actor.handle_remove_queued_prompt("parent", 0, None).await;
             actor
                 .handle_remove_queued_prompt("parent", 0, Some("parent"))
@@ -1068,7 +1077,7 @@ async fn follower_hold_does_not_block_front_promote() {
 
 /// End-to-end for the hold race: after an edit clears the hold, combine merges
 /// using the edited text (not the pre-edit value). The edited follower is
-/// absorbed into the front as `RemovedFromQueue` only after contributing the
+/// absorbed into the front as `AbsorbedFromQueue` only after contributing the
 /// new text — the race this closes dropped the edit by merging on stale text.
 #[tokio::test]
 async fn edit_then_combine_uses_edited_text() {
@@ -1150,7 +1159,7 @@ async fn edit_then_combine_uses_edited_text() {
             assert!(matches!(
                 p2_rx.try_recv(),
                 Ok(Ok(PromptTurnOk {
-                    completion_kind: PromptCompletionKind::RemovedFromQueue,
+                    completion_kind: PromptCompletionKind::AbsorbedFromQueue,
                     ..
                 }))
             ));
@@ -2320,6 +2329,27 @@ async fn queue_input_send_now_during_goal_turn_merges_as_interjections_fifo() {
                 .map(|entry| entry.text)
                 .collect();
             assert_eq!(interjections, vec!["sn-1", "sn-2"]);
+            use super::prompt_queue::NamedCancel;
+            let mut options = crate::session::CancelOptions {
+                withdraw_queued: true,
+                previous_prompt_id: Some("running".into()),
+                ..Default::default()
+            };
+            assert!(matches!(
+                actor.resolve_named_cancel("missing", &options).await,
+                NamedCancel::Stale
+            ));
+            assert!(matches!(
+                actor.resolve_named_cancel("sn-1", &options).await,
+                NamedCancel::StopTurn
+            ));
+            options.previous_prompt_id = None;
+            assert!(matches!(
+                actor.resolve_named_cancel("sn-2", &options).await,
+                NamedCancel::Stale
+            ));
+            actor.turn_report.start_next_turn();
+            assert!(!actor.turn_report.absorbed("sn-1"));
         })
         .await;
 }

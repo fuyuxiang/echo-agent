@@ -377,6 +377,8 @@ impl SessionActor {
             kill_background_tasks,
             history,
             expected_prompt_id: _,
+            withdraw_queued: _,
+            previous_prompt_id: _,
             trigger,
             user_initiated,
             acknowledged: _,

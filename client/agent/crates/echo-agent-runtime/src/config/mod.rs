@@ -915,7 +915,7 @@ impl StorageMode {
         }
     }
 }
-pub use echo_agent_config::ConfigLayers;
+pub use echo_agent_config::{ConfigLayers, validate_requirements};
 pub use echo_agent_config::{
     ECHO_AGENT_CONFIG_ENV, ECHO_AGENT_CONFIG_PATH_ENV, MDM_REQUIREMENTS_SOURCE, OverlaySource,
     RequirementsLayer, RequirementsSource, ResolvedOverlay, ServingIdentity, SyncMarker,
@@ -1241,6 +1241,9 @@ fn apply_requirements_inner(
     enforce_opt!("cli", "show_tips", config.cli.show_tips);
     enforce_opt!("memory", "enabled", config.memory.enabled);
     enforce_val!("subagents", "enabled", config.subagents.enabled);
+    if let Some(value) = req_bool(req, "subagents", "enabled") {
+        config.subagents_enabled = value;
+    }
     enforce_val!("managed_mcps", "enabled", config.managed_mcps.enabled);
     if let Some(val) = req_bool(req, "tools", "respect_gitignore") {
         config

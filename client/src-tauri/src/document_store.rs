@@ -430,16 +430,30 @@ pub fn forget_session(home: &Path, session: &str) -> Result<(), String> {
     {
         return Err("文档存储目录不能是符号链接".into());
     }
+    let mut failures = 0;
     for entry in std::fs::read_dir(root).map_err(|error| error.to_string())? {
-        let path = entry.map_err(|error| error.to_string())?.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
+        let clean = || -> Result<(), String> {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("json") {
+                return Ok(());
+            }
+            let bytes =
+                crate::shell_fs::read_regular_file_bounded(&path, MAX_DOCUMENT_RECORD_BYTES)?;
+            let record: Value =
+                serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+            if record.get("sessionId").and_then(Value::as_str) == Some(session) {
+                std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        };
+        if clean().is_err() {
+            failures += 1;
         }
-        let bytes = crate::shell_fs::read_regular_file_bounded(&path, MAX_DOCUMENT_RECORD_BYTES)?;
-        let record: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        if record.get("sessionId").and_then(Value::as_str) == Some(session) {
-            std::fs::remove_file(&path).map_err(|error| error.to_string())?;
-        }
+    }
+    if failures != 0 {
+        return Err(format!(
+            "有 {failures} 条编辑稿无法核对或清理，已保留原记录"
+        ));
     }
     Ok(())
 }

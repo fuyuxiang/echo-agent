@@ -10,7 +10,10 @@ use std::{
 use tauri::{AppHandle, State};
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
-static WRITES: Mutex<()> = Mutex::new(());
+// Deletion and receipt publication share one lock. Session ids are fresh
+// UUIDs. A deleted id cannot be revived by an already-running exporter.
+static WRITES: std::sync::LazyLock<Mutex<std::collections::HashSet<(PathBuf, String)>>> =
+    std::sync::LazyLock::new(Default::default);
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,7 +69,10 @@ fn record_at(
     title: &str,
     pending: bool,
 ) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
+    let deleted = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
+    if deleted.contains(&(home.to_owned(), session.to_owned())) {
+        return Ok(());
+    }
     let mut entries = read_at(home, session)?;
     if pending {
         for entry in &mut entries {
@@ -169,7 +175,10 @@ fn identify_creation_at(
     key: &str,
     digest: &str,
 ) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
+    let deleted = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
+    if deleted.contains(&(home.to_owned(), session.to_owned())) {
+        return Ok(());
+    }
     let mut entries = read_at(home, session)?;
     let entry = entries
         .iter_mut()
@@ -268,7 +277,10 @@ pub(super) fn promote_reconciled_word_export(
     session: &str,
     receipt: &DocumentExportReceipt,
 ) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
+    let deleted = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
+    if deleted.contains(&(home.to_owned(), session.to_owned())) {
+        return Ok(());
+    }
     let mut entries = read_at(home, session)?;
     let target = receipt_path(&receipt.path);
     let Some(index) = entries
@@ -312,17 +324,19 @@ fn published_entries(
 pub async fn session_output_changes(
     state: State<'_, crate::harness::state::HarnessState>,
     session_id: String,
-) -> Result<Vec<echo_agent_tools::desktop_outputs::Output>, String> {
+) -> Result<Vec<echo_agent_tools::desktop_outputs::DisplayOutput>, String> {
     let cwd = crate::harness::commands::trusted_session_history_cwd(&state, &session_id, None)?;
     if session_id.contains(['/', '\\', ':']) || matches!(session_id.as_str(), "." | "..") {
         return Err("无效的会话目录".into());
     }
     let folder = echo_agent_tools::util::echo_agent_home::sessions_cwd_dir(&cwd.to_string_lossy())
         .join(session_id);
-    tokio::task::spawn_blocking(move || echo_agent_tools::desktop_outputs::list(&folder, &cwd))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(move || {
+        echo_agent_tools::desktop_outputs::list_for_display(&folder, &cwd)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -522,19 +536,62 @@ pub(super) fn has_published_export_path_at(
 }
 
 pub(crate) fn forget_session(session: &str) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
-    let path = store_path(&crate::paths::echo_agent_home_dir(), session)?;
-    crate::document_store::forget_session(&crate::paths::echo_agent_home_dir(), session)?;
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.to_string()),
+    forget_at(&crate::paths::echo_agent_home_dir(), session)
+}
+
+fn forget_at(home: &Path, session: &str) -> Result<(), String> {
+    let ledger = {
+        let mut deleted = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
+        deleted.insert((home.to_owned(), session.to_owned()));
+        store_path(home, session).and_then(|path| match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        })
+    };
+    let drafts = crate::document_store::forget_session(home, session);
+    let errors = [ledger, drafts]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect::<Vec<_>>();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("；"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn damaged_other_draft_does_not_block_receipt_deletion_or_allow_late_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let drafts = home.join("document-workspaces");
+        std::fs::create_dir(&drafts).unwrap();
+        std::fs::write(drafts.join("bad.json"), b"{").unwrap();
+        std::fs::write(drafts.join("own.json"), br#"{"sessionId":"s"}"#).unwrap();
+        let receipt = DocumentExportReceipt {
+            path: "export.docx".into(),
+            format: "docx".into(),
+            byte_size: 20,
+            sha256: "a".repeat(64),
+            editable_source_warning: None,
+        };
+        record_at(home, "s", receipt.clone(), "before", false).unwrap();
+        assert!(forget_at(home, "s").is_err());
+        assert!(!drafts.join("own.json").exists());
+        assert_eq!(std::fs::read(drafts.join("bad.json")).unwrap(), b"{");
+        for pending in [true, false] {
+            record_at(home, "s", receipt.clone(), "late", pending).unwrap();
+            assert!(read_at(home, "s").unwrap().is_empty());
+        }
+        let second = tempfile::tempdir().unwrap();
+        record_at(second.path(), "s", receipt, "other", false).unwrap();
+        assert_eq!(read_at(second.path(), "s").unwrap().len(), 1);
+    }
+
     #[test]
     fn word_promotion_preserves_newer_stages_and_never_recreates_a_deleted_ledger() {
         let home = tempfile::tempdir().unwrap();

@@ -3075,3 +3075,201 @@ fn related_knowledge_is_bounded_and_reports_omitted_material() {
     assert!(!prompt.contains(&"甲".repeat(20_000)));
     assert!(prompt.contains("尚未全部带入"));
 }
+
+#[test]
+fn group_dispatch_receipt_retries_only_matching_active_work_and_stop_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("groups.sqlite")).unwrap();
+    let mut g = group();
+    let id = g
+        .enqueue(
+            "root",
+            &g.coordinator_id.clone(),
+            "执行".into(),
+            false,
+            None,
+            0,
+        )
+        .unwrap();
+    let w = &mut g.works[0];
+    w.status = "running".into();
+    w.output = "已完成".into();
+    let job = runtime::Dispatch {
+        id,
+        epoch: w.epoch,
+        prompt: w.prompt_id.clone(),
+    };
+    store.create(&g).unwrap();
+    assert!(store
+        .update(&g.id, |g| {
+            job.settle(g, None, false);
+            Err::<(), _>("injected".into())
+        })
+        .is_err());
+    let mut stale = store.get(&g.id).unwrap();
+    assert!(runtime::write_workspace_busy(&stale));
+    stale.works[0].prompt_id = "replacement".into();
+    job.settle(&mut stale, None, false);
+    assert_eq!(stale.works[0].status, "running");
+    store
+        .update(&g.id, |g| {
+            g.works[0].status = "stopping".into();
+            job.settle(g, None, false);
+            Ok(())
+        })
+        .unwrap();
+    let mut saved = store.get(&g.id).unwrap();
+    assert_eq!(saved.works[0].status, "cancelled");
+    assert!(!runtime::write_workspace_busy(&saved));
+    let original = saved.clone();
+    job.settle(&mut saved, Some("late".into()), false);
+    assert_eq!(saved, original);
+}
+
+#[test]
+fn group_work_history_cutoff_also_hides_error() {
+    let mut g = group();
+    let member = g.coordinator_id.clone();
+    let old = g
+        .enqueue("old", &member, "旧".into(), false, None, 0)
+        .unwrap();
+    g.works[0].status = "failed".into();
+    g.works[0].error = Some("旧诊断".into());
+    g.members[0].history_start_seq = 1;
+    g.enqueue("new", &member, "新".into(), false, None, 0)
+        .unwrap();
+    g.works[1].status = "running".into();
+    g.works[1].session_id = Some("active".into());
+    let params = json!({"name":"group_get_work","arguments":{"workId":old}});
+    let result = mcp::call_in_group(&mut g, &member, "active", &params).unwrap();
+    assert_eq!(result["status"], "failed");
+    assert!(result["error"].is_null());
+    g.members[0].history_start_seq = 0;
+    assert_eq!(
+        mcp::call_in_group(&mut g, &member, "active", &params).unwrap()["error"],
+        "旧诊断"
+    );
+}
+
+#[test]
+fn group_snapshot_reads_matching_header_and_messages_during_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("groups.sqlite")).unwrap();
+    let g = group();
+    store.create(&g).unwrap();
+    let worker = store.clone();
+    let gid = g.id.clone();
+    let writer = std::thread::spawn(move || {
+        for n in 0..32 {
+            worker
+                .update(&gid, |g| {
+                    g.post(None, "user", n.to_string(), None);
+                    Ok(())
+                })
+                .unwrap();
+        }
+    });
+    for _ in 0..40 {
+        for snapshot in [
+            store.get(&g.id).unwrap(),
+            store.find_creation(&g.id).unwrap().unwrap(),
+        ] {
+            assert_eq!(
+                snapshot.revision - g.revision,
+                snapshot.messages.len() as u64
+            );
+        }
+    }
+    writer.join().unwrap();
+    assert_eq!(store.get(&g.id).unwrap().messages.len(), 32);
+}
+
+#[tokio::test]
+async fn phase5_group_prompt_retries_only_sqlite_commit_after_acp_completion() {
+    for stop in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("groups.sqlite");
+        let store = Store::open(&path).unwrap();
+        let mut g = group();
+        let work = g
+            .enqueue(
+                "root",
+                &g.coordinator_id.clone(),
+                "分析".into(),
+                false,
+                None,
+                0,
+            )
+            .unwrap();
+        g.works[0].status = "dispatching".into();
+        let job = runtime::Dispatch {
+            id: work,
+            epoch: g.works[0].epoch,
+            prompt: g.works[0].prompt_id.clone(),
+        };
+        store.create(&g).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let pending = runtime::dispatch_prompt(
+            &store,
+            &g.id,
+            &job.id,
+            &tx,
+            crate::harness::agent_runtime::GroupPromptRequest {
+                session: "native",
+                prompt_id: &job.prompt,
+                text: "分析",
+                attachments: &[],
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let echo_agent_acp::AcpAgentMessage::Prompt(args) = rx.try_recv().unwrap() else {
+            panic!("expected group prompt")
+        };
+        store
+            .update(&g.id, |g| {
+                g.works[0].output = "result".into();
+                Ok(())
+            })
+            .unwrap();
+        args.response_tx
+            .send(Ok(agent_client_protocol::PromptResponse::new(
+                agent_client_protocol::StopReason::EndTurn,
+            )))
+            .unwrap();
+        pending.complete().await.unwrap();
+        let fault = rusqlite::Connection::open(path).unwrap();
+        fault.execute_batch("CREATE TRIGGER fail_write BEFORE INSERT ON groups BEGIN SELECT RAISE(ABORT, 'transient'); END;").unwrap();
+        let mut attempts = 0;
+        assert!(
+            job.persist_result(&g.id, None, false, || {
+                attempts += 1;
+                assert!(attempts <= 2);
+                if attempts == 2 {
+                    assert!(runtime::write_workspace_busy(&store.get(&g.id).unwrap()));
+                    fault.execute_batch("DROP TRIGGER fail_write").unwrap();
+                    if stop {
+                        store
+                            .update(&g.id, |g| {
+                                g.works[0].status = "stopping".into();
+                                Ok(())
+                            })
+                            .unwrap();
+                    }
+                }
+                Ok(&store)
+            })
+            .await
+        );
+        assert_eq!(attempts, 2);
+        let done = store.get(&g.id).unwrap();
+        assert_eq!(
+            done.works[0].status,
+            if stop { "cancelled" } else { "completed" }
+        );
+        assert!(!runtime::write_workspace_busy(&done));
+        assert!(!runtime::write_workspace_busy(&store.list().unwrap()[0]));
+        assert!(rx.try_recv().is_err());
+    }
+}

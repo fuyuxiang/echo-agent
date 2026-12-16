@@ -115,6 +115,16 @@ pub(crate) fn observe(session: &str, update: &Value, meta: Option<&Value>) {
         outputs.lock().unwrap().observe(session, update, meta);
     }
 }
+pub(crate) fn active(session: &str, run: &str) -> bool {
+    OUTPUTS.get().is_some_and(|outputs| {
+        outputs
+            .lock()
+            .unwrap()
+            .runs
+            .contains_key(&(session.to_owned(), run.to_owned()))
+    })
+}
+
 pub(crate) fn finish(session: &str, run: &str) -> Option<String> {
     OUTPUTS.get()?.lock().unwrap().finish(session, run)
 }

@@ -19,6 +19,8 @@ pub struct JournalEntry {
 
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
+    #[error("parallel agent at sequence {seq} was dispatched without a confirmed result")]
+    Unconfirmed { seq: u64 },
     #[error("journal io: {0}")]
     Io(#[from] std::io::Error),
     #[error("journal parse at line {line}: {error}")]
@@ -43,8 +45,18 @@ pub enum JournalError {
     Divergence { seq: u64, kind: String },
 }
 
+// Parallel slots can settle out of order, but the primary journal must
+// remain dense. Keep a synced, run-local write-ahead record until promotion.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum PanelEvent {
+    Dispatch { seq: u64, hash: String },
+    NotStarted { seq: u64 },
+    Settled { seq: u64, value: serde_json::Value },
+}
+
 #[derive(Debug, Default)]
 pub struct Journal {
+    panel: std::collections::BTreeMap<u64, (String, serde_json::Value)>,
     entries: Vec<JournalEntry>,
     path: Option<PathBuf>,
     bytes: u64,
@@ -54,6 +66,7 @@ pub struct Journal {
 impl Journal {
     pub fn new(path: Option<PathBuf>) -> Self {
         Self {
+            panel: Default::default(),
             entries: Vec::new(),
             path,
             bytes: 0,
@@ -137,12 +150,120 @@ impl Journal {
             entries.push(entry);
             last_line_start = Some(line_start);
         }
+        let mut open = std::collections::BTreeMap::new();
+        let mut panel = std::collections::BTreeMap::new();
+        let sidecar = path.with_extension("panel.jsonl");
+        let pending = match read_journal_bounded(&sidecar) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
+        for (index, line) in pending.split(|b| *b == b'\n').enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            let event =
+                serde_json::from_slice::<PanelEvent>(line).map_err(|e| JournalError::Parse {
+                    line: index + 1,
+                    error: e.to_string(),
+                })?;
+            match event {
+                PanelEvent::Dispatch { seq, hash } => {
+                    if seq >= crate::MAX_HOST_CALLS
+                        || open.insert(seq, hash).is_some()
+                        || panel.contains_key(&seq)
+                    {
+                        return Err(JournalError::Unconfirmed { seq });
+                    }
+                }
+                PanelEvent::NotStarted { seq } => {
+                    open.remove(&seq).ok_or(JournalError::Unconfirmed { seq })?;
+                }
+                PanelEvent::Settled { seq, value } => {
+                    let hash = open.remove(&seq).ok_or(JournalError::Unconfirmed { seq })?;
+                    if let Some(entry) = entries.get(seq as usize) {
+                        if entry.kind != "spawn_agent"
+                            || entry.req_hash != hash
+                            || entry.result != value
+                        {
+                            return Err(JournalError::Divergence {
+                                seq,
+                                kind: "spawn_agent".into(),
+                            });
+                        }
+                    } else {
+                        panel.insert(seq, (hash, value));
+                    }
+                }
+            }
+        }
+        if let Some((&seq, _)) = open.first_key_value() {
+            return Err(JournalError::Unconfirmed { seq });
+        }
         Ok(Self {
+            panel,
             entries,
             path: Some(path),
             bytes,
             last_line_start,
         })
+    }
+
+    fn panel_event(&self, event: PanelEvent) -> Result<(), JournalError> {
+        if let Some(path) = &self.path {
+            let mut line = serde_json::to_string(&event).map_err(std::io::Error::other)?;
+            line.push('\n');
+            append_line(&path.with_extension("panel.jsonl"), &line)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn mark_dispatch(&self, seq: u64, hash: &str) -> Result<(), JournalError> {
+        self.panel_event(PanelEvent::Dispatch {
+            seq,
+            hash: hash.into(),
+        })
+    }
+
+    pub(crate) fn mark_not_started(&self, seq: u64) -> Result<(), JournalError> {
+        self.panel_event(PanelEvent::NotStarted { seq })
+    }
+
+    pub(crate) fn settle(&self, seq: u64, value: &serde_json::Value) -> Result<(), JournalError> {
+        self.panel_event(PanelEvent::Settled {
+            seq,
+            value: value.clone(),
+        })
+    }
+
+    pub(crate) fn finish_panel(&mut self) -> Result<(), JournalError> {
+        self.panel
+            .retain(|&seq, _| seq >= self.entries.len() as u64);
+        if self.panel.is_empty()
+            && let Some(path) = &self.path
+        {
+            match std::fs::remove_file(path.with_extension("panel.jsonl")) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn panel_result(
+        &self,
+        seq: u64,
+        hash: &str,
+    ) -> Result<Option<serde_json::Value>, JournalError> {
+        match self.panel.get(&seq) {
+            Some((expected, value)) if expected == hash => Ok(Some(value.clone())),
+            Some(_) => Err(JournalError::Divergence {
+                seq,
+                kind: "spawn_agent".into(),
+            }),
+            None => Ok(None),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -161,6 +282,7 @@ impl Journal {
                 .count(),
         )
         .unwrap_or(u64::MAX)
+        .saturating_add(self.panel.len() as u64)
     }
 
     pub fn covers(&self, seq: u64) -> bool {
@@ -321,10 +443,21 @@ fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file()
+        || file.metadata()?.len().saturating_add(line.len() as u64) > MAX_JOURNAL_BYTES
+    {
+        return Err(std::io::Error::other(
+            "workflow journal exceeds restore limit or is not a file",
+        ));
+    }
     file.write_all(line.as_bytes())?;
     file.sync_data()
 }

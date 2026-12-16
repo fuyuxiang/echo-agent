@@ -501,6 +501,21 @@ async fn copy_session_data_copies_referenced_compaction_checkpoints() {
         id: acp::SessionId::new("ckpt-dst"),
         cwd: "/target/workspace".to_string(),
     };
+    let failed = Info {
+        id: acp::SessionId::new("ckpt-blocked"),
+        cwd: target_info.cwd.clone(),
+    };
+    let dir = adapter.session_dir(&failed);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("compaction_checkpoints"), "blocked").unwrap();
+    assert!(
+        adapter
+            .copy_session_data(&source_info, &failed, CopySessionOptions::default())
+            .await
+            .is_err()
+    );
+    assert!(!adapter.summary_file(&failed).exists());
+
     let result = adapter
         .copy_session_data(&source_info, &target_info, CopySessionOptions::default())
         .await
@@ -1287,6 +1302,11 @@ async fn sidecar_flags_gate_their_files_independently() {
     .unwrap();
     std::fs::write(adapter.announcement_state_file(&source), b"announcements").unwrap();
 
+    std::fs::write(
+        adapter.session_dir(&source).join("resources_state.json"),
+        br#"{"state":{"echo_agent_build.Todo":{"todos":{}},"echo_agent_build.Scheduler":{"tasks":[{}]}}}"#,
+    ).unwrap();
+
     type DisableFlag = fn(&mut CopySessionOptions);
     let cases: [(&str, DisableFlag); 5] = [
         ("plan", |o| o.copy_plan_state = false),
@@ -1306,6 +1326,16 @@ async fn sidecar_flags_gate_their_files_independently() {
             .copy_session_data(&source, &target, options)
             .await
             .unwrap();
+        let snapshot = adapter.session_dir(&target).join("resources_state.json");
+        assert_eq!(snapshot.exists(), name != &"tool_state");
+        if snapshot.exists() {
+            let value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(snapshot).unwrap()).unwrap();
+            assert_eq!(
+                value,
+                serde_json::json!({"state":{"echo_agent_build.Todo":{"todos":{}}}})
+            );
+        }
         let copied = [
             result.plan_state_copied,
             result.signals_copied,
@@ -1400,5 +1430,97 @@ fn capped_line_reader_discards_overlong_lines_without_shifting_indexes() {
     assert_eq!(
         collect(b"aa\nbb", 4),
         vec![(0, b"aa".to_vec()), (1, b"bb".to_vec())]
+    );
+}
+
+#[tokio::test]
+async fn phase5_fork_reloads_tool_todos_without_cloning_scheduled_runs() {
+    use echo_agent_tools::{
+        implementations::echo_agent_build::{
+            scheduler::types::{ScheduledTask, SchedulerState},
+            todo::{TodoState as ToolTodo, TodoStatus, TodoUpdate, TodoWriteInput, TodoWriteTool},
+        },
+        persistence::ResourcesPersistence,
+        types::resources::{Resources, State},
+    };
+
+    let dir = TempDir::new().unwrap();
+    let adapter = JsonlStorageAdapter::with_root(dir.path().to_path_buf());
+    let source = Info {
+        id: acp::SessionId::new("phase5-parent"),
+        cwd: dir.path().to_string_lossy().into_owned(),
+    };
+    adapter
+        .init_session(&source, default_model_id())
+        .await
+        .unwrap();
+    let empty_resources = || {
+        let mut resources = Resources::new();
+        resources.register_state::<ToolTodo>();
+        resources.register_state::<SchedulerState>();
+        resources
+    };
+    let mut resources = empty_resources();
+    resources
+        .get_or_default::<State<SchedulerState>>()
+        .tasks
+        .push(ScheduledTask::new(300, "do not clone".into(), true, true));
+    let file = adapter.session_dir(&source).join("resources_state.json");
+    let resources = resources.into_shared();
+    let result = echo_agent_tool_runtime::Tool::run(
+        &TodoWriteTool,
+        echo_agent_tools::types::tool_metadata::test_ctx(resources.clone()),
+        TodoWriteInput {
+            merge: true,
+            todos: vec![TodoUpdate {
+                id: "item".into(),
+                content: Some("important".into()),
+                status: Some(TodoStatus::Pending),
+            }],
+            expected_outputs: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        result,
+        echo_agent_tools::types::output::TodoWriteOutput::TodosUpdated(_)
+    ));
+    let snapshot = resources.lock().await.serialize();
+    ResourcesPersistence::new(file.clone())
+        .save_and_flush(snapshot)
+        .await
+        .unwrap();
+    for copy in [false, true] {
+        let target = Info {
+            id: acp::SessionId::new(format!("phase5-fork-{copy}")),
+            cwd: source.cwd.clone(),
+        };
+        let opts = CopySessionOptions {
+            copy_tool_state: copy,
+            ..Default::default()
+        };
+        let result = adapter
+            .copy_session_data(&source, &target, opts)
+            .await
+            .unwrap();
+        assert_eq!(result.tool_state_copied, copy);
+        let mut loaded = empty_resources();
+        let fork =
+            ResourcesPersistence::new(adapter.session_dir(&target).join("resources_state.json"));
+        assert_eq!(fork.load(&mut loaded), copy);
+        assert_eq!(
+            loaded
+                .get::<State<ToolTodo>>()
+                .is_some_and(|todo| todo.has_id("item")),
+            copy
+        );
+        assert!(loaded.get::<State<SchedulerState>>().is_none());
+    }
+    let mut parent = empty_resources();
+    assert!(ResourcesPersistence::new(file).load(&mut parent));
+    assert_eq!(
+        parent.get::<State<SchedulerState>>().unwrap().tasks.len(),
+        1
     );
 }

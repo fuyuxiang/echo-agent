@@ -305,7 +305,7 @@ async fn send_now_restarts_planner_with_all_steering() {
                 );
                 assert!(matches!(
                     response_rx.await.unwrap().unwrap().completion_kind,
-                    PromptCompletionKind::RemovedFromQueue
+                    PromptCompletionKind::AbsorbedFromQueue
                 ));
             }
 
@@ -832,6 +832,55 @@ async fn planner_runtime_failure_pauses_goal_with_canonical_message() {
                 snap.pause_message.as_deref(),
                 Some(planner_failure_pause_message().as_str()),
             );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial]
+async fn initial_goal_planning_failure_does_not_issue_start_instruction() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (tx, _) = spawn_planner_coordinator(SpawnBehaviour::NoWriteThenDone);
+            let (actor, _tmp) = make_planner_actor(Some(tx), true).await;
+            let message = actor
+                .setup_goal_with_inputs("do X", None, None)
+                .await
+                .unwrap_err();
+            assert!(!message.contains("Start now."));
+            assert!(
+                actor
+                    .goal_tracker
+                    .lock()
+                    .snapshot()
+                    .unwrap()
+                    .status
+                    .is_paused()
+            );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial]
+async fn restored_goal_accounts_prior_children_once_across_restarts() {
+    use crate::session::goal_tracker::GoalTracker;
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, tmp) = make_planner_actor(None, false).await;
+            create_test_goal(&actor);
+            let mut snapshot = actor.goal_tracker.lock().snapshot().cloned().unwrap();
+            snapshot.parent_tokens_spent = 100;
+            snapshot.last_session_tokens_seen = Some(100);
+            snapshot.tokens_used_high_water = 12_100;
+            snapshot.token_budget = Some(13_000);
+            for parent in [1100, 2100] {
+                *actor.goal_tracker.lock() =
+                    GoalTracker::from_snapshot(tmp.path().to_owned(), snapshot);
+                assert_eq!(actor.goal_tokens(parent), (12_000 + parent, 12_000));
+                assert_eq!(actor.goal_tokens(parent), (12_000 + parent, 12_000));
+                snapshot = actor.goal_tracker.lock().snapshot().cloned().unwrap();
+            }
         })
         .await;
 }

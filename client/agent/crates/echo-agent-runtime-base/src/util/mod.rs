@@ -355,7 +355,16 @@ mod tests {
         assert!(is_echo_agent_api_url(
             "https://api.echo-agent.invalid/v1/chat/completions"
         ));
-        assert!(is_echo_agent_api_url("https://echo-agent.invalid"));
+        for (url, first_party, bearer) in [
+            ("https://echo-agent.invalid", false, false),
+            ("https://api.echo-agent.invalid", true, true),
+            ("http://api.echo-agent.invalid", true, false),
+            ("https://api.echo-agent.invalid.evil.example", false, false),
+            ("https://echo.agent", true, true),
+        ] {
+            assert_eq!(is_echo_agent_api_url(url), first_party, "{url}");
+            assert_eq!(is_echo_agent_api_bearer_url(url), bearer, "{url}");
+        }
         assert!(is_echo_agent_api_url(
             "https://chat-proxy.echo-agent.invalid/v1/chat/completions"
         ));
@@ -444,7 +453,34 @@ mod tests {
     }
     #[test]
     fn is_echo_agent_process_strict_self_true_impossible_pid_false() {
-        assert!(is_echo_agent_process_strict(std::process::id()));
+        // Cargo's test executable is echo_agent_runtime_base-<hash>, not
+        // the product. Exercise both identities using real child processes.
+        const FIXTURE: &str = "ECHO_AGENT_TEST_PROCESS_NAME";
+        if std::env::var_os(FIXTURE).is_some() {
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (name, expected) in [("echoagent-test", true), ("other-test", false)] {
+            let exe = dir
+                .path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+            let mut child = std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "util::tests::is_echo_agent_process_strict_self_true_impossible_pid_false",
+                ])
+                .env(FIXTURE, "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let matched = is_echo_agent_process_strict(child.id());
+            drop(child.stdin.take());
+            assert!(child.wait().unwrap().success());
+            assert_eq!(matched, expected, "{name}");
+        }
         assert!(!is_echo_agent_process_strict(u32::MAX));
     }
     #[cfg(unix)]

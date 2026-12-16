@@ -1,5 +1,4 @@
 use chrono::{DateTime, Duration, Utc};
-use echo_agent_auth::bearer_suffix;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -110,14 +109,11 @@ pub struct EchoAgentAuth {
 impl std::fmt::Debug for EchoAgentAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EchoAgentAuth")
-            .field("key", &bearer_suffix(&self.key))
+            .field("key", &!self.key.is_empty())
             .field("auth_mode", &self.auth_mode)
             .field("user_id", &self.user_id)
             .field("expires_at", &self.expires_at)
-            .field(
-                "refresh_token",
-                &self.refresh_token.as_deref().map(bearer_suffix),
-            )
+            .field("refresh_token", &self.refresh_token.is_some())
             .finish_non_exhaustive()
     }
 }

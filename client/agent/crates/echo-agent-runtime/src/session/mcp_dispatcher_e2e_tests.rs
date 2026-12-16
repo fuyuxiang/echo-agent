@@ -168,13 +168,23 @@ impl RestartActions for E2eActions {
     async fn is_http_server_configured(&self, server: &str) -> bool {
         self.http_configured.borrow().contains(server)
     }
-    async fn reset_http_client(&self, server: &str) -> Result<(), String> {
+    async fn reset_http_client(&self, server: &str, client_id: u64) -> Result<bool, String> {
+        if self
+            .mcp_state
+            .lock()
+            .await
+            .get_client(server)
+            .is_none_or(|client| client.client_id() != client_id)
+        {
+            return Ok(false);
+        }
         self.reset_calls.borrow_mut().push(server.to_string());
         self.reset_outcomes
             .borrow_mut()
             .get_mut(server)
             .and_then(|q| q.pop_front())
             .unwrap_or_else(|| Err("not scripted".to_string()))
+            .map(|()| true)
     }
 }
 
@@ -1203,6 +1213,103 @@ async fn e2e_http_transport_closed_recovers_in_place_not_evicted() {
             );
 
             dispatcher.abort();
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true, flavor = "current_thread")]
+async fn http_recovery_backoff_never_resets_a_replacement() {
+    let state = Arc::new(TokioMutex::new(McpState::new(vec![])));
+    let server = "http-mcp-server";
+    seed_clients(&state, &[server]).await;
+    let old_id = state.lock().await.get_client(server).unwrap().client_id();
+    let actions = Rc::new(E2eActions::new(Arc::clone(&state), new_shutdown_state()));
+    actions.configure_http(server);
+    actions.script_reset(server, Err("transient".into()));
+    actions.script_reset(server, Ok(()));
+    tokio::task::LocalSet::new()
+        .run_until(async move {
+            let spawned = crate::session::mcp_restart::maybe_schedule_http_recovery(
+                actions.clone(),
+                server.to_owned(),
+                old_id,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await;
+            assert!(spawned);
+            settle().await;
+            assert_eq!(actions.reset_calls().len(), 1);
+            seed_clients(&state, &[server]).await;
+            tokio::time::advance(Duration::from_secs(120)).await;
+            settle().await;
+            assert_eq!(actions.reset_calls().len(), 1);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true, flavor = "current_thread")]
+async fn phase5_dispatcher_ignores_retired_http_close_but_recovers_successor() {
+    let name = "http-mcp-server";
+    let config = agent_client_protocol::McpServer::Http(
+        agent_client_protocol::McpServerHttp::new(
+            name.to_string(),
+            "https://relay.test/mcp".to_string(),
+        )
+        .headers(vec![]),
+    );
+    let state = Arc::new(TokioMutex::new(McpState::new(vec![config])));
+    seed_clients(&state, &[name]).await;
+    let old_id = state.lock().await.get_client(name).unwrap().client_id();
+    let shutdown = new_shutdown_state();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let actions = Rc::new(E2eActions::new(state.clone(), shutdown.clone()));
+    actions.configure_http(name);
+    actions.script_reset(name, Ok(()));
+    tokio::task::LocalSet::new()
+        .run_until(async move {
+            let dispatcher = tokio::task::spawn_local(run_dispatcher(
+                "phase5".to_string(),
+                rx,
+                discard_gateway(),
+                state.clone(),
+                shutdown.clone(),
+                Some(actions.clone()),
+                std::path::PathBuf::from("."),
+            ));
+            seed_clients(&state, &[name]).await;
+            let replacement = state.lock().await.owned_clients.get(name).unwrap().clone();
+            assert_ne!(old_id, replacement.client_id());
+            tx.send(McpClientEvent::ConfigDiff {
+                added: vec![name.to_string()],
+                removed: vec![name.to_string()],
+            })
+            .unwrap();
+            tx.send(McpClientEvent::Ready {
+                server: name.to_string(),
+            })
+            .unwrap();
+            tx.send(McpClientEvent::TransportClosed {
+                server: name.to_owned(),
+                client_id: old_id,
+            })
+            .unwrap();
+            settle().await;
+            tokio::time::advance(PAST_WINDOW).await;
+            settle().await;
+            assert!(actions.reset_calls().is_empty());
+            assert!(!shutdown.lock().unwrap().is_shutting_down(name));
+            assert!(Arc::ptr_eq(
+                &replacement,
+                state.lock().await.owned_clients.get(name).unwrap()
+            ));
+            send_transport_closed(&tx, &state, name).await;
+            settle().await;
+            tokio::time::advance(PAST_WINDOW).await;
+            settle().await;
+            assert_eq!(actions.reset_calls(), vec![name.to_string()]);
+            assert!(actions.respawn_calls().is_empty());
+            dispatcher.abort();
+            let _ = dispatcher.await;
         })
         .await;
 }

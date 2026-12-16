@@ -50,6 +50,11 @@ struct Binding {
     cursor: String,
     context_token: Option<String>,
     seen_ids: VecDeque<String>,
+    uncommitted_ids: VecDeque<String>,
+    // Preserve replay protection for an oversized or repeated poll without
+    // retaining thousands of potentially long identifiers in the binding.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    uncommitted_digests: std::collections::BTreeSet<String>,
     inflight: VecDeque<InboundAttempt>,
     outbound_routes: VecDeque<(String, String)>,
     outbound_pending: VecDeque<(String, String)>,
@@ -57,6 +62,7 @@ struct Binding {
     file_outbox: VecDeque<OutboundFile>,
     assistant_requests: Vec<AssistantRequest>,
     assistant_notice_ids: VecDeque<String>,
+    recent_codes: VecDeque<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -68,6 +74,61 @@ enum AssistantRequest {
         process: Uuid,
     },
     Legacy(String, String),
+}
+
+impl Binding {
+    fn matches_poll(&self, start: &Binding) -> bool {
+        self.bot_id == start.bot_id && self.user_id == start.user_id && self.cursor == start.cursor
+    }
+
+    fn inbound_digest(id: &str) -> String {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(id.as_bytes()))
+    }
+
+    fn already_processed(&self, id: &str) -> bool {
+        self.seen_ids
+            .iter()
+            .chain(&self.uncommitted_ids)
+            .any(|old| old == id)
+            || (!self.uncommitted_digests.is_empty()
+                && self.uncommitted_digests.contains(&Self::inbound_digest(id)))
+    }
+
+    fn check_inbound_capacity(&self) -> Result<(), String> {
+        if self.inflight.len() >= MAX_INFLIGHT {
+            return Err("微信待确认指令过多，暂缓接收新指令".into());
+        }
+        Ok(())
+    }
+
+    fn record_inbound(&mut self, id: &str) -> Result<(), String> {
+        if !valid_inbound_id(id) || self.already_processed(id) {
+            return Err("微信消息编号缺失或已处理".into());
+        }
+        self.check_inbound_capacity()?;
+        self.uncommitted_ids.push_back(id.to_owned());
+        // Only the most recent MAX_SEEN ids survive commit_poll. Earlier ids
+        // still need to be recognized until the cursor is durably advanced.
+        while self.uncommitted_ids.len() > MAX_SEEN {
+            if let Some(old) = self.uncommitted_ids.pop_front() {
+                self.uncommitted_digests.insert(Self::inbound_digest(&old));
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_poll(&mut self, cursor: &str) {
+        if self.cursor == cursor {
+            return;
+        }
+        self.cursor = cursor.into();
+        self.uncommitted_digests.clear();
+        self.seen_ids.extend(self.uncommitted_ids.drain(..));
+        while self.seen_ids.len() > MAX_SEEN {
+            self.seen_ids.pop_front();
+        }
+    }
 }
 
 impl AssistantRequest {
@@ -101,6 +162,8 @@ struct OutboundText {
     session_id: Option<String>,
     context_token: Option<String>,
     request_code: Option<String>,
+    #[serde(default)]
+    request_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -232,6 +295,43 @@ struct Pending {
 }
 
 #[derive(Default)]
+struct InteractionCodes {
+    active: HashMap<String, Pending>,
+    recent: VecDeque<String>,
+}
+
+impl InteractionCodes {
+    fn register(&mut self, binding: &Binding, pending: Pending) -> String {
+        if let Some((code, _)) = self.active.iter().find(|(_, old)| {
+            old.request_id == pending.request_id && old.session_id == pending.session_id
+        }) {
+            return code.clone();
+        }
+        let mut code = short_id(&pending.request_id).to_uppercase();
+        while self.active.contains_key(&code)
+            || self.recent.contains(&code)
+            || binding.recent_codes.contains(&code)
+            || binding
+                .outbox
+                .iter()
+                .any(|entry| entry.request_code.as_ref() == Some(&code))
+        {
+            code = short_id(&Uuid::now_v7().to_string()).to_uppercase();
+        }
+        self.recent.push_back(code.clone());
+        if self.recent.len() > MAX_ROUTES {
+            self.recent.pop_front();
+        }
+        self.active.insert(code.clone(), pending);
+        code
+    }
+
+    fn close(&mut self, id: &str) {
+        self.active.retain(|_, entry| entry.request_id != id);
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct WeixinState {
     login: Mutex<Option<Login>>,
     login_generation: AtomicU64,
@@ -241,7 +341,7 @@ pub(crate) struct WeixinState {
     worker_alive: AtomicBool,
     outbox_alive: AtomicBool,
     output: Mutex<HashMap<(String, String), ReplyOutput>>,
-    pending: Mutex<HashMap<String, Pending>>,
+    pending: Mutex<InteractionCodes>,
     progress_at: Mutex<HashMap<String, Instant>>,
     assistant_turns: Mutex<HashMap<String, AssistantTurn>>,
     prompt_gates: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
@@ -1162,9 +1262,34 @@ async fn deliver_file_head(app: &AppHandle, file: OutboundFile) -> Result<(), St
     }
 }
 
-async fn download_attachments(app: &AppHandle, message: &Value) -> Result<Vec<String>, String> {
+#[derive(Default)]
+struct StagedAttachments(Vec<String>);
+
+impl Drop for StagedAttachments {
+    fn drop(&mut self) {
+        for name in &self.0 {
+            let path = std::path::Path::new(name);
+            if std::fs::remove_file(path).is_ok() {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+        }
+    }
+}
+
+impl StagedAttachments {
+    fn into_paths(mut self) -> Vec<String> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+async fn download_attachments(
+    app: &AppHandle,
+    message: &Value,
+) -> Result<StagedAttachments, String> {
     let Some(items) = message.get("item_list").and_then(Value::as_array) else {
-        return Ok(Vec::new());
+        return Ok(StagedAttachments::default());
     };
     if items
         .iter()
@@ -1174,7 +1299,7 @@ async fn download_attachments(app: &AppHandle, message: &Value) -> Result<Vec<St
     {
         return Err("单条消息附件不能超过 10 个".into());
     }
-    let mut saved = Vec::new();
+    let mut saved = StagedAttachments::default();
     let mut total_bytes = 0_u64;
     for item in items {
         let kind = item.get("type").and_then(Value::as_u64).unwrap_or(0);
@@ -1253,18 +1378,14 @@ async fn download_attachments(app: &AppHandle, message: &Value) -> Result<Vec<St
         } else {
             (name.ok_or("微信文件缺少文件名")?, mime)
         };
-        let dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|e| format!("解析附件目录失败：{e}"))?
-            .join("clipboard-images");
-        let path = crate::attachment_blob::save_blob(&dir, &bytes, mime, Some(&name))?;
-        app.state::<crate::shell_fs::FilesystemAccess>()
-            .require_managed_attachment(&path)?;
-        if let Err(error) = crate::attachment_blob::prune_store(&dir, Some(&path)) {
-            tracing::warn!(%error, "failed to prune Weixin attachments");
-        }
-        saved.push(path.to_string_lossy().into_owned());
+        let path = crate::attachment_blob::save_managed_blob(
+            app,
+            &app.state::<crate::shell_fs::FilesystemAccess>(),
+            &bytes,
+            mime,
+            Some(&name),
+        )?;
+        saved.0.push(path);
     }
     Ok(saved)
 }
@@ -1530,6 +1651,8 @@ pub(crate) async fn weixin_qr_poll(
             binding.cursor.clear();
             binding.context_token = None;
             binding.seen_ids.clear();
+            binding.uncommitted_ids.clear();
+            binding.uncommitted_digests.clear();
             binding.inflight.clear();
             binding.outbound_routes.clear();
             binding.outbound_pending.clear();
@@ -1643,6 +1766,7 @@ pub(crate) async fn weixin_revoke_session(
             .pending
             .lock()
             .unwrap()
+            .active
             .retain(|_, pending| pending.session_id != session_id);
         app.state::<WeixinState>()
             .progress_at
@@ -1967,7 +2091,12 @@ pub(crate) async fn weixin_disconnect(app: AppHandle) -> Result<(), String> {
         .lock()
         .unwrap()
         .clear();
-    app.state::<WeixinState>().pending.lock().unwrap().clear();
+    app.state::<WeixinState>()
+        .pending
+        .lock()
+        .unwrap()
+        .active
+        .clear();
     app.state::<WeixinState>().output.lock().unwrap().clear();
     let _guard = BINDING_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
     if let Some(binding) = load_binding()? {
@@ -2020,7 +2149,7 @@ pub(crate) fn init(app: &AppHandle) {
                     .pending
                     .lock()
                     .unwrap()
-                    .remove(&short_id(id).to_uppercase());
+                    .close(id);
             }
             return;
         }
@@ -2255,7 +2384,6 @@ pub(crate) fn init(app: &AppHandle) {
         if allow.is_none() && deny.is_none() {
             return;
         }
-        let code = short_id(&permission.request_id).to_uppercase();
         let details = reviewable_permission_details(permission.raw_input.as_ref());
         let can_allow = allow.is_some()
             && details.as_ref().is_some_and(|details| {
@@ -2265,15 +2393,15 @@ pub(crate) fn init(app: &AppHandle) {
                     + 120
                     <= MAX_REPLY_CHARS - 80
             });
-        permission_app
+        let code = permission_app
             .state::<WeixinState>()
             .pending
             .lock()
             .unwrap()
-            .insert(
-                code.clone(),
+            .register(
+                &binding,
                 Pending {
-                    request_id: permission.request_id,
+                    request_id: permission.request_id.clone(),
                     session_id: permission.session_id.clone(),
                     kind: PendingKind::Permission {
                         allow: can_allow
@@ -2310,7 +2438,14 @@ pub(crate) fn init(app: &AppHandle) {
             )
         };
         tauri::async_runtime::spawn(async move {
-            let _ = send_interaction_text(&binding, &text, &permission.session_id, &code).await;
+            let _ = send_interaction_text(
+                &binding,
+                &text,
+                &permission.session_id,
+                &code,
+                &permission.request_id,
+            )
+            .await;
         });
     });
     let question_app = app.clone();
@@ -2335,16 +2470,15 @@ pub(crate) fn init(app: &AppHandle) {
         if prompts.is_empty() {
             return;
         }
-        let code = short_id(&question.request_id).to_uppercase();
-        question_app
+        let code = question_app
             .state::<WeixinState>()
             .pending
             .lock()
             .unwrap()
-            .insert(
-                code.clone(),
+            .register(
+                &binding,
                 Pending {
-                    request_id: question.request_id,
+                    request_id: question.request_id.clone(),
                     session_id: question.session_id.clone(),
                     kind: PendingKind::Question {
                         questions: prompts.clone(),
@@ -2369,7 +2503,14 @@ pub(crate) fn init(app: &AppHandle) {
             answer_hint
         );
         tauri::async_runtime::spawn(async move {
-            let _ = send_interaction_text(&binding, &text, &question.session_id, &code).await;
+            let _ = send_interaction_text(
+                &binding,
+                &text,
+                &question.session_id,
+                &code,
+                &question.request_id,
+            )
+            .await;
         });
     });
     let plan_app = app.clone();
@@ -2388,20 +2529,19 @@ pub(crate) fn init(app: &AppHandle) {
         {
             return;
         }
-        let code = short_id(&plan.request_id).to_uppercase();
         let detail = plan
             .plan_content
             .unwrap_or_else(|| "请在桌面查看方案详情".into());
         let can_approve = detail.chars().count() <= 2400 && detail != "请在桌面查看方案详情";
-        plan_app
+        let code = plan_app
             .state::<WeixinState>()
             .pending
             .lock()
             .unwrap()
-            .insert(
-                code.clone(),
+            .register(
+                &binding,
                 Pending {
-                    request_id: plan.request_id,
+                    request_id: plan.request_id.clone(),
                     session_id: plan.session_id.clone(),
                     kind: PendingKind::Plan { can_approve },
                 },
@@ -2422,7 +2562,9 @@ pub(crate) fn init(app: &AppHandle) {
             )
         };
         tauri::async_runtime::spawn(async move {
-            let _ = send_interaction_text(&binding, &text, &plan.session_id, &code).await;
+            let _ =
+                send_interaction_text(&binding, &text, &plan.session_id, &code, &plan.request_id)
+                    .await;
         });
     });
     let closed_app = app.clone();
@@ -2440,7 +2582,7 @@ pub(crate) fn init(app: &AppHandle) {
                 .pending
                 .lock()
                 .unwrap()
-                .remove(&short_id(id).to_uppercase());
+                .close(id);
         });
     }
     start_worker(app);
@@ -2600,7 +2742,12 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
             .pending
             .lock()
             .unwrap()
-            .contains_key(code)
+            .active
+            .get(code)
+            .is_some_and(|pending| {
+                message.request_id.as_ref() == Some(&pending.request_id)
+                    && message.session_id.as_ref() == Some(&pending.session_id)
+            })
     });
     if !still_authorized || !still_pending {
         mutate_binding(|current| {
@@ -2617,12 +2764,21 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     if let Some(session_id) = &message.session_id {
-        mutate_binding(|current| {
-            if current.bot_id == binding.bot_id
-                && !current
-                    .outbound_pending
-                    .iter()
-                    .any(|(id, _)| id == &message.client_id)
+        let checked = mutate_binding(|current| {
+            if current.bot_id != binding.bot_id
+                || current.user_id != binding.user_id
+                || current.access_revision != binding.access_revision
+                || current
+                    .outbox
+                    .front()
+                    .is_none_or(|head| head.client_id != message.client_id)
+            {
+                return Ok(());
+            }
+            if !current
+                .outbound_pending
+                .iter()
+                .any(|(id, _)| id == &message.client_id)
             {
                 current
                     .outbound_pending
@@ -2633,6 +2789,16 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
             }
             Ok(())
         })?;
+        if checked.bot_id != binding.bot_id
+            || checked.user_id != binding.user_id
+            || checked.access_revision != binding.access_revision
+            || checked
+                .outbox
+                .front()
+                .is_none_or(|head| head.client_id != message.client_id)
+        {
+            return Ok(());
+        }
     }
     let response = api_post(
         &binding.base_url,
@@ -2709,6 +2875,7 @@ fn recover_inflight(binding: &Binding) -> Result<(), String> {
                 session_id: None,
                 context_token: current.context_token.clone(),
                 request_code: None,
+                request_id: None,
             });
             current
                 .assistant_requests
@@ -2749,7 +2916,7 @@ fn recover_inflight(binding: &Binding) -> Result<(), String> {
                 ),
                 session_id: None,
                 context_token: current.context_token.clone(),
-                request_code: None,
+                request_code: None, request_id: None,
             });
             current.inflight.pop_front();
             Ok(())
@@ -2848,7 +3015,7 @@ async fn worker_loop(app: AppHandle) {
         let messages = messages.clone();
         let mut processed_all = true;
         for message in messages {
-            if let Err(error) = process_message(&app, &message).await {
+            if let Err(error) = process_message(&app, &binding, &message).await {
                 tracing::warn!(%error, "Weixin message failed");
                 processed_all = false;
                 break;
@@ -2866,9 +3033,10 @@ async fn worker_loop(app: AppHandle) {
             .filter(|s| !s.is_empty())
         {
             if let Err(error) = mutate_binding(|current| {
-                if current.bot_id == binding.bot_id {
-                    current.cursor = cursor.into();
+                if !current.matches_poll(&binding) {
+                    return Err("微信绑定或消息进度已变化".into());
                 }
+                current.commit_poll(cursor);
                 Ok(())
             }) {
                 tracing::warn!(%error, "failed to save Weixin cursor");
@@ -2919,18 +3087,31 @@ fn reconcile_bot_echo(binding: &mut Binding, message: &Value) -> bool {
     else {
         return false;
     };
+    let mut confirmed = false;
     if let Some(message_id) = message.get("message_id").and_then(protocol_id) {
+        confirmed = true;
         remember_outbound_route(binding, message_id, session_id.clone());
     }
     if let Some(items) = message.get("item_list").and_then(Value::as_array) {
         for item in items {
             if let Some(message_id) = item.get("msg_id").and_then(protocol_id) {
+                confirmed = true;
                 remember_outbound_route(binding, message_id, session_id.clone());
             }
         }
     }
+    if !confirmed {
+        return false;
+    }
+    binding.outbox.retain(|entry| {
+        entry.client_id != client_id || entry.session_id.as_ref() != Some(&session_id)
+    });
     binding.outbound_pending.retain(|(id, _)| id != client_id);
     true
+}
+
+fn valid_inbound_id(id: &str) -> bool {
+    id.len() <= 1024 && !id.trim().is_empty()
 }
 
 fn message_id(message: &Value) -> Option<String> {
@@ -3008,8 +3189,11 @@ fn quoted_session_target<'a>(
     Ok(None)
 }
 
-async fn process_message(app: &AppHandle, message: &Value) -> Result<(), String> {
+async fn process_message(app: &AppHandle, start: &Binding, message: &Value) -> Result<(), String> {
     let mut binding = load_binding()?.ok_or("微信未绑定")?;
+    if !binding.matches_poll(start) {
+        return Err("微信绑定或消息进度已变化".into());
+    }
     let authorization = PromptAuthorization::from_binding(&binding);
     if message.get("message_type").and_then(Value::as_u64) == Some(2)
         && message
@@ -3027,6 +3211,7 @@ async fn process_message(app: &AppHandle, message: &Value) -> Result<(), String>
             })
     {
         mutate_binding(|current| {
+            authorization.require_current(current)?;
             reconcile_bot_echo(current, message);
             if let Some(client_id) = message.get("client_id").and_then(Value::as_str) {
                 let session = current
@@ -3059,8 +3244,18 @@ async fn process_message(app: &AppHandle, message: &Value) -> Result<(), String>
     {
         return Ok(());
     }
-    let id = message_id(message).unwrap_or_default();
-    if !id.is_empty() && binding.seen_ids.contains(&id) {
+    let Some(id) = message_id(message).filter(|id| valid_inbound_id(id)) else {
+        tracing::warn!("skipping Weixin message with invalid identifier");
+        // A malformed row cannot be repaired by replaying the same poll.
+        let _ = send_text(
+            &binding,
+            "消息编号缺失或过长，本次未执行。请重新发送。",
+            None,
+        )
+        .await;
+        return Ok(());
+    };
+    if binding.already_processed(&id) {
         return Ok(());
     }
     let context = message
@@ -3102,6 +3297,7 @@ async fn process_message(app: &AppHandle, message: &Value) -> Result<(), String>
         send_text(&binding, "消息过长，请拆分成较短的指令发送。", None).await?;
         return Ok(());
     }
+    binding.check_inbound_capacity()?;
     let attachments = match download_attachments(app, message).await {
         Ok(paths) => paths,
         Err(error) => {
@@ -3109,7 +3305,7 @@ async fn process_message(app: &AppHandle, message: &Value) -> Result<(), String>
             return Ok(());
         }
     };
-    if input.trim().is_empty() && attachments.is_empty() {
+    if input.trim().is_empty() && attachments.0.is_empty() {
         send_text(
             &binding,
             "暂不支持这条消息的格式。请发送文字、语音转写、图片或常见文档。",
@@ -3128,22 +3324,14 @@ async fn process_message(app: &AppHandle, message: &Value) -> Result<(), String>
         if current.bot_id != bot_id {
             return Err("微信绑定已变化".into());
         }
-        if !id.is_empty() && current.seen_ids.contains(&id) {
-            return Err("消息已处理".into());
+        if !current.matches_poll(start) {
+            return Err("微信绑定或消息进度已变化".into());
         }
-        if !id.is_empty() {
-            if current.inflight.len() >= MAX_INFLIGHT {
-                return Err("微信待确认指令过多，暂缓接收新指令".into());
-            }
-            current.seen_ids.push_back(id.clone());
-            while current.seen_ids.len() > MAX_SEEN {
-                current.seen_ids.pop_front();
-            }
-            current.inflight.push_back(InboundAttempt {
-                message_id: id.clone(),
-                description,
-            });
-        }
+        current.record_inbound(&id)?;
+        current.inflight.push_back(InboundAttempt {
+            message_id: id.clone(),
+            description,
+        });
         Ok(())
     })?;
     let reference = message
@@ -3161,7 +3349,7 @@ async fn process_message(app: &AppHandle, message: &Value) -> Result<(), String>
         &authorization,
         prompt,
         reference,
-        attachments,
+        attachments.into_paths(),
     )
     .await;
     if let Err(error) = result {
@@ -3556,6 +3744,12 @@ pub(crate) fn submit_assistant_prompt(
     prompt_id: String,
 ) -> Result<(), String> {
     let weixin = app.state::<WeixinState>();
+    // Register before the durable queue and before spawn. Session-wide
+    // withdrawal now includes turns still waiting for their per-session gate.
+    let admission =
+        echo_agent_runtime::session::helpers::host_prompt_admission::HostPromptAdmission::begin(
+            session_id, &prompt_id,
+        )?;
     mutate_binding(|binding| {
         authorization.require_current(binding)?;
         if binding
@@ -3602,9 +3796,17 @@ pub(crate) fn submit_assistant_prompt(
     let session_id = session_id.to_owned();
     tauri::async_runtime::spawn(async move {
         let _turn_guard = gate.lock().await;
-        if authorization.check_session(&app, &session_id).is_err() {
+        if admission.withdrawn() || authorization.check_session(&app, &session_id).is_err() {
             let _ = finish_assistant_request(&authorization, &prompt_id);
-            crate::assistant::finish_dispatched_action(&prompt_id, "授权已变化，任务请求未派发");
+            crate::assistant::finish_dispatched_action(
+                &session_id,
+                &prompt_id,
+                if admission.withdrawn() {
+                    "任务请求已停止，未派发"
+                } else {
+                    "授权已变化，任务请求未派发"
+                },
+            );
             return;
         }
         let (completion, mut done) = tokio::sync::oneshot::channel();
@@ -3629,8 +3831,24 @@ pub(crate) fn submit_assistant_prompt(
             input,
             attachments,
             prompt_id.clone(),
+            &admission,
         )
         .await;
+        if admission.withdrawn() {
+            app.state::<WeixinState>()
+                .assistant_turns
+                .lock()
+                .unwrap()
+                .remove(&session_id);
+            let _ = finish_assistant_request(&authorization, &prompt_id);
+            crate::assistant::finish_dispatched_action(
+                &session_id,
+                &prompt_id,
+                "任务请求已停止，未派发",
+            );
+            return;
+        }
+        drop(admission);
         if result.is_ok()
             && tokio::time::timeout(Duration::from_secs(5), &mut done)
                 .await
@@ -3737,6 +3955,7 @@ pub(crate) async fn notify_assistant(
                 session_id: Some(target.into()),
                 context_token: binding.context_token.clone(),
                 request_code: None,
+                request_id: None,
             });
         }
         Ok(())
@@ -3802,9 +4021,11 @@ async fn resolve_interaction(
         .pending
         .lock()
         .unwrap()
+        .active
         .get(code)
         .cloned()
         .ok_or("确认编号不存在或已过期")?;
+    let request_id = pending.request_id.clone();
     if PromptAuthorization::from_binding(binding)
         .check_session(app, &pending.session_id)
         .is_err()
@@ -3908,7 +4129,7 @@ async fn resolve_interaction(
         .pending
         .lock()
         .unwrap()
-        .remove(code);
+        .close(&request_id);
     send_text(
         binding,
         if resolved {
@@ -3956,7 +4177,7 @@ fn queue_text(
     binding: &Binding,
     text: &str,
     session_id: Option<&str>,
-    request_code: Option<&str>,
+    interaction: Option<(&str, &str)>,
 ) -> Result<(), String> {
     let segments = outbound_segments(text, session_id);
     if segments.is_empty() {
@@ -3969,13 +4190,20 @@ fn queue_text(
         if current.outbox.len() + segments.len() > MAX_OUTBOX {
             return Err("微信待发送消息过多，请恢复网络后重试".into());
         }
+        if let Some((code, _)) = interaction {
+            current.recent_codes.push_back(code.into());
+            if current.recent_codes.len() > MAX_ROUTES {
+                current.recent_codes.pop_front();
+            }
+        }
         for text in segments {
             current.outbox.push_back(OutboundText {
                 client_id: Uuid::now_v7().to_string(),
                 text,
                 session_id: session_id.map(str::to_string),
                 context_token: current.context_token.clone(),
-                request_code: request_code.map(str::to_string),
+                request_code: interaction.map(|(code, _)| code.to_owned()),
+                request_id: interaction.map(|(_, id)| id.to_owned()),
             });
         }
         Ok(())
@@ -3995,8 +4223,14 @@ async fn send_interaction_text(
     text: &str,
     session_id: &str,
     request_code: &str,
+    request_id: &str,
 ) -> Result<(), String> {
-    queue_text(binding, text, Some(session_id), Some(request_code))
+    queue_text(
+        binding,
+        text,
+        Some(session_id),
+        Some((request_code, request_id)),
+    )
 }
 
 #[cfg(test)]
@@ -4192,6 +4426,7 @@ mod tests {
             session_id: Some("session".into()),
             context_token: Some("context".into()),
             request_code: None,
+            request_id: None,
         });
         binding.inflight.push_back(InboundAttempt {
             message_id: "inbound-id".into(),
@@ -4231,11 +4466,115 @@ mod tests {
             session_id: None,
             context_token: Some("original".into()),
             request_code: None,
+            request_id: None,
         };
         assert_eq!(
             reply_context(&queued, &binding).map(String::as_str),
             Some("original")
         );
+    }
+
+    #[test]
+    fn colliding_approval_codes_do_not_overwrite_or_close_each_other() {
+        let b = Binding::default();
+        let mut codes = super::InteractionCodes::default();
+        let make = |id: &str| super::Pending {
+            session_id: id.into(),
+            request_id: format!("{id}-12345678"),
+            kind: super::PendingKind::Plan { can_approve: true },
+        };
+        let first = codes.register(&b, make("a"));
+        let second = codes.register(&b, make("b"));
+        assert_ne!(first, second);
+        assert_eq!(first, codes.register(&b, make("a")));
+        codes.close("a-12345678");
+        assert_eq!(codes.active[&second].session_id, "b");
+        assert_ne!(first, codes.register(&b, make("c")));
+    }
+
+    #[test]
+    fn invalid_inbound_does_not_block_the_next_row_or_retain_staging() {
+        let mut binding = Binding::default();
+        let ids = [" ".into(), "x".repeat(1025), "valid".to_owned()];
+        for id in ids.into_iter().filter(|id| super::valid_inbound_id(id)) {
+            binding.record_inbound(&id).unwrap();
+        }
+        binding.commit_poll("next");
+        assert_eq!(binding.seen_ids.len(), 1);
+        assert!(binding.already_processed("valid"));
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("new");
+        let mut register = |id: &str| -> Result<Vec<String>, String> {
+            std::fs::write(&path, "attachment").unwrap();
+            let staged = super::StagedAttachments(vec![path.to_string_lossy().into_owned()]);
+            binding.record_inbound(id)?;
+            Ok(staged.into_paths())
+        };
+        assert!(register("valid").is_err());
+        assert!(!path.exists());
+        std::fs::create_dir_all(tmp.path()).unwrap();
+        assert_eq!(register("next").unwrap().len(), 1);
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn large_poll_can_continue_without_losing_replay_protection() {
+        let mut b = Binding::default();
+        for index in 0..4097 {
+            b.record_inbound(&index.to_string()).unwrap();
+        }
+        let mut b: Binding = serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
+        assert!(b.record_inbound("0").is_err());
+        assert!(b.record_inbound("4096").is_err());
+        b.record_inbound("4097").unwrap();
+        b.commit_poll("next");
+        assert!(b.uncommitted_digests.is_empty());
+        assert!(b.already_processed("4097"));
+    }
+
+    #[test]
+    fn uncommitted_poll_cannot_evict_a_message_before_cursor_commit() {
+        let mut b = Binding::default();
+        assert!(b.record_inbound("").is_err());
+        for i in 0..257 {
+            b.record_inbound(&i.to_string()).unwrap();
+        }
+        let mut restored: Binding =
+            serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
+        assert!(restored.record_inbound("0").is_err());
+        restored.commit_poll("");
+        assert!(restored.record_inbound("0").is_err());
+        restored.commit_poll("next");
+        assert!(restored.uncommitted_ids.is_empty());
+        assert!(!restored.matches_poll(&b));
+        assert!(restored.record_inbound("256").is_err());
+    }
+
+    #[test]
+    fn queued_weixin_admission_joins_session_stop_before_task_runs() {
+        use echo_agent_runtime::session::helpers::host_prompt_admission::{
+            withdraw_session, HostPromptAdmission,
+        };
+        let queued = HostPromptAdmission::begin("weixin-queued", "b").unwrap();
+        let unrelated = HostPromptAdmission::begin("weixin-other", "b").unwrap();
+        withdraw_session("weixin-queued");
+        let next = HostPromptAdmission::begin("weixin-queued", "c").unwrap();
+        assert!(queued.withdrawn());
+        assert!(!next.withdrawn() && !unrelated.withdrawn());
+    }
+
+    #[test]
+    fn incomplete_attachment_batch_removes_only_new_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staged = tmp.path().join("new");
+        let retained = tmp.path().join("old");
+        std::fs::write(&staged, "partial").unwrap();
+        std::fs::write(&retained, "prior").unwrap();
+        drop(super::StagedAttachments(vec![staged
+            .to_string_lossy()
+            .into_owned()]));
+        assert!(!staged.exists());
+        assert!(retained.exists());
     }
 
     #[test]
@@ -4248,7 +4587,24 @@ mod tests {
             "client_id": "client-1", "message_id": 18446744073709551615_u64,
             "item_list": [{"msg_id": 18446744073709551614_u64}]
         });
+        for id in ["client-1", "client-2"] {
+            binding.outbox.push_back(OutboundText {
+                client_id: id.into(),
+                text: "text".into(),
+                session_id: Some("session-1".into()),
+                context_token: None,
+                request_code: None,
+                request_id: None,
+            });
+        }
+        assert!(!reconcile_bot_echo(
+            &mut binding,
+            &json!({"client_id":"client-1"})
+        ));
+        assert_eq!(binding.outbox.len(), 2);
         assert!(reconcile_bot_echo(&mut binding, &echo));
+        assert_eq!(binding.outbox.front().unwrap().client_id, "client-2");
+        assert!(!reconcile_bot_echo(&mut binding, &echo));
         assert!(binding.outbound_pending.is_empty());
         assert!(binding
             .outbound_routes
@@ -4273,6 +4629,7 @@ mod tests {
             session_id: Some("session".into()),
             context_token: None,
             request_code: None,
+            request_id: None,
         });
         let admitted_message = super::PromptAuthorization::from_binding(&binding);
         revoke_session_access(&mut binding, "session", false).unwrap();
@@ -4301,6 +4658,7 @@ mod tests {
             session_id: Some("session".into()),
             context_token: None,
             request_code: None,
+            request_id: None,
         });
         let admitted_message = super::PromptAuthorization::from_binding(&binding);
         revoke_session_access(&mut binding, "session", true).unwrap();

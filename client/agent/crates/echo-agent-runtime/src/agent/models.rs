@@ -382,17 +382,17 @@ impl ModelsManager {
     }
 
     /// Swap config, rebuild catalog, and reselect the model.
-    pub(crate) fn apply_config(&self, new_config: config::Config) {
+    pub(crate) fn apply_config(&self, new_config: config::Config) -> bool {
         if let Err(e) = new_config.validate_model_filters() {
             tracing::error!(error = %e, "ignoring config reload: invalid model filters");
-            return;
+            return false;
         }
         let prefetched = self.inner.catalog.read().prefetched.clone();
         let new_catalog = resolve_model_catalog(&new_config, prefetched);
         let has_real_catalog = self.inner.catalog.read().has_fetched_real_catalog;
         if has_real_catalog && let Err(e) = validate_selectable(&new_config, &new_catalog) {
             tracing::error!(error = %e, "ignoring config reload: allowed_models excludes all models");
-            return;
+            return false;
         }
 
         let (old_preferred, old_default_is_campaign) = {
@@ -442,11 +442,14 @@ impl ModelsManager {
         }
 
         self.notify_models_updated();
+        true
     }
 
     /// [`Self::apply_config`] plus an unconditional default re-resolve, for remote-settings arrival while no session exists.
     pub(crate) fn apply_config_reselecting_default(&self, new_config: config::Config) {
-        self.apply_config(new_config.clone());
+        if !self.apply_config(new_config.clone()) {
+            return;
+        }
         self.reselect_default_model(&new_config);
         self.notify_models_updated();
     }
@@ -455,6 +458,31 @@ impl ModelsManager {
 
     pub fn models(&self) -> IndexMap<String, ModelEntry> {
         self.inner.catalog.read().models.clone()
+    }
+
+    /// A switched model can share both endpoint and routing slug with the previous one.
+    /// Missing bound entries use the global defaults, never the previous model.
+    pub(crate) fn inference_budget(&self, id: &str) -> (Option<u32>, u64) {
+        let (retries, idle) = {
+            let catalog = self.inner.catalog.read();
+            let model = catalog.models.get(id);
+            (
+                model.and_then(|entry| entry.info.max_retries),
+                model.and_then(|entry| entry.info.inference_idle_timeout_secs),
+            )
+        };
+        let idle = idle
+            .or_else(|| {
+                self.inner
+                    .cfg
+                    .read()
+                    .remote_settings
+                    .as_ref()
+                    .and_then(|settings| settings.inference_idle_timeout_secs)
+            })
+            .unwrap_or(600)
+            .max(10);
+        (retries, idle)
     }
 
     /// One name without cloning the catalog, for callers on a hot path.

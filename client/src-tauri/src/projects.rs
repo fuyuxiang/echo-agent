@@ -840,6 +840,55 @@ pub(crate) fn weekly_report_context(
     )
 }
 
+fn personal_automation_project(project: &Value) -> Result<Value, String> {
+    if !project["originShared"].is_null() {
+        return Err("定时工作关联的项目已删除，请重新选择项目后运行".into());
+    }
+    let mut local = project.clone();
+    // Old shared shadows can retain the other account's title.
+    if ["sharedProjects", "deletedSharedProjects"]
+        .iter()
+        .any(|key| {
+            project[*key]
+                .as_object()
+                .is_some_and(|links| !links.is_empty())
+        })
+    {
+        local["name"] = Value::Null;
+    }
+    let mut local_ids = HashSet::new();
+    for key in ["tasks", "assets", "conversations", "decisions", "activity"] {
+        if let Some(items) = local.get_mut(key).and_then(Value::as_array_mut) {
+            items.retain(|item| {
+                let eligible = match key {
+                    "tasks" => local_project_chat_task(item),
+                    "assets" => local_project_chat_asset(item),
+                    "activity" => item["resourceId"]
+                        .as_str()
+                        .is_none_or(|id| local_ids.contains(id)),
+                    _ => true,
+                };
+                eligible
+                    && matches!(
+                        item.get("originShared"),
+                        None | Some(Value::Null | Value::Bool(false))
+                    )
+                    && ["sessionId", "sourceSessionId"].iter().all(|id| {
+                        item[*id]
+                            .as_str()
+                            .is_none_or(|id| matches!(crate::org::project_binding(id), Ok(None)))
+                    })
+            });
+            for item in items {
+                if let Some(id) = item["id"].as_str().or_else(|| item["sessionId"].as_str()) {
+                    local_ids.insert(id.to_string());
+                }
+            }
+        }
+    }
+    Ok(local)
+}
+
 fn build_weekly_report_context(
     project: &Value,
     lifecycles: &HashMap<String, crate::meta::SessionLifecycle>,
@@ -848,6 +897,8 @@ fn build_weekly_report_context(
 ) -> Result<String, String> {
     use chrono::Datelike;
 
+    let local = personal_automation_project(project)?;
+    let project = &local;
     let today = through.date_naive();
     let start = today - chrono::Duration::days(today.weekday().num_days_from_monday().into());
     let in_week = |time: &chrono::DateTime<chrono::FixedOffset>| {
@@ -899,6 +950,11 @@ fn build_weekly_report_context(
                 .max();
             let Some(time) = timestamp else { continue };
             let edited_after_cutoff = updated.is_some_and(|time| time > through);
+            if edited_after_cutoff
+                || item.get("updatedAt").is_some_and(|value| !value.is_null()) && updated.is_none()
+            {
+                continue;
+            }
             let detail = match kind {
                 "tasks" => serde_json::json!({
                     "type":"任务", "title": field(item,"title"),
@@ -977,6 +1033,8 @@ fn build_automation_context(
     project: &Value,
     lifecycles: &std::collections::HashMap<String, crate::meta::SessionLifecycle>,
 ) -> Result<String, String> {
+    let local = personal_automation_project(project)?;
+    let project = &local;
     let name = project
         .get("name")
         .and_then(Value::as_str)
@@ -1447,6 +1505,37 @@ mod tests {
         assert!(!eligible(&json!({
             "id":"organization-copy","originShared":true,"localDocumentSource":true
         })));
+    }
+
+    #[test]
+    fn personal_schedule_excludes_mirrors_activity_and_future_renames() {
+        use chrono::{Local, TimeZone};
+        let cutoff = Local.with_ymd_and_hms(2026, 11, 26, 12, 0, 0).unwrap();
+        let before = cutoff.to_rfc3339();
+        let after = (cutoff + chrono::Duration::minutes(1)).to_rfc3339();
+        let project = json!({
+            "tasks": [
+                {"id":"t", "originShared":{"account":"a"}, "title":"mirror-task", "createdAt":before},
+                {"title":"future-name", "createdAt":before, "updatedAt":after},
+                {"title":"local-title", "createdAt":before}
+            ],
+            "conversations":[{"title":"future-conversation", "createdAt":before, "updatedAt":after}],
+            "assets":[{"name":"mirror-asset", "originShared":true, "createdAt":before}],
+            "activity":[{"resourceId":"t", "content":"mirror-activity", "createdAt":before}]
+        });
+        let weekly = super::build_weekly_report_context(
+            &project,
+            &Default::default(),
+            cutoff,
+            &Default::default(),
+        )
+        .unwrap();
+        let custom = super::build_automation_context(&project, &Default::default()).unwrap();
+        for context in [&weekly, &custom] {
+            assert!(context.contains("local-title"));
+            assert!(!context.contains("mirror-"));
+        }
+        assert!(!weekly.contains("future-"));
     }
 
     #[test]

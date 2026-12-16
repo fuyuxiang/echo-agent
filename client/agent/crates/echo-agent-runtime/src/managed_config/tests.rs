@@ -533,3 +533,118 @@ fn managed_config_gate_ignores_the_overlay_in_both_directions() {
     layers.env_overlay = Some(features_managed_config(false));
     assert_eq!(managed_config_enabled_from_layers(&layers), None);
 }
+
+#[tokio::test]
+async fn phase5_managed_sync_preserves_new_deployment_after_late_response() {
+    use std::process::Command;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const CHILD: &str = "ECHO_MANAGED_SYNC_FIXTURE";
+    let child = |path: &std::path::Path, role: &str| {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("HOME", path)
+            .env("USERPROFILE", path)
+            .env("ECHO_AGENT_HOME", path)
+            .env("TMPDIR", path)
+            .env("ECHO_AGENT_ALLOW_INSECURE_LOOPBACK_HTTP", "1")
+            .env(CHILD, role);
+        command
+    };
+    let Ok(role) = std::env::var(CHILD) else {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".sync-fixture"), b"isolated").unwrap();
+        assert!(child(root.path(), "reader").status().unwrap().success());
+        assert!(root.path().join("completed").exists());
+        return;
+    };
+    let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert_eq!(crate::util::echo_agent_home::echo_agent_home(), root);
+    assert_eq!(
+        std::fs::read(root.join(".sync-fixture")).unwrap(),
+        b"isolated"
+    );
+    // Both child processes use only unsigned, synthetic policies. Exercise
+    // the identity check after verification, without changing the test runner.
+    echo_agent_config::signed_policy::apply_remote_managed_config_signature_verification(
+        Some(false),
+        true,
+    );
+    let config = root.join("config.toml");
+    if role == "writer" {
+        std::fs::write(config, "[endpoints]\ndeployment_key = 'fixture-B'\n").unwrap();
+        let fingerprint = deployment_key_fingerprint("fixture-B");
+        let outcome = apply_fetched(
+            &ManagedConfigResponse {
+                deployment_id: Some("B".into()),
+                managed_config: Some("# latest\n".into()),
+                requirements: Some("# latest requirements\n".into()),
+                ..Default::default()
+            },
+            ManagedConfigSource::DeploymentKey,
+            Some("B"),
+            Some(&fingerprint),
+            Some(&fingerprint),
+        )
+        .unwrap();
+        assert!(matches!(outcome, ApplyOutcome::Applied { wrote: true }));
+        return;
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/config", listener.local_addr().unwrap());
+    std::fs::write(
+        config,
+        format!("[endpoints]\ndeployment_key = 'fixture-A'\nmanaged_config_url = '{url}'\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        crate::agent::config::EndpointsConfig::from_effective_config().resolve_managed_config_url(),
+        url
+    );
+    let snapshot = || {
+        [
+            "managed_config.toml",
+            "requirements.toml",
+            echo_agent_config::MANAGED_CONFIG_CACHE_FILE,
+        ]
+        .map(|name| std::fs::read(root.join(name)).unwrap())
+    };
+    let serve = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut bytes = vec![];
+        while !bytes.ends_with(b"\r\n\r\n") {
+            assert!(bytes.len() < 16384);
+            bytes.push(stream.read_u8().await.unwrap());
+        }
+        assert!(String::from_utf8_lossy(&bytes).contains("fixture-A"));
+        assert!(child(&root, "writer").status().unwrap().success());
+        let before = snapshot();
+        assert_eq!(before[0], b"# latest\n");
+        let body = r##"{"deployment_id":"A","managed_config":"# old\n"}"##;
+        stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        before
+    };
+    let (outcome, before) = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        tokio::join!(sync_with_budget(SyncBudget::Login, None), serve)
+    })
+    .await
+    .unwrap();
+    let result = outcome.unwrap();
+    assert!(result.skipped && !result.wrote);
+    assert_eq!(snapshot(), before);
+    std::fs::write(root.join("completed"), b"ok").unwrap();
+}

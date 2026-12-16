@@ -15,7 +15,7 @@ use std::sync::Arc;
 use agent_client_protocol as acp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{oneshot, Mutex};
 use uuid::Uuid;
 
@@ -63,22 +63,60 @@ pub struct FolderTrusts {
     inner: Arc<Mutex<Vec<PendingFolderTrust>>>,
 }
 
+type ResponseLive = Box<dyn Fn() -> bool + Send + Sync>;
+
+// One owner forwards the reply. Registry entries only observe whether the
+// original ACP caller can still receive it, including before discard runs.
+struct RuntimeReply<T>(Arc<std::sync::Mutex<Option<oneshot::Sender<T>>>>);
+
+impl<T: Send + 'static> RuntimeReply<T> {
+    fn new(sender: oneshot::Sender<T>) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(sender))))
+    }
+
+    fn live(&self, retired: tokio_util::sync::CancellationToken) -> ResponseLive {
+        let weak = Arc::downgrade(&self.0);
+        Box::new(move || {
+            !retired.is_cancelled()
+                && weak.upgrade().is_some_and(|tx| {
+                    tx.lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|sender| !sender.is_closed())
+                })
+        })
+    }
+
+    async fn closed(&self) {
+        std::future::poll_fn(|cx| self.0.lock().unwrap().as_mut().unwrap().poll_closed(cx)).await
+    }
+
+    fn take(self) -> oneshot::Sender<T> {
+        self.0.lock().unwrap().take().unwrap()
+    }
+}
+
 struct PendingPermission {
+    live: ResponseLive,
     request: PermissionFrontend,
     response_tx: oneshot::Sender<PermissionOutcome>,
 }
 
 struct PendingQuestion {
+    live: ResponseLive,
+    registered: tokio::time::Instant,
     request: QuestionFrontend,
     response_tx: oneshot::Sender<QuestionOutcome>,
 }
 
 struct PendingPlanApproval {
+    live: ResponseLive,
     request: PlanApprovalFrontend,
     response_tx: oneshot::Sender<PlanApprovalOutcome>,
 }
 
 struct PendingFolderTrust {
+    live: ResponseLive,
     request: FolderTrustFrontend,
     response_tx: oneshot::Sender<FolderTrustOutcome>,
 }
@@ -315,16 +353,29 @@ impl Permissions {
 
     /// Register a pending permission; returns the id and the receiver the
     /// dispatcher awaits (then forwards back to the agent).
+    #[cfg(test)]
     pub async fn register(
         &self,
         request: PermissionFrontend,
+    ) -> Result<oneshot::Receiver<PermissionOutcome>, &'static str> {
+        self.register_live(request, Box::new(|| true)).await
+    }
+
+    async fn register_live(
+        &self,
+        request: PermissionFrontend,
+        live: ResponseLive,
     ) -> Result<oneshot::Receiver<PermissionOutcome>, &'static str> {
         let (tx, rx) = oneshot::channel();
         let mut pending = self.inner.lock().await;
         if pending.len() >= MAX_PENDING_INTERACTIONS {
             return Err("too many pending permission requests");
         }
+        if !live() {
+            return Err("interaction caller is no longer waiting");
+        }
         pending.push(PendingPermission {
+            live,
             request,
             response_tx: tx,
         });
@@ -347,7 +398,9 @@ impl Permissions {
                 request_id: entry.request.request_id.clone(),
                 session_id: entry.request.session_id.clone(),
             };
-            let _ = entry.response_tx.send(outcome);
+            if !(entry.live)() || entry.response_tx.send(outcome).is_err() {
+                tracing::debug!(%id,"interaction consumed after caller closed");
+            }
             Some(notice)
         } else {
             None
@@ -371,7 +424,11 @@ impl Permissions {
             .lock()
             .await
             .iter()
-            .filter(|entry| session_id.is_none_or(|sid| entry.request.session_id == sid))
+            .filter(|entry| {
+                (entry.live)()
+                    && !entry.response_tx.is_closed()
+                    && session_id.is_none_or(|sid| entry.request.session_id == sid)
+            })
             .map(|entry| entry.request.clone())
             .collect()
     }
@@ -401,16 +458,22 @@ impl Questions {
         }
     }
 
-    pub async fn register(
+    async fn register_live(
         &self,
         request: QuestionFrontend,
+        live: ResponseLive,
     ) -> Result<oneshot::Receiver<QuestionOutcome>, &'static str> {
         let (tx, rx) = oneshot::channel();
         let mut pending = self.inner.lock().await;
         if pending.len() >= MAX_PENDING_INTERACTIONS {
             return Err("too many pending question requests");
         }
+        if !live() {
+            return Err("interaction caller is no longer waiting");
+        }
         pending.push(PendingQuestion {
+            live,
+            registered: tokio::time::Instant::now(),
             request,
             response_tx: tx,
         });
@@ -424,7 +487,9 @@ impl Questions {
             .position(|entry| entry.request.request_id == id)
         {
             let entry = pending.remove(index);
-            let _ = entry.response_tx.send(outcome);
+            if !(entry.live)() || entry.response_tx.send(outcome).is_err() {
+                tracing::debug!(%id,"interaction consumed after caller closed");
+            }
             true
         } else {
             false
@@ -443,8 +508,18 @@ impl Questions {
             .lock()
             .await
             .iter()
-            .filter(|entry| session_id.is_none_or(|sid| entry.request.session_id == sid))
-            .map(|entry| entry.request.clone())
+            .filter(|entry| {
+                (entry.live)()
+                    && !entry.response_tx.is_closed()
+                    && session_id.is_none_or(|sid| entry.request.session_id == sid)
+            })
+            .map(|entry| {
+                let mut request = entry.request.clone();
+                request.timeout = request
+                    .timeout
+                    .map(|budget| budget.saturating_sub(entry.registered.elapsed().as_secs()));
+                request
+            })
             .collect()
     }
 
@@ -465,16 +540,29 @@ impl PlanApprovals {
         self.clone()
     }
 
+    #[cfg(test)]
     pub async fn register(
         &self,
         request: PlanApprovalFrontend,
+    ) -> Result<oneshot::Receiver<PlanApprovalOutcome>, &'static str> {
+        self.register_live(request, Box::new(|| true)).await
+    }
+
+    async fn register_live(
+        &self,
+        request: PlanApprovalFrontend,
+        live: ResponseLive,
     ) -> Result<oneshot::Receiver<PlanApprovalOutcome>, &'static str> {
         let (tx, rx) = oneshot::channel();
         let mut pending = self.inner.lock().await;
         if pending.len() >= MAX_PENDING_INTERACTIONS {
             return Err("too many pending plan approval requests");
         }
+        if !live() {
+            return Err("interaction caller is no longer waiting");
+        }
         pending.push(PendingPlanApproval {
+            live,
             request,
             response_tx: tx,
         });
@@ -488,7 +576,9 @@ impl PlanApprovals {
             .position(|entry| entry.request.request_id == id)
         {
             let entry = pending.remove(index);
-            let _ = entry.response_tx.send(outcome);
+            if !(entry.live)() || entry.response_tx.send(outcome).is_err() {
+                tracing::debug!(%id,"interaction consumed after caller closed");
+            }
             true
         } else {
             false
@@ -507,7 +597,11 @@ impl PlanApprovals {
             .lock()
             .await
             .iter()
-            .filter(|entry| session_id.is_none_or(|sid| entry.request.session_id == sid))
+            .filter(|entry| {
+                (entry.live)()
+                    && !entry.response_tx.is_closed()
+                    && session_id.is_none_or(|sid| entry.request.session_id == sid)
+            })
             .map(|entry| entry.request.clone())
             .collect()
     }
@@ -531,16 +625,21 @@ impl FolderTrusts {
         self.clone()
     }
 
-    pub async fn register(
+    async fn register_live(
         &self,
         request: FolderTrustFrontend,
+        live: ResponseLive,
     ) -> Result<oneshot::Receiver<FolderTrustOutcome>, &'static str> {
         let (tx, rx) = oneshot::channel();
         let mut pending = self.inner.lock().await;
         if pending.len() >= MAX_PENDING_INTERACTIONS {
             return Err("too many pending folder trust requests");
         }
+        if !live() {
+            return Err("interaction caller is no longer waiting");
+        }
         pending.push(PendingFolderTrust {
+            live,
             request,
             response_tx: tx,
         });
@@ -554,7 +653,9 @@ impl FolderTrusts {
             .position(|entry| entry.request.request_id == id)
         {
             let entry = pending.remove(index);
-            let _ = entry.response_tx.send(outcome);
+            if !(entry.live)() || entry.response_tx.send(outcome).is_err() {
+                tracing::debug!(%id,"interaction consumed after caller closed");
+            }
             true
         } else {
             false
@@ -573,7 +674,11 @@ impl FolderTrusts {
             .lock()
             .await
             .iter()
-            .filter(|entry| session_id.is_none_or(|sid| entry.request.session_id == sid))
+            .filter(|entry| {
+                (entry.live)()
+                    && !entry.response_tx.is_closed()
+                    && session_id.is_none_or(|sid| entry.request.session_id == sid)
+            })
             .map(|entry| entry.request.clone())
             .collect()
     }
@@ -1160,10 +1265,59 @@ fn is_echo_agent_session_update_method(method: &str) -> bool {
     )
 }
 
+/// The dispatcher drains through shutdown, without keeping the command channel alive.
+pub(super) struct RuntimeDispatch {
+    sender: tokio::sync::mpsc::WeakUnboundedSender<echo_agent_acp::AcpAgentMessage>,
+    retired: tokio_util::sync::CancellationToken,
+}
+
+impl RuntimeDispatch {
+    pub(super) fn new(
+        sender: &echo_agent_acp::AcpAgentTx,
+        retired: tokio_util::sync::CancellationToken,
+    ) -> Self {
+        Self {
+            sender: sender.downgrade(),
+            retired,
+        }
+    }
+
+    pub(super) fn publish<T>(
+        &self,
+        state: &super::state::HarnessState,
+        f: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let sender = self.sender.upgrade()?;
+        if self.retired.is_cancelled() {
+            return None;
+        }
+        state.dispatch_if_current(&sender, f)
+    }
+}
+
+/// Retiring an instance cancels only its own requests. A reply already
+/// buffered when retirement wins cannot authorize a tool on that instance.
+async fn interaction_outcome<T>(
+    retired: &tokio_util::sync::CancellationToken,
+    rx: oneshot::Receiver<T>,
+    cancelled: T,
+    discard: impl std::future::Future<Output = ()>,
+) -> T {
+    tokio::select! {
+        biased;
+        () = retired.cancelled() => {
+            discard.await;
+            cancelled
+        }
+        result = rx => result.unwrap_or(cancelled),
+    }
+}
+
 /// Spawn the dispatcher that forwards agent→client messages to the frontend.
-pub fn spawn_dispatcher(
+pub(super) fn spawn_dispatcher(
     app: AppHandle,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<AcpClientMessage>,
+    dispatch: RuntimeDispatch,
     permissions: Permissions,
     questions: Questions,
     plan_approvals: PlanApprovals,
@@ -1173,6 +1327,7 @@ pub fn spawn_dispatcher(
         while let Some(msg) = rx.recv().await {
             handle_client_message(
                 &app,
+                &dispatch,
                 msg,
                 &permissions,
                 &questions,
@@ -1187,33 +1342,41 @@ pub fn spawn_dispatcher(
 
 async fn handle_client_message(
     app: &AppHandle,
+    dispatch: &RuntimeDispatch,
     msg: AcpClientMessage,
     perms: &Permissions,
     questions: &Questions,
     plan_approvals: &PlanApprovals,
     folder_trusts: &FolderTrusts,
 ) {
+    let state = app.state::<super::state::HarnessState>();
     match msg {
         AcpClientMessage::SessionNotification(b) => {
-            let update = serialize_session_update(&b.request.update);
-            let sid = b.request.session_id.0.as_ref().to_string();
-            let meta = b.request.meta.map(Value::Object);
-            crate::project_output::observe(&sid, &update, meta.as_ref());
-            crate::groups::observe(&sid, &update, meta.as_ref());
-            let kind = update.get("sessionUpdate").and_then(Value::as_str);
-            tracing::debug!(session_id = %sid, kind, "agent://update");
-            let _ = app.emit(
-                "agent://update",
-                UpdateEvent {
-                    session_id: Some(sid),
-                    meta,
-                    update,
-                },
-            );
+            dispatch.publish(&state, || {
+                let update = serialize_session_update(&b.request.update);
+                let sid = b.request.session_id.0.as_ref().to_string();
+                let meta = b.request.meta.map(Value::Object);
+                crate::project_output::observe(&sid, &update, meta.as_ref());
+                crate::groups::observe(&sid, &update, meta.as_ref());
+                let kind = update.get("sessionUpdate").and_then(Value::as_str);
+                tracing::debug!(session_id = %sid, kind, "agent://update");
+                let _ = app.emit(
+                    "agent://update",
+                    UpdateEvent {
+                        session_id: Some(sid),
+                        meta,
+                        update,
+                    },
+                );
+            });
             // ACK so the agent's notification future completes.
             let _ = b.response_tx.send(Ok(()));
         }
         AcpClientMessage::RequestPermission(b) => {
+            if dispatch.retired.is_cancelled() {
+                send_permission_cancelled(b.response_tx);
+                return;
+            }
             let req = &b.request;
             let session_id_str = req.session_id.0.as_ref().to_string();
             if let Err(error) = validate_required_text(
@@ -1273,6 +1436,9 @@ async fn handle_client_message(
                         ),
                     );
                     tracing::info!(session_id = %session_id_str, "auto-approved permission (always-approve mode)");
+                    let response = dispatch
+                        .publish(&state, || response)
+                        .unwrap_or_else(cancelled_permission);
                     let _ = b.response_tx.send(Ok(response));
                     return;
                 }
@@ -1298,6 +1464,9 @@ async fn handle_client_message(
                         ),
                     );
                     tracing::info!(session_id = %session_id_str, "delegated computer permission to desktop consent gate");
+                    let response = dispatch
+                        .publish(&state, || response)
+                        .unwrap_or_else(cancelled_permission);
                     let _ = b.response_tx.send(Ok(response));
                     return;
                 }
@@ -1317,6 +1486,9 @@ async fn handle_client_message(
                         ),
                     );
                     tracing::info!(session_id = %session_id_str, "auto-approved built-in live information lookup");
+                    let response = dispatch
+                        .publish(&state, || response)
+                        .unwrap_or_else(cancelled_permission);
                     let _ = b.response_tx.send(Ok(response));
                     return;
                 }
@@ -1360,14 +1532,23 @@ async fn handle_client_message(
                 options,
             };
             let request_id = frontend.request_id.clone();
-            let rx = match perms.register(frontend.clone()).await {
+            let response_tx = RuntimeReply::new(b.response_tx);
+            let rx = match perms
+                .register_live(frontend.clone(), response_tx.live(dispatch.retired.clone()))
+                .await
+            {
                 Ok(rx) => rx,
                 Err(error) => {
                     tracing::warn!(%error, "permission queue full; cancelling fail-closed");
-                    send_permission_cancelled(b.response_tx);
+                    send_permission_cancelled(response_tx.take());
                     return;
                 }
             };
+            if dispatch.retired.is_cancelled() {
+                perms.discard(&request_id).await;
+                send_permission_cancelled(response_tx.take());
+                return;
+            }
             // Close the race where this handler observed Ask immediately
             // before this exact session acknowledged Always. Once registered,
             // re-check the task-owned mode; requests created before the switch
@@ -1392,7 +1573,11 @@ async fn handle_client_message(
                 }
                 tracing::info!(session_id = %session_id_str, "auto-approved permission after mode-switch race");
             } else {
-                let emitted = app.emit("agent://permission", frontend.clone()).is_ok();
+                let emitted = dispatch
+                    .publish(&state, || {
+                        app.emit("agent://permission", frontend.clone()).is_ok()
+                    })
+                    .unwrap_or(false);
                 if !emitted {
                     // If the native event channel itself is unavailable, never
                     // leave the agent parked on an interaction nobody can see.
@@ -1465,10 +1650,14 @@ async fn handle_client_message(
             // interactions must continue flowing while this decision is open.
             let registry = perms.clone();
             let close_app = app.clone();
-            let mut response_tx = b.response_tx;
+            let retired = dispatch.retired.clone();
             tokio::spawn(async move {
                 let outcome = tokio::select! {
-                    result = rx => result.unwrap_or(PermissionOutcome::Cancelled),
+                    outcome = interaction_outcome(&retired, rx, PermissionOutcome::Cancelled, async {
+                        if let Some(notice) = registry.discard(&request_id).await {
+                            emit_permission_closed(&close_app, notice);
+                        }
+                    }) => outcome,
                     () = response_tx.closed() => {
                         if let Some(notice) = registry.discard(&request_id).await {
                             emit_permission_closed(&close_app, notice);
@@ -1488,71 +1677,75 @@ async fn handle_client_message(
                         acp::RequestPermissionOutcome::Cancelled,
                     ),
                 };
-                let _ = response_tx.send(Ok(response));
+                if response_tx.take().send(Ok(response)).is_err() {
+                    tracing::debug!(%request_id, "permission response receiver closed");
+                }
             });
         }
         AcpClientMessage::ExtNotification(b) => {
-            let method = b.request.method.as_ref().to_string();
-            // params is a RawValue on the wire; deserialize to extract fields.
-            let raw_str = b.request.params.get();
-            let params: Value = serde_json::from_str(raw_str).unwrap_or(Value::Null);
-            if method == "echo.agent/session/prompt_complete" {
-                let complete = parse_complete_event(&params);
-                // The legacy broadcast has no prompt identity. The durable
-                // turn_completed rail below carries the Runtime's admitted
-                // identity even for Chat/WeiXin callers that omitted one.
-                // A session-only ending cannot settle a replacement turn.
-                if !complete.prompt_id.is_empty() {
-                    handle_prompt_complete(app, complete).await;
-                }
-            } else if is_echo_agent_session_update_method(&method) {
-                // Session-scoped notification: EchoAgent uses this to push
-                // `SessionSummaryGenerated` after the first user prompt (the
-                // LLM-generated title). The update is a tagged enum with the
-                // wire field name `sessionUpdate` (see notification.rs:359).
-                tracing::info!(
-                    method,
-                    "received ext notification, dispatching to handle_session_notification"
-                );
-                handle_session_notification(app, &params).await;
-            } else if method == "echo.agent/mcp/server_status"
-                || method == "echo.agent/mcp/init_progress"
-            {
-                // MCP connector status / startup progress — surface to the
-                // connectors panel for live state updates.
-                let _ = app.emit("agent://mcp-status", &params);
-            } else if method == "echo.agent/toggle_plan_mode" {
-                // Plan mode toggled (either by us or by EchoAgent). Mirror to frontend.
-                let _ = app.emit("agent://plan-mode", &params);
-            } else if method == "echo.agent/yolo_mode_changed" {
-                // Runtime policy/capability changes may be client-wide. Publish
-                // only the safe new-task capability envelope here; task pickers
-                // continue to read their own persisted and acknowledged state.
-                let _ = app.emit(
-                    "agent://permission-mode",
-                    crate::harness::permission_config::permission_mode_status(true, None),
-                );
-            } else if method == "echo.agent/models/update" {
-                // Model list updated (e.g. after config reload).
-                let _ = app.emit("agent://models-update", &params);
-            } else if method == "echo.agent/task_backgrounded"
-                || method == "echo.agent/task_completed"
-            {
-                // Retain the immutable task-to-tool source link in history.
-                // Runtime's task list remains authoritative for active work.
-                if method == "echo.agent/task_backgrounded" {
-                    if let (Some(session_id), Some(update)) = (
-                        params.get("sessionId").and_then(Value::as_str),
-                        params.get("update"),
-                    ) {
-                        let _ = app.emit(
-                            "agent://update",
-                            durable_completion_update_event(session_id, &params, update),
-                        );
+            dispatch.publish(&state, || {
+                let method = b.request.method.as_ref().to_string();
+                // params is a RawValue on the wire; deserialize to extract fields.
+                let raw_str = b.request.params.get();
+                let params: Value = serde_json::from_str(raw_str).unwrap_or(Value::Null);
+                if method == "echo.agent/session/prompt_complete" {
+                    let complete = parse_complete_event(&params);
+                    // The legacy broadcast has no prompt identity. The durable
+                    // turn_completed rail below carries the Runtime's admitted
+                    // identity even for Chat/WeiXin callers that omitted one.
+                    // A session-only ending cannot settle a replacement turn.
+                    if !complete.prompt_id.is_empty() {
+                        handle_prompt_complete(app, complete);
                     }
+                } else if is_echo_agent_session_update_method(&method) {
+                    // Session-scoped notification: EchoAgent uses this to push
+                    // `SessionSummaryGenerated` after the first user prompt (the
+                    // LLM-generated title). The update is a tagged enum with the
+                    // wire field name `sessionUpdate` (see notification.rs:359).
+                    tracing::info!(
+                        method,
+                        "received ext notification, dispatching to handle_session_notification"
+                    );
+                    handle_session_notification(app, &params);
+                } else if method == "echo.agent/mcp/server_status"
+                    || method == "echo.agent/mcp/init_progress"
+                {
+                    // MCP connector status / startup progress — surface to the
+                    // connectors panel for live state updates.
+                    let _ = app.emit("agent://mcp-status", &params);
+                } else if method == "echo.agent/toggle_plan_mode" {
+                    // Plan mode toggled (either by us or by EchoAgent). Mirror to frontend.
+                    let _ = app.emit("agent://plan-mode", &params);
+                } else if method == "echo.agent/yolo_mode_changed" {
+                    // Runtime policy/capability changes may be client-wide. Publish
+                    // only the safe new-task capability envelope here; task pickers
+                    // continue to read their own persisted and acknowledged state.
+                    let _ = app.emit(
+                        "agent://permission-mode",
+                        crate::harness::permission_config::permission_mode_status(true, None),
+                    );
+                } else if method == "echo.agent/models/update" {
+                    // Model list updated (e.g. after config reload).
+                    let _ = app.emit("agent://models-update", &params);
+                } else if method == "echo.agent/task_backgrounded"
+                    || method == "echo.agent/task_completed"
+                {
+                    // Retain the immutable task-to-tool source link in history.
+                    // Runtime's task list remains authoritative for active work.
+                    if method == "echo.agent/task_backgrounded" {
+                        if let (Some(session_id), Some(update)) = (
+                            params.get("sessionId").and_then(Value::as_str),
+                            params.get("update"),
+                        ) {
+                            let _ = app.emit(
+                                "agent://update",
+                                durable_completion_update_event(session_id, &params, update),
+                            );
+                        }
+                    }
+                    let _ = app.emit("agent://task-update", &params);
                 }
-                let _ = app.emit("agent://task-update", &params);
-            }
+            });
             let _ = b.response_tx.send(Ok(()));
         }
         AcpClientMessage::ReadTextFile(b) => deny_fs_terminal(b.response_tx),
@@ -1565,6 +1758,15 @@ async fn handle_client_message(
         AcpClientMessage::ExtMethod(b) => {
             let method = b.request.method.as_ref().to_string();
             let raw_str = b.request.params.get();
+            if dispatch.retired.is_cancelled() {
+                let outcome = if method == "echo.agent/folder_trust/request" {
+                    "reject"
+                } else {
+                    "cancelled"
+                };
+                send_ext_json(b.response_tx, serde_json::json!({ "outcome": outcome }));
+                return;
+            }
             match method.as_str() {
                 "echo.agent/ask_user_question" => {
                     if raw_str.len() > MAX_EXT_METHOD_PARAMS_BYTES {
@@ -1598,19 +1800,26 @@ async fn handle_client_message(
                     };
                     let request_id = frontend.request_id.clone();
                     let session_id = frontend.session_id.clone();
-                    let rx = match questions.register(frontend.clone()).await {
+                    let response_tx = RuntimeReply::new(b.response_tx);
+                    let rx = match questions
+                        .register_live(frontend.clone(), response_tx.live(dispatch.retired.clone()))
+                        .await
+                    {
                         Ok(rx) => rx,
                         Err(error) => {
                             tracing::warn!(%error, "question queue full; cancelling fail-closed");
                             send_ext_json(
-                                b.response_tx,
+                                response_tx.take(),
                                 serde_json::json!({ "outcome": "cancelled" }),
                             );
                             return;
                         }
                     };
                     tracing::info!(request_id, "emitting agent://question");
-                    if app.emit("agent://question", frontend).is_err() {
+                    if !dispatch
+                        .publish(&state, || app.emit("agent://question", frontend).is_ok())
+                        .unwrap_or(false)
+                    {
                         let _ = questions
                             .resolve(&request_id, QuestionOutcome::Cancelled)
                             .await;
@@ -1618,10 +1827,12 @@ async fn handle_client_message(
 
                     let registry = questions.clone();
                     let response_app = app.clone();
-                    let mut response_tx = b.response_tx;
+                    let retired = dispatch.retired.clone();
                     tokio::spawn(async move {
                         let outcome = tokio::select! {
-                            result = rx => result.unwrap_or(QuestionOutcome::Cancelled),
+                            outcome = interaction_outcome(&retired, rx, QuestionOutcome::Cancelled, async {
+                                registry.discard(&request_id).await;
+                            }) => outcome,
                             () = response_tx.closed() => {
                                 registry.discard(&request_id).await;
                                 emit_question_closed(&response_app, &session_id, &request_id);
@@ -1629,7 +1840,7 @@ async fn handle_client_message(
                             }
                         };
                         let value = question_response_value(outcome);
-                        send_ext_json(response_tx, value);
+                        send_ext_json(response_tx.take(), value);
                         emit_question_closed(&response_app, &session_id, &request_id);
                     });
                 }
@@ -1663,19 +1874,28 @@ async fn handle_client_message(
                     };
                     let request_id = frontend.request_id.clone();
                     let session_id = frontend.session_id.clone();
-                    let rx = match plan_approvals.register(frontend.clone()).await {
+                    let response_tx = RuntimeReply::new(b.response_tx);
+                    let rx = match plan_approvals
+                        .register_live(frontend.clone(), response_tx.live(dispatch.retired.clone()))
+                        .await
+                    {
                         Ok(rx) => rx,
                         Err(error) => {
                             tracing::warn!(%error, "plan approval queue full; cancelling fail-closed");
                             send_ext_json(
-                                b.response_tx,
+                                response_tx.take(),
                                 serde_json::json!({ "outcome": "cancelled" }),
                             );
                             return;
                         }
                     };
-                    emit_plan_approval(app, "plan_approval_request", &frontend);
-                    if app.emit("agent://plan-approval", frontend).is_err() {
+                    if !dispatch
+                        .publish(&state, || {
+                            emit_plan_approval(app, "plan_approval_request", &frontend);
+                            app.emit("agent://plan-approval", frontend).is_ok()
+                        })
+                        .unwrap_or(false)
+                    {
                         let _ = plan_approvals
                             .resolve(
                                 &request_id,
@@ -1686,10 +1906,12 @@ async fn handle_client_message(
 
                     let registry = plan_approvals.clone();
                     let response_app = app.clone();
-                    let mut response_tx = b.response_tx;
+                    let retired = dispatch.retired.clone();
                     tokio::spawn(async move {
                         let outcome = tokio::select! {
-                            result = rx => result.unwrap_or(PlanApprovalOutcome::Cancelled { feedback: None }),
+                            outcome = interaction_outcome(&retired, rx, PlanApprovalOutcome::Cancelled { feedback: None }, async {
+                                registry.discard(&request_id).await;
+                            }) => outcome,
                             () = response_tx.closed() => {
                                 registry.discard(&request_id).await;
                                 emit_plan_approval_closed(&response_app, &session_id, &request_id);
@@ -1707,7 +1929,7 @@ async fn handle_client_message(
                                 serde_json::json!({ "outcome": "abandoned" })
                             }
                         };
-                        send_ext_json(response_tx, value);
+                        send_ext_json(response_tx.take(), value);
                         emit_plan_approval_closed(&response_app, &session_id, &request_id);
                     });
                 }
@@ -1740,29 +1962,40 @@ async fn handle_client_message(
                         }
                     };
                     let request_id = frontend.request_id.clone();
-                    let rx = match folder_trusts.register(frontend.clone()).await {
+                    let response_tx = RuntimeReply::new(b.response_tx);
+                    let rx = match folder_trusts
+                        .register_live(frontend.clone(), response_tx.live(dispatch.retired.clone()))
+                        .await
+                    {
                         Ok(rx) => rx,
                         Err(error) => {
                             tracing::warn!(%error, "folder trust queue full; rejecting fail-closed");
                             send_ext_json(
-                                b.response_tx,
+                                response_tx.take(),
                                 serde_json::json!({ "outcome": "reject" }),
                             );
                             return;
                         }
                     };
                     tracing::info!(request_id, "emitting agent://folder-trust");
-                    if app.emit("agent://folder-trust", frontend).is_err() {
+                    if !dispatch
+                        .publish(&state, || {
+                            app.emit("agent://folder-trust", frontend).is_ok()
+                        })
+                        .unwrap_or(false)
+                    {
                         let _ = folder_trusts
                             .resolve(&request_id, FolderTrustOutcome::Reject)
                             .await;
                     }
 
                     let registry = folder_trusts.clone();
-                    let mut response_tx = b.response_tx;
+                    let retired = dispatch.retired.clone();
                     tokio::spawn(async move {
                         let outcome = tokio::select! {
-                            result = rx => result.unwrap_or(FolderTrustOutcome::Reject),
+                            outcome = interaction_outcome(&retired, rx, FolderTrustOutcome::Reject, async {
+                                registry.discard(&request_id).await;
+                            }) => outcome,
                             () = response_tx.closed() => {
                                 registry.discard(&request_id).await;
                                 return;
@@ -1774,7 +2007,7 @@ async fn handle_client_message(
                                 serde_json::json!({ "outcome": "reject" })
                             }
                         };
-                        send_ext_json(response_tx, value);
+                        send_ext_json(response_tx.take(), value);
                     });
                 }
                 _ => {
@@ -1792,14 +2025,22 @@ async fn handle_client_message(
 fn send_ext_json(response_tx: oneshot::Sender<acp::Result<acp::ExtResponse>>, value: Value) {
     let raw = serde_json::value::to_raw_value(&value)
         .unwrap_or_else(|_| serde_json::value::to_raw_value(&Value::Null).expect("null JSON"));
-    let _ = response_tx.send(Ok(acp::ExtResponse::new(raw.into())));
+    if response_tx
+        .send(Ok(acp::ExtResponse::new(raw.into())))
+        .is_err()
+    {
+        tracing::debug!("extension response receiver closed");
+    }
+}
+
+fn cancelled_permission() -> acp::RequestPermissionResponse {
+    acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Cancelled)
 }
 
 fn send_permission_cancelled(
     response_tx: tokio::sync::oneshot::Sender<acp::Result<acp::RequestPermissionResponse>>,
 ) {
-    let response = acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Cancelled);
-    let _ = response_tx.send(Ok(response));
+    let _ = response_tx.send(Ok(cancelled_permission()));
 }
 
 fn question_response_value(outcome: QuestionOutcome) -> Value {
@@ -1952,7 +2193,7 @@ fn claim_public_completion(complete: &CompleteEvent) -> bool {
 }
 /// Both ACP response and notification enter here. The durable automation record
 /// claims finalization, so channel order cannot change status or duplicate delivery.
-pub(crate) async fn handle_prompt_complete(app: &AppHandle, mut complete: CompleteEvent) {
+pub(crate) fn handle_prompt_complete(app: &AppHandle, mut complete: CompleteEvent) {
     if complete.session_id.is_empty() || complete.prompt_id.is_empty() {
         tracing::warn!("ignored completion without an admitted prompt identity");
         return;
@@ -2018,6 +2259,13 @@ pub(crate) async fn handle_prompt_complete(app: &AppHandle, mut complete: Comple
             "completed"
         };
         crate::assistant::observe_completion(&complete, status);
+    } else {
+        crate::assistant::settle_posting(
+            &complete.session_id,
+            &complete.prompt_id,
+            None,
+            "stopped",
+        );
     }
     {
         let project_app = app.clone();
@@ -2203,7 +2451,7 @@ pub(crate) fn completion_disposition(complete: &CompleteEvent) -> CompletionDisp
 /// { "sessionId": "...", "update": { "sessionUpdate": "session_summary_generated",
 ///                                   "session_summary": "..." }, "meta": {...} }
 /// ```
-async fn handle_session_notification(app: &AppHandle, params: &Value) {
+fn handle_session_notification(app: &AppHandle, params: &Value) {
     let Some(session_id) = params.get("sessionId").and_then(|v| v.as_str()) else {
         tracing::debug!("session_notification: missing sessionId, ignoring");
         return;
@@ -2234,7 +2482,7 @@ async fn handle_session_notification(app: &AppHandle, params: &Value) {
                             Some(serde_json::json!({"origin":"scheduled","sourceId":run}));
                     }
                 }
-                handle_prompt_complete(app, complete).await;
+                handle_prompt_complete(app, complete);
             }
             // Durable turn endings arrive through this extension notification,
             // not ACP SessionNotification. Forward them to the transcript so
@@ -2726,6 +2974,40 @@ mod tests {
                 serde_json::json!({"variant":"UseTool","tool_name":"other-server__computer_set_value"})
             )
         )));
+    }
+
+    #[tokio::test]
+    async fn retirement_cancels_only_its_own_pending_request_and_beats_a_buffered_allow() {
+        let registry = Permissions::new();
+        let retired = tokio_util::sync::CancellationToken::new();
+        let old = registry
+            .register(permission_request(
+                "old",
+                vec![permission_option("once", "allow")],
+            ))
+            .await
+            .unwrap();
+        let _current = registry
+            .register(permission_request(
+                "new",
+                vec![permission_option("once", "allow")],
+            ))
+            .await
+            .unwrap();
+        retired.cancel();
+        let outcome = interaction_outcome(&retired, old, PermissionOutcome::Cancelled, async {
+            assert!(registry.discard("old").await.is_some());
+        })
+        .await;
+        assert!(matches!(outcome, PermissionOutcome::Cancelled));
+        assert!(registry
+            .resolve("old", PermissionOutcome::Selected("once".into()))
+            .await
+            .is_none());
+        assert_eq!(registry.list(None).await[0].request_id, "new");
+        let (allow, answer) = oneshot::channel();
+        allow.send(true).unwrap();
+        assert!(!interaction_outcome(&retired, answer, false, async {}).await);
     }
 
     #[tokio::test]
@@ -3394,4 +3676,55 @@ mod tests {
         assert!(claim_public_completion(&followup));
         assert!(!claim_public_completion(&followup));
     }
+}
+
+#[tokio::test]
+async fn closed_caller_is_hidden_and_late_decision_is_only_consumed_once() {
+    let registry = PlanApprovals::new();
+    let (tx, rx) = oneshot::channel::<()>();
+    let response = RuntimeReply::new(tx);
+    let request = PlanApprovalFrontend {
+        request_id: "r".into(),
+        session_id: "s".into(),
+        tool_call_id: "t".into(),
+        plan_content: None,
+    };
+    let decision = registry
+        .register_live(
+            request,
+            response.live(tokio_util::sync::CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(registry.list(None).await.len(), 1);
+    drop(rx);
+    assert!(registry.list(None).await.is_empty());
+    assert!(registry.resolve("r", PlanApprovalOutcome::Approved).await);
+    assert!(decision.await.is_err());
+    assert!(!registry.resolve("r", PlanApprovalOutcome::Approved).await);
+}
+
+#[tokio::test]
+async fn question_replay_uses_only_remaining_registered_budget() {
+    let registry = Questions::new();
+    let request = QuestionFrontend {
+        request_id: "r".into(),
+        session_id: "s".into(),
+        tool_call_id: "t".into(),
+        title: "title".into(),
+        mode: QuestionMode::default(),
+        questions: Vec::new(),
+        timeout: Some(30),
+    };
+    let _rx = registry
+        .register_live(request, Box::new(|| true))
+        .await
+        .unwrap();
+    registry.inner.lock().await[0].registered -= std::time::Duration::from_millis(20_100);
+    assert_eq!(registry.list(Some("s")).await[0].timeout, Some(10));
+    assert!(registry.list(Some("other")).await.is_empty());
+    registry.inner.lock().await[0].registered -= std::time::Duration::from_secs(12);
+    assert_eq!(registry.list(None).await[0].timeout, Some(0));
+    registry.inner.lock().await[0].request.timeout = None;
+    assert_eq!(registry.list(None).await[0].timeout, None);
 }

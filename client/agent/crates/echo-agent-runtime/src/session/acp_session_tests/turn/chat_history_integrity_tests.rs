@@ -277,8 +277,9 @@ async fn mid_turn_user_injection_must_not_duplicate_tool_results_for_one_tool_us
             );
 
             for (tool_call_id, results) in &by_id {
-                let has_cancel = results.iter().any(|r| r.contains(CANCEL_MARKER));
-                let has_real = results.iter().any(|r| !r.contains(CANCEL_MARKER));
+                let synthetic = |r: &String| r.contains(CANCEL_MARKER) || r.contains("outcome is unknown");
+                let has_cancel = results.iter().any(synthetic);
+                let has_real = results.iter().any(|r| !synthetic(r));
                 assert!(
                     !(has_cancel && has_real),
                     "tool_use_id `{tool_call_id}` has both a fabricated `{CANCEL_MARKER}` \
@@ -510,6 +511,119 @@ async fn only_active_outputs_without_writes_are_disclosed_once_without_retrying(
                     .count(),
                 5
             );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn oversized_tool_output_stops_on_storage_failure_even_with_recovery() {
+    use echo_agent_core::config::{CompletionRequirement, RecoveryPolicy};
+    use echo_agent_tools::implementations::echo_agent_build::todo::TodoWriteTool;
+    use echo_agent_tools::registry::types::{ToolConfig, ToolServerConfig};
+    use echo_agent_tools::types::resources::SessionFolder;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for blocked in [true, false] {
+                let server = MockInferenceServer::start().await.unwrap();
+                let (actor, mut events) = desktop_actor(&server, "Desktop test").await;
+                let mut definition = echo_agent_core::AgentDefinition::default_echo_agent_build();
+                definition.completion_requirement = Some(CompletionRequirement {
+                    tool: "todo_write".into(),
+                    reminder: "retry".into(),
+                    recovery: Some(RecoveryPolicy {
+                        max_retries: 1,
+                        base_delay_ms: 0,
+                        max_delay_ms: 0,
+                    }),
+                });
+                let agent = test_agent_from_config(
+                    ToolServerConfig {
+                        tools: vec![ToolConfig::for_tool::<TodoWriteTool>()],
+                        behavior_preset: None,
+                    },
+                    definition,
+                    Arc::new(echo_agent_tools::computer::local::LocalTerminalBackend::new()),
+                )
+                .await;
+                *actor.agent.borrow_mut() = agent;
+                let dir = tempfile::tempdir().unwrap();
+                let results = dir.path().join("tool-results");
+                if blocked {
+                    std::fs::write(&results, "not a directory").unwrap();
+                }
+                actor
+                    .tool_bridge_handle()
+                    .update_resource(SessionFolder(dir.path().to_owned()))
+                    .await;
+                let args = TODO_ARGS.replace("poll", &"x".repeat(26_000));
+                server.enqueue_response(
+                    "/v1/responses",
+                    ScriptedResponse::sse(responses_api_reasoning_then_tool_call_events(
+                        "write",
+                        "long-call",
+                        "todo_write",
+                        &args,
+                        "test",
+                    )),
+                );
+                server.enqueue_response(
+                    "/v1/responses",
+                    ScriptedResponse::sse(responses_api_script_exact("done", "test")),
+                );
+                let outcome = tokio::time::timeout(
+                    Duration::from_secs(30),
+                    actor.handle_prompt(
+                        "large-tool",
+                        vec![acp::ContentBlock::Text(acp::TextContent::new(
+                            "Update the todo list",
+                        ))],
+                        PromptMode::Agent,
+                        None,
+                        None,
+                        None,
+                        None,
+                        true,
+                        false,
+                        None,
+                        None,
+                        None,
+                    ),
+                )
+                .await
+                .expect("turn timeout");
+                let requests = server
+                    .requests()
+                    .into_iter()
+                    .filter(|r| r.header("x-echo-agent-turn-idx").is_some())
+                    .count();
+                assert_eq!(requests, if blocked { 1 } else { 2 }, "{outcome:?}");
+                let conv = actor.chat_state_handle.get_conversation().await;
+                let by_id = tool_results_by_call_id(&conv);
+                let rows = &by_id["long-call"];
+                assert_eq!(rows.len(), 1);
+                assert!(rows[0].len() < 26_000);
+                if blocked {
+                    assert!(outcome.is_err());
+                    assert!(rows[0].contains("could not be saved"), "{}", rows[0]);
+                    assert!(!rows[0].contains("not executed"));
+                } else {
+                    assert!(outcome.is_ok(), "{outcome:?}");
+                    assert!(rows[0].contains("Bounded tool preview"));
+                    assert_eq!(std::fs::read_dir(results).unwrap().count(), 1);
+                }
+                let mut completed = 0;
+                while let Ok(event) = events.try_recv() {
+                    if let SessionEvent::Notification(SessionNotification::Acp(n)) = event
+                        && let acp::SessionUpdate::ToolCallUpdate(update) = &n.update
+                        && update.tool_call_id.0.as_ref() == "long-call"
+                        && update.fields.status == Some(acp::ToolCallStatus::Completed)
+                    {
+                        completed += 1;
+                    }
+                }
+                assert_eq!(completed, 1);
+            }
         })
         .await;
 }

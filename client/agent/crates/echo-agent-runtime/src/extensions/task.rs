@@ -79,6 +79,8 @@ struct ListTasksResponse {
 #[serde(rename_all = "camelCase")]
 pub struct CancelSubagentRequest {
     pub subagent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
 }
 
 /// Wire mirror of the coordinator's [`SubagentCancelOutcome`], `kind`-tagged so
@@ -433,8 +435,11 @@ pub(crate) async fn handle_subagent(agent: &MvpAgent, args: &acp::ExtRequest) ->
         "echo.agent/subagent/cancel" => {
             let req: CancelSubagentRequest = parse(args)?;
             tracing::info!(subagent_id = %req.subagent_id, "Cancelling subagent via ext method");
-            let outcome =
-                SubagentCancelOutcomeDto::from(agent.cancel_subagent(&req.subagent_id).await);
+            let outcome = SubagentCancelOutcomeDto::from(
+                agent
+                    .cancel_subagent(&req.subagent_id, req.parent_session_id.as_deref())
+                    .await,
+            );
             respond(Ok::<_, String>(CancelSubagentResponse {
                 subagent_id: req.subagent_id,
                 cancelled: outcome.cancelled_bool(),

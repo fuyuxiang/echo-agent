@@ -8,7 +8,7 @@ use agent_client_protocol as acp;
 use echo_agent_paths::AbsPathBuf;
 
 use super::{MvpAgent, mark_as_replay, stamp_meta_value};
-use crate::session::storage::ReplayToolCollapser;
+use crate::session::storage::{ReplayToolCollapser, read_replay_segment};
 
 /// Max in-flight `forward_with_completion` receivers during cold resume.
 /// Unbounded enqueue + sync pager apply peaks the pager at multi-GB on huge
@@ -249,11 +249,13 @@ impl MvpAgent {
             .unwrap_or(0);
 
         // Inline blocking I/O: spawn_blocking has multi-second latency on LocalSet.
-        let raw_contents = match std::fs::read_to_string(updates_path) {
-            Ok(s) if !s.is_empty() => s,
-            _ => return Ok((0, 0, Vec::new(), false)),
+        let (raw_contents, end_offset) = match read_replay_segment(updates_path, 0) {
+            Ok(segment) => segment,
+            Err(error) => {
+                tracing::warn!(session_id = %session_id.0, %error, "could not read session replay");
+                return Ok((0, 0, Vec::new(), false));
+            }
         };
-        let end_offset = raw_contents.len() as u64;
 
         let mut prepared = {
             let _timer = crate::instrumentation_timer!("session.replay.read_and_filter");
@@ -360,23 +362,16 @@ impl MvpAgent {
         mark_replay: bool,
         desktop_catchup: bool,
     ) -> Vec<ReplayCompletionRx> {
-        use std::io::{Read, Seek, SeekFrom};
-
         let Some(updates_path) = updates_file_path.as_ref() else {
             return Vec::new();
         };
-
-        let mut file = match std::fs::File::open(updates_path) {
-            Ok(f) => f,
-            Err(_) => return Vec::new(),
+        let (contents, _) = match read_replay_segment(updates_path, from_offset) {
+            Ok(segment) => segment,
+            Err(error) => {
+                tracing::warn!(session_id = %session_id.0, from_offset, %error, "could not read delta replay");
+                return Vec::new();
+            }
         };
-        if file.seek(SeekFrom::Start(from_offset)).is_err() {
-            return Vec::new();
-        }
-        let mut contents = String::new();
-        if file.read_to_string(&mut contents).is_err() || contents.is_empty() {
-            return Vec::new();
-        }
 
         let live_lines = crate::session::storage::filter_delta_replay_lines(&contents);
         let delta_count = live_lines.len();

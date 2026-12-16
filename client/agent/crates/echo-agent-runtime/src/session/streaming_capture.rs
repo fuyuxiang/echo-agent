@@ -99,6 +99,8 @@ pub(crate) struct StreamingTurnCapture {
     /// segments; committed generations are cleared on `Completed` and never
     /// counted, so a clip inside one is not carried).
     pub(crate) truncated: bool,
+    #[serde(skip)]
+    pub(crate) retained_truncated: bool,
     /// Why the capture was taken — set when the consumer takes it.
     /// e.g. `"user_cancel"`, `"sampler_error:max_tokens_truncation"`.
     pub(crate) reason: Option<String>,
@@ -185,6 +187,7 @@ impl StreamingTurnCapture {
     /// a generation that emits `Completed` is discarded via
     /// `clear_current_segment` instead.
     pub(crate) fn push_current_segment(&mut self) {
+        self.retained_truncated |= self.truncated;
         if self.reasoning_text.is_empty()
             && self.response_text.is_empty()
             && self.phase != CapturePhase::ToolCall
@@ -241,11 +244,8 @@ impl StreamingTurnCapture {
         self.reasoning_chunks = 0;
         self.text_chunks = 0;
         self.phase = CapturePhase::default();
-        // Recompute `truncated` from what remains: dropping the slot's bytes may
-        // bring the turn back under the cap, so `append`'s sticky early-return
-        // must not keep suppressing later uncommitted generations because a
-        // since-discarded committed generation tripped the cap.
-        self.truncated = self.total_bytes() >= STREAMING_CAPTURE_MAX_BYTES;
+        // A committed generation drops only its own clipping evidence.
+        self.truncated = self.retained_truncated;
     }
 
     /// Total reasoning + text bytes accumulated for the turn so far, across
@@ -272,7 +272,7 @@ impl StreamingTurnCapture {
         };
         // Already capped: skip the O(segments) byte recount on the rest of a
         // runaway turn's chunks.
-        if self.truncated {
+        if self.truncated || text.is_empty() {
             return;
         }
         let total = self.total_bytes();
@@ -311,11 +311,7 @@ impl StreamingTurnCapture {
     /// there are none the capture is left empty (no upload).
     pub(crate) fn finalize_for_upload(&mut self) {
         self.push_current_segment();
-        // `truncated` reflects only the retained reasoning: committed
-        // generations were cleared on `Completed` (never counted), and the
-        // in-progress slot was just folded in, so `total_bytes()` is exactly
-        // the kept bytes.
-        self.truncated = self.total_bytes() >= STREAMING_CAPTURE_MAX_BYTES;
+        self.truncated = self.retained_truncated;
         let mut reasoning = String::new();
         let mut response = String::new();
         let mut reasoning_chunks = 0u32;
@@ -525,6 +521,23 @@ mod streaming_turn_capture_tests {
             !cap.is_empty(),
             "stamped token magnitude must survive upload"
         );
+    }
+
+    #[test]
+    fn capture_reports_clipping_not_buffer_length() {
+        let mut capture = StreamingTurnCapture::default();
+        capture.append(false, &"a".repeat(STREAMING_CAPTURE_MAX_BYTES));
+        capture.finalize_for_upload();
+        assert!(!capture.truncated);
+        capture.begin_turn(None, 2);
+        capture.append(false, &"a".repeat(STREAMING_CAPTURE_MAX_BYTES - 1));
+        capture.append(false, "中");
+        capture.start_stream(2);
+        capture.clear_current_segment();
+        capture.finalize_for_upload();
+        assert!(capture.truncated);
+        capture.begin_turn(None, 3);
+        assert!(!capture.truncated);
     }
 
     #[test]

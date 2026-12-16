@@ -182,6 +182,60 @@ pub enum DreamGate {
     Error(String),
 }
 
+// The lock timestamp controls cadence only. Keep the migration cutoff fixed
+// so that a later lock cannot hide summaries omitted from an earlier batch.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DreamProgress {
+    legacy_cutoff: SystemTime,
+    processed: std::collections::BTreeMap<String, String>,
+}
+
+const PROGRESS_FILE: &str = ".dream-processed.json";
+
+impl DreamProgress {
+    fn load(dir: &Path, legacy_cutoff: SystemTime) -> io::Result<Self> {
+        match read_regular(&dir.join(PROGRESS_FILE), MAX_RESTORABLE_DREAM_BYTES) {
+            Ok(text) => serde_json::from_str(&text).map_err(io::Error::other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self {
+                legacy_cutoff,
+                processed: Default::default(),
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn save(&self, dir: &Path) -> io::Result<()> {
+        let bytes = serde_json::to_vec(self).map_err(io::Error::other)?;
+        if bytes.len() as u64 > MAX_RESTORABLE_DREAM_BYTES {
+            return Err(io::Error::other("dream progress exceeds restore limit"));
+        }
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(dir.join(PROGRESS_FILE)).map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    fn candidates(&self, dir: &Path, current: Option<&str>) -> io::Result<Vec<String>> {
+        let mut candidates = super::dream_lock::sessions_since(dir, self.legacy_cutoff, current)?;
+        candidates.retain(|stem| {
+            let path = dir.join(format!("{stem}.md"));
+            let Ok(text) = read_regular(&path, MAX_DREAM_INPUT_CHARS as u64 * 4) else {
+                return false;
+            };
+            let length =
+                text.chars().count() + format!("--- Session: {stem} ---\n\n").chars().count();
+            length <= MAX_DREAM_INPUT_CHARS
+                && !text.trim().is_empty()
+                && !self
+                    .processed
+                    .get(stem)
+                    .is_some_and(|hash| blake3::hash(text.as_bytes()).to_hex().as_str() == hash)
+        });
+        Ok(candidates)
+    }
+}
+
 /// Check all dream gates (cheapest first).
 ///
 /// Gate order:
@@ -215,11 +269,12 @@ pub fn check_dream_gates(
     }
 
     // Session gate
-    let sessions =
-        match super::dream_lock::sessions_since(sessions_dir, last_at, current_session_id) {
-            Ok(s) => s,
-            Err(e) => return DreamGate::Error(e.to_string()),
-        };
+    let sessions = match DreamProgress::load(sessions_dir, last_at)
+        .and_then(|progress| progress.candidates(sessions_dir, current_session_id))
+    {
+        Ok(s) => s,
+        Err(e) => return DreamGate::Error(e.to_string()),
+    };
     if (sessions.len() as u64) < config.min_sessions {
         return DreamGate::TooFewSessions {
             count: sessions.len(),
@@ -314,18 +369,27 @@ pub struct DreamMessage {
 /// Returns `true` if the content is scaffold boilerplate that should not be
 /// fed to the dream model as existing memory context.
 ///
-/// A file is scaffold only if it is short (< 500 bytes trimmed) AND contains
-/// a scaffold marker. Files with substantial content are never scaffold, even
-/// if they contain leftover marker strings from the initial template.
+/// Only an exact, complete unused template may be left out. Even one
+/// additional line may be the user's only durable project instruction.
 pub(crate) fn is_scaffold_template(content: &str) -> bool {
-    const SCAFFOLD_MAX_LEN: usize = 500;
-    const MARKERS: &[&str] = &[
-        "Auto-populated by dream consolidation",
-        "Add project-specific knowledge here",
-        "Add any cross-project preferences here",
-    ];
-    let trimmed = content.trim();
-    trimmed.len() < SCAFFOLD_MAX_LEN && MARKERS.iter().any(|marker| trimmed.contains(marker))
+    let content = content.trim();
+    if content == super::storage::GLOBAL_TEMPLATE.trim()
+        || matches!(
+            content,
+            "# Project Memory\n\n## Project Context\n\n<!-- Add project-specific knowledge here -->"
+                | "# Project Memory\n\n<!-- Add project-specific knowledge here -->"
+                | "# Global Memory\n\n## Preferences\n\n<!-- Add any cross-project preferences here -->"
+        )
+    {
+        return true;
+    }
+    content
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("# Project Memory — "))
+        .is_some_and(|workspace| {
+            !workspace.is_empty() && content == super::storage::workspace_template(workspace).trim()
+        })
 }
 
 /// Build the user message for the dream model call from session log contents.
@@ -626,6 +690,30 @@ pub fn execute_dream_with_expected(
     expected_existing: Option<Option<&str>>,
     expected_sources: Option<&[(String, String)]>,
 ) -> DreamResult {
+    // Write the legacy cutoff before stamping the lock, so a crash during
+    // consolidation cannot implicitly acknowledge the entire current batch.
+    if !processed_stems.is_empty() {
+        let init = || -> io::Result<()> {
+            let cutoff = lock
+                .last_consolidated_at()?
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let progress = DreamProgress::load(sessions_dir, cutoff)?;
+            if !sessions_dir.join(PROGRESS_FILE).try_exists()? {
+                progress.save(sessions_dir)?;
+            }
+            Ok(())
+        };
+        if let Err(error) = init() {
+            return DreamResult {
+                status: DreamStatus::Failed(format!(
+                    "failed to initialize dream progress: {error}"
+                )),
+                sessions_eligible,
+                cleaned_stems: Vec::new(),
+            };
+        }
+    }
+
     let prior = match lock.try_acquire(stale_lock_secs) {
         Ok(Some(prior)) => {
             tracing::info!(target: LOG, "DREAM_EXECUTE: lock acquired");
@@ -708,6 +796,34 @@ pub fn execute_dream_with_expected(
             sessions_eligible,
             cleaned_stems: Vec::new(),
         };
+    }
+
+    // A failed checkpoint can cause another pass but cannot suppress input.
+    if !processed_stems.is_empty() {
+        let acknowledge = || -> io::Result<()> {
+            let mut progress = DreamProgress::load(sessions_dir, SystemTime::UNIX_EPOCH)?;
+            progress
+                .processed
+                .retain(|stem, _| sessions_dir.join(format!("{stem}.md")).is_file());
+            for stem in processed_stems {
+                let hash = match expected_sources {
+                    Some(sources) => sources
+                        .iter()
+                        .find(|(id, _)| id == stem)
+                        .map(|(_, hash)| hash.clone()),
+                    None => std::fs::read(sessions_dir.join(format!("{stem}.md")))
+                        .ok()
+                        .map(|bytes| blake3::hash(&bytes).to_hex().to_string()),
+                };
+                if let Some(hash) = hash {
+                    progress.processed.insert(stem.clone(), hash);
+                }
+            }
+            progress.save(sessions_dir)
+        };
+        if let Err(error) = acknowledge() {
+            tracing::warn!(target: LOG, %error, "dream progress was not persisted");
+        }
     }
 
     // Consolidation succeeded — clean up the session files that were read.
@@ -1627,6 +1743,44 @@ mod tests {
     }
 
     #[test]
+    fn automatic_gate_keeps_overflow_and_arrivals_until_their_digest_is_acknowledged() {
+        let dir = TempDir::new().unwrap();
+        let lock = DreamLock::new(dir.path());
+        let (storage, _ws) = test_storage(&dir);
+        let sessions = dir.path().join("sessions");
+        for stem in ["a", "b"] {
+            write_session_content(&sessions, stem, &"x".repeat(MAX_DREAM_INPUT_CHARS / 2));
+        }
+        let msg = build_dream_user_message(&sessions, &["a".into(), "b".into()], None).unwrap();
+        assert_eq!(msg.processed_stems, ["a"]);
+        write_session_content(&sessions, "c", "new");
+        let result = execute_dream_with_expected(
+            &lock,
+            &storage,
+            "## Decisions\n\nUse Rust.",
+            2,
+            300,
+            &sessions,
+            &msg.processed_stems,
+            None,
+            Some(&msg.source_hashes),
+        );
+        assert!(matches!(result.status, DreamStatus::Completed { .. }));
+        let config = MemoryDreamConfig {
+            min_hours: 0,
+            min_sessions: 1,
+            ..enabled_config()
+        };
+        let candidates = || match check_dream_gates(&config, &lock, &sessions, None) {
+            DreamGate::Open { sessions } => sessions,
+            other => panic!("unexpected gate: {other:?}"),
+        };
+        assert_eq!(candidates(), ["b", "c"]);
+        write_session_content(&sessions, "a", "new version");
+        assert_eq!(candidates(), ["a", "b", "c"]);
+    }
+
+    #[test]
     fn end_to_end_cap_boundary_cleanup() {
         // Integration test: an oversized log is retained while later complete
         // logs are consolidated and moved into the recoverable archive.
@@ -1778,14 +1932,31 @@ mod tests {
     }
 
     #[test]
-    fn scaffold_boundary_499_bytes_is_scaffold() {
+    fn scaffold_with_short_appended_rules_enters_the_dream_prompt() {
+        let dir = TempDir::new().unwrap();
+        let sessions = dir.path().join("sessions");
+        write_session_content(&sessions, "session", "new facts");
+        for template in [
+            super::super::storage::GLOBAL_TEMPLATE.to_string(),
+            super::super::storage::workspace_template("/项目"),
+        ] {
+            assert!(is_scaffold_template(&template));
+            let edited = format!("{template}\n仅用简体中文。");
+            let msg =
+                build_dream_user_message(&sessions, &["session".into()], Some(&edited)).unwrap();
+            assert!(msg.content.contains("仅用简体中文。"));
+        }
+    }
+
+    #[test]
+    fn scaffold_boundary_499_bytes_preserves_unknown_content() {
         let marker = "Add project-specific knowledge here";
         let pad_len = 499 - marker.len();
         let content = format!("{}{}", "x".repeat(pad_len), marker);
         assert_eq!(content.trim().len(), 499);
         assert!(
-            is_scaffold_template(&content),
-            "499-byte content with marker must be classified as scaffold"
+            !is_scaffold_template(&content),
+            "an embedded marker alone cannot identify a template"
         );
     }
 

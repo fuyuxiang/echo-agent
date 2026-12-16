@@ -309,7 +309,7 @@ pub(crate) fn stream_responses_tracked<'a>(
         let mut chunk_index: u64 = 0;
         let mut message_chunk_count: u64 = 0;
         let mut first_token_emitted = false;
-        let mut reasoning_acc = String::new();
+        let mut reasoning_acc = BTreeMap::<String, String>::new();
         let mut last_content_chunk_at = Instant::now();
 
         // Maps Responses API `output_index` to our tool-only `tool_index`.
@@ -432,7 +432,7 @@ pub(crate) fn stream_responses_tracked<'a>(
                             };
                         }
                         chunk_index += 1;
-                        reasoning_acc.push_str(&delta);
+                        reasoning_acc.entry(reasoning_event.item_id).or_default().push_str(&delta);
                         yield SamplingEvent::ChannelToken {
                             request_id: request_id.clone(),
                             channel: SamplingChannel::Reasoning,
@@ -704,6 +704,11 @@ pub(crate) fn stream_responses_tracked<'a>(
                 };
                 return;
             }
+        } else if response.output.iter().any(|item| matches!(item, rs::OutputItem::Message(msg)
+            if msg.content.iter().any(|part| matches!(part, rs::OutputMessageContent::Refusal(r) if !r.refusal.trim().is_empty())))) {
+            response.output.retain(|item| matches!(item, rs::OutputItem::Message(_)));
+            reasoning_acc.clear();
+            true
         } else {
             false
         };
@@ -742,7 +747,22 @@ pub(crate) fn stream_responses_tracked<'a>(
         // `summary` (the streaming deltas may have arrived out of band).
         // Splice policy lives in `inject_streaming_reasoning_fallback`.
         let mut items = echo_agent_sampling_types::response_to_conversation_items(response);
-        echo_agent_sampling_types::inject_streaming_reasoning_fallback(&mut items, reasoning_acc);
+        let count = items.iter().filter(|i| matches!(i, ConversationItem::Reasoning(_))).count();
+        if count <= 1 && reasoning_acc.len() == 1 {
+            let (id, text) = reasoning_acc.pop_first().unwrap();
+            if !items.iter().any(|i| matches!(i, ConversationItem::Reasoning(r) if !id.is_empty() && !r.id.is_empty() && r.id != id)) {
+                echo_agent_sampling_types::inject_streaming_reasoning_fallback(&mut items, text);
+            }
+        } else {
+            for item in &mut items {
+                if let ConversationItem::Reasoning(r) = item
+                    && !r.id.is_empty()
+                    && let Some(text) = reasoning_acc.remove(&r.id)
+                    && echo_agent_sampling_types::reasoning_item_text(r).trim().is_empty() {
+                    r.summary = echo_agent_sampling_types::synthesized_reasoning_item(text).summary;
+                }
+            }
+        }
 
         let has_tool_calls = items.iter().any(|i| match i {
             ConversationItem::Assistant(a) => !a.tool_calls.is_empty(),
@@ -898,6 +918,98 @@ mod tests {
             events.last(),
             Some(SamplingEvent::Completed { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn completed_refusal_is_terminal_and_drops_tool_intent() {
+        let mut response = empty_completed_response();
+        response.output.push(
+            serde_json::from_value(serde_json::json!({
+                "type":"message", "role":"assistant", "status":"completed","id":"m",
+                "content":[{"type":"refusal","refusal":"无法回答"}]
+            }))
+            .unwrap(),
+        );
+        response
+            .output
+            .push(rs::OutputItem::FunctionCall(rs_types::FunctionToolCall {
+                id: None,
+                call_id: "call".into(),
+                name: "write".into(),
+                arguments: "{}".into(),
+                status: None,
+            }));
+        let raw = stream::iter(vec![Ok(rs::ResponseStreamEvent::ResponseCompleted(
+            rs_types::ResponseCompletedEvent {
+                response,
+                sequence_number: 1,
+            },
+        ))])
+        .boxed();
+        let events = collect(stream_responses(
+            raw,
+            None,
+            rid(),
+            Duration::from_secs(60),
+            None,
+        ))
+        .await;
+        let Some(SamplingEvent::Completed { response, .. }) = events.last() else {
+            panic!("expected terminal refusal")
+        };
+        assert_eq!(response.stop_reason, Some(StopReason::ContentFilter));
+        assert_eq!(response.assistant_text(), "无法回答");
+        assert!(response.tool_calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reasoning_deltas_fill_only_the_matching_empty_item() {
+        let mut response = empty_completed_response();
+        for id in ["one", "two"] {
+            let mut item = echo_agent_sampling_types::synthesized_reasoning_item("");
+            item.id = id.into();
+            item.summary.clear();
+            if id == "one" {
+                item.content = Some(vec![rs::ReasoningTextContent { text: "A".into() }]);
+            }
+            response.output.push(rs::OutputItem::Reasoning(item));
+        }
+        let mut events = vec![];
+        for (id, text) in [("two", "B"), ("one", "A"), ("two", "C")] {
+            events.push(Ok(rs::ResponseStreamEvent::ResponseReasoningTextDelta(
+                rs_types::ResponseReasoningTextDeltaEvent {
+                    sequence_number: 0,
+                    output_index: 0,
+                    content_index: 0,
+                    item_id: id.into(),
+                    delta: text.into(),
+                },
+            )));
+        }
+        events.push(Ok(rs::ResponseStreamEvent::ResponseCompleted(
+            rs_types::ResponseCompletedEvent {
+                response,
+                sequence_number: 4,
+            },
+        )));
+        let events = collect(stream_responses(
+            stream::iter(events).boxed(),
+            None,
+            rid(),
+            Duration::from_secs(60),
+            None,
+        ))
+        .await;
+        let Some(SamplingEvent::Completed { response, .. }) = events.last() else {
+            panic!("expected completed")
+        };
+        assert_eq!(
+            response
+                .reasoning_items()
+                .map(echo_agent_sampling_types::reasoning_item_text)
+                .collect::<Vec<_>>(),
+            ["A", "BC"]
+        );
     }
 
     #[tokio::test]

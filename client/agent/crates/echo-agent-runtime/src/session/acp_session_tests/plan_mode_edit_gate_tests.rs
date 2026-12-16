@@ -235,6 +235,34 @@ async fn plan_gate_sees_hook_rewritten_path() {
         .await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn readonly_plan_reminders_never_request_file_tools_or_approval() {
+    use crate::session::plan_mode::*;
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let actor = build_gate_actor().await;
+            for mode in [PromptMode::Plan, PromptMode::Ask] {
+                *actor.turn_start_prompt_mode.lock() = mode;
+                for template in [
+                    plan_mode_reminder_full_template(),
+                    plan_mode_reminder_sparse_template(),
+                    plan_mode_reentry_reminder_template(),
+                    plan_mode_exit_reminder_template(),
+                ] {
+                    let rendered = actor
+                        .render_plan_template(template, std::path::Path::new("/tmp/plan.md"), true)
+                        .await
+                        .unwrap();
+                    assert!(rendered.contains("read-only"));
+                    assert!(!rendered.contains("plan.md"));
+                    assert!(!rendered.contains("exit_plan_mode"));
+                    assert!(!rendered.contains("search_replace"));
+                }
+            }
+        })
+        .await;
+}
+
 /// Explicit user modes are an immutable capability ceiling, including in the
 /// always-approve fixture, without waiting for MCP initialization or hooks.
 #[tokio::test(flavor = "current_thread")]

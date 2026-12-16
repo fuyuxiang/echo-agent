@@ -70,6 +70,15 @@ impl AsyncFileSystem for MockFs {
         Ok(())
     }
 
+    async fn create_file(&self, path: &Path, data: &[u8]) -> Result<(), ComputerError> {
+        let mut files = self.files.write().await;
+        if files.contains_key(path) {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+        }
+        files.insert(path.to_path_buf(), data.to_vec());
+        Ok(())
+    }
+
     async fn delete_file(&self, path: &Path) -> Result<(), ComputerError> {
         self.files.write().await.remove(path);
         Ok(())

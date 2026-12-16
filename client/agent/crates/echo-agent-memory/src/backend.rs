@@ -516,29 +516,31 @@ impl MemoryBackend for MemoryBackendImpl {
             // under-reporting delete-only syncs (where reindex_file is never
             // called and the old `reindexed_count` would stay at 0).
             let mut changed_chunk_count: usize = 0;
-            for file in &dirty_files {
-                if !self.storage.is_indexable_memory_file(file) {
-                    // Also clean up paths that an older, broader watcher may
-                    // already have indexed (other projects, history, archive).
-                    if let Ok(n) = index.delete_path(file) {
-                        changed_chunk_count += n;
+            let mut retry = Vec::new();
+            for (offset, file) in dirty_files.iter().enumerate() {
+                let change = match file.try_exists() {
+                    Ok(true) if self.storage.is_indexable_memory_file(file) => {
+                        let source = self.storage.classify_source(file);
+                        index
+                            .reindex_file(file, source)
+                            .map(|stats| stats.added + stats.updated + stats.removed)
                     }
-                } else if file.exists() {
-                    // File was created or modified — reindex it.
-                    let source = self.storage.classify_source(file);
-                    if let Ok(stats) = index.reindex_file(file, source) {
-                        changed_chunk_count += stats.added + stats.updated + stats.removed;
+                    Ok(_) => index.delete_path(file),
+                    Err(_) => {
+                        retry.push(file.clone());
+                        continue;
                     }
-                } else {
-                    // File was deleted — remove its stale chunks from the index so
-                    // they are no longer searchable.  Without this call, reindex_file
-                    // returns early when the file is unreadable and leaves orphaned
-                    // chunks behind indefinitely.
-                    if let Ok(n) = index.delete_path(file) {
-                        changed_chunk_count += n;
+                };
+                match change {
+                    Ok(n) => changed_chunk_count += n,
+                    Err(rusqlite::Error::QueryReturnedNoRows) => {
+                        retry.extend_from_slice(&dirty_files[offset..]);
+                        break;
                     }
+                    Err(_) => retry.push(file.clone()),
                 }
             }
+            watcher.requeue(&retry);
             watcher_sync_stats = Some((dirty_count, changed_chunk_count, sync_start));
         }
 

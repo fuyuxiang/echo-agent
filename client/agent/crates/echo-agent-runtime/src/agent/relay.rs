@@ -210,7 +210,7 @@ async fn attempt_auth_recovery(
                 None,
                 Some(serde_json::json!({
                     "context": context,
-                    "key_prefix": echo_agent_auth::bearer_suffix(&new_auth.key),
+                    "key_present": !new_auth.key.is_empty(),
                 })),
             );
             false
@@ -222,7 +222,7 @@ async fn attempt_auth_recovery(
                 None,
                 Some(serde_json::json!({
                     "context": context,
-                    "new_key_prefix": echo_agent_auth::bearer_suffix(&new_auth.key),
+                    "new_key_present": !new_auth.key.is_empty(),
                 })),
             );
             config.auth = new_auth;

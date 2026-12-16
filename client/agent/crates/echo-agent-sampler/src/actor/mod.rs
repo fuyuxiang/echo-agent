@@ -11,7 +11,6 @@ pub(crate) mod state;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio_util::sync::CancellationToken;
 
 use crate::commands::SamplerCommand;
 use crate::config::{RetryPolicy, SamplerConfig};
@@ -63,19 +62,14 @@ impl SamplerActor {
                 // Prefer cleaning up finished tasks before processing
                 // new commands -- prevents `active_requests` from
                 // staying stale longer than necessary.
-                Some(joined) = self.tasks.join_next(), if !self.tasks.is_empty() => {
+                Some(joined) = self.tasks.join_next_with_id(), if !self.tasks.is_empty() => {
                     match joined {
-                        Ok(request_id) => {
-                            // Task finished normally; remove from
-                            // active set unless the user has already
-                            // cancelled it (Cancel removes it too).
-                            self.state.remove(&request_id);
+                        Ok((task, request_id)) => {
+                            self.state.finish(&request_id, task);
                         }
                         Err(join_err) => {
-                            tracing::warn!(
-                                error = %join_err,
-                                "request task panicked or was aborted"
-                            );
+                            self.state.active_requests.retain(|_, active| active.task != join_err.id());
+                            tracing::warn!(error = %join_err, "request task panicked or was aborted");
                         }
                     }
                 }
@@ -103,31 +97,32 @@ impl SamplerActor {
                 request,
                 config,
                 completion_tx,
+                cancel_token,
             } => {
-                let cancel_token = CancellationToken::new();
-                let active = ActiveRequest {
-                    cancel_token: cancel_token.clone(),
-                };
-                if let Some(prev) = self.state.register(request_id.clone(), active) {
-                    // Caller submitted a duplicate id; cancel the
-                    // previous one so we don't leak its task.
-                    prev.cancel_token.cancel();
-                }
                 let effective_config = config
                     .map(|b| *b)
                     .unwrap_or_else(|| self.state.config.clone());
                 let event_tx = self.event_tx.clone();
                 let retry_policy = self.state.retry_policy.clone();
                 let request_inner = *request;
-                self.tasks.spawn(request_task::run_request_task(
-                    request_id,
-                    request_inner,
-                    effective_config,
-                    retry_policy,
-                    event_tx,
-                    cancel_token,
-                    completion_tx,
-                ));
+                let task = self
+                    .tasks
+                    .spawn(request_task::run_request_task(
+                        request_id.clone(),
+                        request_inner,
+                        effective_config,
+                        retry_policy,
+                        event_tx,
+                        cancel_token.clone(),
+                        completion_tx,
+                    ))
+                    .id();
+                if let Some(previous) = self
+                    .state
+                    .register(request_id, ActiveRequest { task, cancel_token })
+                {
+                    previous.cancel_token.cancel();
+                }
             }
             SamplerCommand::Cancel { request_id } => {
                 self.state.cancel(&request_id);

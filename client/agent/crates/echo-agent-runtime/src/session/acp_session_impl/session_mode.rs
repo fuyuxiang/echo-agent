@@ -510,6 +510,18 @@ impl SessionActor {
         plan_path: &std::path::Path,
         plan_has_content: bool,
     ) -> Option<String> {
+        // This is also the render path for compaction and resumed revision
+        // requests. The frozen grant takes priority over a mid-turn toggle.
+        if self.is_readonly_turn() {
+            let reminder = if template
+                == crate::session::plan_mode::plan_mode_exit_reminder_template()
+            {
+                "Plan mode ended. This turn remains read-only. Answer in the conversation without modifying files or starting implementation."
+            } else {
+                "This turn is read-only. Present the proposed plan directly in the conversation. Ask clarifying questions if needed. Do not write files, run commands, implement changes, or claim that a plan was saved or submitted for approval."
+            };
+            return Some(reminder.to_owned());
+        }
         let extra = serde_json::json!({
             "plan_path": plan_path.display().to_string(),
             "plan_has_content": plan_has_content,

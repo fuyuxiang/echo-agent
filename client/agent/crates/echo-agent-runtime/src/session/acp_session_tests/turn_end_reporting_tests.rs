@@ -574,6 +574,24 @@ async fn a_subagent_reports_only_its_own_turn_ends() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn closed_chat_channel_does_not_starve_checked_shutdown() {
+    run(async {
+        let mut h = Harness::new().await;
+        let (cmd, _) = h.spawn_loop().await;
+        drop(h.chat.take());
+        let (completion, mut result) = tokio::sync::watch::channel(None);
+        cmd.send(SessionCommand::ShutdownChecked { completion })
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), result.changed())
+            .await
+            .expect("closed chat must not starve shutdown")
+            .unwrap();
+        assert!(matches!(result.borrow().as_ref(), Some(Err(_))));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn the_loop_reports_and_settles_a_cancelled_turn() {
     run(async {
         let mut h = Harness::new().await;
@@ -964,6 +982,81 @@ async fn a_flush_leaves_the_queue_open() {
         assert_eq!(fired.len(), 2);
         assert_eq!(fired[0]["promptId"], "p1");
         assert_eq!(fired[1]["promptId"], "p2");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn named_stop_removes_only_the_queued_replacement_before_commit() {
+    run(async {
+        for previous_matches in [false, true] {
+            let mut h = Harness::new().await;
+            let mut running = h.queue_turn("A").await;
+            assert!(!h.actor.state.lock().await.front_message_committed);
+            let (cmd, _) = h.spawn_loop().await;
+            let (respond_to, mut queued) = tokio::sync::oneshot::channel();
+            cmd.send(SessionCommand::Prompt {
+                prompt_id: "B".into(),
+                prompt_blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(
+                    "replacement",
+                ))],
+                prompt_mode: PromptMode::Agent,
+                artifact_upload_ctx: None,
+                client_identifier: Some("echo-agent-desktop".into()),
+                screen_mode: None,
+                verbatim: false,
+                traceparent: None,
+                json_schema: None,
+                send_now: true,
+                admission: None,
+                tool_overrides_update: None,
+                respond_to,
+                persist_ack: None,
+                parsed_prompt_tx: None,
+            })
+            .unwrap();
+            let ack = Arc::new(crate::session::CancelAcknowledgement::default());
+            cmd.send(SessionCommand::Cancel(crate::session::CancelOptions {
+                cancel_subagents: true,
+                expected_prompt_id: Some("B".into()),
+                withdraw_queued: true,
+                previous_prompt_id: Some(if previous_matches { "A" } else { "other" }.into()),
+                trigger: Some(CancelTrigger::Client("stop".into())),
+                user_initiated: true,
+                acknowledged: Some(ack.clone()),
+                ..Default::default()
+            }))
+            .unwrap();
+            let stale =
+                tokio::time::timeout(std::time::Duration::from_secs(5), ack.ignored_stale())
+                    .await
+                    .unwrap();
+            assert!(!stale);
+            let removed = queued.try_recv().unwrap().unwrap();
+            assert_eq!(removed.stop_reason, acp::StopReason::Cancelled);
+            assert!(matches!(
+                removed.completion_kind,
+                PromptCompletionKind::RemovedFromQueue
+            ));
+            let state = h.actor.state.lock().await;
+            assert!(
+                !state
+                    .pending_inputs
+                    .iter()
+                    .any(|item| item.prompt_id == "B")
+            );
+            if previous_matches {
+                assert!(state.running_prompt_id().is_none());
+                assert_eq!(
+                    running.try_recv().unwrap().unwrap().stop_reason,
+                    acp::StopReason::Cancelled
+                );
+            } else {
+                assert_eq!(state.running_prompt_id(), Some("A"));
+                assert_eq!(h.lifecycle.aborts.get(), 0);
+                state.running_task.as_ref().unwrap().handle.abort();
+            }
+        }
     })
     .await;
 }

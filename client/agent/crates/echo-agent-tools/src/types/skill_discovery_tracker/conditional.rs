@@ -22,6 +22,12 @@ pub(super) struct ConditionalSkills {
 }
 
 impl ConditionalSkills {
+    pub(super) fn reset_changed_gate(&mut self, old: &SkillInfo, new: &SkillInfo) {
+        if old.paths != new.paths || old.dedup_key() != new.dedup_key() {
+            self.activated.remove(&old.dedup_key());
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.held.is_empty()
     }

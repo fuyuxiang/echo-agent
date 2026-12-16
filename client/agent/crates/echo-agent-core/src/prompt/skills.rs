@@ -59,7 +59,10 @@ pub struct SkillsConfig {
 impl SkillsConfig {
     /// Organization-enforced Skills always remain enabled.
     pub fn skill_is_enabled(&self, skill: &SkillInfo) -> bool {
-        if self.server_enforced_skill_names.contains(&skill.name) {
+        if skill.scope == SkillScope::Server
+            && skill.plugin_name.is_none()
+            && self.server_enforced_skill_names.contains(&skill.name)
+        {
             return true;
         }
         let qualified = echo_agent_tools::implementations::skills::skill::format_skill_name(skill);
@@ -123,23 +126,6 @@ pub async fn list_skills_with_plugins(
     skills.extend(collect_config_skills(&config.paths, git_root.as_deref()));
 
     let server_skills = collect_injected_skills(&config.server_skill_dirs, SkillScope::Server);
-    if !config.server_enforced_skill_names.is_empty() {
-        let enforced: HashSet<&str> = config
-            .server_enforced_skill_names
-            .iter()
-            .map(String::as_str)
-            .collect();
-        // Enforced managed versions become the first claimant for their name.
-        // This is a runtime security rule; hiding a local collision in the UI is insufficient.
-        skills.retain(|skill| !enforced.contains(skill.name.as_str()));
-        let mut ordered = server_skills
-            .iter()
-            .filter(|skill| enforced.contains(skill.name.as_str()))
-            .cloned()
-            .collect::<Vec<_>>();
-        ordered.extend(skills);
-        skills = ordered;
-    }
     skills.extend(server_skills);
     skills.extend(collect_injected_skills(
         &config.bundled_skill_dirs,
@@ -163,7 +149,15 @@ pub async fn list_skills_with_plugins(
         vec![]
     };
 
-    let mut merged = merge_skills_with_plugins(skills, plugin_skills);
+    let reserved = &config.server_enforced_skill_names;
+    let mut merged = merge_reserved(skills, plugin_skills, reserved);
+    for name in reserved {
+        if !merged.iter().any(|skill| {
+            skill.name == *name && skill.scope == SkillScope::Server && skill.plugin_name.is_none()
+        }) {
+            tracing::warn!(%name, "Required server skill unavailable, keeping name reserved");
+        }
+    }
 
     // Mark disabled skills. Disabled skills remain in the list (unlike
     // `ignore` which hides them) but are excluded from the system prompt
@@ -515,13 +509,21 @@ fn collect_injected_skills(dirs: &[String], scope: SkillScope) -> Vec<SkillInfo>
 /// frontmatter owner evicts a claimant that only holds its name via an
 /// earlier re-key. Cross-scope shadowing (a higher-priority source claiming
 /// a name) is an intentional override and is preserved as-is.
+#[cfg(test)]
 fn dedupe_skills(skills: Vec<SkillInfo>) -> Vec<SkillInfo> {
+    dedupe_reserved(skills, &[])
+}
+
+fn dedupe_reserved(skills: Vec<SkillInfo>, reserved: &[String]) -> Vec<SkillInfo> {
     let mut seen_paths: HashMap<PathBuf, usize> = HashMap::new();
     // Contested name → (claiming scope, index of the claimant in `deduped`).
     let mut seen_names: HashMap<String, (SkillScope, usize)> = HashMap::new();
 
     let mut deduped: Vec<SkillInfo> = Vec::with_capacity(skills.len());
     for mut skill in skills {
+        if reserved.contains(&skill.name) && skill.scope != SkillScope::Server {
+            continue;
+        }
         let canonical_path =
             dunce::canonicalize(&skill.path).unwrap_or_else(|_| PathBuf::from(&skill.path));
 
@@ -545,7 +547,7 @@ fn dedupe_skills(skills: Vec<SkillInfo>) -> Vec<SkillInfo> {
                 // claimant and hand the name back. A challenger whose rekey
                 // failed for other reasons (dir taken/invalid) has no claim
                 // and falls through to the shadow-drop.
-                if rekey_to_dir_basename(&mut skill, &mut seen_names, deduped.len()) {
+                if rekey_to_dir_basename(&mut skill, &mut seen_names, deduped.len(), reserved) {
                     seen_paths.insert(canonical_path, deduped.len());
                     deduped.push(skill);
                     continue;
@@ -554,8 +556,12 @@ fn dedupe_skills(skills: Vec<SkillInfo>) -> Vec<SkillInfo> {
                     .map(normalize_skill_name)
                     .is_some_and(|dir| dir == skill.name);
                 if challenger_owns_basename {
-                    if rekey_to_dir_basename(&mut deduped[winner_idx], &mut seen_names, winner_idx)
-                    {
+                    if rekey_to_dir_basename(
+                        &mut deduped[winner_idx],
+                        &mut seen_names,
+                        winner_idx,
+                        reserved,
+                    ) {
                         seen_names.insert(skill.name.clone(), (skill.scope, deduped.len()));
                         seen_paths.insert(canonical_path, deduped.len());
                         deduped.push(skill);
@@ -606,12 +612,17 @@ fn rekey_to_dir_basename(
     skill: &mut SkillInfo,
     seen_names: &mut HashMap<String, (SkillScope, usize)>,
     idx: usize,
+    reserved: &[String],
 ) -> bool {
     let Some(dir) = skill_name_from_path(&skill.path) else {
         return false;
     };
     let dir = normalize_skill_name(dir);
-    if !is_valid_skill_name(&dir) || dir == skill.name || seen_names.contains_key(&dir) {
+    if !is_valid_skill_name(&dir)
+        || dir == skill.name
+        || reserved.contains(&dir)
+        || seen_names.contains_key(&dir)
+    {
         return false;
     }
     tracing::debug!(
@@ -694,11 +705,20 @@ fn collect_plugin_skills(registry: &crate::plugins::PluginRegistry) -> Vec<Skill
 }
 
 /// Plugin-aware skill merge (native first, then plugin skills appended with qualified-name dedup).
+#[cfg(test)]
 fn merge_skills_with_plugins(
     native_skills: Vec<SkillInfo>,
     plugin_skills: Vec<SkillInfo>,
 ) -> Vec<SkillInfo> {
-    let mut deduped = dedupe_skills(native_skills);
+    merge_reserved(native_skills, plugin_skills, &[])
+}
+
+fn merge_reserved(
+    native_skills: Vec<SkillInfo>,
+    plugin_skills: Vec<SkillInfo>,
+    reserved: &[String],
+) -> Vec<SkillInfo> {
+    let mut deduped = dedupe_reserved(native_skills, reserved);
     let native_names: HashSet<String> = deduped.iter().map(|s| s.name.clone()).collect();
 
     let mut seen_plugin_qualified: HashSet<String> = HashSet::new();
@@ -987,6 +1007,35 @@ mod tests {
             SkillScope::Local,
             "local skill must shadow the server-synced one"
         );
+    }
+
+    #[test]
+    fn reserved_names_block_both_rekeys_even_when_server_unavailable() {
+        let reserved = vec!["policy".to_owned()];
+        let owner = named_skill("copy", "/repo/copy/SKILL.md", SkillScope::Local);
+        let copy = named_skill("copy", "/repo/policy/SKILL.md", SkillScope::Local);
+        let server = named_skill("policy", "/server/policy/SKILL.md", SkillScope::Server);
+        for mut input in [vec![owner.clone(), copy.clone()], vec![copy, owner]] {
+            assert!(
+                !dedupe_reserved(input.clone(), &reserved)
+                    .iter()
+                    .any(|s| s.name == "policy")
+            );
+            input.push(server.clone());
+            let out = dedupe_reserved(input, &reserved);
+            assert_eq!(
+                out.iter().find(|s| s.name == "policy").unwrap().scope,
+                SkillScope::Server
+            );
+        }
+        let mut plugin = server;
+        plugin.plugin_name = Some("other".into());
+        let config = SkillsConfig {
+            disabled: vec!["other:policy".into(), "policy".into()],
+            server_enforced_skill_names: reserved,
+            ..Default::default()
+        };
+        assert!(!config.skill_is_enabled(&plugin));
     }
 
     #[tokio::test]

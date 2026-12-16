@@ -243,7 +243,9 @@ pub(crate) fn apply_edits(
             .then(b.original_idx.cmp(&a.original_idx))
     });
 
-    let mut result_lines: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+    // Anchor generation normalizes CRLF. Retain the original CR on untouched
+    // lines so joining with LF preserves even files with mixed endings.
+    let mut result_lines: Vec<String> = content.split('\n').map(str::to_owned).collect();
 
     // Collect each edit's affected region (0-based, pre-splice coordinates).
     // We record post-splice positions by tracking cumulative line-count shifts.

@@ -562,6 +562,14 @@ pub(super) fn discover_plugins_in_dir(
     root: &Path,
     subdir: Option<&str>,
 ) -> Result<Vec<DiscoveredPlugin>, InstallError> {
+    discover_plugins_with_logical_root(root, subdir, root)
+}
+
+pub(super) fn discover_plugins_with_logical_root(
+    root: &Path,
+    subdir: Option<&str>,
+    logical_root: &Path,
+) -> Result<Vec<DiscoveredPlugin>, InstallError> {
     let scan_root = match subdir {
         Some(s) => {
             let candidate = Path::new(s);
@@ -591,7 +599,15 @@ pub(super) fn discover_plugins_in_dir(
     };
 
     // Check if scan_root itself is a plugin
-    if let Some(plugin) = try_load_plugin(&scan_root, subdir) {
+    if let Some(plugin) = try_load_plugin(
+        &scan_root,
+        subdir,
+        if scan_root == root {
+            logical_root
+        } else {
+            &scan_root
+        },
+    ) {
         return Ok(vec![plugin]);
     }
 
@@ -606,7 +622,7 @@ pub(super) fn discover_plugins_in_dir(
                     Some(s) => Some(format!("{s}/{entry_name}")),
                     None => Some(entry_name),
                 };
-                if let Some(plugin) = try_load_plugin(&entry_path, sub.as_deref()) {
+                if let Some(plugin) = try_load_plugin(&entry_path, sub.as_deref(), &entry_path) {
                     plugins.push(plugin);
                 }
             }
@@ -619,7 +635,11 @@ pub(super) fn discover_plugins_in_dir(
 /// Try to load a plugin from a directory.
 ///
 /// Returns `Some` if the directory contains a plugin.json or convention components.
-fn try_load_plugin(dir: &Path, subdir: Option<&str>) -> Option<DiscoveredPlugin> {
+fn try_load_plugin(
+    dir: &Path,
+    subdir: Option<&str>,
+    logical_dir: &Path,
+) -> Option<DiscoveredPlugin> {
     // Try loading manifest
     match load_manifest(dir) {
         Ok(ManifestLoadResult::Found(manifest)) => {
@@ -640,7 +660,7 @@ fn try_load_plugin(dir: &Path, subdir: Option<&str>) -> Option<DiscoveredPlugin>
     let has_hooks = dir.join("hooks").join("hooks.json").is_file();
 
     if has_skills || has_agents || has_mcp || has_hooks {
-        let name = name_from_dirname(dir)?;
+        let name = name_from_dirname(logical_dir)?;
         Some(DiscoveredPlugin {
             name,
             subdir: subdir.map(|s| s.to_string()),

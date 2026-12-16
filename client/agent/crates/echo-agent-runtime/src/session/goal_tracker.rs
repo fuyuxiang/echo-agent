@@ -705,6 +705,9 @@ impl GoalOrchestration {
 
 #[derive(Debug)]
 pub struct GoalTracker {
+    /// Marginals already counted before this actor started. Persisted
+    /// implicitly by the peak minus parent spend, including old snapshots.
+    pub(crate) settled_child_tokens: i64,
     orchestration: Option<GoalOrchestration>,
     session_dir: PathBuf,
     active_since: Option<Instant>,
@@ -720,6 +723,7 @@ pub(crate) struct GoalPlannerRunState {
 impl GoalTracker {
     pub fn new(session_dir: PathBuf) -> Self {
         Self {
+            settled_child_tokens: 0,
             orchestration: None,
             session_dir,
             active_since: None,
@@ -792,6 +796,10 @@ impl GoalTracker {
             None
         };
         Self {
+            settled_child_tokens: snapshot
+                .tokens_used_high_water
+                .saturating_sub(snapshot.parent_tokens_spent)
+                .max(0),
             orchestration: Some(snapshot),
             session_dir,
             active_since,
@@ -954,6 +962,7 @@ impl GoalTracker {
         baseline_commit: Option<String>,
     ) {
         let _ = std::fs::create_dir_all(self.goal_dir());
+        self.settled_child_tokens = 0;
         // Replacing a still-active goal: same rescue-then-remove contract
         // as the terminal transitions (the prior goal's details path may
         // already be in user-visible messages).

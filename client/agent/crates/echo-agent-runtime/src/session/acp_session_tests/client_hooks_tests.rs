@@ -725,6 +725,32 @@ fn file_registry(
     registry
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn removing_last_plugin_clears_only_plugin_hooks_on_repeated_reload() {
+    use echo_agent_hooks::event::HookEventName::PreToolUse;
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway_tx, gateway_rx) = tokio::sync::mpsc::unbounded_channel();
+            spawn_deny_responder(gateway_rx, "unused");
+            let (persistence_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let actor =
+                Arc::new(create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await);
+            let mut registry = file_registry_with_spec(PreToolUse, "unused");
+            let mut plugin = registry.hooks_for(PreToolUse).last().unwrap().clone();
+            plugin.name = "plugin/removed/test".into();
+            registry.append_specs(vec![plugin]);
+            *actor.hook_registry.borrow_mut() = Some(Arc::new(registry));
+            for _ in 0..2 {
+                assert_eq!(actor.apply_plugin_registry_snapshot(None).await.0, 0);
+                let registry = actor.hook_registry.borrow();
+                let specs = registry.as_ref().unwrap().hooks_for(PreToolUse);
+                assert!(specs.iter().any(|s| s.name == "test/stop-hook"));
+                assert!(!specs.iter().any(|s| s.name.starts_with("plugin/")));
+            }
+        })
+        .await;
+}
+
 /// A file-hook force-stop skips the client run gate (its signals would be discarded)
 /// but still delivers the observe `echo.agent/hooks/event` notification.
 #[tokio::test(flavor = "current_thread")]

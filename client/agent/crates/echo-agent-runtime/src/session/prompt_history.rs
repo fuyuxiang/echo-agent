@@ -29,11 +29,25 @@ pub(crate) fn prompt_history_path(cwd: &str) -> PathBuf {
     crate::util::echo_agent_home::sessions_cwd_dir(cwd).join(PROMPT_HISTORY_FILE)
 }
 
+/// Lock a stable sibling: the JSONL inode itself changes during compaction.
+/// Both operations run on the blocking pool, outside the session actor.
+fn history_write_lock(path: &std::path::Path) -> io::Result<std::fs::File> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("jsonl.lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    Ok(lock)
+}
+
 /// Append a prompt to the history file (synchronous, fast append-only).
 /// Creates parent directories if they don't exist.
 pub(crate) fn append_prompt(cwd: &str, entry: &PromptEntry) -> io::Result<()> {
     let path = prompt_history_path(cwd);
     crate::util::echo_agent_home::ensure_sessions_cwd_dir(cwd)?;
+    let _lock = history_write_lock(&path)?;
 
     let mut file = std::fs::OpenOptions::new()
         .create(true)
@@ -69,15 +83,18 @@ pub(crate) fn truncate_if_needed(cwd: &str) -> io::Result<()> {
         return Ok(());
     }
 
+    let _lock = history_write_lock(&path)?;
     let file = std::fs::File::open(&path)?;
-    let reader = BufReader::new(file);
-
-    let entries: Vec<PromptEntry> = reader
-        .lines()
-        .map_while(Result::ok)
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| serde_json::from_str(&line).ok())
-        .collect();
+    let mut entries = Vec::new();
+    for line in BufReader::new(file).lines() {
+        let line = line?;
+        if !line.trim().is_empty() {
+            entries.push(
+                serde_json::from_str::<PromptEntry>(&line)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+            );
+        }
+    }
 
     if entries.len() <= MAX_PROMPT_HISTORY_ENTRIES {
         return Ok(());
@@ -86,20 +103,7 @@ pub(crate) fn truncate_if_needed(cwd: &str) -> io::Result<()> {
     // Keep the most recent entries
     let to_keep = &entries[entries.len() - MAX_PROMPT_HISTORY_ENTRIES..];
 
-    // Write to a temp file first, then rename (atomic)
-    let temp_path = path.with_extension("jsonl.tmp");
-    {
-        let mut file = std::fs::File::create(&temp_path)?;
-        for entry in to_keep {
-            let mut line = serde_json::to_vec(entry)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            line.push(b'\n');
-            file.write_all(&line)?;
-        }
-    }
-
-    std::fs::rename(temp_path, path)?;
-    Ok(())
+    super::storage::write_jsonl_atomic(&path, to_keep)
 }
 
 /// Async wrapper for append_prompt (fire-and-forget via spawn_blocking)
@@ -198,6 +202,37 @@ mod tests {
             .to_string_lossy()
             .to_string();
         (tmp, cwd)
+    }
+
+    #[test]
+    fn concurrent_prompt_maintenance_preserves_latest_append_and_corrupt_file() {
+        let (_tmp, cwd) = test_cwd();
+        let mut entry = PromptEntry {
+            timestamp: Utc::now(),
+            session_id: "s".into(),
+            prompt: "old".into(),
+            is_bash: false,
+        };
+        append_prompt(&cwd, &entry).unwrap();
+        let path = prompt_history_path(&cwd);
+        let line = std::fs::read(&path).unwrap();
+        std::fs::write(&path, line.repeat(MAX_PROMPT_HISTORY_ENTRIES + 1)).unwrap();
+        entry.prompt = "newest".into();
+        std::thread::scope(|scope| {
+            scope.spawn(|| truncate_if_needed(&cwd).unwrap());
+            scope.spawn(|| truncate_if_needed(&cwd).unwrap());
+            scope.spawn(|| append_prompt(&cwd, &entry).unwrap());
+        });
+        assert_eq!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .matches("newest")
+                .count(),
+            1
+        );
+        std::fs::write(&path, b"bad\n").unwrap();
+        assert!(truncate_if_needed(&cwd).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"bad\n");
     }
 
     #[test]

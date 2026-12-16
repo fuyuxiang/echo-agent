@@ -3,7 +3,7 @@ pub(super) fn tools() -> Value {
     let tool = |name: &str, description: &str, properties: Value, required: Vec<&str>| json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}});
     json!({"tools":[
         tool("group_call_member","Assign necessary work to a group member. State the required input, deliverable, completion evidence and return owner in prompt. Wait for actual prerequisite results before handing off dependent work. Returns immediately; finish your turn, Runtime resumes you with results. Use exact member id or name.",json!({"member":{"type":"string"},"prompt":{"type":"string"}}),vec!["member","prompt"]),
-        tool("group_read_history","Read this group's messages, oldest first. Other groups and private chats are not accessible.",json!({"after":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}}),vec![]),
+        tool("group_read_history","Read this group's messages, oldest first. Even after a short page continue with after set to the last seq until the page is empty. Other groups and private chats are not accessible.",json!({"after":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}}),vec![]),
         tool("group_get_work","Read the status and result of work in this group. Do not poll pending work; results are returned to its requester automatically.",json!({"workId":{"type":"string"}}),vec!["workId"]),
         tool("group_record_decision","Propose a lasting group convention ONLY when the user explicitly asks for a rule to apply across future tasks. Current task requirements stay in the task context. Cite the user message id; the convention becomes effective only after the user confirms it.",json!({"text":{"type":"string"},"messageId":{"type":"string"}}),vec!["text","messageId"]),
         tool("group_correct_decision","Correct or retract a confirmed group decision ONLY on the user's explicit instruction in this request. Cite the current user message id and an exact evidence quote. Never use for your own conclusions. All members will use the corrected decision on subsequent work.",json!({"decisionId":{"type":"string"},"action":{"type":"string","enum":["edit","void"]},"text":{"type":"string"},"messageId":{"type":"string"},"evidence":{"type":"string"}}),vec!["decisionId","action","messageId","evidence"])
@@ -153,14 +153,19 @@ pub(super) fn call_in_group(
                 .iter()
                 .find(|m| m.id == member)
                 .ok_or("成员不存在")?;
-            let available = (member.history_start_seq == 0
+            let in_history = member.history_start_seq == 0
                 || g.messages.iter().any(|m| {
                     m.seq > member.history_start_seq
                         && (m.work_id.as_deref() == Some(id) || m.id == w.root_id)
-                }))
-                && runtime::memory_permits(g, member, &w.output)?;
+                });
+            let rules = runtime::recall_rules(g, member)?;
+            let available = in_history && rules.permits(&w.output);
+            let error = w
+                .error
+                .as_deref()
+                .filter(|e| in_history && rules.permits(e));
             Ok(
-                json!({"id":w.id,"status":w.status,"output":if available {w.output.as_str()} else {"该结果未在当前成员可召回的历史中"},"error":w.error}),
+                json!({"id":w.id,"status":w.status,"output":if available {w.output.as_str()} else {"该结果未在当前成员可召回的历史中"},"error":error}),
             )
         }
         "group_record_decision" => {

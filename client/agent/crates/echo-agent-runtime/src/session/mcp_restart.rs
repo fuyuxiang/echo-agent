@@ -249,7 +249,7 @@ pub(crate) trait RestartActions {
     /// re-arm liveness. The `Arc<McpClient>` stays in `owned_clients` (tools
     /// stay valid). Status is emitted by `ensure_initialized`, not here.
     /// Default `Err` for mocks.
-    async fn reset_http_client(&self, _server: &str) -> Result<(), String> {
+    async fn reset_http_client(&self, _server: &str, _client_id: u64) -> Result<bool, String> {
         Err("reset_http_client not implemented".to_string())
     }
 
@@ -489,6 +489,7 @@ pub(crate) async fn auto_restart_stdio(
 pub(crate) async fn maybe_schedule_http_recovery(
     actions: Rc<dyn RestartActions>,
     server: McpServerName,
+    client_id: u64,
     cancel: tokio_util::sync::CancellationToken,
 ) -> bool {
     // Guard: intentional teardown (config diff / toggle-off).
@@ -517,7 +518,7 @@ pub(crate) async fn maybe_schedule_http_recovery(
             actions: Rc::clone(&task_actions),
             server: server.clone(),
         };
-        http_recovery_loop(task_actions, server, cancel).await;
+        http_recovery_loop(task_actions, server, client_id, cancel).await;
     });
     true
 }
@@ -530,6 +531,7 @@ pub(crate) async fn maybe_schedule_http_recovery(
 async fn http_recovery_loop(
     actions: Rc<dyn RestartActions>,
     server: McpServerName,
+    client_id: u64,
     cancel: tokio_util::sync::CancellationToken,
 ) {
     // `wait_before`: delay before each attempt — `None` for the immediate
@@ -563,8 +565,9 @@ async fn http_recovery_loop(
         }
 
         record_http_recovery_attempted(&server);
-        match actions.reset_http_client(&server).await {
-            Ok(()) => {
+        match actions.reset_http_client(&server, client_id).await {
+            Ok(false) => return,
+            Ok(true) => {
                 tracing::info!(
                     server = %server,
                     attempt,
@@ -791,13 +794,14 @@ mod tests {
         async fn is_http_server_configured(&self, server: &str) -> bool {
             self.http_configured.borrow().contains(server)
         }
-        async fn reset_http_client(&self, server: &str) -> Result<(), String> {
+        async fn reset_http_client(&self, server: &str, _client_id: u64) -> Result<bool, String> {
             self.reset_calls.borrow_mut().push(server.to_string());
             self.reset_outcomes
                 .borrow_mut()
                 .get_mut(server)
                 .and_then(|q| q.pop_front())
                 .unwrap_or_else(|| Err("not scripted".to_string()))
+                .map(|()| true)
         }
         fn unregister_server_tools(&self, server: &str) {
             self.unregister_calls.borrow_mut().push(server.to_string());
@@ -1256,6 +1260,7 @@ mod tests {
             let spawned = maybe_schedule_http_recovery(
                 dyn_actions(mock.clone()),
                 "http-mcp-server".to_string(),
+                1,
                 never_cancel(),
             )
             .await;
@@ -1287,6 +1292,7 @@ mod tests {
             let spawned = maybe_schedule_http_recovery(
                 dyn_actions(mock.clone()),
                 "http-mcp-server".to_string(),
+                1,
                 never_cancel(),
             )
             .await;
@@ -1310,6 +1316,7 @@ mod tests {
             let spawned = maybe_schedule_http_recovery(
                 dyn_actions(mock.clone()),
                 "http-mcp-server".to_string(),
+                1,
                 never_cancel(),
             )
             .await;
@@ -1334,6 +1341,7 @@ mod tests {
             let spawned = maybe_schedule_http_recovery(
                 dyn_actions(mock.clone()),
                 "http-mcp-server".to_string(),
+                1,
                 never_cancel(),
             )
             .await;
@@ -1364,6 +1372,7 @@ mod tests {
             let spawned = maybe_schedule_http_recovery(
                 dyn_actions(mock.clone()),
                 "http-mcp-server".to_string(),
+                1,
                 never_cancel(),
             )
             .await;
@@ -1393,6 +1402,7 @@ mod tests {
             let spawned = maybe_schedule_http_recovery(
                 dyn_actions(mock.clone()),
                 "http-mcp-server".to_string(),
+                1,
                 never_cancel(),
             )
             .await;
@@ -1420,6 +1430,7 @@ mod tests {
             let spawned = maybe_schedule_http_recovery(
                 dyn_actions(mock.clone()),
                 "http-mcp-server".to_string(),
+                1,
                 never_cancel(),
             )
             .await;
@@ -1468,6 +1479,7 @@ mod tests {
             let spawned = maybe_schedule_http_recovery(
                 dyn_actions(mock.clone()),
                 "http-mcp-server".to_string(),
+                1,
                 never_cancel(),
             )
             .await;

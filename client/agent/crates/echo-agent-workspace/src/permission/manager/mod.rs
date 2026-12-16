@@ -29,7 +29,7 @@ use crate::permission::shell_access::{
     words_are_opaque_shell,
 };
 use crate::permission::state::{
-    PermissionState, load_state_from_disk, persist_state, replace_state_on_disk,
+    PermissionState, load_state_from_disk, persist_if_current, replace_state_on_disk,
 };
 use crate::permission::types::{
     AccessKind, ClientType, Decision, EditPolicy, PermissionCommand, PermissionEvent,
@@ -78,6 +78,8 @@ impl Drop for InFlightGuard {
 pub enum PermissionHandle {
     Actor {
         cmd_tx: mpsc::UnboundedSender<PermissionCommand>,
+        classifier_turns: Arc<Mutex<Arc<Vec<crate::permission::auto_mode::ClassifierTurn>>>>,
+        decisions: Arc<Mutex<Vec<crate::permission::auto_mode::ClassifierTurn>>>,
         yolo_state: Arc<AtomicBool>,
         /// Auto mode (LLM classifier) — mutually exclusive with yolo at runtime.
         auto_state: Arc<AtomicBool>,
@@ -920,6 +922,28 @@ impl PermissionHandle {
         }
     }
 
+    /// Commit both mutually exclusive flags on the actor before acknowledging.
+    pub async fn apply_mode(
+        &self,
+        yolo: bool,
+        auto: bool,
+        prompt_on_deny: bool,
+    ) -> Option<(bool, bool)> {
+        let Self::Actor { cmd_tx, .. } = self else {
+            return Some((true, false));
+        };
+        let (applied, result) = tokio::sync::oneshot::channel();
+        cmd_tx
+            .send(PermissionCommand::ApplyMode {
+                yolo,
+                auto,
+                prompt_on_deny,
+                applied,
+            })
+            .ok()?;
+        result.await.ok()
+    }
+
     pub fn set_prompt_on_auto_deny(&self, enabled: bool) {
         if let PermissionHandle::Actor { cmd_tx, .. } = self {
             if let Err(error) = cmd_tx.send(PermissionCommand::SetPromptOnAutoDeny(enabled)) {
@@ -984,11 +1008,27 @@ impl PermissionHandle {
         &self,
         turns: Vec<crate::permission::auto_mode::ClassifierTurn>,
     ) {
-        if let PermissionHandle::Actor { cmd_tx, .. } = self
-            && let Err(e) = cmd_tx.send(PermissionCommand::SetClassifierTranscript(turns))
+        if let PermissionHandle::Actor {
+            classifier_turns, ..
+        } = self
         {
-            tracing::error!(?e, "failed to send classifier transcript command");
+            *classifier_turns.lock() = Arc::new(turns);
         }
+    }
+
+    /// Share the policy actor, but never the parent's classifier history.
+    /// Fresh slots also isolate a later incarnation of the same session ID.
+    pub fn for_child_session(mut self) -> Self {
+        if let Self::Actor {
+            classifier_turns,
+            decisions,
+            ..
+        } = &mut self
+        {
+            *classifier_turns = Default::default();
+            *decisions = Default::default();
+        }
+        self
     }
 
     /// Update the project AGENTS.md instructions used by the auto-mode classifier.
@@ -1130,13 +1170,19 @@ impl PermissionHandle {
                 event: None,
             },
             PermissionHandle::Actor {
-                cmd_tx, in_flight, ..
+                cmd_tx,
+                in_flight,
+                classifier_turns,
+                decisions,
+                ..
             } => {
                 // Count as in-flight before sending, so the actor's emit-time
                 // snapshot includes this request.
                 let _in_flight_guard = InFlightGuard::new(in_flight);
                 let (tx, rx) = oneshot::channel::<PermissionResolution>();
                 let msg = PermissionCommand::Request {
+                    classifier_turns: classifier_turns.lock().clone(),
+                    decisions: decisions.clone(),
                     access,
                     tool_call_update,
                     path_context,
@@ -1531,7 +1577,14 @@ fn spawn_permission_manager_with_pin(
 
     let _task = tokio::task::spawn_local(async move {
         let client_id_ref = client_identifier.as_deref();
-        let mut state = load_state_from_disk(&cwd, client_id_ref).await;
+        let shared = crate::permission::state::live_store(&cwd, client_id_ref).await;
+        let (mut state, generation) = {
+            let mut live = shared.lock().await;
+            if live.current.is_none() {
+                live.current = Some(load_state_from_disk(&cwd, client_id_ref).await);
+            }
+            (live.current.clone().unwrap_or_default(), live.generation)
+        };
 
         // One-time migration for users who previously selected
         // "Yes, allow all edits during this session".
@@ -1556,7 +1609,7 @@ fn spawn_permission_manager_with_pin(
                  (previously set by the 'allow edits for this session' option)"
             );
             state.edit_policy = EditPolicy::Ask;
-            persist_state(&cwd, &state, client_id_ref).await;
+            persist_if_current(&cwd, &state, client_id_ref, generation).await;
         }
 
         let prompter = AcpPrompter::new(session_id.clone(), gateway.clone(), client_type)
@@ -1568,16 +1621,12 @@ fn spawn_permission_manager_with_pin(
             tracing::info!("auto permission mode seeded from Claude defaultMode / prompt_policy");
         }
         // Conversation-aware classifier (LLM side-query when wired; heuristic
-        // fallback always uses the actor's transcript turns).
+        // fallback always uses the requesting session's transcript turns).
         let mut auto_classifier: Option<crate::permission::auto_mode::SharedClassifier> =
             Some(crate::permission::auto_mode::default_auto_mode_classifier());
         let mut auto_consecutive_denials: u32 = 0;
         let mut auto_total_denials: u32 = 0;
         let mut prompt_on_auto_deny = false;
-        // Recent turns + project AGENTS.md for classifier context (set by session).
-        let mut classifier_turns: Vec<crate::permission::auto_mode::ClassifierTurn> = Vec::new();
-        let mut recorded_permission_decisions: Vec<crate::permission::auto_mode::ClassifierTurn> =
-            Vec::new();
         let mut project_instructions: Option<String> = None;
         // Log a refused yolo-enable once per session, not per SetYoloMode.
         let mut pin_refusal_logged = false;
@@ -1600,6 +1649,27 @@ fn spawn_permission_manager_with_pin(
             .eq(DEFAULT_ALLOWED_DOMAINS.iter().copied());
         while let Some(cmd) = rx.recv().await {
             match cmd {
+                PermissionCommand::ApplyMode {
+                    yolo,
+                    auto,
+                    prompt_on_deny,
+                    applied,
+                } => {
+                    if applied.is_closed() {
+                        continue;
+                    }
+                    yolo_mode = clamp_yolo(yolo, yolo_pin);
+                    auto_mode = auto && !yolo;
+                    prompt_on_auto_deny = prompt_on_deny;
+                    if auto_mode && auto_classifier.is_none() {
+                        auto_classifier =
+                            Some(crate::permission::auto_mode::default_auto_mode_classifier());
+                    }
+                    yolo_state_actor.store(false, Ordering::Relaxed);
+                    auto_state_actor.store(auto_mode, Ordering::Relaxed);
+                    yolo_state_actor.store(yolo_mode, Ordering::Relaxed);
+                    let _ = applied.send((yolo_mode, auto_mode));
+                }
                 PermissionCommand::SetPromptOnAutoDeny(enabled) => {
                     prompt_on_auto_deny = enabled;
                 }
@@ -1637,15 +1707,11 @@ fn spawn_permission_manager_with_pin(
                 PermissionCommand::SetClassifier(classifier) => {
                     auto_classifier = classifier;
                 }
-                PermissionCommand::SetClassifierTranscript(turns) => {
-                    // Caller compacts the transcript; store the recent turns as-is.
-                    classifier_turns = turns;
-                }
                 PermissionCommand::SetProjectInstructions(instructions) => {
                     project_instructions = instructions;
                 }
                 PermissionCommand::ResetState => {
-                    state = PermissionState::default();
+                    let state = PermissionState::default();
                     // Replace, not merge: persist_state unions on-disk grants
                     // back in, which would resurrect everything a reset is
                     // meant to discard.
@@ -1656,6 +1722,8 @@ fn spawn_permission_manager_with_pin(
                     );
                 }
                 PermissionCommand::Request {
+                    classifier_turns,
+                    decisions,
                     access,
                     tool_call_update,
                     path_context,
@@ -1664,6 +1732,10 @@ fn spawn_permission_manager_with_pin(
                     subagent_type: request_subagent_type,
                     subagent_description: request_subagent_description,
                 } => {
+                    let (mut state, generation) = {
+                        let live = shared.lock().await;
+                        (live.current.clone().unwrap_or_default(), live.generation)
+                    };
                     // wait_ms timer; starts at dequeue so it excludes time queued behind others.
                     let request_received = std::time::Instant::now();
                     // The requesting session's execution cwd. A shared
@@ -1751,7 +1823,9 @@ fn spawn_permission_manager_with_pin(
                             access_kind: access_kind_str.clone(),
                             access_detail: access_detail.clone(),
                             yolo_mode,
-                            auto_approved,
+                            auto_approved: auto_approved
+                                && !user_prompted
+                                && matches!(decision, Decision::Allow),
                             user_prompted,
                             decision: decision_str,
                             prompt_outcome: prompt_outcome.map(|s| s.to_string()),
@@ -1969,7 +2043,7 @@ fn spawn_permission_manager_with_pin(
                     {
                         let decision = Decision::Allow;
                         let event =
-                            emit_event(&decision, true, false, None, Some("desktop_office"));
+                            emit_event(&decision, true, false, None, Some(reasons::DESKTOP_OFFICE));
                         let _ = respond_to.send(PermissionResolution {
                             decision,
                             event: Some(event),
@@ -2136,8 +2210,8 @@ fn spawn_permission_manager_with_pin(
                                 }
                                 let route = if let Some(ref clf) = auto_classifier {
                                     use crate::permission::auto_mode::ClassifierContext;
-                                    let mut turns = classifier_turns.clone();
-                                    turns.extend(recorded_permission_decisions.iter().cloned());
+                                    let mut turns = (*classifier_turns).clone();
+                                    turns.extend(decisions.lock().iter().cloned());
                                     let classify = clf.classify(
                                         &tool_name,
                                         &access,
@@ -2661,12 +2735,14 @@ fn spawn_permission_manager_with_pin(
                                     // requests.
                                     state.allowed_bash_commands.insert(cmd.clone());
                                     state.allowed_bash_commands.extend(bash_grant_segments(cmd));
-                                    persist_state(&cwd, &state, client_id_ref).await;
+                                    persist_if_current(&cwd, &state, client_id_ref, generation)
+                                        .await;
                                     Decision::Allow
                                 }
                                 PromptOutcome::AllowAlwaysBashCommand(prefix) => {
                                     persist_bash_always_allow(&mut state, cmd, &prefix);
-                                    persist_state(&cwd, &state, client_id_ref).await;
+                                    persist_if_current(&cwd, &state, client_id_ref, generation)
+                                        .await;
                                     Decision::Allow
                                 }
                                 PromptOutcome::AllowAlwaysBashGlob(pattern) => {
@@ -2677,7 +2753,8 @@ fn spawn_permission_manager_with_pin(
                                     // commands the prompt never showed.
                                     if bash_glob_covers_script(cmd, &pattern) {
                                         state.allowed_bash_globs.insert(pattern.clone());
-                                        persist_state(&cwd, &state, client_id_ref).await;
+                                        persist_if_current(&cwd, &state, client_id_ref, generation)
+                                            .await;
                                     } else {
                                         tracing::warn!(
                                             glob = %pattern,
@@ -2700,7 +2777,8 @@ fn spawn_permission_manager_with_pin(
                                 }
                                 PromptOutcome::RejectAlwaysBashCommand(prefix) => {
                                     state.disallowed_bash_commands.insert(prefix.clone());
-                                    persist_state(&cwd, &state, client_id_ref).await;
+                                    persist_if_current(&cwd, &state, client_id_ref, generation)
+                                        .await;
                                     Decision::Reject(format!(
                                         "User rejected the execution and excluded `{prefix}` from future runs in this project"
                                     ))
@@ -2757,7 +2835,8 @@ fn spawn_permission_manager_with_pin(
                                     if let AccessKind::MCPTool { name, .. } = &access {
                                         state.allowed_mcp_tools.insert(name.clone());
                                     }
-                                    persist_state(&cwd, &state, client_id_ref).await;
+                                    persist_if_current(&cwd, &state, client_id_ref, generation)
+                                        .await;
                                     Decision::Allow
                                 }
                                 PromptOutcome::AllowAlwaysBashCommand(_)
@@ -2787,7 +2866,8 @@ fn spawn_permission_manager_with_pin(
                                             );
                                         }
                                         state.allowed_web_fetch_domains.insert(domain);
-                                        persist_state(&cwd, &state, client_id_ref).await;
+                                        persist_if_current(&cwd, &state, client_id_ref, generation)
+                                            .await;
                                     }
                                     Decision::Allow
                                 }
@@ -2810,7 +2890,8 @@ fn spawn_permission_manager_with_pin(
                                             );
                                         }
                                         state.allowed_mcp_tools.insert(access_name.clone());
-                                        persist_state(&cwd, &state, client_id_ref).await;
+                                        persist_if_current(&cwd, &state, client_id_ref, generation)
+                                            .await;
                                     }
                                     Decision::Allow
                                 }
@@ -2835,7 +2916,13 @@ fn spawn_permission_manager_with_pin(
                                                     count = state.allowed_mcp_servers.len(),
                                                     "added MCP server to session allowlist"
                                                 );
-                                                persist_state(&cwd, &state, client_id_ref).await;
+                                                persist_if_current(
+                                                    &cwd,
+                                                    &state,
+                                                    client_id_ref,
+                                                    generation,
+                                                )
+                                                .await;
                                             }
                                             _ => {
                                                 // Mismatch or malformed access name. Defensively
@@ -2849,7 +2936,13 @@ fn spawn_permission_manager_with_pin(
                                                     "AllowAlwaysMcpServer prefix mismatch; downgrading to tool-scope"
                                                 );
                                                 state.allowed_mcp_tools.insert(access_name.clone());
-                                                persist_state(&cwd, &state, client_id_ref).await;
+                                                persist_if_current(
+                                                    &cwd,
+                                                    &state,
+                                                    client_id_ref,
+                                                    generation,
+                                                )
+                                                .await;
                                             }
                                         }
                                     }
@@ -2876,7 +2969,8 @@ fn spawn_permission_manager_with_pin(
                                             );
                                         }
                                         state.disallowed_mcp_tools.insert(access_name.clone());
-                                        persist_state(&cwd, &state, client_id_ref).await;
+                                        persist_if_current(&cwd, &state, client_id_ref, generation)
+                                            .await;
                                         Decision::Reject(format!(
                                             "User rejected the execution and excluded `{access_name}` from future runs in this project"
                                         ))
@@ -2906,7 +3000,8 @@ fn spawn_permission_manager_with_pin(
                                             );
                                         }
                                         state.disallowed_web_fetch_domains.insert(domain.clone());
-                                        persist_state(&cwd, &state, client_id_ref).await;
+                                        persist_if_current(&cwd, &state, client_id_ref, generation)
+                                            .await;
                                         Decision::Reject(format!(
                                             "User rejected the execution and excluded `{domain}` from future runs in this project"
                                         ))
@@ -2931,9 +3026,37 @@ fn spawn_permission_manager_with_pin(
                             (decision, outcome_str, true)
                         }
                     };
+                    // A sibling may have persisted a refusal while the dialog was open.
+                    let decision = if matches!(decision, Decision::Allow) {
+                        let live = shared.lock().await;
+                        let denied = live.current.as_ref().and_then(|current| match &access {
+                            AccessKind::WebFetch(raw) => url::Url::parse(raw)
+                                .ok()
+                                .and_then(|url| web_fetch_deny_pre_decision(&url, current)),
+                            AccessKind::MCPTool { name, .. } => {
+                                mcp_pre_decision(name, current, false, false)
+                                    .filter(|d| matches!(d, Decision::Reject(_)))
+                            }
+                            AccessKind::Bash(cmd)
+                                if !current.disallowed_bash_commands.is_empty() =>
+                            {
+                                match evaluate_bash(cmd, current, false).segments {
+                                    SegmentEvaluation::Reject(reason) => {
+                                        Some(Decision::Reject(reason))
+                                    }
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        });
+                        denied.unwrap_or(decision)
+                    } else {
+                        decision
+                    };
                     if user_prompted
                         && let Some(approved) = prompted_decision_approved(&decision, outcome_str)
                     {
+                        let mut recorded_permission_decisions = decisions.lock();
                         recorded_permission_decisions.push(
                             crate::permission::auto_mode::ClassifierTurn::PermissionDecision {
                                 tool: tool_name.clone(),
@@ -2989,6 +3112,8 @@ fn spawn_permission_manager_with_pin(
 
     (
         PermissionHandle::Actor {
+            classifier_turns: Default::default(),
+            decisions: Default::default(),
             cmd_tx: tx,
             yolo_state,
             auto_state,
@@ -3006,6 +3131,7 @@ fn spawn_permission_manager_with_pin(
 mod tests {
     use super::*;
     use crate::permission::bash_command_splitting::primary_command_from_script;
+    use crate::permission::state::persist_state;
 
     // ── Managed-policy pin: yolo clamp + persisted bash clamp ──
 
@@ -4043,6 +4169,19 @@ mod tests {
                 let cwd = AbsPathBuf::new(tmp.path().to_path_buf()).unwrap();
 
                 let (pinned, _e1) = test_manager(&cwd, false, Some(PIN));
+                assert_eq!(
+                    pinned.apply_mode(false, true, false).await,
+                    Some((false, true))
+                );
+                assert_eq!(
+                    pinned.apply_mode(false, false, false).await,
+                    Some((false, false))
+                );
+                assert!(!pinned.is_auto_mode());
+                assert_eq!(
+                    pinned.apply_mode(true, false, false).await,
+                    Some((false, false))
+                );
                 pinned.set_yolo_mode(true);
                 assert!(
                     !pinned.is_yolo_mode(),
@@ -4286,6 +4425,8 @@ mod tests {
     /// the event-less resolutions the real handle returns.
     fn handle_with_cmd_tx(cmd_tx: mpsc::UnboundedSender<PermissionCommand>) -> PermissionHandle {
         PermissionHandle::Actor {
+            classifier_turns: Default::default(),
+            decisions: Default::default(),
             cmd_tx,
             yolo_state: Arc::new(AtomicBool::new(false)),
             auto_state: Arc::new(AtomicBool::new(false)),
@@ -4798,6 +4939,57 @@ mod tests {
                         ),
                         approved: true,
                     }
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn inherited_actor_keeps_classifier_history_scoped_to_each_requester() {
+        use crate::permission::auto_mode::{ClassifierTurn, ClassifierVerdict};
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(tmp.path().to_path_buf()).unwrap();
+                let (mgr, _events) = manager_with_recording_client_remember(
+                    &cwd,
+                    None,
+                    ApprovingClient,
+                    ClientType::Generic,
+                    true,
+                );
+                let child = mgr.clone().for_child_session();
+                mgr.request(
+                    AccessKind::Bash("my-custom-build --release".into()),
+                    tool_call(),
+                    None,
+                    None,
+                    None,
+                )
+                .await;
+                mgr.set_auto_mode(true);
+                let (clf, seen) = capturing_classifier(ClassifierVerdict::Allow);
+                mgr.set_classifier(Some(clf));
+                mgr.set_classifier_transcript(vec![ClassifierTurn::UserText("parent".into())]);
+                child.set_classifier_transcript(vec![ClassifierTurn::UserText("child".into())]);
+                for who in [&mgr, &child] {
+                    let result = who
+                        .request(
+                            AccessKind::Bash("another-tool".into()),
+                            tool_call(),
+                            None,
+                            None,
+                            None,
+                        )
+                        .await;
+                    assert_eq!(result, Decision::Allow);
+                }
+                let seen = seen.lock().unwrap();
+                assert_eq!(seen[0].turns[0], ClassifierTurn::UserText("parent".into()));
+                assert_eq!(seen[0].turns.len(), 2);
+                assert_eq!(
+                    seen[1].turns,
+                    vec![ClassifierTurn::UserText("child".into())]
                 );
             })
             .await;
@@ -6582,6 +6774,8 @@ mod tests {
                 drop(rx);
                 cmd_tx
                     .send(PermissionCommand::Request {
+                        classifier_turns: Default::default(),
+                        decisions: Default::default(),
                         access: AccessKind::Bash("curl http://example.com".into()),
                         tool_call_update: tool_call(),
                         path_context: None,
@@ -6677,6 +6871,8 @@ mod tests {
                 let (respond_to, response) = oneshot::channel::<PermissionResolution>();
                 cmd_tx
                     .send(PermissionCommand::Request {
+                        classifier_turns: Default::default(),
+                        decisions: Default::default(),
                         access: AccessKind::MCPTool {
                             name: "test_server__do_thing".into(),
                             input: serde_json::Value::Null,
@@ -6746,6 +6942,8 @@ mod tests {
                 let (tx, rx) = oneshot::channel::<PermissionResolution>();
                 cmd_tx
                     .send(PermissionCommand::Request {
+                        classifier_turns: Default::default(),
+                        decisions: Default::default(),
                         access: AccessKind::Bash("curl http://example.com".into()),
                         tool_call_update: tool_call(),
                         path_context: None,
@@ -9977,6 +10175,8 @@ mod tests {
                 let (respond_to, response) = oneshot::channel::<PermissionResolution>();
                 cmd_tx
                     .send(PermissionCommand::Request {
+                        classifier_turns: Default::default(),
+                        decisions: Default::default(),
                         access: access(),
                         tool_call_update: tool_call(),
                         path_context: None,
@@ -10639,6 +10839,88 @@ mod tests {
     /// Selecting the web-fetch "Never allow" row persists the normalized
     /// domain deny, which survives reload and covers subdomains.
     #[tokio::test]
+    async fn phase5_permission_managers_share_live_denies_and_reload_disk() {
+        // Isolate the configuration singleton and all process-global paths.
+        const CHILD: &str = "ECHO_PHASE5_PROJECT_APPROVAL_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "phase5_permission_managers_share_live_denies_and_reload",
+                    "--nocapture",
+                ])
+                .env(CHILD, "yes")
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("ECHO_AGENT_HOME", home.path().join("echo"))
+                .env("XDG_CONFIG_HOME", home.path().join("config"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(tmp.path().to_owned()).unwrap();
+                let open = |option| {
+                    let client = IdSelectingClient::new(option);
+                    let prompts = client.prompts.clone();
+                    let (mgr, events) = manager_with_recording_client_remember(
+                        &cwd,
+                        None,
+                        client,
+                        ClientType::EchoAgentPager,
+                        true,
+                    );
+                    (mgr, prompts, events)
+                };
+                let (a, pa, _ea) = open("reject-always-domain");
+                let (b, pb, _eb) = open("allow-always-domain");
+                let web = |domain: &str| AccessKind::WebFetch(format!("https://{domain}/docs"));
+                assert!(matches!(
+                    b.request(web("api.example.com"), tool_call(), None, None, None)
+                        .await,
+                    Decision::Allow
+                ));
+                let (deny, allow) = tokio::join!(
+                    a.request(web("example.com"), tool_call(), None, None, None),
+                    b.request(web("other.example.org"), tool_call(), None, None, None)
+                );
+                assert!(matches!(deny, Decision::Reject(_)));
+                assert!(matches!(allow, Decision::Allow));
+                assert!(
+                    matches!(b.request(web("api.example.com"), tool_call(), None, None, None).await,
+                Decision::Reject(reason) if reason.contains("previously rejected"))
+                );
+                assert_eq!((pa.borrow().len(), pb.borrow().len()), (1, 2));
+                let disk = load_state_from_disk(&cwd, None).await;
+                assert!(disk.disallowed_web_fetch_domains.contains("example.com"));
+                assert!(disk.allowed_web_fetch_domains.contains("other.example.org"));
+                drop((a, b));
+                let (c, pc, _ec) = open("allow-always-domain");
+                assert!(matches!(
+                    c.request(web("api.example.com"), tool_call(), None, None, None)
+                        .await,
+                    Decision::Reject(_)
+                ));
+                assert!(matches!(
+                    c.request(web("other.example.org"), tool_call(), None, None, None)
+                        .await,
+                    Decision::Allow
+                ));
+                assert!(pc.borrow().is_empty());
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn reject_always_domain_persists_and_survives_reload() {
         let local = tokio::task::LocalSet::new();
         local
@@ -10689,7 +10971,7 @@ mod tests {
                 // and subdomain all denied without prompting, despite the grant.
                 let reload_client = RecordingClient::default();
                 let reload_prompts = reload_client.prompts.clone();
-                let (reloaded, _e2) = manager_with_recording_client(
+                let (reloaded, mut events) = manager_with_recording_client(
                     &cwd,
                     None,
                     reload_client,
@@ -10713,6 +10995,7 @@ mod tests {
                         matches!(&d2, Decision::Reject(r) if r.contains("previously rejected")),
                         "{url}: got {d2:?}"
                     );
+                    assert!(!events.try_recv().unwrap().auto_approved);
                 }
                 assert_eq!(reload_prompts.borrow().len(), 0);
             })

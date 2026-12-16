@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+#[cfg(test)]
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use tauri::{Emitter, Manager};
@@ -521,8 +522,7 @@ fn validate_team_store(teams: &HashMap<String, TeamInfo>) -> Result<(), String> 
     Ok(())
 }
 
-static BOUND_PORT: OnceLock<u16> = OnceLock::new();
-static PROCESS_TOKEN: OnceLock<String> = OnceLock::new();
+static ENDPOINT: crate::embedded_mcp::Endpoint = crate::embedded_mcp::Endpoint::new();
 
 #[derive(Clone)]
 struct ServerState {
@@ -545,82 +545,33 @@ pub fn client_connected() -> bool {
 /// 启动 server（幂等）：同步 bind（端口即刻确定，供 `server_url()` 使用），
 /// accept 循环丢给 tokio。在应用启动时调用一次。
 pub fn serve() {
-    static SERVED: OnceLock<()> = OnceLock::new();
-    if SERVED.set(()).is_err() {
-        return; // 已启动过
-    }
-    let Some(listener) = bind_loopback() else {
-        tracing::error!("team MCP server: unable to bind an ephemeral loopback port");
-        return;
-    };
-    let address = match listener.local_addr() {
-        Ok(address) => address,
-        Err(error) => {
-            tracing::error!(%error, "team MCP server: unable to read bound address");
-            return;
-        }
-    };
-    let port = address.port();
-    // Two UUIDv7 values provide a per-process, unguessable bearer credential
-    // without persisting another long-lived secret on disk.
-    let token = format!(
-        "{}{}",
-        uuid::Uuid::now_v7().simple(),
-        uuid::Uuid::now_v7().simple()
-    );
-    let authorization = format!("Bearer {token}");
-    let _ = BOUND_PORT.set(port);
-    let _ = PROCESS_TOKEN.set(token);
-    tracing::info!(port, "team MCP server listening");
-    // tauri::async_runtime：serve() 在 Tauri Builder.run() 之前调用，此刻
-    // 还没有 tokio 上下文，tokio::spawn 会 panic；tauri 的全局 runtime 可以。
-    // std → tokio 转换放进 async 块（需要 IO runtime 上下文）。
-    tauri::async_runtime::spawn(async move {
-        let listener = match to_tokio_listener(listener) {
-            Ok(l) => l,
-            Err(e) => {
-                tracing::error!(error = %e, "team MCP server: listener conversion failed");
-                return;
-            }
-        };
-        let app = Router::new()
+    if let Err(error) = ENDPOINT.serve(MCP_SERVER_NAME, None, |authorization, expected_host| {
+        Ok(Router::new()
             .route("/mcp", post(handle_post))
             .route("/mcp", get(method_not_allowed))
             .route("/mcp", delete(method_not_allowed))
             .layer(DefaultBodyLimit::max(MAX_MCP_BODY_BYTES))
             .with_state(ServerState {
                 authorization,
-                expected_host: address.to_string(),
-            });
-        if let Err(e) = axum::serve(listener, app).await {
-            tracing::error!(error = %e, "team MCP server stopped");
-        }
-    });
+                expected_host,
+            }))
+    }) {
+        tracing::error!(%error, "embedded MCP startup failed");
+    }
 }
 
-fn bind_loopback() -> Option<TcpListener> {
-    TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).ok()
+pub fn server_config() -> Option<(String, String)> {
+    ENDPOINT.config()
 }
 
-/// std → tokio listener。**必须先 `set_nonblocking(true)`**（tokio 文档要
-/// 求）：阻塞 socket 注册进 IOCP 后 accept 永远不完成 —— 症状是 TCP 能连
-/// 上（内核 backlog）但 server 永不响应。
-fn to_tokio_listener(listener: TcpListener) -> std::io::Result<tokio::net::TcpListener> {
-    listener.set_nonblocking(true)?;
-    tokio::net::TcpListener::from_std(listener)
-}
-
-/// MCP endpoint URL（server 已启动才有值）。`new_session` 传参与
-/// `persist_registration` 用；None = server 未启动，跳过注入。
+#[cfg(test)]
 pub fn server_url() -> Option<String> {
-    BOUND_PORT
-        .get()
-        .map(|p| format!("http://127.0.0.1:{p}/mcp"))
+    server_config().map(|c| c.0)
 }
 
-/// Header value used by the in-process Runtime MCP client.
+#[cfg(test)]
 pub fn authorization_header() -> Option<String> {
-    PROCESS_TOKEN.get().map(|token| format!("Bearer {token}"))
+    server_config().map(|c| c.1)
 }
 
 async fn method_not_allowed() -> Response {
@@ -776,6 +727,9 @@ async fn handle_post(
                 return rpc_result(id, tool_error_result("协作工具仅可在项目成员会话中使用"));
             }
             match tools_call_for_session(&req.params, session).await {
+                Ok(value) if req.params["name"] == "group_read_history" => {
+                    fit_history_page(&id, value)
+                }
                 Ok(value) => value,
                 Err(error) => return rpc_result(id, tool_error_result(&error)),
             }
@@ -808,9 +762,41 @@ fn initialize_result(params: &serde_json::Value) -> Result<serde_json::Value, St
     }))
 }
 
+fn rpc_body(id: &serde_json::Value, result: &serde_json::Value) -> String {
+    serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
+}
+
+fn fit_history_page(id: &serde_json::Value, mut result: serde_json::Value) -> serde_json::Value {
+    if rpc_body(id, &result).len() <= MAX_RPC_RESPONSE_BYTES {
+        return result;
+    }
+    let Some(rows) = result["content"][0]["text"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Vec<serde_json::Value>>(text).ok())
+    else {
+        return result;
+    };
+    let mut start = 0;
+    let mut end = rows.len();
+    while start + 1 < end {
+        let n = (start + end) / 2;
+        result["content"][0]["text"] =
+            serde_json::Value::String(serde_json::to_string(&rows[..n]).unwrap());
+        if rpc_body(id, &result).len() <= MAX_RPC_RESPONSE_BYTES {
+            start = n;
+        } else {
+            end = n;
+        }
+    }
+    // Never skip an unrepresentable first row. rpc_result will send the existing error.
+    result["content"][0]["text"] = serde_json::Value::String(
+        serde_json::to_string(&rows[..start.max(1).min(rows.len())]).unwrap(),
+    );
+    result
+}
+
 fn rpc_result(id: serde_json::Value, result: serde_json::Value) -> Response {
-    let body = serde_json::json!({ "jsonrpc": "2.0", "id": id.clone(), "result": result });
-    let mut text = body.to_string();
+    let mut text = rpc_body(&id, &result);
     if text.len() > MAX_RPC_RESPONSE_BYTES {
         text = serde_json::json!({
             "jsonrpc": "2.0",
@@ -1938,7 +1924,7 @@ mod tests {
         // 独立实例，不与生产端口/全局状态纠缠：随机端口 + 专用 listener。
         let std_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = std_listener.local_addr().unwrap();
-        let listener = to_tokio_listener(std_listener).unwrap();
+        let listener = crate::embedded_mcp::register(std_listener).unwrap();
         let authorization = "Bearer test-only-secret";
         let server_state = ServerState {
             authorization: authorization.into(),
@@ -2074,9 +2060,28 @@ mod tests {
 
     #[test]
     fn team_server_binds_an_ephemeral_loopback_port() {
-        let listener = bind_loopback().expect("bind loopback");
+        let listener = crate::embedded_mcp::bind_loopback().expect("bind loopback");
         let address = listener.local_addr().unwrap();
         assert!(address.ip().is_loopback());
         assert_ne!(address.port(), 0);
     }
+}
+
+#[test]
+fn history_page_preserves_a_maximal_prefix_with_nested_escaping() {
+    use serde_json::{json, Value};
+    let id = json!("long-id".repeat(100));
+    let rows: Vec<_> = (1..=30)
+        .map(|seq| json!({"seq":seq,"text":"中\n\"".repeat(3000)}))
+        .collect();
+    let envelope = |r: &[Value]| json!({"content":[{"type":"text","text":serde_json::to_string(r).unwrap()}],"isError":false});
+    let page = fit_history_page(&id, envelope(&rows));
+    assert!(rpc_body(&id, &page).len() <= MAX_RPC_RESPONSE_BYTES);
+    let fit: Vec<Value> =
+        serde_json::from_str(page["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(!fit.is_empty() && fit.len() < rows.len());
+    assert_eq!(fit, rows[..fit.len()]);
+    assert!(rpc_body(&id, &envelope(&rows[..=fit.len()])).len() > MAX_RPC_RESPONSE_BYTES);
+    let first = envelope(&[json!("x".repeat(MAX_RPC_RESPONSE_BYTES))]);
+    assert_eq!(fit_history_page(&id, first.clone()), first);
 }

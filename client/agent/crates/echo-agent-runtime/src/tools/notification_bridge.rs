@@ -13,7 +13,7 @@ use echo_agent_workspace::session::file_state::FileStateTracker;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{Mutex as TokioMutex, mpsc};
+use tokio::sync::mpsc;
 const TASK_WAKE_ADMISSION_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 /// Configuration for the notification bridge.
 pub(crate) struct NotificationBridgeConfig {
@@ -25,8 +25,6 @@ pub(crate) struct NotificationBridgeConfig {
     pub hunk_tracker_handle: HunkTrackerHandle,
     /// File state tracker for rewind functionality
     pub file_state_tracker: Arc<FileStateTracker>,
-    /// Current prompt index (shared with session state)
-    pub prompt_index: Arc<TokioMutex<usize>>,
     /// Working directory for path relativization
     pub cwd: PathBuf,
     /// Shared gate: when false, suppress gateway forwarding.
@@ -194,22 +192,89 @@ pub(crate) fn spawn_notification_bridge(
     config: NotificationBridgeConfig,
 ) -> ToolNotificationHandle {
     let (handle, mut rx) = ToolNotificationHandle::acknowledged_channel();
+    #[cfg(feature = "desktop")]
+    let handle = handle.with_scheduler_receipts();
+    let tracker = config.file_state_tracker.clone();
+    let capture = tracker.clone();
+    let hunks = config.hunk_tracker_handle.clone();
+    let cwd = config.cwd.clone();
+    let handle = handle.with_write_recorder(
+        move || capture.current_write_epoch(),
+        move |epoch, written| {
+            let contents = (written.previous_content.is_some() || written.is_new_file).then(|| {
+                (
+                    written.previous_content.clone(),
+                    (!written.is_deleted).then(|| written.content.clone()),
+                )
+            });
+            if let Some(index) =
+                tracker.record_bound_write(epoch, &written.absolute_path, &cwd, contents)
+            {
+                hunks.record_agent_write(
+                    written.absolute_path,
+                    written.content,
+                    index,
+                    written.previous_content,
+                );
+            } else {
+                tracing::warn!(epoch, "Discarded file notification from an inactive prompt");
+            }
+        },
+    );
     tokio::task::spawn_local(async move {
         let mut offsets: HashMap<String, usize> = HashMap::new();
+        #[cfg(feature = "desktop")]
+        let mut fire_revisions = HashMap::new();
+        let mut acknowledged_removals = std::collections::HashSet::new();
         while let Some(delivery) = rx.recv().await {
+            // Each scheduler generation emits strictly increasing revisions on
+            // this FIFO. A repeated delivery cannot start a second turn.
+            #[cfg(feature = "desktop")]
+            if let ToolNotification::ScheduledTaskFired(fired) = &delivery.notification
+                && !fired.generation.is_empty()
+                && fired.revision > 0
+            {
+                let last = fire_revisions.entry(fired.generation.clone()).or_insert(0);
+                if *last >= fired.revision {
+                    continue;
+                }
+                *last = fired.revision;
+            }
             let acknowledgement = delivery.acknowledgement;
             match delivery.notification {
                 ToolNotification::ScheduledTaskRemoved(removed) => {
+                    let key = acknowledgement
+                        .as_ref()
+                        .filter(|_| !removed.generation.is_empty() && removed.revision != 0)
+                        .map(|_| {
+                            (
+                                removed.task_id.clone(),
+                                removed.generation.clone(),
+                                removed.revision,
+                            )
+                        });
+                    if key
+                        .as_ref()
+                        .is_some_and(|key| acknowledged_removals.contains(key))
+                    {
+                        if let Some(ack) = acknowledgement {
+                            let _ = ack.send(Ok(()));
+                        }
+                        continue;
+                    }
                     if let Err(error) =
                         handle_scheduled_task_removed(&config, removed, acknowledgement).await
                     {
                         tracing::warn!(%error, "Failed to handle scheduled task removal");
+                    } else if let Some(key) = key {
+                        acknowledged_removals.insert(key);
                     }
                 }
                 notification => {
-                    handle_notification(&config, notification, &mut offsets).await;
+                    let result =
+                        handle_notification_checked(&config, notification, &mut offsets).await;
                     if let Some(acknowledgement) = acknowledgement {
-                        let _ = acknowledgement.send(Ok(()));
+                        let _ = acknowledgement.send(result);
                     }
                 }
             }
@@ -237,12 +302,24 @@ async fn emit_current_mode_update(
     ));
     config.gateway.forward_fire_and_forget(notification);
 }
-/// Handle a single notification by forwarding it to the appropriate shell system.
+#[cfg(test)]
 async fn handle_notification(
     config: &NotificationBridgeConfig,
     notification: ToolNotification,
     offsets: &mut HashMap<String, usize>,
 ) {
+    let _ = handle_notification_checked(config, notification, offsets).await;
+}
+
+async fn handle_notification_checked(
+    config: &NotificationBridgeConfig,
+    notification: ToolNotification,
+    offsets: &mut HashMap<String, usize>,
+) -> Result<(), String> {
+    #[cfg(feature = "desktop")]
+    let mut acceptance = Ok(());
+    #[cfg(not(feature = "desktop"))]
+    let acceptance = Ok(());
     match notification {
         ToolNotification::BashOutputChunk(chunk) => {
             let (output, output_delta) = if config.incremental_bash_output {
@@ -354,32 +431,9 @@ async fn handle_notification(
                 config.gateway.forward_fire_and_forget(ext_notification);
             }
         }
-        ToolNotification::FileWritten(written) => {
-            let prompt_index = *config.prompt_index.lock().await;
-            config.hunk_tracker_handle.record_agent_write(
-                written.absolute_path.clone(),
-                written.content.clone(),
-                prompt_index,
-                written.previous_content.clone(),
-            );
-            if written.previous_content.is_some() || written.is_new_file {
-                config
-                    .file_state_tracker
-                    .record_tool_write(
-                        prompt_index,
-                        &written.absolute_path,
-                        &config.cwd,
-                        written.previous_content,
-                        (!written.is_deleted).then_some(written.content),
-                    )
-                    .await;
-            }
-            tracing::debug!(
-                path = %written.absolute_path.display(),
-                is_new_file = written.is_new_file,
-                "FileWritten notification forwarded to hunk tracker"
-            );
-        }
+        // Already recorded at send time. A delayed, unbound notification must
+        // never infer ownership from the current prompt index.
+        ToolNotification::FileWritten(_) => {}
         ToolNotification::SubagentCompleted(_) => {}
         ToolNotification::TaskCompleted(task_snapshot) => {
             let is_monitor =
@@ -706,6 +760,43 @@ async fn handle_notification(
                 "Scheduled task fired"
             );
             if fired.subagent_id.is_none() {
+                #[cfg(feature = "desktop")]
+                {
+                    let prompt_id = format!(
+                        "scheduler-fired-{}-{}-{}",
+                        fired.task_id, fired.generation, fired.revision
+                    );
+                    let (respond_to, result) = tokio::sync::oneshot::channel();
+                    let command = SessionCommand::Prompt {
+                        prompt_id: prompt_id.clone(),
+                        prompt_blocks: vec![acp::ContentBlock::Text(acp::TextContent::new(
+                            fired.prompt.clone(),
+                        ))],
+                        prompt_mode: *config.current_prompt_mode.lock(),
+                        artifact_upload_ctx: None,
+                        client_identifier: None,
+                        screen_mode: None,
+                        verbatim: true,
+                        traceparent: echo_agent_file_utils::trace_context::current_traceparent(),
+                        json_schema: None,
+                        send_now: false,
+                        tool_overrides_update: None,
+                        admission: None,
+                        respond_to,
+                        persist_ack: None,
+                        parsed_prompt_tx: None,
+                    };
+                    if config.session_cmd_tx.send(command).is_err() {
+                        tracing::warn!(%prompt_id, "Scheduled prompt rejected: session closed");
+                        acceptance = Err("scheduled prompt queue closed".into());
+                    } else {
+                        tokio::spawn(async move {
+                            if !matches!(result.await, Ok(Ok(_))) {
+                                tracing::warn!(%prompt_id, "Scheduled prompt did not finish successfully");
+                            }
+                        });
+                    }
+                }
                 let inject_payload = serde_json::json!({
                     "sessionId": config.session_id,
                     "taskId": &fired.task_id,
@@ -758,7 +849,7 @@ async fn handle_notification(
                     bridge_session = %my_session,
                     "Dropped cross-session monitor event: owner does not match this bridge's session"
                 );
-                return;
+                return Ok(());
             }
             tracing::debug!(
                 task_id = %event.task_id,
@@ -790,7 +881,7 @@ async fn handle_notification(
                     task_id = %event.task_id,
                     "skipping model inject for monitor event: task already auto-woke via TaskCompleted"
                 );
-                return;
+                return Ok(());
             }
             let prompt_id = format!("monitor-{}-{}", event.task_id, uuid::Uuid::now_v7());
             let prompt_blocks = vec![acp::ContentBlock::Text(acp::TextContent::new(
@@ -841,6 +932,7 @@ async fn handle_notification(
             }
         }
     }
+    acceptance
 }
 #[cfg(test)]
 #[path = "notification_bridge_tests.rs"]

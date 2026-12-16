@@ -596,6 +596,11 @@ pub enum SignalEvent {
     /// Restore full signals state from a persisted snapshot.
     /// Preferred over SeedCounts when a signals.json file exists.
     RestoreSignals(SessionSignals),
+    /// Local-only de-duplication data. Never part of a serialized snapshot.
+    RestoreLocFiles {
+        agent: HashSet<std::path::PathBuf>,
+        human: HashSet<std::path::PathBuf>,
+    },
     /// Request a snapshot of current signals
     GetSnapshot(oneshot::Sender<SessionSignals>),
     /// Check if sync is needed and mark as synced if so
@@ -881,6 +886,84 @@ impl SessionSignalsHandle {
         if self.tx.send(SignalEvent::RestoreSignals(signals)).is_err() {
             tracing::warn!("Failed to restore signals: actor shut down");
         }
+    }
+
+    pub(crate) async fn restore_with_hunks(
+        &self,
+        mut signals: SessionSignals,
+        session_id: String,
+        path: std::path::PathBuf,
+    ) {
+        if signals.total_files_touched == 0 {
+            self.restore_signals(signals);
+            return;
+        }
+        let expected = (
+            signals.agent_files_touched,
+            signals.human_files_touched,
+            signals.total_files_touched,
+            [
+                signals.agent_lines_added,
+                signals.agent_lines_removed,
+                signals.human_lines_added,
+                signals.human_lines_removed,
+            ],
+        );
+        let event = tokio::task::spawn_blocking(move || {
+            use echo_agent_hunk_tracker::{AuthorType, EventType, HunkRecord};
+            use std::io::{BufRead, BufReader, Read};
+            const LIMIT: u64 = 16 * 1024 * 1024;
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            if !meta.is_file() || meta.len() > LIMIT {
+                return None;
+            }
+            let file = std::fs::File::open(path).ok()?;
+            let mut agent = HashSet::new();
+            let mut human = HashSet::new();
+            let mut lines = [0_i64; 4];
+            for line in BufReader::new(file.take(meta.len())).lines() {
+                let record: HunkRecord = serde_json::from_str(&line.ok()?).ok()?;
+                if record.session_id != session_id {
+                    return None;
+                }
+                if record.event_type == EventType::Removed {
+                    continue;
+                }
+                let offset = match record.author_type? {
+                    AuthorType::Agent => {
+                        agent.insert(record.file_path);
+                        0
+                    }
+                    AuthorType::Human => {
+                        human.insert(record.file_path);
+                        2
+                    }
+                };
+                lines[offset] = lines[offset].checked_add(record.lines_added)?;
+                lines[offset + 1] = lines[offset + 1].checked_add(record.lines_removed)?;
+            }
+            let counts = (
+                agent.len() as u32,
+                human.len() as u32,
+                agent.union(&human).count() as u32,
+                lines,
+            );
+            (counts == expected).then_some(SignalEvent::RestoreLocFiles { agent, human })
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(event) = event {
+            let _ = self.tx.send(event);
+        } else {
+            // Do not add fresh distinct-file counts to an unverifiable union.
+            // Line totals and all non-LOC counters remain cumulative.
+            tracing::debug!("LOC history incomplete; counting distinct files for this run only");
+            signals.agent_files_touched = 0;
+            signals.human_files_touched = 0;
+            signals.total_files_touched = 0;
+        }
+        self.restore_signals(signals);
     }
 
     // === Latency Methods ===
@@ -1617,6 +1700,10 @@ impl SessionSignalsActor {
                     // Set previous_turn_snapshot so the first turn-end delta after
                     // seed_counts is computed correctly (not against baseline 0).
                     self.previous_turn_snapshot = Some(self.signals.clone());
+                }
+                SignalEvent::RestoreLocFiles { agent, human } => {
+                    self.agent_files_set = agent;
+                    self.human_files_set = human;
                 }
                 SignalEvent::RestoreSignals(mut restored) => {
                     // Rebuild dedup sets from the restored signals

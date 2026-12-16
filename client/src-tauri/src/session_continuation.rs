@@ -91,6 +91,22 @@ fn continuation_title(source: &str, rows: &[SessionSummary], before_prompt: bool
     format!("{base} {}", chrono::Utc::now().timestamp_millis())
 }
 
+// Missing or unreadable summaries do not make an existing directory safe to replace.
+fn target_occupied(root: &std::path::Path, request_id: &str) -> std::io::Result<bool> {
+    for dir in std::fs::read_dir(root)? {
+        let dir = dir?;
+        if !dir.file_type()?.is_dir() {
+            continue;
+        }
+        match dir.path().join(request_id).symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+            Ok(_) => return Ok(true),
+        }
+    }
+    Ok(false)
+}
+
 #[tauri::command]
 pub async fn session_continue(
     state: State<'_, HarnessState>,
@@ -153,17 +169,25 @@ async fn continue_session(
     }
     let cwd = workspace.to_string_lossy().into_owned();
     let rows = crate::sessions::list_sessions(&cwd, true);
-    let source = rows
-        .iter()
-        .find(|row| row.session_id == session_id)
+    let source = crate::sessions::find_session_summary(&session_id)?
+        .filter(|row| row.cwd == cwd)
         .ok_or("原会话不存在，无法接续")?;
     let previous = crate::meta::read_state()
         .session_continuations
         .get(&request_id)
         .cloned();
-    let existing = rows.iter().find(|row| row.session_id == request_id);
-    if let Some(existing) = existing {
-        if previous.is_none() || existing.parent_session_id.as_deref() != Some(&session_id) {
+    let existing = crate::sessions::find_session_summary(&request_id)?;
+    if existing.is_none()
+        && target_occupied(&crate::sessions::agent_sessions_root(), &request_id)
+            .map_err(|e| e.to_string())?
+    {
+        return Err("接续目标已被其他会话占用".into());
+    }
+    if let Some(existing) = &existing {
+        if existing.cwd != cwd
+            || previous.is_none()
+            || existing.parent_session_id.as_deref() != Some(&session_id)
+        {
             return Err("接续目标已被其他会话占用".into());
         }
     }
@@ -219,7 +243,7 @@ async fn continue_session(
     }
     // Reserve provenance first. A retry repairs the same child even if the copy
     // completed but the response/sidecar copy was interrupted.
-    crate::meta::save_continuation(&request_id, origin.clone(), &session_id, &workspace)?;
+    let reserved = crate::meta::reserve_continuation(&request_id, &origin)?;
     if existing.is_none() {
         let request = ForkSessionRequest {
             source_session_id: session_id.clone(),
@@ -232,10 +256,30 @@ async fn continue_session(
             source_prompt_id: origin.prompt_id.clone(),
             ..Default::default()
         };
-        let value: serde_json::Value =
-            call_ext(&tx, "echo.agent/session/fork", raw_params(&request))
-                .await
-                .map_err(|e| e.to_string())?;
+        let method = "echo.agent/session/fork";
+        let raw = agent_client_protocol::ExtRequest::new(method, raw_params(&request));
+        let reply = match echo_agent_acp::acp_send(raw, &tx).await {
+            Ok(response) => response,
+            Err(error) => {
+                if reserved
+                    && !matches!(
+                        echo_agent_acp::acp_channel_failure(&error),
+                        Some(echo_agent_acp::AcpChannelFailure::RecvFailed)
+                    )
+                    && matches!(
+                        target_occupied(&crate::sessions::agent_sessions_root(), &request_id),
+                        Ok(false)
+                    )
+                {
+                    if let Err(cleanup) = crate::meta::reject_continuation(&request_id, &origin) {
+                        tracing::warn!(%cleanup, %request_id, "could not release rejected continuation");
+                    }
+                }
+                return Err(format!("ext {method}: {error:?}"));
+            }
+        };
+        let value: serde_json::Value = crate::ext::parse_ext_response(&reply)
+            .map_err(|e| format!("ext {method}: parse response: {e}"))?;
         let response: echo_agent_runtime::session::fork::ForkSessionResponse =
             serde_json::from_value(value).map_err(|e| e.to_string())?;
         if response.new_session_id != request_id
@@ -245,6 +289,7 @@ async fn continue_session(
             return Err("接续响应的会话或工作目录与请求不一致，请刷新会话列表".into());
         }
     }
+    crate::meta::save_continuation(&request_id, origin.clone(), &session_id, &workspace)?;
     let mut warnings = Vec::new();
     let info = Info {
         id: agent_client_protocol::SessionId::new(request_id.clone()),
@@ -271,9 +316,8 @@ async fn continue_session(
         }
         Err(error) => warnings.push(format!("接续对话已创建，历史信息暂未载入：{error}")),
     }
-    let session = crate::sessions::list_sessions(&cwd, true)
-        .into_iter()
-        .find(|row| row.session_id == request_id)
+    let session = crate::sessions::find_session_summary(&request_id)?
+        .filter(|row| row.cwd == cwd && row.parent_session_id.as_deref() == Some(&session_id))
         .ok_or("接续已创建，请刷新会话列表重新打开")?;
     Ok(ContinuationResult { session, warnings })
 }
@@ -668,4 +712,15 @@ mod tests {
         collect_prompt_ids(&value, &mut ids);
         assert_eq!(ids, HashSet::from(["kept".into()]));
     }
+}
+
+#[test]
+fn missing_or_damaged_summary_does_not_free_continuation_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let child = dir.path().join("workspace").join("child");
+    std::fs::create_dir_all(&child).unwrap();
+    assert!(target_occupied(dir.path(), "child").unwrap());
+    std::fs::write(child.join("summary.json"), "{").unwrap();
+    assert!(target_occupied(dir.path(), "child").unwrap());
+    assert!(!target_occupied(dir.path(), "different").unwrap());
 }

@@ -246,15 +246,35 @@ fn normalise_line_endings(text: &str) -> std::borrow::Cow<'_, str> {
 /// separated by one or more blank lines. `None` when `text` has no
 /// non-whitespace content.
 fn last_non_empty_paragraph(text: &str) -> Option<&str> {
-    text.split("\n\n")
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .last()
+    let text = text.trim_end();
+    if text.is_empty() {
+        return None;
+    }
+    let mut start = text.len();
+    for line in text.rsplit('\n') {
+        if line.trim().is_empty() {
+            break;
+        }
+        start = start.saturating_sub(line.len() + usize::from(start < text.len()));
+    }
+    Some(text[start..].trim())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whitespace_only_lines_separate_stop_signals() {
+        for separator in [" ", "\t", " \t "] {
+            assert!(!looks_like_premature_stop(&format!(
+                "Giving up.\n{separator}\nProgress continues."
+            )));
+            assert!(looks_like_premature_stop(&format!(
+                "Progress.\n{separator}\nGiving up."
+            )));
+        }
+    }
 
     #[test]
     fn unable_to_proceed_canonical_phrases_trigger() {

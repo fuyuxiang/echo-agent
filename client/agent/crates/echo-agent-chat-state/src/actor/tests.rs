@@ -1704,6 +1704,46 @@ async fn build_request_injects_memory_when_no_system() {
 }
 
 #[tokio::test]
+async fn halted_batch_only_repairs_missing_results_and_preserves_returned_calls() {
+    let h = TestHarness::new();
+    h.handle
+        .push_assistant_response(ConversationItem::assistant_tool_calls(
+            ["saved", "failed-save", "in-flight"]
+                .into_iter()
+                .map(|id| echo_agent_sampling_types::ToolCall {
+                    id: id.into(),
+                    name: "edit_file".into(),
+                    arguments: "{}".into(),
+                })
+                .collect(),
+        ));
+    h.handle
+        .push_tool_result(ConversationItem::tool_result("saved", "actual result"));
+    h.handle.push_tool_result(ConversationItem::tool_result(
+        "failed-save",
+        "output could not be saved",
+    ));
+    h.handle
+        .repair_dangling_after_harness_halt("tool_execution");
+    let items = h.handle.get_conversation().await;
+    let results: Vec<_> = items
+        .iter()
+        .filter_map(|row| match row {
+            ConversationItem::ToolResult(tr) => {
+                Some((tr.tool_call_id.as_str(), tr.content.as_ref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0], ("saved", "actual result"));
+    assert_eq!(results[1], ("failed-save", "output could not be saved"));
+    assert_eq!(results[2].0, "in-flight");
+    assert!(results[2].1.contains("outcome is unknown"));
+    assert!(!results[2].1.contains("not executed"));
+}
+
+#[tokio::test]
 async fn build_request_repairs_dangling_tool_calls() {
     use echo_agent_sampling_types::ToolCall;
 
@@ -1904,7 +1944,7 @@ async fn build_request_with_multiple_tool_calls_and_results() {
 ///
 /// In the shell, `execute_tool_calls` iterates sequentially. When tool #2 is
 /// rejected, `final_result` is set to `PermissionReject`, causing tool #3 to
-/// be skipped with a synthetic cancellation message pushed as a ToolResult.
+/// be skipped with a synthetic unknown outcome message pushed as a ToolResult.
 ///
 /// The conversation should end up as:
 ///   [0] System
@@ -1980,7 +2020,7 @@ async fn parallel_tool_calls_accept_first_reject_second_skip_third() {
 
     // Tool #3: run_terminal_cmd — skipped because tool #2 was rejected.
     // In `execute_tool_calls`, when `final_result` is set, remaining tools
-    // get a synthetic cancellation message.
+    // get a synthetic unknown outcome message.
     h.handle.push_tool_result(ConversationItem::tool_result(
         "call_3",
         "Tool execution cancelled due to earlier permission rejection for tool `run_terminal_cmd`",
@@ -2292,18 +2332,20 @@ async fn dangling_tool_calls_after_crash_are_repaired_on_load() {
     // call_2: synthetic repair
     assert_eq!(tool_results[1].tool_call_id, "call_2");
     assert!(
-        tool_results[1].content.contains("cancelled")
-            || tool_results[1].content.contains("not executed"),
-        "call_2 should have a synthetic cancellation result, got: {}",
+        tool_results[1].content.contains("outcome is unknown")
+            && !tool_results[1].content.contains("cancelled")
+            && !tool_results[1].content.contains("not executed"),
+        "call_2 should have a synthetic unknown outcome result, got: {}",
         tool_results[1].content
     );
 
     // call_3: synthetic repair
     assert_eq!(tool_results[2].tool_call_id, "call_3");
     assert!(
-        tool_results[2].content.contains("cancelled")
-            || tool_results[2].content.contains("not executed"),
-        "call_3 should have a synthetic cancellation result, got: {}",
+        tool_results[2].content.contains("outcome is unknown")
+            && !tool_results[2].content.contains("cancelled")
+            && !tool_results[2].content.contains("not executed"),
+        "call_3 should have a synthetic unknown outcome result, got: {}",
         tool_results[2].content
     );
 
@@ -2421,12 +2463,14 @@ async fn all_tool_calls_dangling_after_crash() {
 
     assert_eq!(tool_results.len(), 3);
 
-    // All should be synthetic cancellation messages
+    // All should be synthetic unknown outcome messages
     for (i, tr) in tool_results.iter().enumerate() {
         assert_eq!(tr.tool_call_id, format!("call_{}", i + 1));
         assert!(
-            tr.content.contains("cancelled") || tr.content.contains("not executed"),
-            "call_{} should have synthetic cancellation, got: {}",
+            tr.content.contains("outcome is unknown")
+                && !tr.content.contains("cancelled")
+                && !tr.content.contains("not executed"),
+            "call_{} should have synthetic unknown outcome, got: {}",
             i + 1,
             tr.content
         );
@@ -2529,8 +2573,10 @@ async fn live_cancel_before_any_tool_execution_repairs_on_next_user_message() {
             ConversationItem::ToolResult(tr) => {
                 assert_eq!(tr.tool_call_id, expected_call_id);
                 assert!(
-                    tr.content.contains("cancelled") || tr.content.contains("not executed"),
-                    "item[{}] should be synthetic cancellation for {}, got: {}",
+                    tr.content.contains("outcome is unknown")
+                        && !tr.content.contains("cancelled")
+                        && !tr.content.contains("not executed"),
+                    "item[{}] should be synthetic unknown outcome for {}, got: {}",
                     idx,
                     expected_call_id,
                     tr.content
@@ -2631,7 +2677,9 @@ async fn live_cancel_after_partial_tool_results_repairs_remaining() {
             ConversationItem::ToolResult(tr) => {
                 assert_eq!(tr.tool_call_id, expected_call_id);
                 assert!(
-                    tr.content.contains("cancelled") || tr.content.contains("not executed"),
+                    tr.content.contains("outcome is unknown")
+                        && !tr.content.contains("cancelled")
+                        && !tr.content.contains("not executed"),
                     "item[{}] should be synthetic for {}, got: {}",
                     idx,
                     expected_call_id,
@@ -4028,6 +4076,39 @@ async fn prune_retained_synthetic_user_does_not_advance_age() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn prune_retained_after_compaction_excludes_mid_turn_reminders() {
+    let (mock, _rx) = crate::persistence::MockChatPersistence::new();
+    let (events, _events) = tokio::sync::mpsc::unbounded_channel();
+    let handle = crate::actor::ChatStateActor::spawn_with_pruning(
+        vec![],
+        test_config(),
+        crate::types::PruningConfig {
+            enabled: true,
+            keep_last_n_turns: 3,
+            hard_clear_age_turns: 10,
+            ..Default::default()
+        },
+        Box::new(mock),
+        events,
+        tokio_util::sync::CancellationToken::new(),
+    );
+    push_turns(&handle, 25, 10).await;
+    handle.replace_conversation(vec![ConversationItem::system("summary")]);
+    handle.increment_prompt_index();
+    handle.push_user_message(ConversationItem::user("real"));
+    handle.push_tool_result(ConversationItem::tool_result("call", "kept"));
+    for _ in 0..11 {
+        handle.push_user_message(ConversationItem::system_reminder("reminder"));
+    }
+    let items = handle.get_conversation().await;
+    assert!(
+        items
+            .iter()
+            .any(|i| matches!(i, ConversationItem::ToolResult(t) if t.content.as_ref() == "kept"))
+    );
 }
 
 #[tokio::test]

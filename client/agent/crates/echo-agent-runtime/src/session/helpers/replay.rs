@@ -12,7 +12,7 @@ use crate::extensions::notification::{
     CompactionCheckpointFile, CompactionCheckpointInfo, SessionUpdate as EchoAgentSessionUpdate,
 };
 use crate::sampling::{AssistantItem, ContentPart, ConversationItem, ToolCall};
-use crate::session::storage::{SessionUpdate, UpdatesIterator};
+use crate::session::storage::{SessionUpdate, SessionUpdateEnvelope, jsonl::for_each_live_line};
 use std::collections::{HashMap, HashSet};
 
 /// Result of replaying updates.jsonl up to a target prompt index.
@@ -38,47 +38,17 @@ pub struct ReplayResult {
 pub fn find_latest_compaction_checkpoint(
     updates_path: &Path,
 ) -> io::Result<Option<CompactionCheckpointInfo>> {
-    use crate::session::storage::RawLinePeek;
-
-    let raw_contents = match std::fs::read_to_string(updates_path) {
-        Ok(s) if !s.is_empty() => s,
-        Ok(_) => return Ok(None),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-
-    if !raw_contents.contains("compaction_checkpoint") {
-        return Ok(None);
-    }
-
-    let mut latest: Option<CompactionCheckpointInfo> = None;
-
-    for line in raw_contents.lines() {
-        if line.trim().is_empty() || !line.contains("compaction_checkpoint") {
-            continue;
-        }
-
-        let Ok(env) = serde_json::from_str::<RawLinePeek<'_>>(line) else {
-            continue;
-        };
-
-        if env.method != Some("_echo.agent/session/update") {
-            continue;
-        }
-
-        let Some(raw_params) = env.params else {
-            continue;
-        };
-
-        if let Ok(notification) = serde_json::from_str::<
-            crate::extensions::notification::SessionNotification,
-        >(raw_params.get())
+    let mut latest = None;
+    for_each_live_line(updates_path, |line| {
+        if line.contains("compaction_checkpoint")
+            && let Ok(SessionUpdate::EchoAgent(notification)) =
+                SessionUpdateEnvelope::from_str(line)
             && let EchoAgentSessionUpdate::CompactionCheckpoint(info) = notification.update
         {
             latest = Some(*info);
         }
-    }
-
+        Ok(())
+    })?;
     Ok(latest)
 }
 
@@ -95,7 +65,12 @@ pub fn replay_to_prompt(
     session_dir: &Path,
     target_prompt_index: usize,
 ) -> io::Result<ReplayResult> {
-    replay_to_prompt_impl(updates_path, session_dir, target_prompt_index, false)
+    replay_to_prompt_impl(
+        updates_path,
+        session_dir,
+        target_prompt_index,
+        ReplayMode::Text,
+    )
 }
 
 /// Continuation snapshots retain tool calls/results and inline images as model
@@ -105,43 +80,54 @@ pub fn replay_to_prompt_with_context(
     session_dir: &Path,
     target_prompt_index: usize,
 ) -> io::Result<ReplayResult> {
-    replay_to_prompt_impl(updates_path, session_dir, target_prompt_index, true)
+    replay_to_prompt_impl(
+        updates_path,
+        session_dir,
+        target_prompt_index,
+        ReplayMode::Context,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ReplayMode {
+    Text,
+    Context,
+    Cache,
+}
+
+pub(crate) fn replay_for_cache(session_dir: &Path) -> io::Result<Vec<ConversationItem>> {
+    let path = session_dir.join(crate::session::storage::UPDATES_FILE);
+    Ok(replay_to_prompt_impl(&path, session_dir, usize::MAX, ReplayMode::Cache)?.conversation)
 }
 
 fn replay_to_prompt_impl(
     updates_path: &Path,
     session_dir: &Path,
     target_prompt_index: usize,
-    preserve_context: bool,
+    mode: ReplayMode,
 ) -> io::Result<ReplayResult> {
-    let Some(iter) = UpdatesIterator::open(updates_path)? else {
-        return Ok(ReplayResult {
-            conversation: vec![],
-            prompt_index_reached: 0,
-            original_user_info: None,
-            last_compaction_prompt_index: None,
-        });
-    };
-
     let mut state = ReplayState::new(target_prompt_index);
-    if preserve_context {
-        state.context = Some(ReplayContext::default());
+    if mode != ReplayMode::Text {
+        state.context = Some(ReplayContext {
+            allow_archive_prefix: mode == ReplayMode::Cache,
+            ..Default::default()
+        });
     }
 
-    for update_result in iter {
-        let update = match update_result {
-            Ok(u) => u,
+    // Project before applying checkpoints. A rewind to before an earlier
+    // summary invalidates the whole summary, including its retained prefix.
+    for_each_live_line(updates_path, |line| {
+        match SessionUpdateEnvelope::from_str(line) {
+            Ok(update) => {
+                state.process_update(&update, session_dir)?;
+            }
             Err(e) => {
                 tracing::warn!(?e, "Skipping malformed update during replay");
-                continue;
+                state.flush_host_turn_boundary();
             }
-        };
-
-        let action = state.process_update(&update, session_dir)?;
-        if action == ReplayAction::Stop {
-            break;
         }
-    }
+        Ok(())
+    })?;
 
     // Flush any trailing partial messages.
     state.flush_pending_user();
@@ -180,14 +166,16 @@ fn replay_to_prompt_impl(
         state.prompt_counter = target_prompt_index;
     }
 
-    if preserve_context {
+    if mode != ReplayMode::Text {
         crate::sampling::repair_dangling_tool_calls(
             &mut state.conversation,
-            crate::sampling::DanglingToolCallReason::HarnessHalted {
-                class: "incomplete_history",
-            },
+            crate::sampling::DanglingToolCallReason::OutcomeUnknown,
         );
-        crate::session::storage::jsonl::strip_invalid_images(&mut state.conversation);
+        // Cache reads already validate images. Keep the source data when
+        // hydrating an archive so that a newer decoder can recover it.
+        if mode == ReplayMode::Context {
+            crate::session::storage::jsonl::strip_invalid_images(&mut state.conversation);
+        }
     }
     Ok(ReplayResult {
         conversation: state.conversation,
@@ -255,6 +243,9 @@ struct ReplayState {
 
 #[derive(Default)]
 struct ReplayContext {
+    // Older archived logs may start with completions lacking a base call.
+    // Preserve that prefix only until the first actual user/tool turn.
+    allow_archive_prefix: bool,
     user_parts: Vec<ContentPart>,
     tool_calls: Vec<ToolCall>,
     known_tools: HashMap<String, ToolCall>,
@@ -367,115 +358,46 @@ impl ReplayState {
         info: &CompactionCheckpointInfo,
         session_dir: &Path,
     ) -> io::Result<ReplayAction> {
+        if info.checkpoint_id.is_empty()
+            || info.checkpoint_id.contains(['/', '\\'])
+            || info.checkpoint_file != format!("compaction_checkpoints/{}.json", info.checkpoint_id)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid checkpoint path",
+            ));
+        }
+        let path = session_dir.join(&info.checkpoint_file);
+        if !session_dir
+            .join("compaction_checkpoints")
+            .symlink_metadata()?
+            .is_dir()
+            || !path.symlink_metadata()?.is_file()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid checkpoint file",
+            ));
+        }
+        let file: CompactionCheckpointFile = serde_json::from_slice(&std::fs::read(&path)?)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if file.schema_version != 1
+            || info.schema_version != file.schema_version
+            || info.checkpoint_id != file.checkpoint_id
+            || info.prompt_index_at_compaction != file.prompt_index_at_compaction
+            || info.created_at != file.created_at
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "checkpoint identity mismatch",
+            ));
+        }
         if self.target < info.prompt_index_at_compaction {
-            // Target is before this compaction — don't load the compacted
-            // history (we'll reconstruct from raw updates). But the
-            // checkpoint is still required for original_user_info — the
-            // historical User(user_info) that the model saw for these
-            // pre-compaction turns. Without it we'd use the post-compaction
-            // rebuilt user_info, which is wrong data.
-            let checkpoint_path = session_dir.join(&info.checkpoint_file);
-            let bytes = match std::fs::read(&checkpoint_path) {
-                Ok(b) => b,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    tracing::error!(
-                        path = %checkpoint_path.display(),
-                        "Compaction checkpoint file missing, cannot restore original user_info"
-                    );
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!(
-                            "Compaction checkpoint file missing: {}. \
-                             Cannot safely rewind past the compaction point.",
-                            checkpoint_path.display()
-                        ),
-                    ));
-                }
-                Err(e) => return Err(e),
-            };
-            match serde_json::from_slice::<CompactionCheckpointFile>(&bytes) {
-                Ok(file) => {
-                    if self.original_user_info.is_none() {
-                        self.original_user_info = file.original_user_info;
-                    }
-                }
-                Err(e) => {
-                    tracing::error!(
-                        ?e,
-                        path = %checkpoint_path.display(),
-                        "Compaction checkpoint file corrupt, cannot restore original user_info"
-                    );
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "Compaction checkpoint file corrupt: {}. \
-                             Cannot safely rewind past the compaction point.",
-                            checkpoint_path.display()
-                        ),
-                    ));
-                }
+            if self.original_user_info.is_none() {
+                self.original_user_info = file.original_user_info;
             }
-            tracing::debug!(
-                target = self.target,
-                checkpoint_at = info.prompt_index_at_compaction,
-                "Replay: using raw updates (target is pre-compaction), original_user_info extracted"
-            );
             Ok(ReplayAction::Continue)
         } else {
-            let checkpoint_path = session_dir.join(&info.checkpoint_file);
-            let bytes = match std::fs::read(&checkpoint_path) {
-                Ok(b) => b,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    tracing::error!(
-                        path = %checkpoint_path.display(),
-                        "Compaction checkpoint file missing, cannot reconstruct conversation"
-                    );
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!(
-                            "Compaction checkpoint file missing: {}. \
-                             Cannot safely rewind past the compaction point.",
-                            checkpoint_path.display()
-                        ),
-                    ));
-                }
-                Err(e) => return Err(e),
-            };
-            let file: CompactionCheckpointFile = match serde_json::from_slice(&bytes) {
-                Ok(f) => f,
-                Err(e) => {
-                    tracing::error!(
-                        ?e,
-                        path = %checkpoint_path.display(),
-                        "Compaction checkpoint file corrupt, cannot reconstruct conversation"
-                    );
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "Compaction checkpoint file corrupt: {}. \
-                             Cannot safely rewind past the compaction point.",
-                            checkpoint_path.display()
-                        ),
-                    ));
-                }
-            };
-
-            if file.schema_version > 1 {
-                tracing::error!(
-                    schema_version = file.schema_version,
-                    path = %checkpoint_path.display(),
-                    "Unsupported checkpoint schema version, cannot reconstruct conversation"
-                );
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "Unsupported checkpoint schema version {}. \
-                         Cannot safely rewind past the compaction point.",
-                        file.schema_version
-                    ),
-                ));
-            }
-
             // Capture original_user_info from the checkpoint (even if we
             // replace the conversation — it's needed by handle_rewind for
             // the raw-updates prefix case).
@@ -485,6 +407,10 @@ impl ReplayState {
 
             // Replace accumulated conversation with the compacted history.
             self.conversation = file.compacted_history;
+            crate::session::storage::chat_rebuild::project_cached_receipts(
+                session_dir,
+                &mut self.conversation,
+            )?;
             // Checkpoints predate this binary's validation (or the API's
             // current validators), so heal them like the jsonl loader does
             // — otherwise a cross-compaction rewind re-injects a stripped
@@ -680,6 +606,7 @@ impl ReplayState {
         if (prompt_index.is_some() || !self.seen_prompt_index_marker)
             && let Some(context) = &mut self.context
         {
+            context.allow_archive_prefix = false;
             context.known_tools.clear();
             context.completed_tools.clear();
         }
@@ -761,6 +688,7 @@ impl ReplayState {
         }
         let id = call.tool_call_id.0.to_string();
         let context = self.context.as_mut().unwrap();
+        context.allow_archive_prefix = false;
         if !context.known_tools.contains_key(&id) {
             let tool = ToolCall {
                 id: id.clone().into(),
@@ -785,7 +713,8 @@ impl ReplayState {
 
     fn handle_tool_update(&mut self, call: &agent_client_protocol::ToolCallUpdate) {
         let id = call.tool_call_id.0.to_string();
-        if !self.context.as_ref().unwrap().known_tools.contains_key(&id) {
+        let context = self.context.as_ref().unwrap();
+        if !context.allow_archive_prefix && !context.known_tools.contains_key(&id) {
             return;
         }
         if let Some(raw_input) = &call.fields.raw_input {
@@ -845,7 +774,7 @@ impl ReplayState {
             return;
         }
         let context = self.context.as_mut().unwrap();
-        if !context.known_tools.contains_key(id) {
+        if !context.allow_archive_prefix && !context.known_tools.contains_key(id) {
             return;
         }
         let first_result = context.completed_tools.insert(id.into());
@@ -870,7 +799,9 @@ impl ReplayState {
             }
         }
         let has_text_update = raw.is_some() || !text.is_empty();
-        let text = raw.map(ToString::to_string).unwrap_or(text);
+        let text = raw
+            .map(crate::session::storage::chat_rebuild::model_tool_result)
+            .unwrap_or(text);
         if !first_result {
             if let Some(ConversationItem::ToolResult(previous)) = self.conversation.iter_mut().rev()
                 .find(|item| matches!(item, ConversationItem::ToolResult(result) if result.tool_call_id == id)) {
@@ -1083,6 +1014,76 @@ mod tests {
         }
         std::fs::write(&updates_path, content).unwrap();
         replay_to_prompt(&updates_path, session_dir, target).unwrap()
+    }
+
+    #[test]
+    fn replay_and_cache_drop_invalidated_checkpoint_even_when_generation_counts_match() {
+        use crate::session::storage::{CHAT_HISTORY_FILE, UPDATES_FILE, chat_rebuild};
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let path = dir.join(UPDATES_FILE);
+        write_checkpoint_file(
+            dir,
+            "gone",
+            2,
+            vec![ConversationItem::assistant("stale-summary")],
+        );
+        let mut updates = vec![
+            make_user_update_pi("s", "first", 0),
+            make_agent_update("s", "reply"),
+            make_user_update_pi("s", "removed", 1),
+            make_agent_update("s", "deleted-reply"),
+            make_checkpoint("gone", 2, None),
+        ];
+        replay_updates(&updates, dir, 2);
+        chat_rebuild::rebuild_chat_history(dir).unwrap();
+        assert!(
+            std::fs::read_to_string(dir.join(CHAT_HISTORY_FILE))
+                .unwrap()
+                .contains("stale-summary")
+        );
+        updates.extend([
+            make_rewind_marker(1),
+            make_user_update_pi("s", "replacement", 1),
+            make_agent_update("s", "replacement-answer"),
+            make_user_update_pi("s", "third", 2),
+            make_agent_update("s", "third-answer"),
+        ]);
+        let result = replay_updates(&updates, dir, 2);
+        assert!(result.last_compaction_prompt_index.is_none());
+        assert!(find_latest_compaction_checkpoint(&path).unwrap().is_none());
+        assert_eq!(
+            result
+                .conversation
+                .iter()
+                .map(|i| i.text_content())
+                .collect::<Vec<_>>(),
+            ["first", "reply", "replacement", "replacement-answer"]
+        );
+        // Rewound checkpoints are never read, even when no longer available.
+        std::fs::remove_file(dir.join("compaction_checkpoints/gone.json")).unwrap();
+        std::fs::write(dir.join(CHAT_HISTORY_FILE), "").unwrap();
+        assert_eq!(chat_rebuild::rebuild_chat_history(dir).unwrap(), 6);
+        let chat = std::fs::read_to_string(dir.join(CHAT_HISTORY_FILE)).unwrap();
+        assert!(chat.contains("third-answer") && chat.contains("replacement-answer"));
+        assert!(!chat.contains("stale-summary") && !chat.contains("deleted-reply"));
+    }
+
+    #[test]
+    fn mismatched_checkpoint_does_not_replace_previous_cache() {
+        use crate::session::storage::{CHAT_HISTORY_FILE, UPDATES_FILE, chat_rebuild};
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        write_checkpoint_file(dir, "wrong", 2, vec![ConversationItem::user("bad")]);
+        let update =
+            SessionUpdateEnvelope::from_update(&make_checkpoint("wrong", 1, None)).unwrap();
+        std::fs::write(dir.join(UPDATES_FILE), serde_json::to_vec(&update).unwrap()).unwrap();
+        std::fs::write(dir.join(CHAT_HISTORY_FILE), "previous").unwrap();
+        assert!(chat_rebuild::rebuild_chat_history(dir).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(CHAT_HISTORY_FILE)).unwrap(),
+            "previous"
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { waitFor } from "@testing-library/react";
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("../tauri-kb-reader", () => ({ isTauriAvailable: () => true }));
-import { indexTaskArtifacts, registerDocumentArtifact, loadTaskArtifacts, loadSessionDocumentArtifacts, authorizeDocumentArtifact, mergeTaskArtifacts } from "../artifact-catalog";
+import { loadObservedOutputs, isTaskArtifact, indexTaskArtifacts, registerDocumentArtifact, loadTaskArtifacts, loadSessionDocumentArtifacts, authorizeDocumentArtifact, mergeTaskArtifacts } from "../artifact-catalog";
 import { exportOfficeDocument, officeReceiptFromRawOutput, officeInputFromToolCall } from "../document-export";
 import { mergeSessionArtifacts } from "../session-artifacts";
 import type { ChatMessage } from "@/stores/session-store";
@@ -30,6 +30,22 @@ it("a delayed canonicalization cannot erase a newer manually exported artifact",
   resolve({ canonicalPath: "/synthetic/result.md" });
   await waitFor(() => expect(loadTaskArtifacts().find(item => item.path === "/synthetic/result.md")?.canonicalPath).toBe("/synthetic/result.md"));
   expect(loadTaskArtifacts().map(item => item.path).sort()).toEqual(["/synthetic/export.docx", "/synthetic/result.md"]);
+});
+
+it("maps native review rows separately from verified files, including legacy entries", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  try {
+    const row = { path: "/synthetic/create-report.csv", promptId: "p", size: 21, producedAt: 100, removed: false };
+    mocks.invoke.mockResolvedValueOnce([{ ...row, pendingVerification: true }, { ...row, path: receipt.path }]);
+    const [review, verified] = await loadObservedOutputs("s");
+    expect(review.pendingVerification).toBe(true);
+    expect(review.verifiedOutput).toBeUndefined();
+    expect(isTaskArtifact(review)).toBe(false);
+    expect(verified.verifiedOutput).toBe(true);
+    expect(mergeSessionArtifacts([review, verified])).toEqual([verified]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("manual exports bind the native receipt to the session and reload it from durable history", async () => {

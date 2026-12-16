@@ -29,12 +29,24 @@ use crate::types::requirements::{Expr, ToolRequirement};
 use crate::types::resources::{FileSystem, NotificationHandle, require_plan_file_path};
 use crate::types::tool::{ToolKind, ToolNamespace};
 
-/// Input for the `ExitPlanMode` tool.
-///
-/// Empty object — the plan is read from the plan file on disk, NOT passed as
-/// a parameter. This ensures the user sees exactly what was written to disk,
-/// preventing divergence between the model's in-context plan and the actual
-/// file content.
+/// Snapshot bound to a single approved invocation; no shared resource is
+/// mutated. The local registry copies this into ToolCallContext before it
+/// dispatches the tool, including nested dispatch.
+#[derive(Clone)]
+pub(crate) struct ApprovedPlan(pub(crate) Option<String>);
+
+tokio::task_local! {
+    pub(crate) static APPROVED_PLAN: ApprovedPlan;
+}
+
+pub async fn with_approved_plan<F: std::future::Future>(
+    plan: Option<String>,
+    dispatch: F,
+) -> F::Output {
+    APPROVED_PLAN.scope(ApprovedPlan(plan), dispatch).await
+}
+
+/// The model supplies no plan bytes. Approval binds the file snapshot.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct ExitPlanModeInput {}
 
@@ -123,8 +135,9 @@ impl echo_agent_tool_runtime::Tool for ExitPlanModeTool {
 
             let (plan_path, plan_file_path_display) = require_plan_file_path(&res)?;
 
-            // Read the plan file from disk via the FileSystem abstraction.
-            let content = if let Some(fs) = res.get::<FileSystem>() {
+            let content = if let Some(snapshot) = ctx.get::<ApprovedPlan>() {
+                snapshot.0.clone()
+            } else if let Some(fs) = res.get::<FileSystem>() {
                 match fs.0.read_file(&plan_path).await {
                     Ok(bytes) => {
                         let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -228,6 +241,29 @@ mod tests {
             crate::types::tool_metadata::ToolMetadata::kind(&ExitPlanModeTool),
             ToolKind::ExitPlan
         );
+    }
+
+    #[tokio::test]
+    async fn exit_uses_only_the_snapshot_bound_to_approval() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join(".echo-agent");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plan.md"), "unreviewed B").unwrap();
+        for reviewed in [Some("approved A".to_owned()), None] {
+            let mut ctx =
+                test_ctx_with_call_id(resources_with_cwd(tmp.path()).into_shared(), "exit");
+            ctx.insert(ApprovedPlan(reviewed.clone()));
+            let result =
+                echo_agent_tool_runtime::Tool::run(&ExitPlanModeTool, ctx, ExitPlanModeInput {})
+                    .await
+                    .unwrap();
+            match result {
+                ExitPlanModeOutput::PlanReady { plan_content, .. } => {
+                    assert_eq!(Some(plan_content), reviewed)
+                }
+                ExitPlanModeOutput::EmptyPlan { .. } => assert!(reviewed.is_none()),
+            }
+        }
     }
 
     #[tokio::test]

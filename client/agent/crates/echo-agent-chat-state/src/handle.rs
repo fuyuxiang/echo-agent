@@ -41,6 +41,11 @@ impl Drop for PromptTraceRegistration {
 }
 
 impl ChatStateHandle {
+    /// A closed actor must never be treated as a fresh empty conversation.
+    pub fn is_closed(&self) -> bool {
+        self.cmd_tx.is_closed()
+    }
+
     /// Create a new handle with the given command sender.
     pub(crate) fn new(cmd_tx: mpsc::UnboundedSender<ChatStateCommand>) -> Self {
         Self { cmd_tx }

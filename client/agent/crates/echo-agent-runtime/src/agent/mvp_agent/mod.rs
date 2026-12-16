@@ -1677,21 +1677,32 @@ impl MvpAgent {
             Err(_) => return 0,
         };
         const TAIL_SIZE: u64 = 64 * 1024;
-        let start_pos = file_len.saturating_sub(TAIL_SIZE);
+        use crate::session::storage::{PromptExtractEvent, line_total_tokens, parse_prompt_extract_event};
+        // Include the byte before the window to distinguish a complete first
+        // line from a partial line (possibly starting inside a UTF-8 scalar).
+        let start_pos = file_len.saturating_sub(TAIL_SIZE + 1);
         if file.seek(SeekFrom::Start(start_pos)).is_err() {
             return 0;
         }
-        let mut buf = String::new();
-        if file.read_to_string(&mut buf).is_err() {
+        let mut buf = Vec::new();
+        if file.take(file_len - start_pos).read_to_end(&mut buf).is_err() {
             return 0;
         }
-        let result = buf
-            .lines()
+        let mut lines = buf.split(|b| *b == b'\n');
+        if start_pos > 0 {
+            lines.next();
+        }
+        let result = lines
             .rev()
-            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| std::str::from_utf8(line).ok())
             .find_map(|line| {
-                let value: serde_json::Value = serde_json::from_str(line).ok()?;
-                value.get("params")?.get("meta")?.get("totalTokens")?.as_u64()
+                if line.contains("rewind_marker")
+                    && matches!(parse_prompt_extract_event(line), PromptExtractEvent::RewindTo(_))
+                {
+                    Some(0)
+                } else {
+                    line_total_tokens(line)
+                }
             })
             .unwrap_or(0);
         if result == 0 {
@@ -2770,6 +2781,6 @@ mod replay;
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod prompt_response_meta_tests;

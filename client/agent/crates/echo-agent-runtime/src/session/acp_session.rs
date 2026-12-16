@@ -640,6 +640,8 @@ mod managed_gateway_error_tests {
 /// Data carried from prepare_tool_call → dispatch_tool → finalize.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedToolCall {
+    /// Outer None means no client approval. Inner None pins an empty plan.
+    approved_plan: Option<Option<String>>,
     /// The model's tool call ID (for tool_result matching).
     call_id: String,
     /// ACP-internal tool call ID.
@@ -1939,6 +1941,8 @@ mod tool_meta_stamp_tests {
                 let (perm_tx, mut perm_rx) = mpsc::unbounded_channel();
                 fixture.actor.permissions = PermissionHandle::Actor {
                     cmd_tx: perm_tx,
+                    classifier_turns: Default::default(),
+                    decisions: Default::default(),
                     yolo_state: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     auto_state: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     side_query_wired: Arc::new(std::sync::atomic::AtomicBool::new(false)),

@@ -200,6 +200,14 @@ fn read_meeting(id: &str) -> Result<MeetingRecord, String> {
         .map_err(|error| format!("读取会议记录失败：{error}"))?;
     let mut stored: StoredMeeting =
         serde_json::from_slice(&bytes).map_err(|error| format!("会议记录已损坏：{error}"))?;
+    if stored.record.id != id {
+        return Err("会议记录与所在目录不匹配".into());
+    }
+    // Older restores may still point at a different machine or a stale copy.
+    stored.record.audio_path = meeting_dir(id)?
+        .join("recording.wav")
+        .to_string_lossy()
+        .into_owned();
     stored.record.speakers = stored.speakers;
     stored.record.live.processed_samples = covered_samples(&stored.record);
     Ok(stored.record)
@@ -1672,6 +1680,10 @@ mod tests {
             meeting_update(record.id.clone(), None, None, Some(markdown.into()), None).unwrap();
         assert_eq!(updated.status, "completed");
         let reloaded = read_meeting(&record.id).unwrap();
+        assert_eq!(
+            PathBuf::from(&reloaded.audio_path),
+            meeting_dir(&record.id).unwrap().join("recording.wav")
+        );
         assert_eq!(reloaded.minutes.as_deref(), Some(markdown));
         assert_eq!(export_text(&reloaded, "minutes").unwrap().2, markdown);
         let stale = MeetingEditBase {

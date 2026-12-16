@@ -28,11 +28,18 @@ pub fn response_to_conversation_items(response: rs::Response) -> Vec<Conversatio
         match item {
             rs::OutputItem::Message(msg) => {
                 for content_part in msg.content {
-                    if let rs::OutputMessageContent::OutputText(text_content) = content_part {
+                    let text = match content_part {
+                        rs::OutputMessageContent::OutputText(part) => part.text,
+                        rs::OutputMessageContent::Refusal(part) if part.refusal == content => {
+                            continue;
+                        }
+                        rs::OutputMessageContent::Refusal(part) => part.refusal,
+                    };
+                    if !text.is_empty() {
                         if !content.is_empty() {
                             content.push('\n');
                         }
-                        content.push_str(&text_content.text);
+                        content.push_str(&text);
                     }
                 }
             }

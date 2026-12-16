@@ -15,17 +15,31 @@ pub async fn pull_session_to_local(
     session_id: &str,
     client: &BackendClient,
 ) -> Result<PullResult, BackendError> {
-    let loaded = match client.load_session_data(session_id).await {
+    pull_for_workspace(session_id, None, client).await
+}
+
+pub(crate) async fn pull_for_workspace(
+    session_id: &str,
+    local_cwd: Option<&str>,
+    client: &BackendClient,
+) -> Result<PullResult, BackendError> {
+    let mut loaded = match client.load_session_data(session_id).await {
         Ok(resp) => resp,
         Err(BackendError::SessionNotFound { .. }) => return Ok(PullResult::NotFound),
         Err(e) => return Err(e),
     };
 
-    let remote = match loaded.session.as_ref() {
+    let remote = match loaded.session.as_mut() {
         Some(s) => s,
         None => return Ok(PullResult::NotFound),
     };
 
+    if remote.cwd.is_some()
+        && let Some(local) = local_cwd
+    {
+        // A cross-machine restore stays in the caller's admitted local workspace.
+        remote.cwd = Some(local.to_owned());
+    }
     // cwd required for local dir placement; null means pre-writeback session.
     let cwd = match remote.cwd.as_ref() {
         Some(cwd) => cwd,
@@ -35,19 +49,42 @@ pub async fn pull_session_to_local(
         }
     };
 
+    if !std::path::Path::new(cwd).is_absolute()
+        || cwd.contains('\0')
+        || remote.session_id != session_id
+        || session_id.is_empty()
+        || matches!(session_id, "." | "..")
+        || session_id.contains(['/', '\\', '\0', ':'])
+    {
+        return Err(BackendError::Hydration {
+            path: std::path::PathBuf::new(),
+            source: std::io::Error::other("invalid remote session identity or workspace"),
+        });
+    }
+
     let info = crate::session::info::Info {
         id: agent_client_protocol::SessionId::new(std::sync::Arc::from(session_id)),
         cwd: cwd.clone(),
     };
     let dir = crate::session::persistence::session_dir(&info);
-    // Ensure the `<encoded-cwd>` shield up front (best-effort).
-    if let Err(e) = crate::util::echo_agent_home::ensure_sessions_cwd_dir(cwd) {
-        tracing::warn!(?e, "failed to ensure sessions cwd dir for pulled session");
-    }
+    let copied = info.clone();
+    let num_messages = tokio::task::spawn_blocking(move || {
+        crate::util::echo_agent_home::ensure_sessions_cwd_dir(&copied.cwd).map_err(|e| {
+            BackendError::Hydration {
+                path: dir.clone(),
+                source: std::io::Error::other(e.to_string()),
+            }
+        })?;
+        let home = crate::util::echo_agent_home::echo_agent_home();
+        hydrate::publish(&home, &dir, &copied, &loaded)
+    })
+    .await
+    .map_err(|e| BackendError::Hydration {
+        path: std::path::PathBuf::new(),
+        source: std::io::Error::other(e),
+    })??;
 
-    let num_messages = hydrate::write_to_dir(&dir, &loaded)?;
-
-    tracing::info!(session_id, %cwd, num_messages, "Pulled session from backend");
+    tracing::info!(session_id, cwd = %info.cwd, num_messages, "Pulled session from backend");
 
     Ok(PullResult::Hydrated(info))
 }
@@ -68,6 +105,86 @@ pub(crate) mod hydrate {
             path: path.to_path_buf(),
             source,
         }
+    }
+
+    pub(super) fn publish(
+        home: &Path,
+        dir: &Path,
+        info: &Info,
+        loaded: &LoadDataResponse,
+    ) -> Result<usize, BackendError> {
+        let bad = |message: &str| {
+            io_err(
+                dir,
+                std::io::Error::new(std::io::ErrorKind::InvalidData, message.to_owned()),
+            )
+        };
+        if !loaded.session.as_ref().is_some_and(|s| {
+            s.session_id == info.id.0.as_ref() && s.cwd.as_ref() == Some(&info.cwd)
+        }) {
+            return Err(bad("remote summary identity mismatch"));
+        }
+        for message in loaded.messages.iter().flatten() {
+            let Ok(record) = serde_json::from_str::<serde_json::Value>(&message.content) else {
+                continue;
+            };
+            if !is_session_update(&record) {
+                continue;
+            }
+            for field in ["sessionId", "session_id"] {
+                if let Some(id) = record["params"].get(field)
+                    && !id.is_null()
+                    && id != ""
+                    && id.as_str() != Some(info.id.0.as_ref())
+                {
+                    return Err(bad("remote update session mismatch"));
+                }
+            }
+        }
+        let parent = dir.parent().ok_or_else(|| bad("missing target parent"))?;
+        let tmp = tempfile::Builder::new()
+            .prefix(".pull-")
+            .tempdir_in(parent)
+            .map_err(|e| io_err(dir, e))?;
+        let staged = tmp.path().join("session");
+        let count = write_to_dir(&staged, loaded)?;
+        let summary: Summary = serde_json::from_slice(
+            &std::fs::read(staged.join(SUMMARY_FILE)).map_err(|e| io_err(dir, e))?,
+        )?;
+        if summary.info.id != info.id || summary.info.cwd != info.cwd {
+            return Err(bad("hydration readback mismatch"));
+        }
+        let storage = crate::session::storage::relocation::RelocationStorage::new(home.to_owned());
+        let _lease = storage
+            .acquire(&info.id.0)
+            .map_err(|e| bad(&e.to_string()))?;
+        if crate::session::storage::relocation::has_relocation_journal(home, &info.id.0) {
+            return Err(bad("session relocation in progress"));
+        }
+        for entry in std::fs::read_dir(
+            parent
+                .parent()
+                .ok_or_else(|| bad("missing sessions root"))?,
+        )
+        .map_err(|e| io_err(dir, e))?
+        {
+            let entry = entry.map_err(|e| io_err(dir, e))?;
+            if !entry.file_type().map_err(|e| io_err(dir, e))?.is_dir() {
+                continue;
+            }
+            match entry.path().join(info.id.0.as_ref()).symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io_err(dir, e)),
+                Ok(_) => return Err(bad("local session already exists")),
+            }
+        }
+        #[cfg(windows)]
+        std::fs::rename(&staged, dir).map_err(|e| io_err(dir, e))?;
+        #[cfg(not(windows))]
+        storage
+            .publish_no_replace(&staged, dir)
+            .map_err(|e| bad(&e.to_string()))?;
+        Ok(count)
     }
 
     /// Write all session files to `dir`.
@@ -97,7 +214,7 @@ pub(crate) mod hydrate {
         }
 
         write_summary(dir, &info, remote, num_messages, num_chat_messages)?;
-        write_remote_origin_marker(dir);
+        write_remote_origin_marker(dir)?;
 
         Ok(num_messages)
     }
@@ -210,19 +327,20 @@ pub(crate) mod hydrate {
                 continue;
             }
             if let Some(line) = to_envelope_line(&parsed) {
-                let _ = w.write_all(line.as_bytes());
-                let _ = w.write_all(b"\n");
+                w.write_all(line.as_bytes()).map_err(|e| io_err(&path, e))?;
+                w.write_all(b"\n").map_err(|e| io_err(&path, e))?;
             }
         }
 
         w.flush().map_err(|e| io_err(&path, e))
     }
 
-    fn write_remote_origin_marker(dir: &Path) {
-        let _ = std::fs::write(
+    fn write_remote_origin_marker(dir: &Path) -> Result<(), BackendError> {
+        std::fs::write(
             dir.join(".remote_origin"),
             format!("pulled_at={}\n", chrono::Utc::now().to_rfc3339()),
-        );
+        )
+        .map_err(|e| io_err(dir, e))
     }
 
     /// Replayable JSON-RPC methods (excludes metadata like `prompt_complete`).
@@ -675,4 +793,46 @@ mod tests {
             Some(expected.as_str())
         );
     }
+}
+
+#[test]
+fn hydration_rejects_mixed_identity_and_preserves_existing_directory() {
+    use crate::remote::client::{LoadDataResponse, LoadedMessage, SessionInfo};
+    let tmp = tempfile::tempdir().unwrap();
+    let parent = tmp.path().join("sessions").join("cwd");
+    let dir = parent.join("s");
+    std::fs::create_dir_all(&parent).unwrap();
+    let info = crate::session::info::Info {
+        id: agent_client_protocol::SessionId::new("s"),
+        cwd: "/tmp".to_string(),
+    };
+    let mut loaded = LoadDataResponse {
+        session: Some(SessionInfo {
+            session_id: "other".into(),
+            cwd: Some("/tmp".into()),
+            title: None,
+            status: None,
+            created_at: None,
+            updated_at: None,
+            metadata: None,
+        }),
+        messages: None,
+    };
+    let publish = |data: &LoadDataResponse| hydrate::publish(tmp.path(), &dir, &info, data);
+    assert!(publish(&loaded).is_err());
+    loaded.session.as_mut().unwrap().session_id = "s".into();
+    loaded.messages = Some(vec![LoadedMessage {
+        id: "1".into(),
+        content: r#"{"method":"session/update","params":{"sessionId":"other"}}"#.into(),
+        timestamp: None,
+    }]);
+    assert!(publish(&loaded).is_err());
+    assert!(!dir.exists());
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("local"), "keep").unwrap();
+    loaded.messages = None;
+    assert!(publish(&loaded).is_err());
+    assert_eq!(std::fs::read_to_string(dir.join("local")).unwrap(), "keep");
+    assert!(!dir.join("summary.json").exists());
+    assert_eq!(std::fs::read_dir(parent).unwrap().count(), 1);
 }

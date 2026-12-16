@@ -10,7 +10,8 @@ use tauri::State;
 
 const MAX_TRACE_BYTES: u64 = 32 * 1024;
 const PAGE_SIZE: usize = 50;
-static WRITES: Mutex<()> = Mutex::new(());
+static WRITES: std::sync::LazyLock<Mutex<std::collections::HashSet<(PathBuf, String)>>> =
+    std::sync::LazyLock::new(Default::default);
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
@@ -116,7 +117,10 @@ fn save_at(home: &Path, session: &str, prompt: &str, trace: Value) -> Result<(),
     if bytes.len() as u64 > MAX_TRACE_BYTES {
         return Err("单轮知识来源记录超过32KB，消息尚未发送".into());
     }
-    let _guard = WRITES.lock().map_err(|_| "知识来源存储锁已损坏")?;
+    let deleted = WRITES.lock().map_err(|_| "知识来源存储锁已损坏")?;
+    if deleted.contains(&(home.to_owned(), session.to_owned())) {
+        return Err("任务已删除，知识来源未保存".into());
+    }
     let root = trace_root(home, session)?;
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     crate::paths::harden_private_dir(&root)?;
@@ -206,7 +210,13 @@ fn clone_filtered_at(
     target: &str,
     retained: Option<&std::collections::HashSet<String>>,
 ) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|_| "知识来源存储锁已损坏")?;
+    let deleted = WRITES.lock().map_err(|_| "知识来源存储锁已损坏")?;
+    if [source, target]
+        .iter()
+        .any(|id| deleted.contains(&(home.to_owned(), (*id).to_owned())))
+    {
+        return Err("任务已删除，知识来源未复制".into());
+    }
     let from = trace_root(home, source)?;
     let to = trace_root(home, target)?;
     if !from.exists() {
@@ -273,8 +283,12 @@ pub(crate) fn clone_session(source: &str, target: &str) -> Result<(), String> {
 }
 
 pub(crate) fn forget_session(session: &str) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|_| "知识来源存储锁已损坏")?;
-    let root = trace_root(&crate::paths::echo_agent_home_dir(), session)?;
+    forget_at(&crate::paths::echo_agent_home_dir(), session)
+}
+fn forget_at(home: &Path, session: &str) -> Result<(), String> {
+    let mut deleted = WRITES.lock().map_err(|_| "知识来源存储锁已损坏")?;
+    deleted.insert((home.to_owned(), session.to_owned()));
+    let root = trace_root(home, session)?;
     match std::fs::remove_dir_all(root) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -285,6 +299,17 @@ pub(crate) fn forget_session(session: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deleted_trace_cannot_be_recreated_by_a_late_save_or_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let trace = serde_json::json!({"selectedSources":[]});
+        save_at(home.path(), "source", "p", trace.clone()).unwrap();
+        forget_at(home.path(), "target").unwrap();
+        assert!(save_at(home.path(), "target", "p", trace).is_err());
+        assert!(clone_at(home.path(), "source", "target").is_err());
+        assert!(!trace_root(home.path(), "target").unwrap().exists());
+    }
+
     #[test]
     fn partial_continuation_copies_only_retained_turns_and_retry_is_idempotent() {
         let home = tempfile::tempdir().unwrap();

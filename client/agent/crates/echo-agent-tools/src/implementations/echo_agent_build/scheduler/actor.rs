@@ -20,8 +20,9 @@ use crate::types::resources::{SharedResources, State};
 
 use super::interval::interval_to_human;
 use super::types::{
-    LOOP_COMPLETION_OUTPUT_CAP, LOOP_FRESH_CHAIN_EVERY, ScheduledTask, SchedulerClock,
-    SchedulerCommand, SchedulerError, SchedulerSnapshot, SchedulerState, SchedulerVersion,
+    DispatchReceipt, DispatchStatus, LOOP_COMPLETION_OUTPUT_CAP, LOOP_FRESH_CHAIN_EVERY,
+    ScheduledTask, SchedulerClock, SchedulerCommand, SchedulerError, SchedulerSnapshot,
+    SchedulerState, SchedulerVersion,
 };
 
 const MAX_SCHEDULED_TASKS: usize = 50;
@@ -158,7 +159,8 @@ impl SchedulerActor {
 
     async fn complete_pending_removal(&mut self) -> Result<bool, SchedulerError> {
         if self.notification_handle.durable_targets() == DurableNotificationTargets::None {
-            // Targets are immutable, so retaining the reservation would wedge all later commands.
+            // Leave the tombstone in resources for a later session bridge. The
+            // old reservation cannot be published through this closed handle.
             let task_id = self
                 .pending_removal
                 .take()
@@ -170,30 +172,149 @@ impl SchedulerActor {
 
         self.persist_resources().await?;
 
-        let (task_id, version) = {
-            let pending = self
-                .pending_removal
-                .as_ref()
-                .expect("pending durable removal exists");
-            (pending.task_id.clone(), pending.reservation.version_at(0))
-        };
-        self.publish_durable_removal(task_id, ScheduledTaskRemovedReason::Deleted, version)
-            .await?;
+        // The exact version and task absence are now recoverable together.
+        // Seal the version before publishing. A missing external acknowledgement
+        // must not hold unrelated tasks behind this reservation.
         let mut pending = self
             .pending_removal
             .take()
             .expect("pending durable removal exists");
         let commit = pending.reservation.commit_next(&mut self.clock);
         log_rollover("durable_removal", Some(&pending.task_id), commit.rollover);
+        self.publish_sealed_delete(pending.task_id, commit.version)
+            .await
+    }
+
+    async fn retry_delete(
+        &self,
+        id: String,
+        version: SchedulerVersion,
+    ) -> Result<bool, SchedulerError> {
+        // A replacement actor may inherit the previous writer's unflushed
+        // snapshot. Re-establish the disk barrier before replaying a tombstone.
+        self.persist_resources().await?;
+        self.publish_sealed_delete(id, version).await
+    }
+
+    async fn publish_sealed_delete(
+        &self,
+        id: String,
+        version: SchedulerVersion,
+    ) -> Result<bool, SchedulerError> {
+        if self.notification_handle.durable_targets() == DurableNotificationTargets::None {
+            return Err(SchedulerError::NoDurableNotificationConsumer);
+        }
+        self.publish_durable_removal(id.clone(), ScheduledTaskRemovedReason::Deleted, version)
+            .await?;
+        {
+            let mut res = self.resources.lock().await;
+            let state = res.get_or_default::<State<SchedulerState>>();
+            if state.pending_deletes.get(&id) != Some(&version) {
+                return Err(SchedulerError::RemovalPending(id));
+            }
+            state.pending_deletes.remove(&id);
+        }
+        self.persist_settlement().await;
         Ok(true)
     }
 
+    async fn persist_settlement(&self) {
+        if let Err(error) = self.persist_resources().await {
+            tracing::warn!(%error, "Scheduler receipt not flushed; retaining latest snapshot");
+            let resources = self.resources.lock().await;
+            self.resources_persistence.save(&resources);
+        }
+    }
+
+    async fn settle_dispatch(
+        &self,
+        id: &str,
+        version: SchedulerVersion,
+        status: DispatchStatus,
+        child: Option<String>,
+    ) {
+        {
+            let mut res = self.resources.lock().await;
+            let state = res.get_or_default::<State<SchedulerState>>();
+            let Some(receipt) = state
+                .dispatch_receipts
+                .get_mut(id)
+                .filter(|receipt| receipt.version == version)
+            else {
+                return;
+            };
+            receipt.status = status;
+            receipt.child = child;
+        }
+        self.persist_settlement().await;
+    }
+
+    async fn next_delete(&self, after: &str) -> Option<(String, SchedulerVersion)> {
+        if self.notification_handle.durable_targets() == DurableNotificationTargets::None {
+            return None;
+        }
+        let res = self.resources.lock().await;
+        let state = res.get::<State<SchedulerState>>()?;
+        let mut candidates = state.pending_deletes.iter().filter(|(id, version)| {
+            version.revision() > 0
+                && version.generation_id().get_version() == Some(uuid::Version::SortRand)
+                && !state.tasks.iter().any(|task| &task.id == *id)
+        });
+        candidates
+            .clone()
+            .find(|(id, _)| id.as_str() > after)
+            .or_else(|| candidates.next())
+            .map(|(id, version)| (id.clone(), *version))
+    }
+
+    async fn quarantine_ambiguous_tasks(&mut self) {
+        let res = self.resources.lock().await;
+        if let Some(state) = res.get::<State<SchedulerState>>() {
+            let plan = state.reconcile_one_shot_occurrences();
+            self.blocked_expiries
+                .extend(plan.blocked_task_ids().iter().cloned());
+            let mut seen = HashSet::new();
+            for task in &state.tasks {
+                let previously_consumed =
+                    state
+                        .dispatch_receipts
+                        .get(&task.id)
+                        .is_some_and(|receipt| {
+                            // Never retry an ambiguous occurrence. A normal recurring
+                            // task can proceed at its *next* interval with its saved anchor.
+                            receipt.next_due.is_none() || task.next_fire_at() <= receipt.due
+                        });
+                if previously_consumed
+                    || state.pending_deletes.contains_key(&task.id)
+                    || !seen.insert(&task.id)
+                    || task.checked_next_fire_at().is_err()
+                {
+                    tracing::warn!(task_id = %task.id, "Quarantining invalid or ambiguous schedule");
+                    self.blocked_expiries.insert(task.id.clone());
+                }
+            }
+        }
+    }
+
     pub async fn run(mut self) {
+        self.quarantine_ambiguous_tasks().await;
         self.await_subagent_wiring_for_due_tasks().await;
         self.announce_existing_tasks().await;
+        let mut retry_delay = Duration::from_secs(1);
+        let mut retry_at = None;
+        let mut last_retry = String::new();
 
         loop {
             let next_fire = self.compute_next_fire_delay().await;
+            let outstanding = self.next_delete(&last_retry).await;
+            let pending = self.pending_removal.is_some() || outstanding.is_some();
+            let retry = if pending {
+                *retry_at.get_or_insert_with(|| tokio::time::Instant::now() + retry_delay)
+            } else {
+                retry_at = None;
+                retry_delay = Duration::from_secs(1);
+                tokio::time::Instant::now()
+            };
 
             tokio::select! {
                 biased;
@@ -201,6 +322,24 @@ impl SchedulerActor {
                 _ = self.cancel_token.cancelled() => {
                     tracing::debug!("SchedulerActor shutting down (cancelled)");
                     break;
+                }
+
+                _ = tokio::time::sleep_until(retry), if pending => {
+                    let result = if self.pending_removal.is_some() {
+                        self.complete_pending_removal().await
+                    } else if let Some((id, version)) = outstanding {
+                        last_retry = id.clone();
+                        self.retry_delete(id, version).await
+                    } else {
+                        continue;
+                    };
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "Retrying pending scheduler removal");
+                        retry_delay = (retry_delay * 2).min(Duration::from_secs(30));
+                    } else {
+                        retry_delay = Duration::from_secs(1);
+                    }
+                    retry_at = None;
                 }
 
                 Some(cmd) = self.cmd_rx.recv() => {
@@ -268,22 +407,21 @@ impl SchedulerActor {
 
     async fn compute_next_fire_delay(&self) -> Duration {
         let res = self.resources.lock().await;
+        let now = Utc::now();
+        let instant = tokio::time::Instant::now();
         let scheduler_state = res.get::<State<SchedulerState>>();
         scheduler_state
             .map(|s| {
                 s.tasks
                     .iter()
                     .filter(|task| !self.blocked_expiries.contains(&task.id))
-                    .map(ScheduledTask::next_wake_at)
-                    .min()
-                    .map(|next| {
-                        let now = Utc::now();
-                        if next <= now {
-                            Duration::ZERO
-                        } else {
-                            (next - now).to_std().unwrap_or(Duration::ZERO)
-                        }
+                    .map(|task| {
+                        let delay = (task.next_wake_at() - now).to_std().unwrap_or_default();
+                        s.retry_after.get(&task.id).map_or(delay, |deadline| {
+                            delay.max(deadline.saturating_duration_since(instant))
+                        })
                     })
+                    .min()
                     .unwrap_or(Duration::MAX)
             })
             .unwrap_or(Duration::MAX)
@@ -295,15 +433,21 @@ impl SchedulerActor {
         let mut res = self.resources.lock().await;
         let state = res.get_or_default::<State<SchedulerState>>();
         let idx = state.tasks.iter().position(|task| {
-            task.next_wake_at() <= now && !self.blocked_expiries.contains(&task.id)
+            task.next_wake_at() <= now
+                && !self.blocked_expiries.contains(&task.id)
+                && state
+                    .retry_after
+                    .get(&task.id)
+                    .is_none_or(|at| *at <= tokio::time::Instant::now())
         });
 
         let Some(idx) = idx else {
             return;
         };
 
-        let task = &state.tasks[idx];
+        let task = state.tasks[idx].clone();
         let task_id = task.id.clone();
+        state.retry_after.remove(&task_id);
         let is_expired = task.recurring && task.is_expired(now);
         let should_remove = !task.recurring;
         let prompt = task.prompt.clone();
@@ -377,6 +521,7 @@ impl SchedulerActor {
                         .get_or_default::<State<SchedulerState>>()
                         .tasks
                         .insert(idx, expired_task);
+                    self.resources_persistence.save(&resources);
                     self.blocked_expiries.insert(task_id);
                     return;
                 }
@@ -415,6 +560,7 @@ impl SchedulerActor {
 
         if is_expired {
             state.tasks.remove(idx);
+            state.dispatch_receipts.remove(&task_id);
             drop(res);
             // Flush the absence before announcing, so a crash in the debounce window cannot
             // resurrect and re-expire the task on restart. Best-effort (non-durable semantics):
@@ -440,12 +586,39 @@ impl SchedulerActor {
         }
 
         // Advance the cadence before releasing actor state to avoid immediate reselection.
+        let original = task;
         let task = &mut state.tasks[idx];
+        let due = task.next_fire_at();
         task.last_fired_at = Some(now);
         let next_fire_at = task.recurring.then(|| task.next_fire_at().to_rfc3339());
+        let next_due = task.recurring.then(|| task.next_fire_at());
         if should_remove {
             state.tasks.remove(idx);
         }
+        let version = reservation.version_at(0);
+        // Retain one latest receipt per active timer, plus a bounded window of
+        // completed one-shots. An unknown dispatch is never a retry request.
+        if state.dispatch_receipts.len() >= 2 * MAX_SCHEDULED_TASKS
+            && let Some(old) = state
+                .dispatch_receipts
+                .iter()
+                .filter(|(_, r)| r.next_due.is_none() && r.status != DispatchStatus::Pending)
+                .min_by_key(|(_, r)| r.consumed_at)
+                .map(|(id, _)| id.clone())
+        {
+            state.dispatch_receipts.remove(&old);
+        }
+        let previous_receipt = state.dispatch_receipts.insert(
+            task_id.clone(),
+            DispatchReceipt {
+                version,
+                due,
+                consumed_at: now,
+                next_due,
+                status: DispatchStatus::Pending,
+                child: None,
+            },
+        );
 
         let background_enabled = res
             .get::<crate::types::resources::SchedulerBackgroundLoops>()
@@ -459,6 +632,39 @@ impl SchedulerActor {
         };
 
         drop(res);
+
+        // We alone own dispatch. Until the first send no work could have run,
+        // even if the write succeeded but its acknowledgement was lost.
+        if let Err(error) = self.persist_resources().await {
+            tracing::warn!(%task_id, %error, "Dispatch not started; retrying after storage recovery");
+            let mut res = self.resources.lock().await;
+            let state = res.get_or_default::<State<SchedulerState>>();
+            if state
+                .dispatch_receipts
+                .get(&task_id)
+                .is_some_and(|r| r.version == version)
+            {
+                if should_remove {
+                    state.tasks.insert(idx, original);
+                } else {
+                    state.tasks[idx] = original;
+                }
+                if let Some(receipt) = previous_receipt {
+                    state.dispatch_receipts.insert(task_id.clone(), receipt);
+                } else {
+                    state.dispatch_receipts.remove(&task_id);
+                }
+                state.retry_after.insert(
+                    task_id,
+                    tokio::time::Instant::now() + Duration::from_secs(5),
+                );
+                self.resources_persistence.save(&res);
+            }
+            return;
+        }
+        if self.cancel_token.is_cancelled() {
+            return;
+        }
 
         tracing::info!(
             task_id = %task_id,
@@ -487,6 +693,8 @@ impl SchedulerActor {
         };
 
         if matches!(&outcome, LoopFireOutcome::Skipped) {
+            self.settle_dispatch(&task_id, version, DispatchStatus::Skipped, None)
+                .await;
             let version = self.clock.snapshot();
             let payload = {
                 let res = self.resources.lock().await;
@@ -501,38 +709,43 @@ impl SchedulerActor {
             return;
         }
 
-        match outcome {
+        let commit = reservation.commit_next(&mut self.clock);
+        log_rollover(transition, Some(&task_id), commit.rollover);
+        let child = match outcome {
             LoopFireOutcome::Skipped => unreachable!("skipped outcome returned above"),
-            LoopFireOutcome::Foreground => {
-                let commit = reservation.commit_next(&mut self.clock);
-                log_rollover(transition, Some(&task_id), commit.rollover);
-                let fire_version = commit.version;
-                self.notification_handle
-                    .send_scheduled_task_fired(ScheduledTaskFired {
-                        task_id,
-                        prompt,
-                        human_schedule,
-                        next_fire_at,
-                        subagent_id: None,
-                        generation: fire_version.generation(),
-                        revision: fire_version.revision(),
-                    });
+            LoopFireOutcome::Spawned(id) => Some(id),
+            LoopFireOutcome::Foreground => None,
+        };
+        let fired = ScheduledTaskFired {
+            task_id: task_id.clone(),
+            prompt,
+            human_schedule,
+            next_fire_at,
+            subagent_id: child.clone(),
+            generation: version.generation(),
+            revision: version.revision(),
+        };
+        let status = if child.is_some() {
+            // Spawn was accepted by the coordinator queue before this notification.
+            self.notification_handle.send_scheduled_task_fired(fired);
+            DispatchStatus::Accepted
+        } else if let Some(receipt) = self.notification_handle.dispatch_scheduled_fire(fired) {
+            match self
+                .await_bounded(receipt.wait(), SchedulerError::Notification)
+                .await
+            {
+                Ok(()) => DispatchStatus::Accepted,
+                Err(error) => {
+                    tracing::warn!(%task_id, %error, "Foreground schedule admission unconfirmed; not replaying");
+                    DispatchStatus::Pending
+                }
             }
-            LoopFireOutcome::Spawned(id) => {
-                let commit = reservation.commit_next(&mut self.clock);
-                log_rollover(transition, Some(&task_id), commit.rollover);
-                let fire_version = commit.version;
-                self.notification_handle
-                    .send_scheduled_task_fired(ScheduledTaskFired {
-                        task_id,
-                        prompt,
-                        human_schedule,
-                        next_fire_at,
-                        subagent_id: Some(id),
-                        generation: fire_version.generation(),
-                        revision: fire_version.revision(),
-                    });
-            }
+        } else {
+            // Non-desktop clients supply no session-queue receipt.
+            DispatchStatus::Forwarded
+        };
+        if status != DispatchStatus::Pending {
+            self.settle_dispatch(&task_id, version, status, child).await;
         }
 
         if let Some(task_id) = removed_task_id {
@@ -692,8 +905,14 @@ impl SchedulerActor {
             task.last_subagent_id = Some(subagent_id.clone());
             task.iterations_since_fresh = next_iterations_since_fresh;
             task.chain_reset_pending = false;
+            if let Some(receipt) = state.dispatch_receipts.get_mut(task_id) {
+                receipt.child = Some(subagent_id.clone());
+            }
         }
 
+        // Persist the exact child identity before handing the request to the
+        // coordinator. A restart can query it even if the receipt was lost.
+        let anchor_result = self.persist_resources().await;
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let request = SubagentRequest {
             id: subagent_id.clone(),
@@ -720,13 +939,15 @@ impl SchedulerActor {
             cancel_token: self.cancel_token.child_token(),
         };
 
-        if events
-            .0
-            .send(SubagentEvent::Spawn(SubagentSpawnRequest {
-                request: Box::new(request),
-                result_tx,
-            }))
-            .is_err()
+        let unavailable = anchor_result.is_err() || self.cancel_token.is_cancelled();
+        if unavailable
+            || events
+                .0
+                .send(SubagentEvent::Spawn(SubagentSpawnRequest {
+                    request: Box::new(request),
+                    result_tx,
+                }))
+                .is_err()
         {
             let mut res = self.resources.lock().await;
             let state = res.get_or_default::<State<SchedulerState>>();
@@ -739,7 +960,14 @@ impl SchedulerActor {
                 task.iterations_since_fresh = iterations_since_fresh;
                 task.chain_reset_pending = chain_reset_pending;
             }
-            return LoopFireOutcome::Foreground;
+            if let Err(error) = anchor_result {
+                tracing::warn!(%task_id, %error, "Cannot bind scheduler child; skipping dispatch");
+            }
+            return if unavailable {
+                LoopFireOutcome::Skipped
+            } else {
+                LoopFireOutcome::Foreground
+            };
         }
 
         let resources = self.resources.clone();
@@ -792,6 +1020,7 @@ impl SchedulerActor {
             state
                 .tasks
                 .iter()
+                .filter(|task| !self.blocked_expiries.contains(&task.id))
                 .filter(|task| task.recurring || task.next_fire_at() > now)
                 .map(|task| task_created_payload(task, version))
                 .collect()
@@ -810,7 +1039,11 @@ impl SchedulerActor {
 
     async fn handle_command(&mut self, cmd: SchedulerCommand) {
         match cmd {
-            SchedulerCommand::Create { task, reply } => {
+            SchedulerCommand::Create { mut task, reply } => {
+                if let Err(error) = task.checked_next_fire_at() {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
                 if let Some(pending) = &self.pending_removal {
                     let _ =
                         reply.send(Err(SchedulerError::RemovalPending(pending.task_id.clone())));
@@ -819,6 +1052,24 @@ impl SchedulerActor {
                 let mut res = self.resources.lock().await;
                 let state = res.get_or_default::<State<SchedulerState>>();
                 if state.tasks.len() >= MAX_SCHEDULED_TASKS {
+                    let _ = reply.send(Err(SchedulerError::TaskLimitReached(MAX_SCHEDULED_TASKS)));
+                    return;
+                }
+                for _ in 0..8 {
+                    if !self.blocked_expiries.contains(&task.id)
+                        && !state.pending_deletes.contains_key(&task.id)
+                        && !state.dispatch_receipts.contains_key(&task.id)
+                        && !state.tasks.iter().any(|active| active.id == task.id)
+                    {
+                        break;
+                    }
+                    task.id = ScheduledTask::new_id();
+                }
+                if self.blocked_expiries.contains(&task.id)
+                    || state.pending_deletes.contains_key(&task.id)
+                    || state.dispatch_receipts.contains_key(&task.id)
+                    || state.tasks.iter().any(|active| active.id == task.id)
+                {
                     let _ = reply.send(Err(SchedulerError::TaskLimitReached(MAX_SCHEDULED_TASKS)));
                     return;
                 }
@@ -843,10 +1094,40 @@ impl SchedulerActor {
                 }
                 let mut res = self.resources.lock().await;
                 let state = res.get_or_default::<State<SchedulerState>>();
+                if state.tasks.iter().filter(|task| task.id == id).count() > 1 {
+                    let _ = reply.send(Err(SchedulerError::RemovalPending(id)));
+                    return;
+                }
                 let Some(index) = state.tasks.iter().position(|task| task.id == id) else {
                     let _ = reply.send(Err(SchedulerError::TaskNotFound(id)));
                     return;
                 };
+                let mut candidate = state.tasks[index].clone();
+                let invalid_interval = candidate.checked_next_fire_at().is_err();
+                if let Some(interval_secs) = interval_secs {
+                    candidate.interval_secs = interval_secs;
+                }
+                if let Err(error) = candidate.checked_next_fire_at() {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
+                if self.blocked_expiries.contains(&id) {
+                    // Only an interval-only quarantine is repairable by editing.
+                    if !invalid_interval
+                        || state.pending_deletes.contains_key(&id)
+                        || state
+                            .reconcile_one_shot_occurrences()
+                            .blocked_task_ids()
+                            .contains(&id)
+                        || state.dispatch_receipts.get(&id).is_some_and(|receipt| {
+                            receipt.next_due.is_none() || candidate.next_fire_at() <= receipt.due
+                        })
+                    {
+                        let _ = reply.send(Err(SchedulerError::Quarantined(id)));
+                        return;
+                    }
+                    self.blocked_expiries.remove(&id);
+                }
                 let mut reservation = self.clock.prepare_transition(1);
                 let task = &mut state.tasks[index];
                 if let Some(prompt) = prompt {
@@ -892,6 +1173,23 @@ impl SchedulerActor {
 
                 let mut res = self.resources.lock().await;
                 let state = res.get_or_default::<State<SchedulerState>>();
+                if state.tasks.iter().filter(|task| task.id == id).count() > 1 {
+                    let _ = reply.send(Err(SchedulerError::RemovalPending(id)));
+                    return;
+                }
+                if let Some(version) = state.pending_deletes.get(&id).copied() {
+                    if self.notification_handle.durable_targets()
+                        == DurableNotificationTargets::None
+                    {
+                        let _ = reply.send(Ok(false));
+                    } else if state.tasks.iter().any(|task| task.id == id) {
+                        let _ = reply.send(Err(SchedulerError::RemovalPending(id)));
+                    } else {
+                        drop(res);
+                        let _ = reply.send(self.retry_delete(id, version).await);
+                    }
+                    return;
+                }
                 let Some(index) = state.tasks.iter().position(|task| task.id == id) else {
                     let _ = reply.send(Ok(false));
                     return;
@@ -902,20 +1200,48 @@ impl SchedulerActor {
                     return;
                 }
                 state.tasks.remove(index);
+                state.retry_after.remove(&id);
+                let reservation = self.clock.prepare_transition(1);
+                state
+                    .pending_deletes
+                    .insert(id.clone(), reservation.version_at(0));
+                state.dispatch_receipts.remove(&id);
                 drop(res);
                 self.pending_removal = Some(PendingDurableRemoval {
                     task_id: id,
-                    reservation: self.clock.prepare_transition(1),
+                    reservation,
                 });
                 let _ = reply.send(self.complete_pending_removal().await);
             }
             SchedulerCommand::List { reply } => {
                 let res = self.resources.lock().await;
+                let mut notices = std::collections::HashMap::new();
                 let tasks = res
                     .get::<State<SchedulerState>>()
-                    .map(|state| state.tasks.clone())
+                    .map(|state| {
+                        for task in &state.tasks {
+                            let message = if task.checked_next_fire_at().is_err() {
+                                "任务已暂停，请修改无效的执行间隔"
+                            } else if self.blocked_expiries.contains(&task.id) {
+                                "任务已暂停，历史执行或删除状态待核对"
+                            } else if state.retry_after.contains_key(&task.id) {
+                                "尚未执行，保存失败后将自动重试"
+                            } else if state
+                                .dispatch_receipts
+                                .get(&task.id)
+                                .is_some_and(|r| r.status == DispatchStatus::Pending)
+                            {
+                                "上次派发结果待核对，未重复派发"
+                            } else {
+                                continue;
+                            };
+                            notices.insert(task.id.clone(), message);
+                        }
+                        state.tasks.clone()
+                    })
                     .unwrap_or_default();
                 let _ = reply.send(SchedulerSnapshot {
+                    notices,
                     version: self.clock.snapshot(),
                     tasks,
                 });
@@ -1084,6 +1410,303 @@ mod tests {
         tokio::spawn(actor.run());
 
         (SchedulerHandle(cmd_tx), cancel_token, notif_rx)
+    }
+
+    #[tokio::test]
+    async fn dispatch_receipt_distinguishes_admission_from_unknown_after_restart() {
+        for accepted in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join("state.json");
+            let mut task =
+                ScheduledTask::with_fire_immediately(300, "run".into(), true, false, true);
+            task.foreground = true;
+            let id = task.id.clone();
+            let due = task.next_fire_at();
+            let (mut actor, _) = make_boundary_actor(vec![task], 0);
+            actor.resources_persistence =
+                Arc::new(crate::persistence::ResourcesPersistence::new(file.clone()));
+            let (handle, mut rx) = ToolNotificationHandle::acknowledged_channel();
+            actor.notification_handle = handle.with_scheduler_receipts();
+            let ((), ()) = tokio::join!(actor.fire_next_task(), async {
+                let delivery = next_acknowledged(&mut rx).await;
+                let fired = notification!(delivery.notification, ScheduledTaskFired);
+                assert_eq!(fired.task_id, id);
+                let snapshot: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                let receipt =
+                    &snapshot["state"]["echo_agent_build.Scheduler"]["dispatchReceipts"][&id];
+                assert_eq!(receipt["status"], "pending");
+                assert_eq!(receipt["version"]["revision"], fired.revision);
+                if accepted {
+                    delivery.acknowledgement.unwrap().send(Ok(())).unwrap();
+                }
+            });
+            let (mut reloaded, mut events) = make_boundary_actor(vec![], 0);
+            reloaded.resources_persistence =
+                Arc::new(crate::persistence::ResourcesPersistence::new(file));
+            {
+                let mut restored = reloaded.resources.lock().await;
+                assert!(reloaded.resources_persistence.load(&mut restored));
+                let state = restored.get::<State<SchedulerState>>().unwrap();
+                let receipt = &state.dispatch_receipts[&id];
+                assert_eq!(receipt.due, due);
+                assert_eq!(receipt.next_due, Some(state.tasks[0].next_fire_at()));
+                assert_eq!(
+                    receipt.status,
+                    if accepted {
+                        DispatchStatus::Accepted
+                    } else {
+                        DispatchStatus::Pending
+                    }
+                );
+            }
+            reloaded.quarantine_ambiguous_tasks().await;
+            reloaded.fire_next_task().await;
+            assert!(events.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn inherited_delete_requires_durable_snapshot_before_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("missing");
+        let path = parent.join("state.json");
+        let task = ScheduledTask::new(300, "old".into(), true, true);
+        let id = task.id.clone();
+        let (mut first, mut original) = make_boundary_actor(vec![task], 0);
+        first.resources_persistence =
+            Arc::new(crate::persistence::ResourcesPersistence::new(path.clone()));
+        let (reply, result) = tokio::sync::oneshot::channel();
+        first
+            .handle_command(SchedulerCommand::Delete {
+                id: id.clone(),
+                reply,
+            })
+            .await;
+        assert!(matches!(
+            result.await.unwrap(),
+            Err(SchedulerError::Persistence(_))
+        ));
+        assert!(original.try_recv().is_err());
+
+        let (mut restored, mut notices) = make_boundary_actor(vec![], 0);
+        restored.resources_persistence =
+            Arc::new(crate::persistence::ResourcesPersistence::new(path));
+        {
+            let mut res = restored.resources.lock().await;
+            assert!(restored.resources_persistence.load(&mut res));
+        }
+        let (saved_id, version) = restored.next_delete("").await.unwrap();
+        assert_eq!(saved_id, id);
+        assert!(matches!(
+            restored.retry_delete(saved_id, version).await,
+            Err(SchedulerError::Persistence(_))
+        ));
+        assert!(notices.try_recv().is_err());
+        assert_eq!(restored.next_delete("").await, Some((id.clone(), version)));
+
+        std::fs::create_dir(parent).unwrap();
+        assert!(restored.retry_delete(id.clone(), version).await.unwrap());
+        let removed = notification!(next_event(&mut notices).await, ScheduledTaskRemoved);
+        assert_eq!(removed.task_id, id);
+        assert_eq!(removed.generation, version.generation());
+        assert_eq!(removed.revision, version.revision());
+        assert!(restored.next_delete("").await.is_none());
+        assert!(notices.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn unacknowledged_delete_survives_reload_without_blocking_other_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let task = ScheduledTask::new(300, "old".into(), true, true);
+        let id = task.id.clone();
+        let (mut actor, _) = make_boundary_actor(vec![task], 0);
+        actor.resources_persistence =
+            Arc::new(crate::persistence::ResourcesPersistence::new(path.clone()));
+        let (handle, mut rx) = ToolNotificationHandle::acknowledged_channel();
+        actor.notification_handle = handle;
+        let (reply, result) = tokio::sync::oneshot::channel();
+        let ((), removed) = tokio::join!(
+            actor.handle_command(SchedulerCommand::Delete {
+                id: id.clone(),
+                reply
+            }),
+            async {
+                let delivery = next_acknowledged(&mut rx).await;
+                delivery
+                    .acknowledgement
+                    .unwrap()
+                    .send(Err("unavailable".into()))
+                    .unwrap();
+                notification!(delivery.notification, ScheduledTaskRemoved)
+            }
+        );
+        assert!(matches!(
+            result.await.unwrap(),
+            Err(SchedulerError::Notification(_))
+        ));
+        assert!(actor.pending_removal.is_none());
+        let (reply, result) = tokio::sync::oneshot::channel();
+        actor
+            .handle_command(SchedulerCommand::Create {
+                task: ScheduledTask::new(300, "new".into(), true, true),
+                reply,
+            })
+            .await;
+        assert!(result.await.unwrap().is_ok());
+        let created = notification!(
+            next_acknowledged(&mut rx).await.notification,
+            ScheduledTaskCreated
+        );
+        assert_eq!(created.revision, removed.revision + 1);
+        actor.persist_resources().await.unwrap();
+        let (mut restored, mut notices) = make_boundary_actor(vec![], 0);
+        restored.resources_persistence =
+            Arc::new(crate::persistence::ResourcesPersistence::new(path));
+        {
+            let mut res = restored.resources.lock().await;
+            assert!(restored.resources_persistence.load(&mut res));
+        }
+        let (saved_id, saved_version) = restored.next_delete("").await.unwrap();
+        assert_eq!(saved_id, id);
+        assert!(
+            restored
+                .retry_delete(saved_id, saved_version)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            notification!(next_event(&mut notices).await, ScheduledTaskRemoved),
+            removed
+        );
+        assert!(restored.next_delete("").await.is_none());
+        let mut check = Resources::new();
+        check.register_state::<SchedulerState>();
+        assert!(restored.resources_persistence.load(&mut check));
+        let state = check.get::<State<SchedulerState>>().unwrap();
+        assert!(state.pending_deletes.is_empty());
+        assert_eq!(state.tasks[0].id, created.task_id);
+    }
+
+    #[tokio::test]
+    async fn cadence_is_committed_before_delivery_and_cannot_refire_on_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("state.json");
+        let task = ScheduledTask::with_fire_immediately(300, "run".into(), true, false, true);
+        let (mut actor, mut events) = make_boundary_actor(vec![task], 0);
+        actor.resources_persistence = Arc::new(crate::persistence::ResourcesPersistence::new(file));
+        actor.fire_next_task().await;
+        assert!(events.try_recv().is_ok());
+        let mut restored = Resources::new();
+        restored.register_state::<SchedulerState>();
+        assert!(actor.resources_persistence.load(&mut restored));
+        let tasks = restored
+            .get::<State<SchedulerState>>()
+            .unwrap()
+            .tasks
+            .clone();
+        assert!(tasks[0].last_fired_at.is_some());
+        let (mut reloaded, mut events) = make_boundary_actor(tasks, 0);
+        reloaded.fire_next_task().await;
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn retries_only_unsent_dispatch_after_storage_recovers() {
+        for task in [
+            ScheduledTask::with_fire_immediately(300, "run".into(), true, false, true),
+            due_one_shot("legacy"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("missing");
+            let (mut actor, mut events) = make_boundary_actor(vec![task.clone()], 0);
+            actor.resources_persistence = Arc::new(crate::persistence::ResourcesPersistence::new(
+                dir.join("state.json"),
+            ));
+            actor.fire_next_task().await;
+            assert!(events.try_recv().is_err());
+            assert!(actor.compute_next_fire_delay().await > Duration::ZERO);
+            {
+                let mut res = actor.resources.lock().await;
+                let state = res.get_or_default::<State<SchedulerState>>();
+                assert_eq!(state.tasks[0].last_fired_at, task.last_fired_at);
+                assert_eq!(state.tasks[0].next_fire_at(), task.next_fire_at());
+                assert!(state.dispatch_receipts.is_empty());
+                assert!(state.retry_after.remove(&task.id).is_some());
+            }
+            std::fs::create_dir(&dir).unwrap();
+            actor.fire_next_task().await;
+            assert!(events.try_recv().is_ok());
+            while events.try_recv().is_ok() {}
+            actor.fire_next_task().await;
+            assert!(events.try_recv().is_err());
+            let mut restored = Resources::new();
+            restored.register_state::<SchedulerState>();
+            assert!(actor.resources_persistence.load(&mut restored));
+            let state = restored.get::<State<SchedulerState>>().unwrap();
+            assert_eq!(state.tasks.len(), usize::from(task.recurring));
+            assert_eq!(state.dispatch_receipts.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn repairing_an_invalid_interval_resumes_only_the_unique_task() {
+        let mut task = due_one_shot("repair");
+        task.interval_secs = 0;
+        let duplicate = due_one_shot("duplicate");
+        let (mut actor, mut events) =
+            make_boundary_actor(vec![task, duplicate.clone(), duplicate], 0);
+        actor.quarantine_ambiguous_tasks().await;
+        assert!(actor.blocked_expiries.contains("repair"));
+        let (reply, response) = tokio::sync::oneshot::channel();
+        actor
+            .handle_command(SchedulerCommand::Update {
+                id: "repair".into(),
+                prompt: None,
+                interval_secs: Some(1),
+                reply,
+            })
+            .await;
+        response.await.unwrap().unwrap();
+        assert!(!actor.blocked_expiries.contains("repair"));
+        assert!(actor.blocked_expiries.contains("duplicate"));
+        {
+            let mut res = actor.resources.lock().await;
+            res.get_or_default::<State<SchedulerState>>().tasks[0].last_fired_at = None;
+        }
+        while events.try_recv().is_ok() {}
+        actor.fire_next_task().await;
+        assert!(events.try_recv().is_ok());
+        assert_eq!(
+            actor
+                .resources
+                .lock()
+                .await
+                .get::<State<SchedulerState>>()
+                .unwrap()
+                .tasks
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn scheduler_quarantines_duplicate_and_invalid_legacy_tasks() {
+        let a = due_one_shot("duplicate");
+        let mut invalid = due_one_shot("invalid");
+        invalid.interval_secs = u64::MAX;
+        let (mut actor, mut events) = make_boundary_actor(vec![a.clone(), a.clone(), invalid], 0);
+        actor.quarantine_ambiguous_tasks().await;
+        actor.fire_next_task().await;
+        assert!(events.try_recv().is_err());
+        let (reply, response) = tokio::sync::oneshot::channel();
+        actor
+            .handle_command(SchedulerCommand::Create { task: a, reply })
+            .await;
+        assert_ne!(response.await.unwrap().unwrap().id, "duplicate");
+        let ids: HashSet<_> = (0..50).map(|_| ScheduledTask::new_id()).collect();
+        assert_eq!(ids.len(), 50);
     }
 
     #[tokio::test]
@@ -2476,6 +3099,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pending_delete_retries_without_another_delete_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("missing");
+        let persistence = Arc::new(crate::persistence::ResourcesPersistence::new(
+            dir.join("state.json"),
+        ));
+        let task = ScheduledTask::new(300, "retry".into(), true, true);
+        let id = task.id.clone();
+        let (handle, cancel, mut notifications, _) = make_durable_actor(vec![task], persistence);
+        let _ = next_acknowledged(&mut notifications).await;
+        assert!(delete(&handle, &id).await.is_err());
+        std::fs::create_dir(dir).unwrap();
+        let delivery = tokio::time::timeout(Duration::from_secs(4), notifications.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            notification!(delivery.notification, ScheduledTaskRemoved).task_id,
+            id
+        );
+        delivery.acknowledgement.unwrap().send(Ok(())).unwrap();
+        let (reply, response) = tokio::sync::oneshot::channel();
+        handle
+            .0
+            .send(SchedulerCommand::Create {
+                task: ScheduledTask::new(300, "new".into(), true, false),
+                reply,
+            })
+            .unwrap();
+        assert!(response.await.unwrap().is_ok());
+        cancel.cancel();
+    }
+
+    #[tokio::test]
     async fn durable_delete_retries_persistence_and_reuses_version() {
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("missing");
@@ -2800,7 +3457,12 @@ mod tests {
         assert_eq!(actor.clock.snapshot().revision(), 0);
         assert!(notifications.try_recv().is_err());
 
-        actor.fire_next_task().await;
+        let ((), ()) = tokio::join!(actor.fire_next_task(), async {
+            for _ in 0..2 {
+                let (_, persisted) = next_event(&mut saves).await;
+                persisted.send(Ok(())).unwrap();
+            }
+        });
         assert_eq!(
             (
                 notification!(notifications.try_recv().unwrap(), ScheduledTaskFired).task_id,

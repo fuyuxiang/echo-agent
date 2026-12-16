@@ -2403,7 +2403,7 @@ async fn try_pull_from_remote(info: &Info, client: &crate::remote::BackendClient
 
     tracing::info!(session_id = %info.id, "Session not found locally, trying backend");
 
-    match crate::remote::pull_session_to_local(&info.id.0, client).await {
+    match crate::remote::pull::pull_for_workspace(&info.id.0, Some(&info.cwd), client).await {
         Ok(crate::remote::PullResult::Hydrated(pulled_info)) => {
             tracing::info!(
                 session_id = %info.id,

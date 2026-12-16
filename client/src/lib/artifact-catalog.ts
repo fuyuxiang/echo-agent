@@ -18,7 +18,7 @@ export const ARTIFACT_CATALOG_EVENT = "echoagent:artifact-catalog-changed";
 
 /** Keep output-producing tools and reject obvious read/search-only paths. */
 export function isTaskArtifact(artifact: SessionArtifact): boolean {
-  if (artifact.status !== "completed") return false;
+  if (artifact.pendingVerification || artifact.status !== "completed") return false;
   if (artifact.verifiedOutput) return true;
   const label = `${artifact.kind} ${artifact.title}`.toLowerCase();
   if (/\b(read|open|view|list|search|find|grep|glob|stat)\b/.test(label)) {
@@ -183,11 +183,12 @@ export interface DurableSessionExport {
 
 export async function loadObservedOutputs(sessionId: string): Promise<SessionArtifact[]> {
   if (!("__TAURI_INTERNALS__" in window)) return [];
-  const changes = await invoke<{ path: string; promptId: string; size: number; producedAt: number; removed: boolean }[]>(
+  const changes = await invoke<{ path: string; promptId: string; size: number; producedAt: number; removed: boolean; pendingVerification?: boolean }[]>(
     "session_output_changes", { sessionId });
-  return (changes ?? []).map(row => ({
+  return (changes ?? []).map(({ pendingVerification, ...row }): SessionArtifact => ({
     ...row, id: row.path, title: row.path.split(/[\\/]/).pop() ?? row.path,
-    kind: "observed_output", status: "completed", verifiedOutput: true,
+    kind: "observed_output", status: "completed",
+    ...(pendingVerification ? { pendingVerification: true } : { verifiedOutput: true }),
     toolCallId: "output:" + row.promptId,
   }));
 }

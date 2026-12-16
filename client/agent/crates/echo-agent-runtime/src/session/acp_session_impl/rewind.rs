@@ -461,11 +461,17 @@ impl SessionActor {
                 let replay_session_dir = session_dir.clone();
                 let replay_target = target_index;
                 let replay_result = tokio::task::spawn_blocking(move || {
-                    crate::session::helpers::replay::replay_to_prompt(
+                    crate::session::helpers::replay::replay_to_prompt_with_context(
                         &replay_updates,
                         &replay_session_dir,
                         replay_target,
                     )
+                    .and_then(|result| {
+                        if result.prompt_index_reached != replay_target {
+                            return Err(std::io::Error::other("incomplete prompt history"));
+                        }
+                        Ok(result)
+                    })
                 })
                 .await
                 .map_err(|e| anyhow::anyhow!("spawn_blocking panicked: {e}"))?;
@@ -558,6 +564,7 @@ impl SessionActor {
             }
             // Write the truncated conversation back via the actor
             // (handles both state update + persistence).
+            self.abort_and_clear_prefire().await;
             self.chat_state_handle.replace_conversation(conversation);
             // Use a snapshot to set the correct prompt_index and truncated prompt_texts.
             // The actor's TruncateToPromptIndex doesn't apply here because the

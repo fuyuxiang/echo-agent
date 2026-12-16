@@ -260,7 +260,9 @@ impl<'a> SkillListing<'a> {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            return Some(format!("{header}{listing}"));
+            if header.len() + listing.len() <= budget {
+                return Some(format!("{header}{listing}"));
+            }
         }
 
         // Tier 3: names-only, drop entries that exceed remaining budget.
@@ -340,13 +342,8 @@ impl<'a> SkillListing<'a> {
             out.push_str(&row);
             included += 1;
         }
-        let remaining = self.0.len() - included;
-        if overflow_indicator && remaining > 0 {
-            let dirs = collect_source_dirs(&self.0[included..]);
-            out.push_str(&format!(
-                "<!-- {remaining} more skills available in {} -->\n",
-                dirs.join(", ")
-            ));
+        if overflow_indicator {
+            append_overflow(&mut out, &self.0[included..], budget, true);
         }
         out
     }
@@ -389,16 +386,56 @@ impl<'a> SkillListing<'a> {
             listing.push_str(&line);
             included += 1;
         }
-        let remaining = self.0.len() - included;
-        if remaining > 0 {
-            let dirs = collect_source_dirs(&self.0[included..]);
-            listing.push_str(&format!(
-                "\n... and {remaining} more skills in {}",
-                dirs.join(", ")
-            ));
+        if included < self.0.len() {
+            // Keep all names when possible. Otherwise make room for a count
+            // and, if it fits, the first source directory.
+            while included > 0 && listing.len() + 48 > budget {
+                listing.truncate(listing.rfind('\n').unwrap_or(0));
+                included -= 1;
+            }
+            append_overflow(&mut listing, &self.0[included..], budget, false);
         }
         listing
     }
+}
+
+fn append_overflow(out: &mut String, omitted: &[SkillEntry<'_>], budget: usize, xml: bool) {
+    let remaining = omitted.len();
+    if remaining == 0 {
+        return;
+    }
+    let (label, suffix) = if xml {
+        (format!("<!-- {remaining} more skills available"), " -->\n")
+    } else {
+        (
+            format!(
+                "{}... and {remaining} more skills",
+                if out.is_empty() { "" } else { "\n" }
+            ),
+            "",
+        )
+    };
+    if out.len() + label.len() + suffix.len() > budget {
+        return;
+    }
+    out.push_str(&label);
+    let mut sep = " in ";
+    for dir in collect_source_dirs(omitted) {
+        let escaped;
+        let dir = if xml {
+            escaped = xml_text_escape(dir).replace("--", "- -");
+            &escaped
+        } else {
+            dir
+        };
+        if out.len() + sep.len() + dir.len() + suffix.len() > budget {
+            continue;
+        }
+        out.push_str(sep);
+        out.push_str(dir);
+        sep = ", ";
+    }
+    out.push_str(suffix);
 }
 
 /// Extract the skill source directory from a SKILL.md display path.
@@ -1299,6 +1336,31 @@ mod tests {
     // ── Tier 3: names-only ───────────────────────────────────────
 
     #[test]
+    fn overflow_directories_never_exceed_byte_budget() {
+        let skills = (0..200)
+            .map(|i| {
+                let mut entry = skill(&format!("skill-{i}"), "中文 & <description>");
+                entry.path = format!("/资料-{i}/{}&/skills/name/SKILL.md", "长".repeat(40));
+                entry
+            })
+            .collect::<Vec<_>>();
+        for budget in [0, 1, 64, 120, 400, 2048] {
+            assert!(announce(&skills, budget).unwrap_or_default().len() <= budget);
+            let xml = format_announcement_xml(
+                &skills,
+                &mut HashSet::new(),
+                None,
+                None,
+                XmlRenderMode::Budgeted {
+                    budget_chars: Some(budget),
+                    overflow_indicator: true,
+                },
+            );
+            assert!(xml.unwrap_or_default().len() <= budget);
+        }
+    }
+
+    #[test]
     fn tier3_names_only_under_extreme_budget() {
         let skills: Vec<SkillInfo> = (0..50)
             .map(|i| skill(&format!("skill-{i}"), &"Y".repeat(300)))
@@ -1307,7 +1369,7 @@ mod tests {
         // No descriptions or paths -- names only.
         assert!(!text.contains(": Y"));
         assert!(!text.contains("Absolute path:"));
-        assert!(text.len() <= 500); // 400 + slack for overflow line
+        assert!(text.len() <= 400);
     }
 
     #[test]

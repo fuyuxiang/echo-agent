@@ -501,7 +501,11 @@ impl MvpAgent {
                 )
             } else {
                 let (initial_client_mcp_servers, mcp_servers) = self
-                    .resolve_mcp_servers(arguments.mcp_servers, cwd.as_path())
+                    .resolve_mcp_servers(
+                        arguments.mcp_servers,
+                        cwd.as_path(),
+                        arguments.meta.as_ref(),
+                    )
                     .await;
                 SessionSpawnOptions {
                     session_info: session_info.clone(),
@@ -707,7 +711,7 @@ impl MvpAgent {
         op: AttachOperation,
     ) -> Result<acp::LoadSessionResponse, acp::Error> {
         let attach_started_at = std::time::Instant::now();
-        let _load_guard = self.begin_session_load(&arguments.session_id);
+        let load_guard = self.begin_session_load(&arguments.session_id);
         reject_chat_kind_without_feature(arguments.meta.as_ref())?;
         self.sweep_dead_sessions();
         if !self.is_resident(&arguments.session_id) {
@@ -758,10 +762,8 @@ impl MvpAgent {
                 session_id = %session_id.0,
                 "Reconnect detected: flushing persistence buffer before replay"
             );
-            if !no_replay && let Some(handle) = self.resident_handle(&session_id) {
-                handle
-                    .gateway_enabled
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
+            if !no_replay {
+                self.session_registry.set_replay_paused(&load_guard, true);
             }
             let mut flush_timer = crate::instrumentation_timer!("session.reconnect_flush");
             flush_timer.with_field("session_id", session_id.0.as_ref());
@@ -884,7 +886,7 @@ impl MvpAgent {
         };
         let (initial_total_tokens, unfinished_subagents, desktop_cursor_rejected) = self
             .replay_transcript_gate(
-                &session_id,
+                &load_guard,
                 &cwd,
                 &updates_file_path,
                 ReplayRouting {
@@ -915,7 +917,7 @@ impl MvpAgent {
             .or_else(|| summary.prompt_display_cwd.clone());
         let mcp_lifecycle = self.mcp_session_lifecycle.read().await;
         let (initial_client_mcp_servers, mcp_servers) = self
-            .resolve_mcp_servers(client_mcp_servers, cwd.as_path())
+            .resolve_mcp_servers(client_mcp_servers, cwd.as_path(), request_meta.as_ref())
             .await;
         let restored_from_disk = if !self.is_resident(&session_id) {
             tracing::info!(
@@ -1164,13 +1166,13 @@ impl MvpAgent {
     /// Stale-task reconciliation runs even under `no_replay`: it corrects state.
     async fn replay_transcript_gate(
         &self,
-        session_id: &acp::SessionId,
+        load_guard: &SessionLoadGuard<'_>,
         cwd: &AbsPathBuf,
         updates_file_path: &Option<PathBuf>,
         routing: ReplayRouting<'_>,
         no_replay: bool,
     ) -> Result<(u64, Vec<(String, String)>, bool), acp::Error> {
-        let session_id = session_id.clone();
+        let session_id = load_guard.session_id.clone();
         let cwd = cwd.clone();
         let updates_file_path = updates_file_path.clone();
         let persist_data = routing.persist_data.cloned();
@@ -1234,11 +1236,7 @@ impl MvpAgent {
                 desktop_cursor_rejected,
             )
         };
-        if let Some(handle) = self.resident_handle(&session_id) {
-            handle
-                .gateway_enabled
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        self.session_registry.set_replay_paused(load_guard, false);
         for rx in delta_completions {
             let _ = rx.await;
         }

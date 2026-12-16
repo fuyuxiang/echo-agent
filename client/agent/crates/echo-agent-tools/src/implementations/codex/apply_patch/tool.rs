@@ -322,7 +322,7 @@ impl echo_agent_tool_runtime::Tool for ApplyPatchTool {
             cwd = crate::types::tool_metadata::resolve_cwd(&ctx, &resources).await?;
             let res = resources.lock().await;
             fs = res.require::<FileSystem>()?.0.clone();
-            notification_handle = res.require::<NotificationHandle>()?.0.clone();
+            notification_handle = res.require::<NotificationHandle>()?.0.for_file_writes();
         }
         let tool_call_id = ctx.call_id.as_str().to_owned();
 

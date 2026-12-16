@@ -768,7 +768,11 @@ export function ChatView({
     return listSessionDeliverables(artifacts, new Set(outputs.filter(item => item.kind === 'document_export').map(item => artifactFileKey(item.path, cwd))), cwd).sort((a,b) => (b.producedAt ?? 0) - (a.producedAt ?? 0));
   }, [artifacts, cwd, exportArtifacts, sessionId]);
 
-  const deliveryCards = useMemo(() => groupDeliveries(deliverables, messages, cwd), [deliverables, messages, cwd]);
+  const deliveryCards = useMemo(() => {
+    const review = exportArtifacts?.sessionId === sessionId
+      ? exportArtifacts.items.filter(item => item.pendingVerification) : [];
+    return groupDeliveries([...deliverables, ...review], messages, cwd);
+  }, [deliverables, exportArtifacts, sessionId, messages, cwd]);
   const artifactCatalogRef = useRef(artifacts);
   artifactCatalogRef.current = artifacts;
   // Keep existing Markdown renders stable while a reply streams without changing its outputs.

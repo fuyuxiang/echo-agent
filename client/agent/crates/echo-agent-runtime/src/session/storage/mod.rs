@@ -134,383 +134,128 @@ fn temp_sibling(path: &Path) -> PathBuf {
 /// Rebuild the derived `chat_history.jsonl` cache from `updates.jsonl`, the durable
 /// source of truth, so a session restores from its update stream alone.
 pub(crate) mod chat_rebuild {
-    use std::collections::{HashMap, HashSet};
+    use echo_agent_tools::types::output::ToolOutput;
+    use serde::Deserialize;
     use std::io;
     use std::path::Path;
 
-    use agent_client_protocol as acp;
-    use echo_agent_tools::types::output::ToolOutput;
-    use serde::Deserialize;
-
-    use super::{CHAT_HISTORY_FILE, SessionUpdate, UPDATES_FILE, UpdatesIterator};
-    use crate::sampling::{AssistantItem, ContentPart, ConversationItem, ToolCall};
-
-    /// Rebuild `chat_history.jsonl` from `updates.jsonl` alone. Builds a temp file and
-    /// renames it over the target, so a failed rebuild leaves the existing cache intact
-    /// rather than a truncated partial that load would trust.
     pub(crate) fn rebuild_chat_history(dir: &Path) -> io::Result<usize> {
-        use std::io::{Seek, Write};
-
-        let updates_path = dir.join(UPDATES_FILE);
-        let Some(iter) = UpdatesIterator::open(&updates_path)? else {
+        if !dir.join(super::UPDATES_FILE).try_exists()? {
             return Ok(0);
-        };
-
-        let chat_path = dir.join(CHAT_HISTORY_FILE);
-        let tmp_path = dir.join(format!("{CHAT_HISTORY_FILE}.{}.tmp", uuid::Uuid::now_v7()));
-        let file = std::fs::File::create(&tmp_path)?;
-        let mut writer = std::io::BufWriter::new(file);
-        let mut reducer = ChatReducer::new();
-
-        for result in iter {
-            let update = match result {
-                Ok(u) => u,
-                Err(_) => continue,
-            };
-
-            for item in reducer.process(&update) {
-                if let Ok(line) = serde_json::to_string(&item) {
-                    let _ = writer.write_all(line.as_bytes());
-                    let _ = writer.write_all(b"\n");
-                }
-            }
-
-            // CompactionCheckpoint: truncate file and reset
-            if reducer.should_truncate() {
-                reducer.clear_truncate_flag();
-                let _ = writer.seek(std::io::SeekFrom::Start(0));
-                let _ = writer.get_mut().set_len(0);
-            }
         }
-
-        for item in reducer.flush() {
-            if let Ok(line) = serde_json::to_string(&item) {
-                let _ = writer.write_all(line.as_bytes());
-                let _ = writer.write_all(b"\n");
-            }
-        }
-
-        if let Err(e) = writer.flush() {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(e);
-        }
-        drop(writer);
-        if let Err(e) = std::fs::rename(&tmp_path, &chat_path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(e);
-        }
-        Ok(reducer.count())
+        let items = crate::session::helpers::replay::replay_for_cache(dir)?;
+        super::write_jsonl_atomic(&dir.join(super::CHAT_HISTORY_FILE), &items)?;
+        Ok(items.len())
     }
 
-    /// Reduces ACP session updates into conversation items.
-    ///
-    /// Turn boundaries: User→Agent flushes user, Agent→User flushes agent,
-    /// tool completion flushes agent before emitting result.
-    struct ChatReducer {
-        user_parts: Vec<ContentPart>,
-        agent_text: String,
-        agent_tool_calls: Vec<ToolCall>,
-
-        in_user_turn: bool,
-        has_agent_content: bool,
-        needs_truncate: bool,
-
-        tool_args: HashMap<String, String>,
-        emitted_tool_results: HashSet<String>,
-        item_count: usize,
-    }
-
-    impl ChatReducer {
-        fn new() -> Self {
-            Self {
-                user_parts: Vec::new(),
-                agent_text: String::new(),
-                agent_tool_calls: Vec::new(),
-                in_user_turn: false,
-                has_agent_content: false,
-                needs_truncate: false,
-                tool_args: HashMap::new(),
-                emitted_tool_results: HashSet::new(),
-                item_count: 0,
+    /// Older continuations serialized raw ACP receipts as tool results.
+    /// Only re-project exact (call ID, raw payload) matches on this branch;
+    /// user-authored text and unrelated JSON must not be rewritten.
+    pub(crate) fn project_cached_receipts(
+        dir: &Path,
+        items: &mut [crate::sampling::ConversationItem],
+    ) -> io::Result<()> {
+        use crate::sampling::ConversationItem;
+        use agent_client_protocol::SessionUpdate::{ToolCall, ToolCallUpdate};
+        let mut candidates = std::collections::HashMap::<String, Vec<usize>>::new();
+        for (i, item) in items.iter().enumerate() {
+            if let ConversationItem::ToolResult(result) = item
+                && (result.content.contains("ui_result")
+                    || result.content.contains("ui_organization_account_id"))
+            {
+                candidates
+                    .entry(result.tool_call_id.clone())
+                    .or_default()
+                    .push(i);
             }
         }
-
-        fn process(&mut self, update: &SessionUpdate) -> Vec<ConversationItem> {
-            match update {
-                SessionUpdate::Acp(n) => self.handle_acp(&n.update),
-                SessionUpdate::EchoAgent(n) => self.handle_echo_agent(&n.update),
-            }
+        if candidates.is_empty() {
+            return Ok(());
         }
-
-        fn handle_acp(&mut self, update: &acp::SessionUpdate) -> Vec<ConversationItem> {
-            match update {
-                acp::SessionUpdate::UserMessageChunk(chunk) => self.on_user_chunk(chunk),
-                acp::SessionUpdate::AgentMessageChunk(chunk) => self.on_agent_chunk(chunk),
-                acp::SessionUpdate::ToolCall(tc) => self.on_tool_call(tc),
-                acp::SessionUpdate::ToolCallUpdate(tc) => self.on_tool_call_update(tc),
-                _ => Vec::new(), // AgentThoughtChunk, Retry, Plan not needed
-            }
-        }
-
-        fn handle_echo_agent(
-            &mut self,
-            update: &crate::extensions::notification::SessionUpdate,
-        ) -> Vec<ConversationItem> {
-            use crate::extensions::notification::SessionUpdate as EchoAgentUpdate;
-
-            match update {
-                EchoAgentUpdate::CompactionCheckpoint(_) => {
-                    self.reset();
-                    self.needs_truncate = true;
-                    Vec::new()
-                }
-                _ => Vec::new(), // DiffReview, MemoryFlush, etc. not needed
-            }
-        }
-
-        fn on_user_chunk(&mut self, chunk: &acp::ContentChunk) -> Vec<ConversationItem> {
-            if super::is_host_turn_chunk(chunk) {
-                return self.flush_host_turn_boundary();
-            }
-            let mut out = Vec::new();
-
-            if !self.in_user_turn {
-                out.extend(self.flush_agent());
-                self.in_user_turn = true;
-            }
-
-            match &chunk.content {
-                acp::ContentBlock::Text(t) => {
-                    self.user_parts.push(ContentPart::Text {
-                        text: std::sync::Arc::<str>::from(t.text.clone()),
-                    });
-                }
-                acp::ContentBlock::Image(img) => {
-                    if let Some(uri) = &img.uri {
-                        self.user_parts.push(ContentPart::Image {
-                            url: std::sync::Arc::<str>::from(uri.clone()),
-                        });
+        super::jsonl::for_each_live_line(&dir.join(super::UPDATES_FILE), |line| {
+            if (line.contains("ui_result") || line.contains("ui_organization_account_id"))
+                && let Ok(super::SessionUpdate::Acp(n)) =
+                    super::SessionUpdateEnvelope::from_str(line)
+            {
+                let (id, raw) = match n.update {
+                    ToolCall(t) => (t.tool_call_id, t.raw_output),
+                    ToolCallUpdate(t) => (t.tool_call_id, t.fields.raw_output),
+                    _ => return Ok(()),
+                };
+                if let Some(raw) = raw
+                    && raw.get("type").and_then(serde_json::Value::as_str) == Some("MCP")
+                    && let Some(indexes) = candidates.get::<str>(id.0.as_ref())
+                {
+                    for &i in indexes {
+                        if let ConversationItem::ToolResult(result) = &mut items[i]
+                            && serde_json::from_str::<serde_json::Value>(&result.content)
+                                .ok()
+                                .as_ref()
+                                == Some(&raw)
+                        {
+                            result.content = model_tool_result(&raw).into();
+                        }
                     }
                 }
-                _ => {} // Audio, Resource, etc. not needed for chat replay
             }
-
-            out
-        }
-
-        fn on_agent_chunk(&mut self, chunk: &acp::ContentChunk) -> Vec<ConversationItem> {
-            if super::is_host_turn_chunk(chunk) {
-                return self.flush_host_turn_boundary();
-            }
-            let mut out = Vec::new();
-
-            if self.in_user_turn {
-                out.extend(self.flush_user());
-                self.in_user_turn = false;
-            }
-
-            if let acp::ContentBlock::Text(t) = &chunk.content {
-                self.agent_text.push_str(&t.text);
-                self.has_agent_content = true;
-            }
-
-            out
-        }
-
-        fn flush_host_turn_boundary(&mut self) -> Vec<ConversationItem> {
-            let mut out = Vec::new();
-            if self.in_user_turn {
-                out.extend(self.flush_user());
-                self.in_user_turn = false;
-            }
-            out.extend(self.flush_agent());
-            out
-        }
-
-        fn on_tool_call(&mut self, tc: &acp::ToolCall) -> Vec<ConversationItem> {
-            let id = tc.tool_call_id.0.to_string();
-            let args = tc
-                .raw_input
-                .as_ref()
-                .map(|v| v.to_string())
-                .unwrap_or_default();
-
-            self.tool_args.insert(id.clone(), args.clone());
-            self.agent_tool_calls.push(ToolCall {
-                id: std::sync::Arc::<str>::from(id),
-                name: tc.title.clone(),
-                arguments: std::sync::Arc::<str>::from(args),
-            });
-
-            Vec::new()
-        }
-
-        fn on_tool_call_update(&mut self, tc: &acp::ToolCallUpdate) -> Vec<ConversationItem> {
-            let id = tc.tool_call_id.0.to_string();
-            self.maybe_backfill_args(&id, &tc.fields);
-
-            if Self::is_completed(&tc.fields) && self.emitted_tool_results.insert(id.clone()) {
-                return self.emit_tool_result(&id, &tc.fields);
-            }
-            Vec::new()
-        }
-
-        /// Backfill tool arguments from ToolCallUpdate if ToolCall didn't have them.
-        fn maybe_backfill_args(&mut self, id: &str, fields: &acp::ToolCallUpdateFields) {
-            let Some(raw) = &fields.raw_input else { return };
-            let needs_backfill = self.tool_args.get(id).is_none_or(String::is_empty);
-            if !needs_backfill {
-                return;
-            }
-
-            let args = raw.to_string();
-            self.tool_args.insert(id.to_string(), args.clone());
-
-            if let Some(call) = self
-                .agent_tool_calls
-                .iter_mut()
-                .find(|c| c.id.as_ref() == id)
-            {
-                call.arguments = std::sync::Arc::<str>::from(args);
-            }
-        }
-
-        fn is_completed(fields: &acp::ToolCallUpdateFields) -> bool {
-            matches!(
-                fields.status,
-                Some(acp::ToolCallStatus::Completed | acp::ToolCallStatus::Failed)
-            )
-        }
-
-        fn emit_tool_result(
-            &mut self,
-            id: &str,
-            fields: &acp::ToolCallUpdateFields,
-        ) -> Vec<ConversationItem> {
-            let mut out = Vec::new();
-            out.extend(self.flush_agent());
-
-            let content = extract_tool_result_text(fields);
-            let item = ConversationItem::tool_result(id.to_string(), content);
-            self.item_count += 1;
-            out.push(item);
-            out
-        }
-
-        fn flush_user(&mut self) -> Option<ConversationItem> {
-            if self.user_parts.is_empty() {
-                return None;
-            }
-            let item = ConversationItem::user_with_parts(std::mem::take(&mut self.user_parts));
-            self.item_count += 1;
-            Some(item)
-        }
-
-        fn flush_agent(&mut self) -> Option<ConversationItem> {
-            if !self.has_agent_content && self.agent_tool_calls.is_empty() {
-                return None;
-            }
-            let item = ConversationItem::Assistant(AssistantItem {
-                content: std::sync::Arc::<str>::from(std::mem::take(&mut self.agent_text)),
-                tool_calls: std::mem::take(&mut self.agent_tool_calls),
-                model_id: None,
-                model_fingerprint: None,
-                reasoning_effort: None,
-            });
-            self.has_agent_content = false;
-            self.item_count += 1;
-            Some(item)
-        }
-
-        fn flush(&mut self) -> Vec<ConversationItem> {
-            let mut out = Vec::new();
-            out.extend(self.flush_user());
-            out.extend(self.flush_agent());
-            out
-        }
-
-        fn reset(&mut self) {
-            self.user_parts.clear();
-            self.agent_text.clear();
-            self.agent_tool_calls.clear();
-            self.tool_args.clear();
-            self.emitted_tool_results.clear();
-            self.in_user_turn = false;
-            self.has_agent_content = false;
-            self.item_count = 0;
-        }
-
-        fn should_truncate(&self) -> bool {
-            self.needs_truncate
-        }
-
-        fn clear_truncate_flag(&mut self) {
-            self.needs_truncate = false;
-        }
-
-        fn count(&self) -> usize {
-            self.item_count
-        }
+            Ok(())
+        })?;
+        Ok(())
     }
 
-    /// Extract model-facing text from a completed ToolCallUpdate.
-    fn extract_tool_result_text(fields: &acp::ToolCallUpdateFields) -> String {
-        if let Some(content) = &fields.content {
-            let text: String = content
-                .iter()
-                .filter_map(|c| match c {
-                    acp::ToolCallContent::Content(acp::Content {
-                        content: acp::ContentBlock::Text(t),
-                        ..
-                    }) => Some(t.text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("");
-            if !text.is_empty() {
-                return text;
+    /// Keep presentation-only MCP receipts on the event stream. Parse the
+    /// remaining model payload with the same formatter used by live tools.
+    pub(crate) fn model_tool_result(raw: &serde_json::Value) -> String {
+        if raw.get("type").and_then(serde_json::Value::as_str) == Some("MCP")
+            && (raw.get("ui_result").is_some() || raw.get("ui_organization_account_id").is_some())
+        {
+            let mut output = raw.clone();
+            if let Some(fields) = output.as_object_mut() {
+                fields.remove("ui_result");
+                fields.remove("ui_organization_account_id");
             }
+            return ToolOutput::deserialize(&output)
+                .map(|output| output.to_prompt_format())
+                .unwrap_or_else(|_| "[MCP result unavailable]".to_owned());
         }
-        if let Some(raw) = &fields.raw_output {
-            if raw.get("type").and_then(serde_json::Value::as_str) == Some("MCP")
-                && (raw.get("ui_result").is_some()
-                    || raw.get("ui_organization_account_id").is_some())
-            {
-                // History can be rebuilt from the UI event stream. Keep its
-                // presentation receipt out of recovered model context as well.
-                let mut model_output = raw.clone();
-                if let Some(fields) = model_output.as_object_mut() {
-                    fields.remove("ui_result");
-                    fields.remove("ui_organization_account_id");
-                }
-                return ToolOutput::deserialize(&model_output)
-                    .map(|output| output.to_prompt_format())
-                    .unwrap_or_else(|_| model_output.to_string());
-            }
-            return raw.to_string();
-        }
-        String::new()
+        raw.to_string()
     }
+}
+
+fn open_updates_file(path: &Path) -> io::Result<Option<std::fs::File>> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected regular updates file",
+        ));
+    }
+    Ok(Some(file))
 }
 
 /// Iterator that streams session updates from a JSONL file without loading all into memory.
 /// Each call to `next()` reads and parses one line.
 pub struct UpdatesIterator {
     reader: BufReader<std::fs::File>,
-    line_buffer: String,
+    line_buffer: Vec<u8>,
+    failed: bool,
 }
 
 impl UpdatesIterator {
     /// Create a new iterator over updates in the given file.
     /// Returns None if the file doesn't exist.
     pub fn open(path: &Path) -> io::Result<Option<Self>> {
-        if !path.exists() {
+        let Some(file) = open_updates_file(path)? else {
             return Ok(None);
-        }
-        let file = std::fs::File::open(path)?;
+        };
         Ok(Some(Self {
             reader: BufReader::new(file),
-            line_buffer: String::new(),
+            line_buffer: Vec::new(),
+            failed: false,
         }))
     }
 
@@ -527,21 +272,31 @@ impl Iterator for UpdatesIterator {
     type Item = io::Result<SessionUpdate>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.line_buffer.clear();
-        match self.reader.read_line(&mut self.line_buffer) {
-            Ok(0) => None, // EOF
-            Ok(_) => {
-                let line = self.line_buffer.trim();
-                if line.is_empty() {
-                    return self.next();
+        while !self.failed {
+            self.line_buffer.clear();
+            match self.reader.read_until(b'\n', &mut self.line_buffer) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let line = self.line_buffer.trim_ascii();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    return Some(
+                        std::str::from_utf8(line)
+                            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+                            .and_then(|line| {
+                                SessionUpdateEnvelope::from_str(line)
+                                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+                            }),
+                    );
                 }
-                match SessionUpdateEnvelope::from_str(line) {
-                    Ok(update) => Some(Ok(update)),
-                    Err(e) => Some(Err(io::Error::new(io::ErrorKind::InvalidData, e))),
+                Err(e) => {
+                    self.failed = true;
+                    return Some(Err(e));
                 }
             }
-            Err(e) => Some(Err(e)),
         }
+        None
     }
 }
 
@@ -1405,7 +1160,9 @@ pub use replay::{
     load_updates_for_replay, prepare_replay_lines, public_task_reply, replay_would_emit, stream_replay_updates_at,
     stream_replay_updates_at_hinted,
 };
-pub(crate) use replay::{ReplayToolCollapser, filter_delta_replay_lines};
+pub(crate) use replay::{
+    ReplayToolCollapser, filter_delta_replay_lines, line_total_tokens, read_replay_segment,
+};
 
 /// Extracts `method` and raw `params` from an updates.jsonl envelope
 /// without parsing the notification payload.
@@ -1677,7 +1434,8 @@ impl PromptExtractEvent {
 /// in-progress user-message accumulation).
 pub struct PromptExtractIterator {
     reader: std::io::BufReader<std::fs::File>,
-    line_buffer: String,
+    line_buffer: Vec<u8>,
+    failed: bool,
 }
 
 impl PromptExtractIterator {
@@ -1685,13 +1443,13 @@ impl PromptExtractIterator {
     ///
     /// Returns `None` if the file does not exist.
     pub fn open(path: &std::path::Path) -> std::io::Result<Option<Self>> {
-        if !path.exists() {
+        let Some(file) = open_updates_file(path)? else {
             return Ok(None);
-        }
-        let file = std::fs::File::open(path)?;
+        };
         Ok(Some(Self {
             reader: std::io::BufReader::new(file),
-            line_buffer: String::new(),
+            line_buffer: Vec::new(),
+            failed: false,
         }))
     }
 }
@@ -1700,21 +1458,27 @@ impl Iterator for PromptExtractIterator {
     type Item = PromptExtractEvent;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
+        while !self.failed {
             self.line_buffer.clear();
-            match std::io::BufRead::read_line(&mut self.reader, &mut self.line_buffer) {
-                Ok(0) => return None, // EOF
-                Err(_) => return Some(PromptExtractEvent::NotUserMessage),
+            match self.reader.read_until(b'\n', &mut self.line_buffer) {
+                Ok(0) => break,
+                Err(e) => {
+                    self.failed = true;
+                    tracing::warn!(error = %e, "ending prompt extraction after read failure");
+                    return Some(PromptExtractEvent::NotUserMessage);
+                }
                 Ok(_) => {}
             }
-
-            let line = self.line_buffer.trim();
-            if line.is_empty() {
-                continue;
+            let line = self.line_buffer.trim_ascii();
+            if !line.is_empty() {
+                return Some(
+                    std::str::from_utf8(line)
+                        .map(parse_prompt_extract_event)
+                        .unwrap_or(PromptExtractEvent::NotUserMessage),
+                );
             }
-
-            return Some(parse_prompt_extract_event(line));
         }
+        None
     }
 }
 
@@ -2156,6 +1920,32 @@ mod tests {
         format!(
             r#"{{"timestamp":1,"method":"_echo.agent/session/update","params":{{"sessionId":"s","update":{session_update_json}}}}}"#
         )
+    }
+
+    #[test]
+    fn history_iterators_reject_directories_and_progress_past_malformed_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(UpdatesIterator::open(dir.path()).is_err());
+        assert!(PromptExtractIterator::open(dir.path()).is_err());
+        let path = dir.path().join(UPDATES_FILE);
+        let valid = acp_envelope(
+            r#"{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"ok"}}"#,
+        );
+        let mut bytes = vec![b'\n'; 100_000];
+        bytes.extend_from_slice(b"\xff\n");
+        bytes.extend_from_slice(valid.as_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let mut updates = UpdatesIterator::open(&path).unwrap().unwrap();
+        assert_eq!(
+            updates.next().unwrap().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(updates.next().unwrap().is_ok());
+        assert!(updates.next().is_none());
+        let mut prompts = PromptExtractIterator::open(&path).unwrap().unwrap();
+        assert_eq!(prompts.next(), Some(PromptExtractEvent::NotUserMessage));
+        assert_eq!(prompts.next(), Some(PromptExtractEvent::user_text("ok")));
+        assert!(prompts.next().is_none());
     }
 
     // ── parse_prompt_extract_event unit tests ─────────────────────────────────

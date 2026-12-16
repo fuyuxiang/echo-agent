@@ -1040,3 +1040,27 @@ async fn seven_by_eight_is_rejected() {
     assert_eq!(result.dropped.len(), 1);
     assert!(result.dropped[0].contains("7×8"));
 }
+
+#[tokio::test]
+async fn extreme_aspect_ratio_survives_reloading_for_both_budgets() {
+    for (w, h) in [(8000, 12), (12, 8000)] {
+        for strict in [false, true] {
+            let cache = fresh_cache();
+            for _ in 0..2 {
+                match normalize_one_in(make_image_content(w, h), 0, strict, &cache).await {
+                    Outcome::Compressed { content, info } => {
+                        assert_eq!(
+                            inline_attach_verdict(&content.data),
+                            InlineAttachVerdict::Attach
+                        );
+                        assert!(
+                            info.compressed_width.min(info.compressed_height) >= MIN_VISION_SIDE_PX
+                        );
+                        assert!(info.compressed_bytes <= MAX_IMAGE_BYTES);
+                    }
+                    other => panic!("expected a valid resized image, got {other:?}"),
+                }
+            }
+        }
+    }
+}

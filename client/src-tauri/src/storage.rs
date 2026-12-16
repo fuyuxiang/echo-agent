@@ -218,12 +218,10 @@ fn read_store_at(path: &Path) -> Result<StorageConfigStore, String> {
         .open(path)
         .map_err(|error| format!("打开存储源配置失败：{error}"))?;
     let mut raw = Vec::new();
-    if file
-        .take(MAX_STORAGE_CONFIG_BYTES.saturating_add(1))
+    file.take(MAX_STORAGE_CONFIG_BYTES.saturating_add(1))
         .read_to_end(&mut raw)
-        .is_err()
-        || raw.len() as u64 > MAX_STORAGE_CONFIG_BYTES
-    {
+        .map_err(|error| format!("读取存储源配置失败：{error}"))?;
+    if raw.len() as u64 > MAX_STORAGE_CONFIG_BYTES {
         tracing::warn!("storage provider config is unreadable or exceeds 2MB");
         quarantine_invalid_store(path);
         return Err("存储源配置无法读取或超过 2MB，已隔离保存".into());
@@ -347,6 +345,24 @@ fn provider(id: &str) -> Result<StorageProviderConfig, String> {
     // saved Basic credential over an insecure legacy endpoint.
     validate(&config).map_err(|error| format!("存储源 {id} 配置不安全：{error}"))?;
     Ok(config)
+}
+
+fn transfer_matches(before: &StorageProviderConfig, current: &StorageProviderConfig) -> bool {
+    before.enabled
+        && current.enabled
+        && before.id == current.id
+        && before.kind == current.kind
+        && before.base_url == current.base_url
+        && before.username == current.username
+        && before.password == current.password
+}
+
+fn revalidate_transfer(config: &StorageProviderConfig) -> Result<(), String> {
+    crate::harness::policy::require_feature("cloud-storage")?;
+    if !transfer_matches(config, &provider(&config.id)?) {
+        return Err(format!("存储源 {} 不存在或未启用", config.id));
+    }
+    Ok(())
 }
 
 fn target_url(config: &StorageProviderConfig, path: &str) -> Result<url::Url, String> {
@@ -899,6 +915,18 @@ pub async fn storage_upload_file(
     path: String,
     local_path: String,
 ) -> Result<u64, String> {
+    upload_with_confirmation(id, path, local_path, |title, message| {
+        confirm_file_transfer(&app, title, message)
+    })
+    .await
+}
+
+async fn upload_with_confirmation(
+    id: String,
+    path: String,
+    local_path: String,
+    confirm: impl FnOnce(&str, String) -> Result<(), String>,
+) -> Result<u64, String> {
     crate::harness::policy::require_feature("cloud-storage")?;
     let config = provider(&id)?;
     let path = normalize_mutation_path(&path)?;
@@ -908,8 +936,7 @@ pub async fn storage_upload_file(
         tauri::async_runtime::spawn_blocking(move || open_upload_source(&source_for_open))
             .await
             .map_err(|error| format!("打开上传文件的任务失败：{error}"))??;
-    confirm_file_transfer(
-        &app,
+    confirm(
         "允许上传本地文件？",
         format!(
             "EchoPilot 将读取本地文件并上传到存储源。\n\n本地：{}\n远程：{}",
@@ -917,6 +944,7 @@ pub async fn storage_upload_file(
             path
         ),
     )?;
+    revalidate_transfer(&config)?;
     let file = tokio::fs::File::from_std(file);
     let body = reqwest::Body::wrap_stream(ReaderStream::new(file));
     let response = request(&config, reqwest::Method::PUT, &path)?
@@ -975,19 +1003,31 @@ pub async fn storage_download_file(
     path: String,
     local_path: String,
 ) -> Result<u64, String> {
+    download_with_confirmation(id, path, local_path, |title, message| {
+        confirm_file_transfer(&app, title, message)
+    })
+    .await
+}
+
+async fn download_with_confirmation(
+    id: String,
+    path: String,
+    local_path: String,
+    confirm: impl FnOnce(&str, String) -> Result<(), String>,
+) -> Result<u64, String> {
     crate::harness::policy::require_feature("cloud-storage")?;
     let config = provider(&id)?;
     let path = normalize_path(&path)?;
     let requested_destination = checked_local_path(&local_path, "下载目标")?;
     let destination = validate_download_destination(&requested_destination)?;
-    confirm_file_transfer(
-        &app,
+    confirm(
         "允许写入本地文件？",
         format!(
             "EchoPilot 将从存储源下载文件并写入以下位置：\n\n{}",
             destination.display()
         ),
     )?;
+    revalidate_transfer(&config)?;
     let response = request(&config, reqwest::Method::GET, &path)?
         .send()
         .await
@@ -1033,6 +1073,7 @@ pub async fn storage_download_file(
     if revalidated != destination {
         return Err("下载目录在传输期间发生变化，已取消写入".into());
     }
+    revalidate_transfer(&config)?;
     crate::paths::replace_file_atomically(&stage, &destination)
         .map_err(|error| format!("保存下载文件失败：{error}"))?;
     stage.disable_cleanup(true);
@@ -1075,6 +1116,108 @@ pub async fn storage_make_dir(id: String, path: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn phase5_webdav_confirmation_and_publication_recheck_live_settings() {
+        if crate::providers::phase5_restart(&["webdav"]).is_none() {
+            return;
+        }
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let home = crate::paths::echo_agent_home_dir();
+        let data = home.join("local.txt");
+        let policy = home.join("echoagent-policy.json");
+        let disable = || {
+            std::fs::write(
+                &policy,
+                r#"{"rules":[{"type":"disabled-features","value":["cloud-storage"]}]}"#,
+            )
+            .unwrap()
+        };
+        std::fs::write(&data, "original").unwrap();
+        let local = || data.to_string_lossy().into_owned();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = StorageProviderConfig {
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            username: None,
+            password: None,
+            ..test_provider("fixture")
+        };
+        storage_provider_upsert(config.clone()).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let puts = count.clone();
+        let gets = count.clone();
+        let route = axum::routing::put(move |body: axum::body::Bytes| async move {
+            assert_eq!(body.as_ref(), b"original");
+            puts.fetch_add(1, Ordering::SeqCst);
+            "ok"
+        })
+        .get(move || async move {
+            if gets.fetch_add(1, Ordering::SeqCst) == 1 {
+                storage_provider_remove("fixture".into()).unwrap();
+            }
+            "updated"
+        });
+        let router = axum::Router::new().route("/note", route);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let id = || "fixture".to_owned();
+        let path = || "/note".to_owned();
+        assert!(upload_with_confirmation(id(), path(), local(), |_, _| {
+            disable();
+            Ok(())
+        })
+        .await
+        .is_err());
+        std::fs::remove_file(&policy).unwrap();
+        assert!(
+            download_with_confirmation(id(), path(), local(), |_, _| storage_provider_remove(id()))
+                .await
+                .is_err()
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        storage_provider_upsert(config.clone()).unwrap();
+        assert_eq!(
+            upload_with_confirmation(id(), path(), local(), |_, _| Ok(()))
+                .await
+                .unwrap(),
+            8
+        );
+        assert!(
+            download_with_confirmation(id(), path(), local(), |_, _| Ok(()))
+                .await
+                .is_err()
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert_eq!(std::fs::read(&data).unwrap(), b"original");
+        storage_provider_upsert(config).unwrap();
+        assert_eq!(
+            download_with_confirmation(id(), path(), local(), |_, _| Ok(()))
+                .await
+                .unwrap(),
+            7
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 3);
+        assert_eq!(std::fs::read(&data).unwrap(), b"updated");
+        server.abort();
+    }
+
+    #[test]
+    fn confirmed_transfer_does_not_follow_changed_source_or_credentials() {
+        let mut before = test_provider("transfer");
+        before.enabled = true;
+        assert!(transfer_matches(&before, &before));
+        let mut next = before.clone();
+        next.base_url.push_str("/other");
+        assert!(!transfer_matches(&before, &next));
+        next = before.clone();
+        next.enabled = false;
+        assert!(!transfer_matches(&before, &next));
+        next = before.clone();
+        next.password = Some("replacement".into());
+        assert!(!transfer_matches(&before, &next));
+    }
 
     fn test_provider(id: &str) -> StorageProviderConfig {
         StorageProviderConfig {
