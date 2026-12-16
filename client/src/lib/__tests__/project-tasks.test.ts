@@ -34,6 +34,27 @@ describe("one task per project session", () => {
   expect(projectTaskRows(linked,null,"account",{},"a","shared")[0].private).toBe(false);
   expect(projectTaskRows(linked,null,"other",{},"b","shared")[0].private).toBe(true);
  });
+ it("keeps the restored execution ID on its one shared row and leaves a same-name personal task alone", () => {
+  const originShared = { account: "account", projectId: "shared", taskId: "r" };
+  const run = { id: "run", taskId: "r", actorId: "a", sessionId: "old-run", status: "completed" as const, summary: "", modelId: null, expertName: null, expertVersion: null, updatedAt: 100 };
+  const data = { ...project, tasks: [], conversations: [
+    { sessionId: "personal", title: remote.title, createdAt: "2026-01-01" },
+    { sessionId: "restored", title: "改名后", createdAt: "2026-01-01", originShared },
+  ] };
+  const state = { ...snapshot, runs: [run] };
+  const rows = projectTaskRows(data, state, "account", {}, "a");
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toMatchObject({ sessionId: "personal", private: true });
+  expect(rows[1]).toMatchObject({ sessionId: "restored", title: remote.title, remote, private: false });
+  const published = { ...data, tasks: [{ ...project.tasks[0], sessionId: "personal", sharedTasks: { account: originShared } }] };
+  expect(projectTaskRows(published, state, "account", {}, "a")).toMatchObject([
+    { sessionId: "restored", local: { sessionId: "personal" }, remote, private: false },
+  ]);
+  const copies = { ...data, conversations: [...data.conversations, { ...data.conversations[1], sessionId: "copy" }] };
+  expect(projectTaskRows(copies, state, "account", {}, "a")[1].sessionId).toBe(run.sessionId);
+  expect(projectTaskRows(data, state, "other", {}, "b").some(row => row.sessionId === "restored")).toBe(false);
+  expect(projectTaskRows(data, { ...state, id: "other" }, "account", {}, "a").some(row => row.sessionId === "restored")).toBe(false);
+ });
  it("merges a local document with the latest shared version without guessing by filename",()=>{
   const asset={id:"doc2",familyId:"family",title:"需求.md",version:2,status:"ready",ftsStatus:"ready",byteSize:12,currentDocumentId:"doc2",updatedAt:100};
   const local={...project,assets:[{id:"file",name:"需求.md",kind:"file" as const,sharedAssets:{account:{projectId:"shared",documentId:"doc1",familyId:"family"}}},{id:"private",name:"需求.md",kind:"file" as const}]};

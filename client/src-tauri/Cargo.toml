@@ -103,6 +103,8 @@ aes = "0.8"
 hex = "0.4"
 md-5 = "0.11"
 getrandom = "0.3"
+ring = "0.17"
+zeroize = "1"
 # Open URLs / local paths with the OS default handler (markdown links & paths).
 open = "5"
 # Fetch available models from a provider's /models endpoint (multi-model setup).

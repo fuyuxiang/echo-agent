@@ -25,8 +25,15 @@ vi.mock("../HomePage", () => ({ HomePage: (props: ComponentProps<typeof import("
   {props.sendError && <div role="alert">{props.sendError}</div>}
 </div> }));
 const teamProject = { id: "project", name: "Team", goal: "Deliver", scopeId: "scope", ownerId: "c", revision: 1, updatedAt: 0, role: "admin" as const, members: [], tasks: [{ id: "task", title: "Review", description: "Check interface", acceptance: "Pass", assigneeId: "other", assigneeName: "Other", status: "pending" as const, revision: 1, updatedAt: 0 }], decisions: [], assets: [], events: [] };
-const teamEntry = vi.hoisted(() => ({ start: null as null | ((...args: any[]) => Promise<string>) }));
-vi.mock("../PlaceholderPage", () => ({ PlaceholderPage: (props: { onStartTeamWork?: (...args: any[]) => Promise<string> }) => { teamEntry.start = props.onStartTeamWork ?? null; return null; } }));
+const teamEntry = vi.hoisted(() => ({
+  start: null as null | ((...args: any[]) => Promise<string>),
+  open: null as null | import("@/lib/team-project-client").OpenTeamExecution,
+}));
+vi.mock("../PlaceholderPage", () => ({ PlaceholderPage: (props: ComponentProps<typeof import("../PlaceholderPage").PlaceholderPage>) => {
+  teamEntry.start = props.onStartTeamWork ?? null;
+  teamEntry.open = props.onOpenTeamExecution ?? null;
+  return null;
+} }));
 vi.mock("../TasksPanel", () => ({ TasksPanel: () => null }));
 vi.mock("../TopbarActions", () => ({ TopbarActions: () => null }));
 vi.mock("../FolderTrustDialog", () => ({ FolderTrustDialog: () => null }));
@@ -278,6 +285,49 @@ describe("team project start admission", () => {
     fireEvent.click(screen.getByRole("button", { name: "打开团队项目入口" }));
     await waitFor(() => expect(teamEntry.start).not.toBeNull());
   }
+  const run = { id: "run", actorId: "c", taskId: "task", sessionId: "original", status: "completed" as const,
+    summary: "", modelId: "model-a", expertName: null, expertVersion: null, updatedAt: 1 };
+  it.each(["restored", "original"])("opens the exact authorized %s execution, even if a personal task has the same title", async sessionId => {
+    vi.mocked(sessionCatalog).mockResolvedValue([sessionId, "private"].map(id => ({
+      sessionId: id, title: "Review", cwd: "/workspace/" + id, currentModelId: "model-a",
+    })));
+    await openTeam();
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === "org_project_request") return { ...teamProject, runs: [run] };
+      if (command === "work_backup_resolve_execution") return "restored";
+      return command === "group_list" ? [] : null;
+    });
+    await act(async () => teamEntry.open!(teamProject, run));
+    if (sessionId === "restored") {
+      expect(invoke).toHaveBeenCalledWith("work_backup_resolve_execution", {
+        sessionId: "original", projectId: "project", taskId: "task",
+      });
+    } else expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "work_backup_resolve_execution")).toBe(false);
+    expect(client.agentRecoverSession).toHaveBeenCalledWith(sessionId, "/workspace/" + sessionId);
+    expect(useSessionsStore.getState().currentSessionId).toBe(sessionId);
+  });
+  it.each([["viewer", "c"], ["admin", "other"]])("does not resolve another user's or read-only execution (%s/%s)", async (role, actorId) => {
+    await openTeam();
+    vi.mocked(invoke).mockImplementation(async command => command === "org_project_request"
+      ? { ...teamProject, role, runs: [{ ...run, actorId }] } : null);
+    await act(async () => { await expect(teamEntry.open!(teamProject, run)).rejects.toThrow("共享报告"); });
+    expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "work_backup_resolve_execution")).toBe(false);
+    expect(client.agentRecoverSession).not.toHaveBeenCalled();
+  });
+  it("prevents switching accounts during lookup from opening the restored execution", async () => {
+    await openTeam();
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === "org_project_request") return { ...teamProject, runs: [run] };
+      if (command === "work_backup_resolve_execution") {
+        useOrgSessionStore.setState({ boundaryRevision: 2 });
+        return "restored";
+      }
+      return command === "group_list" ? [] : null;
+    });
+    await act(async () => { await expect(teamEntry.open!(teamProject, run)).rejects.toThrow("组织身份或权限已变化"); });
+    expect(client.agentFindSessionSummary).not.toHaveBeenCalledWith("restored");
+    expect(client.agentRecoverSession).not.toHaveBeenCalled();
+  });
   it("checks quota before creating a session or transferring responsibility", async () => {
     await openTeam();
     const now = new Date();

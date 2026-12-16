@@ -355,6 +355,10 @@ impl DesktopDelivery {
     pub(super) fn save(&self, folder: &Path) -> Result<(), String> {
         use std::io::Write;
         std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        // Win32 rename needs the extended path for long session directories.
+        // Keep it local to this write so the workspace identity is unchanged.
+        #[cfg(windows)]
+        let folder = &std::fs::canonicalize(folder).map_err(|e| e.to_string())?;
         let mut file = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
         let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
         if bytes.len() > 128 * 1024 {
@@ -480,6 +484,35 @@ pub(super) fn memory_tool(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn long_windows_session_folder_persists_delivery_and_documents() {
+        use echo_agent_tools::implementations::read_file::document;
+        use echo_agent_tools::types::resources::{Resources, SessionFolder};
+        use std::os::windows::ffi::OsStrExt;
+
+        let root = tempfile::tempdir().unwrap();
+        // Also cover a directory that fits MAX_PATH until the leaf is appended.
+        for length in [246_usize, 287] {
+            let base = dunce::simplified(root.path()).join("session".repeat(10));
+            let pad = length.saturating_sub(base.as_os_str().encode_wide().count() + 1);
+            let folder = base.join("x".repeat(pad.max(1)));
+            let delivery = DesktopDelivery::default().begin_turn(root.path(), "turn", None);
+            delivery.save(&folder).unwrap();
+            DesktopDelivery::load(&folder)
+                .unwrap()
+                .save(&folder)
+                .unwrap();
+            assert!(folder.join("desktop-delivery.json").is_file());
+            let mut resources = Resources::new();
+            resources.insert(SessionFolder(folder.clone()));
+            document::begin_task(&resources.into_shared(), "objective", "turn", false, false)
+                .await
+                .unwrap();
+            assert!(folder.join("documents").join("task.json").is_file());
+        }
+    }
 
     async fn missing_outputs(paths: &[PathBuf], cwd: &Path) -> Vec<String> {
         use sha2::{Digest, Sha256};

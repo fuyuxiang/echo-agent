@@ -1,6 +1,6 @@
 //! Move only the two conversation logs and user-facing metadata. Never replay
 //! saved permissions, workspace paths, queue entries, tools or workflow state.
-use crate::{meta, paths, session_workspace, sessions, shell_fs};
+use crate::{meta, org::ProjectSessionBinding, paths, session_workspace, sessions, shell_fs};
 use chrono::{DateTime, Utc};
 use echo_agent_runtime::{
     sampling::{types::ChatRequestMessage, ConversationItem},
@@ -25,8 +25,15 @@ const CHAT: &str = "chat_history.jsonl";
 // The Runtime owns and rewrites summary.json. Keep portable identity separate
 // from its mutable title, the new local UUID and the session's permissions.
 const ORIGIN: &str = "work-origin.sha256";
+// If a migrated session ever loses its account sidecar, it must not silently
+// reappear in a later personal export.
+const ORGANIZATION: &str = "work-organization.sha256";
 const MAX_SUMMARY: u64 = 1024 * 1024;
 const MAX_LINE: u64 = 64 * 1024 * 1024;
+const BINDING_DIR: &str = "project-sessions";
+const MAX_BINDING: u64 = 4096;
+
+pub(super) type Bindings = BTreeMap<String, ProjectSessionBinding>;
 
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -48,6 +55,8 @@ struct Record {
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    organization: Option<[u8; 32]>,
     title: String,
     archived: bool,
     pinned: bool,
@@ -67,6 +76,7 @@ pub(super) struct Plan {
     pub(super) session_map: HashMap<String, String>,
     pub(super) added_ids: Vec<String>,
     added: HashMap<String, (String, Record, [u8; 32])>,
+    bindings: Bindings,
 }
 
 fn check_dir(path: &Path) -> Result<bool, String> {
@@ -79,6 +89,81 @@ fn check_dir(path: &Path) -> Result<bool, String> {
         return Err("会话目录无效".into());
     }
     Ok(true)
+}
+
+pub(super) fn valid_binding(binding: &ProjectSessionBinding) -> bool {
+    let account = &binding.account_id;
+    !account.is_empty()
+        && account.len() <= 256
+        && account.trim() == account
+        && !account.chars().any(char::is_control)
+        && Uuid::parse_str(&binding.project_id).is_ok()
+        && binding
+            .task_id
+            .as_ref()
+            .is_none_or(|id| Uuid::parse_str(id).is_ok())
+}
+
+fn read_binding(path: &Path) -> Option<ProjectSessionBinding> {
+    if paths::is_link_or_reparse_point(&fs::symlink_metadata(path).ok()?) {
+        return None;
+    }
+    let bytes = shell_fs::read_regular_file_bounded(path, MAX_BINDING).ok()?;
+    serde_json::from_slice(&bytes).ok().filter(valid_binding)
+}
+
+fn binding_digest(binding: Option<&ProjectSessionBinding>) -> Result<Option<[u8; 32]>, String> {
+    binding
+        .map(|b| Ok(Sha256::digest(serde_json::to_vec(b).map_err(error)?).into()))
+        .transpose()
+}
+
+fn matches_guard(dir: &Path, expected: Option<&ProjectSessionBinding>) -> Result<bool, String> {
+    match shell_fs::read_regular_file_bounded_io(&dir.join(ORGANIZATION), 32) {
+        Ok(bytes) => Ok(binding_digest(expected)?.is_some_and(|digest| bytes == digest)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        Err(_) => Ok(false),
+    }
+}
+
+pub(super) fn bindings(home: &Path) -> Result<Bindings, String> {
+    let root = home.join(BINDING_DIR);
+    let mut found = Bindings::new();
+    if !check_dir(&root)? {
+        return Ok(found);
+    }
+    for entry in fs::read_dir(root).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json")) else {
+            continue;
+        };
+        if Uuid::parse_str(id).is_err() {
+            continue;
+        }
+        if let Some(binding) = read_binding(&entry.path()) {
+            found.insert(id.to_owned(), binding);
+        }
+    }
+    Ok(found)
+}
+
+// Absence is different from a malformed, unreadable or stale binding.
+// Only a genuinely unbound session can enter the personal archive.
+fn binding_matches(
+    home: &Path,
+    id: &str,
+    expected: Option<&ProjectSessionBinding>,
+) -> Result<bool, String> {
+    if Uuid::parse_str(id).is_err() {
+        return Ok(expected.is_none());
+    }
+    let path = home.join(BINDING_DIR).join(format!("{id}.json"));
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(expected.is_none()),
+        Err(e) => Err(error(e)),
+        Ok(_) => Ok(expected.is_some() && read_binding(&path).as_ref() == expected),
+    }
 }
 
 fn assistant_sessions(home: &Path) -> Result<HashSet<String>, String> {
@@ -107,10 +192,19 @@ pub(super) fn list_with_exclusions(
     home: &Path,
     organization_sessions: &mut HashSet<String>,
 ) -> Result<Vec<Session>, String> {
+    list_including(home, organization_sessions, &Bindings::new())
+}
+
+pub(super) fn list_including(
+    home: &Path,
+    excluded: &mut HashSet<String>,
+    bindings: &Bindings,
+) -> Result<Vec<Session>, String> {
     let root = home.join("sessions");
     if !check_dir(&root)? {
         return Ok(vec![]);
     }
+    check_dir(&home.join(BINDING_DIR))?;
     let state = meta::read_state_from(&home.join(META), true)?;
     let archived = state.archived_set();
     let pinned = state.pinned_set();
@@ -135,14 +229,9 @@ pub(super) fn list_with_exclusions(
             {
                 continue;
             }
-            if Uuid::parse_str(&id).is_ok()
-                && home
-                    .join("project-sessions")
-                    .join(format!("{id}.json"))
-                    .try_exists()
-                    .map_err(error)?
-            {
-                organization_sessions.insert(id);
+            let binding = bindings.get(&id);
+            if !binding_matches(home, &id, binding)? || !matches_guard(&entry.path(), binding)? {
+                excluded.insert(id);
                 continue;
             }
             if !seen.insert(id.clone()) {
@@ -168,7 +257,7 @@ pub(super) fn list_with_exclusions(
 }
 
 impl Session {
-    fn record(&self) -> Result<Record, String> {
+    fn record(&self, binding: Option<&ProjectSessionBinding>) -> Result<Record, String> {
         let bytes = shell_fs::read_regular_file_bounded(&self.path.join(SUMMARY), MAX_SUMMARY)?;
         let value: Value = serde_json::from_slice(&bytes).map_err(error)?;
         let updated = self
@@ -183,6 +272,7 @@ impl Session {
         Ok(Record {
             id: self.id.clone(),
             origin: read_origin(&self.path)?,
+            organization: binding_digest(binding)?,
             title: self.title.clone(),
             archived: self.archived,
             pinned: self.pinned,
@@ -206,6 +296,33 @@ fn read_origin(dir: &Path) -> Result<Option<[u8; 32]>, String> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(error(e)),
     }
+}
+
+pub(super) fn resolve_execution(
+    home: &Path,
+    source: &str,
+    project: &str,
+    task: &str,
+    account: &str,
+) -> Result<Option<String>, String> {
+    let mut eligible = bindings(home)?;
+    eligible.retain(|_, b| {
+        b.account_id == account && b.project_id == project && b.task_id.as_deref() == Some(task)
+    });
+    if eligible.is_empty() {
+        return Ok(None);
+    }
+    let origin: [u8; 32] = Sha256::digest(source.as_bytes()).into();
+    let mut found = None;
+    for s in list_including(home, &mut HashSet::new(), &eligible)? {
+        if eligible.contains_key(&s.id) && read_origin(&s.path)? == Some(origin) {
+            if found.is_some() {
+                return Err("本机有多个版本，请从项目中选择要继续的对话。".into());
+            }
+            found = Some(s.id);
+        }
+    }
+    Ok(found)
 }
 
 pub(super) fn allowed(name: &str) -> bool {
@@ -301,15 +418,46 @@ fn transfer_log(
 }
 
 pub(super) fn export(home: &Path, stage: &Path, ids: &[String]) -> Result<(), String> {
+    export_records(home, stage, ids, &Bindings::new(), 0)
+}
+
+pub(super) fn export_organization(
+    home: &Path,
+    stage: &Path,
+    ids: &[String],
+    bindings: &Bindings,
+    offset: usize,
+) -> Result<(), String> {
+    if ids.iter().any(|id| !bindings.contains_key(id)) {
+        return Err("组织会话缺少授权绑定，请重新选择".into());
+    }
+    export_records(home, stage, ids, bindings, offset)
+}
+
+fn export_records(
+    home: &Path,
+    stage: &Path,
+    ids: &[String],
+    bindings: &Bindings,
+    offset: usize,
+) -> Result<(), String> {
     if ids.is_empty() {
         return Ok(());
     }
-    let sessions: HashMap<_, _> = list(home)?.into_iter().map(|s| (s.id.clone(), s)).collect();
+    let available = if bindings.is_empty() {
+        list(home)?
+    } else {
+        list_including(home, &mut HashSet::new(), bindings)?
+    };
+    let sessions: HashMap<_, _> = available.into_iter().map(|s| (s.id.clone(), s)).collect();
+    let root = stage.join("sessions");
+    fs::create_dir_all(&root).map_err(error)?;
+    check_dir(&root)?;
     for (i, id) in ids.iter().enumerate() {
         let s = sessions.get(id).ok_or("备份期间会话已变更，请重新选择")?;
-        let dir = stage.join("sessions").join(i.to_string());
-        fs::create_dir_all(&dir).map_err(error)?;
-        let rec = s.record()?;
+        let dir = root.join(offset.checked_add(i).ok_or("会话数量过多")?.to_string());
+        fs::create_dir(&dir).map_err(error)?;
+        let rec = s.record(bindings.get(id))?;
         paths::write_private_file(
             &dir.join(SUMMARY),
             &serde_json::to_vec(&rec).map_err(error)?,
@@ -325,6 +473,9 @@ pub(super) fn export(home: &Path, stage: &Path, ids: &[String]) -> Result<(), St
             )
             .map_err(|e| format!("导出「{}」失败：{e}", s.title))?;
         }
+        if !binding_matches(home, id, bindings.get(id))? {
+            return Err("备份期间会话的组织关联已变更，请重新选择".into());
+        }
     }
     Ok(())
 }
@@ -338,7 +489,10 @@ fn fingerprint(
     limits: [usize; 2],
 ) -> Result<([u8; 32], [usize; 2]), String> {
     let mut hash = Sha256::new();
-    hash.update(serde_json::to_vec(&(rec.origin_key(), rec.created, rec.version)).map_err(error)?);
+    hash.update(
+        serde_json::to_vec(&(rec.origin_key(), rec.organization, rec.created, rec.version))
+            .map_err(error)?,
+    );
     let mut counts = [0, 0];
     for (i, kind) in [UPDATES, CHAT].into_iter().enumerate() {
         hash.update(kind.as_bytes());
@@ -347,18 +501,32 @@ fn fingerprint(
     Ok((hash.finalize().into(), counts))
 }
 
+#[cfg(test)]
 pub(super) fn plan(
     home: &Path,
     stage: &Path,
     links: &BTreeMap<String, String>,
 ) -> Result<Plan, String> {
+    plan_including(home, stage, links, &Bindings::new())
+}
+
+pub(super) fn plan_including(
+    home: &Path,
+    stage: &Path,
+    links: &BTreeMap<String, String>,
+    incoming_bindings: &Bindings,
+) -> Result<Plan, String> {
     let mut plan = Plan {
         session_map: HashMap::new(),
         added_ids: vec![],
         added: HashMap::new(),
+        bindings: incoming_bindings.clone(),
     };
     let root = stage.join("sessions");
     if !check_dir(&root)? {
+        if !incoming_bindings.is_empty() {
+            return Err("备份缺少组织会话".into());
+        }
         return Ok(plan);
     }
     let mut dirs = fs::read_dir(&root)
@@ -385,8 +553,16 @@ pub(super) fn plan(
         {
             return Err("备份会话 ID、标题或格式无效".into());
         }
+        if rec.organization != binding_digest(incoming_bindings.get(&rec.id))? {
+            return Err("备份中的组织会话与账号或任务不匹配".into());
+        }
         let (hash, counts) = fingerprint(&dir.path(), &rec, true, FULL_LOGS)?;
         incoming.insert(rec.id.clone(), (name, rec, hash, counts));
+    }
+    if incoming_bindings.iter().any(|(id, binding)| {
+        Uuid::parse_str(id).is_err() || !incoming.contains_key(id) || !valid_binding(binding)
+    }) {
+        return Err("备份中的组织会话绑定无效".into());
     }
 
     // Never re-parent a pre-existing side conversation to an unrelated task.
@@ -395,6 +571,7 @@ pub(super) fn plan(
     for (parent, child) in links {
         if !incoming.contains_key(parent)
             || !incoming.contains_key(child)
+            || incoming_bindings.get(parent) != incoming_bindings.get(child)
             || links.contains_key(child)
             || !children.insert(child)
         {
@@ -408,17 +585,23 @@ pub(super) fn plan(
         let mut snapshots = HashMap::new();
         for (_, r, hash, counts) in incoming.values() {
             snapshots
-                .entry(r.origin_key())
+                .entry((r.origin_key(), r.organization))
                 .and_modify(|entry| *entry = None)
                 .or_insert(Some((*hash, *counts)));
         }
-        for s in list(home)? {
+        let local_bindings = if incoming_bindings.is_empty() {
+            Bindings::new()
+        } else {
+            bindings(home)?
+        };
+        for s in list_including(home, &mut HashSet::new(), &local_bindings)? {
+            let binding = local_bindings.get(&s.id);
             let origin =
                 read_origin(&s.path)?.unwrap_or_else(|| Sha256::digest(s.id.as_bytes()).into());
-            let Some(snapshot) = snapshots.get(&origin) else {
+            let Some(snapshot) = snapshots.get(&(origin, binding_digest(binding)?)) else {
                 continue;
             };
-            let rec = s.record()?;
+            let rec = s.record(binding)?;
             let (mut hash, counts) = fingerprint(&s.path, &rec, false, FULL_LOGS)?;
             // A subsequent turn appends to the existing journals. Re-importing
             // the older archive must leave that extended local task intact.
@@ -481,12 +664,48 @@ fn directory(home: &Path, cwd: &str, id: &str) -> PathBuf {
     home.join("sessions").join(encode_cwd_dirname(cwd)).join(id)
 }
 
-fn discard(paths: &[PathBuf]) {
-    for dir in paths {
-        for name in [SUMMARY, UPDATES, CHAT, ORIGIN] {
-            let _ = fs::remove_file(dir.join(name));
+fn install_binding(home: &Path, id: &str, binding: &ProjectSessionBinding) -> Result<(), String> {
+    let root = home.join(BINDING_DIR);
+    fs::create_dir_all(&root).map_err(error)?;
+    let root = paths::canonical_managed_dir(&root).map_err(error)?;
+    paths::harden_private_dir(&root)?;
+    let mut staged = tempfile::NamedTempFile::new_in(&root).map_err(error)?;
+    paths::harden_private_file(staged.path())?;
+    serde_json::to_writer(&mut staged, binding).map_err(error)?;
+    staged.as_file().sync_all().map_err(error)?;
+    staged
+        .persist_noclobber(root.join(format!("{id}.json")))
+        .map_err(error)?;
+    Ok(())
+}
+
+fn discard(home: &Path, plan: &Plan, dirs: &[(String, PathBuf)]) {
+    for (source, dir) in dirs {
+        if check_dir(dir) != Ok(true) {
+            continue;
+        }
+        // The runtime may have created lock files of its own. Only remove
+        // files we installed, and retain the binding if any journal survives.
+        let mut removed = true;
+        for name in [SUMMARY, UPDATES, CHAT, ORIGIN, ORGANIZATION] {
+            if let Err(e) = fs::remove_file(dir.join(name)) {
+                removed &= e.kind() == ErrorKind::NotFound;
+            }
         }
         let _ = fs::remove_dir(dir);
+        if !removed {
+            continue;
+        }
+        let Some(binding) = plan.bindings.get(source) else {
+            continue;
+        };
+        let root = home.join(BINDING_DIR);
+        let id = &plan.session_map[source];
+        if check_dir(&root) == Ok(true) && binding_matches(home, id, Some(binding)) == Ok(true) {
+            if let Err(e) = fs::remove_file(root.join(format!("{id}.json"))) {
+                tracing::error!(%e, "unable to roll back imported session binding");
+            }
+        }
     }
 }
 
@@ -501,6 +720,7 @@ pub(super) fn apply(
     if plan.added_ids.is_empty() {
         return Ok(());
     }
+    check_dir(&home.join(BINDING_DIR))?;
     let parents: HashMap<_, _> = links
         .iter()
         .map(|(parent, child)| (child, parent))
@@ -525,7 +745,16 @@ pub(super) fn apply(
             let bucket = ensure_sessions_cwd_dir_in(home, &cwd).map_err(error)?;
             let dir = bucket.join(id);
             fs::create_dir(&dir).map_err(error)?;
-            dirs.push(dir.clone());
+            // Publish the binding before writing any session data and before
+            // recording ownership for rollback. Never adopt an existing file.
+            let binding = plan.bindings.get(source);
+            if let Some(binding) = binding {
+                if let Err(e) = install_binding(home, id, binding) {
+                    let _ = fs::remove_dir(&dir);
+                    return Err(e);
+                }
+            }
+            dirs.push((source.clone(), dir.clone()));
             paths::harden_private_dir(&dir)?;
             let updates = transfer_log(
                 &path,
@@ -543,10 +772,15 @@ pub(super) fn apply(
                 true,
                 usize::MAX,
             )?;
-            if fingerprint(&dir, rec, true, FULL_LOGS)?.0 != *expected {
+            if fingerprint(&dir, rec, true, FULL_LOGS)?.0 != *expected
+                || !binding_matches(home, id, binding)?
+            {
                 return Err("会话内容已变化，无法导入".into());
             }
             paths::write_private_file(&dir.join(ORIGIN), &rec.origin_key())?;
+            if let Some(organization) = rec.organization {
+                paths::write_private_file(&dir.join(ORGANIZATION), &organization)?;
+            }
             let summary = json!({
                 "info":{"id":id,"cwd":cwd},"session_summary":rec.title,"generated_title":rec.title,
                 "title_is_manual":true,"created_at":rec.created,"updated_at":rec.updated,
@@ -584,7 +818,7 @@ pub(super) fn apply(
         })
     })();
     if result.is_err() {
-        discard(&dirs)
+        discard(home, plan, &dirs)
     }
     result
 }
@@ -600,9 +834,10 @@ pub(super) fn rollback(home: &Path, plan: &Plan) {
         .collect();
     let result = meta::update_state_at(&home.join(META), |state| {
         let mut dirs = Vec::new();
-        for id in &ids {
+        for source in &plan.added_ids {
+            let id = &plan.session_map[source];
             if let Some(cwd) = state.session_workspaces.remove(id) {
-                dirs.push(directory(home, &cwd, id))
+                dirs.push((source.clone(), directory(home, &cwd, id)))
             }
             state.session_projects.remove(id);
         }
@@ -611,7 +846,7 @@ pub(super) fn rollback(home: &Path, plan: &Plan) {
         Ok((dirs, true))
     });
     match result {
-        Ok(dirs) => discard(&dirs),
+        Ok(dirs) => discard(home, plan, &dirs),
         Err(e) => tracing::error!(%e,"unable to roll back imported session metadata"),
     }
 }
@@ -637,13 +872,18 @@ mod tests {
             .init_session(&info, acp::ModelId::new("review/mock"))
             .await
             .unwrap();
+        append_turn(&storage, &info, text).await;
+        id
+    }
+
+    async fn append_turn(storage: &JsonlStorageAdapter, info: &Info, text: &str) {
         storage
-            .append_chat_message(&info, &ConversationItem::user(text))
+            .append_chat_message(info, &ConversationItem::user(text))
             .await
             .unwrap();
         storage
             .append_update(
-                &info,
+                info,
                 &SessionUpdate::Acp(Box::new(acp::SessionNotification::new(
                     info.id.clone(),
                     acp::SessionUpdate::UserMessageChunk(acp::ContentChunk::new(
@@ -653,7 +893,6 @@ mod tests {
             )
             .await
             .unwrap();
-        id
     }
 
     #[tokio::test]
@@ -741,6 +980,136 @@ mod tests {
             store.load_session(&side).await.unwrap().chat_history.len(),
             2
         );
+    }
+
+    fn test_binding(account: &str) -> ProjectSessionBinding {
+        ProjectSessionBinding {
+            account_id: account.into(),
+            project_id: Uuid::now_v7().to_string(),
+            task_id: Some(Uuid::now_v7().to_string()),
+        }
+    }
+
+    #[tokio::test]
+    async fn organization_dedup_is_scoped_and_preserves_follow_up_and_binding() {
+        let source = tempdir().unwrap();
+        let personal = tempdir().unwrap();
+        let protected = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let base = tempdir().unwrap();
+        let source = source.path();
+        let home = home.path();
+        let links = BTreeMap::new();
+        let owners = HashMap::new();
+        let id = seed(source, source, "同一份历史").await;
+        let ids = std::slice::from_ref(&id);
+        // Even a previously imported unbound copy with identical content
+        // must never be reused as a bound session.
+        export(source, personal.path(), ids).unwrap();
+        let unbound = plan(home, personal.path(), &links).unwrap();
+        apply(
+            home,
+            personal.path(),
+            &unbound,
+            base.path(),
+            &owners,
+            &links,
+        )
+        .unwrap();
+
+        let binding = test_binding("account-a");
+        install_binding(source, &id, &binding).unwrap();
+        let permitted = bindings(source).unwrap();
+        assert_eq!(permitted[&id], binding);
+        assert!(export(source, protected.path(), ids).is_err());
+        export_organization(source, protected.path(), ids, &permitted, 1).unwrap();
+        assert!(protected.path().join("sessions/1/summary.json").is_file());
+        assert!(plan(home, protected.path(), &links).is_err());
+        let prepare = || plan_including(home, protected.path(), &links, &permitted).unwrap();
+        let first = prepare();
+        assert_eq!(first.added_ids, ids);
+        let local = &first.session_map[&id];
+        assert_ne!(local, &unbound.session_map[&id]);
+        apply(home, protected.path(), &first, base.path(), &owners, &links).unwrap();
+        assert_eq!(bindings(home).unwrap()[local], binding);
+        assert_eq!(list(home).unwrap().len(), 1);
+        assert_eq!(prepare().session_map, first.session_map);
+        assert_eq!(
+            plan(home, personal.path(), &links).unwrap().session_map,
+            unbound.session_map
+        );
+
+        let state = meta::read_state_from(&home.join(META), true).unwrap();
+        let info = Info {
+            id: acp::SessionId::new(local.clone()),
+            cwd: state.session_workspaces[local].clone(),
+        };
+        let store = JsonlStorageAdapter::with_root(home.to_owned());
+        append_turn(&store, &info, "续聊").await;
+        let retry = prepare();
+        assert!(retry.added_ids.is_empty());
+        assert_eq!(retry.session_map[&id], *local);
+        apply(home, protected.path(), &retry, base.path(), &owners, &links).unwrap();
+        assert_eq!(
+            store.load_session(&info).await.unwrap().chat_history.len(),
+            2
+        );
+
+        let path = home.join(BINDING_DIR).join(format!("{local}.json"));
+        fs::remove_file(&path).unwrap();
+        let mut excluded = HashSet::new();
+        assert_eq!(list_with_exclusions(home, &mut excluded).unwrap().len(), 1);
+        assert!(excluded.contains(local));
+        assert!(export(home, personal.path(), std::slice::from_ref(local)).is_err());
+        let mut other = binding.clone();
+        other.account_id = "account-b".into();
+        fs::write(&path, serde_json::to_vec(&other).unwrap()).unwrap();
+        assert_eq!(prepare().added_ids, ids);
+        fs::write(&path, serde_json::to_vec(&binding).unwrap()).unwrap();
+        rollback(home, &first);
+        assert!(!path.exists());
+        assert_eq!(list(home).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn organization_export_rejects_stale_bindings_and_import_never_clobbers() {
+        let source = tempdir().unwrap();
+        let stage = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let base = tempdir().unwrap();
+        let source = source.path();
+        let home = home.path();
+        let stage = stage.path();
+        let id = seed(source, source, "受保护").await;
+        let ids = std::slice::from_ref(&id);
+        let binding = test_binding("account-a");
+        let other = test_binding("account-b");
+        let permitted = Bindings::from([(id.clone(), binding.clone())]);
+        let mut excluded = HashSet::new();
+        assert!(list_including(source, &mut excluded, &permitted)
+            .unwrap()
+            .is_empty());
+        assert!(excluded.contains(&id));
+        assert!(export_organization(source, stage, ids, &permitted, 0).is_err());
+        install_binding(source, &id, &other).unwrap();
+        assert!(export_organization(source, stage, ids, &permitted, 0).is_err());
+        let path = source.join(BINDING_DIR).join(format!("{id}.json"));
+        fs::write(&path, vec![0u8; MAX_BINDING as usize + 1]).unwrap();
+        assert!(bindings(source).unwrap().is_empty());
+        assert!(list(source).unwrap().is_empty());
+        fs::write(&path, serde_json::to_vec(&binding).unwrap()).unwrap();
+        export_organization(source, stage, ids, &permitted, 0).unwrap();
+
+        let links = BTreeMap::new();
+        let plan = plan_including(home, stage, &links, &permitted).unwrap();
+        let local = &plan.session_map[&id];
+        install_binding(home, local, &other).unwrap();
+        assert!(apply(home, stage, &plan, base.path(), &HashMap::new(), &links).is_err());
+        assert_eq!(bindings(home).unwrap()[local], other);
+        fs::remove_file(home.join(BINDING_DIR).join(format!("{local}.json"))).unwrap();
+        fs::write(stage.join("sessions/0/updates.jsonl"), b"{}\n").unwrap();
+        assert!(apply(home, stage, &plan, base.path(), &HashMap::new(), &links).is_err());
+        assert!(bindings(home).unwrap().is_empty());
     }
 
     #[tokio::test]

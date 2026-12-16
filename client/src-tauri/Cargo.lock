@@ -4290,6 +4290,7 @@ dependencies = [
  "quick-xml 0.41.0",
  "regex",
  "reqwest 0.12.28",
+ "ring",
  "rusqlite",
  "schemars 1.2.1",
  "security-framework",
@@ -4325,6 +4326,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "wry",
  "x11rb",
+ "zeroize",
  "zip",
 ]
 

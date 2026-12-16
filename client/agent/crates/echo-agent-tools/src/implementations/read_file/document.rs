@@ -432,6 +432,10 @@ fn persist(folder: Option<&Path>, task: &DocumentTask) -> Result<(), String> {
         return Ok(());
     };
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    // The folder may fit MAX_PATH while the temporary file or task.json does
+    // not. Use Windows extended paths for both sides of the atomic rename.
+    #[cfg(windows)]
+    let folder = &std::fs::canonicalize(folder).map_err(|e| e.to_string())?;
     let mut file = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_vec_pretty(task).map_err(|e| e.to_string())?;
     if bytes.len() > 4 * 1024 * 1024 {

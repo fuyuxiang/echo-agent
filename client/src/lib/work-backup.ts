@@ -6,7 +6,7 @@ import { useSessionsStore } from "@/stores/sessions-store";
 export type WorkBackupRequest =
   | { mode: "export"; projectId?: string; discussionId?: string; sessionIds?: string[] }
   | { mode: "import" };
-export type WorkSession = { id: string; title: string; archived: boolean };
+export type WorkSession = { id: string; title: string; archived: boolean; organization?: boolean };
 export type WorkCatalog = {
   projects: { id: string; name: string; discussion: boolean; sessions: WorkSession[]; excludedOrganizationTasks?: number }[];
   sessions: WorkSession[];
@@ -27,6 +27,9 @@ export type WorkPreview = {
   added: number;
   skipped: number;
   missingFolders: string[];
+  /** While locked, the other counts describe the personal portion only. */
+  organizationCount?: number;
+  organizationLocked?: boolean;
 };
 export type WorkImportResult = {
   added: number;
@@ -57,14 +60,23 @@ export async function listWorkRecords(): Promise<WorkCatalog> {
   return invoke("work_backup_catalog", { sideChats: sideChatIds() });
 }
 
-export async function exportWorkBackup(selection: WorkSelection, artifactPaths: string[]): Promise<string | null> {
+export async function exportWorkBackup(selection: WorkSelection, artifactPaths: string[], password?: string): Promise<string | null> {
   await flushProjectPersistence();
-  return invoke("work_backup_export", { selection, artifactPaths, sideChats: sideChatIds() });
+  return invoke("work_backup_export", { selection, artifactPaths, sideChats: sideChatIds(), ...(password && { password }) });
 }
 
 export async function inspectWorkBackup(): Promise<WorkPreview | null> {
   await flushProjectPersistence();
   return invoke("work_backup_inspect");
+}
+
+export async function unlockWorkBackup(token: string, password: string): Promise<WorkPreview> {
+  await flushProjectPersistence();
+  return invoke("work_backup_unlock", { token, password });
+}
+
+export function resolveImportedExecution(sessionId: string, projectId: string, taskId: string) {
+  return invoke<string | null>("work_backup_resolve_execution", { sessionId, projectId, taskId });
 }
 
 export function discardWorkPreview(token: string): Promise<void> {

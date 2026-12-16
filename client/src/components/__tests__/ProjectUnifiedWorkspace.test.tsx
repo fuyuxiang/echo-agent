@@ -71,6 +71,20 @@ it("does not describe a native-bound shared execution as a former private conver
  render(<ProjectTasks project={p} account="account" sharedId="shared" workspace={ws} models={models} onOpenSession={vi.fn()} onOpenTeamExecution={vi.fn()}/>);
  fireEvent.click(screen.getByRole("button",{name:/共享执行/}));expect(screen.queryByRole("button",{name:"打开本机原会话"})).toBeNull();expect(screen.getByRole("button",{name:"打开并继续任务"})).toBeInTheDocument();
 });
+it("opens a restored organization session only from its authorized execution", async () => {
+ const originShared = { account: "account", projectId: "shared", taskId: "r" };
+ const p = { ...project, conversations: [{ title: "还原执行", sessionId: "restored", createdAt: "2026-01-01", originShared }] };
+ const ws = workspace();
+ const run = { id: "run", taskId: "r", actorId: "a", sessionId: "original", status: "completed" as const, summary: "", modelId: "m", expertName: null, expertVersion: null, updatedAt: 100 };
+ ws.snapshot = { ...snapshot, tasks: [{ id: "r", title: "共享执行", description: "", acceptance: "", status: "pending", revision: 1, assigneeId: null, assigneeName: null, updatedAt: 100 }], runs: [run] };
+ const open = vi.fn(), resume = vi.fn().mockResolvedValue(undefined);
+ render(<ProjectTasks project={p} account="account" sharedId="shared" workspace={ws} models={models} onOpenSession={open} onOpenTeamExecution={resume}/>);
+ fireEvent.click(screen.getByRole("button",{name:/共享执行/}));
+ expect(screen.queryByRole("button",{name:/打开本机原会话/})).toBeNull();
+ fireEvent.click(screen.getByRole("button",{name:"打开并继续任务"}));
+ await waitFor(() => expect(resume).toHaveBeenCalledWith(ws.snapshot, run));
+ expect(open).not.toHaveBeenCalled();
+});
 it("offers read-only project Q&A from the actual unified workspace without starting a task",async()=>{
  api.request.mockImplementation(async(action:string)=>action==="ask"?{answer:"任务待验收",projectRevision:1,updatedAt:100,verification:"supported",insufficient:false,gaps:[],citations:[]}:{...snapshot,role:"viewer"});
  const start=vi.fn();render(<ProjectDetailView project={project} onBack={vi.fn()} models={[]} picker={picker} onStartTeamWork={start}/>);

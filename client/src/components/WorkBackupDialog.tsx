@@ -2,14 +2,14 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronDown, ChevronRight, CircleCheck, Download, FileArchive, FileText, Folder,
-  FolderOpen, FolderSearch, MessageSquare, X,
+  FolderOpen, FolderSearch, LockKeyhole, MessageSquare, X,
 } from "lucide-react";
 import { filesystemPickFiles } from "@/lib/agent-client";
 import { openLocalPath } from "@/lib/markdown-host";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { attachmentBasename } from "@/lib/user-message";
 import {
-  discardWorkPreview, exportWorkBackup, importWorkBackup, inspectWorkBackup, listWorkRecords,
+  discardWorkPreview, exportWorkBackup, importWorkBackup, inspectWorkBackup, listWorkRecords, unlockWorkBackup,
   type WorkBackupRequest, type WorkCatalog, type WorkImportResult, type WorkPreview,
   type WorkSelection, type WorkSession,
 } from "@/lib/work-backup";
@@ -45,6 +45,7 @@ function selectedScope(groups: Group[], chosen: Set<Choice>, all: boolean) {
   const discussionIds: string[] = [];
   const sessionIds = new Set<string>();
   let archived = 0;
+  let organization = 0;
   for (const group of groups) {
     let included = false;
     for (const choice of group.choices) {
@@ -54,6 +55,7 @@ function selectedScope(groups: Group[], chosen: Set<Choice>, all: boolean) {
       if (choice.kind === "session" && !sessionIds.has(choice.id)) {
         sessionIds.add(choice.id);
         if (choice.archived) archived++;
+        if (choice.organization) organization++;
       }
     }
     if (group.projectId && included) projectIds.push(group.projectId);
@@ -61,7 +63,12 @@ function selectedScope(groups: Group[], chosen: Set<Choice>, all: boolean) {
   const selection: WorkSelection = all
     ? { all, projectIds: [], discussionIds: [], sessionIds: [] }
     : { all, projectIds, discussionIds, sessionIds: [...sessionIds] };
-  return { selection, projects: projectIds.length, conversations: sessionIds.size + discussionIds.length, archived };
+  return { selection, projects: projectIds.length, conversations: sessionIds.size + discussionIds.length, archived, organization };
+}
+
+function validPassword(value: string) {
+  const length = Array.from(value).length;
+  return value.trim().length > 0 && length >= 10 && length <= 128;
 }
 
 function counts(projects: number, conversations: number, files = 0) {
@@ -96,8 +103,10 @@ function GroupChoices({ group, chosen, toggle, initialOpen }: {
       </div>
       {!metadataOnly && open && choices.map(item => (
         <label key={item.kind + item.id} className="work-backup__child">
-          <input type="checkbox" aria-label={item.title} checked={chosen.has(item)} onChange={() => toggle([item])} />
+          <input type="checkbox" aria-label={item.organization ? `${item.title}（组织）` : item.title}
+            checked={chosen.has(item)} onChange={() => toggle([item])} />
           <span title={item.title}>{item.title}</span>
+          {item.organization && <small>组织</small>}
           {item.archived && <small>已归档</small>}
         </label>
       ))}
@@ -131,13 +140,28 @@ function ExportForm({ catalog, request, busy, perform, onClose, onSaved }: {
   });
   const [chosen, setChosen] = useState(preset.included);
   const [files, setFiles] = useState<string[]>([]);
-  const { selection, projects, conversations, archived } = selectedScope(groups, chosen, all);
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const { selection, projects, conversations, archived, organization } = selectedScope(groups, chosen, all);
+  const invalidPassword = !!organization && (!validPassword(password) || password !== confirmation);
+  function clearPassword() {
+    setPassword("");
+    setConfirmation("");
+  }
+  useEffect(() => {
+    if (!organization) clearPassword();
+  }, [organization]);
   const missing = !all && preset.missing;
   const singleProject = !all && !missing && projects === 1
     ? groups.find(group => group.projectId === selection.projectIds[0]) : undefined;
   const onlyIndependent = !all && !missing && projects === 0 && chosen.size > 0;
   const excluded = onlyIndependent ? 0 : (singleProject ?? catalog).excludedOrganizationTasks ?? 0;
   const summary = counts(projects, conversations);
+  function selectPersonal() {
+    const selected = all ? groups.flatMap(group => group.choices) : [...chosen];
+    setChosen(new Set(selected.filter(choice => !choice.organization)));
+    setAll(false);
+  }
   function toggle(items: Choice[]) {
     const next = new Set(chosen);
     const remove = items.every(item => next.has(item));
@@ -167,7 +191,7 @@ function ExportForm({ catalog, request, busy, perform, onClose, onSaved }: {
         {(missing || excluded > 0) && (
           <p role={missing ? "alert" : "note"} className="work-backup__warning">
             {missing && "部分所选内容在本机没有可备份的记录，请核对备份范围。"}
-            {excluded > 0 && `${singleProject ? "该项目" : "本机"}有 ${excluded} 条组织关联任务不随个人备份迁移。请在新电脑上连接原组织查看。`}
+            {excluded > 0 && `${singleProject ? "该项目" : "本机"}有 ${excluded} 条组织关联任务暂时无法备份，未计入所选对话。`}
           </p>
         )}
         {!groups.length ? <p className="work-backup__summary">本机暂无可备份的项目和对话。</p> : all ? (
@@ -183,6 +207,22 @@ function ExportForm({ catalog, request, busy, perform, onClose, onSaved }: {
             ))}
           </div>
         )}
+        {organization > 0 && <div className="work-backup__notice work-backup__protection">
+          <div className="work-backup__lock-heading">
+            <strong><LockKeyhole size={16} aria-hidden="true" />加密 {organization} 条组织任务</strong>
+            {conversations > organization && <Button variant="ghost" size="compact" onClick={selectPersonal}>仅选个人记录</Button>}
+          </div>
+          <p>导出和还原时需登录原组织账号并验证项目权限。密码仅保护组织任务，遗失后无法找回。</p>
+          <div className="work-backup__passwords">
+            <input type="password" autoComplete="new-password" aria-label="备份密码" placeholder="备份密码（10–128 个字符）"
+              value={password} onChange={event => setPassword(event.target.value)} />
+            <input type="password" autoComplete="new-password" aria-label="确认备份密码" placeholder="再次输入备份密码"
+              value={confirmation} onChange={event => setConfirmation(event.target.value)} />
+          </div>
+          {password && !validPassword(password)
+            ? <p role="status">请使用 10–128 个字符，不能全为空格。</p>
+            : confirmation && password !== confirmation && <p role="status">两次输入的密码不一致。</p>}
+        </div>}
         <div className="work-backup__attachments">
           <div className="work-backup__files">
             <label><input type="checkbox" checked={files.length > 0} disabled={!groups.length}
@@ -206,8 +246,9 @@ function ExportForm({ catalog, request, busy, perform, onClose, onSaved }: {
     <footer>
       <span role="status">{all ? "保存为 ZIP 文件" : `已选 ${summary}`}</span>
       <Button disabled={busy} onClick={onClose}>取消</Button>
-      <Button variant="primary" disabled={busy || (!projects && !conversations)} onClick={() => perform(async () => {
-        const path = await exportWorkBackup(selection, files);
+      <Button variant="primary" disabled={busy || invalidPassword || (!projects && !conversations)} onClick={() => perform(async () => {
+        clearPassword();
+        const path = await (organization ? exportWorkBackup(selection, files, password) : exportWorkBackup(selection, files));
         if (path) onSaved(path, counts(projects, conversations, files.length));
       })}>
         <Download size={16} aria-hidden="true" />导出备份
@@ -216,24 +257,58 @@ function ExportForm({ catalog, request, busy, perform, onClose, onSaved }: {
   </>;
 }
 
-function ImportPreview({ preview }: { preview: WorkPreview }) {
-  const { projects, conversations, files, missingFolders, fileName, added, skipped } = preview;
+function ImportForm({ preview, busy, onUnlock, onImport, onClose }: {
+  preview: WorkPreview; busy: boolean; onUnlock: (password: string) => void;
+  onImport: () => void; onClose: () => void;
+}) {
+  const { projects, conversations, files, missingFolders, fileName, added, skipped,
+    organizationCount = 0, organizationLocked: locked } = preview;
+  const [password, setPassword] = useState("");
+  const hasPersonal = projects > 0 || conversations > 0 || files > 0;
+  const canUnlock = !busy && !!password.trim();
+  function unlock() {
+    if (!canUnlock) return;
+    setPassword("");
+    onUnlock(password);
+  }
   return <>
-    <div className="work-backup__summary work-backup__file">
-      <FileArchive size={22} aria-hidden="true" />
-      <div><strong>{fileName}</strong><p>{counts(projects, conversations, files)}</p></div>
-      <span><CircleCheck size={16} aria-hidden="true" />已校验</span>
+    <div className="work-backup__body">
+      <div className="work-backup__summary work-backup__file">
+        <FileArchive size={22} aria-hidden="true" />
+        <div><strong>{fileName}</strong>
+          <p>{locked && !hasPersonal ? "仅含组织任务" : <>{locked && "个人部分 · "}{counts(projects, conversations, files)}</>}</p>
+        </div>
+        <span><CircleCheck size={16} aria-hidden="true" />已校验</span>
+      </div>
+      {locked && <div className="work-backup__notice work-backup__protection">
+        <strong><LockKeyhole size={16} aria-hidden="true" />{organizationCount} 条组织任务待解锁</strong>
+        <p>请登录原组织账号并输入备份密码，验证项目权限后可一起导入。{hasPersonal && "也可以先导入个人记录，稍后再打开同一份 ZIP。"}</p>
+        <div className="work-backup__passwords">
+          <input type="password" autoComplete="off" aria-label="备份密码" placeholder="输入导出时设置的备份密码"
+            disabled={busy} value={password} onChange={event => setPassword(event.target.value)}
+            onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) unlock(); }} />
+        </div>
+      </div>}
+      {(!locked || hasPersonal) && <div className="work-backup__notice">
+        <strong>{locked ? "个人记录" : "将导入到这台电脑"}</strong>
+        {!locked && organizationCount > 0 && <p role="status">已解锁 {organizationCount} 条组织任务，已计入下方数量。</p>}
+        <p>新增 {added} 条对话{skipped > 0 && `，跳过 ${skipped} 条已有对话`}。</p>
+        <p>本机续聊的内容会保留。同名但历史不同的对话会分别保存。</p>
+        {files > 0 && <p>每次导入都会把随附文件保存到新文件夹，不会覆盖已有文件。</p>}
+      </div>}
+      {missingFolders.length > 0 && <div className="work-backup__notice">
+        <strong><FolderSearch size={18} aria-hidden="true" />「{missingFolders[0]}」{missingFolders.length > 1 && `等 ${missingFolders.length} 个项目`}需要重新关联文件夹</strong>
+        <p>可以先导入并查看历史对话，需要使用项目文件时再关联本机文件夹。</p>
+      </div>}
     </div>
-    <div className="work-backup__notice">
-      <strong>将导入到这台电脑</strong>
-      <p>新增 {added} 条对话{skipped > 0 && `，跳过 ${skipped} 条已有对话`}。</p>
-      <p>本机续聊的内容会保留。同名但历史不同的对话会分别保存。</p>
-      {files > 0 && <p>每次导入都会把随附文件保存到新文件夹，不会覆盖已有文件。</p>}
-    </div>
-    {missingFolders.length > 0 && <div className="work-backup__notice">
-      <strong><FolderSearch size={18} aria-hidden="true" />「{missingFolders[0]}」{missingFolders.length > 1 && `等 ${missingFolders.length} 个项目`}需要重新关联文件夹</strong>
-      <p>可以先导入并查看历史对话，需要使用项目文件时再关联本机文件夹。</p>
-    </div>}
+    <footer>
+      <Button disabled={busy} onClick={onClose}>取消</Button>
+      {(!locked || hasPersonal) && <Button variant={locked ? "secondary" : "primary"} disabled={busy}
+        onClick={() => { setPassword(""); onImport(); }}>
+        {locked ? "仅导入个人记录" : busy ? "正在导入…" : "确认导入"}
+      </Button>}
+      {locked && <Button variant="primary" disabled={!canUnlock} onClick={unlock}>解锁组织任务</Button>}
+    </footer>
   </>;
 }
 
@@ -324,6 +399,7 @@ export function WorkBackupDialog({ request, onClose, onView, onConfigureModel }:
           </div>
         </div>
         {saved && <p>把 ZIP 文件复制到新电脑，在「设置 → 数据管理」中选择「导入备份」。</p>}
+        {result && preview?.organizationLocked && <p>本次仅导入个人记录。要恢复组织任务，请登录原组织账号，再导入同一份 ZIP 并解锁。</p>}
         {result?.refreshWarning && <p className="work-backup__warning">{result.refreshWarning}</p>}
         {result?.sessionId && onConfigureModel && <div className="work-backup__model">
           <div><strong>在这台电脑上继续对话</strong><p>现在可以查看历史记录。发送新消息前，请先配置模型。</p></div>
@@ -348,24 +424,24 @@ export function WorkBackupDialog({ request, onClose, onView, onConfigureModel }:
     content = <ExportForm catalog={catalog} request={request} busy={busy} onClose={onClose} perform={perform}
       onSaved={(path, summary) => setSaved({ path, summary })} />;
   } else if (preview) {
-    content = <>
-      <div className="work-backup__body"><ImportPreview preview={preview} /></div>
-      <footer>
-        <Button disabled={busy} onClick={onClose}>取消</Button>
-        <Button variant="primary" disabled={busy} onClick={() => void perform(async () => {
-          try {
-            const imported = await importWorkBackup(preview.token);
-            token.current = undefined;
-            setResult(imported);
-          } catch (cause) {
-            discard(preview.token);
-            token.current = undefined;
-            setPreview(undefined);
-            throw new Error(reason(cause, "导入失败："));
-          }
-        })}>{busy ? "正在导入…" : "确认导入"}</Button>
-      </footer>
-    </>;
+    content = <ImportForm preview={preview} busy={busy} onClose={onClose}
+      onUnlock={password => void perform(async () => {
+        const unlocked = await unlockWorkBackup(preview.token, password);
+        if (token.current === preview.token) setPreview(unlocked);
+        else discard(unlocked.token);
+      })}
+      onImport={() => void perform(async () => {
+        try {
+          const imported = await importWorkBackup(preview.token);
+          token.current = undefined;
+          setResult(imported);
+        } catch (cause) {
+          discard(preview.token);
+          token.current = undefined;
+          setPreview(undefined);
+          throw new Error(reason(cause, "导入失败："));
+        }
+      })} />;
   } else {
     content = error ? <footer>
       <Button onClick={onClose}>取消</Button>

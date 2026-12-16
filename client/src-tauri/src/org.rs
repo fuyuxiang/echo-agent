@@ -2918,6 +2918,100 @@ pub(crate) async fn authorize_project_binding(
     authorize_project_binding_inner(&state.inner, binding).await
 }
 
+pub(crate) async fn backup_account(state: &OrgState) -> Option<String> {
+    active_account_context(&state.inner)
+        .await
+        .ok()
+        .map(|ctx| ctx.account_id)
+}
+
+// A shared execution retains its source device's session UUID. Only resolve
+// that UUID for its original actor in the active project.
+pub(crate) async fn backup_execution_account(
+    state: &OrgState,
+    project: &str,
+    task: &str,
+    session_id: &str,
+) -> Result<Option<(String, u64)>, String> {
+    if [project, task, session_id]
+        .iter()
+        .any(|s| uuid::Uuid::parse_str(s).is_err())
+    {
+        return Ok(None);
+    }
+    let inner = &state.inner;
+    let context = active_account_context(inner).await?;
+    let snapshot = authenticated_json_for_context(
+        inner,
+        Method::GET,
+        &format!("/api/v1/projects/{project}"),
+        None,
+        &context,
+    )
+    .await?;
+    require_project_execution_role(&snapshot)?;
+    let session = inner.session.lock().await;
+    require_account_context_locked(inner, &session, &context)?;
+    let profile = session.profile.as_ref().ok_or("请先登录原组织账号")?;
+    let own = snapshot["runs"].as_array().is_some_and(|runs| {
+        runs.iter().any(|r| {
+            r["taskId"] == task && r["sessionId"] == session_id && r["actorId"] == profile.user_id
+        })
+    });
+    Ok(own.then_some((context.account_id, context.generation)))
+}
+
+/// Check the current server snapshot once per project, both before exporting
+/// protected history and before installing it on a different device.
+pub(crate) async fn authorize_work_backup(
+    state: &OrgState,
+    bindings: &std::collections::BTreeMap<String, ProjectSessionBinding>,
+) -> Result<Option<u64>, String> {
+    if bindings.is_empty() {
+        return Ok(None);
+    }
+    let inner = &state.inner;
+    let context = active_account_context(inner)
+        .await
+        .map_err(|_| "请先登录原组织账号，或仅选择个人记录。")?;
+    let mut projects = std::collections::BTreeMap::<&str, std::collections::HashSet<&str>>::new();
+    for binding in bindings.values() {
+        if binding.account_id != context.account_id {
+            return Err("所选任务属于其他组织账号，请使用原账号或按账号分批备份。".into());
+        }
+        uuid::Uuid::parse_str(&binding.project_id).map_err(|_| "组织项目标识无效")?;
+        let tasks = projects.entry(&binding.project_id).or_default();
+        if let Some(id) = binding.task_id.as_deref() {
+            uuid::Uuid::parse_str(id).map_err(|_| "组织任务标识无效")?;
+            tasks.insert(id);
+        }
+    }
+    for (project, mut tasks) in projects {
+        let snapshot = authenticated_json_for_context(
+            inner,
+            Method::GET,
+            &format!("/api/v1/projects/{project}"),
+            None,
+            &context,
+        )
+        .await
+        .map_err(|_| "无法核验原组织项目，请检查登录状态、网络和项目权限。")?;
+        require_project_execution_role(&snapshot)?;
+        if let Some(rows) = snapshot["tasks"].as_array() {
+            for row in rows {
+                if let Some(id) = row["id"].as_str() {
+                    tasks.remove(id);
+                }
+            }
+        }
+        if !tasks.is_empty() {
+            return Err("原组织任务已删除或不可访问，请核对项目权限。".into());
+        }
+    }
+    require_account_context(inner, &context).await?;
+    Ok(Some(context.generation))
+}
+
 fn require_project_execution_role(project: &Value) -> Result<(), String> {
     match project.get("role").and_then(Value::as_str) {
         Some("admin" | "collaborator") => Ok(()),
@@ -7319,6 +7413,22 @@ fn drain_sse_events(pending: &mut Vec<u8>) -> Result<Vec<(String, Value)>, Strin
 }
 
 #[cfg(test)]
+pub(crate) async fn backup_test_org(url: &str) -> (OrgState, String, String) {
+    let inner = tests::test_org_inner(url);
+    let account = active_account_context(&inner).await.unwrap().account_id;
+    let user = inner
+        .session
+        .lock()
+        .await
+        .profile
+        .as_ref()
+        .unwrap()
+        .user_id
+        .clone();
+    (OrgState { inner }, account, user)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -8014,7 +8124,7 @@ mod tests {
             .unwrap()
             .contains("personal"));
     }
-    fn test_org_inner(server_url: &str) -> Arc<OrgInner> {
+    pub(super) fn test_org_inner(server_url: &str) -> Arc<OrgInner> {
         Arc::new(OrgInner {
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             session: AsyncMutex::new(OrgSession {

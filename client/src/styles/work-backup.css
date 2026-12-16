@@ -112,7 +112,7 @@ details[open] > .data-settings__link svg:last-child { transform: rotate(90deg); 
 .work-backup__notice strong { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .work-backup__body label,
 .work-backup__parent button { cursor: pointer; }
-.work-backup__body input {
+.work-backup__body input:is([type="radio"], [type="checkbox"]) {
   flex: none;
   width: 16px;
   height: 16px;
@@ -164,6 +164,7 @@ details[open] > .data-settings__link svg:last-child { transform: rotate(90deg); 
   background: var(--echo-search-subtle);
 }
 .work-backup__child { min-height: 32px; padding-left: 32px; color: var(--echo-text-medium); }
+.work-backup__child small + small { margin-left: 0; }
 .work-backup__child:has(:checked) { color: var(--echo-text-strong); font-weight: 500; }
 .work-backup__child:last-child { margin-bottom: 6px; }
 .work-backup__parent:hover,
@@ -180,6 +181,21 @@ details[open] > .data-settings__link svg:last-child { transform: rotate(90deg); 
 .work-backup__file > .lucide-circle-check { color: var(--echo-status-success); }
 .work-backup__notice { margin-top: 20px; }
 .work-backup__notice + .work-backup__notice { border-top: 1px solid var(--ui-line); padding-top: 18px; }
+.work-backup__lock-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.work-backup__passwords { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.work-backup__passwords input {
+  flex: 1 1 15em;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--echo-search-border);
+  border-radius: 8px;
+  background: var(--echo-search-surface);
+  color: inherit;
+  font: inherit;
+}
+.work-backup__passwords input:focus { border-color: var(--echo-border-focus); outline: none; }
+.work-backup__passwords input::placeholder { color: var(--echo-text-weak); }
+.work-backup__protection p[role="status"] { color: var(--echo-status-error); }
 .work-backup__file + p { margin-top: 20px; }
 .work-backup__body > .echo-button { margin-top: 12px; }
 @media (max-width: 520px) {

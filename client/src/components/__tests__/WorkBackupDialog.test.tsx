@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { filesystemPickFiles } from "@/lib/agent-client";
 import {
-  discardWorkPreview, exportWorkBackup, importWorkBackup, inspectWorkBackup, listWorkRecords,
+  discardWorkPreview, exportWorkBackup, importWorkBackup, inspectWorkBackup, listWorkRecords, unlockWorkBackup,
   type WorkBackupRequest, type WorkCatalog, type WorkPreview,
 } from "@/lib/work-backup";
 import { WorkBackupDialog } from "../WorkBackupDialog";
@@ -15,6 +15,7 @@ vi.mock("@/lib/work-backup", () => ({
   listWorkRecords: vi.fn(),
   exportWorkBackup: vi.fn(),
   inspectWorkBackup: vi.fn(),
+  unlockWorkBackup: vi.fn(),
   importWorkBackup: vi.fn(),
   discardWorkPreview: vi.fn(),
 }));
@@ -36,13 +37,26 @@ const preview: WorkPreview = {
   token: "preview-token", fileName: "Echo.zip", projects: 2, conversations: 5,
   files: 0, added: 4, skipped: 1, missingFolders: ["官网改版"],
 };
+const mixed: WorkCatalog = {
+  projects: [{ id: "web", name: "官网改版", discussion: false, sessions: [
+    { id: "personal", title: "同名任务", archived: false },
+    { id: "shared", title: "同名任务", archived: false, organization: true },
+  ] }],
+  sessions: [],
+};
+const locked: WorkPreview = {
+  ...preview, projects: 1, conversations: 1, added: 1, skipped: 0, organizationLocked: true, organizationCount: 1,
+};
+const password = "test-组织-123";
+const enter = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const button = (name: string) => screen.getByRole("button", { name });
 const check = (name: string) => screen.getByRole("checkbox", { name });
 async function show(request: WorkBackupRequest) {
   const onClose = vi.fn();
   const onView = vi.fn();
   const view = render(<StrictMode><WorkBackupDialog request={request} onClose={onClose} onView={onView} /></StrictMode>);
-  await screen.findByRole("button", { name: request.mode === "export" ? "导出备份" : "确认导入" });
+  if (request.mode === "export") await screen.findByRole("button", { name: "导出备份" });
+  else await screen.findByText(preview.fileName);
   return { ...view, onClose, onView };
 }
 
@@ -88,28 +102,85 @@ describe("工作记录备份与还原", () => {
     expect(exportWorkBackup).toHaveBeenCalledExactlyOnceWith({ all: true, projectIds: [], discussionIds: [], sessionIds: [] }, []);
   });
 
-  it("备份范围仅统计个人对话，单个项目注明排除的组织任务数量", async () => {
+  it("单个项目注明仍然不能迁移的组织任务数量", async () => {
     vi.mocked(listWorkRecords).mockResolvedValueOnce({
       ...catalog,
       excludedOrganizationTasks: 3,
       projects: [{ ...catalog.projects[0], excludedOrganizationTasks: 1 }, catalog.projects[1]],
     });
     await show({ mode: "export", projectId: "web" });
-    expect(screen.getByRole("note")).toHaveTextContent("该项目有 1 条组织关联任务不随个人备份迁移");
+    expect(screen.getByRole("note")).toHaveTextContent("该项目有 1 条组织关联任务暂时无法备份");
     expect(screen.getByText("不含 1 条组织任务")).toBeVisible();
     expect(screen.getByText("已选 1 个项目 · 3 条对话")).toBeVisible();
     fireEvent.click(screen.getByRole("radio", { name: "全部项目和对话" }));
     expect(screen.getByText("2 个项目 · 5 条对话")).toBeVisible();
     expect(screen.getByRole("note")).toHaveTextContent("本机有 3 条组织关联任务");
-    expect(screen.getByRole("note")).toHaveTextContent("连接原组织查看");
+    expect(screen.getByRole("note")).toHaveTextContent("未计入所选对话");
   });
 
-  it("仅有组织任务时明确不可迁移并禁止导出", async () => {
+  it("无可迁移任务时说明原因并禁止导出", async () => {
     vi.mocked(listWorkRecords).mockResolvedValueOnce({ projects: [], sessions: [], excludedOrganizationTasks: 1 });
     await show({ mode: "export", sessionIds: ["excluded"] });
     expect(screen.getByRole("alert")).toHaveTextContent("本机有 1 条组织关联任务");
     expect(button("导出备份")).toBeDisabled();
     expect(exportWorkBackup).not.toHaveBeenCalled();
+  });
+
+  it("从项目右键进入时分别选中同名个人和组织任务，密码符合要求并确认一致后才能一起导出", async () => {
+    vi.mocked(listWorkRecords).mockResolvedValueOnce(mixed);
+    await show({ mode: "export", projectId: "web" });
+    expect(check("同名任务")).toBeChecked();
+    expect(check("同名任务（组织）")).toBeChecked();
+    expect(screen.getByText("组织")).toBeVisible();
+    expect(screen.getByText("已选 1 个项目 · 2 条对话")).toBeVisible();
+    expect(button("导出备份")).toBeDisabled();
+    for (const invalid of [" ".repeat(10), "📖".repeat(9), "文".repeat(129)]) {
+      enter("备份密码", invalid);
+      enter("确认备份密码", invalid);
+      expect(button("导出备份")).toBeDisabled();
+    }
+    enter("备份密码", password);
+    expect(screen.getByText(/两次输入的密码不一致/)).toBeVisible();
+    expect(button("导出备份")).toBeDisabled();
+    enter("确认备份密码", password);
+    fireEvent.click(button("导出备份"));
+    await screen.findByText("备份已导出");
+    expect(exportWorkBackup).toHaveBeenCalledExactlyOnceWith({
+      all: false, projectIds: ["web"], discussionIds: [], sessionIds: ["personal", "shared"],
+    }, [], password);
+  });
+
+  it("默认全部选中时可一键排除组织任务，切换选择时清除密码且不传给个人导出", async () => {
+    vi.mocked(listWorkRecords).mockResolvedValueOnce(mixed);
+    await show({ mode: "export" });
+    expect(screen.getByText("加密 1 条组织任务")).toBeVisible();
+    enter("备份密码", password);
+    fireEvent.click(button("仅选个人记录"));
+    expect(check("同名任务")).toBeChecked();
+    expect(check("同名任务（组织）")).not.toBeChecked();
+    expect(screen.queryByLabelText("备份密码")).not.toBeInTheDocument();
+    fireEvent.click(check("同名任务（组织）"));
+    expect(screen.getByLabelText("备份密码")).toHaveValue("");
+    fireEvent.click(check("同名任务（组织）"));
+    fireEvent.click(button("导出备份"));
+    await screen.findByText("备份已导出");
+    expect(exportWorkBackup).toHaveBeenCalledExactlyOnceWith({
+      all: false, projectIds: ["web"], discussionIds: [], sessionIds: ["personal"],
+    }, []);
+  });
+
+  it("组织任务导出权限校验失败后保留选择并清空密码", async () => {
+    vi.mocked(listWorkRecords).mockResolvedValueOnce(mixed);
+    vi.mocked(exportWorkBackup).mockRejectedValueOnce(new Error("请登录原组织账号"));
+    await show({ mode: "export", sessionIds: ["shared"] });
+    enter("备份密码", password);
+    enter("确认备份密码", password);
+    fireEvent.click(button("导出备份"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("请登录原组织账号");
+    expect(check("同名任务（组织）")).toBeChecked();
+    expect(screen.getByLabelText("备份密码")).toHaveValue("");
+    expect(screen.getByLabelText("确认备份密码")).toHaveValue("");
+    expect(button("导出备份")).toBeDisabled();
   });
 
   it("混选项目讨论、项目任务与独立任务，导出前可检查和移除文件", async () => {
@@ -183,6 +254,57 @@ describe("工作记录备份与还原", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     unmount();
     expect(discardWorkPreview).toHaveBeenCalledExactlyOnceWith(preview.token);
+    expect(importWorkBackup).not.toHaveBeenCalled();
+  });
+
+  it("解锁失败能重试，成功后重新显示完整的去重数量，用户确认后才开始导入", async () => {
+    vi.mocked(inspectWorkBackup).mockResolvedValueOnce(locked);
+    vi.mocked(unlockWorkBackup).mockRejectedValueOnce(new Error("备份密码不正确"))
+      .mockResolvedValueOnce({ ...locked, conversations: 2, skipped: 1, organizationLocked: false });
+    vi.mocked(importWorkBackup).mockResolvedValueOnce({ added: 1, skipped: 1, sessionId: "shared" });
+    const { unmount } = await show({ mode: "import" });
+    expect(screen.getByText("个人部分 · 1 个项目 · 1 条对话")).toBeVisible();
+    expect(screen.getByText(/1 条组织任务待解锁/)).toBeVisible();
+    expect(button("解锁组织任务")).toBeDisabled();
+    enter("备份密码", "incorrect-test");
+    fireEvent.click(button("解锁组织任务"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("备份密码不正确");
+    expect(screen.getByLabelText("备份密码")).toHaveValue("");
+    expect(discardWorkPreview).not.toHaveBeenCalled();
+    enter("备份密码", password);
+    fireEvent.keyDown(screen.getByLabelText("备份密码"), { key: "Enter" });
+    expect(await screen.findByText(/已解锁 1 条组织任务/)).toBeVisible();
+    expect(screen.getByText(/新增 1 条对话，跳过 1 条已有对话/)).toBeVisible();
+    expect(screen.queryByLabelText("备份密码")).not.toBeInTheDocument();
+    expect(unlockWorkBackup).toHaveBeenLastCalledWith(locked.token, password);
+    expect(importWorkBackup).not.toHaveBeenCalled();
+    fireEvent.click(button("确认导入"));
+    await screen.findByText("导入完成");
+    expect(importWorkBackup).toHaveBeenCalledExactlyOnceWith(locked.token);
+    unmount();
+    expect(discardWorkPreview).not.toHaveBeenCalled();
+  });
+
+  it("未解锁时可只导入个人记录并提示再次使用同一份备份", async () => {
+    vi.mocked(inspectWorkBackup).mockResolvedValueOnce(locked);
+    vi.mocked(importWorkBackup).mockResolvedValueOnce({ added: 1, skipped: 0, sessionId: "personal" });
+    await show({ mode: "import" });
+    fireEvent.click(button("仅导入个人记录"));
+    expect(await screen.findByText(/本次仅导入个人记录/)).toHaveTextContent("同一份 ZIP");
+    expect(importWorkBackup).toHaveBeenCalledExactlyOnceWith(locked.token);
+    expect(unlockWorkBackup).not.toHaveBeenCalled();
+  });
+
+  it("仅有组织部分时必须解锁，权限不足时可直接取消并丢弃预览", async () => {
+    vi.mocked(inspectWorkBackup).mockResolvedValueOnce({ ...locked, added: 0, projects: 0, conversations: 0, missingFolders: [] });
+    vi.mocked(unlockWorkBackup).mockRejectedValueOnce(new Error("缺少项目权限"));
+    const { unmount } = await show({ mode: "import" });
+    expect(screen.queryByRole("button", { name: /仅导入个人记录|确认导入/ })).not.toBeInTheDocument();
+    enter("备份密码", password);
+    fireEvent.click(button("解锁组织任务"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("缺少项目权限");
+    unmount();
+    expect(discardWorkPreview).toHaveBeenCalledExactlyOnceWith(locked.token);
     expect(importWorkBackup).not.toHaveBeenCalled();
   });
 

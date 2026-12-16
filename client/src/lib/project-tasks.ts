@@ -51,28 +51,51 @@ export function taskDiscussionSource(row: UnifiedTask, account: string, sharedId
 export function projectTaskRows(project: ProjectMeta, snapshot: TeamProjectSnapshot | null, account: string, legacyLinks: Record<string, string> = {}, actorId?: string, sharedId = snapshot?.id): UnifiedTask[] {
   const locals = unifyProjectTasks(project.tasks, project.conversations);
   const represented = new Set<string>();
-  const rows: UnifiedTask[] = locals.filter(local => {
-    if (local.source === "conversation" && local.originShared
-      && snapshot?.tasks.some(task => task.id === local.sharedTasks?.[account]?.taskId)) return false;
-    if (local.originShared) return isProjectOriginVisible(local.originShared, account, sharedId);
+  const executions = new Map<string, TaskItem[]>();
+  const visible = locals.filter(local => {
+    if (local.originShared) {
+      if (!isProjectOriginVisible(local.originShared, account, sharedId)) return false;
+      const link = local.sharedTasks?.[account];
+      const taskId = link && link.projectId === sharedId ? link.taskId : undefined;
+      if (local.source === "conversation" && taskId && snapshot?.tasks.some(task => task.id === taskId)) {
+        const group = executions.get(taskId) ?? [];
+        group.push(local);
+        executions.set(taskId, group);
+        return false;
+      }
+      return true;
+    }
     if (local.source === "project-draft" || isOrganizationMessageId(local.sourceMessageId)) {
       return !!sharedId && local.sharedTasks?.[account]?.projectId === sharedId;
     }
     return true;
-  }).map(local => {
+  });
+  function executionFor(taskId: string) {
+    const runs = snapshot?.runs?.filter(run => run.taskId === taskId && run.actorId === actorId) ?? [];
+    const ownRun = runs[0];
+    // After a transfer the server retains the old session ID. Only use
+    // a remapped local ID when its task and execution are unambiguous.
+    const candidates = executions.get(taskId) ?? [];
+    const local = ownRun && (candidates.find(task => task.sessionId === ownRun.sessionId)
+      ?? (runs.length === 1 && candidates.length === 1 ? candidates[0] : undefined));
+    return { ownRun, local };
+  }
+  const rows: UnifiedTask[] = visible.map(local => {
     const link = local.sharedTasks?.[account];
     const remoteId = link && link.projectId === sharedId ? link.taskId : legacyLinks[local.id];
     const remote = snapshot?.tasks.find(task => task.id === remoteId);
     if (remote) represented.add(remote.id);
-    const ownRun = remote ? snapshot?.runs?.find(run => run.taskId === remote.id && run.actorId === actorId) : undefined;
-    return { id: local.id, title: remote?.title ?? local.title, local, remote, remoteId, sessionId: local.sessionId ?? ownRun?.sessionId, private: !local.originShared && !remoteId && !(link && link.projectId === sharedId && link.requestId) };
+    const execution = remote && executionFor(remote.id);
+    const sessionId = execution?.local?.sessionId ?? local.sessionId ?? execution?.ownRun?.sessionId;
+    return { id: local.id, title: remote?.title ?? local.title, local, remote, remoteId, sessionId, private: !local.originShared && !remoteId && !(link && link.projectId === sharedId && link.requestId) };
   });
   for (const remote of snapshot?.tasks ?? []) {
     if (represented.has(remote.id)) continue;
-    const ownRun = snapshot?.runs?.find(run => run.taskId === remote.id && run.actorId === actorId);
-    const existing = ownRun && rows.find(row => row.sessionId === ownRun.sessionId);
+    const { ownRun, local } = executionFor(remote.id);
+    const sessionId = local?.sessionId ?? ownRun?.sessionId;
+    const existing = sessionId && rows.find(row => row.sessionId === sessionId);
     if (existing) { existing.remote = remote; existing.remoteId = remote.id; existing.private = false; existing.title = remote.title; }
-    else rows.push({ id: `shared:${remote.id}`, title: remote.title, remote, remoteId: remote.id, sessionId: ownRun?.sessionId, private: false });
+    else rows.push({ id: `shared:${remote.id}`, title: remote.title, local, remote, remoteId: remote.id, sessionId, private: false });
   }
   return rows;
 }

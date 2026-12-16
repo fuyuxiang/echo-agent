@@ -1047,6 +1047,8 @@ pub fn run() {
             backup::work::work_backup_catalog,
             backup::work::work_backup_export,
             backup::work::work_backup_inspect,
+            backup::work::work_backup_unlock,
+            backup::work::work_backup_resolve_execution,
             backup::work::work_backup_discard,
             backup::work::work_backup_import,
             backup::work::work_backup_link_folder,

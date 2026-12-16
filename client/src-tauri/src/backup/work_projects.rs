@@ -1,6 +1,7 @@
 //! Selective project migration. Only the catalogue links selected by the user
 //! may follow a conversation. The archive contains data, never SQLite schemas,
 //! file grants, organization links or the original working directory.
+use super::work_sessions::Bindings;
 use crate::{paths, project_chat, projects, shell_fs};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
@@ -83,8 +84,39 @@ fn sessions(project: &Value) -> Vec<String> {
         .collect()
 }
 
+// Task activity can repeat the title and the reviewer's comments. Remove
+// those entries together with the task when projecting the personal index.
+fn retain_links(p: &mut Value, keep: impl Fn(&str, &Value) -> bool) {
+    let mut removed = HashSet::new();
+    for key in LINKS {
+        if let Some(items) = p.get_mut(key).and_then(Value::as_array_mut) {
+            items.retain(|row| {
+                if keep(key, row) {
+                    return true;
+                }
+                if let Some(s) = row["sessionId"].as_str() {
+                    removed.insert(s.to_owned());
+                    removed.insert(format!("session:{s}"));
+                }
+                if let Some(id) = row["id"].as_str().filter(|id| !id.is_empty()) {
+                    removed.insert(id.to_owned());
+                }
+                false
+            });
+        }
+    }
+    if let Some(events) = p.get_mut("activity").and_then(Value::as_array_mut) {
+        events.retain(|e| {
+            !["resourceId", "sourceSessionId", "sessionId"]
+                .iter()
+                .any(|key| e[*key].as_str().is_some_and(|id| removed.contains(id)))
+        });
+    }
+}
+
 fn source_projects(
     home: &Path,
+    protected: &Bindings,
     mut before_filter: impl FnMut(&Value),
 ) -> Result<Vec<Value>, String> {
     // Include assistant-created conversations reserved in the state sidecar.
@@ -95,19 +127,40 @@ fn source_projects(
     items.retain(|p| p["originShared"].is_null());
     for p in &mut items {
         before_filter(p);
-        for key in LINKS {
-            if let Some(items) = p.get_mut(key).and_then(Value::as_array_mut) {
-                items.retain(|r| {
-                    if key == "conversations" {
-                        r["originShared"].is_null()
-                            && r["sessionId"]
-                                .as_str()
-                                .is_some_and(|s| matches!(crate::org::project_binding(s), Ok(None)))
-                    } else {
-                        projects::local_project_chat_task(r)
-                    }
-                });
+        retain_links(p, |key, r| {
+            if let Some(s) = r["sessionId"].as_str() {
+                if protected.contains_key(s) {
+                    return true;
+                }
+                if uuid::Uuid::parse_str(s).is_ok()
+                    && home
+                        .join("project-sessions")
+                        .join(format!("{s}.json"))
+                        .try_exists()
+                        .unwrap_or(true)
+                {
+                    return false;
+                }
             }
+            if key == "conversations" {
+                r["originShared"].is_null()
+                    && r["sessionId"]
+                        .as_str()
+                        .is_some_and(|s| matches!(crate::org::project_binding(s), Ok(None)))
+            } else {
+                projects::local_project_chat_task(r)
+            }
+        });
+        // These legacy references are not retained in the archive schema, so
+        // they would otherwise escape filtering when the two layers split.
+        if let Some(events) = p.get_mut("activity").and_then(Value::as_array_mut) {
+            events.retain(|event| {
+                !["sourceSessionId", "sessionId"].iter().any(|key| {
+                    event[*key]
+                        .as_str()
+                        .is_some_and(|s| protected.contains_key(s))
+                })
+            });
         }
     }
     Ok(items)
@@ -159,14 +212,20 @@ fn has_discussion(home: &Path, project: &Value) -> Result<bool, String> {
     }
 }
 
-pub(super) fn list(
+#[cfg(test)]
+pub(super) fn list(home: &Path, excluded: &HashSet<String>) -> Result<Vec<Project>, String> {
+    list_including(home, excluded, &Bindings::new())
+}
+
+pub(super) fn list_including(
     home: &Path,
     organization_sessions: &HashSet<String>,
+    protected: &Bindings,
 ) -> Result<Vec<Project>, String> {
     let mut excluded = HashMap::new();
     // Each task can occur under both conversations and tasks. Count once,
     // before organization links are stripped from the portable projection.
-    source_projects(home, |p| {
+    source_projects(home, protected, |p| {
         if !organization_sessions.is_empty() {
             let count = sessions(p)
                 .iter()
@@ -413,13 +472,34 @@ fn copy_asset(path: &Path, out: impl Write, limit: u64) -> Result<(u64, String),
     )
 }
 
+#[cfg(test)]
 pub(super) fn export(
+    home: &Path,
+    stage: &Path,
+    ids: &[String],
+    discussions: &[String],
+    selected: &[String],
+    available: &HashSet<String>,
+) -> Result<(), String> {
+    export_including(
+        home,
+        stage,
+        ids,
+        discussions,
+        selected,
+        available,
+        &Bindings::new(),
+    )
+}
+
+pub(super) fn export_including(
     home: &Path,
     stage: &Path,
     project_ids: &[String],
     discussions: &[String],
     sessions_selected: &[String],
     available_sessions: &HashSet<String>,
+    protected: &Bindings,
 ) -> Result<(), String> {
     // Linked side chats travel with their parent. They are not a second
     // top-level task even if the native sidecar knows their project.
@@ -434,7 +514,7 @@ pub(super) fn export(
     if discussions.iter().any(|id| !wanted.contains(id.as_str())) {
         return Err("所选讨论不属于备份项目".into());
     }
-    for p in source_projects(home, |_| {})? {
+    for p in source_projects(home, protected, |_| {})? {
         let pid = id(&p);
         if !wanted.remove(pid) {
             continue;
@@ -498,6 +578,82 @@ pub(super) fn export(
         return Err("所选项目已不存在，请重新选择".into());
     }
     projects::write_to(&stage.join("projects.json"), &archive)
+}
+
+/// Only the encrypted layer gets a project index containing organization links.
+/// The public index can still be used independently, before sign-in.
+pub(super) fn split_index(
+    stage: &Path,
+    private: &Path,
+    protected: &Bindings,
+) -> Result<(), String> {
+    let index = stage.join("projects.json");
+    let mut public = projects::read_from(&index)?;
+    projects::write_to(&private.join("projects.json"), &public)?;
+    public.retain_mut(|p| {
+        let had_organization = sessions(p).iter().any(|s| protected.contains_key(s));
+        retain_links(p, |_, r| {
+            !r["sessionId"]
+                .as_str()
+                .is_some_and(|id| protected.contains_key(id))
+        });
+        // A project containing only protected work must not appear as an
+        // empty, importable personal project before it is unlocked.
+        !had_organization
+            || p["hasDiscussion"] == true
+            || LINKS
+                .into_iter()
+                .chain(["assets", "decisions", "activity"])
+                .any(|k| !rows(p, k).is_empty())
+    });
+    projects::write_to(&index, &public)
+}
+
+// Build the sharing fields from reauthorized bindings only, never from arbitrary
+// project JSON in a ZIP. Legacy tasks can have scope=personal and still be bound.
+fn restore_organization_links(
+    p: &mut Value,
+    protected: &Bindings,
+    owners: &HashMap<String, String>,
+) -> Result<(), String> {
+    let mut shared = serde_json::Map::new();
+    for key in LINKS {
+        let Some(rows) = p[key].as_array_mut() else {
+            continue;
+        };
+        for row in rows {
+            let Some(s) = row["sessionId"].as_str() else {
+                continue;
+            };
+            let Some(b) = protected.get(s) else {
+                continue;
+            };
+            let project = json!(b.project_id);
+            if !owners.contains_key(s)
+                && shared
+                    .insert(b.account_id.clone(), project.clone())
+                    .is_some_and(|old| old != project)
+            {
+                return Err("一个本机项目包含冲突的组织项目关联".into());
+            }
+            let mut origin = json!({"account": b.account_id, "projectId": b.project_id});
+            if let Some(task) = &b.task_id {
+                origin["taskId"] = json!(task);
+                if key != "conversations" {
+                    row["sharedTasks"] =
+                        json!({(b.account_id.clone()): {"projectId": b.project_id, "taskId":task}});
+                }
+            }
+            row["originShared"] = origin;
+            if let Some(obj) = row.as_object_mut() {
+                obj.remove("localTaskSource");
+            }
+        }
+    }
+    if !shared.is_empty() {
+        p["sharedProjects"] = Value::Object(shared);
+    }
+    Ok(())
 }
 
 /// Refuse surplus files too: an archive cannot smuggle unselected data into a
@@ -656,10 +812,20 @@ fn project_prefix(source: &str) -> String {
     format!("import-{hash:.24}-")
 }
 
+#[cfg(test)]
 pub(super) fn plan(
     home: &Path,
     stage: &Path,
     session_map: &HashMap<String, String>,
+) -> Result<Plan, String> {
+    plan_including(home, stage, session_map, &Bindings::new())
+}
+
+pub(super) fn plan_including(
+    home: &Path,
+    stage: &Path,
+    session_map: &HashMap<String, String>,
+    protected: &Bindings,
 ) -> Result<Plan, String> {
     let file = stage.join("projects.json");
     if !file.is_file() {
@@ -668,6 +834,14 @@ pub(super) fn plan(
     let incoming = projects::read_from(&file)?;
     validate_files(stage, &incoming)?;
     let original = projects::read_from(&home.join(CATALOG))?;
+    let mapped_bindings: Bindings = protected
+        .iter()
+        .filter_map(|(id, b)| {
+            session_map
+                .get(id)
+                .map(|mapped| (mapped.clone(), b.clone()))
+        })
+        .collect();
     let owners = original
         .iter()
         .flat_map(|p| sessions(p).into_iter().map(move |s| (s, id(p).to_owned())))
@@ -737,11 +911,26 @@ pub(super) fn plan(
             }
         }
         remap_links(&mut item, session_map, &owners, &target)?;
+        restore_organization_links(&mut item, &mapped_bindings, &owners)?;
         if let Some(index) = matching {
             if discussion.is_some() {
                 plan.skipped_discussions += 1;
             }
-            extend_links(&mut plan.projects[index], &item)?;
+            let local = &mut plan.projects[index];
+            if let Some(shared) = item["sharedProjects"].as_object() {
+                if !local["sharedProjects"].is_null() && !local["sharedProjects"].is_object() {
+                    return Err("本机项目的组织关联格式无效，未更改本机记录".into());
+                }
+                for (account, project) in shared {
+                    if !local["sharedProjects"][account].is_null()
+                        && local["sharedProjects"][account] != *project
+                    {
+                        return Err("本机项目已关联其他组织项目，未更改本机记录".into());
+                    }
+                    local["sharedProjects"][account] = project.clone();
+                }
+            }
+            extend_links(local, &item)?;
         } else {
             if discussion.is_some() {
                 if plan.added_discussions == 0 {

@@ -8,33 +8,43 @@ use super::{
 };
 use crate::{paths, shell_fs};
 use serde::{Deserialize, Serialize};
+use sessions::Bindings;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tempfile::TempDir;
+use zeroize::Zeroizing;
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
+mod organization;
+mod sealed;
 #[cfg(test)]
 mod tests;
 
 const MANIFEST: &str = "echo-work.json";
 const MAX_MANIFEST: u64 = 16 * 1024 * 1024;
 const VERSION: u32 = 1;
+const MIXED: u32 = 2;
+const ENCRYPTED: &str = "organization.enc";
 type SideChats = BTreeMap<String, String>;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkArchive {
     version: u32,
     created_at: String,
     files: Vec<Entry>,
     side_chats: SideChats,
+    #[serde(default)]
+    organization_count: usize,
+    #[serde(default, skip_serializing_if = "Bindings::is_empty")]
+    bindings: Bindings,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +61,7 @@ struct Conversation {
     id: String,
     title: String,
     archived: bool,
+    organization: bool,
 }
 
 #[derive(Serialize)]
@@ -82,6 +93,8 @@ pub struct Preview {
     added: usize,
     skipped: usize,
     missing_folders: Vec<String>,
+    organization_count: usize,
+    organization_locked: bool,
 }
 
 #[derive(Serialize)]
@@ -103,7 +116,7 @@ struct Candidate {
 }
 
 #[derive(Default)]
-pub struct WorkState(Mutex<Option<Candidate>>);
+pub struct WorkState(Mutex<Option<Arc<Candidate>>>);
 
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -120,12 +133,22 @@ fn stage_dir(home: &Path) -> Result<TempDir, String> {
 
 // Side chats belong to the parent, never to the independent task list.
 // Ignore stale browser references (e.g. after permanent deletion).
+#[cfg(test)]
 fn catalog(home: &Path, links: &mut SideChats) -> Result<Catalog, String> {
+    catalog_with(home, links, &sessions::bindings(home)?)
+}
+
+fn catalog_with(
+    home: &Path,
+    links: &mut SideChats,
+    protected: &Bindings,
+) -> Result<Catalog, String> {
     let mut organization_sessions = HashSet::new();
     let records: Vec<Conversation> =
-        sessions::list_with_exclusions(home, &mut organization_sessions)?
+        sessions::list_including(home, &mut organization_sessions, protected)?
             .into_iter()
             .map(|s| Conversation {
+                organization: protected.contains_key(&s.id),
                 id: s.id,
                 title: s.title,
                 archived: s.archived,
@@ -149,7 +172,7 @@ fn catalog(home: &Path, links: &mut SideChats) -> Result<Catalog, String> {
         index.remove(id.as_str());
     }
     let mut groups = vec![];
-    for p in projects::list(home, &organization_sessions)? {
+    for p in projects::list_including(home, &organization_sessions, protected)? {
         groups.push(Group {
             id: p.id,
             name: p.name,
@@ -231,6 +254,9 @@ fn resolve_selection(
 }
 
 fn allowed(name: &str) -> bool {
+    if name == ENCRYPTED {
+        return true;
+    }
     if super::portable_artifact_entry(name) || sessions::allowed(name) {
         return true;
     }
@@ -248,7 +274,7 @@ fn allowed(name: &str) -> bool {
 }
 
 fn validate(m: &WorkArchive) -> Result<(), String> {
-    if m.version != VERSION {
+    if !matches!(m.version, VERSION | MIXED) {
         return Err("此备份版本不受支持，请更新 EchoPilot".into());
     }
     let mut names = HashSet::new();
@@ -273,17 +299,46 @@ fn validate(m: &WorkArchive) -> Result<(), String> {
     if !names.contains("projects.json") {
         return Err("工作记录备份缺失项目清单".into());
     }
+    if (m.version == MIXED) != (m.organization_count > 0)
+        || names.contains(ENCRYPTED) != (m.organization_count > 0 && m.bindings.is_empty())
+        || (!m.bindings.is_empty()
+            && (m.bindings.len().checked_sub(m.side_chats.len()) != Some(m.organization_count)
+                || m.files
+                    .iter()
+                    .any(|e| e.name != "projects.json" && !sessions::allowed(&e.name))))
+    {
+        return Err("组织备份清单无效".into());
+    }
     Ok(())
 }
 
+#[cfg(test)]
 fn write_archive(
     stage: &Path,
     destination: &Path,
     links: SideChats,
     files: &[PathBuf],
 ) -> Result<(), String> {
+    pack(stage, destination, links, files, 0, Bindings::new(), None)
+}
+
+fn pack(
+    stage: &Path,
+    destination: &Path,
+    links: SideChats,
+    files: &[PathBuf],
+    organization_count: usize,
+    bindings: Bindings,
+    generation: Option<u64>,
+) -> Result<(), String> {
     let mut manifest = WorkArchive {
-        version: VERSION,
+        version: if organization_count > 0 {
+            MIXED
+        } else {
+            VERSION
+        },
+        organization_count,
+        bindings,
         created_at: chrono::Utc::now().to_rfc3339(),
         files: vec![],
         side_chats: links,
@@ -350,10 +405,15 @@ fn write_archive(
     zip.finish().map_err(error)?;
     output.as_file().sync_all().map_err(error)?;
     paths::harden_private_file(output.path())?;
+    organization::check_generation(generation)?;
     paths::replace_file_atomically(output.path(), destination)
 }
 
 fn unpack(path: &Path, stage: &Path) -> Result<WorkArchive, String> {
+    unpack_layer(path, stage, false)
+}
+
+fn unpack_layer(path: &Path, stage: &Path, protected: bool) -> Result<WorkArchive, String> {
     let mut zip = ZipArchive::new(shell_fs::open_regular_file_no_follow(path)?)
         .map_err(|_| "无法打开 ZIP，请检查文件是否完整")?;
     let mut raw = vec![];
@@ -373,6 +433,9 @@ fn unpack(path: &Path, stage: &Path) -> Result<WorkArchive, String> {
     }
     let manifest: WorkArchive = serde_json::from_slice(&raw).map_err(|_| "工作记录清单损坏")?;
     validate(&manifest)?;
+    if protected == manifest.bindings.is_empty() {
+        return Err("工作记录备份层无效".into());
+    }
     unpack_entries(&mut zip, &manifest.files, stage)?;
     Ok(manifest)
 }
@@ -382,8 +445,8 @@ fn import_plan(
     stage: &Path,
     m: &WorkArchive,
 ) -> Result<(sessions::Plan, projects::Plan), String> {
-    let s = sessions::plan(home, stage, &m.side_chats)?;
-    let p = projects::plan(home, stage, &s.session_map)?;
+    let s = sessions::plan_including(home, stage, &m.side_chats, &m.bindings)?;
+    let p = projects::plan_including(home, stage, &s.session_map, &m.bindings)?;
     let mut children = HashSet::new();
     for (parent, child) in &m.side_chats {
         if !s.session_map.contains_key(parent)
@@ -395,7 +458,7 @@ fn import_plan(
             return Err("备份中的侧边对话关系无效".into());
         }
     }
-    if s.session_map.is_empty() && p.project_map.is_empty() {
+    if s.session_map.is_empty() && p.project_map.is_empty() && m.organization_count == 0 {
         return Err("备份中没有可导入的工作记录".into());
     }
     Ok((s, p))
@@ -416,6 +479,15 @@ fn counts(s: &sessions::Plan, p: &projects::Plan, m: &WorkArchive) -> (usize, us
 fn inspect(home: &Path, path: &Path) -> Result<Candidate, String> {
     let stage = stage_dir(home)?;
     let manifest = unpack(path, stage.path())?;
+    preview(home, path, stage, manifest)
+}
+
+fn preview(
+    home: &Path,
+    path: &Path,
+    stage: TempDir,
+    manifest: WorkArchive,
+) -> Result<Candidate, String> {
     let (s, p) = import_plan(home, stage.path(), &manifest)?;
     let (added, skipped) = counts(&s, &p, &manifest);
     let preview = Preview {
@@ -435,6 +507,8 @@ fn inspect(home: &Path, path: &Path) -> Result<Candidate, String> {
         added,
         skipped,
         missing_folders: p.missing_names(),
+        organization_count: manifest.organization_count,
+        organization_locked: manifest.organization_count > 0 && manifest.bindings.is_empty(),
     };
     Ok(Candidate {
         stage,
@@ -479,9 +553,29 @@ fn import_files(base: &Path, stage: &Path, m: &WorkArchive) -> Result<Option<Tem
     Ok(Some(dir))
 }
 
+#[cfg(test)]
 fn apply(home: &Path, base: &Path, candidate: &Candidate) -> Result<ImportResult, String> {
+    apply_checked(home, base, candidate, None)
+}
+
+fn apply_checked(
+    home: &Path,
+    base: &Path,
+    candidate: &Candidate,
+    generation: Option<u64>,
+) -> Result<ImportResult, String> {
     let stage = candidate.stage.path();
     let m = &candidate.manifest;
+    if !m.bindings.is_empty() && generation.is_none() {
+        return Err("请先核验组织权限".into());
+    }
+    if candidate.preview.organization_locked
+        && candidate.preview.projects == 0
+        && candidate.preview.conversations == 0
+        && candidate.preview.files == 0
+    {
+        return Err("请先解锁组织任务。".into());
+    }
     for entry in &m.files {
         let input = shell_fs::open_regular_file_no_follow(&stage.join(&entry.name))?;
         let (bytes, hash) = copy_hash(input, std::io::sink(), entry.bytes)?;
@@ -519,8 +613,11 @@ fn apply(home: &Path, base: &Path, candidate: &Candidate) -> Result<ImportResult
         }
     }
     let files = import_files(base, stage, m)?;
+    organization::check_generation(generation)?;
     sessions::apply(home, stage, &s, base, &owners, &m.side_chats)?;
-    if let Err(e) = projects::apply(home, stage, p, base) {
+    if let Err(e) = organization::check_generation(generation)
+        .and_then(|_| projects::apply(home, stage, p, base))
+    {
         sessions::rollback(home, &s);
         return Err(e);
     }
@@ -544,20 +641,79 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn work_backup_catalog(mut side_chats: SideChats) -> Result<Catalog, String> {
-    blocking(move || catalog(&paths::echo_agent_home_dir(), &mut side_chats)).await
+pub async fn work_backup_catalog(
+    org: State<'_, crate::org::OrgState>,
+    mut side_chats: SideChats,
+) -> Result<Catalog, String> {
+    let account = crate::org::backup_account(&org).await;
+    blocking(move || {
+        let home = paths::echo_agent_home_dir();
+        let protected = sessions::bindings(&home)?;
+        let mut data = catalog_with(&home, &mut side_chats, &protected)?;
+        for row in data.sessions.iter_mut().chain(
+            data.projects
+                .iter_mut()
+                .flat_map(|group| &mut group.sessions),
+        ) {
+            if protected
+                .get(&row.id)
+                .is_some_and(|b| Some(&b.account_id) != account.as_ref())
+            {
+                row.title = "组织任务（请登录原账号）".into();
+            }
+        }
+        Ok(data)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn work_backup_resolve_execution(
+    org: State<'_, crate::org::OrgState>,
+    session_id: String,
+    project_id: String,
+    task_id: String,
+) -> Result<Option<String>, String> {
+    let Some((account, generation)) =
+        crate::org::backup_execution_account(&org, &project_id, &task_id, &session_id).await?
+    else {
+        return Ok(None);
+    };
+    let found = blocking(move || {
+        sessions::resolve_execution(
+            &paths::echo_agent_home_dir(),
+            &session_id,
+            &project_id,
+            &task_id,
+            &account,
+        )
+    })
+    .await?;
+    organization::check_generation(Some(generation))?;
+    Ok(found)
 }
 
 #[tauri::command]
 pub async fn work_backup_export(
     app: AppHandle,
+    org: State<'_, crate::org::OrgState>,
     state: State<'_, BackupState>,
     access: State<'_, shell_fs::FilesystemAccess>,
     selection: Selection,
     artifact_paths: Vec<String>,
-    mut side_chats: SideChats,
+    side_chats: SideChats,
+    password: Option<String>,
 ) -> Result<Option<String>, String> {
     let _guard = RestoreOperation::begin(&state.1)?;
+    let password = Zeroizing::new(password.unwrap_or_default());
+    let request = blocking(move || {
+        organization::Export::prepare(&paths::echo_agent_home_dir(), selection, side_chats)
+    })
+    .await?;
+    if !request.bindings.is_empty() {
+        sealed::validate_password(&password)?;
+    }
+    let generation = crate::org::authorize_work_backup(&org, &request.bindings).await?;
     let home = paths::echo_agent_home_dir();
     let files = selected_artifacts(
         &home,
@@ -582,24 +738,7 @@ pub async fn work_backup_export(
     };
     let path = path.into_path().map_err(error)?;
     let saved = blocking(move || {
-        let current = catalog(&home, &mut side_chats)?;
-        let scope = resolve_selection(&current, selection, &mut side_chats)?;
-        let stage = stage_dir(&home)?;
-        let available = current
-            .projects
-            .iter()
-            .flat_map(|g| g.sessions.iter().map(|s| s.id.clone()))
-            .collect();
-        projects::export(
-            &home,
-            stage.path(),
-            &scope.project_ids,
-            &scope.discussion_ids,
-            &scope.session_ids,
-            &available,
-        )?;
-        sessions::export(&home, stage.path(), &scope.session_ids)?;
-        write_archive(stage.path(), &path, side_chats, &files)?;
+        request.save(&home, &path, &files, &password, generation)?;
         Ok(path)
     })
     .await?;
@@ -631,8 +770,43 @@ pub async fn work_backup_inspect(
     let path = path.into_path().map_err(error)?;
     let c = blocking(move || inspect(&paths::echo_agent_home_dir(), &path)).await?;
     let preview = c.preview.clone();
-    *pending.0.lock().map_err(error)? = Some(c);
+    *pending.0.lock().map_err(error)? = Some(Arc::new(c));
     Ok(Some(preview))
+}
+
+#[tauri::command]
+pub async fn work_backup_unlock(
+    org: State<'_, crate::org::OrgState>,
+    state: State<'_, BackupState>,
+    pending: State<'_, WorkState>,
+    token: String,
+    password: String,
+) -> Result<Preview, String> {
+    let _guard = RestoreOperation::begin(&state.1)?;
+    let password = Zeroizing::new(password);
+    let current = pending
+        .0
+        .lock()
+        .map_err(error)?
+        .as_ref()
+        .filter(|c| c.preview.token == token)
+        .cloned()
+        .ok_or("预览已过期，请重新选择备份")?;
+    let locked = current.clone();
+    let private = blocking(move || {
+        organization::Opened::decrypt(&paths::echo_agent_home_dir(), &locked, &password)
+    })
+    .await?;
+    let generation = crate::org::authorize_work_backup(&org, &private.manifest.bindings).await?;
+    let next = blocking(move || private.combine(&paths::echo_agent_home_dir(), &current)).await?;
+    organization::check_generation(generation)?;
+    let preview = next.preview.clone();
+    let mut slot = pending.0.lock().map_err(error)?;
+    if !slot.as_ref().is_some_and(|c| c.preview.token == token) {
+        return Err("预览已取消".into());
+    }
+    *slot = Some(Arc::new(next));
+    Ok(preview)
 }
 
 #[tauri::command]
@@ -646,11 +820,21 @@ pub fn work_backup_discard(pending: State<'_, WorkState>, token: String) -> Resu
 
 #[tauri::command]
 pub async fn work_backup_import(
+    org: State<'_, crate::org::OrgState>,
     state: State<'_, BackupState>,
     pending: State<'_, WorkState>,
     token: String,
 ) -> Result<ImportResult, String> {
     let _guard = RestoreOperation::begin(&state.1)?;
+    let preview = pending
+        .0
+        .lock()
+        .map_err(error)?
+        .as_ref()
+        .filter(|c| c.preview.token == token)
+        .cloned()
+        .ok_or("预览已过期，请重新选择备份")?;
+    let generation = crate::org::authorize_work_backup(&org, &preview.manifest.bindings).await?;
     let candidate = pending
         .0
         .lock()
@@ -659,7 +843,7 @@ pub async fn work_backup_import(
         .ok_or("预览已过期，请重新选择备份")?;
     let (result, candidate) = blocking(move || {
         let result = paths::default_workspace_dir()
-            .and_then(|p| apply(&paths::echo_agent_home_dir(), &p, &candidate));
+            .and_then(|p| apply_checked(&paths::echo_agent_home_dir(), &p, &candidate, generation));
         Ok((result, candidate))
     })
     .await?;

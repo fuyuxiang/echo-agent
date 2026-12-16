@@ -16,7 +16,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 import { WorkFolderNotice } from "./components/WorkFolderNotice";
-import { useWorkBackup } from "./lib/work-backup";
+import { resolveImportedExecution, useWorkBackup } from "./lib/work-backup";
 import { SidebarResizeHandle } from "./components/SidebarResizeHandle";
 import { SidebarLayoutContext, useAppSidebarLayout } from "./lib/sidebar-layout";
 import { HomePage } from "./components/HomePage";
@@ -3606,11 +3606,21 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       showProjectCollaboration(requireSelectedGroup(group).id);
       return;
     }
-    const local = await agentFindSessionSummary(current.sessionId);
+    let sessionId = current.sessionId;
+    let local = await agentFindSessionSummary(sessionId);
     assertCurrent();
-    if (!local) throw new Error("该执行不在本机或已删除。共享报告仍可查看；需要继续时，请从任务发起新执行。");
-    const localProject = useProjectsStore.getState().projects.find(p => projectOwnsSession(p, current.sessionId));
-    await handleSelectSession(current.sessionId, local.cwd, false, true, localProject ? { kind: "project-work-item", projectId: localProject.id } : undefined);
+    if (!local) {
+      const restored = await resolveImportedExecution(sessionId, project.id, current.taskId);
+      assertCurrent();
+      if (restored) {
+        sessionId = restored;
+        local = await agentFindSessionSummary(sessionId);
+        assertCurrent();
+      }
+    }
+    if (!local || local.sessionId !== sessionId) throw new Error("该执行不在本机或已删除。可导入原备份继续任务，或查看共享报告。");
+    const localProject = useProjectsStore.getState().projects.find(p => projectOwnsSession(p, sessionId));
+    await handleSelectSession(sessionId, local.cwd, false, true, localProject ? { kind: "project-work-item", projectId: localProject.id } : undefined);
   };
 
   useEffect(() => {

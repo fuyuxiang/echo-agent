@@ -400,3 +400,218 @@ fn rejects_zip_checksum_mismatch_and_untrusted_paths_before_publication() {
     assert!(!tmp.path().join("outside").exists());
     assert!(!home.join("echoagent-projects.json").exists());
 }
+
+// Authorized test project served only by the local test process. No profile
+// files or login credentials are read by the simulated organization.
+async fn mock_project(
+    session_id: &str,
+) -> (
+    crate::org::OrgState,
+    crate::org::ProjectSessionBinding,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::{routing::get, Json, Router};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (org, account_id, actor) =
+        crate::org::backup_test_org(&format!("http://{}", listener.local_addr().unwrap())).await;
+    let project_id = uuid::Uuid::now_v7().to_string();
+    let task = uuid::Uuid::now_v7().to_string();
+    let binding = crate::org::ProjectSessionBinding {
+        account_id,
+        project_id: project_id.clone(),
+        task_id: Some(task.clone()),
+    };
+    let writable = Arc::new(AtomicBool::new(true));
+    let active = writable.clone();
+    let session_id = session_id.to_owned();
+    let router = Router::new().route(
+        &format!("/api/v1/projects/{project_id}"),
+        get(move || {
+            let role = if active.load(Ordering::SeqCst) {
+                "collaborator"
+            } else {
+                "viewer"
+            };
+            let payload = json!({"code":0,"data":{
+                "id":project_id, "role":role, "tasks":[{"id":task}], "scopeId":"test-scope",
+                "runs":[{"sessionId":session_id, "taskId":task, "actorId":actor}]
+            }});
+            async move { Json(payload) }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (org, binding, writable, server)
+}
+
+fn select_all() -> Selection {
+    Selection {
+        all: true,
+        project_ids: vec![],
+        discussion_ids: vec![],
+        session_ids: vec![],
+    }
+}
+
+#[tokio::test]
+async fn mixed_backup_protects_organization_and_merges_after_personal_import() {
+    use crate::org::authorize_work_backup;
+    use std::sync::atomic::Ordering;
+    let tmp = tempfile::tempdir().unwrap();
+    let source = folder(tmp.path(), "source");
+    let home = folder(tmp.path(), "new");
+    let project = folder(tmp.path(), "work");
+    let zip = tmp.path().join("mixed.zip");
+    let user = uuid::Uuid::now_v7().to_string();
+    let team = uuid::Uuid::now_v7().to_string();
+    let (org, binding, writable, server) = mock_project(&team).await;
+    for (id, text) in [(&user, "个人消息"), (&team, "只有解锁后能看到的消息")] {
+        write_session(&source, &project, id, "同名对话", text);
+    }
+    let directory = folder(&source, "project-sessions");
+    fs::write(
+        directory.join(format!("{team}.json")),
+        serde_json::to_vec(&binding).unwrap(),
+    )
+    .unwrap();
+    let index = source.join("echoagent-projects.json");
+    crate::projects::write_to(&index,&[json!({
+        "id":"mixed","name":"混合项目","cwd":project,"createdAt":"2026-01-01T12:00:00Z",
+        "activity":[{"id":"private","resourceId":"team","kind":"task","content":"仅限组织的审核信息"}],
+        "tasks":[{"id":"team","title":"同名对话","sessionId":team,"scope":"personal","sharedTasks":{(binding.account_id.clone()):{"taskId":binding.task_id,"projectId":binding.project_id}}}],
+        "conversations":[{"title":"同名对话","sessionId":team},{"title":"同名对话","sessionId":user}]
+    })]).unwrap();
+    let source_list = catalog(&source, &mut SideChats::new()).unwrap();
+    assert_eq!(source_list.projects[0].sessions.len(), 2);
+    assert_eq!(
+        source_list.projects[0]
+            .sessions
+            .iter()
+            .filter(|s| s.organization)
+            .count(),
+        1
+    );
+    let req = organization::Export::prepare(&source, select_all(), SideChats::new()).unwrap();
+    let mut bad = req.bindings.clone();
+    bad.get_mut(&team).unwrap().account_id = "other".into();
+    assert!(authorize_work_backup(&org, &bad).await.is_err());
+    bad.get_mut(&team)
+        .unwrap()
+        .account_id
+        .clone_from(&binding.account_id);
+    bad.get_mut(&team).unwrap().task_id = Some(uuid::Uuid::now_v7().to_string());
+    assert!(authorize_work_backup(&org, &bad).await.is_err());
+    writable.store(false, Ordering::SeqCst);
+    assert!(authorize_work_backup(&org, &req.bindings).await.is_err());
+    writable.store(true, Ordering::SeqCst);
+    let password = "Test-only-password";
+    let generation = authorize_work_backup(&org, &req.bindings).await.unwrap();
+    req.save(&source, &zip, &[], password, generation).unwrap();
+    let locked = inspect(&home, &zip).unwrap();
+    assert_eq!(locked.preview.organization_count, 1);
+    assert!(locked.preview.organization_locked);
+    assert_eq!(locked.preview.conversations, 1);
+    for f in &locked.manifest.files {
+        if f.name == ENCRYPTED {
+            continue;
+        }
+        let raw = fs::read_to_string(locked.stage.path().join(&f.name)).unwrap();
+        for secret in [
+            &team,
+            &binding.project_id,
+            &binding.account_id,
+            binding.task_id.as_ref().unwrap(),
+            "只有解锁后能看到的消息",
+            "仅限组织的审核信息",
+        ] {
+            assert!(!raw.contains(secret));
+        }
+    }
+    assert!(organization::Opened::decrypt(&home, &locked, "wrong-password").is_err());
+    assert!(!home.join("sessions").exists());
+    let only_team = tmp.path().join("team.zip");
+    let restricted = Selection {
+        all: false,
+        session_ids: vec![team.clone()],
+        ..select_all()
+    };
+    organization::Export::prepare(&source, restricted, SideChats::new())
+        .unwrap()
+        .save(&source, &only_team, &[], password, generation)
+        .unwrap();
+    let protected = inspect(&home, &only_team).unwrap();
+    assert_eq!(
+        (protected.preview.projects, protected.preview.conversations),
+        (0, 0)
+    );
+    assert!(apply(&home, &project, &protected).is_err());
+    let personal = apply(&home, &project, &locked).unwrap();
+    assert_eq!(personal.added, 1);
+    assert!(sessions::bindings(&home).unwrap().is_empty());
+    let unlocked = organization::Opened::decrypt(&home, &locked, password).unwrap();
+    let auth = authorize_work_backup(&org, &unlocked.manifest.bindings)
+        .await
+        .unwrap();
+    let complete = unlocked.combine(&home, &locked).unwrap();
+    assert_eq!((complete.preview.added, complete.preview.skipped), (1, 1));
+    assert!(!complete.preview.organization_locked);
+    writable.store(false, Ordering::SeqCst);
+    assert!(authorize_work_backup(&org, &complete.manifest.bindings)
+        .await
+        .is_err());
+    assert!(apply(&home, &project, &complete).is_err());
+    assert!(apply_checked(&home, &project, &complete, Some(auth.unwrap() + 1)).is_err());
+    assert!(sessions::bindings(&home).unwrap().is_empty());
+    writable.store(true, Ordering::SeqCst);
+    let auth = authorize_work_backup(&org, &complete.manifest.bindings)
+        .await
+        .unwrap();
+    let imported = apply_checked(&home, &project, &complete, auth).unwrap();
+    assert_eq!((imported.added, imported.skipped), (1, 1));
+    let bindings = sessions::bindings(&home).unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings.values().next().unwrap(), &binding);
+    let task = binding.task_id.as_deref().unwrap();
+    let (account, _) = crate::org::backup_execution_account(&org, &binding.project_id, task, &team)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        crate::org::backup_execution_account(&org, &binding.project_id, task, &user)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let resolve = |source, task, account| {
+        sessions::resolve_execution(&home, source, &binding.project_id, task, account).unwrap()
+    };
+    assert_eq!(
+        resolve(&team, task, &account),
+        bindings.keys().next().cloned()
+    );
+    assert!(resolve(&team, task, "other").is_none());
+    assert!(resolve(&team, &user, &account).is_none());
+    assert!(resolve(&user, task, &account).is_none());
+    let restored = catalog(&home, &mut SideChats::new()).unwrap();
+    assert_eq!(restored.projects.len(), 1);
+    assert_eq!(restored.projects[0].sessions.len(), 2);
+    // A repeated import must not reattach an explicitly unlinked local project.
+    let index = home.join("echoagent-projects.json");
+    let mut projects = crate::projects::read_from(&index).unwrap();
+    assert_eq!(projects[0]["sharedProjects"][&account], binding.project_id);
+    projects[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sharedProjects");
+    crate::projects::write_to(&index, &projects).unwrap();
+    let again = organization::Opened::decrypt(&home, &locked, password)
+        .unwrap()
+        .combine(&home, &locked)
+        .unwrap();
+    let duplicate = apply_checked(&home, &project, &again, auth).unwrap();
+    assert_eq!((duplicate.added, duplicate.skipped), (0, 2));
+    assert_eq!(sessions::bindings(&home).unwrap(), bindings);
+    assert_eq!(crate::projects::read_from(&index).unwrap(), projects);
+    server.abort();
+}

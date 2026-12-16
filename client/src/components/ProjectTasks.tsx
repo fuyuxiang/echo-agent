@@ -58,7 +58,7 @@ export function ProjectTasks(props: Props) {
   const current = rows.find(row => row.id === selected);
   // Publishing a task does not publish its former private conversation. Keep
   // that source reachable separately from native-bound collaborative runs.
-  const originalSessionId = current?.local?.sessionId && !current.private && workspace.snapshot
+  const originalSessionId = current?.local?.sessionId && !current.local.originShared && !current.private && workspace.snapshot
     && !workspace.snapshot.runs?.some(run => run.sessionId === current.local?.sessionId)
     ? current.local.sessionId : undefined;
   const originalArchived = !!originalSessionId && (summaries.find(s => s.sessionId === originalSessionId)?.archived ?? current?.local?.sessionArchived ?? false);

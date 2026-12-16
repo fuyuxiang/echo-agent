@@ -690,7 +690,12 @@ Object.assign(window, {
         case "echo_agent_data_dir": return "/Users/review/.echo-agent";
         case "open_echo_agent_data_dir": return;
         case "backup_last_error": return null;
-        case "work_backup_catalog": return {
+        case "work_backup_catalog": return query.get("backupReview") === "organization" ? {
+          projects: [{ id: "site", name: "官网改版", discussion: false, sessions: [
+            { id: "copy", title: "首页文案调整" }, { id: "team", title: "首页文案调整", organization: true },
+          ] }],
+          sessions: [],
+        } : {
           excludedOrganizationTasks: 1,
           projects: [
             { id: "site", name: "官网改版", discussion: true, excludedOrganizationTasks: 1, sessions: [
@@ -702,15 +707,29 @@ Object.assign(window, {
             { id: "quarter", title: "季度复盘", archived: true }],
         };
         case "work_backup_export":
+          if (query.get("backupReview") === "organization") {
+            if (args.selection.sessionIds.join() !== "copy,team" || args.password !== "review-only") {
+              throw new Error("Expected both sessions and the backup password");
+            }
+            return "/review/Echo-工作记录.zip";
+          }
           if (args.selection.projectIds.join() !== "site" || args.selection.discussionIds.join() !== "site"
-            || args.selection.sessionIds.join() !== "users,week" || args.artifactPaths.length !== 1) {
+            || args.selection.sessionIds.join() !== "users,week" || args.artifactPaths.length !== 1 || "password" in args) {
             throw new Error("Unexpected work backup selection");
           }
           return "/review/Echo-工作记录.zip";
-        case "work_backup_inspect": return { token: "review-work", fileName: "Echo-工作记录.zip",
+        case "work_backup_inspect": return query.get("backupReview") === "organization" ? {
+          token: "review-work", fileName: "Echo-工作记录.zip", projects: 1, conversations: 1,
+          files: 0, added: 0, skipped: 1, missingFolders: [], organizationLocked: true, organizationCount: 1,
+        } : { token: "review-work", fileName: "Echo-工作记录.zip",
           projects: 2, conversations: 8, files: 0, added: 7, skipped: 1, missingFolders: ["官网改版"] };
+        case "work_backup_unlock":
+          if (args.token !== "review-work" || args.password !== "review-only") throw new Error("备份密码不正确");
+          return { token: args.token, fileName: "Echo-工作记录.zip", projects: 1, conversations: 2,
+            files: 0, added: 1, skipped: 1, missingFolders: [], organizationLocked: false, organizationCount: 1 };
         case "work_backup_import":
           if (args.token !== "review-work") throw new Error("Unexpected work backup token");
+          if (query.get("backupReview") === "organization") return { added: 1, skipped: 1, sessionId: "team", pendingFolders: [] };
           return { added: 7, skipped: 1, sessionId: "copy", pendingFolders: [{ id: "site", name: "官网改版" }] };
         case "work_backup_discard": return;
         case "work_backup_link_folder":
