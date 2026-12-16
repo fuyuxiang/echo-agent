@@ -1753,6 +1753,40 @@ async fn authenticated_json_with_expected_context(
     Ok((data, authenticated.context))
 }
 
+fn organization_chat_models(
+    data: &Value,
+    legacy_model: impl FnOnce() -> Result<String, String>,
+) -> Result<Vec<crate::providers::OrganizationChatModel>, String> {
+    let Some(models) = data.get("chatModels") else {
+        return Ok(vec![crate::providers::OrganizationChatModel {
+            id: legacy_model()?,
+            context_window: None,
+        }]);
+    };
+    let mut models: Vec<crate::providers::OrganizationChatModel> =
+        serde_json::from_value(models.clone())
+            .map_err(|_| "organization model config chatModels is invalid".to_string())?;
+    let mut ids = HashSet::new();
+    for model in &mut models {
+        let id = model.id.trim();
+        if id.is_empty()
+            || id.len() > MAX_PROFILE_FIELD_CHARS
+            || id.chars().any(char::is_control)
+            || !ids.insert(id.to_string())
+            || model
+                .context_window
+                .is_some_and(|size| size == 0 || size > i64::MAX as u64)
+        {
+            return Err("organization model config contains an invalid or duplicate model".into());
+        }
+        model.id = id.to_string();
+    }
+    if models.is_empty() {
+        return Err("organization model config chatModels is empty".into());
+    }
+    Ok(models)
+}
+
 /// Download the organization's complete chat credential and persist it using
 /// the same provider/model schema as models created manually in Settings.
 async fn sync_organization_model_config(inner: &Arc<OrgInner>) -> Result<Option<String>, String> {
@@ -1820,7 +1854,9 @@ async fn sync_organization_model_config_for_context(
             lease_until.and_then(|lease_until| {
                 Ok(Some(crate::providers::OrganizationModelConfig {
                     provider: required("chatProvider", MAX_PROFILE_FIELD_CHARS)?,
-                    model: required("chatModel", MAX_PROFILE_FIELD_CHARS)?,
+                    models: organization_chat_models(&data, || {
+                        required("chatModel", MAX_PROFILE_FIELD_CHARS)
+                    })?,
                     base_url: required("chatBaseUrl", MAX_SERVER_URL_CHARS)?,
                     api_key: required("chatKey", MAX_TOKEN_BYTES)?,
                     lease_until,
@@ -7285,6 +7321,32 @@ fn drain_sse_events(pending: &mut Vec<u8>) -> Result<Vec<(String, Value)>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn organization_chat_models_accept_lists_and_legacy_single_models() {
+        let data = serde_json::json!({
+            "chatModel": "legacy-default",
+            "chatModels": [
+                { "id": "glm-5.3", "contextWindow": 1_000_000 },
+                { "id": "kimi-k3" }
+            ]
+        });
+        let models =
+            organization_chat_models(&data, || panic!("catalog should take precedence")).unwrap();
+        assert_eq!(models[0].id, "glm-5.3");
+        assert_eq!(models[0].context_window, Some(1_000_000));
+        assert_eq!(models[1].id, "kimi-k3");
+        let legacy =
+            organization_chat_models(&serde_json::json!({}), || Ok("old-model".into())).unwrap();
+        assert_eq!(legacy[0].id, "old-model");
+        assert_eq!(legacy[0].context_window, None);
+        assert!(
+            organization_chat_models(&serde_json::json!({ "chatModels": [] }), || {
+                Ok("old-model".into())
+            })
+            .is_err()
+        );
+    }
 
     #[test]
     fn signed_payload_accepts_the_standard_ed25519_vector() {

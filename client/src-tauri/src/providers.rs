@@ -656,10 +656,17 @@ pub struct SaveConnectionResult {
 /// organization-specific sampling path.
 pub(crate) struct OrganizationModelConfig {
     pub provider: String,
-    pub model: String,
+    pub models: Vec<OrganizationChatModel>,
     pub base_url: String,
     pub api_key: String,
     pub lease_until: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OrganizationChatModel {
+    pub id: String,
+    pub context_window: Option<u64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1894,19 +1901,23 @@ pub(crate) fn remove_retired_models_before_runtime() -> Result<(), String> {
     update_config_checked(remove_retired_model_config)
 }
 
-/// Apply a downloaded organization model to an in-memory config document.
+/// Apply downloaded organization models to an in-memory config document.
 /// Existing personal providers/models are preserved. A namespaced local model
 /// id prevents a server model such as `gpt-4o` from replacing a user's own
-/// entry; the nested `model` value remains the exact upstream model slug.
+/// entry. The nested `model` value is the model ID accepted by the gateway.
 fn apply_organization_model_config(
     config: &mut Value,
     downloaded: &OrganizationModelConfig,
 ) -> Result<String, String> {
     let provider = downloaded.provider.trim();
-    let model = downloaded.model.trim();
+    let first_model = downloaded
+        .models
+        .first()
+        .ok_or("organization model config is incomplete")?;
+    let default_model_id = format!("{ORGANIZATION_MODEL_PREFIX}{}", first_model.id);
     let base_url = downloaded.base_url.trim().trim_end_matches('/');
     let api_key = downloaded.api_key.trim();
-    if provider.is_empty() || model.is_empty() || base_url.is_empty() || api_key.is_empty() {
+    if provider.is_empty() || base_url.is_empty() || api_key.is_empty() {
         return Err("organization model config is incomplete".into());
     }
     let parsed_base_url = validate_provider_base_url_with_options(base_url, false, true)
@@ -1974,39 +1985,25 @@ fn apply_organization_model_config(
         providers.insert(ORGANIZATION_PROVIDER_ID.into(), rendered);
     }
 
-    let model_id = format!("{ORGANIZATION_MODEL_PREFIX}{model}");
-    {
-        let models = ensure_table(config, "model")?;
-        let stale: Vec<String> = models
-            .iter()
-            .filter(|(_, value)| is_organization_model(value))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in stale {
-            models.remove(&id);
-        }
-
-        let mut rendered = model_to_table(
+    let models = ensure_table(config, "model")?;
+    models.retain(|_, value| !is_organization_model(value));
+    for model in &downloaded.models {
+        let model_id = format!("{ORGANIZATION_MODEL_PREFIX}{}", model.id);
+        let rendered = model_to_table(
             &ModelEntry {
                 model_id: model_id.clone(),
-                remote_model_id: Some(model.into()),
+                remote_model_id: Some(model.id.clone()),
                 provider_id: ORGANIZATION_PROVIDER_ID.into(),
-                name: Some(model.into()),
-                context_window: None,
+                name: Some(model.id.clone()),
+                context_window: model.context_window,
                 max_output_tokens: None,
                 clear_max_output_tokens: false,
                 capability_overrides: None,
                 managed: true,
             },
-            models.get(&model_id),
+            None,
         );
-        let table = rendered
-            .as_table_mut()
-            .ok_or("organization model config is not a table")?;
-        // The table key is namespaced locally, while requests must use the
-        // exact model slug configured by the organization administrator.
-        table.insert("model".into(), Value::String(model.into()));
-        models.insert(model_id.clone(), rendered);
+        models.insert(model_id, rendered);
     }
 
     if let Some(defaults) = config
@@ -2018,17 +2015,19 @@ fn apply_organization_model_config(
             .get("default")
             .and_then(Value::as_str)
             .is_some_and(|selected| {
-                selected.starts_with(ORGANIZATION_MODEL_PREFIX) && selected != model_id
+                selected
+                    .strip_prefix(ORGANIZATION_MODEL_PREFIX)
+                    .is_some_and(|id| !downloaded.models.iter().any(|model| model.id == id))
             })
         {
             defaults.remove("default");
         }
     }
 
-    Ok(model_id)
+    Ok(default_model_id)
 }
 
-/// Persist a downloaded organization model alongside the user's own models.
+/// Persist downloaded organization models alongside the user's own models.
 pub(crate) fn save_organization_model_config(
     downloaded: OrganizationModelConfig,
 ) -> Result<String, String> {
@@ -3353,7 +3352,10 @@ model_provider = "personal"
         .unwrap();
         let mut downloaded = OrganizationModelConfig {
             provider: "openai".into(),
-            model: "shared".into(),
+            models: vec![OrganizationChatModel {
+                id: "shared".into(),
+                context_window: None,
+            }],
             base_url: "https://org.example.com/v1".into(),
             api_key: "org-key".into(),
             lease_until: 2_000,
@@ -4296,7 +4298,10 @@ extra_headers = { X-Token = "old-model-token" }
             &mut config,
             &OrganizationModelConfig {
                 provider: "openai-compatible".into(),
-                model: "glm-5".into(),
+                models: vec![OrganizationChatModel {
+                    id: "glm-5".into(),
+                    context_window: None,
+                }],
                 base_url: "https://organization.example/v1/".into(),
                 api_key: "sk-organization".into(),
                 lease_until: u64::MAX,
@@ -4340,7 +4345,10 @@ extra_headers = { X-Token = "old-model-token" }
             &mut config,
             &OrganizationModelConfig {
                 provider: "openai-compatible".into(),
-                model: "MiniMax-M3".into(),
+                models: vec![OrganizationChatModel {
+                    id: "MiniMax-M3".into(),
+                    context_window: None,
+                }],
                 base_url: "http://123.56.188.16:60100/v1/".into(),
                 api_key: "sk-organization".into(),
                 lease_until: u64::MAX,
@@ -4365,7 +4373,10 @@ extra_headers = { X-Token = "old-model-token" }
             &mut config,
             &OrganizationModelConfig {
                 provider: "openai-compatible".into(),
-                model: "MiniMax-M3".into(),
+                models: vec![OrganizationChatModel {
+                    id: "MiniMax-M3".into(),
+                    context_window: None,
+                }],
                 base_url: "https://managed.example/v1".into(),
                 api_key: "sk-organization".into(),
                 lease_until: u64::MAX,
@@ -4386,7 +4397,10 @@ extra_headers = { X-Token = "old-model-token" }
                 &mut config,
                 &OrganizationModelConfig {
                     provider: "openai".into(),
-                    model: model.into(),
+                    models: vec![OrganizationChatModel {
+                        id: model.into(),
+                        context_window: None,
+                    }],
                     base_url: "https://api.openai.com/v1".into(),
                     api_key: format!("sk-{model}"),
                     lease_until: u64::MAX,
@@ -4415,13 +4429,61 @@ extra_headers = { X-Token = "old-model-token" }
     }
 
     #[test]
+    fn organization_sync_keeps_all_downloaded_models_and_retains_valid_selection() {
+        let mut config = Value::Table(Map::new());
+        let mut downloaded = OrganizationModelConfig {
+            provider: "openai-compatible".into(),
+            models: vec![
+                OrganizationChatModel {
+                    id: "deepseek-v4-flash".into(),
+                    context_window: Some(1_000_000),
+                },
+                OrganizationChatModel {
+                    id: "glm-5.3".into(),
+                    context_window: Some(1_000_000),
+                },
+            ],
+            base_url: "https://organization.example/v1".into(),
+            api_key: "device-key".into(),
+            lease_until: u64::MAX,
+        };
+        let default = apply_organization_model_config(&mut config, &downloaded).unwrap();
+        assert_eq!(default, "organization/deepseek-v4-flash");
+        assert_eq!(config["model"].as_table().unwrap().len(), 2);
+        let glm = &config["model"]["organization/glm-5.3"];
+        assert_eq!(glm["model"].as_str(), Some("glm-5.3"));
+        assert_eq!(glm["context_window"].as_integer(), Some(1_000_000));
+        assert_eq!(
+            glm["model_provider"].as_str(),
+            Some(ORGANIZATION_PROVIDER_ID)
+        );
+        ensure_table(&mut config, "models").unwrap().insert(
+            "default".into(),
+            Value::String("organization/glm-5.3".into()),
+        );
+
+        apply_organization_model_config(&mut config, &downloaded).unwrap();
+        assert_eq!(
+            config["models"]["default"].as_str(),
+            Some("organization/glm-5.3")
+        );
+        downloaded.models.truncate(1);
+        apply_organization_model_config(&mut config, &downloaded).unwrap();
+        assert_eq!(config["model"].as_table().unwrap().len(), 1);
+        assert!(config["models"].get("default").is_none());
+    }
+
+    #[test]
     fn organization_cleanup_preserves_personal_entries_and_clears_default() {
         let mut config = Value::Table(Map::new());
         apply_organization_model_config(
             &mut config,
             &OrganizationModelConfig {
                 provider: "openai".into(),
-                model: "managed-model".into(),
+                models: vec![OrganizationChatModel {
+                    id: "managed-model".into(),
+                    context_window: None,
+                }],
                 base_url: "https://organization.example/v1".into(),
                 api_key: "sk-managed".into(),
                 lease_until: u64::MAX,
