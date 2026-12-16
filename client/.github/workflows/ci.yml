@@ -163,6 +163,18 @@ jobs:
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # Playwright and Tauri only need Ubuntu packages. Keep unrelated feeds
+      # (e.g. packages.microsoft.com) out of apt-get update, including under sudo.
+      - &ubuntu-apt
+        name: Use only Ubuntu APT sources
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          sudo tee /etc/apt/apt.conf.d/99-echo-ubuntu-only <<'EOF'
+          Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";
+          Dir::Etc::sourceparts "/dev/null";
+          EOF
       - name: Install isolated production startup tools
         run: |
           npm install --prefix "$RUNNER_TEMP/production-startup-tools" --no-package-lock --ignore-scripts playwright@1.55.0
@@ -199,6 +211,7 @@ jobs:
       - run: pnpm icons:check
       - name: Verify reproducible generation and Windows text checkouts
         run: pnpm test:icons
+      - *ubuntu-apt
       - name: Install isolated icon review tools
         shell: bash
         run: |
@@ -256,6 +269,7 @@ jobs:
           node-version: '22.23.4'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - *ubuntu-apt
       - name: Install isolated browser review tools
         run: |
           npm install --prefix "$RUNNER_TEMP/ui-contract-tools" --no-package-lock --ignore-scripts playwright@1.55.0
@@ -302,6 +316,7 @@ jobs:
           node-version: '22.23.4'
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
+      - *ubuntu-apt
       - name: Install isolated browser review tools
         shell: bash
         run: |
@@ -353,6 +368,7 @@ jobs:
       NATIVE_TEST_OUTPUT: ci-artifacts/native-tests
     steps:
       - uses: actions/checkout@v7
+      - *ubuntu-apt
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
