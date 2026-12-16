@@ -35,7 +35,7 @@ def decode_percent_encoding(s: str) -> str:
 
 def decode_ansi_c_quoting(s: str) -> str:
     """Decode $'\\xNN' and $'\\NNN' ANSI-C style quoting."""
-    def _replace(m: re.Match) -> str:
+    def _replace(m: re.Match[str]) -> str:
         inner = m.group(1)
         for esc, char in _ANSI_C_SIMPLE.items():
             inner = inner.replace(esc, char)

@@ -41,6 +41,11 @@ jobs:
       - name: Run ruff
         run: ruff check . ../scripts --config pyproject.toml
 
+      - name: Install mypy and type-check Harness core
+        run: |
+          pip install mypy==2.1.0
+          python -m mypy --strict --ignore-missing-imports echo_agent/harness
+
       # scripts/install.sh is how most users get Echo Agent, yet it had no
       # automated checking of any kind. shellcheck is preinstalled on the
       # ubuntu runners. -x follows sourced files; SC1091 would otherwise flag
@@ -75,6 +80,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[all,dev]"
+
+      - name: Harness deterministic gate (offline)
+        run: |
+          python -m pytest ./tests/harness -q
+          python -m echo_agent eval --offline
+          mkdir -p /tmp/echo-doctor/data
+          printf 'workspace: /tmp/echo-doctor\nmodels:\n  providers:\n    - name: stub\n' > /tmp/echo-doctor/config.yaml
+          python -m echo_agent doctor -c /tmp/echo-doctor/config.yaml --json > /tmp/doctor.json
+          python -c 'import json; d=json.load(open("/tmp/doctor.json")); assert d["ok"] and d["checks"] and not d["failed"]'
+          python -m echo_agent --version
 
       - name: Run tests
         if: matrix.python-version != '3.11'

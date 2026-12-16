@@ -310,6 +310,9 @@ class TaskDispatcher:
             session_key_override=task.session_id,
             # Board work, including a clarification continuation, has no cron grant.
             unattended=True,
+            # Dispatched board tasks are background/subagent work: keep them in
+            # the subagent lane so a burst cannot crowd out live sessions.
+            lane="subagent",
             metadata={"task_id": task.id, "task_attempt_id": attempt_id},
         )
         if reply:

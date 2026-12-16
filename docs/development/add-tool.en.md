@@ -295,3 +295,15 @@ parameters = {
 
 !!! note "Tool registration is code-based"
     Tools register into the registry from code; there is no declarative entry point such as a YAML manifest, and the parameter schema comes from the tool class itself. Skills are the ones that use a manifest-bearing directory layout — a separate mechanism, covered in [skill authoring](skill-authoring.en.md).
+
+
+## Integrating with the Harness security and observability pipeline
+
+When both `harness.enabled` and `harness.tool_pipeline_enabled` are on, AgentLoop attaches `ToolExecutionPipeline` to `ToolRegistry`. Standalone registries can use `set_pipeline`.
+
+1. Declare `risk_level`, `capabilities` (or rely on `security/capabilities.py`), and `effect` (`read`/`write`/`idempotent`) on the tool class.
+2. Use standard path parameter names (`path`/`file_path`) so `CapabilityPolicy` workspace allowlists apply; network tools should use `url`.
+3. Command-executing tools should use the `command` parameter so Allow/Ask/Deny rules match.
+4. Output redaction and audit logging default to on. Configure them independently with `output_sanitization_enabled` and `audit_chain_enabled`. Keep `ToolResult` `success/error/error_kind/metadata` semantics.
+5. Add synchronous or asynchronous hooks via `ToolExecutionPipeline(stage_hooks={...})` (`validate`/`sandbox`/`after_execute`). The inference loop already records tool metrics. Avoid reporting the same operation twice.
+6. MCP tool descriptions/schemas are pinned automatically by `ToolPinStore`; changing a pinned description requires `allow_tool_description_changes` or an approval callback.

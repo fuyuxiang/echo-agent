@@ -959,11 +959,18 @@ class MemoryStore:
             self._save_type(new_entry.type)
             self._queue_embed(new_entry)
             return new_entry
+        now_iso = datetime.now().isoformat()
         new_entry.version = old.version + 1
+        if not new_entry.supersedes_id:
+            new_entry.supersedes_id = old.id
+        if not new_entry.valid_from:
+            new_entry.valid_from = now_iso
         self._entries[new_entry.id] = new_entry
         self._index_entry(new_entry)
         old.superseded_by = new_entry.id
-        old.updated_at = datetime.now().isoformat()
+        old.updated_at = now_iso
+        if not old.valid_until:
+            old.valid_until = now_iso
         self._dirty_ids.add(new_entry.id)
         self._dirty_ids.add(old_id)
         # 世系裁剪:每次改口后,把该 key 下超版本数上限/超保留天数的旧 superseded
@@ -1118,6 +1125,8 @@ class MemoryStore:
         entry.content = self._validate_content(entry.content)
         entry.key = entry.key.strip()
         entry.tags = _normalize_tags(entry.tags)
+        if not entry.valid_from:
+            entry.valid_from = entry.created_at or datetime.now().isoformat()
 
         path = self._path_for(entry.type)
         with self._file_lock(path):
@@ -1172,6 +1181,11 @@ class MemoryStore:
     _SNAPSHOT_MIN_EFFECTIVE_IMPORTANCE = 0.15  # below this (after decay) -> not frozen
     _SNAPSHOT_MIN_IMPORTANCE_UNVISITED = 0.4   # access_count==0 USER facts need this raw importance
 
+    def has_temporal_bounds(self) -> bool:
+        """Time can invalidate a cached snapshot without a new write."""
+        return any(e.valid_until or (e.valid_from and e.valid_from != e.created_at)
+                   for e in self._entries.values())
+
     def _admit_to_snapshot(self, entry: MemoryEntry) -> bool:
         """Gate for the frozen core snapshot. Hard gate (all types): the unified
         eligibility policy excludes superseded (adjudicated losers), unresolved
@@ -1223,7 +1237,9 @@ class MemoryStore:
                     continue
                 if self.SUSPECTED_CONFLICT_TAG not in flagged.tags:
                     flagged.tags = _normalize_tags([*flagged.tags, self.SUSPECTED_CONFLICT_TAG])
-                    self._dirty_ids.add(flagged_id)
+                # Retrieval applies the conflict penalty while the tag is
+                # present. Keep source confidence unchanged across re-checks.
+                self._dirty_ids.add(flagged_id)
             logger.info("Suspected contradiction flagged on store: {}", c.description)
 
     def update(
@@ -1505,7 +1521,10 @@ class MemoryStore:
             if not entry:
                 return False
             entry.superseded_by = superseded_by
-            entry.updated_at = datetime.now().isoformat()
+            now_iso = datetime.now().isoformat()
+            entry.updated_at = now_iso
+            if not entry.valid_until:
+                entry.valid_until = now_iso
             # 旧条目已被取代:清其向量,只让 ACTIVE 条目留在索引里。异步 detector
             # 裁决路径也走 mark_superseded,一并覆盖两条路径的向量回收。
             if entry.embedding_id:
@@ -1514,6 +1533,35 @@ class MemoryStore:
             self._dirty_ids.add(entry_id)
             self._save_type(entry.type)
             return True
+
+    def soft_archive(self, entry_id: str, *, reason: str = "") -> MemoryEntry | None:
+        """Soft archive an entry without physical deletion (Phase 2).
+
+        Sets ARCHIVAL tier and an expiry timestamp so it drops out of active
+        recall/snapshot while remaining inspectable and reversible.
+        """
+        entry = self._entries.get(entry_id)
+        if not entry:
+            return None
+        path = self._path_for(entry.type)
+        with self._file_lock(path):
+            self._reload_type(entry.type)
+            entry = self._entries.get(entry_id)
+            if not entry:
+                return None
+            entry.tier = MemoryTier.ARCHIVAL
+            now_iso = datetime.now().isoformat()
+            if not entry.valid_until:
+                entry.valid_until = now_iso
+            if reason:
+                entry.tags = _normalize_tags([*entry.tags, f"archived:{reason}"])
+            entry.updated_at = now_iso
+            self._dirty_ids.add(entry_id)
+            self._save_type(entry.type)
+            if entry.embedding_id:
+                self._schedule_vector_removal(entry.embedding_id)
+                entry.embedding_id = ""
+            return entry
 
     def get(self, entry_id: str) -> MemoryEntry | None:
         return self._entries.get(entry_id)

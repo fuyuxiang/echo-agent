@@ -83,3 +83,36 @@ Runtime 启动时依次准备配置、模型、存储、Agent、通道与可选�
 ## 继续阅读
 
 [桌面端架构与数据流](desktop-architecture.md)解释宿主与本机能力的配合；[Agent 循环](agent-loop.md)说明推理如何转为行动；[事件与投递](events-delivery.md)区分执行完成与交付成功。
+
+
+## Harness Runtime 分层
+
+Harness 在上下文装配、模型调用和工具执行时记录状态，并在下一次启动时检查尚未结束的运行。
+
+```mermaid
+flowchart TD
+    E[InboundEvent: session/cron/subagent/maintenance lane] --> L[LaneScheduler 多泳道调度]
+    L --> C[ContextStage: 分层 Token 预算]
+    C --> C2[Skill Index / load_skill]
+    C --> C3[Typed Rolling Compaction + Preserve List + Memory Flush]
+    C --> C4[Memory Recall: BM25+向量+时间/溯源/冲突重排]
+    C --> I[InferenceStage: LLM + Tool Loop]
+    I --> P[ToolExecutionPipeline]
+    P --> CAP[CapabilityPolicy: 路径/域名/命令策略]
+    P --> REV[AdversarialReviewer 对抗评审]
+    REG --> SB[exec: optional local OS isolation]
+    P --> REG[ToolRegistry: IdempotencyGuard + RunBudget + CircuitBreaker]
+    P --> AUD[TamperEvidentAuditLog 脱敏哈希链]
+    I --> J[RunJournal: SQLite WAL Append-Only]
+    I --> TE[GenAITelemetry OTel Spans/Metrics]
+    J -.-> RT[RawTraceExporter Python API]
+    J --> CR[Crash Recovery / Fork / Diff]
+```
+
+### 默认行为和恢复边界
+
+- `harness.enabled` 默认开启。关闭后，持久执行、工具管线和分层上下文预算一并关闭。开启时，可分别用 `tool_pipeline_enabled` 和 `context_budget_enabled` 控制后两项。仅关闭 `journal_enabled` 时，事件留在内存，已配置 SQLite 的工作区仍保存回执与审批。
+- `harness.budget.max_steps` 默认是 0，沿用主循环轮次和产物专用收尾轮次。正数是两者共用的额外上限。模型请求和工具重试共享剩余时间。输入按估算值预检，输出受剩余额度约束。Runtime 根据服务商返回的用量和本地价格表估算费用。单次请求可能超过预估，未配置价格的模型可能按零费用计入。
+- `permissions.approval.wait_timeout_seconds` 控制本轮等待时间。`harness.approval_ttl_seconds` 控制审批有效期，0 表示不自动过期。通知发送失败时会结束该审批。
+- 预算中止和主动取消都有独立的结束状态。回放展示执行进度，预算快照只保存计数和停止原因。已有可续写草稿时可按报告提示回复“继续”。执行结果不明的写入需要先核对，由调用方明确授权重试一次。
+- `/context inspect` 展示本会话上次请求的估计值，重置后清空。计费以服务商记录为准。`echo-agent doctor` 在选定工作区离线检查配置和存储。

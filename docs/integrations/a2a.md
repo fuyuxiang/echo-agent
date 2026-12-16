@@ -70,6 +70,8 @@ Gateway 配置多个 API token 时，每个 token 会导出一个不透明 princ
 
 代码包保留了低层 `A2AClient` Python 辅助类，但它当前没有生产调用方，也未经共享 `net_guard` 的逐跳 SSRF 校验和 DNS 钉住。因此它不是可供模型调用的出站委派能力，也不应向它传入模型生成或其他不可信 URL。
 
+`delegate_task` 收到 `input-required` 就返回追问。用相同的 `task_id` 提交补充信息。`wait_timeout` 覆盖首次发送、等待和轮询。总时限耗尽时返回最后一次已知状态。如果首次发送还没有返回，调用方会收到 `TimeoutError`。客户端等待超时不会主动发送取消请求。服务端可能在断连时中止任务，重试前请按任务号查询状态。
+
 ## 限制
 
 - 不支持流式响应（`tasks/sendSubscribe` 未实现）

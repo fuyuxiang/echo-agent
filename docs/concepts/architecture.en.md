@@ -83,3 +83,36 @@ Usually run one full Runtime per workspace. Define storage, workspace, and crede
 ## Continue reading
 
 [Desktop architecture](desktop-architecture.md) explains local hosting; [Agent loop](agent-loop.md) explains action selection; [Events and delivery](events-delivery.md) distinguishes execution from delivery.
+
+
+## Harness Runtime layers
+
+Harness tracks context assembly, model calls, and tool execution. Startup checks for unfinished runs.
+
+```mermaid
+flowchart TD
+    E[InboundEvent: session/cron/subagent/maintenance lane] --> L[LaneScheduler multi-lane scheduling]
+    L --> C[ContextStage: layered token budget]
+    C --> C2[Skill Index / load_skill]
+    C --> C3[Typed Rolling Compaction + Preserve List + Memory Flush]
+    C --> C4[Memory Recall: BM25 + vector + recency/provenance/conflict rerank]
+    C --> I[InferenceStage: LLM + tool loop]
+    I --> P[ToolExecutionPipeline]
+    P --> CAP[CapabilityPolicy: path/domain/command policy]
+    P --> REV[AdversarialReviewer gate]
+    REG --> SB[exec: optional local OS isolation]
+    P --> REG[ToolRegistry: IdempotencyGuard + RunBudget + CircuitBreaker]
+    P --> AUD[TamperEvidentAuditLog redacted hash chain]
+    I --> J[RunJournal: SQLite WAL append-only]
+    I --> TE[GenAITelemetry OTel spans/metrics]
+    J -.-> RT[RawTraceExporter Python API]
+    J --> CR[Crash recovery / Fork / Diff]
+```
+
+### Defaults and recovery
+
+- `harness.enabled` defaults to true. Disabling it turns off durable execution, the tool pipeline, and layered context budgeting. With Harness enabled, use `tool_pipeline_enabled` and `context_budget_enabled` to control the latter two separately. Disabling only `journal_enabled` keeps events in memory. Workspaces with SQLite still persist receipts and approvals.
+- `harness.budget.max_steps` defaults to 0, preserving the main loop and artifact-only closing rounds. A positive value caps the combined rounds. Model calls and tool retries share the remaining time. Input is estimated before sending, and output is limited to the remaining allowance. The Runtime estimates cost from reported usage and local pricing. A single call can exceed its estimate. Models without pricing may count as zero cost.
+- `permissions.approval.wait_timeout_seconds` controls how long this turn waits. `harness.approval_ttl_seconds` controls approval expiry, with 0 disabling automatic expiry. Failed notifications close the approval.
+- Budget stops and cancellations have separate end states. Replay shows progress. Budget snapshots contain counters and the stop reason. Follow the continuation prompt when a resumable report draft exists. Reconcile uncertain writes before explicitly authorizing a single retry.
+- `/context inspect` shows estimates for the last request in this session and clears on reset. Use provider records for billing. `echo-agent doctor` checks the selected workspace and storage offline.

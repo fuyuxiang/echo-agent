@@ -639,5 +639,5 @@ def test_audit_sensitive_capability_boundaries_are_not_overclaimed():
     assert "trusted in-process code" in corpus
 
     readmes = README_ZH.read_text(encoding="utf-8") + README_EN.read_text(encoding="utf-8")
-    assert "当前 Agent 运行时不提供 A2A 出站委派入口" in readmes
-    assert "no outbound A2A delegation entry point" in readmes
+    assert "通过 `A2AClient.delegate_task` 进行出站委派" in readmes
+    assert "outbound delegation via `A2AClient.delegate_task`" in readmes

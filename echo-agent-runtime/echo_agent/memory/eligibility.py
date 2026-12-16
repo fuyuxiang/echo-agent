@@ -7,6 +7,7 @@ unresolved refcount). Adding a stored status field guarantees drift.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from enum import Enum
 from typing import Any, Callable, Mapping
 
@@ -132,8 +133,13 @@ def is_transient_task_state(entry: Any, *, assumed_source: str = "") -> bool:
     return bool(key_parts & _STATE_KEY_PARTS and _STATE_VALUE_RE.search(content))
 
 
-def is_eligible(entry, audience: Audience, *, is_unresolved_fn: Callable[[str], bool]) -> bool:
+def is_eligible(
+    entry, audience: Audience, *, is_unresolved_fn: Callable[[str], bool], now: datetime | None = None,
+) -> bool:
     if audience in {Audience.SNAPSHOT, Audience.RETRIEVAL, Audience.TOOL}:
+        valid = getattr(entry, "is_temporally_valid", None)
+        if callable(valid) and not valid(now):
+            return False
         if is_transient_task_state(entry):
             return False
     status = lifecycle_status(entry, is_unresolved_fn)

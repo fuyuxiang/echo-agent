@@ -83,9 +83,17 @@ Runtime 提供 14 个通道，涵盖微信、飞书、钉钉、Slack、终端、
 
 [消息通道](docs/integrations/channels/index.md) · [Gateway API](docs/reference/gateway-api.md)
 
-Desktop 和 Runtime 均支持 MCP。Runtime 内置 35 个技能，支持插件。现阶段，A2A 用于接收其他智能体委派的文本任务。当前 Agent 运行时不提供 A2A 出站委派入口。
+Desktop 和 Runtime 均支持 MCP。Runtime 内置 35 个技能，支持插件。A2A 支持入站任务、签名 Agent Card、受限租户工具沙箱。Python 调用方可通过 `A2AClient.delegate_task` 进行出站委派。CLI 和 Agent 工具暂未提供这个入口。
 
 [Runtime 扩展](docs/runtime-extensions.md) · [A2A 集成](docs/integrations/a2a.md)
+
+### 持久执行与安全 Harness
+
+Runtime 默认启用 Harness，记录执行事件、工具回执和审批结果。长对话先判断是否需要压缩，再按完整轮次控制历史长度。可单独配置步数、时间、用量和费用上限。系统隔离和对抗评审需要显式开启。详见[架构与配置边界](docs/concepts/architecture.md)。
+
+用 `echo-agent doctor` 离线检查工作区，用 `echo-agent eval --offline` 运行压缩、记忆冲突、投毒与崩溃恢复四类评测。运行观测支持 GenAI OTel 指标与追踪，Python 调用方可用 `RawTraceExporter` 导出脱敏记录。
+
+[安全模型](docs/concepts/security-model.md) · [系统架构](docs/concepts/architecture.md)
 
 ## 文档
 

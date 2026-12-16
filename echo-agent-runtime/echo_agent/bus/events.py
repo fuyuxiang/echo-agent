@@ -173,6 +173,15 @@ class InboundEvent:
     # Authenticated native ingress only; gateway metadata cannot set this field.
     channel_verified: bool = False
     clarification_answer: bool = False
+    # First-class lane hint for the multi-lane scheduler ("cron", "subagent",
+    # "maintenance" or "session:<key>"). Like the trust signals above this is a
+    # typed field, not metadata: metadata is populated from untrusted channel
+    # payloads and must not be able to steer an event into another lane. Empty
+    # means "derive from event type/session_key" at the bus.
+    lane: str = ""
+    # Optional execution allowlist for tenant-scoped entrypoints (A2A sandbox).
+    # Typed field, not metadata, so external payloads cannot forge or drop it.
+    allowed_tools: frozenset[str] = field(default_factory=frozenset)
     # Internal control command (e.g. the synthesized clarify-cancel on ws
     # disconnect). Like the trust signals above, this is a FIRST-CLASS typed
     # field — NOT a metadata key — precisely because it bypasses the session

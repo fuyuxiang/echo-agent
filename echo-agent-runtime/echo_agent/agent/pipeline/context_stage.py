@@ -365,6 +365,8 @@ class ContextStage:
         cache_ttl: float = 60.0,
         cache_jaccard_min: float = 0.3,
         cognitive_emitter: "CognitiveEmitter | None" = None,
+        pre_compaction_flush: "Callable[[], Awaitable[Any]] | None" = None,
+        genai_telemetry: Any = None,
     ):
         self._config = config
         self._sessions = sessions
@@ -394,6 +396,8 @@ class ContextStage:
         self._cache_ttl = cache_ttl
         self._cache_jaccard_min = cache_jaccard_min
         self._cog = cognitive_emitter
+        self._pre_compaction_flush = pre_compaction_flush
+        self._genai_telemetry = genai_telemetry
 
     async def _emit_memory_recalled(self, event: InboundEvent, scored: list) -> None:
         """Emit a `memory_recalled` cognitive frame carrying each recalled
@@ -520,6 +524,7 @@ class ContextStage:
             cur_ver = self._scope_version_fn(event.memory_scope) if self._scope_version_fn else 0
             meta = self._memory_snapshot_meta.get(context_key)
             snapshot_valid = (
+                getattr(self._memory, "has_temporal_bounds", lambda: False)() is not True and
                 context_key in self._memory_snapshots
                 and meta is not None
                 and meta == (event.memory_scope, cur_ver)
@@ -575,10 +580,25 @@ class ContextStage:
                 allow_env_writes=self._config.memory.allow_model_environment_writes,
             )
 
-        skills_ctx = build_skills_context(self._skill_store)
         # Derive capabilities from the live tool registry (config, not memory).
         tool_defs = self._inference.filter_tools(self._tool_definitions_fn(channel=event.channel))
         capabilities_ctx = build_capabilities_context(tool_defs)
+        names = {t.get("function", {}).get("name") for t in tool_defs if isinstance(t, dict)}
+        skills_ctx = build_skills_context(self._skill_store, available_tools=names)
+        # Phase 2 layered token budget: each prompt layer gets an independent
+        # ceiling derived from the resolved compression window. Normal-size
+        # prompts pass through untouched; runaway layers trim inside themselves.
+        from echo_agent.harness.context_budget import LayeredTokenBudget
+
+        raw_window = getattr(self._compressor, "compression_window_tokens", 0)
+        total_window = raw_window if isinstance(raw_window, int) and not isinstance(raw_window, bool) else 0
+        budget: LayeredTokenBudget | None = None
+        if (total_window > 0 and getattr(self._config.harness, "enabled", True) is not False
+                and getattr(self._config.harness, "context_budget_enabled", True)):
+            budget = LayeredTokenBudget(int(total_window * 0.9))
+            memory_ctx = budget.fit_text("memory", memory_ctx, preserve_tail=True)
+            skills_ctx = budget.fit_text("skills", skills_ctx)
+            capabilities_ctx = budget.fit_text("tools", capabilities_ctx)
         system_prompt = self._context_builder.build_system_prompt(
             memory_context=memory_ctx,
             skills_context=skills_ctx,
@@ -591,7 +611,17 @@ class ContextStage:
             system_prompt += extension.system_instructions
 
         history = session.get_history(self._config.session.max_history_messages)
+        original_history_count = len(history)
+        compaction_applied = False
+        compaction_info: dict[str, Any] = {}
         if self._compressor.should_compress(history):
+            if self._pre_compaction_flush is not None:
+                # Pre-Compaction Memory Flush: persist pending memory facts /
+                # embeddings before the history they came from is replaced.
+                try:
+                    await self._pre_compaction_flush()
+                except Exception as e:
+                    logger.warning("Pre-compaction memory flush failed: {}", e)
             self._compressor._session_key = context_key
             history_copy = copy.deepcopy(history)
             result = await self._compressor.compress(history_copy, focus_topic=event.text)
@@ -602,8 +632,45 @@ class ContextStage:
                     result.tokens_before,
                     result.tokens_after,
                 )
-                session.messages = session.messages[:session.last_consolidated] + result.messages
+                # get_history may be shorter than the unconsolidated tail
+                # because of the message cap or a tool-call boundary.
+                prefix_len = max(session.last_consolidated, len(session.messages) - original_history_count)
+                session.messages = session.messages[:prefix_len] + result.messages
                 await self._sessions.save(session)
+                compaction_applied = True
+                compaction_info = {
+                    "tokens_before": result.tokens_before,
+                    "tokens_after": result.tokens_after,
+                    "summary": result.summary_text or "",
+                    "preserved_count": len(getattr(result, "preserved_items", []) or []),
+                    "compaction_block": (
+                        result.block.to_dict() if getattr(result, "block", None) is not None else {}
+                    ),
+                }
+                if self._genai_telemetry is not None:
+                    try:
+                        self._genai_telemetry.record_compaction(
+                            tokens_before=result.tokens_before,
+                            tokens_after=result.tokens_after,
+                            preserved_count=compaction_info["preserved_count"],
+                        )
+                    except Exception as exc:
+                        logger.debug("GenAI telemetry compaction record failed: {}", exc)
+
+        if budget is not None:
+            # Reuse otherwise spare history capacity up to the compression
+            # threshold. Never persist this model-only, reduced view.
+            from echo_agent.harness.events import canonical_json
+
+            ratio = getattr(self._compressor, "trigger_ratio", 0.7)
+            trigger = float(ratio) if isinstance(ratio, (float, int)) else 0.7
+            reserved = budget.estimator(system_prompt) + budget.estimator(canonical_json(tool_defs))
+            reserved += budget.limit("retrieval") + budget.estimator(event.text)
+            spare = max(0, budget.total_tokens - reserved)
+            budget.caps["history"] = max(budget.limit("history"), min(spare, int(total_window * trigger)))
+            history = budget.fit_messages(
+                "history", history, message_estimator=self._compressor._estimate_message_tokens,
+            )
 
         # Resolve an explicit reply quote before retrieval as well as inference:
         # "apply this" is otherwise as content-free to BM25/vector search as an
@@ -670,7 +737,8 @@ class ContextStage:
             # old degrade) made memory silently unavailable on those turns.
             scored = None
             if cache_fresh:
-                scored = cached.scored
+                scored = [(entry, score) for entry, score in cached.scored
+                          if getattr(entry, "is_temporally_valid", lambda: True)()]
             elif self._retrieval_on_miss == "sync":
                 if self._hybrid_retriever:
                     # Episode candidates are assembled inside retrieve() by
@@ -691,6 +759,16 @@ class ContextStage:
                 scored = await self._bounded_retrieve(
                     event, context_key, retrieval_query,
                 )
+            if self._genai_telemetry is not None:
+                try:
+                    self._genai_telemetry.record_memory_recall(
+                        hits=len(scored or []),
+                        query_chars=len(retrieval_query),
+                        cache_hit=bool(cache_fresh),
+                        episodes=sum(1 for r, _ in (scored or []) if type(r).__name__ == "Episode"),
+                    )
+                except Exception as exc:
+                    logger.debug("GenAI telemetry memory record failed: {}", exc)
             if scored:
                 scored = filter_recall_by_snapshot(scored, snapshot_ids)
             if scored:
@@ -775,6 +853,8 @@ class ContextStage:
         task_type = self._infer_task_type(event.text)
 
         retrieval = "\n\n".join(retrieval_parts)
+        if budget is not None:
+            retrieval = budget.fit_text("retrieval", retrieval, preserve_tail=True)
 
         session_cfg = self._config.session
         messages = self._context_builder.build_messages(
@@ -976,6 +1056,10 @@ class ContextStage:
                 else:
                     messages[-1]["content"] = f"{content}\n\n{note}"
 
+        snapshot_info = budget.snapshot() if budget is not None else {}
+        if snapshot_info:
+            snapshot_info.update(history_before=original_history_count, history_kept=len(history),
+                                 compressed=compaction_applied)
         return PipelineContext(
             event=event,
             session=session,
@@ -993,6 +1077,9 @@ class ContextStage:
             plan_run_id=plan_run_id,
             intro_text=intro_text,
             stream_publisher=stream_publisher,
+            compaction_applied=compaction_applied,
+            compaction_info=compaction_info,
+            context_budget=snapshot_info,
         )
 
     @staticmethod

@@ -16,17 +16,20 @@ from echo_agent.mcp.transport import MCPTransport
 #: pagination). Declaring a version we do not implement — the old code asked for
 #: 2024-11-05 while the transport docstring claimed 2025-03-26 — makes the
 #: handshake a lie in whichever direction the server trusts it.
-PROTOCOL_VERSION = "2025-06-18"
+from echo_agent.mcp.compat import (
+    PROTOCOL_2026_07_28 as PROTOCOL_VERSION,
+    SUPPORTED_VERSIONS,
+    build_discover_request,
+    is_stateless,
+    negotiate_protocol_version,
+    parse_discover_response,
+)
 
 #: Revisions we can still speak if a server negotiates downward. A server is
 #: allowed to answer ``initialize`` with an older revision; anything outside this
 #: set means we would be guessing at the framing, so we say so rather than
 #: proceeding on a version we have never been tested against.
-SUPPORTED_PROTOCOL_VERSIONS = frozenset({
-    "2024-11-05",
-    "2025-03-26",
-    "2025-06-18",
-})
+SUPPORTED_PROTOCOL_VERSIONS = frozenset(SUPPORTED_VERSIONS)
 
 #: Cap on pages walked while draining a cursor-paginated list. A server that
 #: returns a fresh cursor forever would otherwise pin this coroutine and grow
@@ -69,7 +72,10 @@ class MCPClient:
                 await self._transport.connect(timeout=timeout)
             self._reader_alive = True
             self._reader_task = asyncio.create_task(self._read_loop())
-            await self.initialize(timeout=timeout)
+            async with asyncio.timeout(timeout):
+                handshake = await self.initialize(timeout=timeout)
+                if is_stateless(handshake.get("protocolVersion", "")):
+                    await self.discover_server(timeout=timeout)
         except BaseException:
             # A failed or cancelled handshake still owns a child/socket and
             # reader. Direct users need the same cleanup as MCPManager users.
@@ -137,7 +143,7 @@ class MCPClient:
         self._server_info = resp.get("serverInfo", {}) or {}
         self._server_capabilities = resp.get("capabilities", {}) or {}
 
-        negotiated = resp.get("protocolVersion") or PROTOCOL_VERSION
+        negotiated = resp.get("protocolVersion") or "2025-06-18"
         if negotiated not in SUPPORTED_PROTOCOL_VERSIONS:
             raise ConnectionError(
                 f"MCP server '{self.name}' negotiated protocol version "
@@ -150,12 +156,47 @@ class MCPClient:
         if hasattr(self._transport, "set_protocol_version"):
             self._transport.set_protocol_version(negotiated)
 
-        await self._notify("notifications/initialized", {})
+        if not is_stateless(negotiated):
+            await self._notify("notifications/initialized", {})
         logger.info(
             "MCP server '{}' initialized: {} (protocol {})",
             self.name, self._server_info.get("name", "unknown"), negotiated,
         )
         return resp
+
+    async def discover_server(self, timeout: float = 30) -> dict[str, Any]:
+        """MCP 2026-07-28 ``server/discover`` handshake helper.
+
+        Returns normalized capabilities/tools/versions. Servers implementing
+        older revisions answer method-not-found; that is reported as an empty
+        discovery rather than a connection failure so negotiation can continue.
+        """
+        from echo_agent import __version__
+
+        request = build_discover_request(
+            1,
+            client_info={"name": "echo-agent", "version": __version__},
+        )
+        try:
+            result = await self._request(
+                request["method"], request["params"], timeout=timeout,
+            )
+        except (RuntimeError, ConnectionError) as exc:
+            if "-32601" not in str(exc) and "method not found" not in str(exc).lower():
+                raise
+            logger.debug("MCP server '{}' does not support server/discover: {}", self.name, exc)
+            return {"capabilities": {}, "tools": [], "protocol_versions": [], "supported": False}
+        parsed = parse_discover_response(result)
+        parsed["supported"] = True
+        if parsed["protocol_versions"]:
+            self._protocol_version = negotiate_protocol_version(
+                parsed["protocol_versions"], requested=self._protocol_version,
+            )
+            if hasattr(self._transport, "set_protocol_version"):
+                self._transport.set_protocol_version(self._protocol_version)
+        if parsed["capabilities"]:
+            self._server_capabilities = dict(parsed["capabilities"])
+        return parsed
 
     async def _list_paginated(
         self, method: str, result_key: str, timeout: float = 30,
@@ -301,6 +342,9 @@ class MCPClient:
             while self._transport.is_connected and not self._closed:
                 try:
                     msg = await self._transport.receive()
+                    # Buffered transports may return immediately. Let cancellation,
+                    # handshake deadlines and pending calls run between frames.
+                    await asyncio.sleep(0)
                 except (ConnectionError, OSError) as e:
                     logger.warning("MCP server '{}' disconnected: {}", self.name, e)
                     break

@@ -45,6 +45,10 @@ def discover_tools(
         from echo_agent.agent.executors.factory import create_executor
         from echo_agent.agent.tools.shell import ShellTool
         executor = create_executor(config.execution, workspace, host=config.tools.exec.host)
+        harness = getattr(config, "harness", None)
+        if (getattr(harness, "enabled", False) is True and getattr(harness, "sandbox_os_isolation", False) is True
+                and getattr(executor, "name", "") in {"local", "sandbox"}):
+            executor.os_isolation = True
         tools.append(ShellTool(
             ws,
             allowed=config.tools.exec.allowed_commands,
@@ -186,11 +190,12 @@ def discover_tools(
         tools.append(CronjobTool(scheduler=scheduler, attachments=AttachmentStore(workspace)))
 
     if skill_store:
-        from echo_agent.agent.tools.skills import SkillsListTool, SkillViewTool, SkillManageTool
+        from echo_agent.agent.tools.skills import LoadSkillTool, SkillsListTool, SkillViewTool, SkillManageTool
         from echo_agent.agent.tools.skill_install import SkillInstallTool
         from echo_agent.agent.tools.skill_run import SkillRunTool
         tools.append(SkillsListTool(store=skill_store))
         tools.append(SkillViewTool(store=skill_store, approval=approval, bus=bus, config=config))
+        tools.append(LoadSkillTool(store=skill_store, max_tokens=getattr(config.skills, "load_skill_max_tokens", 6000)))
         tools.append(SkillManageTool(store=skill_store))
         tools.append(SkillInstallTool(store=skill_store))
         tools.append(SkillRunTool(store=skill_store, approval=approval, bus=bus, config=config))

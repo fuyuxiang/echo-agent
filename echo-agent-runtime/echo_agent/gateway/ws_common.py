@@ -9,6 +9,7 @@ stops the two endpoints from drifting apart again.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -66,6 +67,44 @@ class AuthDeadline:
 # counted — this bounds only the pre-auth window, which is the part an anonymous
 # caller controls.
 MAX_UNAUTHENTICATED_CLIENTS = 8
+
+
+class SocketSendGuard:
+    """Serialize writes to one WebSocket connection.
+
+    aiohttp raises when two tasks call ``send_*`` on the same socket
+    concurrently. Both endpoints legitimately do that: the message loop answers
+    frames while outbound turns, idempotency replays and dashboard broadcasts
+    write to the same socket. One ``asyncio.Lock`` per socket ensures frames are
+    never interleaved or rejected.
+
+    Locks are dropped via :meth:`forget` when the handler tears down; the dict
+    is cleared wholesale on gateway shutdown.
+    """
+
+    def __init__(self) -> None:
+        self._locks: dict[Any, asyncio.Lock] = {}
+
+    def lock_for(self, ws: Any) -> asyncio.Lock:
+        lock = self._locks.get(ws)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[ws] = lock
+        return lock
+
+    async def send_json(self, ws: Any, payload: Any) -> Any:
+        async with self.lock_for(ws):
+            return await ws.send_json(payload)
+
+    async def send_str(self, ws: Any, data: str) -> Any:
+        async with self.lock_for(ws):
+            return await ws.send_str(data)
+
+    def forget(self, ws: Any) -> None:
+        self._locks.pop(ws, None)
+
+    def clear(self) -> None:
+        self._locks.clear()
 
 
 def reject_cross_site(request: web.Request, auth: Any, *, action: str) -> web.Response | None:

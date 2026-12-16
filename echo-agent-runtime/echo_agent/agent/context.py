@@ -22,15 +22,32 @@ from typing import Any
 from loguru import logger
 
 
-_SKILLS_GUIDANCE = """\
-You have access to a self-learning skill system. Skills are reusable procedures captured from past tasks.
+def _skill_guidance(available_tools: set[str] | None = None) -> str:
+    def allowed(name: str) -> bool:
+        return available_tools is None or name in available_tools
 
-- Use `skills_list` to see available skills before starting a task.
-- Use `skill_view` to load full instructions when a skill matches the current task.
-- After completing a non-trivial task, consider using `skill_manage` to create or update a skill \
-if the approach involved trial-and-error, domain knowledge, or steps that would help with similar future tasks.
-- Skills should capture the procedure, pitfalls, and verification steps — not just the final answer.
-- Use YAML frontmatter with at least 'name' and 'description' fields."""
+    readers = [f"`{name}`" for name in ("load_skill", "skill_view") if allowed(name)]
+    if not readers:
+        return ""
+    reader = readers[0] if len(readers) == 1 else f"{readers[0]} (or {readers[1]})"
+    lines = [
+        "You have access to a self-learning skill system. Skills are reusable procedures captured from past tasks.",
+        "",
+    ]
+    if allowed("skills_list"):
+        lines.append("- Use `skills_list` to see available skills before starting a task.")
+    lines.append(f"- Use {reader} to load full instructions when a skill matches the current task.")
+    if allowed("skill_manage"):
+        lines.extend([
+            "- After completing a non-trivial task, consider using `skill_manage` to create or update a skill "
+            "if the approach involved trial-and-error, domain knowledge, or steps that would help with similar future tasks.",
+            "- Skills should capture the procedure, pitfalls, and verification steps — not just the final answer.",
+            "- Use YAML frontmatter with at least 'name' and 'description' fields.",
+        ])
+    return "\n".join(lines)
+
+
+_SKILLS_GUIDANCE = _skill_guidance()
 
 # Budget for the skills inventory in the system prompt. ~4k chars ≈ 1k tokens,
 # which comfortably fits the 35 bundled skills (measured: 4774 chars before
@@ -182,60 +199,36 @@ def build_memory_context(
     return "\n\n".join(parts) if len(parts) > 1 else parts[0]
 
 
-def build_skills_context(skill_store: Any, *, max_chars: int = _SKILLS_MAX_CHARS) -> str:
-    """Build a compact skills section for the system prompt.
+def build_skills_context(
+    skill_store: Any, *, max_chars: int = _SKILLS_MAX_CHARS, available_tools: set[str] | None = None,
+) -> str:
+    """Build the unified Tier-0 Skill Index section for the system prompt.
 
-    Bounded, because this goes into *every* turn's system prompt. The 35 bundled
-    skills already cost ~1.2k tokens; a user with a few hundred installed would
-    silently hand a fixed five-figure token tax to every request, and the entry
-    that got squeezed out would be whatever sorted last.
-
-    Over budget, each description is truncated first (they are the bulk, and a
-    truncated description still identifies the skill well enough for the model to
-    call skill_view). Only if that is not enough do we drop entries, and then we
-    say how many were dropped and point at skills_list — the model has a tool for
-    the full inventory, so the prompt does not have to carry it.
+    Delegates rendering and budget degradation to ``skills.index.SkillIndex``:
+    descriptions truncate first, then tail entries drop with an explicit
+    ``skills_list`` notice. Full instructions stay behind ``load_skill`` (or the
+    legacy ``skill_view``) so the prompt carries only the typed index budget.
     """
     if skill_store is None:
         return ""
-    try:
-        skills = skill_store.list_all()
-    except Exception as e:
-        logger.debug("Failed to list skills: {}", e)
+    from echo_agent.skills.index import SkillIndex
+
+    guidance = _skill_guidance(available_tools)
+    if not guidance:
         return ""
-    if not skills:
-        return _SKILLS_GUIDANCE + "\n\nNo skills available yet."
-
-    header = [_SKILLS_GUIDANCE, "", "Available skills:"]
-    entries = [
-        (s.name, f" [{s.category}]" if s.category else "", (s.description or "").strip())
-        for s in skills
-    ]
-
-    body = _render_skill_entries(entries, desc_limit=None)
-    if _skills_len(header, body) > max_chars:
-        body = _render_skill_entries(entries, desc_limit=_SKILLS_DESC_LIMIT)
-
-    if _skills_len(header, body) <= max_chars:
-        return "\n".join(header + body)
-
-    # Over budget even with truncated descriptions, so entries have to go. The
-    # "N more" notice is itself part of the output, so reserve room for it before
-    # dropping — otherwise the result lands just *over* max_chars, which is the
-    # one thing this function exists to prevent.
-    dropped = 0
-    while body and _skills_len(header, body) > max_chars - _SKILLS_NOTICE_RESERVE:
-        # Drop from the tail and keep a running count; an unannounced truncation
-        # would make the model confidently believe a skill does not exist.
-        body.pop()
-        dropped += 1
-
-    if dropped:
-        body.append(
-            f"  … and {dropped} more skill(s) not listed here — "
-            "call `skills_list` for the complete inventory."
-        )
-    return "\n".join(header + body)
+    can_list = available_tools is None or "skills_list" in available_tools
+    try:
+        index = SkillIndex.from_metadata(skill_store.list_all())
+    except Exception as exc:
+        logger.debug("Failed to list skills: {}", exc)
+        return ""
+    if not len(index):
+        return guidance + "\n\nNo skills available yet."
+    return index.render(
+        guidance=guidance, can_list=can_list,
+        max_chars=max_chars,
+        desc_limit=_SKILLS_DESC_LIMIT,
+    )
 
 
 def _render_skill_entries(

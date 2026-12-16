@@ -102,6 +102,8 @@ class TurnRunStore:
         if event.delivery_origin is not None:
             origin = asdict(event.delivery_origin)
             origin["timestamp"] = event.delivery_origin.timestamp.isoformat()
+            if "allowed_tools" in origin:
+                origin["allowed_tools"] = sorted(origin.get("allowed_tools") or [])
             values["delivery_origin"] = origin
         payload = json.dumps(values, ensure_ascii=False, sort_keys=True)
         await self._storage.execute_sql(
@@ -183,6 +185,8 @@ class TurnRunStore:
             origin["timestamp"] = datetime.fromisoformat(origin["timestamp"])
             origin["event_type"] = EventType(origin["event_type"])
             origin["content"] = [ContentBlock(**{**block, "type": ContentType(block["type"])}) for block in origin["content"]]
+            if "allowed_tools" in origin:
+                origin["allowed_tools"] = frozenset(origin.get("allowed_tools") or [])
             payload["delivery_origin"] = InboundEvent(**origin)
         return OutboundEvent(**payload)
 

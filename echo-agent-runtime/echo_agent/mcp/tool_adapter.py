@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -67,6 +68,7 @@ class MCPToolAdapter(Tool):
         self._mcp_tool_name = mcp_tool.get("name", "")
         self._client = client
         self._trust_level = trust_level
+        self._breaker_registry: Any = None
 
         # The registered name is derived once during validation (where collisions
         # are detected) and passed in. Re-deriving it here would be a second
@@ -75,6 +77,12 @@ class MCPToolAdapter(Tool):
         self.description = mcp_tool.get("description", f"MCP tool from {server_name}")
         self.parameters = _convert_mcp_schema(mcp_tool)
         self.risk_level = self._classify_risk(mcp_tool, trust_level).value
+
+    def set_breaker_registry(self, registry: Any) -> None:
+        self._breaker_registry = registry
+
+    def _breaker_key(self) -> str:
+        return f"mcp:{self._server_name}"
 
     @staticmethod
     def _classify_risk(mcp_tool: dict[str, Any], trust_level: str = "untrusted") -> RiskLevel:
@@ -125,26 +133,67 @@ class MCPToolAdapter(Tool):
         return floor
 
     async def execute(self, params: dict[str, Any], ctx: ToolExecutionContext | None = None) -> ToolResult:
+        breaker_key = self._breaker_key()
+        if self._breaker_registry is not None:
+            try:
+                if not self._breaker_registry.peek_allow(breaker_key):
+                    return ToolResult(
+                        success=False,
+                        error=f"MCP server '{self._server_name}' circuit breaker is open.",
+                        error_kind="dependency",
+                        metadata={"circuit_open": True, "mcp_server": self._server_name},
+                    )
+                if not self._breaker_registry.allow(breaker_key):
+                    return ToolResult(
+                        success=False,
+                        error=f"MCP server '{self._server_name}' circuit breaker is open.",
+                        error_kind="dependency",
+                        metadata={"circuit_open": True, "mcp_server": self._server_name},
+                    )
+            except Exception:
+                breaker_key = ""
         try:
             resp = await self._client.call_tool(
                 self._mcp_tool_name, params, timeout=self.timeout_seconds,
             )
-        except TimeoutError as e:
-            # error_kind is what the circuit breaker reads (ToolResult.
-            # INFRA_ERROR_KINDS). Leaving it blank classified every MCP outage as
-            # a *business* failure, so a dead server never tripped the breaker and
-            # each call kept paying the full timeout.
-            return ToolResult(success=False, error=str(e), error_kind="timeout")
-        except (ConnectionError, OSError) as e:
-            return ToolResult(
-                success=False,
-                error=f"MCP server '{self._server_name}' is unreachable: {e}",
-                error_kind="dependency",
-            )
-        except Exception as e:
-            logger.error("MCP tool '{}' call failed: {}", self.name, e)
-            return ToolResult(success=False, error=f"MCP call failed: {e}", error_kind="dependency")
-
+        except asyncio.CancelledError:
+            if self._breaker_registry is not None and breaker_key:
+                try:
+                    self._breaker_registry.release_probe(self._breaker_key())
+                except Exception as exc:
+                    logger.debug("MCP circuit breaker bookkeeping failed: {}", exc)
+            raise
+        except Exception as exc:
+            if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+                if self._breaker_registry is not None and breaker_key:
+                    try:
+                        self._breaker_registry.record_failure(self._breaker_key())
+                    except Exception as exc:
+                        logger.debug("MCP circuit breaker bookkeeping failed: {}", exc)
+            if isinstance(exc, TimeoutError):
+                # error_kind is what the circuit breaker reads (ToolResult.
+                # INFRA_ERROR_KINDS). Leaving it blank classified every MCP outage as
+                # a *business* failure, so a dead server never tripped the breaker and
+                # each call kept paying the full timeout.
+                return ToolResult(success=False, error=str(exc), error_kind="timeout")
+            if isinstance(exc, (ConnectionError, OSError)):
+                return ToolResult(
+                    success=False,
+                    error=f"MCP server '{self._server_name}' is unreachable: {exc}",
+                    error_kind="dependency",
+                )
+            logger.error("MCP tool '{}' call failed: {}", self.name, exc)
+            if self._breaker_registry is not None and breaker_key:
+                try:
+                    self._breaker_registry.record_failure(self._breaker_key())
+                except Exception as exc:
+                    logger.debug("MCP circuit breaker bookkeeping failed: {}", exc)
+            return ToolResult(success=False, error=f"MCP call failed: {exc}", error_kind="dependency")
+        if self._breaker_registry is not None and breaker_key:
+            try:
+                self._breaker_registry.record_success(self._breaker_key())
+            except Exception as exc:
+                logger.debug("MCP circuit breaker bookkeeping failed: {}", exc)
         return self._adapt_result(resp)
 
     def _adapt_result(self, resp: dict[str, Any]) -> ToolResult:

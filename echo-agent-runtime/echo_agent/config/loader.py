@@ -82,7 +82,7 @@ def _load_yaml_file(path: Path | None) -> dict[str, Any]:
             raise ConfigError(f"Invalid YAML in {path}{location}: {getattr(e, 'problem', e)}") from e
 
 
-def _deep_merge(base: dict, override: dict) -> dict:
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged = dict(base)
     for key, value in override.items():
         if key in merged and isinstance(merged[key], dict) and isinstance(value, dict):
@@ -150,10 +150,10 @@ def _canonicalize_keys(model: type[BaseModel], data: Any) -> Any:
     """
     if not isinstance(data, dict):
         return data
-    by_alias = {f.alias: name for name, f in model.model_fields.items() if f.alias and f.alias != name}
+    by_alias: dict[str, str] = {f.alias: name for name, f in model.model_fields.items() if f.alias and f.alias != name}
     result: dict[str, Any] = {}
     for key, value in data.items():
-        name = key if key in model.model_fields else by_alias.get(key, key)
+        name: str = key if key in model.model_fields else by_alias.get(key) or key
         field = model.model_fields.get(name)
         if field is not None:
             annotation = _unwrap_optional(field.annotation)

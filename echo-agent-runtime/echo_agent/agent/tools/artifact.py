@@ -94,6 +94,7 @@ class ArtifactCreateTool(Tool):
 
 class ArtifactAppendTool(Tool):
     replay_safe = True
+    receipt_per_call = True
     name = "artifact_append"
     description = (
         "Append one UTF-8 text chunk to a draft artifact. Chunks must use consecutive sequence "
@@ -136,7 +137,9 @@ class ArtifactAppendTool(Tool):
 
 
 class ArtifactValidateTool(Tool):
+    effect = "read"
     replay_safe = True
+    receipt_per_call = True
     name = "artifact_validate"
     description = (
         "Deterministically inspect a draft or finalized artifact: UTF-8 bytes, characters, Chinese "
@@ -162,6 +165,7 @@ class ArtifactValidateTool(Tool):
 
 class ArtifactFinalizeTool(Tool):
     replay_safe = True
+    receipt_per_call = True
     name = "artifact_finalize"
     description = (
         "Verify all chunks, validate the document, atomically materialize it, and make it read-only "
@@ -187,6 +191,7 @@ class ArtifactFinalizeTool(Tool):
 
 class ArtifactDeliverTool(Tool):
     replay_safe = True
+    receipt_per_call = True
     name = "artifact_deliver"
     description = (
         "Deliver a finalized artifact to the current conversation as an attachment. It cannot send "

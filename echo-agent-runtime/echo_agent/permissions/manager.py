@@ -12,12 +12,13 @@ import asyncio
 import json
 import os
 import tempfile
+import time
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from loguru import logger
 
@@ -46,6 +47,13 @@ class ApprovalRequest:
     # release an approval nobody can answer anymore was to wait out
     # wait_timeout_seconds (300s by default) with the turn parked.
     session_key: str = ""
+    # Durable harness metadata: the exact artifact hash reviewed by the human,
+    # expiry policy, and the durable run/step identity.
+    artifact_hash: str = ""
+    expires_at: float = 0.0
+    run_id: str = ""
+    step_id: int = 0
+    policy_version: str = ""
 
 
 class ApprovalManager:
@@ -58,6 +66,8 @@ class ApprovalManager:
         auto_deny: list[str] | None = None,
         default_policy: str = "approve",
         store_path: Path | None = None,
+        durable_store: Any = None,
+        clock: Callable[[], float] | None = None,
     ):
         self._require = set(require_approval or [])
         self._auto_approve = set(auto_approve or [])
@@ -69,6 +79,11 @@ class ApprovalManager:
         self._approved_signatures: set[str] = set()
         self._waiters: dict[str, asyncio.Event] = {}
         self._store_path = store_path
+        self._durable_store = durable_store
+        self._runtime: Any = None
+        self._sync_lock = asyncio.Lock()
+        self._sync_tasks: set[asyncio.Task[None]] = set()
+        self._clock = clock or time.time
         self._load_state()
 
     def needs_approval(self, action: str) -> bool:
@@ -80,9 +95,24 @@ class ApprovalManager:
             return True
         return self._default_policy == "ask"
 
+    @staticmethod
+    def _artifact_hash(tool_name: str, params: dict[str, Any], action: str = "") -> str:
+        try:
+            from echo_agent.harness.approvals import compute_artifact_hash
+            return compute_artifact_hash(tool_name, params, action=action)
+        except Exception:
+            payload = json.dumps(params, ensure_ascii=False, sort_keys=True, default=str)
+            return hashlib.sha256(f"{action or tool_name}:{tool_name}:{payload}".encode()).hexdigest()
+
+    @property
+    def durable_store(self) -> Any:
+        return self._durable_store
+
     def request_approval(
         self, action: str, tool_name: str = "", params: dict[str, Any] | None = None,
         user_id: str = "", session_key: str = "", require: bool = False,
+        *, expires_in_seconds: float = 0.0, run_id: str = "", step_id: int = 0,
+        policy_version: str = "",
     ) -> ApprovalRequest:
         """Open (or reuse) an approval request for ``action``.
 
@@ -99,22 +129,32 @@ class ApprovalManager:
         has stated a policy, and ``require`` does not revoke it.
         """
         params = params or {}
+        now_epoch = float(self._clock())
+        expires_at = now_epoch + float(expires_in_seconds) if expires_in_seconds and expires_in_seconds > 0 else 0.0
+        artifact_hash = self._artifact_hash(tool_name or action, params, action=action)
+        durable_fields = {
+            "artifact_hash": artifact_hash,
+            "expires_at": expires_at,
+            "run_id": run_id,
+            "step_id": step_id,
+            "policy_version": policy_version,
+        }
         # Denial has priority over both configured convenience grants and
         # approvals restored from an earlier policy. Gate callers and direct
         # manager users must observe the same explicit restriction.
         if action in self._auto_deny:
-            req = ApprovalRequest(action=action, tool_name=tool_name, params=params, user_id=user_id, status=ApprovalStatus.DENIED, reason="auto-denied by policy")
+            req = ApprovalRequest(action=action, tool_name=tool_name, params=params, user_id=user_id, status=ApprovalStatus.DENIED, reason="auto-denied by policy", **durable_fields)
             self._history.append(req)
             return req
         signature = self._signature(action, tool_name, params, user_id)
         if signature in self._approved_signatures:
             self._approved_signatures.remove(signature)
-            req = ApprovalRequest(action=action, tool_name=tool_name, params=params, user_id=user_id, status=ApprovalStatus.APPROVED, reason="approved by prior request")
+            req = ApprovalRequest(action=action, tool_name=tool_name, params=params, user_id=user_id, status=ApprovalStatus.APPROVED, reason="approved by prior request", **durable_fields)
             self._history.append(req)
             self._save_state()
             return req
         if action in self._auto_approve:
-            req = ApprovalRequest(action=action, tool_name=tool_name, params=params, user_id=user_id, status=ApprovalStatus.APPROVED)
+            req = ApprovalRequest(action=action, tool_name=tool_name, params=params, user_id=user_id, status=ApprovalStatus.APPROVED, **durable_fields)
             self._history.append(req)
             return req
         if require or action in self._require:
@@ -123,7 +163,7 @@ class ApprovalManager:
                 return existing
             req = ApprovalRequest(
                 action=action, tool_name=tool_name, params=params,
-                user_id=user_id, session_key=session_key,
+                user_id=user_id, session_key=session_key, **durable_fields,
             )
             self._pending[req.id] = req
             self._pending_by_signature[signature] = req.id
@@ -132,12 +172,12 @@ class ApprovalManager:
         if self._default_policy == "approve":
             req = ApprovalRequest(
                 action=action, tool_name=tool_name, params=params, user_id=user_id,
-                status=ApprovalStatus.APPROVED,
+                status=ApprovalStatus.APPROVED, **durable_fields,
             )
             self._history.append(req)
             return req
         if self._default_policy == "deny":
-            req = ApprovalRequest(action=action, tool_name=tool_name, params=params, user_id=user_id, status=ApprovalStatus.DENIED, reason="denied by default policy")
+            req = ApprovalRequest(action=action, tool_name=tool_name, params=params, user_id=user_id, status=ApprovalStatus.DENIED, reason="denied by default policy", **durable_fields)
             self._history.append(req)
             return req
 
@@ -146,7 +186,7 @@ class ApprovalManager:
             return existing
         req = ApprovalRequest(
             action=action, tool_name=tool_name, params=params,
-            user_id=user_id, session_key=session_key,
+            user_id=user_id, session_key=session_key, **durable_fields,
         )
         self._pending[req.id] = req
         self._pending_by_signature[signature] = req.id
@@ -158,6 +198,16 @@ class ApprovalManager:
         if not req:
             return False
         self._pending_by_signature.pop(self._signature(req.action, req.tool_name, req.params, req.user_id), None)
+        now_epoch = float(self._clock())
+        if req.expires_at > 0 and now_epoch > req.expires_at:
+            req.status = ApprovalStatus.EXPIRED
+            req.reason = "approval expired before decision"
+            req.decided_by = decided_by or "system"
+            req.decided_at = datetime.now().isoformat()
+            self._history.append(req)
+            self._save_state()
+            self._notify_waiter(request_id)
+            return False
         req.status = ApprovalStatus.APPROVED
         req.reason = level  # 将 session/always 级别存入 reason,供 approval_gate 解析
         req.decided_by = decided_by
@@ -191,7 +241,10 @@ class ApprovalManager:
 
         waiter = self._waiters.setdefault(request_id, asyncio.Event())
         try:
-            await asyncio.wait_for(waiter.wait(), timeout=max(0.1, timeout_seconds))
+            delay = max(0.1, timeout_seconds)
+            if req.expires_at > 0:
+                delay = min(delay, max(0.0, req.expires_at - self._clock()))
+            await asyncio.wait_for(waiter.wait(), timeout=delay)
         except asyncio.TimeoutError:
             req = self._pending.pop(request_id, None)
             if req is None:
@@ -237,6 +290,135 @@ class ApprovalManager:
     def get(self, request_id: str) -> ApprovalRequest | None:
         return self._pending.get(request_id)
 
+    def check_reusable(
+        self,
+        request_id: str,
+        arguments: dict[str, Any] | None,
+        *,
+        tool_name: str = "",
+    ) -> tuple[bool, str, ApprovalRequest | None]:
+        """Verify a persisted approval may be reused for this exact artifact."""
+        req = self._find_history(request_id)
+        if req is None:
+            return False, "not_found", None
+        if req.status != ApprovalStatus.APPROVED:
+            return False, req.status.value, req
+        now_epoch = float(self._clock())
+        if req.expires_at > 0 and now_epoch > req.expires_at:
+            return False, "expired", req
+        resolved_tool = tool_name or req.tool_name or req.action
+        if req.tool_name and resolved_tool != req.tool_name:
+            return False, "tool_mismatch", req
+        expected = self._artifact_hash(resolved_tool, dict(arguments or {}), action=req.action)
+        if not req.artifact_hash or req.artifact_hash != expected:
+            return False, "artifact_hash_mismatch", req
+        return True, "approved", req
+
+    def bind_runtime(self, runtime: Any) -> None:
+        self._runtime = runtime
+
+    async def sync_decision(self, request_id: str) -> None:
+        """Project a final local decision once, including non-waiting CLI approvals."""
+        if self._durable_store is None:
+            return
+        async with self._sync_lock:
+            req = self._find_history(request_id)
+            if req is None or req.status == ApprovalStatus.PENDING:
+                return
+            try:
+                stored = await self._durable_store.get(request_id)
+                if stored is None or stored.decision != "pending":
+                    return
+                resolve = self._runtime.resolve_approval if self._runtime and req.run_id else self._durable_store.resolve
+                await resolve(request_id, req.status.value, req.decided_by or "system",
+                              expected_artifact_hash=req.artifact_hash)
+            except Exception as exc:
+                logger.warning("Approval {} persistence deferred: {}", request_id, exc)
+
+    async def sync_pending(self) -> None:
+        if self._durable_store is None:
+            return
+        if self._sync_tasks:
+            await asyncio.gather(*list(self._sync_tasks), return_exceptions=True)
+        try:
+            pending = await self._durable_store.list_pending()
+        except Exception as exc:
+            logger.warning("Approval synchronization deferred: {}", exc)
+            return
+        for record in pending:
+            await self.sync_decision(record.approval_id)
+
+    async def register_durable_request(
+        self,
+        req: ApprovalRequest,
+        *,
+        ttl_seconds: float = 0.0,
+        policy_version: str = "",
+    ) -> None:
+        """Persist the approval in the optional SQLite ApprovalStore."""
+        if self._durable_store is None:
+            return
+        if self._runtime is not None and req.run_id:
+            await self._runtime.request_approval(
+                req.run_id, req.step_id, req.tool_name or req.action, req.params, action=req.action,
+                session_key=req.session_key, ttl_seconds=ttl_seconds, approval_id=req.id,
+                policy_version=policy_version or req.policy_version,
+            )
+            return
+        await self._durable_store.create_request(
+            approval_id=req.id,
+            tool_name=req.tool_name or req.action,
+            arguments=req.params,
+            action=req.action,
+            run_id=req.run_id,
+            step_id=req.step_id,
+            session_key=req.session_key,
+            policy_version=policy_version or req.policy_version,
+            ttl_seconds=ttl_seconds,
+            artifact_hash=req.artifact_hash or None,
+        )
+
+    async def resolve_durable(
+        self,
+        approval_id: str,
+        decision: str,
+        approver: str = "",
+        *,
+        expected_artifact_hash: str = "",
+    ) -> Any:
+        if self._durable_store is None:
+            return None
+        try:
+            return await self._durable_store.resolve(
+                approval_id,
+                decision,
+                approver,
+                expected_artifact_hash=expected_artifact_hash,
+            )
+        except Exception as e:
+            logger.debug("Durable approval resolve failed for {}: {}", approval_id, e)
+            return None
+
+    def expire_pending(self, *, now: float | None = None) -> int:
+        """Expire persisted pending requests whose policy deadline has passed."""
+        current = float(now if now is not None else self._clock())
+        expired = 0
+        for req in list(self._pending.values()):
+            if req.expires_at > 0 and current > req.expires_at:
+                self._pending.pop(req.id, None)
+                self._pending_by_signature.pop(
+                    self._signature(req.action, req.tool_name, req.params, req.user_id), None,
+                )
+                req.status = ApprovalStatus.EXPIRED
+                req.reason = "approval expired"
+                req.decided_at = datetime.now().isoformat()
+                self._history.append(req)
+                self._notify_waiter(req.id)
+                expired += 1
+        if expired:
+            self._save_state()
+        return expired
+
     def _signature(self, action: str, tool_name: str, params: dict[str, Any], user_id: str) -> str:
         payload = json.dumps(params, ensure_ascii=False, sort_keys=True, default=str)
         return hashlib.sha256(f"{user_id}:{action}:{tool_name}:{payload}".encode()).hexdigest()
@@ -257,6 +439,14 @@ class ApprovalManager:
         waiter = self._waiters.get(request_id)
         if waiter:
             waiter.set()
+        elif self._durable_store is not None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return  # sync_pending catches up on the next startup.
+            task = loop.create_task(self.sync_decision(request_id))
+            self._sync_tasks.add(task)
+            task.add_done_callback(self._sync_tasks.discard)
 
     def _load_state(self) -> None:
         if not self._store_path or not self._store_path.exists():
@@ -264,11 +454,21 @@ class ApprovalManager:
         try:
             data = json.loads(self._store_path.read_text(encoding="utf-8"))
             pending = []
+            now_epoch = float(self._clock())
+            loaded_history = [self._request_from_dict(item) for item in data.get("history", [])]
             for item in data.get("pending", []):
                 req = self._request_from_dict(item)
-                if req.status == ApprovalStatus.PENDING:
-                    pending.append(req)
-            history = [self._request_from_dict(item) for item in data.get("history", [])]
+                if req.status != ApprovalStatus.PENDING:
+                    loaded_history.append(req)
+                    continue
+                if req.expires_at > 0 and now_epoch > req.expires_at:
+                    req.status = ApprovalStatus.EXPIRED
+                    req.reason = "approval expired while process was down"
+                    req.decided_at = datetime.now().isoformat()
+                    loaded_history.append(req)
+                    continue
+                pending.append(req)
+            history = loaded_history
             approved_signatures = set(data.get("approved_signatures", []))
         except Exception as e:
             logger.warning("Failed to load approval state from {}: {}", self._store_path, e)
@@ -320,6 +520,11 @@ class ApprovalManager:
             "created_at": req.created_at,
             "decided_at": req.decided_at,
             "session_key": req.session_key,
+            "artifact_hash": req.artifact_hash,
+            "expires_at": req.expires_at,
+            "run_id": req.run_id,
+            "step_id": req.step_id,
+            "policy_version": req.policy_version,
         }
 
     @staticmethod
@@ -337,6 +542,11 @@ class ApprovalManager:
             decided_at=data.get("decided_at", ""),
             # Absent in state files written before session scoping existed.
             session_key=data.get("session_key", ""),
+            artifact_hash=data.get("artifact_hash", ""),
+            expires_at=float(data.get("expires_at") or 0.0),
+            run_id=data.get("run_id", ""),
+            step_id=int(data.get("step_id") or 0),
+            policy_version=data.get("policy_version", ""),
         )
 
 

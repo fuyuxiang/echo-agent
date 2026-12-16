@@ -43,6 +43,7 @@ Echo Agent 内置 43 个工具。本页的工具名、参数、能力标签均�
 | `search_files` | `search.py` | ✅ | ✅ | ✅ | `fs.read` |
 | `session_search` | `session_search.py` | ✅ | ✅ | ✅ | `session.read` |
 | `skill_view` | `skills.py` | ✅ | ✅ | ✅ | `skill.read` |
+| `load_skill` | `skills.py` | ✅ | ✅ | ✅ | `skill.read` |
 | `skills_list` | `skills.py` | ✅ | ✅ | ✅ | `skill.read` |
 | `todo` | `todo.py` | ✅ | ✅ | ✅ | `task.write` |
 | `image_generate` | `image_gen_fal.py` | ❌ | ✅ | ✅ | `media.generate` `network.outbound` |
@@ -531,6 +532,18 @@ Web 抓取与媒体下载使用 `net_guard`，浏览器对请求目标单独校�
 |------|------|:----:|------|
 | `name` | string | ✅ | 技能名 |
 | `file_path` | string | | 技能内的文件路径 |
+
+#### load_skill
+
+从统一 Skill Index（系统提示中的 Tier-0 索引）按名称加载单个技能的完整说明（`SKILL.md`）或关联支持文件，结果受 `skills.load_skill_max_tokens` 类型化 token 预算截断。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|:----:|------|
+| `name` | string | ✅ | Skill Index 中的技能名 |
+| `file_path` | string | | 技能目录内的关联文件路径 |
+| `files_offset` | integer | | 从第几个关联文件开始列出，从 0 计数 |
+
+正文和关联文件列表共用一次返回的长度预算。列表还有下一页时，可用返回的 `files_offset` 继续读取。
 
 #### skill_run
 

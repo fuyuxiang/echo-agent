@@ -124,6 +124,9 @@ def inbound_event_from_job(job: Any) -> InboundEvent:
         unattended=True,
         cron_authorized=bool(authorized),
         is_group=is_group,
+        # Typed lane hint (never metadata): scheduled work always belongs to
+        # the isolated cron lane, independent of its target/session key.
+        lane="cron",
         metadata={
             "job_id": job.id,
             "run_id": str(getattr(job, "run_id", "") or ""),

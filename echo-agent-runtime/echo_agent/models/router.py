@@ -104,6 +104,7 @@ class ModelRouter:
         self._cooldown_seconds = cooldown_seconds
         self._health_file = health_file
         self._health_save_lock = threading.Lock()
+        self._breaker_registry: Any = None
         # Global fallback window (session.context_window_tokens); the lowest
         # priority in resolve_context_window, above only the hard 256K default.
         self._default_context_window = default_context_window
@@ -119,6 +120,13 @@ class ModelRouter:
             captured_windows=self._config.model_windows,
             config_default=self._default_context_window,
         )
+
+    def set_circuit_registry(self, registry: Any) -> None:
+        """Attach a sliding-window breaker registry for provider call health."""
+        self._breaker_registry = registry
+
+    def _breaker_key(self, provider_name: str) -> str:
+        return f"provider:{provider_name}"
 
     def register_provider(self, name: str, provider: LLMProvider) -> None:
         self._providers[name] = provider
@@ -263,6 +271,11 @@ class ModelRouter:
         return provider.supports_embed()
 
     def mark_failure(self, provider_name: str, error: str = "") -> None:
+        if self._breaker_registry is not None:
+            try:
+                self._breaker_registry.record_failure(self._breaker_key(provider_name))
+            except Exception as exc:
+                logger.debug("Provider circuit breaker bookkeeping failed: {}", exc)
         health = self._health.get(provider_name)
         if not health:
             health = ProviderHealth()
@@ -285,6 +298,11 @@ class ModelRouter:
         self._schedule_save_health()
 
     def mark_success(self, provider_name: str) -> None:
+        if self._breaker_registry is not None:
+            try:
+                self._breaker_registry.record_success(self._breaker_key(provider_name))
+            except Exception as exc:
+                logger.debug("Provider circuit breaker bookkeeping failed: {}", exc)
         health = self._health.get(provider_name)
         if health and health.status != HealthStatus.HEALTHY:
             health.status = HealthStatus.HEALTHY
@@ -351,10 +369,23 @@ class ModelRouter:
 
     def admit_provider(self, provider_name: str) -> bool:
         """Reserve a recovery probe immediately before an actual model call."""
+        if not self._provider_available(provider_name, consume_probe=False):
+            return False
+        if self._breaker_registry is not None:
+            try:
+                if not self._breaker_registry.allow(self._breaker_key(provider_name)):
+                    return False
+            except Exception as exc:
+                logger.debug("Provider circuit breaker bookkeeping failed: {}", exc)
         return self._provider_available(provider_name)
 
     def release_provider_probe(self, provider_name: str) -> None:
         """A cancelled attempt carries no health verdict and releases its slot."""
+        if self._breaker_registry is not None:
+            try:
+                self._breaker_registry.release_probe(self._breaker_key(provider_name))
+            except Exception as exc:
+                logger.debug("Provider circuit breaker bookkeeping failed: {}", exc)
         health = self._health.get(provider_name)
         if health is not None and health.status == HealthStatus.HALF_OPEN:
             health.half_open_allowance = min(
@@ -362,9 +393,17 @@ class ModelRouter:
             )
 
     def _provider_available(self, provider_name: str, *, consume_probe: bool = True) -> bool:
+        if provider_name not in self._providers:
+            return False
+        if self._breaker_registry is not None and not consume_probe:
+            try:
+                if not self._breaker_registry.peek_allow(self._breaker_key(provider_name)):
+                    return False
+            except Exception as exc:
+                logger.debug("Provider circuit breaker bookkeeping failed: {}", exc)
         health = self._health.get(provider_name)
         if health is None:
-            return provider_name in self._providers
+            return True
         # Promote out of cooldown when the window has passed before answering.
         if health.refresh_if_recovered():
             self._schedule_save_health()

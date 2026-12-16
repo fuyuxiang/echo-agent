@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import weakref
 from collections import Counter, defaultdict
-from typing import TYPE_CHECKING, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from loguru import logger
 
@@ -100,6 +100,39 @@ class MessageBus:
         self._tracked_outbound: set[str] = set()
         self._weixin_replies: Counter[str] = Counter()
         self.scheduled_outputs = None
+        self._lane_scheduler: Any = None
+
+    def set_lane_scheduler(self, lane_scheduler: Any) -> None:
+        """Route non-control inbound events through isolated lanes."""
+        self._lane_scheduler = lane_scheduler
+
+    @staticmethod
+    def _lane_for_event(event: InboundEvent) -> str:
+        hinted = (event.lane or "").strip()
+        if hinted in {"cron", "subagent", "maintenance"} or hinted.startswith("session:"):
+            return hinted
+        if event.event_type == EventType.CRON or event.metadata.get("job_id"):
+            return "cron"
+        return f"session:{event.session_key}"
+
+    def _reject_lane_saturated(self, event: InboundEvent) -> None:
+        reply = OutboundEvent.text_reply(
+            channel=event.channel,
+            chat_id=event.chat_id,
+            text="服务繁忙，请稍后再试。",
+            reply_to_id=event.reply_to_id,
+            is_final=True,
+            message_kind="final",
+        )
+        reply.metadata = dict(event.metadata)
+        reply.metadata["_inbound_event_id"] = event.event_id
+        reply.metadata["_error"] = True
+        reply.metadata["_error_reason"] = "lane saturated"
+        reply.metadata["_http_status"] = 429
+        reply.metadata["_turn_status"] = "failed"
+        self._track_inbound(asyncio.create_task(
+            self._reject_and_publish(event, "lane saturated", reply),
+        ), event)
 
     def weixin_reply_pending(self, chat_id: str) -> bool:
         return bool(self._weixin_replies[chat_id])
@@ -433,7 +466,7 @@ class MessageBus:
                         event = queue.get_nowait()
                     except asyncio.QueueEmpty:  # pragma: no cover - single-loop race guard
                         break
-                    self._schedule_inbound(event)
+                    self._schedule_inbound(event, allow_lane=False)
             # Give in-flight turns a chance to finish (and persist their
             # sessions) before hard-cancelling them.
             if self._inflight_inbound:
@@ -548,7 +581,7 @@ class MessageBus:
         await self._concurrency_sem.acquire()
         self._concurrency_sem.release()
 
-    def _schedule_inbound(self, event: InboundEvent) -> None:
+    def _schedule_inbound(self, event: InboundEvent, *, allow_lane: bool = True) -> None:
         """Transfer one dequeued event into lifecycle-tracked work."""
         if event.is_control:
             # Used by shutdown draining after the dedicated dispatcher stops.
@@ -582,6 +615,20 @@ class MessageBus:
             self._track_inbound(asyncio.create_task(
                 self._reject_and_publish(event, "rate limited", rate_limit_reply),
             ), event)
+            return
+
+        if allow_lane and self._lane_scheduler is not None:
+            lane = self._lane_for_event(event)
+            try:
+                lane_task = self._lane_scheduler.submit(
+                    lane,
+                    lambda: self._dispatch_inbound_guarded(event),
+                )
+            except Exception as e:
+                logger.warning("Lane '{}' saturated for event {}: {}", lane, event.event_id, e)
+                self._reject_lane_saturated(event)
+                return
+            self._track_inbound(lane_task, event)
             return
 
         # Acquire inside the tracked task. The old dispatcher awaited the

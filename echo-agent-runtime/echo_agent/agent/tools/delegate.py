@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from loguru import logger
 from echo_agent.agent.multi_agent.audit import DispatchAuditLog
 from echo_agent.agent.multi_agent.models import WorkerProfile, WorkerResult, WorkerToolOutcome
 from echo_agent.agent.multi_agent.registry import WorkerRegistry
-from echo_agent.agent.multi_agent.runtime import WorkerExecutor, WorkerProgress
+from echo_agent.agent.multi_agent.runtime import WorkerExecutor, WorkerProgress, charge_worker_usage
 from echo_agent.tools import Tool, ToolExecutionContext, ToolResult
 from echo_agent.models.provider import LLMProvider, ToolCallRequest
 
@@ -59,6 +60,7 @@ def build_worker_tool_executor(
     parent_ctx: ToolExecutionContext | None,
     allowed_tools: set[str],
     depth: int,
+    worker_index: int = 0,
 ) -> Any:
     """Build a tool executor that runs worker tool calls through the real
     ToolRegistry, gated by the approval flow and contained to ``allowed_tools``.
@@ -95,6 +97,7 @@ def build_worker_tool_executor(
             unattended=bool(parent_ctx.unattended) if parent_ctx else False,
             cron_authorized=bool(parent_ctx.cron_authorized) if parent_ctx else False,
             nested=True,
+            **({"run_id": parent_ctx.run_id, "step_id": index} if parent_ctx and parent_ctx.run_id else {}),
         )
         if approval_check.denial:
             return WorkerToolOutcome(
@@ -107,12 +110,18 @@ def build_worker_tool_executor(
         worker_ctx = ToolExecutionContext(
             execution_id=uuid.uuid4().hex[:12],
             trace_id=trace_id,
+            run_id=parent_ctx.run_id if parent_ctx else "",
+            run_budget=parent_ctx.run_budget if parent_ctx else None,
+            call_id=str(tool_call.id or ""),
             session_key=parent_ctx.session_key if parent_ctx else "",
             memory_scope=parent_ctx.memory_scope if parent_ctx else "",
             user_id=parent_ctx.user_id if parent_ctx else "",
             agent_id=f"worker_{depth}",
             attempt_index=0,
-            idempotency_key=build_idempotency_key(trace_id, tool_name, index, tool_call.arguments),
+            idempotency_key=build_idempotency_key(
+                f"{trace_id}:{getattr(parent_ctx, 'call_id', '')}:{worker_index}:{tool_call.id}",
+                tool_name, index, tool_call.arguments,
+            ),
             parent_execution_id=f"worker:{tool_name}:{depth}",
             credentials=credentials.get_for_tool(tool_name) if credentials else {},
             approved_actions=approval_check.approved_actions,
@@ -224,9 +233,11 @@ class DelegateTool(Tool):
         default_model: str = "",
         progress_enabled: bool = True,
         cost_tracker: Any | None = None,
+        lane_scheduler: Any = None,
     ):
         self._provider = provider
         self._tool_registry = tool_registry
+        self._lane_scheduler = lane_scheduler
         self._worker_registry = worker_registry
         self._approval_gate = approval_gate
         self._credentials = credentials
@@ -279,7 +290,7 @@ class DelegateTool(Tool):
                     tool_name=progress.tool_name,
                 )
 
-        workers = []
+        worker_kwargs: list[dict[str, Any]] = []
         for i, task_spec in enumerate(tasks):
             worker_tools = self._resolve_worker_tools(task_spec, available_tools)
             tool_defs = [
@@ -292,9 +303,9 @@ class DelegateTool(Tool):
                 self._max_worker_iterations,
             )
 
-            tool_executor = self._make_tool_executor(ctx, worker_tools, current_depth)
+            tool_executor = self._make_tool_executor(ctx, worker_tools, current_depth, i)
 
-            workers.append(self._executor.run(
+            worker_kwargs.append(dict(
                 task_index=i,
                 goal=task_spec["goal"],
                 profile=profile,
@@ -304,13 +315,27 @@ class DelegateTool(Tool):
                 timeout_seconds=self.timeout_seconds / max(1, len(tasks)),
                 on_progress=_record_progress if activity is not None else None,
                 channel=ctx.channel if ctx else "",
+                run_budget=ctx.run_budget if ctx else None,
             ))
+
+        if self._lane_scheduler is not None:
+            # Coordinators may already occupy every subagent lane slot.
+            # Leaf workers use a separate bounded pool and respect backpressure.
+            async def scheduled(kwargs: dict[str, Any]) -> WorkerResult:
+                task = await self._lane_scheduler.submit_wait(
+                    "delegate_workers", lambda: self._executor.run(**kwargs), priority=0,
+                )
+                return await task
+
+            workers = [scheduled(kwargs) for kwargs in worker_kwargs]
+        else:
+            workers = [self._executor.run(**kwargs) for kwargs in worker_kwargs]
 
         results = await asyncio.gather(*workers, return_exceptions=True)
 
         worker_results: list[WorkerResult] = []
         for i, r in enumerate(results):
-            if isinstance(r, Exception):
+            if isinstance(r, BaseException):
                 logger.error("Worker {} failed with exception: {}", i, r)
                 worker_results.append(WorkerResult(
                     task_index=i,
@@ -396,7 +421,7 @@ class DelegateTool(Tool):
         return 0
 
     def _make_tool_executor(
-        self, parent_ctx: ToolExecutionContext | None, allowed_tools: set[str], depth: int
+        self, parent_ctx: ToolExecutionContext | None, allowed_tools: set[str], depth: int, worker_index: int = 0
     ) -> Any:
         return build_worker_tool_executor(
             tool_registry=self._tool_registry,
@@ -405,6 +430,7 @@ class DelegateTool(Tool):
             parent_ctx=parent_ctx,
             allowed_tools=allowed_tools,
             depth=depth,
+            worker_index=worker_index,
         )
 
     @staticmethod
@@ -469,6 +495,7 @@ class SpawnTool(Tool):
         max_iterations: int = 12,
         timeout_seconds: float = 300.0,
         cost_tracker: Any | None = None,
+        lane_scheduler: Any = None,
     ):
         self._provider = provider
         self._bus = bus
@@ -487,6 +514,10 @@ class SpawnTool(Tool):
         )
         self._tasks: dict[str, asyncio.Task] = {}
         self._closing = False
+        self._lane_scheduler = lane_scheduler
+
+    def set_lane_scheduler(self, lane_scheduler: Any) -> None:
+        self._lane_scheduler = lane_scheduler
 
     def execution_mode(self, params: dict[str, Any]) -> str:
         return "side_effect"
@@ -502,7 +533,18 @@ class SpawnTool(Tool):
         extra = params.get("context", "")
         task_id = f"bg_{uuid.uuid4().hex[:8]}"
 
-        async_task = asyncio.create_task(self._run_background(task_id, task_desc, extra, ctx))
+        if self._lane_scheduler is not None:
+            try:
+                async_task = self._lane_scheduler.submit(
+                    "subagent",
+                    lambda: self._run_background(task_id, task_desc, extra, ctx),
+                    priority=0,
+                    job_id=task_id,
+                )
+            except RuntimeError as exc:
+                return ToolResult(success=False, error=f"Background queue unavailable: {exc}", error_kind="business")
+        else:
+            async_task = asyncio.create_task(self._run_background(task_id, task_desc, extra, ctx))
         self._tasks[task_id] = async_task
         return ToolResult(
             output=f"Background task '{task_id}' started. The result will be delivered when the worker finishes.",
@@ -558,15 +600,22 @@ class SpawnTool(Tool):
         if not self._tool_registry or not self._approval_gate:
             if self._cost_tracker is not None:
                 self._cost_tracker.enforce()
-            resp = await asyncio.wait_for(self._provider.chat_with_retry(messages=[
+            messages = [
                 {"role": "system", "content": "You are a background agent. Complete the task and provide a concise result."},
                 {"role": "user", "content": f"{task}\n\n{context}".strip()},
-            ], model=self._default_model or None), timeout=self._timeout_seconds)
-            if self._cost_tracker is not None and resp.usage:
-                await self._cost_tracker.record(
-                    resp.model or self._default_model or self._provider.get_default_model(),
-                    resp.usage, "default", channel=ctx.channel if ctx else "",
-                )
+            ]
+            budget = ctx.run_budget if ctx else None
+            window = budget.model_window(messages, []) if budget is not None else nullcontext()
+            async with window as cap:
+                resp = await asyncio.wait_for(self._provider.chat_with_retry(
+                    messages=messages, model=self._default_model or None,
+                    **({"max_tokens": cap} if cap is not None else {}),
+                ), timeout=self._timeout_seconds)
+                if resp.usage:
+                    model = resp.model or self._default_model or self._provider.get_default_model()
+                    if self._cost_tracker is not None:
+                        await self._cost_tracker.record(model, resp.usage, "default", channel=ctx.channel if ctx else "")
+                    charge_worker_usage(budget, resp.usage, model, "default", self._cost_tracker)
             if resp.finish_reason in {"error", "length", "content_filter"}:
                 return f"[failed] Model did not complete (finish_reason={resp.finish_reason})\n{resp.content or ''}"
             return resp.content or "(no response)"
@@ -600,6 +649,7 @@ class SpawnTool(Tool):
             max_iterations=self._max_iterations,
             timeout_seconds=self._timeout_seconds,
             channel=ctx.channel if ctx else "",
+            run_budget=ctx.run_budget if ctx else None,
         )
         output = worker_result.output or "(no result)"
         if worker_result.status != "completed":

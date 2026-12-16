@@ -326,7 +326,7 @@ def check_mcp(config: dict) -> dict | None:
 
 # ── aggregate ─────────────────────────────────────────────────────────────────
 
-def run_health_checks(config: Any = None) -> list[dict]:
+def run_health_checks(config: Any = None, *, probe_gateway: bool = True) -> list[dict]:
     """Run every probe and return a flat ``list[dict]`` of results.
 
     Pure and re-runnable: accepts a dict, a pydantic ``Config``, or ``None``
@@ -336,7 +336,11 @@ def run_health_checks(config: Any = None) -> list[dict]:
     cfg = _as_dict(config)
     results: list[dict] = []
     results.extend(check_providers(cfg))
-    results.append(check_gateway(cfg))
+    if probe_gateway:
+        results.append(check_gateway(cfg))
+    else:
+        results.append({"name": t("doctor.gateway_name"), "status": WARN,
+                        "detail": "offline check, gateway connection not tested"})
     results.append(check_storage(cfg))
     results.append(check_workspace(cfg))
     for maybe in (check_code_exec(cfg), check_mcp(cfg)):

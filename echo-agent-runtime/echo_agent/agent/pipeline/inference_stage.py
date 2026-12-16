@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import hashlib
 import time
 import uuid
@@ -84,6 +85,9 @@ class _LoopResult:
     # True when the daily cost budget halted the loop mid-task. The task is
     # NOT complete, so run() must not mark pending plan steps done.
     budget_halted: bool = False
+    # True when the runtime hard-budget layer halted the run (steps/tokens/cost/wall time).
+    hard_budget_halted: bool = False
+    budget_checkpoint: dict = field(default_factory=dict)
     # True when the final iteration had to force a conclusion (tools stripped
     # at the iteration ceiling). The turn produced an answer, but the TASK is
     # not done — run() must keep the plan resumable, same as budget_halted.
@@ -147,6 +151,7 @@ class _BatchCounters:
     # 仅成功的 IM clarify 设置，失败/CLI 结果不能提前终止推理。
     im_clarification_text: str = ""
     delivery_pending: dict = field(default_factory=dict)
+    budget_exceeded: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -164,6 +169,7 @@ class _Decision:
     approved: bool = True
     paths: list = field(default_factory=list)
     plan_step_index: int | None = None
+    duration_ms: float = 0.0
 
 
 class InferenceStage:
@@ -197,6 +203,8 @@ class InferenceStage:
         interrupt_manager: Any = None,
         turn_run_store: Any = None,
         workspace: Path | None = None,
+        harness_runtime: Any = None,
+        genai_telemetry: Any = None,
     ):
         self._config = config
         self._bus = bus
@@ -231,6 +239,8 @@ class InferenceStage:
         self._clarify = clarify_manager
         self._interrupt = interrupt_manager
         self._turn_runs = turn_run_store
+        self._harness = harness_runtime
+        self._genai_telemetry = genai_telemetry
         self._workspace = str(workspace) if workspace is not None else None
         # Read-only tool concurrency config (Task 2 added the fields, marked
         # effective). getattr fallbacks because some test configs are MagicMock.
@@ -605,6 +615,8 @@ class InferenceStage:
                     total_tool_calls=loop_result.total_tool_calls + second.total_tool_calls,
                     loop_exhausted=second.loop_exhausted,
                     budget_halted=second.budget_halted,
+                    hard_budget_halted=second.hard_budget_halted,
+                    budget_checkpoint=second.budget_checkpoint,
                     # The rerun supersedes the first pass: if IT converged
                     # normally the turn is fine; only its own forcing counts.
                     forced_convergence=second.forced_convergence,
@@ -665,6 +677,7 @@ class InferenceStage:
                 task_incomplete = (
                     loop_result.loop_exhausted
                     or loop_result.budget_halted
+                    or loop_result.hard_budget_halted
                     or loop_result.forced_convergence
                     or loop_result.interrupted
                     or loop_result.output_truncated
@@ -706,6 +719,7 @@ class InferenceStage:
             task_incomplete=(
                 loop_result.loop_exhausted
                 or loop_result.budget_halted
+                or loop_result.hard_budget_halted
                 or loop_result.forced_convergence
                 or loop_result.interrupted
                 or loop_result.errored
@@ -725,12 +739,76 @@ class InferenceStage:
                 "content_filtered" if loop_result.content_filtered else
                 "artifact_not_delivered" if loop_result.artifact_incomplete else
                 "provider_error" if loop_result.errored else
-                "forced_convergence" if loop_result.forced_convergence else
+                "budget_exceeded" if loop_result.hard_budget_halted else
                 "budget_halted" if loop_result.budget_halted else
+                "forced_convergence" if loop_result.forced_convergence else
                 "loop_exhausted" if loop_result.loop_exhausted else
                 "plan_step_failed" if plan_failed else ""
             ),
         )
+
+    async def _halt_for_budget(
+        self, ctx: PipelineContext, outcome: _LoopResult, exc: Exception,
+    ) -> bool:
+        """Stop this turn and persist usage and the reason for stopping."""
+        from echo_agent.harness.budgets import HardBudgetExceeded
+
+        if not isinstance(exc, HardBudgetExceeded):
+            return False
+        logger.warning("Runtime hard budget halted inference: {}", exc.message)
+        outcome.response_text = exc.message
+        if ctx.artifact_required:
+            outcome.response_text += " 报告尚未确认交付，回复“继续”可重试报告流程。"
+        outcome.loop_exhausted = False
+        outcome.budget_halted = True
+        outcome.hard_budget_halted = True
+        outcome.budget_checkpoint = dict(exc.checkpoint or {})
+        if self._harness is not None and getattr(ctx, "run_id", ""):
+            try:
+                await self._harness.record_budget_exceeded(
+                    ctx.run_id,
+                    kind=exc.kind,
+                    limit=float(exc.limit),
+                    actual=float(exc.actual),
+                    checkpoint=exc.checkpoint,
+                )
+            except Exception as e:
+                logger.debug("Harness BudgetExceeded journal failed: {}", e)
+        return True
+
+    def _estimate_cost_safe(self, route_decision: Any, usage: Any) -> float:
+        try:
+            from echo_agent.cost.pricing import estimate_cost, normalize_usage
+
+            raw_usage = usage if isinstance(usage, dict) else {}
+            provider = str(getattr(route_decision, "provider_name", "") or "")
+            model = str(getattr(route_decision, "model", "") or "")
+            overrides_raw = getattr(getattr(self._config, "cost", None), "pricing_overrides", {})
+            overrides = overrides_raw if isinstance(overrides_raw, dict) else {}
+            return float(estimate_cost(normalize_usage(raw_usage, provider), model, overrides))
+        except Exception:
+            return 0.0
+
+    async def _record_harness_llm_completed(
+        self, ctx: PipelineContext, response: Any, route_decision: Any,
+    ) -> None:
+        if self._harness is None or not getattr(ctx, "run_id", ""):
+            return
+        try:
+            usage = response.usage if isinstance(response.usage, dict) else {}
+            cost_usd = self._estimate_cost_safe(route_decision, usage)
+            await self._harness.record_llm_completed(
+                ctx.run_id,
+                model=str(getattr(route_decision, "model", "") or ""),
+                provider=str(getattr(route_decision, "provider_name", "") or ""),
+                content=str(getattr(response, "content", "") or ""),
+                finish_reason=str(getattr(response, "finish_reason", "") or ""),
+                usage=usage,
+                cost_usd=cost_usd,
+                tool_calls=getattr(response, "tool_calls", None) or [],
+            )
+        except Exception as e:
+            logger.debug("Harness LLMCompleted journal failed: {}", e)
 
     async def _run_tool_loop(self, ctx: PipelineContext, messages: list[dict[str, Any]]) -> _LoopResult:
         """Run one pass of the tool loop and return a _LoopResult.
@@ -774,6 +852,13 @@ class InferenceStage:
         # Research keeps its original budget. A bounded closing phase is only
         # available to actual artifact workflows and cannot run general tools.
         iteration_limit = self._max_iterations + (self._artifact_completion_iterations if ctx.artifact_required else 0)
+        budget = getattr(ctx, "run_budget", None)
+        if budget is not None and ctx.artifact_required:
+            from dataclasses import replace
+
+            hard_steps = getattr(getattr(getattr(self._config, "harness", None), "budget", None), "max_steps", None)
+            if hard_steps == 0 and budget.limits.max_steps == self._max_iterations:
+                budget.limits = replace(budget.limits, max_steps=iteration_limit)
         for iteration in range(iteration_limit):
             if iteration >= self._max_iterations and not counters.successful_tools.intersection(_ARTIFACT_TOOLS):
                 break
@@ -810,13 +895,21 @@ class InferenceStage:
             if forcing_final:
                 outcome.forced_convergence = True
 
-            llm_span = self._tracer.start_span(trace_id, f"llm_{iteration}", "llm_call", "llm_call")
-
             # pre_llm_call hook
             if self._hook_registry and self._hook_registry.has_hooks("pre_llm_call"):
                 messages = await self._hook_registry.dispatch_modify(
                     "pre_llm_call", messages, active_tool_defs, self._default_model,
                 )
+
+            # Runtime hard-budget gate: steps / tokens / cost / monotonic wall time.
+            budget = getattr(ctx, "run_budget", None)
+            if budget is not None:
+                try:
+                    budget.begin_step()
+                except Exception as budget_exc:
+                    if await self._halt_for_budget(ctx, outcome, budget_exc):
+                        break
+                    raise
 
             # Hard budget gate: stop before spending more once the daily cap is hit.
             if self._cost_tracker is not None:
@@ -824,17 +917,55 @@ class InferenceStage:
                     self._cost_tracker.enforce()  # raises BudgetExceeded when daily hard cap hit
                 except BudgetExceeded as e:
                     logger.warning("Budget gate stopped inference: {}", e)
-                    self._tracer.end_span(llm_span, metadata={"budget_exceeded": True})
                     outcome.response_text = str(e)
                     outcome.loop_exhausted = False
                     outcome.budget_halted = True
                     break
 
-            response, route_decision = await self._run_model_round(
-                event, stream_publisher, messages=messages, active_tool_defs=active_tool_defs,
-                on_delta=on_delta, task_type=ctx.task_type, draft_policy=_draft_policy,
-                llm_span=llm_span,
-            )
+            llm_span = None
+            try:
+                window = budget.model_window(messages, active_tool_defs) if budget is not None else nullcontext()
+                async with window as output_cap:
+                    if ctx.context_budget:
+                        from echo_agent.harness.context_inspect import account_request
+
+                        account_request(ctx.context_budget, messages, active_tool_defs)
+                        if self._genai_telemetry is not None and "request_tokens" in ctx.context_budget:
+                            before = ctx.context_budget.get("history_before", 0)
+                            self._genai_telemetry.record_context(
+                                hit_rate=min(1, ctx.context_budget.get("history_kept", 0) / before) if before else 1,
+                                used_tokens=ctx.context_budget["request_tokens"],
+                                total_tokens=ctx.context_budget.get("total_tokens", 0),
+                            )
+                    if self._harness is not None and getattr(ctx, "run_id", ""):
+                        try:
+                            await self._harness.record_llm_requested(
+                                ctx.run_id, model=self._default_model, provider="", messages=messages,
+                                tools=active_tool_defs, params={},
+                            )
+                        except Exception as e:
+                            logger.debug("Harness LLMRequested journal failed: {}", e)
+                    # Count only admitted requests. A budget denial never reaches the provider.
+                    llm_span = self._tracer.start_span(trace_id, f"llm_{iteration}", "llm_call", "llm_call")
+                    response, route_decision = await self._run_model_round(
+                        event, stream_publisher, messages=messages, active_tool_defs=active_tool_defs,
+                        on_delta=on_delta, task_type=ctx.task_type, draft_policy=_draft_policy,
+                        llm_span=llm_span, output_cap=output_cap,
+                    )
+                    await self._record_harness_llm_completed(ctx, response, route_decision)
+                    if budget is not None:
+                        usage = response.usage if isinstance(response.usage, dict) else {}
+                        budget.record_llm_usage(
+                            input_tokens=int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0),
+                            output_tokens=int(usage.get("output_tokens") or usage.get("completion_tokens") or 0),
+                            cost_usd=self._estimate_cost_safe(route_decision, usage) if usage else 0.0,
+                        )
+            except BaseException as exc:
+                if llm_span is not None and not getattr(llm_span, "ended_at", None):
+                    self._tracer.end_span(llm_span, error=type(exc).__name__)
+                if isinstance(exc, Exception) and await self._halt_for_budget(ctx, outcome, exc):
+                    break
+                raise
 
             issues = self._inference.validate_response(response)
             if issues:
@@ -964,6 +1095,19 @@ class InferenceStage:
                 trace_id=trace_id, iteration=iteration, event=event,
                 repeat_tracker=repeat_tracker, counters=counters,
             )
+            if counters.budget_exceeded:
+                from echo_agent.harness.budgets import HardBudgetExceeded
+
+                info = counters.budget_exceeded
+                budget_exc = HardBudgetExceeded(
+                    str(info.get("kind") or "max_wall_time_sec"),
+                    limit=float(info.get("limit") or 0.0),
+                    actual=float(info.get("actual") or 0.0),
+                    message=str(info.get("message") or ""),
+                    checkpoint=dict(info.get("checkpoint") or {}),
+                )
+                await self._halt_for_budget(ctx, outcome, budget_exc)
+                break
             if terminal_denial:
                 # ResponseStage will replace the generic fallback below with the
                 # deterministic degraded notice. Drop any pre-tool preamble so
@@ -1088,7 +1232,7 @@ class InferenceStage:
     async def _run_model_round(
         self, event: InboundEvent, stream_publisher: Any, *, messages: list[dict[str, Any]],
         active_tool_defs: list[dict[str, Any]], on_delta: Any, task_type: str,
-        draft_policy: str, llm_span: Any,
+        draft_policy: str, llm_span: Any, output_cap: int | None = None,
     ) -> tuple[LLMResponse, RouteDecision]:
         """Run the model and settle its stream, hooks, trace and usage in order."""
         started_at = time.monotonic()
@@ -1105,6 +1249,7 @@ class InferenceStage:
             task_type=task_type,
             content=event.text,
             draft_policy=draft_policy,
+            **({"output_cap": output_cap} if output_cap is not None else {}),
         )
 
         # Optimistic streaming: the draft we just published belongs to this
@@ -1134,8 +1279,31 @@ class InferenceStage:
                 "post_llm_call", response, messages, session_key=event.session_key,
             )
 
+        if self._genai_telemetry is None and self._telemetry and self._telemetry.available and response.usage:
+            from echo_agent.observability.spans import start_llm_span, record_llm_usage, end_llm_span
+            active = getattr(llm_span, "_otel_span", None)
+            otel_span = active or start_llm_span(
+                self._telemetry.get_tracer(), route_decision.model, route_decision.provider_name,
+            )
+            record_llm_usage(otel_span, response.usage, route_decision.model)
+            if active is None:
+                end_llm_span(otel_span)
+        if self._genai_telemetry is not None:
+            try:
+                self._genai_telemetry.record_llm(
+                    model=route_decision.model,
+                    provider=getattr(route_decision, "provider_name", ""),
+                    usage=response.usage or {},
+                    active_span=getattr(llm_span, "_otel_span", None),
+                    cost_usd=self._estimate_cost_safe(route_decision, response.usage) if response.usage else 0.0,
+                    duration_ms=(time.monotonic() - started_at) * 1000,
+                    error="" if response.finish_reason != "error" else str(response.content or "llm error"),
+                )
+            except Exception as exc:
+                logger.debug("GenAI telemetry LLM record failed: {}", exc)
+
         self._tracer.end_span(
-            llm_span,
+            llm_span, error=(str(response.content or "llm error") if response.finish_reason == "error" else ""),
             metadata={
                 "model": route_decision.model,
                 "provider": route_decision.provider_name,
@@ -1145,12 +1313,6 @@ class InferenceStage:
                 "requested_max_tokens": route_decision.max_tokens,
             },
         )
-
-        if self._telemetry and self._telemetry.available and response.usage:
-            from echo_agent.observability.spans import start_llm_span, record_llm_usage, end_llm_span
-            otel_span = start_llm_span(self._telemetry.get_tracer(), route_decision.model, route_decision.provider_name)
-            record_llm_usage(otel_span, response.usage, route_decision.model)
-            end_llm_span(otel_span)
 
         if self._cost_tracker is not None and response.usage:
             _cost_before = self._cost_tracker.spent_usd
@@ -1358,7 +1520,7 @@ class InferenceStage:
         """Authorize, execute and record a batch in its original call order."""
         decisions = await self._decide_tool_batch(
             ctx, response.tool_calls, trace_id=trace_id, event=event,
-            repeat_tracker=repeat_tracker, counters=counters,
+            repeat_tracker=repeat_tracker, counters=counters, iteration=iteration,
         )
         results, conc_idx = await self._run_tool_decisions(ctx, decisions)
         await self._record_tool_batch(
@@ -1370,6 +1532,7 @@ class InferenceStage:
     async def _decide_tool_batch(
         self, ctx: PipelineContext, tool_calls: list[ToolCallRequest], *,
         trace_id: str, event: InboundEvent, repeat_tracker: dict[str, int], counters: _BatchCounters,
+        iteration: int = 0,
     ) -> list[_Decision]:
         """Approve and classify each call before any tool in the batch runs."""
         _REPEAT_BLOCK_THRESHOLD = 4
@@ -1411,6 +1574,8 @@ class InferenceStage:
                 channel=event.channel,
                 event=event,
                 running=True,
+                run_id=getattr(ctx, "run_id", ""),
+                step_id=iteration * 1000 + tool_index,
             )
             if approval_check.denial:
                 d.verdict = "BLOCKED"
@@ -1465,6 +1630,9 @@ class InferenceStage:
             d.exec_ctx = ToolExecutionContext(
                 execution_id=uuid.uuid4().hex[:12],
                 trace_id=trace_id,
+                run_id=getattr(ctx, "run_id", ""),
+                call_id=str(getattr(tool_call, "id", "") or ""),
+                run_budget=getattr(ctx, "run_budget", None),
                 session_key=event.session_key,
                 memory_scope=getattr(event, "memory_scope", ""),
                 user_id=event.sender_id,
@@ -1475,6 +1643,7 @@ class InferenceStage:
                 approval_source=approval_check.approval_source,
                 channel=event.channel,
                 chat_id=event.chat_id,
+                allowed_tools=frozenset(getattr(event, "allowed_tools", frozenset()) or frozenset()),
                 is_group=event.is_group or (
                     event.channel == "whatsapp" and event.metadata.get("conversation_type") == "group"
                 ),
@@ -1549,8 +1718,10 @@ class InferenceStage:
                         ctx.event, d.tool_call.name, d.tool_call.arguments,
                         "running", "", tool_call_id=d.tool_call.id,
                     )
+                    started = time.monotonic()
                     result = await self._tools.execute(
                         d.tool_call.name, d.tool_call.arguments, d.exec_ctx)
+                    d.duration_ms = (time.monotonic() - started) * 1000
                     # post_tool_call hook — kept consistent with the serial group
                     # below so concurrently-executed read-only tools still honor
                     # the hook contract (e.g. evolution trajectory recording).
@@ -1616,8 +1787,10 @@ class InferenceStage:
             await self._prepare_clarify(tool_call, ctx.event)
 
             try:
+                started = time.monotonic()
                 result = await self._tools.execute(
                     tool_call.name, tool_call.arguments, d.exec_ctx)
+                d.duration_ms = (time.monotonic() - started) * 1000
 
                 # post_tool_call hook
                 if self._hook_registry and self._hook_registry.has_hooks("post_tool_call"):
@@ -1737,16 +1910,34 @@ class InferenceStage:
                 raise res
 
             result = res
+            if isinstance(result.metadata, dict) and result.metadata.get("budget_exceeded"):
+                counters.budget_exceeded = dict(result.metadata)
             result_text = result.text
             if len(result_text) > self._MAX_TOOL_RESULT_CHARS:
                 result_text = result_text[:self._MAX_TOOL_RESULT_CHARS] + "\n...(truncated)"
 
             self._tracer.end_span(tool_span, metadata={"success": result.success})
 
-            if self._telemetry and self._telemetry.available:
+            if self._telemetry and self._telemetry.available and getattr(tool_span, "_otel_span", None) is None:
                 from echo_agent.observability.spans import start_tool_span, end_tool_span
                 otel_tool = start_tool_span(self._telemetry.get_tracer(), tool_call.name)
                 end_tool_span(otel_tool, error=None if result.success else result.error)
+            if self._genai_telemetry is not None:
+                try:
+                    if result.metadata and result.metadata.get("sandbox_tier"):
+                        self._genai_telemetry.record_sandbox(
+                            tier=result.metadata["sandbox_tier"],
+                            duration_ms=d.duration_ms,
+                            error=result.error,
+                        )
+                    self._genai_telemetry.record_tool(
+                        tool_call.name,
+                        success=bool(result.success),
+                        duration_ms=d.duration_ms,
+                        error=str(result.error or ""),
+                    )
+                except Exception as exc:
+                    logger.debug("GenAI telemetry tool record failed: {}", exc)
 
             messages.append({"role": "tool", "tool_call_id": tool_call.id,
                              "name": tool_call.name, "content": result_text})
@@ -1831,6 +2022,7 @@ class InferenceStage:
         content: str,
         draft_policy: str | None = None,
         on_reasoning: Any | None = None,
+        output_cap: int | None = None,
     ) -> tuple[LLMResponse, RouteDecision]:
         """Route to appropriate model with fallback chain and streaming."""
         if not self._router:
@@ -1841,6 +2033,7 @@ class InferenceStage:
                 on_delta=on_delta,
                 on_reasoning=on_reasoning,
                 draft_policy=draft_policy,
+                **({"max_tokens": output_cap} if output_cap is not None else {}),
             )
             return response, RouteDecision(provider_name="default", model=self._default_model, reason="no router")
 
@@ -1883,7 +2076,8 @@ class InferenceStage:
                     model=decision.model,
                     on_delta=routed_delta if on_delta else None,
                     on_reasoning=routed_reasoning if on_reasoning else None,
-                    max_tokens=decision.max_tokens,
+                    max_tokens=(min(decision.max_tokens or output_cap, output_cap)
+                                if output_cap is not None else decision.max_tokens),
                     temperature=decision.temperature,
                     draft_policy=draft_policy,
                 )

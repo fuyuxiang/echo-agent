@@ -75,6 +75,14 @@ class MemoryTool(Tool):
                     "recall when relevant. Defaults to false."
                 ),
             },
+            "confidence": {
+                "type": "number",
+                "description": "Confidence 0.0-1.0 for this fact (for add; default 1.0).",
+            },
+            "causal_from": {
+                "type": "string",
+                "description": "Optional causal parent id/event reference (for add).",
+            },
             "source": {
                 "type": "string",
                 "enum": ["user_stated", "model_inferred"],
@@ -185,6 +193,7 @@ class MemoryTool(Tool):
             actor="model",
             session_key=ctx.session_key if ctx else "",
             memory_scope=session_key,
+            run_id=getattr(ctx, "run_id", "") if ctx else "",
         )
 
         if action == "add":
@@ -221,6 +230,17 @@ class MemoryTool(Tool):
         if source not in ("user_stated", "model_inferred"):
             source = "model_inferred"
         pinned = bool(params.get("pinned", False))
+        try:
+            confidence = min(1.0, max(0.0, float(params.get("confidence", 1.0))))
+        except (TypeError, ValueError):
+            confidence = 1.0
+        add_kwargs = {
+            "confidence": confidence,
+            "source_run_id": getattr(actor_ctx, "run_id", ""),
+        }
+        causal_from = str(params.get("causal_from", "") or "").strip()
+        if causal_from:
+            add_kwargs["causal_from"] = causal_from
 
         res = await self._service.add(
             actor_ctx,
@@ -231,6 +251,7 @@ class MemoryTool(Tool):
             importance=importance,
             source=source,
             pinned=pinned,
+            **add_kwargs,
         )
         if not res.ok:
             return self._map_reject(res, "add", key)

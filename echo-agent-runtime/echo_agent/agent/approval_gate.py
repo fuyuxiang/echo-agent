@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -70,6 +71,7 @@ class ApprovalGate:
         router: Any = None,
         cognitive_emitter: Any = None,
         turn_run_store: Any = None,
+        harness_runtime: Any = None,
     ):
         self._config = config
         self._approval = approval
@@ -80,11 +82,24 @@ class ApprovalGate:
         self._router = router
         self._cog = cognitive_emitter
         self._turn_runs = turn_run_store
+        self._harness = harness_runtime
+        if harness_runtime is not None and hasattr(approval, "bind_runtime"):
+            approval.bind_runtime(harness_runtime)
         # The registry lets the gate read a tool's *declared* risk_level (e.g.
         # MCP tools classify destructiveHint → EXEC at adapter construction).
         # Without it, dynamic tools fall through to the WRITE default and skip
         # approval entirely.
         self._registry = registry
+
+    def verify_artifact_approval(
+        self, request_id: str, tool_name: str, arguments: dict[str, Any],
+    ) -> tuple[bool, str]:
+        """Check a persisted approval survives restart and still matches the artifact."""
+        checker = getattr(self._approval, "check_reusable", None)
+        if checker is None:
+            return False, "unsupported"
+        valid, reason, _record = checker(request_id, arguments, tool_name=tool_name)
+        return bool(valid), str(reason)
 
     def clear_session(self, session_key: str) -> None:
         """Drop reset-bounded grants while retaining permanent approvals.
@@ -108,6 +123,8 @@ class ApprovalGate:
         unattended: bool = False,
         cron_authorized: bool = False,
         nested: bool = False,
+        run_id: str = "",
+        step_id: int = 0,
     ) -> ApprovalCheck:
         """Decide whether this tool call may proceed.
 
@@ -323,6 +340,7 @@ class ApprovalGate:
         return await self._manual_approval_flow(
             tool_name, arguments, sender_id, effective_channel, event, running,
             guard, approved_actions, session_key, pattern_key, risk,
+            run_id=run_id, step_id=step_id,
         )
 
     async def _run_smart_approval(
@@ -333,6 +351,10 @@ class ApprovalGate:
         description = guard.reason or f"tool '{tool_name}' requires approval"
         model = self._config.permissions.approval.smart_model
         return await smart_approve(tool_name, command, description, self._provider, model=model, router=self._router)
+
+    async def _sync_decision(self, request_id: str) -> None:
+        if isinstance(self._approval, ApprovalManager):
+            await self._approval.sync_decision(request_id)
 
     async def _manual_approval_flow(
         self,
@@ -347,9 +369,24 @@ class ApprovalGate:
         session_key: str,
         pattern_key: str,
         risk: RiskLevel = RiskLevel.EXEC,
+        *,
+        run_id: str = "",
+        step_id: int = 0,
     ) -> ApprovalCheck:
+        wait_timeout = getattr(
+            getattr(getattr(self._config, "permissions", None), "approval", None),
+            "wait_timeout_seconds", 300,
+        )
+        ttl_seconds = float(wait_timeout) if isinstance(wait_timeout, (int, float)) and not isinstance(wait_timeout, bool) else 300.0
+        if getattr(self._approval, "durable_store", None) is not None:
+            ttl = getattr(getattr(self._config, "harness", None), "approval_ttl_seconds", None)
+            if isinstance(ttl, (float, int)) and not isinstance(ttl, bool):
+                ttl_seconds = float(ttl)
         approval_req = self._approval.request_approval(
             tool_name, tool_name=tool_name, params=arguments, user_id=sender_id,
+            expires_in_seconds=ttl_seconds,
+            run_id=run_id,
+            step_id=step_id,
             # Tags the request with its conversation so a channel disconnect can
             # release it instead of leaving this turn parked for the full
             # wait_timeout_seconds with the session lock held.
@@ -363,31 +400,30 @@ class ApprovalGate:
             # checked ahead of this inside request_approval and still win.
             require=True,
         )
-        if approval_req.status == ApprovalStatus.DENIED:
+        initial_status = approval_req.status
+        if initial_status == ApprovalStatus.DENIED:
             return ApprovalCheck(ToolResult(
                 success=False,
                 error=f"Tool '{tool_name}' denied by approval policy: {approval_req.reason}",
             ))
-        if approval_req.status == ApprovalStatus.APPROVED:
-            # Pre-approved by an explicit ApprovalManager rule — an operator's
-            # auto_approve entry, or a human's earlier "always" for this exact
-            # signature — not by a person answering this prompt, so it stays
-            # "auto" for provenance purposes.
-            #
-            # This can no longer be the manager's "no rule covers this action"
-            # fallback: request_approval is called with require=True above, which
-            # opens a real pending request instead of defaulting to approve. That
-            # matters because we only reach this flow once step 10 found the call
-            # DOES need approval — treating the manager's silence as consent made
-            # the ``require_approval`` name list the effective gate rather than
-            # the risk tier, so any EXEC-tier tool missing from that list skipped
-            # the prompt on remote channels (MCP tools can never be in it).
+        if initial_status == ApprovalStatus.APPROVED:
+            # Explicit prior rule/always-grant approval: no human is answering
+            # this prompt, so provenance stays "auto".
             return ApprovalCheck(approved_actions=approved_actions)
-
+        if initial_status == ApprovalStatus.PENDING and getattr(self._approval, "durable_store", None) is not None:
+            try:
+                await self._approval.register_durable_request(approval_req, ttl_seconds=ttl_seconds)
+            except Exception as e:
+                logger.debug("Durable approval registration failed for {}: {}", tool_name, e)
         if event is not None:
-            delivery = await self._publish_approval_request(
-                event, approval_req.id, tool_name, guard, pattern_key, arguments, risk
-            )
+            try:
+                delivery = await self._publish_approval_request(
+                    event, approval_req.id, tool_name, guard, pattern_key, arguments, risk
+                )
+            except BaseException:
+                self._approval.deny(approval_req.id, reason="approval delivery interrupted", decided_by="system")
+                await self._sync_decision(approval_req.id)
+                raise
             # MessageBus always returns DeliveryResult in production. Keep None
             # compatible with lightweight third-party/test buses written before
             # receipts existed, but require a real platform receipt whenever one
@@ -403,6 +439,7 @@ class ApprovalGate:
                     reason=f"approval prompt delivery failed: {detail}",
                     decided_by="system",
                 )
+                await self._sync_decision(approval_req.id)
                 return ApprovalCheck(
                     denial=ToolResult(
                         success=False,
@@ -443,7 +480,11 @@ class ApprovalGate:
                 approval_req.id,
                 timeout_seconds=self._config.permissions.approval.wait_timeout_seconds,
             )
+        except asyncio.CancelledError:
+            self._approval.deny(approval_req.id, reason="approval cancelled", decided_by="system")
+            raise
         finally:
+            await self._sync_decision(approval_req.id)
             if self._turn_runs is not None and event is not None:
                 try:
                     await self._turn_runs.mark_activity(

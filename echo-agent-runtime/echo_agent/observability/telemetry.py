@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from loguru import logger
@@ -19,6 +20,30 @@ try:
     _HAS_OTEL = True
 except ImportError:
     _HAS_OTEL = False
+
+
+class _ConsoleOutput:
+    """Keep the original console destination, even if its owner closes it before SDK shutdown."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        try:
+            if self._stream is not None and not getattr(self._stream, "closed", False):
+                return int(self._stream.write(text) or 0)
+        except ValueError:
+            if not getattr(self._stream, "closed", False):
+                raise
+        return 0
+
+    def flush(self) -> None:
+        try:
+            if self._stream is not None and not getattr(self._stream, "closed", False):
+                self._stream.flush()
+        except ValueError:
+            if not getattr(self._stream, "closed", False):
+                raise
 
 
 class TelemetryManager:
@@ -70,6 +95,9 @@ class TelemetryManager:
 
         resource = Resource.create({"service.name": self._service_name})
 
+        # SDK defaults capture stdout at import. That stream can outlive its
+        # owner in embedded applications with temporary output redirection.
+        console: Any = _ConsoleOutput(sys.stdout)
         # Tracer
         tracer_provider = TracerProvider(resource=resource)
         # Own the provider before constructing exporters/processors. setup()
@@ -81,9 +109,9 @@ class TelemetryManager:
                 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
                 exporter = OTLPSpanExporter(endpoint=self._endpoint)
             except ImportError:
-                exporter = ConsoleSpanExporter()
+                exporter = ConsoleSpanExporter(out=console)
         else:
-            exporter = ConsoleSpanExporter()
+            exporter = ConsoleSpanExporter(out=console)
         try:
             span_processor = BatchSpanProcessor(exporter)
         except BaseException:
@@ -114,9 +142,9 @@ class TelemetryManager:
                 )
                 metric_exporter = OTLPMetricExporter(endpoint=self._endpoint)
             except ImportError:
-                metric_exporter = ConsoleMetricExporter()
+                metric_exporter = ConsoleMetricExporter(out=console)
         else:
-            metric_exporter = ConsoleMetricExporter()
+            metric_exporter = ConsoleMetricExporter(out=console)
         try:
             metric_reader = PeriodicExportingMetricReader(
                 metric_exporter,

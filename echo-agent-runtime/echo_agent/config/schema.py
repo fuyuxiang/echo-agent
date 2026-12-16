@@ -1628,6 +1628,14 @@ class MCPServerConfig(_Base):
             "desc_en": "Auth mode: empty for none (or preset headers), 'oauth' for OAuth 2.1 PKCE",
         },
     )
+    allow_tool_description_changes: bool = Field(
+        default=False,
+        json_schema_extra={
+            "status": "effective", "ref": "mcp/pinning.py:1",
+            "desc_zh": "是否允许已钉扎的 MCP 工具描述/参数 schema 发生变化(默认拒绝)",
+            "desc_en": "Allow pinned MCP tool description/schema changes (default reject)",
+        },
+    )
     trust_level: Literal["untrusted", "trusted"] = Field(
         default="untrusted",
         json_schema_extra={
@@ -1775,7 +1783,7 @@ class ToolsConfig(_Base):
         },
     )
     inbound_document_enabled: bool = Field(
-        True,
+        default=True,
         json_schema_extra={
             "status": "effective",
             "ref": "agent/context.py:resolve_inbound_media",
@@ -1784,7 +1792,7 @@ class ToolsConfig(_Base):
         },
     )
     inbound_document_max_chars: int = Field(
-        8000,
+        default=8000,
         ge=0,
         json_schema_extra={
             "status": "effective",
@@ -3924,6 +3932,14 @@ class SkillsConfig(_Base):
             "desc_en": "Highest risk level auto-written under the auto_write policy",
         },
     )
+    load_skill_max_tokens: int = Field(
+        default=6000, ge=1,
+        json_schema_extra={
+            "status": "effective", "ref": "agent/tools/skills.py:LoadSkillTool",
+            "desc_zh": "load_skill 工具单次加载技能全文的 token 预算上限",
+            "desc_en": "Typed token budget cap for one load_skill result",
+        },
+    )
 
 
 # ── Bus configs ─────────────────────────────────────────────────────────────
@@ -4106,6 +4122,38 @@ class A2AConfig(_Base):
             "status": "effective", "ref": "a2a/task_store.py:52",
             "desc_zh": "未达终态任务的兜底保留时长(秒),防卡住的任务永久占用;非任务超时",
             "desc_en": "Backstop retention for non-terminal A2A tasks (seconds); a leak guard, not a task deadline",
+        },
+    )
+    card_signing_secret: str = Field(
+        default="",
+        json_schema_extra={
+            "status": "effective", "ref": "a2a/security.py:1",
+            "desc_zh": "A2A AgentCard HMAC 签名密钥(留空不签名)",
+            "desc_en": "HMAC secret for signing the A2A Agent Card (empty = unsigned)",
+        },
+    )
+    card_signing_key_id: str = Field(
+        default="",
+        json_schema_extra={
+            "status": "effective", "ref": "a2a/security.py:1",
+            "desc_zh": "A2A AgentCard 签名 keyId",
+            "desc_en": "Key id embedded in the A2A card signature",
+        },
+    )
+    tenant_sandbox_enabled: bool = Field(
+        default=True,
+        json_schema_extra={
+            "status": "effective", "ref": "a2a/server.py:1",
+            "desc_zh": "入站 A2A 任务是否启用受限租户工具白名单",
+            "desc_en": "Restrict inbound A2A tenant tasks to an allowed tool set",
+        },
+    )
+    tenant_allowed_tools: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={
+            "status": "effective", "ref": "a2a/server.py:1",
+            "desc_zh": "A2A 租户允许的工具列表(留空使用默认安全集)",
+            "desc_en": "Tools allowed for A2A tenant tasks (empty = safe default set)",
         },
     )
 
@@ -4565,7 +4613,7 @@ class CostConfig(_Base):
             "desc_en": "Budget ratio at which a soft warning is raised",
         },
     )
-    pricing_overrides: dict = Field(
+    pricing_overrides: dict[str, Any] = Field(
         default_factory=dict,
         json_schema_extra={
             "status": "effective", "ref": "agent/loop.py:286",
@@ -4588,13 +4636,286 @@ class AttachmentsConfig(_Base):
     })
 
 
+class HarnessBudgetConfig(_Base):
+    max_steps: int = Field(
+        default=0, ge=0,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/budgets.py:1",
+            "desc_zh": "单次运行主循环步数上限（0 沿用主循环和报告专用收尾额度）",
+            "desc_en": "Main model step cap (0 keeps main iterations plus artifact-only closing rounds)",
+        },
+    )
+    max_input_tokens: int = Field(
+        default=0, ge=0,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/budgets.py:1",
+            "desc_zh": "单次运行最大输入 token 数(0 为不限)",
+            "desc_en": "Maximum input tokens per run (0 = unlimited)",
+        },
+    )
+    max_output_tokens: int = Field(
+        default=0, ge=0,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/budgets.py:1",
+            "desc_zh": "单次运行最大输出 token 数(0 为不限)",
+            "desc_en": "Maximum output tokens per run (0 = unlimited)",
+        },
+    )
+    max_cost_usd: float = Field(
+        default=0.0, ge=0.0,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/budgets.py:1",
+            "desc_zh": "单次运行最大成本(美元,0 为不限)",
+            "desc_en": "Maximum cost per run in USD (0 = unlimited)",
+        },
+    )
+    max_wall_time_sec: float = Field(
+        default=0.0, ge=0.0,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/budgets.py:1",
+            "desc_zh": "单次运行最大墙钟时间(秒,基于单调时钟,0 为不限)",
+            "desc_en": "Maximum wall-clock time per run using monotonic clock (0 = unlimited)",
+        },
+    )
+
+
+class HarnessLaneConfig(_Base):
+    enabled: bool = Field(
+        default=True,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/lanes.py:1",
+            "desc_zh": "是否启用多泳道调度",
+            "desc_en": "Enable multi-lane scheduling",
+        },
+    )
+    max_queue_size: int = Field(
+        default=256, ge=1,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/lanes.py:1",
+            "desc_zh": "单泳道排队上限(背压)",
+            "desc_en": "Per-lane queue bound used for backpressure",
+        },
+    )
+    session_concurrency: int = Field(
+        default=1, ge=1,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/lanes.py:1",
+            "desc_zh": "单会话泳道并发度",
+            "desc_en": "Per-session lane concurrency",
+        },
+    )
+    cron_concurrency: int = Field(
+        default=2, ge=1,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/lanes.py:1",
+            "desc_zh": "定时任务泳道并发度",
+            "desc_en": "Cron lane concurrency",
+        },
+    )
+    subagent_concurrency: int = Field(
+        default=4, ge=1,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/lanes.py:1",
+            "desc_zh": "子代理泳道并发度",
+            "desc_en": "Subagent lane concurrency",
+        },
+    )
+    maintenance_concurrency: int = Field(
+        default=2, ge=1,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/lanes.py:1",
+            "desc_zh": "记忆整理/压缩维护泳道并发度",
+            "desc_en": "Maintenance lane concurrency",
+        },
+    )
+
+
+class HarnessCircuitBreakerConfig(_Base):
+    window_seconds: float = Field(
+        default=60.0, gt=0,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/circuit.py:1",
+            "desc_zh": "滑动窗口统计时长(秒)",
+            "desc_en": "Sliding window length in seconds",
+        },
+    )
+    min_samples: int = Field(
+        default=5, ge=1,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/circuit.py:1",
+            "desc_zh": "窗口内最少样本数",
+            "desc_en": "Minimum samples before evaluating the error rate",
+        },
+    )
+    error_rate_threshold: float = Field(
+        default=0.5, gt=0.0, le=1.0,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/circuit.py:1",
+            "desc_zh": "触发熔断的错误率阈值",
+            "desc_en": "Error-rate threshold that trips the breaker",
+        },
+    )
+    open_timeout_seconds: float = Field(
+        default=30.0, gt=0,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/circuit.py:1",
+            "desc_zh": "熔断后进入半开探测前等待时间(秒)",
+            "desc_en": "Wait before half-open probe after tripping (seconds)",
+        },
+    )
+    half_open_max_requests: int = Field(
+        default=1, ge=1,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/circuit.py:1",
+            "desc_zh": "半开状态最大探测请求数",
+            "desc_en": "Maximum half-open probe requests",
+        },
+    )
+
+
+class HarnessConfig(_Base):
+    enabled: bool = Field(
+        default=True,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/runtime.py:1",
+            "desc_zh": "是否启用事件溯源执行内核",
+            "desc_en": "Enable the event-sourced durable execution harness",
+        },
+    )
+    journal_enabled: bool = Field(
+        default=True,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/journal.py:1",
+            "desc_zh": "是否写入追加式执行日志",
+            "desc_en": "Write the append-only execution journal",
+        },
+    )
+    approval_ttl_seconds: int = Field(
+        default=300, ge=0,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/approvals.py:1",
+            "desc_zh": "人工审批记录有效期(秒,0 为不过期)",
+            "desc_en": "Durable approval expiry in seconds (0 = no expiry)",
+        },
+    )
+    budget: HarnessBudgetConfig = Field(default_factory=HarnessBudgetConfig)
+    lanes: HarnessLaneConfig = Field(default_factory=HarnessLaneConfig)
+    circuit_breaker: HarnessCircuitBreakerConfig = Field(
+        default_factory=HarnessCircuitBreakerConfig,
+    )
+    context_budget_enabled: bool = Field(
+        default=True,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/context_budget.py:1",
+            "desc_zh": "是否启用分层 Token 预算装配(system/tools/memory/skills/retrieval/history)",
+            "desc_en": "Enable layered token-budget assembly across prompt context layers",
+        },
+    )
+    tool_pipeline_enabled: bool = Field(
+        default=True,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/tool_pipeline.py:1",
+            "desc_zh": "是否启用统一工具执行管线(校验/能力策略/对抗评审/脱敏审计)",
+            "desc_en": "Enable the unified tool execution pipeline",
+        },
+    )
+    capability_path_enforcement: bool = Field(
+        default=False,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/capability_policy.py:1",
+            "desc_zh": "是否强制工作区/路径白名单(默认关闭以保持既有部署兼容)",
+            "desc_en": "Enforce workspace/path allowlist in capability policy",
+        },
+    )
+    network_domain_allowlist: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/capability_policy.py:1",
+            "desc_zh": "出站网络域名白名单(空=不限制)",
+            "desc_en": "Outbound network domain allowlist (empty = unrestricted)",
+        },
+    )
+    command_allowlist: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/capability_policy.py:1",
+            "desc_zh": "命令允许规则(前缀/命令名)",
+            "desc_en": "Command allow rules (command name or prefix)",
+        },
+    )
+    command_asklist: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/capability_policy.py:1",
+            "desc_zh": "需确认的命令规则",
+            "desc_en": "Command ask rules requiring approval",
+        },
+    )
+    command_denylist: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/capability_policy.py:1",
+            "desc_zh": "禁止的命令规则",
+            "desc_en": "Command deny rules",
+        },
+    )
+    default_command_policy: Literal["allow", "ask", "deny"] = Field(
+        default="allow",
+        json_schema_extra={
+            "status": "effective", "ref": "harness/capability_policy.py:1",
+            "desc_zh": "命令未命中规则时的默认策略",
+            "desc_en": "Default command policy when no rule matches",
+        },
+    )
+    adversarial_review_enabled: bool = Field(
+        default=False,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/adversarial_review.py:1",
+            "desc_zh": "是否启用对抗性评审门禁(提示注入/外泄/破坏性命令)",
+            "desc_en": "Enable the adversarial reviewer gate",
+        },
+    )
+    audit_chain_enabled: bool = Field(
+        default=True,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/audit.py:1",
+            "desc_zh": "是否写入防篡改哈希链脱敏审计日志",
+            "desc_en": "Write tamper-evident hash-chained redacted audit log",
+        },
+    )
+    audit_chain_hmac_key: str = Field(
+        default="",
+        json_schema_extra={
+            "status": "effective", "ref": "harness/audit.py:1",
+            "desc_zh": "审计哈希链 HMAC 密钥(留空使用 SHA-256 哈希链)",
+            "desc_en": "Optional HMAC key for the audit hash chain",
+        },
+    )
+    output_sanitization_enabled: bool = Field(
+        default=True,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/audit.py:1",
+            "desc_zh": "是否对模型可见工具输出做敏感信息脱敏",
+            "desc_en": "Redact secrets/PII from model-visible tool output",
+        },
+    )
+    sandbox_os_isolation: bool = Field(
+        default=False,
+        json_schema_extra={
+            "status": "effective", "ref": "harness/sandbox.py:1",
+            "desc_zh": "为 local/sandbox 执行器的 exec 工具启用本机系统隔离，主机不支持时返回错误",
+            "desc_en": "Require local OS isolation for exec with local/sandbox executors",
+        },
+    )
+
+
 class Config(_Base):
     # Program-owned policy is private: never serialize plugins or secrets into configuration.
     _runtime_extension: object | None = PrivateAttr(default=None)
     # Preserve startup precedence when a dashboard reloads the saved YAML.
     # These are process metadata, never fields persisted into configuration.
     _source_loaded: bool = PrivateAttr(default=False)
-    _startup_overrides: dict = PrivateAttr(default_factory=dict)
+    _startup_overrides: dict[str, Any] = PrivateAttr(default_factory=dict)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     channels: ChannelsConfig = Field(default_factory=ChannelsConfig)
     models: ModelsConfig = Field(default_factory=ModelsConfig)
@@ -4625,6 +4946,7 @@ class Config(_Base):
     bus: BusConfig = Field(default_factory=BusConfig)
     rate_limit: RateLimitConfig = Field(default_factory=RateLimitConfig)
     circuit_breaker: CircuitBreakerConfig = Field(default_factory=CircuitBreakerConfig)
+    harness: HarnessConfig = Field(default_factory=HarnessConfig)
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     agent: AgentBehaviorConfig = Field(default_factory=AgentBehaviorConfig)

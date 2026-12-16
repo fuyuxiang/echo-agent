@@ -56,6 +56,8 @@ class BackgroundScheduler:
         )
         self._tasks: set[asyncio.Task[Any]] = set()
         self._discardable_tasks: set[asyncio.Task[Any]] = set()
+        self._lane_scheduler: Any = None
+        self._lane_name: str = "maintenance"
         self._dropped = 0
         self._queued = 0
         # Saturation counter for the DISCARDABLE drop decision. It counts work
@@ -70,6 +72,11 @@ class BackgroundScheduler:
         # DISCARDABLE (incremented in ``spawn``) so a synchronous burst is
         # bounded before any task reaches its first await.
         self._slot_load = 0
+
+    def set_lane_scheduler(self, lane_scheduler: Any, *, lane: str = "maintenance") -> None:
+        """Route background work through an isolated maintenance lane when set."""
+        self._lane_scheduler = lane_scheduler
+        self._lane_name = lane
 
     def spawn(
         self,
@@ -95,7 +102,40 @@ class BackgroundScheduler:
 
         if tier is Tier.DISCARDABLE:
             self._slot_load += 1
-        task = asyncio.create_task(self._run(coro, tier))
+        started = False
+
+        async def start() -> None:
+            nonlocal started
+            started = True
+            await self._run(coro, tier)
+
+        def release_unstarted(_: asyncio.Task[Any]) -> None:
+            if not started:
+                self._discard(coro)
+                if tier is Tier.DISCARDABLE:
+                    self._slot_load -= 1
+
+        task: asyncio.Task[Any] | None = None
+        if self._lane_scheduler is not None:
+            try:
+                task = self._lane_scheduler.submit(
+                    self._lane_name,
+                    start,
+                    priority=0,
+                )
+            except Exception as e:
+                # Lane saturated: discardable work is dropped; durable work falls
+                # back to the legacy bounded scheduler rather than being lost.
+                if tier is Tier.DISCARDABLE:
+                    self._slot_load -= 1
+                    self._dropped += 1
+                    self._discard(coro)
+                    logger.debug("Dropped discardable background task (lane saturated: {})", e)
+                    return
+                logger.warning("Maintenance lane saturated; falling back to legacy queue: {}", e)
+        if task is None:
+            task = asyncio.create_task(start())
+        task.add_done_callback(release_unstarted)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         if tier is Tier.DISCARDABLE:

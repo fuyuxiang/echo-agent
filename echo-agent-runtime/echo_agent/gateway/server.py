@@ -127,6 +127,9 @@ class GatewayServer:
         self._site: web.TCPSite | None = None
         self._ws_clients: dict[ConnectionKey, web.WebSocketResponse] = {}
         self._interactive_sockets: set[web.WebSocketResponse] = set()
+        # Per-socket write serializer: the message loop, outbound turns and
+        # dashboard broadcasts may all write to the same socket.
+        self._ws_sends = ws_common.SocketSendGuard()
         self._delivery_scopes = GatewayDeliveryScopes()
         self._pending_http: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._MAX_PENDING_HTTP = 500
@@ -589,6 +592,7 @@ class GatewayServer:
                 logger.debug("Error closing gateway WebSocket: {}", result)
         self._ws_clients.clear()
         self._interactive_sockets.clear()
+        self._ws_sends.clear()
         self._delivery_scopes.clear()
 
     def _clear_runtime_endpoint(self) -> None:
@@ -648,6 +652,12 @@ class GatewayServer:
                 task_ttl_seconds=self._a2a_config.task_ttl_seconds,
                 max_tasks=self._a2a_config.max_tasks,
                 active_task_ttl_seconds=self._a2a_config.active_task_ttl_seconds,
+                card_signing_secret=getattr(self._a2a_config, "card_signing_secret", ""),
+                card_signing_key_id=getattr(self._a2a_config, "card_signing_key_id", ""),
+                tenant_allowed_tools=(
+                    getattr(self._a2a_config, "tenant_allowed_tools", None) or None
+                ),
+                tenant_sandbox_enabled=getattr(self._a2a_config, "tenant_sandbox_enabled", True),
             )
             a2a.register_routes(app)
 
@@ -2001,7 +2011,7 @@ class GatewayServer:
             },
         )
         if claim.outcome == "conflict":
-            await websocket.send_json(
+            await self._send_ws(websocket,
                 {
                     "type": "error",
                     "error": "idempotency key was already used for a different request",
@@ -2009,7 +2019,7 @@ class GatewayServer:
             )
             return None
         if claim.outcome == "full":
-            await websocket.send_json(
+            await self._send_ws(websocket,
                 {
                     "type": "error",
                     "error": "idempotency store is full",
@@ -2025,7 +2035,7 @@ class GatewayServer:
                         timeout=30,
                     )
                 except asyncio.TimeoutError:
-                    await websocket.send_json(
+                    await self._send_ws(websocket,
                         {
                             "type": "error",
                             "error": "idempotency outcome pending",
@@ -2033,7 +2043,7 @@ class GatewayServer:
                         }
                     )
                     return None
-            await websocket.send_json({"type": "error", **cached.payload})
+            await self._send_ws(websocket, {"type": "error", **cached.payload})
             return None
 
         try:
@@ -2046,11 +2056,11 @@ class GatewayServer:
         if durable_outcome == "turn_conflict":
             payload = {"type": "error", "error": "idempotency key was already used for a different request"}
             await self._message_idempotency.abort(claim.entry, status=409, payload=payload)
-            await websocket.send_json(payload)
+            await self._send_ws(websocket, payload)
             return None
         if durable_outcome == "full":
             await self._message_idempotency.abort(claim.entry)
-            await websocket.send_json(
+            await self._send_ws(websocket,
                 {
                     "type": "error",
                     "error": "durable idempotency store is full",
@@ -2059,7 +2069,7 @@ class GatewayServer:
             return None
         if durable_outcome == "conflict":
             await self._message_idempotency.abort(claim.entry)
-            await websocket.send_json(
+            await self._send_ws(websocket,
                 {
                     "type": "error",
                     "error": "idempotency key was already used for a different request",
@@ -2083,11 +2093,11 @@ class GatewayServer:
                     status=200,
                     payload=payload,
                 )
-            await websocket.send_json(payload)
+            await self._send_ws(websocket, payload)
             return None
         if durable_outcome != "new":
             await self._message_idempotency.abort(claim.entry)
-            await websocket.send_json(
+            await self._send_ws(websocket,
                 {
                     "type": "error",
                     "error": "durable idempotency storage unavailable",
@@ -2122,9 +2132,9 @@ class GatewayServer:
         # would tell the user the turn was stopped when the stop
         # frame was silently dropped. Mirror the normal-send path.
         if not await self._bus.publish_inbound(interrupt_event):
-            await websocket.send_json({"type": "error", "error": "server overloaded"})
+            await self._send_ws(websocket, {"type": "error", "error": "server overloaded"})
             return
-        await websocket.send_json({"type": "accepted"})
+        await self._send_ws(websocket, {"type": "accepted"})
 
     async def _finish_ws_session(
         self, websocket: web.WebSocketResponse, delivery_key: ConnectionKey | None,
@@ -2145,6 +2155,18 @@ class GatewayServer:
             for key, ws in self._ws_clients.items()
         )
         if session_key and not session_still_connected:
+            # Release pending human approvals immediately, without waiting for
+            # the bus round-trip below: the turn is parked on wait_for_decision
+            # while holding the session lock, and nobody can answer the prompt
+            # once the last socket for the session is gone. Denying is the safe
+            # direction. Best-effort — never let teardown break on it.
+            approval = getattr(self._agent_loop, "approval", None)
+            cancel_approvals = getattr(approval, "cancel_session", None)
+            if callable(cancel_approvals):
+                try:
+                    cancel_approvals(session_key)
+                except Exception as e:
+                    logger.warning("Approval cancel on ws disconnect failed: {}", e)
             try:
                 cancel_event = InboundEvent.text_message(
                     channel=f"gateway:{platform}",
@@ -2160,6 +2182,7 @@ class GatewayServer:
                 await self._bus.publish_inbound(cancel_event)
             except Exception as e:
                 logger.warning("Clarify cancel on ws disconnect failed: {}", e)
+        self._ws_sends.forget(websocket)
 
     async def _handle_websocket(self, request: web.Request) -> web.StreamResponse:
         """处理 WebSocket 连接：Origin 闸门 → 认证握手 → 消息循环 → 事件分发。"""
@@ -2212,11 +2235,11 @@ class GatewayServer:
                     try:
                         data = json.loads(raw_msg.data)
                     except json.JSONDecodeError:
-                        await websocket.send_json({"error": "invalid JSON"})
+                        await self._send_ws(websocket, {"error": "invalid JSON"})
                         continue
                     input_error = self._inbound_input_error(data)
                     if input_error:
-                        await websocket.send_json({"type": "error", "error": input_error})
+                        await self._send_ws(websocket, {"type": "error", "error": input_error})
                         continue
 
                     # Per-message isolation: a failure while handling one
@@ -2229,7 +2252,7 @@ class GatewayServer:
 
                         if msg_type == "auth":
                             if auth_deadline.authenticated:
-                                await websocket.send_json({"type": "error", "error": "already authenticated"})
+                                await self._send_ws(websocket, {"type": "error", "error": "already authenticated"})
                                 continue
                             # Folded up-front so every downstream use — the
                             # authorization check, the session key, the delivery
@@ -2253,7 +2276,7 @@ class GatewayServer:
                                 self.auth.audit(
                                     "ws_auth", platform=platform, user_id=user_id, ok=False, reason="invalid api token"
                                 )
-                                await websocket.send_json({"type": "error", "error": "unauthorized"})
+                                await self._send_ws(websocket, {"type": "error", "error": "unauthorized"})
                                 await websocket.close()
                                 return websocket
                             if self._tokens_configured():
@@ -2265,7 +2288,7 @@ class GatewayServer:
                                 self.auth.audit(
                                     "ws_auth", platform=platform, user_id=user_id, ok=False, reason="user unauthorized"
                                 )
-                                await websocket.send_json({"type": "error", "error": "unauthorized"})
+                                await self._send_ws(websocket, {"type": "error", "error": "unauthorized"})
                                 await websocket.close()
                                 return websocket
 
@@ -2286,7 +2309,7 @@ class GatewayServer:
                                     ok=False,
                                     reason=sk_err,
                                 )
-                                await websocket.send_json({"type": "error", "error": "forbidden session_key"})
+                                await self._send_ws(websocket, {"type": "error", "error": "forbidden session_key"})
                                 await websocket.close()
                                 return websocket
                             # The target alone is insufficient: two explicit
@@ -2300,7 +2323,7 @@ class GatewayServer:
 
                             session, _ = await self._reset_session_if_needed(session_key)
 
-                            await websocket.send_json({"type": "auth_ok", "session_key": session_key})
+                            await self._send_ws(websocket, {"type": "auth_ok", "session_key": session_key})
                             self.auth.audit("ws_auth", platform=platform, user_id=user_id, ok=True)
                             await self.hooks.emit(
                                 "auth_success",
@@ -2311,7 +2334,7 @@ class GatewayServer:
 
                         if msg_type == "message":
                             if not session_key:
-                                await websocket.send_json({"type": "error", "error": "authenticate first"})
+                                await self._send_ws(websocket, {"type": "error", "error": "authenticate first"})
                                 continue
 
                             text = data.get("text", "")
@@ -2322,7 +2345,7 @@ class GatewayServer:
                             try:
                                 idempotency_key = normalize_idempotency_key(data.get("idempotency_key"))
                             except ValueError as e:
-                                await websocket.send_json(
+                                await self._send_ws(websocket,
                                     {
                                         "type": "error",
                                         "error": str(e),
@@ -2372,7 +2395,7 @@ class GatewayServer:
                                         status=429,
                                         payload={"type": "error", "error": "rate limited"},
                                     )
-                                await websocket.send_json({"type": "error", "error": "rate limited"})
+                                await self._send_ws(websocket, {"type": "error", "error": "rate limited"})
                                 continue
 
                             published = False
@@ -2425,7 +2448,7 @@ class GatewayServer:
                                                 "error": "server overloaded",
                                             },
                                         )
-                                    await websocket.send_json(
+                                    await self._send_ws(websocket,
                                         {
                                             "type": "error",
                                             "error": "server overloaded",
@@ -2451,7 +2474,7 @@ class GatewayServer:
                                             payload=accepted_payload,
                                         )
                                     )
-                                await websocket.send_json(accepted_payload)
+                                await self._send_ws(websocket, accepted_payload)
                             finally:
                                 if (
                                     not published
@@ -2474,7 +2497,7 @@ class GatewayServer:
                             # valve — same reasoning: a user who just flooded the
                             # session is exactly who needs the stop to land.
                             if not session_key:
-                                await websocket.send_json({"type": "error", "error": "authenticate first"})
+                                await self._send_ws(websocket, {"type": "error", "error": "authenticate first"})
                                 continue
                             await self._dispatch_ws_interrupt(
                                 websocket, data, platform=platform, user_id=user_id,
@@ -2482,7 +2505,7 @@ class GatewayServer:
                             )
 
                         if msg_type == "ping":
-                            await websocket.send_json({"type": "pong"})
+                            await self._send_ws(websocket, {"type": "pong"})
 
                     except Exception as e:
                         # One message failed to process — report it and keep the
@@ -2491,7 +2514,7 @@ class GatewayServer:
                         # from silently tearing down the whole session.
                         logger.warning("WebSocket message handling failed: {}", e)
                         try:
-                            await websocket.send_json({"type": "error", "error": "internal error"})
+                            await self._send_ws(websocket, {"type": "error", "error": "internal error"})
                         except Exception:
                             # Send failed → the socket itself is gone; let the
                             # outer loop observe the close on the next iteration.
@@ -2656,8 +2679,12 @@ class GatewayServer:
             logger.debug("broadcast_to_ws: client socket closed for session_key={}", session_key)
             return False
         try:
-            await ws.send_json(data)
+            await self._send_ws(ws, data)
             return True
         except Exception as e:
             logger.warning("Failed to send WebSocket message (session_key={}): {}", session_key, e)
             return False
+
+    async def _send_ws(self, websocket: Any, payload: Any) -> Any:
+        """Write one frame under the socket's send lock (see SocketSendGuard)."""
+        return await self._ws_sends.send_json(websocket, payload)

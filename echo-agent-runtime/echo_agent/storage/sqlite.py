@@ -16,6 +16,22 @@ from echo_agent.storage.backend import StorageBackend
 from echo_agent.storage.errors import CorruptData, StorageUnavailable
 
 
+class _SQLTransaction:
+    """An operation lease with the same SQL interface as the backend."""
+
+    def __init__(self, db: aiosqlite.Connection):
+        self.db = db
+
+    async def execute_sql(self, sql: str, params: tuple = ()) -> int:
+        async with self.db.execute(sql, params) as cursor:
+            return cursor.rowcount
+
+    async def fetch_sql(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+        async with self.db.execute(sql, params) as cursor:
+            columns = [desc[0] for desc in cursor.description or ()]
+            return [dict(zip(columns, row)) for row in await cursor.fetchall()]
+
+
 async def _settle_cleanup(operation: Awaitable[Any]) -> asyncio.CancelledError | None:
     """Await cleanup to completion while deferring repeated caller cancellation.
 
@@ -328,6 +344,71 @@ _MIGRATIONS: list[tuple[int, str]] = [
     (42, """CREATE INDEX IF NOT EXISTS idx_turn_runs_active_session
         ON turn_runs(session_key, (status='accepted'), created_at, event_id)
         WHERE status NOT IN ('completed','incomplete','failed','interrupted')"""),
+    (
+        43,
+        """CREATE TABLE IF NOT EXISTS harness_run_events (
+        run_id TEXT NOT NULL,
+        step_id INTEGER NOT NULL,
+        seq INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        fingerprint TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, step_id)
+    )""",
+    ),
+    (
+        44,
+        """CREATE INDEX IF NOT EXISTS idx_harness_run_events_run
+        ON harness_run_events(run_id, seq)""",
+    ),
+    (
+        45,
+        """CREATE TABLE IF NOT EXISTS harness_tool_receipts (
+        receipt_id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        step_id INTEGER NOT NULL,
+        tool_name TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        effect TEXT NOT NULL,
+        state TEXT NOT NULL,
+        result_json TEXT NOT NULL DEFAULT '',
+        artifact_hash TEXT NOT NULL DEFAULT '',
+        resolved_by TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (run_id, step_id, idempotency_key)
+    )""",
+    ),
+    (
+        46,
+        """CREATE TABLE IF NOT EXISTS harness_approvals (
+        approval_id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL DEFAULT '',
+        step_id INTEGER NOT NULL DEFAULT 0,
+        session_key TEXT NOT NULL DEFAULT '',
+        tool_name TEXT NOT NULL,
+        action TEXT NOT NULL DEFAULT '',
+        artifact_hash TEXT NOT NULL,
+        params_json TEXT NOT NULL DEFAULT '{}',
+        approver TEXT NOT NULL DEFAULT '',
+        decision TEXT NOT NULL DEFAULT 'pending',
+        policy_version TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        decided_at TEXT NOT NULL DEFAULT '',
+        expires_at REAL NOT NULL DEFAULT 0
+    )""",
+    ),
+    (
+        47,
+        """CREATE INDEX IF NOT EXISTS idx_harness_tool_receipts_run
+        ON harness_tool_receipts(run_id, step_id)""",
+    ),
+    (
+        48,
+        """CREATE INDEX IF NOT EXISTS idx_harness_approvals_run
+        ON harness_approvals(run_id, step_id)""",
+    ),
 ]
 
 
@@ -466,6 +547,13 @@ class SQLiteBackend(StorageBackend):
         """Lease the live connection for one complete read operation."""
         async with self._operation_lock:
             yield await self._ensure_connection()
+
+    @asynccontextmanager
+    async def sql_transaction(self):
+        """Serialize read-modify-write across connections as well as tasks."""
+        async with self._write_transaction() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            yield _SQLTransaction(db)
 
     @asynccontextmanager
     async def _write_transaction(self):

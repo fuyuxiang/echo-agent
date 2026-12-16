@@ -41,6 +41,13 @@ class PipelineContext:
     intro_text: str = ""
     stream_publisher: Any = None
     activity: Any = None  # SharedActivityState | None; updated by inference, read by heartbeat
+    # Durable execution harness context (empty when the harness is disabled).
+    run_id: str = ""
+    run_budget: Any = None
+    compaction_applied: bool = False
+    compaction_info: dict[str, Any] = field(default_factory=dict)
+    # Phase 2: layered token budget usage snapshot (empty when unbounded).
+    context_budget: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

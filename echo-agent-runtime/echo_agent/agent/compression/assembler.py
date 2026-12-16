@@ -40,18 +40,34 @@ class MessageAssembler:
         head: list[dict[str, Any]],
         tail: list[dict[str, Any]],
         summary: str | None,
+        block: Any = None,
     ) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = list(head)
 
         if summary:
-            result.append({
-                "role": "user",
-                "content": SUMMARY_PREFIX + summary,
-            })
-            result.append({
-                "role": "assistant",
-                "content": SUMMARY_ACK,
-            })
+            content = SUMMARY_PREFIX + summary
+            preserved_block = ""
+            if block is not None:
+                preserved = getattr(block, "preserved", None) or []
+                if preserved:
+                    from echo_agent.agent.compression.preserve import PreserveList, PreserveItem
+
+                    plist = PreserveList()
+                    for item in preserved:
+                        if isinstance(item, dict):
+                            plist.add(PreserveItem.from_dict(item))
+                    preserved_block = plist.render()
+                if preserved_block:
+                    content += "\n\n" + preserved_block
+            summary_msg: dict[str, Any] = {"role": "user", "content": content}
+            if block is not None:
+                to_dict = getattr(block, "to_dict", None)
+                summary_msg["compaction_block"] = to_dict() if callable(to_dict) else block
+            result.append(summary_msg)
+            ack_msg: dict[str, Any] = {"role": "assistant", "content": SUMMARY_ACK}
+            if block is not None:
+                ack_msg["compaction_block_ref"] = getattr(block, "kind", "rolling_summary")
+            result.append(ack_msg)
 
         result.extend(tail)
         return result

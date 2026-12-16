@@ -365,7 +365,9 @@ class StreamableHttpTransport(MCPTransport):
         }
         if not for_get:
             headers["Content-Type"] = "application/json"
-        if self._session_id:
+        from echo_agent.mcp.compat import uses_session_header
+
+        if self._session_id and uses_session_header(self._protocol_version or ""):
             headers["Mcp-Session-Id"] = self._session_id
         if self._protocol_version:
             headers["MCP-Protocol-Version"] = self._protocol_version

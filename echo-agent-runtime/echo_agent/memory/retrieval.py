@@ -6,7 +6,8 @@ import asyncio
 import math
 from collections import Counter
 from dataclasses import dataclass
-from typing import Callable, Awaitable, TYPE_CHECKING
+from datetime import datetime
+from typing import Any, Callable, Awaitable, TYPE_CHECKING
 
 from loguru import logger
 
@@ -19,6 +20,13 @@ from echo_agent.memory.text import tokenize as _tokenize_shared, is_discriminati
 from echo_agent.memory.eligibility import Audience, is_eligible
 
 _RRF_K = 60
+
+_DEFAULT_PROVENANCE_WEIGHTS: dict[str, float] = {
+    "user_stated": 1.15,
+    "consolidated": 1.05,
+    "model_inferred": 0.95,
+    "legacy": 0.90,
+}
 
 
 @dataclass
@@ -59,6 +67,9 @@ class HybridRetriever:
         rerank_fn: Callable[[str, list[str]], Awaitable[list[float] | None]] | None = None,
         rerank_top_k: int = 20,
         rerank_min_score: float | None = None,
+        now_fn: Callable[[], datetime] | None = None,
+        recency_half_life_days: float = 180.0,
+        provenance_weights: dict[str, float] | None = None,
     ):
         self._entries_fn = entries_fn
         # No detector wired ⇒ never treat anything as unresolved, so eligibility
@@ -104,6 +115,13 @@ class HybridRetriever:
         # scoring below it are dropped after rerank (bounded — only within the
         # reranked top-K). None ⇒ reorder only, drop nothing.
         self._rerank_min_score = rerank_min_score
+        # Phase 2 hybrid rerank: temporal decay + provenance weight + conflict
+        # confidence downweight applied on top of RRF * importance.
+        self._now_fn = now_fn or datetime.now
+        self._recency_half_life_days = max(1.0, float(recency_half_life_days))
+        self._provenance_weights = dict(_DEFAULT_PROVENANCE_WEIGHTS)
+        if provenance_weights:
+            self._provenance_weights.update(provenance_weights)
 
     async def retrieve(
         self, query: str, limit: int = 8,
@@ -135,7 +153,7 @@ class HybridRetriever:
         # authoritative filter; the fusion-loop check below is a second line.
         entries = [
             e for e in entries
-            if is_eligible(e, Audience.RETRIEVAL, is_unresolved_fn=self._is_unresolved_fn)
+            if is_eligible(e, Audience.RETRIEVAL, is_unresolved_fn=self._is_unresolved_fn, now=self._now_fn())
         ]
 
         # Episodic candidates: use what the caller passed, else assemble them by
@@ -217,7 +235,7 @@ class HybridRetriever:
         for cid in all_ids:
             candidate = entry_map.get(cid)
             if candidate is None or not is_eligible(
-                candidate, Audience.RETRIEVAL, is_unresolved_fn=self._is_unresolved_fn
+                candidate, Audience.RETRIEVAL, is_unresolved_fn=self._is_unresolved_fn, now=self._now_fn()
             ):
                 continue
             rrf = 0.0
@@ -226,7 +244,7 @@ class HybridRetriever:
             if cid in vec_rank_map:
                 rrf += 1.0 / (_RRF_K + vec_rank_map[cid])
             importance = self._forgetting.effective_importance(candidate)
-            final_score = rrf * importance
+            final_score = rrf * importance * self._ranking_multiplier(candidate)
 
             if final_score > 0:
                 if isinstance(candidate, _EpisodicProxy) and candidate._episode:
@@ -258,7 +276,8 @@ class HybridRetriever:
             else:
                 current = current_entries.get(item.id)
                 if (current is None or current.content != item.content
-                        or not is_eligible(current, Audience.RETRIEVAL, is_unresolved_fn=self._is_unresolved_fn)
+                        or not is_eligible(current, Audience.RETRIEVAL, is_unresolved_fn=self._is_unresolved_fn,
+                                           now=self._now_fn())
                         or (memory_scope and self._visibility_fn is not None
                             and not self._visibility_fn(current, memory_scope))):
                     continue
@@ -281,6 +300,43 @@ class HybridRetriever:
         key = getattr(item, "key", "")
         content = getattr(item, "content", "")
         return f"{key}: {content}" if key else content
+
+    def _recency_weight(self, entry: Any) -> float:
+        if isinstance(entry, Episode):
+            stamp = entry.created_at or ""
+        else:
+            stamp = (
+                getattr(entry, "updated_at", "")
+                or getattr(entry, "valid_from", "")
+                or getattr(entry, "created_at", "")
+            )
+        if not stamp:
+            return 1.0
+        try:
+            then = datetime.fromisoformat(str(stamp))
+            now = self._now_fn()
+            if then.tzinfo is not None and now.tzinfo is None:
+                now = now.replace(tzinfo=then.tzinfo)
+            elif then.tzinfo is None and now.tzinfo is not None:
+                then = then.replace(tzinfo=now.tzinfo)
+            age_days = max(0.0, (now - then).total_seconds() / 86400.0)
+        except (ValueError, TypeError, OverflowError):
+            return 1.0
+        return float(math.pow(0.5, age_days / self._recency_half_life_days))
+
+    def _ranking_multiplier(self, entry: Any) -> float:
+        if isinstance(entry, Episode):
+            return self._recency_weight(entry)
+        source = str(getattr(entry, "source", "legacy") or "legacy")
+        provenance = float(self._provenance_weights.get(source, 0.9))
+        try:
+            confidence = float(getattr(entry, "confidence", 1.0))
+        except (TypeError, ValueError):
+            confidence = 1.0
+        confidence = max(0.0, min(1.0, confidence))
+        tags = set(getattr(entry, "tags", []) or [])
+        conflict = 0.6 if (tags & {"suspected_conflict", "needs_user_confirmation"}) else 1.0
+        return provenance * confidence * conflict * self._recency_weight(entry)
 
     async def _rerank(
         self, query: str, scored: list[tuple[MemoryEntry | Episode, float]],

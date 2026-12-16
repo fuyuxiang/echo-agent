@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import hashlib
 import time
 from collections.abc import Awaitable, Callable
@@ -47,6 +48,20 @@ def _as_outcome(raw: WorkerToolOutcome | str) -> WorkerToolOutcome:
     return WorkerToolOutcome(text=text, success=not text.lstrip().startswith("Error:"))
 
 
+def charge_worker_usage(run_budget: Any, usage: dict[str, Any], model: str, provider: str, tracker: Any) -> None:
+    if run_budget is None or not usage:
+        return
+    from echo_agent.cost.pricing import estimate_cost, normalize_usage
+
+    tokens = normalize_usage(usage, provider)
+    pricing = getattr(tracker, "_overrides", None)
+    run_budget.record_llm_usage(
+        input_tokens=tokens.input + tokens.cache_read + tokens.cache_write,
+        output_tokens=tokens.output,
+        cost_usd=estimate_cost(tokens, model, pricing if isinstance(pricing, dict) else None),
+    )
+
+
 class WorkerExecutor:
     """Executes a single worker agent to completion with tool calls."""
 
@@ -79,6 +94,7 @@ class WorkerExecutor:
         timeout_seconds: float = 300.0,
         on_progress: ProgressCallback | None = None,
         channel: str = "",
+        run_budget: Any = None,
     ) -> WorkerResult:
         """Run a worker agent loop until completion or limits reached.
 
@@ -123,6 +139,7 @@ class WorkerExecutor:
                     on_progress=on_progress,
                     task_index=task_index,
                     channel=channel,
+                    run_budget=run_budget,
                 ),
                 timeout=timeout_seconds,
             )
@@ -217,6 +234,7 @@ class WorkerExecutor:
         on_progress: ProgressCallback | None = None,
         task_index: int = 0,
         channel: str = "",
+        run_budget: Any = None,
     ) -> dict[str, Any]:
         repeat_tracker: dict[str, int] = {}
         consecutive_failures = 0
@@ -242,23 +260,22 @@ class WorkerExecutor:
             if self._cost_tracker is not None:
                 self._cost_tracker.enforce()
 
-            response = await self._provider.chat_with_retry(
-                messages=messages,
-                tools=tool_defs if tool_defs else None,
-                model=model or None,
-                max_tokens=max_tokens,
-                temperature=temperature,
-            )
-
-            if self._cost_tracker is not None and response.usage:
-                providers = self._router.registered_providers() if self._router is not None else {}
-                provider_name = next(
-                    (name for name, provider in providers.items() if provider is self._provider), "default",
+            window = run_budget.model_window(messages, tool_defs) if run_budget is not None else nullcontext()
+            async with window as cap:
+                response = await self._provider.chat_with_retry(
+                    messages=messages, tools=tool_defs or None, model=model or None,
+                    max_tokens=min(max_tokens, cap) if cap is not None else max_tokens,
+                    temperature=temperature,
                 )
-                await self._cost_tracker.record(
-                    response.model or model or self._provider.get_default_model(),
-                    response.usage, provider_name, channel=channel,
-                )
+                if response.usage:
+                    providers = self._router.registered_providers() if self._router is not None else {}
+                    provider_name = next(
+                        (name for name, provider in providers.items() if provider is self._provider), "default",
+                    )
+                    actual_model = response.model or model or self._provider.get_default_model()
+                    if self._cost_tracker is not None:
+                        await self._cost_tracker.record(actual_model, response.usage, provider_name, channel=channel)
+                    charge_worker_usage(run_budget, response.usage, actual_model, provider_name, self._cost_tracker)
 
             if response.finish_reason in {"error", "length", "content_filter"}:
                 return {

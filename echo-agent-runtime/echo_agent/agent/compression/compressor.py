@@ -21,7 +21,8 @@ from echo_agent.agent.compression.boundary import BoundaryResolver
 from echo_agent.agent.compression.engine import ContextEngine
 from echo_agent.agent.compression.pruner import ToolOutputPruner
 from echo_agent.agent.compression.summarizer import LLMSummarizer
-from echo_agent.agent.compression.types import CompressionResult
+from echo_agent.agent.compression.preserve import build_preserve_list
+from echo_agent.agent.compression.types import CompactionBlock, CompressionResult
 from echo_agent.agent.compression.validator import MessageValidator
 from echo_agent.config.schema import CompressionConfig
 from echo_agent.models.provider import LLMProvider
@@ -160,10 +161,19 @@ class ConversationCompressor(ContextEngine):
                 tokens_after=tokens_before,
             )
 
+        preserve_list = build_preserve_list(working)
+        block = CompactionBlock(
+            summary=summary,
+            preserved=preserve_list.to_dicts(),
+            source_message_count=len(boundary.middle_messages),
+            source_head_end=boundary.head_end,
+            source_tail_start=boundary.tail_start,
+        )
         assembled = self._assembler.assemble(
             head=boundary.head_messages,
             tail=boundary.tail_messages,
             summary=summary,
+            block=block,
         )
 
         validated = self._validator.validate(assembled)
@@ -208,4 +218,6 @@ class ConversationCompressor(ContextEngine):
             was_compressed=True,
             tokens_before=tokens_before,
             tokens_after=tokens_after,
+            block=block,
+            preserved_items=preserve_list.to_dicts(),
         )

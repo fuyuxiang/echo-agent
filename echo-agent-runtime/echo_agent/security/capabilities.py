@@ -52,6 +52,7 @@ TOOL_CAPABILITIES: dict[str, frozenset[str]] = {
     # process.exec: what it runs is Python source, same as execute_code.
     "skill_run": frozenset({"process.exec", "code.exec", "skill.read"}),
     "skill_view": frozenset({"skill.read"}),
+    "load_skill": frozenset({"skill.read"}),
     "skills_list": frozenset({"skill.read"}),
     "task": frozenset({"task.write"}),
     "text_to_speech": frozenset({"media.generate", "network.outbound"}),

@@ -238,6 +238,18 @@ def _should_publish_reply(event: InboundEvent, final_text: str) -> bool:
     return should_deliver(final_text)
 
 
+def _harness_enabled_for(config: Any, storage: Any) -> bool:
+    """Enable the durable harness only for real Config + SQLite storage."""
+    harness_cfg = getattr(config, "harness", None)
+    if getattr(harness_cfg, "enabled", False) is not True:
+        return False
+    if storage is None:
+        return False
+    from echo_agent.storage.sqlite import SQLiteBackend
+
+    return isinstance(storage, SQLiteBackend)
+
+
 class AgentLoop:
     """Core processing engine that ties all subsystems together."""
 
@@ -254,6 +266,7 @@ class AgentLoop:
         storage: Any = None,
         task_manager: Any = None,
         workflow_engine: Any = None,
+        harness: Any = None,
     ):
         self.bus = bus
         from echo_agent.agent.cognitive_emitter import CognitiveEmitter
@@ -335,6 +348,73 @@ class AgentLoop:
                 enabled=config.spill.enabled,
             ),
         )
+        pipeline_cfg = getattr(config, "harness", None)
+        if (getattr(pipeline_cfg, "enabled", True) is not False
+                and getattr(pipeline_cfg, "tool_pipeline_enabled", False) is True):
+            try:
+                from echo_agent.harness.adversarial_review import AdversarialReviewer
+                from echo_agent.harness.audit import TamperEvidentAuditLog
+                from echo_agent.harness.capability_policy import CapabilityPolicy
+                from echo_agent.harness.tool_pipeline import ToolExecutionPipeline
+
+                path_enforce = getattr(pipeline_cfg, "capability_path_enforcement", False) is True
+                network_domains = list(getattr(pipeline_cfg, "network_domain_allowlist", []) or [])
+                policy = CapabilityPolicy(
+                    workspace_root=workspace if path_enforce else None,
+                    network_domains=network_domains or None,
+                    command_allowlist=list(getattr(pipeline_cfg, "command_allowlist", []) or []),
+                    command_asklist=list(getattr(pipeline_cfg, "command_asklist", []) or []),
+                    command_denylist=list(getattr(pipeline_cfg, "command_denylist", []) or []),
+                    default_command_policy=str(getattr(pipeline_cfg, "default_command_policy", "allow") or "allow"),
+                )
+                reviewer = AdversarialReviewer(
+                    enabled=getattr(pipeline_cfg, "adversarial_review_enabled", False) is True,
+                )
+                audit = None
+                if getattr(pipeline_cfg, "audit_chain_enabled", False) is True:
+                    logs_dir = getattr(config.storage, "logs_dir", "logs")
+                    audit = TamperEvidentAuditLog(
+                        workspace / str(logs_dir) / "audit_chain.jsonl",
+                        hmac_key=str(getattr(pipeline_cfg, "audit_chain_hmac_key", "") or ""),
+                    )
+                self.tools.set_pipeline(ToolExecutionPipeline(
+                    capability_policy=policy,
+                    reviewer=reviewer,
+                    audit=audit,
+                    sanitize_output_enabled=getattr(pipeline_cfg, "output_sanitization_enabled", True) is True,
+                    audit_enabled=audit is not None,
+                ))
+            except Exception as e:
+                logger.warning("Tool execution pipeline initialization failed; continuing without it: {}", e)
+        self._harness: Any = None
+        self._lane_scheduler: Any = None
+        # True when this loop constructed the harness itself (direct/embedded
+        # use and tests). When app.bootstrap passes one in, AppRuntime owns its
+        # start/stop lifecycle so there is exactly one recovery and one close.
+        self._owns_harness = False
+        if harness is not None:
+            self._harness = harness
+        elif _harness_enabled_for(config, storage):
+            try:
+                from echo_agent.harness import HarnessRuntime
+
+                self._harness = HarnessRuntime(storage=storage, config=config)
+                self._owns_harness = True
+            except Exception as e:
+                logger.warning("Harness runtime initialization failed; continuing without it: {}", e)
+                self._harness = None
+        if self._harness is not None:
+            try:
+                self.tools.set_harness(self._harness)
+                if router is not None and hasattr(router, "set_circuit_registry"):
+                    router.set_circuit_registry(self._harness.breakers)
+                lanes_cfg = getattr(getattr(config, "harness", None), "lanes", None)
+                if getattr(lanes_cfg, "enabled", False) is True:
+                    self._lane_scheduler = self._harness.lanes
+            except Exception as e:
+                logger.warning("Harness runtime wiring failed; continuing without it: {}", e)
+                self._harness = None
+                self._lane_scheduler = None
         from echo_agent.gateway.media import MediaCache
 
         media_cache = MediaCache(
@@ -403,6 +483,7 @@ class AgentLoop:
             auto_deny=config.permissions.approval.auto_deny,
             default_policy=config.permissions.approval.default_policy,
             store_path=workspace / "data" / "approvals.json",
+            durable_store=self._harness.approvals if self._harness is not None else None,
         )
         from echo_agent.agent.clarify_manager import ClarifyManager
 
@@ -431,6 +512,7 @@ class AgentLoop:
             router=router,
             cognitive_emitter=self.cognitive_emitter,
             turn_run_store=self._turn_runs,
+            harness_runtime=self._harness,
             allowlist=ApprovalAllowlist(
                 store_path=self.workspace / "data" / "approval_allowlist.json",
             ),
@@ -498,6 +580,14 @@ class AgentLoop:
             self._telemetry.setup()
             if self._telemetry.available:
                 self.tracer.set_otel_tracer(self._telemetry.get_tracer())
+        from echo_agent.observability.genai_telemetry import GenAITelemetry
+
+        self._genai_telemetry = GenAITelemetry(
+            tracer=self._telemetry.get_tracer() if self._telemetry and self._telemetry.available else None,
+            meter=self._telemetry.get_meter() if self._telemetry and self._telemetry.available else None,
+        )
+        if self._harness is not None:
+            self._harness.breakers.telemetry = self._genai_telemetry
         self.mcp_manager: Any = None
         self.knowledge: Any = None
         self.evolution: Any = None
@@ -538,6 +628,7 @@ class AgentLoop:
         self._tool_iters_since_skill_check = 0
         self._tool_iters_since_memory_check = 0
         self._snapshot_enabled = config.memory.snapshot_enabled
+        self._last_context_budgets: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._memory_snapshots: OrderedDict[str, str] = OrderedDict()
         self._memory_snapshot_ids: "OrderedDict[str, frozenset[str]]" = OrderedDict()
         self._memory_snapshot_meta: dict[str, tuple[str, int]] = {}
@@ -548,6 +639,8 @@ class AgentLoop:
         from echo_agent.agent.background import BackgroundScheduler
 
         self._bg_scheduler = BackgroundScheduler(config.execution.max_background_tasks)
+        if self._lane_scheduler is not None:
+            self._bg_scheduler.set_lane_scheduler(self._lane_scheduler, lane="maintenance")
         self._state_lock = asyncio.Lock()
         self._plugin_manager: Any = None
         # Kept so a finished CRON turn can write its real outcome back to the job
@@ -605,6 +698,8 @@ class AgentLoop:
             cache_ttl=config.memory.cache_ttl_seconds,
             cache_jaccard_min=config.memory.cache_jaccard_min,
             cognitive_emitter=self.cognitive_emitter,
+            pre_compaction_flush=self._flush_memory_before_compaction,
+            genai_telemetry=getattr(self, "_genai_telemetry", None),
         )
         self._cost_tracker = CostTracker(
             storage=storage,
@@ -640,6 +735,8 @@ class AgentLoop:
             interrupt_manager=self.interrupt,
             turn_run_store=self._turn_runs,
             workspace=workspace,
+            harness_runtime=self._harness,
+            genai_telemetry=getattr(self, "_genai_telemetry", None),
         )
         self._prefetcher = (
             self._build_retrieval_prefetcher(config) if self._hybrid_retriever else None
@@ -788,6 +885,7 @@ class AgentLoop:
             default_model=self._default_model,
             progress_enabled=self.config.channels.send_progress,
             cost_tracker=self._cost_tracker,
+            lane_scheduler=self._lane_scheduler,
         )
         self.tools.register(delegate_tool)
 
@@ -806,6 +904,7 @@ class AgentLoop:
             default_model=self._default_model,
             max_iterations=self.config.multi_agent.max_iterations,
             cost_tracker=self._cost_tracker,
+            lane_scheduler=self._lane_scheduler,
         )
         self.tools.register(spawn_tool)
         logger.info("Delegation enabled with {} worker templates", len(worker_registry.list()))
@@ -963,6 +1062,7 @@ class AgentLoop:
             for cache in (
                 self._working_memories,
                 self._memory_snapshots,
+                getattr(self, "_last_context_budgets", {}),
                 self._memory_snapshot_ids,
                 self._retrieval_cache,
             ):
@@ -1324,6 +1424,21 @@ class AgentLoop:
                 # The ledger is observability/reconnect state.  A storage failure
                 # here must be visible but must not make the whole agent unavailable.
                 logger.warning("Turn-run startup reconciliation failed: {}", e)
+        harness = getattr(self, "_harness", None)
+        if harness is not None:
+            try:
+                # Idempotent: AppRuntime already starts the harness in the
+                # full runtime; direct bootstrap/AgentLoop users start here.
+                start = getattr(harness, "start", None)
+                if callable(start):
+                    await start()
+                else:
+                    await harness.ensure_schema()
+                    await harness.resume_interrupted()
+            except Exception as e:
+                logger.warning("Harness startup recovery failed: {}", e)
+            if isinstance(getattr(self, "approval", None), ApprovalManager):
+                await self.approval.sync_pending()
         await self._resolve_embed_and_index(self._storage)
         if self._embed_fn is not None:
             # Off the critical path: warm the model in the background so startup
@@ -1412,10 +1527,26 @@ class AgentLoop:
                 logger.warning("Evolution engine failed to start: {}", e)
         logger.info("Agent loop started")
 
+    async def _flush_memory_before_compaction(self) -> None:
+        """Pre-Compaction Memory Flush: drain pending memory work before compaction."""
+        memory = getattr(self, "memory", None)
+        flush = getattr(memory, "flush_pending_embeds", None)
+        if callable(flush):
+            try:
+                await flush()
+            except Exception as e:
+                logger.debug("Pre-compaction embed flush failed: {}", e)
+        service = getattr(self, "_memory_service", None)
+        service_flush = getattr(service, "flush_for_compaction", None)
+        if callable(service_flush):
+            await service_flush()
+
     async def stop(self, *, close_shared_browser_sessions: bool = True) -> None:
         self._running = False
         self.bus.unsubscribe_inbound(self._on_inbound)
         self.bus.unsubscribe_inbound_rejected(self._on_inbound_rejected)
+        if isinstance(getattr(self, "approval", None), ApprovalManager):
+            await self.approval.sync_pending()
         if self.evolution is not None:
             try:
                 await self.evolution.stop()
@@ -1480,6 +1611,12 @@ class AgentLoop:
         # the scheduler; ``aclose`` cancels discardable tasks and flushes durable
         # ones. This is the single shutdown path for background work.
         await self._bg_scheduler.aclose(timeout=10.0)
+        harness = getattr(self, "_harness", None)
+        if harness is not None and getattr(self, "_owns_harness", True):
+            try:
+                await harness.close()
+            except Exception as e:
+                logger.debug("Harness close raised (ignored): {}", e)
         # 调度器 aclose 后再排空 store 的在途镜像任务:DURABLE 任务可能刚产生镜像写,
         # 顺序不能反。消除关闭时 aiosqlite 向已关闭事件循环回调的资源警告。
         if getattr(self, "memory", None) is not None:
@@ -1672,6 +1809,10 @@ class AgentLoop:
             workspace=self.workspace,
             security_policy=self.config.tools.mcp_security_policy,
             extension=getattr(self, "_runtime_extension", None),
+            breaker_registry=(
+                getattr(self, "_harness", None).breakers
+                if getattr(self, "_harness", None) is not None else None
+            ),
         )
         await self.mcp_manager.start_all(mcp_servers)
         await self.mcp_manager.discover_tools(self.tools)
@@ -2096,6 +2237,8 @@ class AgentLoop:
         command_response = await extension.handle_event(event) if extension is not None else None
         if command_response is None:
             command_response = await self._handle_approval_command(event)
+        if command_response is None and self._is_context_command(event.text):
+            return _ProcessResult(response_text=await self._handle_context_command(event, session))
         if command_response is not None:
             session.add_message("user", event.text)
             session.add_message("assistant", command_response)
@@ -2137,6 +2280,24 @@ class AgentLoop:
                 session.add_message("assistant", bound)
                 await self.sessions.save(session)
                 return _ProcessResult(response_text=bound)
+        run_handle: Any = None
+        run_started = time.monotonic()
+        run_status = "failed"
+        harness = getattr(self, "_harness", None)
+        if harness is not None:
+            try:
+                run_handle = await harness.start_run(
+                    session_key=event.session_key,
+                    trace_id=trace_id,
+                    model=self._default_model,
+                    max_iterations=self._max_iterations,
+                )
+            except Exception as e:
+                logger.warning("Harness start_run failed for event {}: {}", event.event_id, e)
+                return _ProcessResult(
+                    response_text="无法建立本轮执行记录，任务未开始。请稍后重试。",
+                    task_incomplete=True, termination_reason="storage_unavailable",
+                )
         recorder = self.evolution.recorder if self.evolution is not None else None
         if recorder is not None and not _is_ephemeral_session(event.session_key, event.channel):
             try:
@@ -2162,14 +2323,13 @@ class AgentLoop:
             paragraph_mode=_paragraph_mode,
             intro_text=intro_text,
         )
-        if publish_response:
-            await stream_publisher.start()
-
         ctx = None
         inference_result = None
         result = None
-        process_error: Exception | None = None
+        process_error: BaseException | None = None
         try:
+            if publish_response:
+                await stream_publisher.start()
             # Stage 1: Context building
             ctx = await self._context_stage.build(
                 event,
@@ -2179,8 +2339,33 @@ class AgentLoop:
                 stream_publisher=stream_publisher,
                 intro_text=intro_text,
             )
+            if ctx.context_budget:
+                await self._lru_put(self._last_context_budgets, ctx.context_key, ctx.context_budget)
             if activity is not None:
                 ctx.activity = activity
+            if run_handle is not None:
+                ctx.run_id = run_handle.run_id
+                ctx.run_budget = run_handle.budget
+                try:
+                    await harness.record_context(
+                        run_handle.run_id,
+                        model=self._default_model,
+                        system_prompt=ctx.system_prompt,
+                        tool_defs=ctx.tool_defs,
+                        message_count=len(ctx.messages),
+                        message_chars=sum(len(str(msg.get("content", ""))) for msg in ctx.messages),
+                        retrieval_chars=len(ctx.retrieval or ""),
+                    )
+                    if ctx.compaction_applied:
+                        info = ctx.compaction_info or {}
+                        await harness.record_compaction(
+                            run_handle.run_id,
+                            tokens_before=int(info.get("tokens_before", 0) or 0),
+                            tokens_after=int(info.get("tokens_after", 0) or 0),
+                            summary=str(info.get("summary", "") or ""),
+                        )
+                except Exception as e:
+                    logger.debug("Harness context journal failed: {}", e)
             # Stage 2: Inference (LLM + tool execution loop)
             inference_result = await self._inference_stage.run(ctx)
             if extension is not None and inference_result.termination_reason != "awaiting_clarification":
@@ -2190,10 +2375,47 @@ class AgentLoop:
 
             # Stage 3: Response finalization
             result = await self._response_stage.finalize(ctx, inference_result)
+            from echo_agent.harness.state import finished_status
+
+            run_status = finished_status({"termination_reason": result.termination_reason,
+                                          "metadata": {"task_incomplete": result.task_incomplete}})
+            if run_handle is not None:
+                try:
+                    await harness.finish_run(
+                        run_handle.run_id,
+                        response_text=result.response_text,
+                        termination_reason=result.termination_reason,
+                        metadata={"task_incomplete": result.task_incomplete},
+                    )
+                except Exception as e:
+                    logger.debug("Harness finish_run journal failed: {}", e)
+        except asyncio.CancelledError as exc:
+            process_error = exc
+            run_status = "cancelled"
+            if run_handle is not None:
+                try:
+                    await harness.finish_run(run_handle.run_id, termination_reason="cancelled")
+                except Exception as journal_err:
+                    logger.warning("Failed to record cancellation: {}", journal_err)
+            raise
         except Exception as e:
             process_error = e
+            if run_handle is not None:
+                try:
+                    await harness.fail_run(run_handle.run_id, f"{type(e).__name__}: {e}")
+                except Exception as journal_err:
+                    logger.debug("Harness fail_run journal failed: {}", journal_err)
             raise
         finally:
+            if run_handle is not None and getattr(self, "_genai_telemetry", None) is not None:
+                try:
+                    self._genai_telemetry.record_run(
+                        run_id=run_handle.run_id, session_key=event.session_key, status=run_status,
+                        duration_ms=(time.monotonic() - run_started) * 1000,
+                        tool_calls=getattr(inference_result, "total_tool_calls", 0),
+                    )
+                except Exception as exc:
+                    logger.debug("Run telemetry unavailable: {}", exc)
             if recorder is not None:
                 try:
                     if process_error is not None:
@@ -2256,6 +2478,8 @@ class AgentLoop:
         if command == "/approve":
             level = parts[2] if len(parts) >= 3 else ""
             ok = self.approval.approve(request_id, level=level, decided_by=event.sender_id)
+            if isinstance(self.approval, ApprovalManager):
+                await self.approval.sync_decision(request_id)
             # `ok` is True on the happy path: get()/approve() both read _pending and
             # no await separates the check above from this act, so today nothing can
             # decide the request in between. The `else` is a check-then-act (TOCTOU)
@@ -2268,8 +2492,40 @@ class AgentLoop:
 
         reason = parts[2] if len(parts) >= 3 else ""
         ok = self.approval.deny(request_id, reason=reason, decided_by=event.sender_id)
+        if isinstance(self.approval, ApprovalManager):
+            await self.approval.sync_decision(request_id)
         # Same check-then-act guard as /approve above.
         return f"Approval request {request_id} denied." if ok else self._describe_inactive_approval(request_id)
+
+    def _is_context_command(self, text: str) -> bool:
+        stripped = (text or "").strip()
+        if not stripped:
+            return False
+        parts = stripped.split(maxsplit=1)
+        return parts[0].lower() == "/context" and (
+            len(parts) == 1 or parts[1].strip().lower() == "inspect"
+        )
+
+    async def _handle_context_command(self, event: InboundEvent, session: Any) -> str:
+        from echo_agent.harness.context_inspect import (
+            build_context_inspection,
+            render_context_inspection,
+        )
+        from echo_agent.session.context_epoch import conversation_context_key
+
+        parts = (event.text or "").strip().split(maxsplit=1)
+        sub = parts[1].strip().lower() if len(parts) > 1 else "inspect"
+        if sub != "inspect":
+            return "Usage: /context inspect"
+        context_key = conversation_context_key(event.session_key, session)
+        budgets = getattr(self, "_last_context_budgets", {}) or {}
+        info = build_context_inspection(
+            session,
+            memory_store=getattr(self, "memory", None) if getattr(self.config.memory, "enabled", True) else None,
+            skill_store=getattr(self, "skill_store", None),
+            budget_snapshot=budgets.get(context_key),
+        )
+        return render_context_inspection(info)
 
     def _describe_inactive_approval(self, request_id: str) -> str:
         """Explain why a non-pending request can't be acted on, based on its history.
@@ -2626,13 +2882,19 @@ class AgentLoop:
             return (ch.stream_local_flush_chars, ch.stream_local_flush_interval_ms, False)
         return (ch.stream_flush_chars, ch.stream_flush_interval_ms, ch.stream_paragraph_mode)
 
-    async def process_direct(self, content: str, session_key: str = "cli:direct", channel: str = "cli") -> str:
+    async def process_direct(
+        self, content: str, session_key: str = "cli:direct", channel: str = "cli",
+        *, allowed_tools: frozenset[str] | None = None,
+    ) -> str:
         """Process a message directly (for CLI or testing)."""
-        result = await self.process_direct_result(content, session_key=session_key, channel=channel)
+        result = await self.process_direct_result(
+            content, session_key=session_key, channel=channel, allowed_tools=allowed_tools,
+        )
         return result.response_text or ""
 
     async def process_direct_result(
         self, content: str, session_key: str = "cli:direct", channel: str = "cli",
+        *, allowed_tools: frozenset[str] | None = None,
     ) -> _ProcessResult:
         """Direct execution retaining the business outcome for protocol adapters."""
         event = InboundEvent.text_message(
@@ -2641,6 +2903,7 @@ class AgentLoop:
             chat_id="direct",
             text=content,
             session_key_override=session_key,
+            allowed_tools=frozenset(allowed_tools or frozenset()),
         )
         # Hold the same per-session lock the inbound dispatcher uses so two
         # concurrent CLI calls on the same session_key serialize their writes

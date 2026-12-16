@@ -22,15 +22,27 @@ class MemoryType(str, Enum):
     ENVIRONMENT = "environment"
 
 
-# Provenance vocabulary — the writing PATH decides the label, the model never
-# free-chooses (except the memory tool's constrained enum). Current words:
-#   user_stated    — the user explicitly asked to remember / stated the fact
-#   consolidated   — distilled by sleep-time consolidation (promote_from_episodic)
-#   model_inferred — the model inferred it from conversation (tool default,
-#                    background reviewer)
-#   legacy         — pre-provenance entries (unknown origin)
-# String field, not an enum: future write paths add a word for free.
+class ProvenanceLabel(str, Enum):
+    """Four-class provenance vocabulary (Phase 2).
+
+    The writing PATH decides the label, the model never free-chooses (except
+    the memory tool's constrained enum). Stored on ``MemoryEntry.source`` as a
+    plain string so older records/consumers keep working.
+    """
+
+    USER_STATED = "user_stated"
+    CONSOLIDATED = "consolidated"
+    MODEL_INFERRED = "model_inferred"
+    LEGACY = "legacy"
+
+
+PROVENANCE_LABELS: tuple[str, ...] = tuple(label.value for label in ProvenanceLabel)
 _SOURCE_PRIORITY = {"user_stated": 3, "consolidated": 2, "model_inferred": 1}
+
+
+def normalize_provenance(source: str | None) -> str:
+    value = str(source or "").strip()
+    return value or ProvenanceLabel.LEGACY.value
 
 
 def source_priority(source: str) -> int:
@@ -63,12 +75,43 @@ class MemoryEntry:
     version: int = 1
     superseded_by: str = ""
     source: str = "legacy"
+    # Phase 2 temporal / causal provenance metadata. Legacy entries deserialize
+    # with defaults; valid_until="" means no expiry.
+    valid_from: str = ""
+    valid_until: str = ""
+    supersedes_id: str = ""
+    confidence: float = 1.0
+    source_run_id: str = ""
+    causal_from: str = ""
     # Snapshot layering: pinned entries ALWAYS enter the always-on core snapshot
     # regardless of importance rank (e.g. an allergy, a hard constraint the model
     # must never forget even when the query doesn't mention it). Non-pinned facts
     # only enter the core if they rank in the top-K; the long tail surfaces via
     # query-driven recall instead of being injected on every turn.
     pinned: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.valid_from:
+            self.valid_from = self.created_at or ""
+        self.source = normalize_provenance(self.source)
+        try:
+            self.confidence = max(0.0, min(1.0, float(self.confidence)))
+        except (TypeError, ValueError):
+            self.confidence = 1.0
+
+    def is_temporally_valid(self, now: datetime | None = None) -> bool:
+        """Compare inclusive bounds in a common time base (naive dates are local)."""
+        current = (now or datetime.now()).timestamp()
+        for raw, start in ((self.valid_from, True), (self.valid_until, False)):
+            if not raw:
+                continue
+            try:
+                bound = datetime.fromisoformat(raw).timestamp()
+            except (ValueError, TypeError, OSError, OverflowError):
+                continue  # Keep legacy entries with unparseable metadata readable.
+            if (start and current < bound) or (not start and current > bound):
+                return False
+        return True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -89,6 +132,12 @@ class MemoryEntry:
             "version": self.version,
             "superseded_by": self.superseded_by,
             "source": self.source,
+            "valid_from": self.valid_from,
+            "valid_until": self.valid_until,
+            "supersedes_id": self.supersedes_id,
+            "confidence": self.confidence,
+            "source_run_id": self.source_run_id,
+            "causal_from": self.causal_from,
             "pinned": self.pinned,
         }
 
@@ -112,6 +161,12 @@ class MemoryEntry:
             version=data.get("version", 1),
             superseded_by=data.get("superseded_by", ""),
             source=data.get("source", "legacy"),
+            valid_from=data.get("valid_from", ""),
+            valid_until=data.get("valid_until", ""),
+            supersedes_id=data.get("supersedes_id", ""),
+            confidence=data.get("confidence", 1.0),
+            source_run_id=data.get("source_run_id", ""),
+            causal_from=data.get("causal_from", ""),
             pinned=bool(data.get("pinned", False)),
         )
 

@@ -171,7 +171,9 @@ class ShellTool(Tool):
                 success=return_code == 0,
                 output=combined,
                 error=err_output if return_code != 0 else "",
-                metadata={"return_code": return_code, "executor": executor_name},
+                metadata={"return_code": return_code, "executor": executor_name,
+                          "sandbox_tier": "local_os" if getattr(self._executor, "os_isolation", False) is True
+                          else executor_name},
             )
         except asyncio.CancelledError:
             # communicate_owned converges process-tree cleanup before exposing

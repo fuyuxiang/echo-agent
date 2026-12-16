@@ -207,6 +207,105 @@ class SkillViewTool(Tool):
         return ToolResult(success=True, output=output)
 
 
+class LoadSkillTool(Tool):
+    """Tier-1 progressive disclosure: load one skill's full instructions."""
+
+    name = "load_skill"
+    risk_level = "read_only"
+    timeout_seconds = 60
+    description = (
+        "Load the full instructions (SKILL.md) for one skill from the Skill Index. "
+        "Use this when a skill listed in the system-prompt index matches the current task. "
+        "Optionally pass file_path to load a linked support file (e.g. 'references/api.md')."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "Skill name from the Skill Index"},
+            "files_offset": {"type": "integer", "minimum": 0,
+                             "description": "Start of the next linked file page (see next_files_offset)."},
+            "file_path": {
+                "type": "string",
+                "description": "Optional linked file path inside the skill directory",
+            },
+        },
+        "required": ["name"],
+    }
+
+    def __init__(self, store: SkillStore, *, max_tokens: int = 6000):
+        self._store = store
+        self._max_tokens = max(1, int(max_tokens))
+
+    def execution_mode(self, params: dict[str, Any]) -> str:
+        return "read_only"
+
+    async def execute(self, params: dict[str, Any], ctx: ToolExecutionContext | None = None) -> ToolResult:
+        name = str(params.get("name", "") or "").strip()
+        if not name:
+            return ToolResult(success=False, error="name is required")
+        file_path = str(params.get("file_path", "") or "").strip()
+        if file_path:
+            content = self._store.read_file(name, file_path)
+            if content is None:
+                return ToolResult(
+                    success=False,
+                    error=(
+                        f"skill '{name}' is disabled" if self._store.is_disabled(name)
+                        else f"File '{file_path}' not found in skill '{name}'"
+                    ),
+                )
+            label = f"skill://{name}/{file_path}"
+        else:
+            content = self._store.read_skill(name)
+            if content is None:
+                return ToolResult(
+                    success=False,
+                    error=(
+                        f"skill '{name}' is disabled; enable it to load its contents"
+                        if self._store.is_disabled(name)
+                        else f"Skill '{name}' not found"
+                    ),
+                )
+            label = f"skill://{name}/SKILL.md"
+
+        from echo_agent.harness.context_budget import LayeredTokenBudget, estimate_text_tokens
+
+        files: list[str] = []
+        offset = params.get("files_offset", 0)
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            return ToolResult(success=False, error="files_offset must be a non-negative integer")
+        if not file_path:
+            try:
+                files = list(self._store.list_files(name))
+            except Exception:
+                logger.debug("Unable to list support files for {}", name)
+        listing = ""
+        shown = 0
+        if offset < len(files):
+            listing_cap = max(self._max_tokens // 2, self._max_tokens - estimate_text_tokens(content))
+            for path in files[offset:]:
+                line = f"\n  - {path}"
+                candidate = (listing or "\n\nLinked files:") + line
+                next_offset = offset + shown + 1
+                hint = f"\n... files_offset={next_offset}" if next_offset < len(files) else ""
+                if estimate_text_tokens(candidate + hint) > listing_cap:
+                    break
+                listing = candidate
+                shown += 1
+            if shown and offset + shown < len(files):
+                listing += f"\n... files_offset={offset + shown}"
+        cap = max(1, self._max_tokens - estimate_text_tokens(listing))
+        budget = LayeredTokenBudget(total_tokens=cap, caps={"skill_load": cap})
+        body = budget.fit_text("skill_load", content)
+        more = offset + shown < len(files)
+        metadata = {"skill": name, "source": label, "truncated": body != content or more,
+                    "files_total": len(files), "files_shown": shown,
+                    "files_remaining": max(0, len(files) - offset - shown)}
+        if more and shown:
+            metadata["next_files_offset"] = offset + shown
+        return ToolResult(success=True, output=body + listing, metadata=metadata)
+
+
 class SkillManageTool(Tool):
     name = "skill_manage"
     risk_level = "dangerous"

@@ -47,6 +47,7 @@ class BootstrapResult:
     health: Any = None
     instance_lock: Any = None
     task_dispatcher: Any = None
+    harness: Any = None
     providers: list[Any] = field(default_factory=list)
 
 
@@ -218,6 +219,23 @@ async def bootstrap(
         task_manager = TaskManager(storage)
         workflow_engine = WorkflowEngine(storage, task_manager)
 
+        # Durable harness is constructed here (composition root) and its
+        # lifecycle is owned by AppRuntime: started before the agent, closed
+        # after it. AgentLoop still builds its own fallback when embedded
+        # directly (CLI/tests) without a harness argument.
+        harness: Any = None
+        from echo_agent.agent.loop import _harness_enabled_for
+
+        if _harness_enabled_for(config, storage):
+            try:
+                from echo_agent.harness import HarnessRuntime
+
+                harness = HarnessRuntime(storage=storage, config=config)
+                stack.push_async_callback(_rollback, "harness", harness.close)
+            except Exception as e:
+                harness = None
+                logger.warning("Harness runtime initialization failed; continuing without it: {}", e)
+
         agent = AgentLoop(
             bus=bus,
             config=config,
@@ -228,9 +246,13 @@ async def bootstrap(
             storage=storage,
             task_manager=task_manager,
             workflow_engine=workflow_engine,
+            harness=harness,
         )
 
         stack.push_async_callback(_rollback, "agent", agent.stop)
+        lane_scheduler = getattr(agent, "_lane_scheduler", None)
+        if lane_scheduler is not None and hasattr(bus, "set_lane_scheduler"):
+            bus.set_lane_scheduler(lane_scheduler)
         # Bridges queued board tasks to the agent for execution (the task subsystem
         # has no executor of its own — the agent is the executor). Polls QUEUED tasks
         # and dispatches each as an inbound event on its own isolated session.
@@ -399,6 +421,7 @@ async def bootstrap(
             health=health,
             instance_lock=instance_lock,
             task_dispatcher=task_dispatcher,
+            harness=harness,
             providers=providers,
         )
         # Success: hand ownership to AppRuntime. pop_all() detaches the
@@ -495,6 +518,12 @@ class AppRuntime:
     async def _start_components(self) -> bool:
         ctx = self._ctx
         await ctx.bus.start()
+        harness = getattr(ctx, "harness", None)
+        if harness is not None:
+            try:
+                await harness.start()
+            except Exception as e:
+                logger.warning("Harness startup recovery failed: {}", e)
         await ctx.agent.start()
         await ctx.channels.start_all()
 
@@ -605,6 +634,9 @@ class AppRuntime:
             self._gateway = None
         await self._stop_step("channels", ctx.channels.stop_all())
         await self._stop_step("agent", ctx.agent.stop())
+        harness = getattr(ctx, "harness", None)
+        if harness is not None:
+            await self._stop_step("harness", harness.close())
         closed: set[int] = set()
         for provider in getattr(ctx, "providers", []):
             if id(provider) not in closed:

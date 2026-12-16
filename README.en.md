@@ -83,9 +83,17 @@ Runtime supports 14 channels, including WeChat, Feishu, DingTalk, Slack, the ter
 
 [Messaging channels](docs/integrations/channels/index.en.md) · [Gateway API](docs/reference/gateway-api.en.md)
 
-Desktop and Runtime both support MCP. Runtime includes 35 built-in skills and supports plugins. Its current A2A integration handles inbound text tasks delegated by other agents. There is currently no outbound A2A delegation entry point in the agent runtime.
+Desktop and Runtime both support MCP. Runtime includes 35 built-in skills and supports plugins. A2A supports inbound tasks, signed Agent Cards, and tenant tool sandboxing. Python callers can use outbound delegation via `A2AClient.delegate_task`. The CLI and model-facing tools do not expose this operation.
 
 [Runtime extensions](docs/runtime-extensions.en.md) · [A2A integration](docs/integrations/a2a.en.md)
+
+### Durable execution and security harness
+
+The Runtime enables Harness by default to track execution events, tool receipts, and approvals. It checks whether long conversations need compaction before trimming whole turns. Step, time, usage, and spending limits are configurable. OS isolation and adversarial review are opt-in. See [architecture and configuration](docs/concepts/architecture.en.md).
+
+Run `echo-agent doctor` for offline workspace checks and `echo-agent eval --offline` for compaction, memory conflict, poisoning, and crash recovery benchmarks. The Runtime supports GenAI OTel metrics and spans. Python callers can export redacted records with `RawTraceExporter`.
+
+[Security model](docs/concepts/security-model.en.md) · [Architecture](docs/concepts/architecture.en.md)
 
 ## Documentation
 

@@ -21,6 +21,7 @@ from loguru import logger
 
 from echo_agent.agent.proc_lifecycle import (
     communicate_owned,
+    spawn_exec,
     spawn_shell,
 )
 from echo_agent.security.exec_env import build_exec_env
@@ -103,10 +104,22 @@ class BaseExecutor(ABC):
         return merged
 
 
+async def _spawn_local(command: str, *, isolated: bool, root: str, network_policy: str, **kwargs):
+    if not isolated:
+        return await spawn_shell(command, **kwargs)
+    from echo_agent.harness.sandbox import LocalOSIsolationBackend, SandboxPolicy
+
+    wrapped = LocalOSIsolationBackend().wrap(
+        command, SandboxPolicy(workspace=root, network_allowed=network_policy == "allow"),
+    )
+    return await spawn_exec(*wrapped.argv(), **kwargs)
+
+
 class LocalExecutor(BaseExecutor):
     """Execute commands directly on the host."""
 
     name = "local"
+    os_isolation = False
 
     def __init__(self, workspace: str, network_policy: str = "allow"):
         self._workspace = workspace
@@ -127,8 +140,8 @@ class LocalExecutor(BaseExecutor):
         start = datetime.now()
 
         try:
-            proc = await spawn_shell(
-                request.command,
+            proc = await _spawn_local(
+                request.command, isolated=self.os_isolation, root=self._workspace, network_policy=self._network_policy,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 stdin=asyncio.subprocess.PIPE if request.stdin else None,
@@ -161,6 +174,7 @@ class SandboxExecutor(BaseExecutor):
     """Execute commands in an isolated temp directory with restricted filesystem access."""
 
     name = "sandbox"
+    os_isolation = False
 
     def __init__(
         self,
@@ -222,8 +236,8 @@ class SandboxExecutor(BaseExecutor):
 
         start = datetime.now()
         try:
-            proc = await spawn_shell(
-                request.command,
+            proc = await _spawn_local(
+                request.command, isolated=self.os_isolation, root=str(self._workdir), network_policy=self._network_policy,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 stdin=asyncio.subprocess.PIPE if request.stdin else None,

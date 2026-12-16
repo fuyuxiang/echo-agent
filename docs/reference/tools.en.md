@@ -43,6 +43,7 @@ The table below shows which `tools.profile` tiers expose each tool. `full` permi
 | `search_files` | `search.py` | ✅ | ✅ | ✅ | `fs.read` |
 | `session_search` | `session_search.py` | ✅ | ✅ | ✅ | `session.read` |
 | `skill_view` | `skills.py` | ✅ | ✅ | ✅ | `skill.read` |
+| `load_skill` | `skills.py` | ✅ | ✅ | ✅ | `skill.read` |
 | `skills_list` | `skills.py` | ✅ | ✅ | ✅ | `skill.read` |
 | `todo` | `todo.py` | ✅ | ✅ | ✅ | `task.write` |
 | `image_generate` | `image_gen_fal.py` | ❌ | ✅ | ✅ | `media.generate` `network.outbound` |
@@ -534,6 +535,18 @@ View a skill's full content (`SKILL.md`) or one of its supporting files. Without
 |-----------|------|:--------:|-------------|
 | `name` | string | ✅ | Skill name |
 | `file_path` | string | | Path within the skill |
+
+#### load_skill
+
+Load one skill's full instructions (`SKILL.md`) or a linked support file by name from the unified Skill Index (Tier-0 in the system prompt). Output is bounded by the `skills.load_skill_max_tokens` typed token budget.
+
+| Parameter | Type | Required | Description |
+|-----------|------|:--------:|-------------|
+| `name` | string | ✅ | Skill name from the Skill Index |
+| `file_path` | string | | Linked file path inside the skill directory |
+| `files_offset` | integer | | Zero-based starting position for the linked file list |
+
+The body and linked file names share the response budget. Use the returned `files_offset` to request another page when available.
 
 #### skill_run
 

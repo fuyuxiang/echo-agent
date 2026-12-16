@@ -44,6 +44,12 @@ def _validate_json_schema(schema: Any, path: str = "parameters") -> None:
 class ToolExecutionContext:
     execution_id: str = ""
     trace_id: str = ""
+    run_id: str = ""
+    # Stable identifier for this planned tool call within the run (e.g. the
+    # model's tool_call id) used to match durable journals on recovery.
+    call_id: str = ""
+    # Optional per-run hard budget (checked by the registry around tool calls).
+    run_budget: Any = None
     session_key: str = ""
     # 记忆作用域键(owner-aware)。与 session_key 解耦:后者承载锁/历史/投递,
     # 记忆按人归一只用这个。由 AgentLoop 冻结后经 event 传入。
@@ -147,6 +153,12 @@ class Tool(ABC):
 
     # Tools with durable idempotency may safely verify/replay an identical call.
     replay_safe = False
+    # State-dependent idempotent operations may be re-evaluated on a distinct
+    # model call while duplicate delivery of the same call remains protected.
+    receipt_per_call = False
+    # Durable execution effect: "read" | "write" | "idempotent". Empty falls
+    # back to execution_mode / replay_safe classification in the harness.
+    effect: str = ""
 
     name: str = ""
     description: str = ""

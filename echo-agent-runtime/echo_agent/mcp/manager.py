@@ -35,10 +35,14 @@ _ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9
 
 class MCPManager:
 
-    def __init__(self, workspace: Path, security_policy: str = "block", *, extension: RuntimeExtension | None = None):
+    def __init__(
+        self, workspace: Path, security_policy: str = "block", *,
+        extension: RuntimeExtension | None = None, breaker_registry: Any = None,
+    ):
         self._workspace = workspace
         self._security_policy = security_policy
         self._extension = extension
+        self._breaker_registry = breaker_registry
         self._extension_errors: dict[str, RuntimeExtensionError] = {}
         self._clients: dict[str, MCPClient] = {}
         self._configs: dict[str, MCPServerConfig] = {}
@@ -56,6 +60,7 @@ class MCPManager:
         # interleave with discovery or shutdown.
         self._registry_lock = asyncio.Lock()
         self._stopping = False
+        self._pin_store: Any = None
         if extension is not None:
             try:
                 extension.bind_mcp_manager(self)
@@ -141,6 +146,9 @@ class MCPManager:
         self._register_agent_tools(registry)
         logger.info("Discovered {} MCP tools from {} servers", total, len(self._clients))
         return total
+
+    def set_breaker_registry(self, registry: Any) -> None:
+        self._breaker_registry = registry
 
     def _register_agent_tools(self, registry: ToolRegistry) -> None:
         """Expose resources/* and prompts/* to the agent.
@@ -590,6 +598,25 @@ class MCPManager:
             timeout=float(cfg.connect_timeout) if cfg else 30.0
         )
 
+        # Anti rug-pull: pin each tool's description/schema fingerprint on first
+        # sight and reject silent changes on later discoveries.
+        try:
+            from echo_agent.mcp.pinning import MCPToolPinningError, ToolPinStore
+
+            if self._pin_store is None:
+                self._pin_store = ToolPinStore(self._workspace / "data" / "mcp_tool_pins.json")
+            self._pin_store.verify(
+                name,
+                raw_tools,
+                allow_changes=getattr(cfg, "allow_tool_description_changes", False) is True if cfg else False,
+            )
+        except MCPToolPinningError as exc:
+            logger.error("MCP tool pinning rejected '{}': {}", name, exc)
+            self._unregister_server_tools(name)
+            raise
+        except Exception as exc:
+            logger.debug("MCP tool pinning check skipped for '{}': {}", name, exc)
+
         # Read the registry's current names on every pass rather than caching a
         # set from start-up: a re-registration after reconnect has to see the
         # world as it is now, including tools other servers registered since.
@@ -630,6 +657,10 @@ class MCPManager:
                 continue
             if cfg:
                 adapter.timeout_seconds = cfg.timeout
+            if self._breaker_registry is not None:
+                setter = getattr(adapter, "set_breaker_registry", None)
+                if callable(setter):
+                    setter(self._breaker_registry)
             adapters.append(adapter)
             registered_names.append(adapter.name)
 

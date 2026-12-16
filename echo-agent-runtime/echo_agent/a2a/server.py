@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import inspect
+import time
 import json
 import hashlib
-from typing import Callable, Protocol, runtime_checkable
+from typing import Any, Callable, Protocol, runtime_checkable
 
 from aiohttp import web
 from loguru import logger
@@ -37,10 +39,28 @@ class A2AServer:
         task_ttl_seconds: float | None = None,
         max_tasks: int | None = None,
         active_task_ttl_seconds: float | None = None,
+        card_signing_secret: str = "",
+        card_signing_key_id: str = "",
+        tenant_allowed_tools: list[str] | frozenset[str] | None = None,
+        tenant_sandbox_enabled: bool = True,
     ):
         self._loop = agent_loop
         self._card = agent_card
         self._auth_fn = auth_fn
+        self._card_signing_secret = str(card_signing_secret or "")
+        self._card_signing_key_id = str(card_signing_key_id or "")
+        self._tenant_sandbox_enabled = bool(tenant_sandbox_enabled)
+        if tenant_allowed_tools:
+            self._tenant_allowed_tools: frozenset[str] | None = frozenset(
+                str(t) for t in tenant_allowed_tools
+            )
+        elif tenant_allowed_tools is None and tenant_sandbox_enabled and hasattr(
+            type(agent_loop), "process_direct_result",
+        ):
+            from echo_agent.a2a.security import DEFAULT_TENANT_ALLOWED_TOOLS
+            self._tenant_allowed_tools = DEFAULT_TENANT_ALLOWED_TOOLS
+        else:
+            self._tenant_allowed_tools = None
         # Only forward what the caller actually set, so A2AProtocol's own
         # defaults stay the single source of truth for retention.
         store_opts: dict[str, float | int] = {}
@@ -50,7 +70,7 @@ class A2AServer:
             store_opts["max_tasks"] = max_tasks
         if active_task_ttl_seconds is not None:
             store_opts["active_task_ttl_seconds"] = active_task_ttl_seconds
-        self._protocol = A2AProtocol(self._process_task, **store_opts)
+        self._protocol = A2AProtocol(self._process_task, return_cancelled_task=True, **store_opts)
 
     def register_routes(self, app: web.Application) -> None:
         app.router.add_get("/.well-known/agent.json", self._handle_agent_card)
@@ -58,7 +78,13 @@ class A2AServer:
         logger.info("A2A routes registered: /.well-known/agent.json, /a2a")
 
     async def _handle_agent_card(self, request: web.Request) -> web.Response:
-        return web.json_response(self._card.to_dict())
+        payload = self._card.to_dict()
+        if self._card_signing_secret:
+            from echo_agent.a2a.security import sign_agent_card
+            payload = sign_agent_card(
+                payload, self._card_signing_secret, key_id=self._card_signing_key_id,
+            )
+        return web.json_response(payload)
 
     async def _handle_rpc(self, request: web.Request) -> web.Response:
         principal = DEFAULT_TASK_OWNER
@@ -92,6 +118,7 @@ class A2AServer:
         # appended user turn, not the first user message forever; replaying the
         # oldest text silently ignored every continuation while still appending
         # agent answers to the task history.
+        started = time.monotonic()
         user_msg = next(
             (m for m in reversed(task.messages) if m.role == "user"), None,
         )
@@ -120,10 +147,19 @@ class A2AServer:
                 session_id = hashlib.sha256(
                     f"{task.owner}\0{task.id}".encode("utf-8")
                 ).hexdigest()[:32]
+            # Tenant sandbox: remote A2A tasks run with a restricted tool
+            # allowlist enforced at ToolRegistry.execute time (typed event field).
+            tenant_kwargs: dict[str, Any] = {}
+            allowed_tools = self._tenant_allowed_tools if self._tenant_sandbox_enabled else None
+            if allowed_tools is not None:
+                task.metadata["tenant_sandbox"] = sorted(allowed_tools)
             structured = getattr(type(self._loop), "process_direct_result", None)
+            target_fn = self._loop.process_direct_result if callable(structured) else self._loop.process_direct
+            if allowed_tools is not None and _accepts_kwarg(target_fn, "allowed_tools"):
+                tenant_kwargs["allowed_tools"] = allowed_tools
             if callable(structured):
                 outcome = await self._loop.process_direct_result(
-                    user_text, session_key=f"a2a:{session_id}", channel="a2a",
+                    user_text, session_key=f"a2a:{session_id}", channel="a2a", **tenant_kwargs,
                 )
                 response_text = outcome.response_text
                 reason = outcome.termination_reason
@@ -132,7 +168,7 @@ class A2AServer:
                               else TaskState.FAILED if outcome.task_incomplete else TaskState.COMPLETED)
             else:
                 response_text = await self._loop.process_direct(
-                    user_text, session_key=f"a2a:{session_id}", channel="a2a",
+                    user_text, session_key=f"a2a:{session_id}", channel="a2a", **tenant_kwargs,
                 )
                 task.state = TaskState.COMPLETED
             if dropped:
@@ -148,4 +184,25 @@ class A2AServer:
             task.state = TaskState.FAILED
             task.messages.append(A2AMessage.text("agent", "Error: task processing failed"))
 
+        telemetry = getattr(self._loop, "_genai_telemetry", None)
+        if telemetry is not None:
+            try:
+                recorded = telemetry.record_a2a(
+                    direction="inbound", state=task.state.value, duration_ms=(time.monotonic() - started) * 1000,
+                )
+                if inspect.isawaitable(recorded):
+                    await recorded
+            except Exception as exc:
+                logger.debug("Could not record A2A telemetry: {}", exc)
         return task
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return any(
+        param.kind is inspect.Parameter.VAR_KEYWORD or param.name == name
+        for param in sig.parameters.values()
+    )

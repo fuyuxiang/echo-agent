@@ -63,6 +63,7 @@ class ActorContext:
     actor: str
     session_key: str = ""
     memory_scope: str = ""
+    run_id: str = ""
 
 
 @dataclass
@@ -152,6 +153,11 @@ class MemoryService:
         importance: float = 0.5,
         source: str,
         pinned: bool = False,
+        confidence: float = 1.0,
+        source_run_id: str = "",
+        causal_from: str = "",
+        valid_from: str = "",
+        valid_until: str = "",
     ) -> WriteResult:
         """新增记忆条目,走完整八步写序。新 key 无既有 target 故跳过 provenance。"""
         tags = list(tags or [])
@@ -174,6 +180,11 @@ class MemoryService:
             source=source,
             source_session=ctx.memory_scope,
             pinned=pinned,
+            confidence=confidence,
+            source_run_id=source_run_id,
+            causal_from=causal_from,
+            valid_from=valid_from,
+            valid_until=valid_until,
         )
         try:
             if self._forgotten_denied(ctx, entry, source):
@@ -407,6 +418,19 @@ class MemoryService:
         forgotten = getattr(self._store, "is_forgotten", None)
         return (ctx.actor in {"model", "reviewer", "consolidation", "reflection"}
                 and source != "user_stated" and forgotten is not None and forgotten(entry) is True)
+
+    async def flush_for_compaction(self) -> None:
+        """Pre-Compaction Memory Flush entry point.
+
+        The JSON store persists writes synchronously; this drains pending
+        embedding/side-effect work so the memory state is complete before the
+        conversation history that produced it is compacted away.
+        """
+        if self._flush_fn is not None:
+            try:
+                await self._flush_fn()
+            except Exception as e:
+                logger.warning("MemoryService pre-compaction flush failed: {}", e)
 
     # ── 失效 + flush + 审计 ──────────────────────────────────────────────────
 

@@ -110,6 +110,16 @@ class ToolRegistry:
         self._spill_policy = spill_policy
         self._skill_usage_recorder: Callable[[str, bool], Awaitable[None]] | None = None
         self._execution_guard: Callable[[], None] | None = None
+        self._harness: Any = None
+        self._pipeline: Any = None
+
+    def set_pipeline(self, pipeline: Any) -> None:
+        """Attach the unified tool execution pipeline (capability/review/audit)."""
+        self._pipeline = pipeline
+
+    def set_harness(self, runtime: Any) -> None:
+        """Attach the durable execution harness (journal + idempotency)."""
+        self._harness = runtime
 
     def set_execution_guard(self, guard: Callable[[], None]) -> None:
         self._execution_guard = guard
@@ -287,6 +297,127 @@ class ToolRegistry:
             trace_id=uuid.uuid4().hex[:12],
         )
 
+        if self._pipeline is not None:
+            denied = await self._pipeline.precheck(tool, params, exec_ctx)
+            if denied is not None:
+                return denied
+
+        raw_run_budget = getattr(exec_ctx, "run_budget", None)
+        run_budget: Any = None
+        if raw_run_budget is not None:
+            try:
+                from echo_agent.harness.budgets import RunBudget
+
+                if isinstance(raw_run_budget, RunBudget):
+                    run_budget = raw_run_budget
+            except Exception:
+                run_budget = None
+        wall_timeout: float | None = None
+        if run_budget is not None:
+            try:
+                run_budget.check()
+                limit = float(getattr(getattr(run_budget, "limits", None), "max_wall_time_sec", 0.0) or 0.0)
+                if limit > 0:
+                    remaining = limit - run_budget.elapsed()
+                    if remaining <= 0:
+                        run_budget.check_wall_time()
+                    wall_timeout = remaining
+            except Exception as budget_exc:
+                from echo_agent.harness.budgets import HardBudgetExceeded
+
+                if isinstance(budget_exc, HardBudgetExceeded):
+                    return ToolResult(
+                        success=False,
+                        error=budget_exc.message,
+                        error_kind="business",
+                        metadata={
+                            "budget_exceeded": True,
+                            "kind": budget_exc.kind,
+                            "limit": budget_exc.limit,
+                            "actual": budget_exc.actual,
+                            "checkpoint": budget_exc.checkpoint,
+                            "message": budget_exc.message,
+                        },
+                    )
+                raise
+
+        harness_plan = None
+        breaker_key = ""
+        if self._harness is not None and getattr(exec_ctx, "run_id", ""):
+            from echo_agent.harness.idempotency import classify_effect
+
+            effect = classify_effect(tool, params)
+            breaker_key = f"tool:{resolved_name}"
+            if not self._harness.breakers.peek_allow(breaker_key):
+                return ToolResult(
+                    success=False,
+                    error=f"[Blocked] Tool '{name}' is temporarily disabled (sliding-window circuit open).",
+                    error_kind="dependency",
+                    metadata={"circuit_open": True},
+                )
+            try:
+                plan = await self._harness.plan_tool(
+                    exec_ctx.run_id,
+                    resolved_name,
+                    params,
+                    call_id=getattr(exec_ctx, "call_id", "") or exec_ctx.execution_id,
+                    idempotency_key=exec_ctx.idempotency_key,
+                    effect=effect,
+                    tool=tool,
+                )
+            except Exception as e:
+                logger.warning("Harness tool planning failed for {}: {}", name, e)
+                if effect != "read":
+                    return ToolResult(success=False, error=f"Cannot reserve '{name}'. Tool was not executed.",
+                                      error_kind="dependency", metadata={"not_executed": True})
+                plan = None
+            if plan is not None:
+                if plan.decision == "replay":
+                    replayed_result = plan.replay_result or ToolResult(
+                        success=False,
+                        error=f"Replay result unavailable for '{name}'",
+                        metadata={"replayed": True},
+                    )
+                    try:
+                        await self._harness.finish_tool(plan, replayed_result, replayed=True)
+                    except Exception as e:
+                        logger.debug("Harness replay journal write failed for {}: {}", name, e)
+                    return replayed_result
+                if plan.decision in {"needs_reconciliation", "blocked"}:
+                    logger.warning(
+                        "Durable idempotency blocked tool {} (decision={}, reason={})",
+                        name, plan.decision, plan.decision_reason,
+                    )
+                    return ToolResult(
+                        success=False,
+                        error=(
+                            f"Tool '{name}' requires reconciliation before retry "
+                            f"({plan.decision_reason or plan.decision})."
+                        ),
+                        error_kind="business",
+                        metadata={
+                            "needs_reconciliation": plan.decision == "needs_reconciliation",
+                            "receipt_id": plan.receipt_id,
+                            "decision": plan.decision,
+                            "reason": plan.decision_reason,
+                        },
+                    )
+                if not self._harness.breakers.allow(breaker_key):
+                    try:
+                        if plan.receipt_id:
+                            await self._harness.idempotency.mark_failed(
+                                plan.receipt_id, "sliding-window circuit open",
+                            )
+                    except Exception as e:
+                        logger.debug("Harness receipt update failed for {}: {}", name, e)
+                    return ToolResult(
+                        success=False,
+                        error=f"[Blocked] Tool '{name}' is temporarily disabled (sliding-window circuit open).",
+                        error_kind="dependency",
+                        metadata={"circuit_open": True},
+                    )
+                harness_plan = plan
+
         reservation = ""
         if tool.execution_mode(params) == "side_effect" and exec_ctx.idempotency_key and not tool.replay_safe:
             effective_key = f"{replay_scope}:{exec_ctx.idempotency_key}" if replay_scope else exec_ctx.idempotency_key
@@ -294,6 +425,13 @@ class ToolRegistry:
                 cached = self._replay_cache.get(effective_key)
                 if effective_key in self._inflight_replay_keys or (cached and not exec_ctx.is_replay):
                     logger.warning("Replay prevented for tool={} key={}", name, effective_key[:16])
+                    if harness_plan is not None and harness_plan.receipt_id and self._harness is not None:
+                        try:
+                            await self._harness.idempotency.mark_failed(
+                                harness_plan.receipt_id, "in-process replay prevented",
+                            )
+                        except Exception as e:
+                            logger.debug("Harness receipt update failed for {}: {}", name, e)
                     return ToolResult(success=False, error=f"Replay prevented for '{name}'")
                 # Claim before the first execution await: caching only completed
                 # results allows simultaneous callers to perform the same effect.
@@ -301,7 +439,86 @@ class ToolRegistry:
                 reservation = effective_key
 
         try:
-            return await self._execute_admitted(name, resolved_name, tool, params, exec_ctx, replay_scope)
+            result = await self._execute_admitted(
+                name, resolved_name, tool, params, exec_ctx, replay_scope,
+                timeout_override=wall_timeout,
+            )
+        except asyncio.CancelledError:
+            if harness_plan is not None and self._harness is not None:
+                try:
+                    if harness_plan.receipt_id:
+                        await self._harness.idempotency.mark_uncertain(harness_plan.receipt_id)
+                    if breaker_key:
+                        self._harness.breakers.release_probe(breaker_key)
+                except Exception as e:
+                    logger.debug("Harness cancellation bookkeeping failed for {}: {}", name, e)
+            raise
+        except BaseException:
+            if harness_plan is not None and self._harness is not None:
+                try:
+                    if harness_plan.receipt_id:
+                        await self._harness.idempotency.mark_uncertain(harness_plan.receipt_id)
+                    if breaker_key:
+                        self._harness.breakers.record_failure(breaker_key)
+                except Exception as e:
+                    logger.debug("Harness failure bookkeeping failed for {}: {}", name, e)
+            raise
+        else:
+            if harness_plan is not None and self._harness is not None:
+                try:
+                    await self._harness.finish_tool(harness_plan, result)
+                except Exception as e:
+                    logger.warning("Harness tool receipt/journal write failed for {}: {}", name, e)
+                    if harness_plan.receipt_id:
+                        # A journal append can fail *after* the receipt committed.
+                        # Only an unconfirmed outcome should interrupt the caller.
+                        confirmed = False
+                        try:
+                            guard = self._harness.idempotency
+                            await guard.mark_uncertain(harness_plan.receipt_id)
+                            receipt = await guard.get(harness_plan.receipt_id)
+                            confirmed = receipt is not None and receipt.state in {"succeeded", "failed"}
+                        except Exception as store_error:
+                            logger.warning("Cannot verify tool receipt: {}", store_error)
+                        if not confirmed:
+                            result = ToolResult(
+                                success=False,
+                                error=f"Tool '{name}' ran but its receipt is unconfirmed. Verify before retrying.",
+                                error_kind="business",
+                                metadata={"needs_reconciliation": True, "receipt_id": harness_plan.receipt_id},
+                            )
+                try:
+                    if breaker_key:
+                        if result.success:
+                            self._harness.breakers.record_success(breaker_key)
+                        elif result.is_infra_failure:
+                            self._harness.breakers.record_failure(breaker_key)
+                        else:
+                            self._harness.breakers.record_success(breaker_key)
+                except Exception as e:
+                    logger.debug("Harness breaker bookkeeping failed for {}: {}", name, e)
+            if run_budget is not None:
+                try:
+                    run_budget.check()
+                except Exception as budget_exc:
+                    from echo_agent.harness.budgets import HardBudgetExceeded
+
+                    if isinstance(budget_exc, HardBudgetExceeded):
+                        return ToolResult(
+                            success=False,
+                            error=budget_exc.message,
+                            error_kind="business",
+                            metadata={
+                                "budget_exceeded": True,
+                                "kind": budget_exc.kind,
+                                "limit": budget_exc.limit,
+                                "actual": budget_exc.actual,
+                                "checkpoint": budget_exc.checkpoint,
+                                "message": budget_exc.message,
+                            },
+                        )
+                    raise
+            return result
         finally:
             # No await here: cancellation must release the in-memory claim too.
             # This does not assert that a cancelled external effect was undone.
@@ -311,6 +528,8 @@ class ToolRegistry:
     async def _execute_admitted(
         self, name: str, resolved_name: str, tool: Tool, params: dict[str, Any],
         exec_ctx: ToolExecutionContext, replay_scope: str,
+        *,
+        timeout_override: float | None = None,
     ) -> ToolResult:
 
         log_entry = {
@@ -323,14 +542,29 @@ class ToolRegistry:
 
         attempt = 0
         max_attempts = tool.max_retries + 1
+        if self._harness is not None and exec_ctx.run_id:
+            from echo_agent.harness.idempotency import classify_effect
+
+            if classify_effect(tool, params) == "write":
+                # A timeout cannot establish whether an external write happened.
+                max_attempts = 1
         last_result = ToolResult(success=False, error="no attempt made")
 
         while attempt < max_attempts:
             self.assert_execution_healthy()
             try:
+                declared_timeout = tool.timeout_seconds
+                if timeout_override is not None:
+                    remaining = exec_ctx.run_budget.remaining_seconds()
+                    if remaining is not None and remaining <= 0:
+                        last_result = ToolResult(success=False, error="Run deadline reached", error_kind="timeout")
+                        break
+                    timeout_override = remaining
+                effective_timeout = (min(float(declared_timeout), timeout_override)
+                                     if timeout_override is not None else declared_timeout)
                 result = await asyncio.wait_for(
                     tool.execute(params, exec_ctx),
-                    timeout=tool.timeout_seconds,
+                    timeout=effective_timeout,
                 )
                 log_entry["completed_at"] = datetime.now(timezone.utc).isoformat()
                 log_entry["success"] = result.success
@@ -351,7 +585,12 @@ class ToolRegistry:
                         }
                         while len(self._replay_cache) > _MAX_REPLAY_CACHE:
                             self._replay_cache.popitem(last=False)
-                return self._apply_spill(resolved_name, exec_ctx, result)
+                final_result = self._apply_spill(resolved_name, exec_ctx, result)
+                if self._pipeline is not None:
+                    final_result = await self._pipeline.postprocess(
+                        resolved_name, params, final_result, exec_ctx,
+                    )
+                return final_result
             except asyncio.TimeoutError:
                 last_result = ToolResult(
                     success=False, error=f"Tool '{name}' timed out after {tool.timeout_seconds}s", error_kind="timeout"
@@ -369,7 +608,12 @@ class ToolRegistry:
         self._execution_log.append(log_entry)
         self._append_audit(log_entry)
         await self._record_skill_usage(resolved_name, params, False)
-        return self._apply_spill(resolved_name, exec_ctx, last_result)
+        final_result = self._apply_spill(resolved_name, exec_ctx, last_result)
+        if self._pipeline is not None:
+            final_result = await self._pipeline.postprocess(
+                resolved_name, params, final_result, exec_ctx,
+            )
+        return final_result
 
     def apply_spill(self, tool_name: str, ctx: ToolExecutionContext, result: ToolResult) -> ToolResult:
         """把超长的模型可见文本落盘换成预览。spill 未装配时是 no-op。

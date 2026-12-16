@@ -34,6 +34,9 @@ def _run_eval(args) -> int:
         print(f"--parallel must be >= 1 (got {args.parallel}).", file=_sys.stderr)
         return 2
 
+    if getattr(args, "offline", False):
+        return _run_offline_eval(args)
+
     from echo_agent.config.loader import load_config, resolve_config_file
     config_file = resolve_config_file(config_path, search_dir=workspace)
     config = load_config(config_path=config_file)
@@ -135,6 +138,38 @@ def _run_eval(args) -> int:
     return asyncio.run(run())
 
 
+def _run_offline_eval(args) -> int:
+    """Run deterministic offline benchmark suites (no network/API keys)."""
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    from echo_agent.evaluation.benchmarks import (
+        BENCHMARK_CATEGORIES,
+        run_offline_benchmarks,
+    )
+
+    raw_categories = getattr(args, "benchmark_category", "") or ""
+    categories = [c.strip() for c in raw_categories.split(",") if c.strip()] or None
+    if categories:
+        unknown = [c for c in categories if c not in BENCHMARK_CATEGORIES]
+        if unknown:
+            print(
+                f"Unknown benchmark category: {', '.join(unknown)} "
+                f"(available: {', '.join(BENCHMARK_CATEGORIES)})",
+                file=_sys.stderr,
+            )
+            return 2
+    if getattr(args, "tag", ""):
+        print("--tag applies to dataset eval cases; use --benchmark-category with --offline.", file=_sys.stderr)
+        return 2
+    report = asyncio.run(run_offline_benchmarks(categories))
+    print(report.to_table())
+    if getattr(args, "output", ""):
+        _Path(args.output).write_text(report.to_json(), encoding="utf-8")
+        print(f"\nResults saved to {args.output}")
+    return 0 if report.passed_cases == report.total_cases and report.total_cases > 0 else 1
+
+
 def main() -> None:
     try:
         _dispatch()
@@ -206,6 +241,13 @@ def _build_parser() -> argparse.ArgumentParser:
     status_parser.add_argument("-c", "--config", help="Path to config file")
     status_parser.add_argument("-w", "--workspace", help="Workspace directory")
     status_parser.add_argument("--json", action="store_true", dest="json",
+                               help="Emit machine-readable JSON (no ANSI)")
+
+    # doctor — standalone diagnostics (extends shared health probes)
+    doctor_parser = subparsers.add_parser("doctor", help="Run runtime diagnostics")
+    doctor_parser.add_argument("-c", "--config", help="Path to config file")
+    doctor_parser.add_argument("-w", "--workspace", help="Workspace directory")
+    doctor_parser.add_argument("--json", action="store_true", dest="json",
                                help="Emit machine-readable JSON (no ANSI)")
 
     # cost
@@ -286,6 +328,11 @@ def _build_parser() -> argparse.ArgumentParser:
     eval_parser.add_argument("--tag", "-t", default="", help="Filter cases by tag")
     eval_parser.add_argument("--parallel", "-p", type=int, default=3, help="Parallel cases")
     eval_parser.add_argument("--output", "-o", default="", help="Output file for results")
+    eval_parser.add_argument("--offline", action="store_true",
+                             help="Run deterministic offline benchmark suites (no API keys/network)")
+    eval_parser.add_argument("--benchmark-category", default="",
+                             help="Comma-separated offline categories: compaction_boundary,memory_conflict,"
+                                  "poisoning_redteam,crash_injection")
     eval_parser.add_argument("-c", "--config", help="Path to config file")
     eval_parser.add_argument("-w", "--workspace", help="Workspace directory")
 
@@ -413,6 +460,16 @@ def _dispatch() -> None:
         rc = show_status(
             config_path=args.config or args.top_config,
             workspace=args.workspace or args.top_workspace,
+            as_json=getattr(args, "json", False),
+        )
+        _sys.exit(rc)
+
+    if args.command == "doctor":
+        from echo_agent.cli.doctor_cmd import run_doctor
+        import sys as _sys
+        rc = run_doctor(
+            config_path=args.config or getattr(args, "top_config", None),
+            workspace=args.workspace or getattr(args, "top_workspace", None),
             as_json=getattr(args, "json", False),
         )
         _sys.exit(rc)

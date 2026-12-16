@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from fnmatch import fnmatchcase
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -38,6 +38,7 @@ MINIMAL_TOOLS = frozenset({
     "search_files",
     "session_search",
     "skill_view",
+    "load_skill",
     "skills_list",
     "todo",
 })
@@ -150,7 +151,7 @@ def tool_policy_decision(config: "Config", tool: object) -> tuple[bool, str]:
         return False, "explicitly denied by tools.deny"
 
     # An installed runtime policy is an exclusive allowlist. Operator deny stays first.
-    extension = config._runtime_extension
+    extension: Any = config._runtime_extension
     patterns = extension.allowed_tool_patterns if extension is not None else None
     if patterns is not None:
         if not any(fnmatchcase(name, pattern) for pattern in patterns):

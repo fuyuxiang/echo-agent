@@ -100,8 +100,10 @@ def test_telemetry_endpoint_falls_back_when_otlp_extra_missing(monkeypatch: pyte
     # endpoint must still produce a functioning console pipeline.
     manager.setup()
 
-    fake["console_span_exporter"].assert_called_once_with()
-    fake["console_metric_exporter"].assert_called_once_with()
+    output = fake["console_span_exporter"].call_args.kwargs["out"]
+    assert isinstance(output, fake["module"]._ConsoleOutput)
+    fake["console_span_exporter"].assert_called_once_with(out=output)
+    fake["console_metric_exporter"].assert_called_once_with(out=output)
     manager.shutdown()
 
 

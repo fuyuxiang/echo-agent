@@ -35,6 +35,8 @@ class DashboardWebSocket:
         self._pending: dict[str, _DashboardClient] = {}
         self._counter = 0
         self._unauthenticated = 0
+        # Per-socket write serializer (bindings and broadcasts share a socket).
+        self._ws_sends = ws_common.SocketSendGuard()
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         """Origin gate → upgrade → authenticated handshake → message loop.
@@ -116,14 +118,14 @@ class DashboardWebSocket:
                 except json.JSONDecodeError:
                     continue
                 if not isinstance(data, dict):
-                    await ws.send_json({"type": "error", "message": "JSON body must be an object"})
+                    await self._ws_sends.send_json(ws, {"type": "error", "message": "JSON body must be an object"})
                     continue
 
                 msg_type = data.get("type")
 
                 if msg_type == "auth":
                     if authenticated:
-                        await ws.send_json({"type": "error", "message": "already authenticated"})
+                        await self._ws_sends.send_json(ws, {"type": "error", "message": "already authenticated"})
                         continue
                     token = data.get("token", "")
                     if isinstance(token, str) and self._server.auth.authenticate_token(token):
@@ -140,20 +142,20 @@ class DashboardWebSocket:
                             self._pending.pop(client_id, None)
                             self._clients[client_id] = client
                         self._server.auth.audit("dashboard_ws_auth", ok=True)
-                        await ws.send_json({"type": "auth_ok"})
+                        await self._ws_sends.send_json(ws, {"type": "auth_ok"})
                     else:
                         self._server.auth.audit("dashboard_ws_auth", ok=False, reason="invalid token")
-                        await ws.send_json({"type": "auth_error", "message": "invalid token"})
+                        await self._ws_sends.send_json(ws, {"type": "auth_error", "message": "invalid token"})
                         await ws.close()
                         break
 
                 elif not authenticated:
-                    await ws.send_json({"type": "error", "message": "not authenticated"})
+                    await self._ws_sends.send_json(ws, {"type": "error", "message": "not authenticated"})
 
                 elif msg_type == "subscribe":
                     requested = data.get("channels") or []
                     if not isinstance(requested, list) or any(not isinstance(c, str) for c in requested):
-                        await ws.send_json({"type": "error", "message": "channels must be a list of strings"})
+                        await self._ws_sends.send_json(ws, {"type": "error", "message": "channels must be a list of strings"})
                         continue
                     known = set(self._EVENT_CHANNEL_MAP.values())
                     # Session/turn HTTP reads require admin scope. Their live
@@ -166,7 +168,7 @@ class DashboardWebSocket:
                         # Silently accepting an unknown channel produced a
                         # subscription that could never deliver anything, which
                         # the UI could not distinguish from an idle one.
-                        await ws.send_json(
+                        await self._ws_sends.send_json(ws,
                             {
                                 "type": "subscribe_error",
                                 "channels": sorted(accepted),
@@ -176,7 +178,7 @@ class DashboardWebSocket:
                             }
                         )
                     else:
-                        await ws.send_json(
+                        await self._ws_sends.send_json(ws,
                             {
                                 "type": "subscribed",
                                 "channels": sorted(client.subscriptions),
@@ -186,15 +188,16 @@ class DashboardWebSocket:
                 elif msg_type == "unsubscribe":
                     channels = data.get("channels") or []
                     if not isinstance(channels, list) or any(not isinstance(c, str) for c in channels):
-                        await ws.send_json({"type": "error", "message": "channels must be a list of strings"})
+                        await self._ws_sends.send_json(ws, {"type": "error", "message": "channels must be a list of strings"})
                         continue
                     client.subscriptions -= set(channels)
-                    await ws.send_json({"type": "unsubscribed", "channels": channels})
+                    await self._ws_sends.send_json(ws, {"type": "unsubscribed", "channels": channels})
         finally:
             if not authenticated:
                 self._unauthenticated -= 1
             self._clients.pop(client_id, None)
             self._pending.pop(client_id, None)
+            self._ws_sends.forget(ws)
 
         return ws
 
@@ -238,7 +241,7 @@ class DashboardWebSocket:
                 if ch == "memory" and not client.is_admin:
                     frame = json.dumps({"type": event_type, "payload": {"changed": True}})
                 await asyncio.wait_for(
-                    client.ws.send_str(frame),
+                    self._ws_sends.send_str(client.ws, frame),
                     timeout=_BROADCAST_SEND_TIMEOUT_SECONDS,
                 )
             except Exception:

@@ -60,8 +60,10 @@ class A2AProtocol:
         max_tasks: int = 1000,
         active_task_ttl_seconds: float | None = None,
         clock: Callable[[], float] | None = None,
+        return_cancelled_task: bool = False,
     ):
         self._process = process_fn
+        self._return_cancelled_task = return_cancelled_task
         # Bounded, TTL store replaces the previous unbounded dict so terminal
         # tasks are reclaimed instead of leaking for the process lifetime.
         store_kwargs: dict[str, Any] = {"ttl_seconds": task_ttl_seconds, "max_tasks": max_tasks}
@@ -221,9 +223,18 @@ class A2AProtocol:
             #     both TTL expiry and capacity eviction.
             task.id = authoritative_task_id
             task.owner = owner
-            self._record_state(task, TaskState.CANCELED)
-            self._release_reclaimed_settlement(storage_key)
-            raise
+            try:
+                # A peer canceled the worker, but its original HTTP caller is
+                # still waiting for a JSON-RPC response. A cancellation of this
+                # handler itself (disconnect or shutdown) must still propagate.
+                handler = asyncio.current_task()
+                if (self._return_cancelled_task and self._settled.get(storage_key) == TaskState.CANCELED
+                        and handler is not None and not handler.cancelling()):
+                    return self._commit(task).to_dict()
+                self._record_state(task, TaskState.CANCELED)
+                raise
+            finally:
+                self._release_reclaimed_settlement(storage_key)
         except Exception:
             task.id = authoritative_task_id
             task.owner = owner

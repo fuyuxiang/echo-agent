@@ -293,3 +293,15 @@ parameters = {
 
 !!! note "工具注册是代码注册"
     工具通过代码注册到注册表，没有 YAML manifest 之类的声明式入口——参数 schema 由工具类自身给出。技能（Skill）才使用带 manifest 的目录结构，两者不是同一套机制，参见[技能编写](skill-authoring.md)。
+
+
+## 接入 Harness 安全与可观测管线
+
+当 `harness.enabled` 和 `harness.tool_pipeline_enabled` 同时开启时，AgentLoop 会为 `ToolRegistry` 装配 `ToolExecutionPipeline`。自建注册表可用 `set_pipeline` 接入。
+
+1. 在工具类声明 `risk_level`、`capabilities`（或依赖 `security/capabilities.py` 映射）与 `effect`（`read/write/idempotent`）。
+2. 涉及文件路径的工具使用 `path`/`file_path` 等标准参数名，便于 `CapabilityPolicy` 的工作区白名单约束；网络工具使用 `url` 参数。
+3. 执行命令的工具使用 `command` 参数，便于命令 Allow/Ask/Deny 规则匹配。
+4. 默认开启输出脱敏和审计。可用 `output_sanitization_enabled` 和 `audit_chain_enabled` 分别配置。返回 `ToolResult` 时保持 `success/error/error_kind/metadata` 语义。
+5. 如需自定义阶段，可通过 `ToolExecutionPipeline(stage_hooks={...})` 注入 `validate`/`sandbox`/`after_execute` 钩子，支持同步和异步调用。推理循环已经记录工具指标，避免在工具内重复上报。
+6. 扩展 MCP 工具时，描述/schema 会由 `ToolPinStore` 自动钉扎；修改已钉扎描述需要显式配置 `allow_tool_description_changes` 或审批回调。

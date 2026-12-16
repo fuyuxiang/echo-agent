@@ -60,6 +60,8 @@ When Gateway has multiple API tokens, each token yields an opaque principal. Tas
 
 The package retains a low-level `A2AClient` Python helper, but it currently has no production caller and does not pass through the shared `net_guard` redirect-by-redirect SSRF validation and DNS pinning. It is therefore not a model-callable outbound delegation capability and must not be given model-generated or otherwise untrusted URLs.
 
+`delegate_task` returns immediately on `input-required`. Send the answer with the same `task_id`. The `wait_timeout` limit covers the initial send, sleeps, and polls. On expiry the client returns the last known state or raises `TimeoutError` if it has yet to receive a response. The client sends no cancellation request on timeout. The server may stop work on disconnect. Check the task ID before retrying.
+
 ## Limitations
 
 - No streaming (`tasks/sendSubscribe` not implemented)
