@@ -1,19 +1,11 @@
 import { ResourceList, ResourceMenu, ResourceRow } from "./ResourceList";
-import { TemplateCard } from "./TemplateCard";
 import { ExpertAvatar, EXPERT_AVATAR_PRESETS } from "./experts-panel/experts/ExpertAvatar";
-/** Expert management uses shared resource rows; creation uses shared template choices.
- * Profile, configuration and creation workflows remain feature-owned.
- */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowRight, ChevronDown, Copy, MessageCircle } from "lucide-react";
 import {
   AssistantIcon,
   RefreshCwIcon,
-  SparklesIcon,
-  FileTextIcon,
-  GlobeIcon,
-  BriefcaseIcon,
   ChevronRightIcon,
   DeleteIcon,
   EditToolIcon,
@@ -49,42 +41,6 @@ const MODEL_TAGS: { key: string; label: string; desc: string }[] = [
   { key: "default", label: "默认", desc: "通用对话模型，平衡速度与质量" },
   { key: "multimodal", label: "多模态", desc: "支持图片/文档等输入" },
   { key: "reasoning", label: "推理", desc: "深度推理，适合复杂任务" },
-];
-
-const ASSISTANT_TEMPLATES = [
-  {
-    id: "doc-writer",
-    name: "文档助手",
-    description: "帮助撰写和优化各类文档",
-    icon: FileTextIcon,
-    color: "var(--echo-status-info)",
-    systemPrompt: "你是一名技术文档工程师，擅长撰写清晰、结构化的文档。请根据用户需求生成易于理解的说明、教程或 API 文档。",
-    defaultAvatar: 2,
-    defaultTags: ["default"],
-    category: "文档",
-  },
-  {
-    id: "web-researcher",
-    name: "网络研究员",
-    description: "搜索和分析网络信息",
-    icon: GlobeIcon,
-    color: "var(--echo-status-warning)",
-    systemPrompt: "你是一名网络研究员，擅长从多个来源收集、交叉验证信息，并给出带引用的结构化总结。",
-    defaultAvatar: 17,
-    defaultTags: ["default", "multimodal"],
-    category: "研究",
-  },
-  {
-    id: "business-analyst",
-    name: "业务分析师",
-    description: "数据分析和业务洞察",
-    icon: BriefcaseIcon,
-    color: "var(--echo-status-purple)",
-    systemPrompt: "你是一名业务分析师，擅长把数据转化为可执行的洞察。请关注关键指标、趋势和风险，给出明确的行动建议。",
-    defaultAvatar: 8,
-    defaultTags: ["reasoning"],
-    category: "分析",
-  },
 ];
 
 interface AssistantsPanelProps {
@@ -152,14 +108,6 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
     setEditing(blankExpertDraft());
     onCreateExpertRequestHandled?.();
   }, [createExpertRequested, onCreateExpertRequestHandled]);
-
-  const openFromTemplate = useCallback((tpl: (typeof ASSISTANT_TEMPLATES)[number]) => {
-    setEditing({
-      id: "", path: "", name: tpl.name, description: tpl.description,
-      systemPrompt: tpl.systemPrompt, avatar: tpl.defaultAvatar,
-      modelTags: [...tpl.defaultTags], isNew: true,
-    });
-  }, []);
 
   const openFromHireExpert = useCallback((expert: AgentEntry) => {
     setEditing({
@@ -261,11 +209,9 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   const personalExperts = userAssistants.filter(agent => agent.scope !== "bundled"
     || agent.builtinStatus === "installed" || agent.builtinStatus === "unavailable");
   const showingBuiltin = showBuiltin ?? builtinExperts.length > 0;
+  const showPersonalEmptyState = !showingBuiltin && !query && !loading && !loadError && personalExperts.length === 0;
   const groups = (Object.keys(capabilityGroups) as CapabilityGroup[]).filter(key =>
     builtinExperts.some(agent => expertGroup(agent) === key));
-  const filteredTemplates = ASSISTANT_TEMPLATES.filter((t) =>
-    t.name.toLowerCase().includes(query) ||
-    t.description.toLowerCase().includes(query));
   const filteredAssistants = (query ? [...builtinExperts, ...userAssistants.filter(agent => agent.scope !== "bundled")]
     : showingBuiltin ? builtinExperts : personalExperts).filter(agent => {
     if (!query) return !showingBuiltin || group === "all" || expertGroup(agent) === group;
@@ -277,7 +223,8 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
 
   return (
     <>
-    <CapabilityPage title={builtinExperts.length ? "专家" : "我的专家"} hideHeading className={embedded ? "capability-page--experts capability-page--embedded" : "capability-page--experts"}
+    <CapabilityPage title={builtinExperts.length ? "专家" : "我的专家"} hideHeading
+      className={`capability-page--experts${embedded ? " capability-page--embedded" : ""}${showPersonalEmptyState ? " capability-page--experts-empty" : ""}`}
       search={{ value: searchQuery, onChange: setSearchQuery, label: "搜索专家", placeholder: "搜索专家名称、描述" }}
       actions={<>
         <button type="button" className="capability-button capability-toolbar-refresh" disabled={loading} onClick={() => void reload()} aria-label="刷新专家" title="刷新专家">
@@ -298,8 +245,8 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
           {loadError && (
             <CapabilityError onRetry={() => void reload()} retrying={loading}>专家列表加载失败：{loadError}{userAssistants.length > 0 ? "。下方保留上次加载的结果。" : ""}</CapabilityError>
           )}
-          {!loading && !loadError && !showingBuiltin && !searchQuery.trim() && personalExperts.length === 0 && (
-            <CapabilityEmptyState icon={<AssistantIcon size="lg" />} title="创建你的第一个专家，或选择下方模板开始" />
+          {showPersonalEmptyState && (
+            <CapabilityEmptyState icon={<AssistantIcon size={56} />} title="还没有创建任何专家" />
           )}
           {!loading && !loadError && searchQuery.trim() && filteredAssistants.length === 0 && (
             <CapabilityEmptyState icon={<AssistantIcon size="lg" />} title={`没有找到与「${searchQuery}」匹配的专家`} onClear={() => setSearchQuery("")} />
@@ -354,56 +301,6 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
             </ResourceList>
           )}
         </div>
-
-        {/* Recommended Templates */}
-        {!showingBuiltin && !query && filteredTemplates.length > 0 && <div className="colleagues-panel-section">
-          <div className="colleagues-panel-section-header">
-            <h3 className="colleagues-panel-section-subtitle">
-              <SparklesIcon size="sm" />
-              <span>推荐模板</span>
-            </h3>
-          </div>
-          <div className="template-grid">
-            {filteredTemplates.map((tpl) => (
-              <TemplateCard key={tpl.id} icon={<tpl.icon size="md" />} title={tpl.name}
-                description={tpl.description} category={tpl.category}
-                metadata={tpl.defaultTags.map(t => <span key={t} className="resource-tag">
-                  {MODEL_TAGS.find(m => m.key === t)?.label ?? t}
-                </span>)}
-                onSelect={() => openFromTemplate(tpl)} />
-            ))}
-          </div>
-        </div>}
-
-        {/* Hire from Expert */}
-        {!showingBuiltin && !query && personalExperts.length > 0 && (
-          <div className="colleagues-panel-section">
-            <div className="colleagues-panel-section-header">
-              <h3 className="colleagues-panel-section-subtitle">
-                <AssistantIcon size="sm" />
-                <span>从已有专家创建</span>
-              </h3>
-            </div>
-            <p className="colleagues-panel-hire-hint">
-              选一个现有专家作为模板，可改名/换头像后另存为新专家。
-            </p>
-            <div className="colleagues-panel-hire-list">
-            {personalExperts.filter(canUseExpert).slice(0, 8).map((expert) => (
-                <button
-                  key={expert.path}
-                  className="colleagues-panel-hire-item"
-                  onClick={() => openFromHireExpert(expert)}
-                  title={`基于「${expert.name}」创建新专家`}
-                >
-                  <ExpertAvatar index={expert.avatar} name={expert.name} size={32}
-                    image={expert.desktopBuiltin ? builtinExpertAvatar(expert.name) : undefined} />
-                  <span>{expert.name}</span>
-                  <ChevronRightIcon size="sm" />
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
     </CapabilityPage>
 

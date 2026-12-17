@@ -16,7 +16,6 @@
 .capabilities-panel--embedded .um-topbar { min-height: 64px; padding: 12px 24px; }
 .colleagues-panel-shell.colleagues-panel-shell--embedded { height: auto; overflow: visible; }
 .colleagues-panel-shell--embedded .colleagues-panel { padding: 0; }
-.colleagues-panel-shell--embedded .colleagues-panel-section-header { padding-top: 0; }
 .colleagues-panel-shell--embedded .colleagues-panel-state--empty { flex-direction: row; justify-content: center; padding: 20px 16px; border: 1px dashed var(--echo-border-default); border-radius: 12px; background: var(--echo-bg-primary); }
 .colleagues-panel-shell--embedded .colleagues-panel-state--empty p { margin: 0; line-height: 1.6; }
 .colleagues-panel-shell--embedded .colleagues-panel-section-actions { flex-wrap: wrap; }

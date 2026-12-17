@@ -10873,10 +10873,7 @@ button.diff__path {
 .colleagues-panel--dashboard { padding-top: 0; }
 
 .colleagues-panel-section { display: flex; flex-direction: column; gap: 16px; }
-.colleagues-panel-section-header { display: flex; align-items: center; justify-content: space-between; padding: 20px 0 0; flex-wrap: wrap; gap: 12px; }
-.colleagues-panel-section-header--dashboard { padding-top: 24px; }
 .colleagues-panel-section-title { margin: 0; font-size: var(--echo-page-title-size); font-weight: 700; color: var(--echo-text-strong); }
-.colleagues-panel-section-subtitle { margin: 0; font-size: var(--echo-body-size); font-weight: 600; color: var(--echo-text-medium); display: flex; align-items: center; gap: 6px; }
 .colleagues-panel-section-actions { display: flex; align-items: center; gap: 10px; }
 
 .colleagues-panel-search-wrap { position: relative; }
@@ -10945,12 +10942,6 @@ button.diff__path {
 /* Colleague Profile */
 .colleague-profile-btn { display: flex !important; align-items: center; gap: 6px; }
 .btn.colleague-profile-btn--danger { --button-fg: var(--echo-button-danger-fg); }
-
-/* Hire section */
-.colleagues-panel-hire-hint { font-size: var(--echo-caption-size); color: var(--echo-text-weak); margin: 0; }
-.colleagues-panel-hire-list { display: flex; flex-wrap: wrap; gap: 8px; }
-.colleagues-panel-hire-item { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 6px; border: 1px solid var(--echo-border-default); border-radius: 24px; background: var(--echo-bg-primary); color: var(--echo-text-strong); font-size: var(--echo-ui-text-size); cursor: pointer; transition: border-color .15s; }
-.colleagues-panel-hire-item:hover { border-color: var(--echo-brand); background: var(--echo-bg-hover); }
 
 /* Create Colleague Dialog */
 .create-colleague-overlay { z-index: var(--echo-layer-dialog); }

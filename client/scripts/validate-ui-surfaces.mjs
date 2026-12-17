@@ -252,8 +252,15 @@ page.setDefaultNavigationTimeout(60000);
       if (surface === "capabilities") {
         assert.equal(await page.getByRole("navigation", { name: "专家·技能·连接器管理" }).count(), 1);
         assert.equal(await page.getByRole("tablist", { name: "扩展分类" }).count(), 0);
-        const template = await page.getByText("推荐模板", { exact: true }).boundingBox();
-        assert.ok(template && template.y < height - 100, "templates pushed below first screen");
+        const hint = page.getByText("还没有创建任何专家", { exact: true });
+        await hint.waitFor();
+        assert.equal(await page.getByText(/^(推荐模板|从已有专家创建)$/).count(), 0);
+        const hintBox = await hint.boundingBox();
+        const pageBox = await page.locator(".capability-page").boundingBox();
+        assert.ok(hintBox && pageBox && Math.abs((hintBox.x + hintBox.width / 2) - (pageBox.x + pageBox.width / 2)) < 12,
+          "expert empty state is not horizontally centered");
+        assert.ok(hintBox.y > pageBox.y + pageBox.height / 3 && hintBox.y + hintBox.height < pageBox.y + pageBox.height * 2 / 3,
+          "expert empty state is outside the middle of the page");
         assert.equal(await page.locator(".capability-page").evaluate(element => getComputedStyle(element).overflowY), "auto");
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${surface}: horizontal page overflow`);
@@ -319,6 +326,7 @@ page.setDefaultNavigationTimeout(60000);
   await page.getByRole("textbox", { name: "专家指令" }).fill("仔细检查需求和代码，给出可验证的结论。");
   await page.getByRole("dialog", { name: "创建专家" }).getByRole("button", { name: "创建", exact: true }).click();
   await page.getByRole("button", { name: "查看专家 评审专家 详情" }).waitFor();
+  assert.equal(await page.getByText(/^(推荐模板|从已有专家创建)$/).count(), 0);
   for (const label of ["技能", "连接器", "插件", "专家"]) {
     await page.getByRole("navigation", { name: "专家·技能·连接器管理" }).getByRole("button", { name: label, exact: true }).click();
     await page.waitForFunction(() => !document.querySelector(".placeholder-page[role='status']"));
@@ -331,7 +339,7 @@ page.setDefaultNavigationTimeout(60000);
   await page.goto("http://127.0.0.1:1439/__ui-review?surface=expert-entry");
   await page.addStyleTag({ content: "*,*::before,*::after{animation:none!important;transition:none!important}" });
   await page.getByRole("button", { name: "专家·技能·连接器", exact: true }).click();
-  await page.getByText("创建你的第一个专家，或选择下方模板开始").waitFor();
+  await page.getByText("还没有创建任何专家", { exact: true }).waitFor();
   const createEntry = await page.getByRole("button", { name: "创建专家" }).boundingBox();
   assert.ok(createEntry && createEntry.x >= 0 && createEntry.x + createEntry.width <= 1440, "expert creation entry clips viewport");
   await page.screenshot({ path: join(output, "expert-entry-empty-1440.png") });

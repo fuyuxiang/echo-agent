@@ -67,22 +67,33 @@ describe("统一扩展管理的真实页面交互", () => {
     else expect(screen.getByText(item)).toBeInTheDocument();
   });
 
-  it("专家工具栏刷新能发现新增专家", async () => {
-    api.agentsList.mockResolvedValueOnce([]).mockResolvedValueOnce([expert]);
+  it("我的专家为空时仅显示提示，刷新后显示新增专家", async () => {
+    const builtin = { ...expert, name: "内置评审专家", path: "/bundled/review.md", scope: "bundled", builtinStatus: "notInstalled" };
+    api.agentsList.mockResolvedValueOnce([builtin]).mockResolvedValueOnce([builtin, expert]);
     render(<ExpertsTab pills={null} />);
-    await screen.findByText("创建你的第一个专家，或选择下方模板开始");
+    fireEvent.click(await screen.findByRole("button", { name: "我的专家（0）" }));
+    expect(screen.getByRole("status")).toHaveTextContent("还没有创建任何专家");
+    expect(screen.queryByText("推荐模板")).not.toBeInTheDocument();
+    expect(screen.queryByText("从已有专家创建")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "创建专家" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "刷新专家" }));
     expect(await screen.findByRole("button", { name: "查看专家 测试专家 详情" })).toBeInTheDocument();
+    expect(screen.queryByText("还没有创建任何专家")).not.toBeInTheDocument();
   });
 
-  it("专家模板只预填创建草稿，保留指令和模型标签", async () => {
+  it("我的专家有已安装专家时仅显示专家列表，创建按钮打开空白草稿", async () => {
+    const installed = { ...expert, scope: "bundled", builtinStatus: "installed" };
+    api.agentsList.mockResolvedValue([installed]);
     render(<ExpertsTab pills={null} />);
-    fireEvent.click(await screen.findByRole("button", { name: "文档助手" }));
+    fireEvent.click(await screen.findByRole("button", { name: "我的专家（1）" }));
+    const list = screen.getByRole("list", { name: "我的专家" });
+    expect(within(list).getByRole("button", { name: "查看专家 测试专家 详情" })).toBeInTheDocument();
+    expect(screen.queryByText("推荐模板")).not.toBeInTheDocument();
+    expect(screen.queryByText("从已有专家创建")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "创建专家" }));
     const editor = await screen.findByRole("dialog", { name: "创建专家" });
-    expect(within(editor).getByRole("textbox", { name: "专家名称" })).toHaveValue("文档助手");
-    expect((within(editor).getByRole("textbox", { name: "专家指令" }) as HTMLTextAreaElement).value).toContain("你是一名技术文档工程师");
-    expect(within(editor).getByRole("button", { name: "默认" })).toHaveAttribute("aria-pressed", "true");
-    expect(within(editor).getByRole("button", { name: "推理" })).toHaveAttribute("aria-pressed", "false");
+    expect(within(editor).getByRole("textbox", { name: "专家名称" })).toHaveValue("");
+    expect(within(editor).getByRole("textbox", { name: "专家指令" })).toHaveValue("");
     expect(api.agentsSave).not.toHaveBeenCalled();
   });
 
