@@ -48,7 +48,7 @@ export async function inspectButtonBackgrounds(page, theme) {
         && style.backgroundColor === mask;
       const primary = e.matches(primarySelector) && !e.matches(".echo-composer__send--empty,.pd-pill--stat");
       const managementAction = e.matches(".management-toolbar-primary");
-      const scope = primary && e.closest(".panel-section--capabilities,.capability-page--directory,.capability-skill-dialog,.meeting-workbench,.project-workspace,.project-task-drawer,.project-settings-dialog,.create-project-dialog,.project-resource-preview,.model-connections,.model-connection-editor");
+      const scope = primary && e.closest(".panel-section--capabilities,.capability-page--directory,.capability-skill-dialog,.meeting-workbench,.project-workspace,.project-task-drawer,.project-settings-dialog,.create-project-dialog,.project-resource-preview,.model-connections,.model-connection-editor,.settings-modal:has(.data-settings),.work-backup");
       const variant = e.matches(".echo-button--brand") ? "brand" : "primary";
       const standardPalette = scope ? buttonPalette(scope, variant) : variant === "brand" ? brand : expected;
       const palette = managementAction ? management : standardPalette;

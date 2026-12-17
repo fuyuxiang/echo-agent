@@ -880,7 +880,8 @@ pub async fn desktop_permission_mode_set(
         {
             return Err("请确认开启完全访问权限".into());
         }
-        let ui = config.as_table_mut()
+        let ui = config
+            .as_table_mut()
             .ok_or("权限配置格式无效")?
             .entry("ui")
             .or_insert_with(|| Value::Table(Default::default()))
@@ -1073,7 +1074,8 @@ mod tests {
 
     #[test]
     fn desktop_preference_defaults_to_ask_and_ignores_legacy_bypass() {
-        let mut config: Value = toml::from_str("[ui]\npermission_mode = 'always-approve'\nyolo = true").unwrap();
+        let mut config: Value =
+            toml::from_str("[ui]\npermission_mode = 'always-approve'\nyolo = true").unwrap();
         assert_eq!(desktop_mode_from_config(&config), "ask");
         config["ui"]
             .as_table_mut()

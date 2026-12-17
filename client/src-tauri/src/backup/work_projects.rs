@@ -167,15 +167,15 @@ fn source_projects(
 }
 
 fn local_discussion(home: &Path, project: &Value) -> Result<Option<Connection>, String> {
-    let root = home.join("projects");
-    let dir = root.join(id(project));
-    for path in [&root, &dir] {
-        match paths::canonical_managed_dir(path) {
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(error(e)),
-        }
-    }
+    // SQLite's NOFOLLOW also rejects aliases in parent directories, such as
+    // /var on macOS. Resolve the managed directories before opening the file.
+    let dir = match paths::canonical_managed_dir(&home.join("projects"))
+        .and_then(|root| paths::canonical_managed_dir(&root.join(id(project))))
+    {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(error(e)),
+    };
     let path = dir.join("conversation.sqlite");
     let meta = match fs::symlink_metadata(&path) {
         Ok(m) => m,
@@ -1153,6 +1153,26 @@ mod tests {
         let base = home.join("workspaces/default");
         fs::create_dir_all(&base).unwrap();
         base
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discussion_accepts_a_data_home_alias_and_rejects_a_database_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let container = tempfile::tempdir().unwrap();
+        let home = container.path().join("home");
+        let alias = container.path().join("alias");
+        sample(&home);
+        symlink(&home, &alias).unwrap();
+        let project = json!({"id": "website"});
+        assert!(local_discussion(&alias, &project).unwrap().is_some());
+
+        let database = home.join("projects/website/conversation.sqlite");
+        let moved = database.with_file_name("other.sqlite");
+        fs::rename(&database, &moved).unwrap();
+        symlink(&moved, &database).unwrap();
+        assert!(local_discussion(&alias, &project).is_err());
     }
 
     #[test]

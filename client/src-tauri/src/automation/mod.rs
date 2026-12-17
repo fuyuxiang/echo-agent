@@ -4317,11 +4317,13 @@ fn desktop_image_result(mut meta: Value, png: String) -> Value {
     let jpeg = (|| {
         let bytes = STANDARD.decode(&png).ok()?;
         let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-            .ok()?.into_rgb8();
+            .ok()?
+            .into_rgb8();
         for quality in [76, 61, 47, 34] {
             let mut output = Vec::new();
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality)
-                .encode_image(&image).ok()?;
+                .encode_image(&image)
+                .ok()?;
             if output.len() <= 140 * 1024 {
                 return Some(STANDARD.encode(output));
             }

@@ -584,7 +584,8 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "发起项目任务" }));
     const confirmation = screen.getByRole("dialog", { name: "为「测试项目」发起项目任务？" });
     expect(confirmation).toHaveTextContent("/project");
-    await waitFor(() => expect(confirmation).toHaveTextContent("免审批"));
+    const permission = within(confirmation).getByRole("group", { name: "任务默认权限" });
+    expect(await within(permission).findByText("完全访问权限")).toHaveAttribute("role", "status");
     expect(onStartProject).not.toHaveBeenCalled();
     fireEvent.click(within(confirmation).getByRole("button", { name: "发起项目任务" }));
     await waitFor(() => expect(onStartProject).toHaveBeenCalledWith(item, "always-approve"));

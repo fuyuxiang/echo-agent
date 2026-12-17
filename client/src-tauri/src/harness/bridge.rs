@@ -1422,9 +1422,9 @@ async fn handle_client_message(
             // An interactive Runtime request has already passed its mode-specific
             // fast paths. Preserve its explicit approval decision in the desktop.
             let host_control = is_builtin_computer_permission(&req.tool_call);
-            let automation_full_access =
-                !host_control && crate::automations::is_full_access_session(&session_id_str)
-                    && crate::harness::permission_config::ensure_always_approve_available().is_ok();
+            let automation_full_access = !host_control
+                && crate::automations::is_full_access_session(&session_id_str)
+                && crate::harness::permission_config::ensure_always_approve_available().is_ok();
             if automation_full_access {
                 let auto_option = preferred_allow_option(&options);
                 if let Some(opt) = auto_option {
@@ -1551,14 +1551,14 @@ async fn handle_client_message(
             }
             // A scheduled run can acquire its separate native grant while the
             // request is being registered. Interactive prompts remain manual.
-            let late_auto_option =
-                if !host_control && crate::automations::is_full_access_session(&session_id_str)
-                    && crate::harness::permission_config::ensure_always_approve_available().is_ok()
-                {
-                    preferred_allow_option(&frontend.options).map(|option| option.option_id.clone())
-                } else {
-                    None
-                };
+            let late_auto_option = if !host_control
+                && crate::automations::is_full_access_session(&session_id_str)
+                && crate::harness::permission_config::ensure_always_approve_available().is_ok()
+            {
+                preferred_allow_option(&frontend.options).map(|option| option.option_id.clone())
+            } else {
+                None
+            };
             if let Some(option_id) = late_auto_option {
                 if let Some(notice) = perms
                     .resolve(&request_id, PermissionOutcome::Selected(option_id))

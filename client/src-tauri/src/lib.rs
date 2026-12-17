@@ -35,6 +35,7 @@ mod harness;
 mod host_watchdog;
 mod knowledge_documents;
 mod knowledge_traces;
+mod legacy_workflow_skills;
 mod legacy_workspace;
 mod live_info_mcp;
 mod logging;
@@ -80,6 +81,7 @@ mod session_workspace;
 mod session_workspace_tools;
 mod sessions;
 mod shell_fs;
+mod skill_extraction;
 mod skill_installer;
 mod storage;
 mod team_mcp;
@@ -88,8 +90,6 @@ mod webview_recovery;
 mod weixin;
 #[cfg(any(windows, test))]
 mod windows_install;
-mod legacy_workflow_skills;
-mod skill_extraction;
 mod workspace_ignore;
 
 use harness::bridge::{FolderTrusts, Permissions, PlanApprovals, Questions};

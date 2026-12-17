@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
@@ -696,7 +696,6 @@ pub async fn work_backup_resolve_execution(
 #[tauri::command]
 pub async fn work_backup_export(
     app: AppHandle,
-    org: State<'_, crate::org::OrgState>,
     state: State<'_, BackupState>,
     access: State<'_, shell_fs::FilesystemAccess>,
     selection: Selection,
@@ -713,6 +712,7 @@ pub async fn work_backup_export(
     if !request.bindings.is_empty() {
         sealed::validate_password(&password)?;
     }
+    let org = app.state::<crate::org::OrgState>();
     let generation = crate::org::authorize_work_backup(&org, &request.bindings).await?;
     let home = paths::echo_agent_home_dir();
     let files = selected_artifacts(
