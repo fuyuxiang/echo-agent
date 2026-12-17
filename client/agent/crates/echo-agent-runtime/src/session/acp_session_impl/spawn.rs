@@ -684,11 +684,6 @@ pub(crate) async fn spawn_session_actor(
             goal_loop_active: tool_context.goal_loop_active_gate.clone(),
         },
     );
-    if let Some(skill) = &startup_hints.inherited_workflow_skill
-        && let Ok(mut current) = tool_context.pinned_workflow_skill.write()
-    {
-        *current = Some(skill.clone());
-    }
     // A child may start from a cloned tool context. Give each resident its
     // own publication slot before cloning the handle shared with the actor.
     tool_context.session_plugins = Arc::new(arc_swap::ArcSwapOption::from(Some(Arc::new(

@@ -383,11 +383,11 @@ impl ToolBridge {
         }
     }
 
-    pub async fn suppress_skill_for_turn(&self, name: Option<String>, workspace_workflows: bool) -> bool {
+    pub async fn suppress_legacy_workflow_skills(&self, suppressed: bool) -> bool {
         let mut resources = self.registry.resources.lock().await;
         resources
             .get_mut::<crate::types::skill_discovery_tracker::SkillManager>()
-            .is_some_and(|manager| manager.suppress_skill(name, workspace_workflows))
+            .is_some_and(|manager| manager.suppress_legacy_workflow_skills(suppressed))
     }
 
     /// Apply any pending skill updates.

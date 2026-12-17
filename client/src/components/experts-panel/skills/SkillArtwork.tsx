@@ -1,13 +1,12 @@
-import { Layers3, Plug, Terminal } from "lucide-react";
+import { Plug, Terminal } from "lucide-react";
 import { PuzzlePieceIcon } from "@/foundation/components/Icon/icons";
 import { builtinSkillIcon } from "@/lib/builtin-capabilities";
 import type { SkillInfo } from "@/lib/types";
 import { ResourceIcon } from "../../ResourceList";
-import { isWorkflowSkill } from "./skill-actions";
 
-export function SkillArtwork({ skill, workflow = isWorkflowSkill(skill) }: { skill: SkillInfo; workflow?: boolean }) {
+export function SkillArtwork({ skill }: { skill: SkillInfo }) {
   const manifest = skill.capability?.manifest;
-  const Icon = workflow ? Layers3 : manifest?.runtime ? Terminal
+  const Icon = manifest?.runtime ? Terminal
     : manifest?.requirements.connectors.length ? Plug : PuzzlePieceIcon;
   const image = skill.desktopBuiltin ? builtinSkillIcon(skill.name) : undefined;
   return <ResourceIcon className={image ? "capability-catalog-skill-icon" : ""}>

@@ -231,7 +231,6 @@ pub struct ToolContext {
     /// and tray `list_running` cannot double-emit `SubagentFinished`.
     pub(crate) live_orphan_heal_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) host_project_context: Arc<std::sync::RwLock<Option<Arc<str>>>>,
-    pub(crate) pinned_workflow_skill: Arc<std::sync::RwLock<Option<String>>>,
     pub(crate) suppress_workspace_workflows: Arc<std::sync::atomic::AtomicBool>,
 }
 impl ToolContext {
@@ -320,7 +319,6 @@ impl ToolContext {
             process_scope: None,
             live_orphan_heal_lock: Arc::new(tokio::sync::Mutex::new(())),
             host_project_context: Arc::new(std::sync::RwLock::new(None)),
-            pinned_workflow_skill: Arc::new(std::sync::RwLock::new(None)),
             suppress_workspace_workflows: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -416,7 +414,6 @@ mod tests {
                 process_scope: None,
                 live_orphan_heal_lock: Arc::new(tokio::sync::Mutex::new(())),
                 host_project_context: Arc::new(std::sync::RwLock::new(None)),
-                pinned_workflow_skill: Arc::new(std::sync::RwLock::new(None)),
                 suppress_workspace_workflows: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }
         }

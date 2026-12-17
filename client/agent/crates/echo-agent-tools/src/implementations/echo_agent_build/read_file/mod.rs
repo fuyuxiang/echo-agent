@@ -451,7 +451,7 @@ pub(crate) async fn run_read_file_with_snapshot(
             .is_some_and(|manager| manager.is_suppressed_path(&path))
     {
         return Ok(ReadFileOutput::FileReadError(
-            "This automation uses the fixed workflow instructions already supplied in the task."
+            "Legacy workflow files are unavailable to unattended tasks."
                 .to_string(),
         ));
     }

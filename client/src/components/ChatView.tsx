@@ -66,8 +66,8 @@ import { AutomationApprovalCard } from "./AutomationControls";
 import { useSessionAutomation } from "@/lib/use-session-automation";
 import { automationCapabilities, type AutomationMode, type BrowserPanelCapabilities } from "@/lib/automation-client";
 import { useAppDialog } from "./AppDialog";
-import { WorkflowDialog, WorkflowSourceDialog, useWorkflowConversationSources } from "./workflow-skills/WorkflowSkills";
-import type { WorkflowCapture, WorkflowSourceMatch } from "@/lib/workflow-skills";
+import { ExtractSkillDialog } from "./experts-panel/skills/ExtractSkillDialog";
+import type { SkillExtractionSource } from "@/lib/skill-extraction";
 import { useFeedbackStore } from "@/stores/feedback-store";
 import type {
   MessageRetryKind,
@@ -368,11 +368,8 @@ export function ChatView({
   const terminalMessage = [...messages].reverse().find(message => message.role === "assistant"
     && (!control?.promptId || message.promptId === control.promptId));
   const feedbackEntries = useFeedbackStore((state) => state.entries);
-  const workflowSources = useWorkflowConversationSources(cwd, sessionId);
-  const [workflowDialog, setWorkflowDialog] = useState<{
-    sessionId: string; capture?: WorkflowCapture; source?: WorkflowSourceMatch; correction?: string;
-  }>();
-  useEffect(() => { setWorkflowDialog(undefined); }, [cwd, sessionId]);
+  const [skillSource, setSkillSource] = useState<SkillExtractionSource>();
+  useEffect(() => { setSkillSource(undefined); }, [cwd, sessionId]);
   const stoppedCategory = terminalMessage?.cancellationCategory;
   // Runtime coding-mode notifications can be "default" while the native
   // browser/computer session remains active. Its own status owns tool mode.
@@ -1226,8 +1223,8 @@ export function ChatView({
   const continuationNeedsScope = automationMode === "computer_use" && automation.status && !automation.status.task?.scope;
   const feedbackTarget = terminalMessage?.id;
   const blockingNotice = terminalMessage && getExecutionNotice(terminalMessage, streaming, inlineRuntimeError);
-  const workflowCaptures = useMemo(() => {
-    const captures = new Map<string, { messageId: string; capture: WorkflowCapture; correction?: string }>();
+  const skillCaptures = useMemo(() => {
+    const captures = new Map<string, { messageId: string; source: SkillExtractionSource }>();
     if (!sessionId) return captures;
     const requests = new Map<string, (typeof messages)[number]>();
     let previousRequest: (typeof messages)[number] | undefined;
@@ -1252,20 +1249,12 @@ export function ChatView({
       if (!request || (!usedTools && !correction && !repeatableRequest
         && !(request.length >= 24 && result.length >= 80))) continue;
       captures.set(reply.promptId, {
-        messageId: reply.id, correction,
-        capture: { kind: "chat", sessionId, promptId: reply.promptId, request, result },
+        messageId: reply.id,
+        source: { sessionId, promptId: reply.promptId, request, result, correction },
       });
     }
     return captures;
   }, [sessionId, messages, feedbackEntries, inheritedIds, streaming, streamingMessageId, terminalMessage, inlineRuntimeError]);
-  const workflowReplies = useMemo(() => {
-    const replies = new Map<string, string>();
-    if (workflowSources) for (const message of messages) {
-      if (message.role === "assistant" && message.complete && message.promptId && workflowSources[message.promptId]
-        && !inheritedIds.has(message.id)) replies.set(message.promptId, message.id);
-    }
-    return replies;
-  }, [workflowSources, messages, inheritedIds]);
   const desktopBlocker = automation.status?.task?.phase === "waiting_user" && !automation.status.task.authorized
     ? automation.status.task.outcome : null;
   const visibleGoal = automationMode === "default" ? goal : undefined;
@@ -1345,8 +1334,7 @@ export function ChatView({
                 }
                 const m = node.message;
                 const editedDocument = sessionId && m.role === "user" ? documentEditFromPrompt(sessionId, m.agentText) : undefined;
-                const workflowEntry = m.promptId && !workflowSources?.[m.promptId]
-                  ? workflowCaptures.get(m.promptId) : undefined;
+                const skillEntry = m.promptId ? skillCaptures.get(m.promptId) : undefined;
                 const turn = m.role === "assistant" ? resolveExecutionTurn(m) : undefined;
                 const source = turn && turn.origin !== "user" ? executionSource(m, messages, liveSubagents) : undefined;
                 let execution = turn ? turnPresentation(turn, source?.description) : undefined;
@@ -1404,8 +1392,8 @@ export function ChatView({
                         onSend: (text, attachments) => sendEditedMessage(m.id, text, attachments),
                       } : undefined}
                       onContinueInNewConversation={forkTargets.has(m.id) && onForked ? () => { void startContinuation(forkTargets.get(m.id)); } : undefined}
-                      onLearnWorkflow={cwd && sessionId && workflowEntry?.messageId === m.id
-                        ? () => setWorkflowDialog({ sessionId, capture: workflowEntry.capture, correction: workflowEntry.correction })
+                      onExtractSkill={cwd && sessionId && skillEntry?.messageId === m.id
+                        ? () => setSkillSource(skillEntry.source)
                         : undefined}
                       continuationDisabled={continuationDisabled || replacingTurn}
                       continuationDisabledReason={continuationPending ? "正在创建新对话，请稍候" : continuationDisabled || replacingTurn ? "请等待当前执行和待处理操作结束后再继续" : undefined}
@@ -1430,18 +1418,6 @@ export function ChatView({
                           : undefined
                       }
                     />
-                    {sessionId && m.promptId && workflowReplies.get(m.promptId) === m.id && (() => {
-                      const source = workflowSources?.[m.promptId];
-                      if (!source) return null;
-                      const label = source.status === "draft" ? "技能建议"
-                        : source.learned ? source.revision ? "已更新技能" : "已学习技能" : "已保存技能";
-                      return <div className="workflow-learning-note">
-                        <span role="status">{label} · {source.title}</span>
-                        <button type="button" className="btn btn--ghost"
-                          aria-label={`查看技能 ${source.title}`}
-                          onClick={() => setWorkflowDialog({ sessionId, source })}>查看</button>
-                      </div>;
-                    })()}
                     <ContinuationLinks sessions={continuationLinks.get(m.id) ?? []}
                       onOpen={onOpenContinuationSession} />
                   </div>
@@ -1766,13 +1742,9 @@ export function ChatView({
         findToolCall={(id) => findToolCall(messages, id)}
       />
       {retryDialog}
-      {cwd && workflowDialog && workflowDialog.sessionId === sessionId && (workflowDialog.source
-        ? <WorkflowSourceDialog key={`${workflowDialog.source.workflowId}:${workflowDialog.source.version}`}
-          cwd={cwd} source={workflowDialog.source} modelId={modelId} onToast={onToast}
-          onClose={() => setWorkflowDialog(undefined)} />
-        : workflowDialog.capture && <WorkflowDialog key={workflowDialog.capture.kind === "chat" ? workflowDialog.capture.promptId : workflowDialog.capture.runId}
-          cwd={cwd} capture={workflowDialog.capture} correction={workflowDialog.correction} modelId={modelId}
-          onToast={onToast} autoExtract onClose={() => setWorkflowDialog(undefined)} />)}
+      {cwd && skillSource && skillSource.sessionId === sessionId && <ExtractSkillDialog
+        key={skillSource.promptId} source={skillSource} modelId={modelId}
+        onToast={onToast} onClose={() => setSkillSource(undefined)} />}
       {sessionId && historyAction && !historyDisabled && !replacingTurn && <RewindBar key={`rewind:${sessionId}`} sessionId={sessionId}
         minPromptIndex={origin ? origin.promptIndex + Number(!origin.beforePrompt) : undefined}
         canExecute={canExecuteHistory}

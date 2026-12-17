@@ -846,29 +846,6 @@ impl SessionActor {
             Some((mode, text)) if mode == "report" => AutomationTurnMode::ProjectReport(text),
             _ => AutomationTurnMode::Ordinary,
         };
-        if self.client_identifier.as_deref() == Some("echo-agent-desktop")
-            && !self.startup_hints.is_subagent
-        {
-            let workflow = prompt_blocks.iter().find_map(|block| {
-                let acp::ContentBlock::Text(text) = block else {
-                    return None;
-                };
-                let id = text.meta.as_ref()?.get("desktopPinnedWorkflow")?.as_str()?;
-                let uuid = uuid::Uuid::parse_str(id).ok()?;
-                (id == uuid.to_string()).then(|| format!("echo-workflow-{id}"))
-            });
-            if (workflow.is_some() || !input_origin.is_synthetic())
-                && let Ok(mut current) = self.tool_context.pinned_workflow_skill.write()
-            {
-                *current = workflow;
-            }
-        }
-        let pinned_skill = self
-            .tool_context
-            .pinned_workflow_skill
-            .read()
-            .ok()
-            .and_then(|current| current.clone());
         let bridge = self.tool_bridge_handle();
         let scheduled_turn = self.client_identifier.as_deref() == Some("echo-agent-desktop")
             && !self.startup_hints.is_subagent
@@ -885,7 +862,7 @@ impl SessionActor {
             std::sync::atomic::Ordering::Release,
         );
         if bridge
-            .suppress_skill_for_turn(pinned_skill, suppress_workspace_workflows)
+            .suppress_legacy_workflow_skills(suppress_workspace_workflows)
             .await
             && let Some(effects) = bridge.apply_pending_skill_update().await
         {

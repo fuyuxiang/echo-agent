@@ -2,7 +2,7 @@ import { Select } from "@/components/Select";
 import { ResourceIcon, ResourceList, ResourceMenu, ResourceRow } from "../../ResourceList";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
-  XCloseIcon, SearchIcon, ConfigureIcon, McpIcon, RefreshCwIcon, ChevronDownIcon,
+  XCloseIcon, SearchIcon, ConfigureIcon, McpIcon, RefreshCwIcon, ChevronDownIcon, EditToolIcon,
 } from "@/foundation/components/Icon/icons";
 import {
   mcpAuthTrigger, mcpDelete, mcpList, mcpSetup, mcpToggle, mcpToggleTool, onMcpStatusEvent,
@@ -257,7 +257,7 @@ export function McpModal({
       {loading && servers.length === 0 ? (
         <div className="capability-loading" role="status">加载中…</div>
       ) : error && servers.length === 0 ? null : servers.length === 0 ? (
-        <CapabilityEmptyState icon={<McpIcon size="lg" />}
+        <CapabilityEmptyState centered={embedded} icon={<McpIcon size="lg" />}
           title={embedded ? "还没有已配置的连接器" : "暂无 MCP 服务"}
           description="通过连接器可在任务中使用外部工具与服务。" />
       ) : filtered.length === 0 ? (
@@ -420,7 +420,9 @@ export function McpModal({
           disabled={loading || refreshing || mutating !== null} onClick={() => void reload(true)}>
           <RefreshCwIcon size="sm" /><span>{refreshing ? "诊断中…" : "刷新"}</span>
         </button>
-        <ManagementAction disabled={mutating !== null} onClick={() => setEditing(true)}>编辑配置</ManagementAction>
+        <ManagementAction disabled={mutating !== null} onClick={() => setEditing(true)}>
+          <EditToolIcon size="md" aria-hidden="true" />编辑配置
+        </ManagementAction>
       </>}>
       {listContent}
       {dialog}

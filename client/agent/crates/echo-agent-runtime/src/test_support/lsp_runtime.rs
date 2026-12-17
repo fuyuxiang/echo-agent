@@ -20,7 +20,6 @@ pub(crate) fn ctx_with_toggle(toggle: HashMap<String, bool>) -> SubagentSpawnCon
     SubagentSpawnContext {
         parent_turn_authority: None,
         parent_host_project_context: None,
-        inherited_workflow_skill: None,
         suppress_workspace_workflows: false,
         lsp: None,
         process_scope: None,

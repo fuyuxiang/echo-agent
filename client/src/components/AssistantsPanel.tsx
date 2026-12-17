@@ -224,7 +224,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   return (
     <>
     <CapabilityPage title={builtinExperts.length ? "专家" : "我的专家"} hideHeading
-      className={`capability-page--experts${embedded ? " capability-page--embedded" : ""}${showPersonalEmptyState ? " capability-page--experts-empty" : ""}`}
+      className={`capability-page--experts${embedded ? " capability-page--embedded" : ""}`}
       search={{ value: searchQuery, onChange: setSearchQuery, label: "搜索专家", placeholder: "搜索专家名称、描述" }}
       actions={<>
         <button type="button" className="capability-button capability-toolbar-refresh" disabled={loading} onClick={() => void reload()} aria-label="刷新专家" title="刷新专家">
@@ -246,7 +246,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
             <CapabilityError onRetry={() => void reload()} retrying={loading}>专家列表加载失败：{loadError}{userAssistants.length > 0 ? "。下方保留上次加载的结果。" : ""}</CapabilityError>
           )}
           {showPersonalEmptyState && (
-            <CapabilityEmptyState icon={<AssistantIcon size={56} />} title="还没有创建任何专家" />
+            <CapabilityEmptyState centered icon={<AssistantIcon />} title="还没有创建任何专家" />
           )}
           {!loading && !loadError && searchQuery.trim() && filteredAssistants.length === 0 && (
             <CapabilityEmptyState icon={<AssistantIcon size="lg" />} title={`没有找到与「${searchQuery}」匹配的专家`} onClear={() => setSearchQuery("")} />

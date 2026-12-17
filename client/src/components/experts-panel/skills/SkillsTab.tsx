@@ -2,7 +2,7 @@ import { ResourceList, ResourceMenu, ResourceRow } from "../../ResourceList";
 import { Button } from "../../Button";
 import { ManagementAction } from "../../PageToolbar";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { RefreshCwIcon, PuzzlePieceIcon } from "@/foundation/components/Icon/icons";
 import {
   skillsList, skillsRemove, skillsUninstallPackage, internalReload, setBuiltinInstalled,
@@ -15,14 +15,13 @@ import { useAppDialog } from "../../AppDialog";
 import { SkillCapabilityStatus } from "./SkillCapabilityStatus";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { CapabilityEmptyState, CapabilityError, CapabilityPage } from "../shared/CapabilityPage";
-import { WorkflowCollection } from "../../workflow-skills/WorkflowSkills";
-import { listenWorkflowLibrary } from "@/lib/workflow-skills";
+import { listenExtractedSkillSaved } from "@/lib/skill-extraction";
 import { useElementSize } from "@/lib/use-element-size";
 import { builtinSkill, builtinSkillIcon, capabilityGroups, type CapabilityGroup } from "@/lib/builtin-capabilities";
 import { CatalogNavigation, type CatalogGroupFilter } from "../shared/CatalogNavigation";
 import { SkillDetailsDialog, SkillToggle } from "./SkillDetailsDialog";
 import { SkillArtwork } from "./SkillArtwork";
-import { isOrganizationSkill, isWorkflowSkill, skillCatalogKey, skillSourceLabel, updateSkillPreference } from "./skill-actions";
+import { isOrganizationSkill, skillCatalogKey, skillSourceLabel, updateSkillPreference } from "./skill-actions";
 
 const skillGroup = (skill: SkillInfo): CapabilityGroup => builtinSkill(skill.name)?.group ?? "other";
 const PERSONAL_SKILL_PAGE_ROWS = 3;
@@ -31,7 +30,6 @@ interface Props {
   cwd?: string;
   pills: React.ReactNode;
   onToast?: (m: string) => void;
-  onOpenSource?: (sessionId: string, cwd?: string) => void;
   onOpenMeetingMinutes?: () => void;
 }
 
@@ -43,7 +41,6 @@ function RuntimeSkillRow({
   catalogView,
   onRemove,
   onUpload,
-  onManageWorkflow,
 }: {
   skill: SkillInfo;
   onOpen: () => void;
@@ -52,7 +49,6 @@ function RuntimeSkillRow({
   catalogView: boolean;
   onRemove?: (skill: SkillInfo) => void;
   onUpload?: (skill: SkillInfo) => void;
-  onManageWorkflow?: () => void;
 }) {
   const [updating, setUpdating] = useState(false);
   const name = skill.displayName || skill.name;
@@ -64,7 +60,7 @@ function RuntimeSkillRow({
   return (
     <ResourceRow className={`sk-inst-row${organizationManaged ? " sk-inst-row--organization" : ""}`}>
       <div className="sk-card-head resource-row__main">
-        <SkillArtwork skill={skill} workflow={Boolean(onManageWorkflow)} />
+        <SkillArtwork skill={skill} />
         <div className="sk-inst-info">
           {/* 名称会换行完整显示，重复它的悬停提示只会浮在下方说明上。 */}
           <button type="button" className="sk-card-name resource-row__title capability-skill-open"
@@ -76,7 +72,7 @@ function RuntimeSkillRow({
             {skill.description || "（无描述）"}
           </p>
           <div className="sk-inst-meta resource-row__meta">
-            <span>{onManageWorkflow ? "工作区可复用流程" : icon ? capabilityGroups[skillGroup(skill)] : skillSourceLabel(skill)}</span>
+            <span>{icon ? capabilityGroups[skillGroup(skill)] : skillSourceLabel(skill)}</span>
             {organizationManaged && <span>组织托管</span>}
             {mandatory && <span className="sk-inst-meta--mandatory">组织强制</span>}
             {skill.version && <span>v{skill.version}</span>}
@@ -93,8 +89,6 @@ function RuntimeSkillRow({
             try { await onInstall(skill); }
             finally { setUpdating(false); }
           }}>安装</Button>
-        : onManageWorkflow ?
-          <button className="capability-button" type="button" onClick={onManageWorkflow}>管理流程</button>
         : <>
           {builtinStatus && (catalogView || builtinStatus === "unavailable")
             ? <span className="resource-switch-status">{builtinStatus === "unavailable" ? "当前工作区不可用" : "已安装"}</span>
@@ -119,7 +113,7 @@ function RuntimeSkillRow({
 /**
  * 管理页还显示随应用分发、可按需安装的技能。
  */
-export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, cwd }: Props) {
+export function SkillsTab({ pills, onToast, onOpenMeetingMinutes, cwd }: Props) {
   const [search, setSearch] = useState("");
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -129,7 +123,6 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
   const [uploadSkill, setUploadSkill] = useState<SkillInfo | null>(null);
   const [detailKey, setDetailKey] = useState<string | null>(null);
   const detail = skills.find(skill => skillCatalogKey(skill) === detailKey);
-  const [showWorkflows, setShowWorkflows] = useState(false);
   const [showBuiltin, setShowBuiltin] = useState<boolean | null>(null);
   const [group, setGroup] = useState<CatalogGroupFilter>("all");
   const [extraSkillRows, setExtraSkillRows] = useState(0);
@@ -169,7 +162,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
   useEffect(() => {
     let active = true;
     let dispose: (() => void) | undefined;
-    void listenWorkflowLibrary(() => { void reloadSkills(true); }).then((stop) => {
+    void listenExtractedSkillSaved(() => { void reloadSkills(true); }).then((stop) => {
       if (active) dispose = stop;
       else stop();
     }).catch(() => {});
@@ -225,7 +218,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
   }, [query, skills, showingBuiltin, group, personalSkills]);
 
   const browsingPersonal = !query && !showingBuiltin;
-  const listWidth = useElementSize(listContainer, "width", browsingPersonal && visible.length > 0 && !(showWorkflows && cwd)) ?? 0;
+  const listWidth = useElementSize(listContainer, "width", browsingPersonal && visible.length > 0) ?? 0;
   const personalColumns = listWidth >= 920 ? 3 : listWidth >= 620 ? 2 : 1;
   const personalSlots = (PERSONAL_SKILL_PAGE_ROWS + extraSkillRows) * personalColumns;
   const shownCount = browsingPersonal && visible.length > personalSlots ? personalSlots - 1 : visible.length;
@@ -327,23 +320,17 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
   return (
     <div className="capability-tab">
       {pills && <header className="um-topbar"><div className="um-topbar-left">{pills}</div></header>}
-      <CapabilityPage title={showWorkflows ? "可复用技能" : builtinCount ? "技能" : "已安装技能"} hideHeading={!showWorkflows} className="capability-page--skills"
-        search={showWorkflows ? undefined : { value: search, onChange: setSearch, label: builtinCount ? "搜索技能" : "搜索已安装技能", placeholder: builtinCount ? "搜索技能名称、描述" : "搜索技能…" }}
-        leadingActions={cwd && !showWorkflows && <button type="button" className="capability-button" onClick={() => setShowWorkflows(true)}>
-          <ExternalLink size={16} aria-hidden="true" /><span>可复用技能</span>
-        </button>}
-        actions={showWorkflows ? (cwd && <button type="button" className="capability-button" onClick={() => setShowWorkflows(false)}>
-          {builtinCount ? "返回技能目录" : "返回已安装技能"}
-        </button>) : <>
+      <CapabilityPage title={builtinCount ? "技能" : "已安装技能"} hideHeading className="capability-page--skills"
+        search={{ value: search, onChange: setSearch, label: builtinCount ? "搜索技能" : "搜索已安装技能", placeholder: builtinCount ? "搜索技能名称、描述" : "搜索技能…" }}
+        actions={<>
           <button type="button" className="capability-button capability-toolbar-refresh" onClick={() => void refreshAndReload()}
             disabled={loading} aria-label="刷新技能" title="重新扫描全局和当前工作区技能">
             <RefreshCwIcon size="sm" /><span>刷新</span>
           </button>
           <ManagementAction add onClick={() => setImportOpen(true)}>添加技能</ManagementAction>
         </>}
-        summary={showWorkflows ? undefined : loading && skills.length === 0 ? "正在读取技能…" : error && skills.length === 0 ? "技能列表未加载" : undefined}>
+        summary={loading && skills.length === 0 ? "正在读取技能…" : error && skills.length === 0 ? "技能列表未加载" : undefined}>
 
-        {showWorkflows && cwd ? <WorkflowCollection key={cwd} cwd={cwd} onToast={onToast} onOpenSource={onOpenSource} /> : <>
         {builtinCount > 0 && !query && <CatalogNavigation
           personalLabel="我的技能" personalCount={personalSkills.length}
           showingBuiltin={showingBuiltin} onCollection={setShowBuiltin} groups={groups} group={group} onGroup={setGroup} />}
@@ -357,10 +344,11 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
         {loading && skills.length === 0 ? (
           <div className="capability-loading" role="status">正在读取已安装技能…</div>
         ) : error && skills.length === 0 ? null : skills.length === 0 ? (
-          <CapabilityEmptyState icon={<PuzzlePieceIcon size="lg" />} title="还没有已安装的技能"
+          <CapabilityEmptyState centered icon={<PuzzlePieceIcon />} title="还没有已安装的技能"
             description="支持本地文件，也可从组织页面安装共享技能" />
         ) : visible.length === 0 ? (
           <CapabilityEmptyState icon={<PuzzlePieceIcon size="lg" />}
+            centered={browsingPersonal && !loading && !error}
             title={search.trim() ? `没有找到与「${search}」匹配的技能` : showingBuiltin ? "该领域暂无内置技能" : "还没有已安装的技能"}
             onClear={search.trim() ? () => setSearch("") : undefined} />
         ) : (
@@ -377,8 +365,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
                     try { await installSkill(item); }
                     catch (error) { setToggleError(String(error).replace(/^Error:\s*/, "")); }
                   }}
-                  onToggle={handleToggle} onRemove={handleRemove} onUpload={setUploadSkill}
-                  onManageWorkflow={cwd && isWorkflowSkill(skill) ? () => setShowWorkflows(true) : undefined} />
+                  onToggle={handleToggle} onRemove={handleRemove} onUpload={setUploadSkill} />
               ))}
               {remainingCount > 0 && <div role="listitem" className="sk-show-more">
                 <button type="button" onClick={() => {
@@ -392,7 +379,6 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
             </ResourceList>
           </div>
         )}
-        </>}
       </CapabilityPage>
 
       {importOpen && (
@@ -403,10 +389,10 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
         <UploadSkillModal skill={uploadSkill} onClose={() => setUploadSkill(null)} onToast={onToast} />
       )}
       {detail && <SkillDetailsDialog key={detailKey} title={detail.displayName || detail.name} skill={detail} cwd={cwd}
-        workflow={Boolean(cwd && isWorkflowSkill(detail))} onClose={() => setDetailKey(null)}
+        onClose={() => setDetailKey(null)}
         onOpenMeetingMinutes={onOpenMeetingMinutes}
         onInstall={installSkill}
-        onToggle={cwd && isWorkflowSkill(detail) ? undefined : toggleSkill} />}
+        onToggle={toggleSkill} />}
       {dialog}
     </div>
   );

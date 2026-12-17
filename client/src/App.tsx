@@ -3661,7 +3661,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     : null;
 
   const placeholderProps = {
-    defaultWorkspaceCwd: init?.cwd,
     onOpenAutomationSettings: (section: "general" | "notifications") => section === "notifications"
       ? openSettings("notify-channels") : openSettings("general", "background"),
     onNavigate: handleNavigate,

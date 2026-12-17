@@ -1000,15 +1000,6 @@ pub(crate) async fn run_shell_child(
             "Subagent inherited MCP servers from parent pool"
         );
     }
-    if let Some(skill) = &ctx.inherited_workflow_skill {
-        ctx.parent_skills_config.disabled.push(skill.clone());
-        ctx.parent_skills_config
-            .enabled_overrides
-            .retain(|entry| entry.rsplit_once(':').is_none_or(|(_, name)| name != skill));
-        if let Some(parent_skills) = ctx.parent_skills.as_mut() {
-            parent_skills.retain(|entry| &entry.name != skill);
-        }
-    }
     let inherit_skills = definition.inherit_skills;
     let definition_background = definition.background.unwrap_or(false);
     if inherit_skills && ctx.parent_skills.is_none() {
@@ -1026,10 +1017,7 @@ pub(crate) async fn run_shell_child(
     let child_skills_config = if inherit_skills {
         ctx.parent_skills_config.clone()
     } else {
-        echo_agent_core::prompt::skills::SkillsConfig {
-            disabled: ctx.inherited_workflow_skill.iter().cloned().collect(),
-            ..Default::default()
-        }
+        echo_agent_core::prompt::skills::SkillsConfig::default()
     };
     let skills_inherited_count = if inherit_skills {
         ctx.parent_skills
@@ -1131,7 +1119,6 @@ pub(crate) async fn run_shell_child(
         initial_child_tokens,
         crate::session::StartupHints {
             inherited_turn_authority: ctx.parent_turn_authority.clone(),
-            inherited_workflow_skill: ctx.inherited_workflow_skill.clone(),
             suppress_workspace_workflows: ctx.suppress_workspace_workflows,
             inherited_prefix_len: Some(inherited_prefix_len),
             is_subagent: true,

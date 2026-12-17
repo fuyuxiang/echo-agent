@@ -55,7 +55,7 @@ const DIRS: &[&str] = &[
     "group-memory",
     "projects",
     "meetings",
-    crate::workflow_skills::DIRECTORY,
+    crate::legacy_workflow_skills::DIRECTORY,
     "coding",
     "clipboard-images",
     LEGACY_UI_DIR,
@@ -257,7 +257,7 @@ fn allowed(name: &str) -> bool {
             .strip_suffix(".json")
             .is_some_and(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
     }
-    if path.starts_with(crate::workflow_skills::DIRECTORY) {
+    if path.starts_with(crate::legacy_workflow_skills::DIRECTORY) {
         return workflow_backup_path(name).is_some();
     }
     if path.starts_with(PORTABLE_ARTIFACTS) {
@@ -470,7 +470,7 @@ fn export_with_artifacts(
                     "document-workspaces",
                     LEGACY_UI_DIR,
                     RECOVERY_UI_DIR,
-                    crate::workflow_skills::DIRECTORY,
+                    crate::legacy_workflow_skills::DIRECTORY,
                 ]
                 .contains(&root)
                 {
@@ -1129,8 +1129,8 @@ fn rebase_session_directories(
         let Some((key, None)) = workflow_backup_path(&manifest.files[index].name) else {
             continue;
         };
-        let root = staging.join(crate::workflow_skills::DIRECTORY).join(key);
-        let (workspace, shared_default) = crate::workflow_skills::backup_library_identity(&root)?;
+        let root = staging.join(crate::legacy_workflow_skills::DIRECTORY).join(key);
+        let (workspace, shared_default) = crate::legacy_workflow_skills::backup_library_identity(&root)?;
         let Some(workspace) = workspace else { continue };
         if !Path::new(&workspace).is_absolute() || workflow_backup_key(&workspace) != key {
             return Err("备份中的流程工作区与索引不一致".into());
@@ -1148,7 +1148,7 @@ fn rebase_session_directories(
         let mut library: serde_json::Value =
             serde_json::from_slice(&crate::shell_fs::read_regular_file_bounded(
                 &path,
-                crate::workflow_skills::MAX_LIBRARY_BYTES,
+                crate::legacy_workflow_skills::MAX_LIBRARY_BYTES,
             )?)
             .map_err(|error| error.to_string())?;
         library["workspace"] = value;
@@ -1164,7 +1164,7 @@ fn rebase_session_directories(
             }
         }
         let body = serde_json::to_vec(&library).map_err(|error| error.to_string())?;
-        if body.len() as u64 > crate::workflow_skills::MAX_LIBRARY_BYTES {
+        if body.len() as u64 > crate::legacy_workflow_skills::MAX_LIBRARY_BYTES {
             return Err("恢复后的工作区流程库超过大小上限".into());
         }
         crate::paths::write_private_file(&path, &body)?;
@@ -1330,8 +1330,8 @@ fn obsolete_workflow_skills(
         let Some((key, Some(id))) = workflow_backup_path(&entry.name) else {
             continue;
         };
-        let root = staging.join(crate::workflow_skills::DIRECTORY).join(key);
-        if !scopes.contains(key) || !crate::workflow_skills::backup_skill_matches(&root, id)? {
+        let root = staging.join(crate::legacy_workflow_skills::DIRECTORY).join(key);
+        if !scopes.contains(key) || !crate::legacy_workflow_skills::backup_skill_matches(&root, id)? {
             invalid.insert(entry.name.clone());
         }
     }
@@ -2695,7 +2695,7 @@ mod tests {
 
         assert!(!stale.exists());
         assert!(unrelated.exists());
-        let (workspace, _) = crate::workflow_skills::backup_library_identity(&destination).unwrap();
+        let (workspace, _) = crate::legacy_workflow_skills::backup_library_identity(&destination).unwrap();
         assert_eq!(
             workflow_backup_key(workspace.as_deref().unwrap()),
             workflow_backup_key(&new_cwd.to_string_lossy())

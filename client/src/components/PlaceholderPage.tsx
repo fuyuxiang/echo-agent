@@ -77,7 +77,6 @@ interface PlaceholderPageProps {
   onToast?: (message: string) => void;
   /** Current cwd (for memory workspace scope, projects panel). */
   cwd?: string;
-  defaultWorkspaceCwd?: string;
   /** Switch the active workspace (projects panel). */
   onSelectWorkspace?: (cwd: string) => void;
   onOpenModelSettings?: () => void;
@@ -117,7 +116,6 @@ export function PlaceholderPage({
   onStartOrganizationExpert,
   onToast,
   cwd,
-  defaultWorkspaceCwd,
   onSelectWorkspace,
   onOpenModelSettings,
   sessionId,
@@ -179,7 +177,6 @@ export function PlaceholderPage({
       <DeferredPanel>
         <CapabilitySection active={label} onNavigate={onNavigate} onBack={onCapabilityBack}>
           <ExpertsPanel cwd={cwd} onGoHome={onGoHome} onToast={onToast} initialTab={initialTab} hideNavigation
-            onOpenSession={onOpenSession}
             onOpenMeetingMinutes={onOpenMeetingMinutes}
             createExpertRequested={createExpertRequested} onCreateExpertRequestHandled={onCreateExpertRequestHandled}
             configureConnector={configureConnector} initialConnectorName={initialConnectorName} />
@@ -197,7 +194,6 @@ export function PlaceholderPage({
           onNavigate={onNavigate}
           onOpenSession={onOpenSession}
           cwd={cwd}
-          defaultWorkspaceCwd={defaultWorkspaceCwd}
           refreshSignal={automationRefreshSignal}
           navigation={automationNavigation}
         />

@@ -1,0 +1,36 @@
+.skill-extraction-overlay { z-index: 1600; }
+.skill-extraction {
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+}
+.skill-extraction .sk-import-head { flex: none; align-items: center; }
+.skill-extraction .sk-import-head h2 {
+  margin: 0;
+  font-size: var(--echo-page-title-size);
+}
+.skill-extraction__body {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px 20px;
+}
+.skill-extraction__body p { margin: 0; overflow-wrap: anywhere; }
+.skill-extraction__body label { display: grid; gap: 6px; min-width: 0; }
+.skill-extraction__body textarea.form-control {
+  width: 100%;
+  height: auto;
+  min-height: 120px;
+  resize: vertical;
+}
+.skill-extraction__error { color: var(--echo-status-error); }
+.skill-extraction__footer {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--echo-border-default);
+  padding: 12px 20px;
+}

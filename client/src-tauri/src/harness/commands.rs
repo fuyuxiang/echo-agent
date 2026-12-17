@@ -2369,30 +2369,6 @@ async fn agent_send_impl(
             crate::automation::prompt_turn_finished(&session_id, generation).await;
         }
     }
-    if let (Ok(response), Some(prompt)) = (result.as_ref(), admitted_prompt_id) {
-        if !withdrawn()
-            && weixin.is_none()
-            && mode.as_deref() != Some("plan")
-            && !crate::automations::owns_session(&session_id)
-            && agent_runtime::completion_from_prompt_response(
-                response.clone(),
-                &session_id,
-                &prompt,
-            )
-            .is_ok_and(|completion| {
-                crate::harness::bridge::completion_disposition(&completion)
-                    == crate::harness::bridge::CompletionDisposition::Success
-            })
-        {
-            let request = display_text.unwrap_or(text);
-            tokio::spawn(async move {
-                crate::workflow_skills::review_chat_turn(
-                    &app, workspace, session_id, prompt, request,
-                )
-                .await;
-            });
-        }
-    }
     result.map(|_| ())
 }
 

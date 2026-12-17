@@ -227,7 +227,7 @@ export const MessageItem = memo(function MessageItem({
   edit,
   onRetry,
   onContinueInNewConversation,
-  onLearnWorkflow,
+  onExtractSkill,
   continuationDisabled = false,
   continuationDisabledReason,
   retrying = false,
@@ -286,7 +286,7 @@ export const MessageItem = memo(function MessageItem({
   /** Retry the latest turn using semantics derived from whether it used tools. */
   onRetry?: (kind: MessageRetryKind) => void;
   onContinueInNewConversation?: () => void;
-  onLearnWorkflow?: () => void;
+  onExtractSkill?: () => void;
   continuationDisabled?: boolean;
   continuationDisabledReason?: string;
   /** Prevent duplicate retry gestures and expose progress in the local action. */
@@ -532,7 +532,7 @@ export const MessageItem = memo(function MessageItem({
 
   const endTime = message.complete ? formatMessageTime(message.endedAt, messageDay) : undefined;
   const showReplyRetry = onRetry && !outcome && !message.cancellationCategory && message.stopReason !== "cancelled" && canReexecuteTurn(message);
-  const showReplyActions = message.complete && (hasAnswerText || showReplyRetry || onLearnWorkflow);
+  const showReplyActions = message.complete && (hasAnswerText || showReplyRetry || onExtractSkill);
 
   return (
     <div className={"msg msg--assistant" + (compactIdentity ? " msg--continuation" : "")}>
@@ -646,6 +646,10 @@ export const MessageItem = memo(function MessageItem({
               disabled={continuationDisabled} title={continuationDisabledReason} onClick={onContinueInNewConversation}>
               <GitFork size={14} aria-hidden="true" />
             </button>}
+            {onExtractSkill && <button type="button" className="msg__action-btn" onClick={onExtractSkill}
+              aria-label="从任务提炼技能" data-tip="将任务提炼为技能">
+              <Sparkles size={14} aria-hidden="true" />
+            </button>}
             {showReplyRetry && <button type="button" className="msg__action-btn" onClick={() => onRetry(retryKind)}
               aria-label={retryLabel} data-tip={retryDisabledReason ?? messageRetryTitle(retryKind)} title={retryDisabledReason ?? messageRetryTitle(retryKind)} disabled={retrying || retryDisabled} aria-busy={retrying}>
               <RefreshCw size={14} className={retrying ? "msg__action-spin" : undefined} />
@@ -653,7 +657,7 @@ export const MessageItem = memo(function MessageItem({
                 <span className="msg__retry-label">{retryLabel}</span>}
             </button>}
             {exporting && <span className="msg__action-status" role="status">正在导出 {exporting.toUpperCase()}…</span>}
-            {(hasAnswerText || onLearnWorkflow) && <ActionMenu label="更多回复操作" menuLabel={actionView === "export" ? "选择导出格式" : "当前回复操作"}
+            {hasAnswerText && <ActionMenu label="更多回复操作" menuLabel={actionView === "export" ? "选择导出格式" : "当前回复操作"}
               resetKey={`${sessionId}:${message.id}`} contentKey={actionView} onBack={actionView === "export" ? () => setActionView("main") : undefined}
               onOpenChange={open => { if (!open) setActionView("main"); }}
               triggerClassName="msg__action-btn msg__more-trigger" trigger={<MoreHorizontal size={16} />}
@@ -676,8 +680,6 @@ export const MessageItem = memo(function MessageItem({
                     <button type="button" role="menuitem" className="topbar-actions__item" disabled={Boolean(exporting)}
                       onClick={() => setActionView("export")}><Download size={14} />导出本条回复为办公文件</button>
                   </>}
-                  {onLearnWorkflow && <button type="button" role="menuitem" className="topbar-actions__item"
-                    onClick={() => { close(true); onLearnWorkflow(); }}><Sparkles size={14} />从这次任务提炼</button>}
                 </>}
               </>}
             </ActionMenu>}

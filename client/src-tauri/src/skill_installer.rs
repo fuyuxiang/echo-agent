@@ -19,7 +19,7 @@ use echo_agent_tools::implementations::skills::capability::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
 const INSTALL_MANIFEST: &str = ".echo-agent-install.json";
@@ -215,6 +215,64 @@ pub async fn skills_uninstall_package(
         .await
         .map_err(|error| format!("卸载技能包失败：{error}"))??;
     crate::harness::skills::refresh_live_skills(&state).await
+}
+
+pub(crate) fn install_generated_skill(
+    app: &AppHandle,
+    title: &str,
+    description: &str,
+    instructions: &str,
+) -> Result<(), String> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+    let prepared = prepare_generated_skill(title, description, instructions)?;
+    let inspection = inspect_prepared(&prepared)?;
+    if inspection.risk_level == SkillRiskLevel::High {
+        let risks = inspection
+            .findings
+            .iter()
+            .filter(|finding| finding.level == SkillRiskLevel::High)
+            .map(|finding| finding.message.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let window = app.get_webview_window("main").ok_or("客户端主窗口不可用")?;
+        if !app
+            .dialog()
+            .message(format!("技能指令包含下列高风险内容。\n\n{risks}"))
+            .parent(&window)
+            .title("确认保存技能")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel)
+            .blocking_show()
+        {
+            return Err("已取消保存，可继续编辑技能指令".into());
+        }
+    }
+    let _transaction = lock_skill_install_transaction()?;
+    install_prepared(&prepared, inspection, &managed_skills_root())?;
+    Ok(())
+}
+
+fn prepare_generated_skill(
+    title: &str,
+    description: &str,
+    instructions: &str,
+) -> Result<PreparedPackage, String> {
+    let name = format!("skill-{}", Uuid::now_v7());
+    let title = serde_json::to_string(title).map_err(|error| error.to_string())?;
+    let description = serde_json::to_string(description).map_err(|error| error.to_string())?;
+    let content = format!(
+        "---\nname: {name}\ndescription: {description}\nmetadata:\n  echoagent-display-name: {title}\n---\n\n{instructions}\n"
+    );
+    let staging = tempfile::tempdir().map_err(|error| format!("创建技能暂存目录失败：{error}"))?;
+    crate::paths::write_private_file(&staging.path().join("SKILL.md"), content.as_bytes())?;
+    let root = staging.keep();
+    Ok(PreparedPackage {
+        cleanup_root: Some(root.clone()),
+        root,
+        source_path: "从任务提炼技能".into(),
+        package_root: None,
+    })
 }
 
 /// Build the ZIP accepted by echo-agent-server from any local Skill path.
@@ -1227,12 +1285,6 @@ fn scan_risk(files: &[PackageFile]) -> Result<Vec<SkillRiskFinding>, String> {
     Ok(findings)
 }
 
-pub(crate) fn instruction_needs_review(text: &str) -> bool {
-    let mut findings = Vec::new();
-    scan_instruction_risk(text, "SKILL.md", &mut findings, &mut HashSet::new());
-    !findings.is_empty()
-}
-
 fn scan_instruction_risk(
     text: &str,
     relative: &str,
@@ -1503,6 +1555,32 @@ fn clear_disabled_skill(name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracted_skill_installs_as_an_independent_managed_package() {
+        let root = tempfile::tempdir().unwrap();
+        let first = prepare_generated_skill("验收：周报", "用于验收周报", "逐条检查。").unwrap();
+        let second = prepare_generated_skill("验收：周报", "用于验收周报", "检查输入。").unwrap();
+        let first =
+            install_prepared(&first, inspect_prepared(&first).unwrap(), root.path()).unwrap();
+        let second =
+            install_prepared(&second, inspect_prepared(&second).unwrap(), root.path()).unwrap();
+        assert_ne!(first.installed_path, second.installed_path);
+        assert!(!second.updated);
+        let installed = Path::new(&first.installed_path);
+        assert_eq!(
+            read_manifest(installed).unwrap().name,
+            first.inspection.name
+        );
+        let markdown = fs::read_to_string(installed.join("SKILL.md")).unwrap();
+        let metadata: serde_yaml::Value =
+            serde_yaml::from_str(extract_frontmatter(&markdown).unwrap()).unwrap();
+        assert_eq!(
+            metadata["metadata"]["echoagent-display-name"].as_str(),
+            Some("验收：周报")
+        );
+        assert!(markdown.ends_with("逐条检查。\n"));
+    }
 
     fn write_skill(root: &Path, body: &str) {
         fs::create_dir_all(root).unwrap();

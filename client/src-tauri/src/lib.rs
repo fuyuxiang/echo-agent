@@ -88,7 +88,8 @@ mod webview_recovery;
 mod weixin;
 #[cfg(any(windows, test))]
 mod windows_install;
-mod workflow_skills;
+mod legacy_workflow_skills;
+mod skill_extraction;
 mod workspace_ignore;
 
 use harness::bridge::{FolderTrusts, Permissions, PlanApprovals, Questions};
@@ -1151,21 +1152,8 @@ pub fn run() {
             skill_installer::skills_inspect_packages,
             skill_installer::skills_install_package,
             skill_installer::skills_uninstall_package,
-            workflow_skills::workflow_skills_list,
-            workflow_skills::workflow_skills_resolve_workspace,
-            workflow_skills::workflow_skills_capture_context,
-            workflow_skills::workflow_skills_workspaces,
-            workflow_skills::workflow_skills_find_source,
-            workflow_skills::workflow_skills_set_automatic,
-            workflow_skills::workflow_skills_suggest,
-            workflow_skills::workflow_skills_suggest_revision,
-            workflow_skills::workflow_skills_conversation_sources,
-            workflow_skills::workflow_skills_save,
-            workflow_skills::workflow_skills_revise,
-            workflow_skills::workflow_skills_evaluate,
-            workflow_skills::workflow_skills_activate,
-            workflow_skills::workflow_skills_dismiss,
-            automations::automations_set_workflow_skill,
+            skill_extraction::skills_extract,
+            skill_extraction::skills_save_extracted,
             // organization server connection, RAG, documents, and managed Skills
             org::org_login,
             org::org_logout,

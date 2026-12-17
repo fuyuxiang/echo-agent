@@ -115,7 +115,6 @@ interface AutomationPanelProps {
   onNavigate?: (label: string) => void;
   onOpenSession?: (sessionId: string, cwd?: string) => void;
   cwd?: string;
-  defaultWorkspaceCwd?: string;
   /** Incremented when the native scheduler persists a lifecycle transition. */
   refreshSignal?: number;
   navigation?: AutomationNavigation;
@@ -281,7 +280,6 @@ export function AutomationPanel({
   onNavigate,
   onOpenSession,
   cwd,
-  defaultWorkspaceCwd,
   refreshSignal = 0,
   navigation,
   onOpenSettings,
@@ -1403,8 +1401,6 @@ export function AutomationPanel({
           onToast={onToast}
           key={`${detailId}:${detailId === targetAutomationId ? navigationSequence ?? "" : ""}`}
           task={automationById.get(detailId)}
-          autoModelId={autoModelId}
-          defaultWorkspaceCwd={defaultWorkspaceCwd}
           runtimeNotice={runtimeNotice}
           records={snapshot.records.filter(
             (record) => record.automationId === detailId,
@@ -1427,7 +1423,6 @@ export function AutomationPanel({
           onArchive={handleArchiveRecord}
           onOpenSession={onOpenSession}
           onViewResult={markResultViewed}
-          onBindingChanged={() => void refresh(true, false)}
           onSettings={
             onOpenSettings ? () => onOpenSettings("notifications") : undefined
           }

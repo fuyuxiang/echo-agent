@@ -21,7 +21,6 @@ interface Props {
   metadata?: ReactNode;
   className?: string;
   search?: SearchProps;
-  leadingActions?: ReactNode;
   actions?: ReactNode;
   illustration?: ReactNode;
   summary?: ReactNode;
@@ -29,11 +28,10 @@ interface Props {
 }
 
 /** The extension pages share one toolbar, content gutter and scroll owner. */
-export function CapabilityPage({ title, hideHeading = false, headingLevel = 2, description, metadata, className = "", search, leadingActions, actions, illustration, summary, children }: Props) {
+export function CapabilityPage({ title, hideHeading = false, headingLevel = 2, description, metadata, className = "", search, actions, illustration, summary, children }: Props) {
   const toolbarHost = useContext(CapabilityToolbarContext);
   const sharedToolbar = hideHeading && toolbarHost;
   const controls = <div className="capability-page__controls" data-tauri-drag-region={sharedToolbar ? true : undefined}>
-    {leadingActions && <div className="capability-page__leading-actions">{leadingActions}</div>}
     {search && <CapabilitySearch {...search} />}
     {actions && <div className="capability-page__actions">{actions}</div>}
   </div>;
@@ -69,13 +67,14 @@ export function CapabilitySearch({ value, onChange, label, placeholder = label }
   </div>;
 }
 
-export function CapabilityEmptyState({ icon, title, description, onClear }: {
+export function CapabilityEmptyState({ icon, title, description, onClear, centered = false }: {
   icon?: ReactNode;
   title: string;
   description?: ReactNode;
   onClear?: () => void;
+  centered?: boolean;
 }) {
-  return <div className="capability-empty" role="status">
+  return <div className={`capability-empty${centered ? " capability-empty--centered" : ""}`} role="status">
     {icon && <span className="capability-empty__icon" aria-hidden="true">{icon}</span>}
     <div className="capability-empty__copy">
       <p>{title}</p>

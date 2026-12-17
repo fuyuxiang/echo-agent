@@ -42,7 +42,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::harness::state::HarnessState;
-use crate::workflow_skills::{self, WorkflowBinding};
 
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -151,8 +150,6 @@ pub struct Automation {
     pub recover_after_interruption: bool,
     #[serde(default)]
     pub skills: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_skill: Option<WorkflowBinding>,
     #[serde(default)]
     pub expert_id: Option<String>,
     #[serde(default)]
@@ -225,8 +222,6 @@ pub struct AutomationExecutionSummary {
     pub permission_mode: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub project_weekly_report: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workflow_skill: Option<WorkflowBinding>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -714,12 +709,64 @@ fn pause_automations_with_removed_models(store: &mut AutomationStore) -> bool {
     changed
 }
 
+fn migrate_bound_workflow(
+    task: &mut serde_json::Map<String, serde_json::Value>,
+    run_cwd: Option<&str>,
+    home: &Path,
+) -> Result<bool, String> {
+    let Some(binding) = task.remove("workflowSkill") else {
+        return Ok(false);
+    };
+    if binding.is_null() {
+        return Ok(true);
+    }
+    let binding = serde_json::from_value(binding).map_err(|error| error.to_string())?;
+    let cwd = run_cwd
+        .or_else(|| task.get("cwds")?.get(0)?.as_str())
+        .filter(|cwd| !cwd.trim().is_empty())
+        .map(PathBuf::from)
+        .map_or_else(crate::paths::default_workspace_dir, Ok)?;
+    let (instructions, model) = crate::legacy_workflow_skills::read_binding(home, &cwd, &binding)?;
+    let prompt = task
+        .get("prompt")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("任务要求缺失")?;
+    task.insert(
+        "prompt".into(),
+        format!("{prompt}\n\n## 执行步骤\n\n{instructions}").into(),
+    );
+    let selected_model = task
+        .get("modelId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.trim().is_empty());
+    match selected_model {
+        None => {
+            task.insert("modelId".into(), model.into());
+        }
+        Some(id) if id != model => {
+            return Err("定时任务选择的模型与旧流程使用的模型不同".into());
+        }
+        _ => {}
+    }
+    let generation = task
+        .get("contextGeneration")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    task.insert(
+        "contextGeneration".into(),
+        generation.saturating_add(1).into(),
+    );
+    task.remove("dedicatedSessionId");
+    Ok(true)
+}
+
 /// Convert legacy v1 automation objects to the current model, in place.
 fn migrate_legacy_json(root: &mut serde_json::Value) -> bool {
     let Some(items) = root.get_mut("automations").and_then(|a| a.as_array_mut()) else {
         return false;
     };
     let mut changed = false;
+    let home = crate::paths::echo_agent_home_dir();
     for item in items {
         let Some(obj) = item.as_object_mut() else {
             continue;
@@ -745,6 +792,15 @@ fn migrate_legacy_json(root: &mut serde_json::Value) -> bool {
                 serde_json::json!(legacy_workspace_paths(raw)),
             );
             changed = true;
+        }
+        match migrate_bound_workflow(obj, None, &home) {
+            Ok(migrated) => changed |= migrated,
+            Err(error) => {
+                tracing::warn!(id = ?obj.get("id"), %error, "paused task with unavailable former workflow instructions");
+                obj.insert("status".into(), "PAUSED".into());
+                obj.insert("nextRunAt".into(), serde_json::Value::Null);
+                changed = true;
+            }
         }
         // schedule {type: ...} → {freq: ...} (+ once fields)
         let Some(schedule) = obj.get("schedule").cloned() else {
@@ -869,7 +925,29 @@ fn read_records() -> Result<RunRecordStore, String> {
         Some(content) => content,
         None => return Ok(RunRecordStore::default()),
     };
-    serde_json::from_str(&content).map_err(|error| format!("parse {}: {error}", path.display()))
+    let mut value: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|error| format!("parse {}: {error}", path.display()))?;
+    if let Some(records) = value
+        .get_mut("records")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        let home = crate::paths::echo_agent_home_dir();
+        for record in records
+            .iter_mut()
+            .filter(|record| record["status"] == "queued")
+        {
+            let cwd = record["cwd"].as_str().map(str::to_owned);
+            if let Some(snapshot) = record
+                .get_mut("automationSnapshot")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                if let Err(error) = migrate_bound_workflow(snapshot, cwd.as_deref(), &home) {
+                    record["error"] = format!("旧版定时任务指令无法恢复：{error}").into();
+                }
+            }
+        }
+    }
+    serde_json::from_value(value).map_err(|error| format!("parse {}: {error}", path.display()))
 }
 
 const MAX_RECORDS: usize = 500;
@@ -942,7 +1020,6 @@ fn append_run_started(
             new_session_each_run: automation.new_session_each_run,
             permission_mode: automation.permission_mode.clone(),
             project_weekly_report: automation.is_project_weekly_report(),
-            workflow_skill: automation.workflow_skill.clone(),
         }),
         cwd: Some(cwd.to_string_lossy().into_owned()),
         model_id: resolved_model_id
@@ -1245,7 +1322,6 @@ fn cleanup_update_fact(
         external_claimed: true,
         external_result: record.notification_delivery.clone(),
         restored_orphan: false,
-        restored: false,
         publication_approved: None,
         cleanup_only: true,
     }
@@ -1353,8 +1429,6 @@ struct TerminalFact {
     #[serde(default)]
     restored_orphan: bool,
     #[serde(default)]
-    restored: bool,
-    #[serde(default)]
     cleanup_only: bool,
 }
 
@@ -1383,7 +1457,6 @@ impl TerminalFact {
             external_result: None,
             publication_approved: None,
             restored_orphan: false,
-            restored: false,
             cleanup_only: false,
         }
     }
@@ -1458,7 +1531,6 @@ pub(crate) fn prepare_restored_terminals(home: &Path) -> Result<(), String> {
             let mut completion = completion_for_record(&record);
             completion.push = false;
             fact.completion = Some(completion);
-            fact.restored = true;
             fact.external_claimed = true;
             fact.external_result = Some("由备份恢复，仅恢复本地结果，未补发外部通知".into());
             crate::paths::write_private_file(
@@ -2036,18 +2108,6 @@ pub(crate) fn publish_automation_completion(app: &AppHandle, completion: Automat
                 let mut update = completion.event.clone();
                 if !first_publication {
                     update.phase = "publication".into();
-                }
-                if let Some(cwd) = update.cwd.clone().filter(|_| {
-                    first_publication
-                        && !fact.restored
-                        && matches!(update.status.as_str(), "success" | "failed")
-                        && update.session_id.is_some()
-                }) {
-                    let review_app = app.clone();
-                    let run = record_id.clone();
-                    tauri::async_runtime::spawn(async move {
-                        workflow_skills::review_failed_run(&review_app, &cwd, run).await;
-                    });
                 }
                 if waiting_for_publication_review(&fact) {
                     publications_in_flight().lock().unwrap().remove(&record_id);
@@ -3196,7 +3256,6 @@ fn save_automation_in_store(
     if creating {
         automation.context_generation = 0;
         automation.dedicated_session_id = None;
-        automation.workflow_skill = None;
         store.automations.push(automation.clone());
     } else {
         let existing = store
@@ -3220,14 +3279,6 @@ fn save_automation_in_store(
         // Scheduler metadata can advance while an editor is suspended.
         automation.created_at = existing.created_at.clone();
         automation.last_run_at = existing.last_run_at.clone();
-        automation.workflow_skill = if !automation.is_project_weekly_report()
-            && automation.cwds.first() == existing.cwds.first()
-            && automation.project_id == existing.project_id
-        {
-            existing.workflow_skill.clone()
-        } else {
-            None
-        };
         // A stale/suspended editor must not rewind a reset or inject another
         // task's session. Workspace and authority changes start a fresh chain.
         let reset = automation.new_session_each_run != existing.new_session_each_run
@@ -3564,10 +3615,6 @@ pub struct AutomationRunResult {
     progress: Option<AutomationRunProgress>,
     #[serde(skip)]
     source_model: Option<String>,
-    #[serde(skip)]
-    tool_failures: Vec<String>,
-    #[serde(skip)]
-    completed_steps: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -3582,39 +3629,10 @@ struct AutomationRunProgress {
     last_activity_at: Option<i64>,
 }
 
-struct RunToolEvidence {
+struct RunToolProgress {
     title: String,
     status: String,
     order: usize,
-    detail: Option<String>,
-}
-
-fn failed_tool_detail(update: &serde_json::Value) -> Option<String> {
-    let raw = update.get("rawOutput").or_else(|| update.get("raw_output"));
-    let detail = raw
-        .and_then(|value| {
-            value
-                .as_str()
-                .or_else(|| value.get("message").and_then(serde_json::Value::as_str))
-                .or_else(|| value.get("error").and_then(serde_json::Value::as_str))
-                .or_else(|| {
-                    value
-                        .pointer("/error/message")
-                        .and_then(serde_json::Value::as_str)
-                })
-        })
-        .filter(|text| !text.trim().is_empty())
-        .or_else(|| {
-            update
-                .get("content")?
-                .as_array()?
-                .iter()
-                .take(12)
-                .filter_map(|block| block.pointer("/content/text").or_else(|| block.get("text")))
-                .filter_map(serde_json::Value::as_str)
-                .find(|text| !text.trim().is_empty())
-        })?;
-    Some(detail.trim().chars().take(500).collect())
 }
 
 /// Read only the prompt recorded by the native scheduler. A later follow-up in
@@ -3629,7 +3647,7 @@ fn result_from_reader(
     let mut text = String::new();
     let mut truncated = false;
     let mut seen = HashSet::new();
-    let mut tools = HashMap::<String, RunToolEvidence>::new();
+    let mut tools = HashMap::<String, RunToolProgress>::new();
     let mut source_model = None;
     let mut conflicting_models = false;
     let mut progress = AutomationRunProgress::default();
@@ -3641,8 +3659,6 @@ fn result_from_reader(
             truncated,
             progress: None,
             source_model: None,
-            tool_failures: Vec::new(),
-            completed_steps: Vec::new(),
         });
     }
     let mut line = Vec::new();
@@ -3757,11 +3773,10 @@ fn result_from_reader(
             {
                 let tool = tools
                     .entry(id.to_string())
-                    .or_insert_with(|| RunToolEvidence {
+                    .or_insert_with(|| RunToolProgress {
                         title: "执行操作".into(),
                         status: "in_progress".into(),
                         order: processed_events,
-                        detail: None,
                     });
                 if let Some(title) = update
                     .get("title")
@@ -3772,9 +3787,6 @@ fn result_from_reader(
                 }
                 if let Some(status) = update.get("status").and_then(serde_json::Value::as_str) {
                     tool.status = status.to_string();
-                }
-                if tool.status == "failed" {
-                    tool.detail = failed_tool_detail(update).or_else(|| tool.detail.take());
                 }
                 tool.order = processed_events;
             }
@@ -3821,38 +3833,6 @@ fn result_from_reader(
         .filter(|tool| !matches!(tool.status.as_str(), "completed" | "failed"))
         .max_by_key(|tool| tool.order)
         .map(|tool| tool.title.clone());
-    let mut completed: Vec<_> = tools
-        .values()
-        .filter(|tool| tool.status == "completed")
-        .collect();
-    completed.sort_unstable_by_key(|tool| tool.order);
-    let mut completed_orders = HashMap::<&str, usize>::new();
-    for tool in &completed {
-        let order = completed_orders.entry(&tool.title).or_default();
-        *order = (*order).max(tool.order);
-    }
-    let mut failures: Vec<_> = tools
-        .values()
-        .filter(|tool| {
-            tool.status == "failed"
-                && tool.detail.is_some()
-                && !completed_orders
-                    .get(tool.title.as_str())
-                    .is_some_and(|order| *order > tool.order)
-        })
-        .collect();
-    failures.sort_unstable_by_key(|tool| std::cmp::Reverse(tool.order));
-    let tool_failures = failures
-        .into_iter()
-        .take(6)
-        .map(|tool| {
-            format!(
-                "{}：{}",
-                tool.title,
-                tool.detail.as_deref().unwrap_or_default()
-            )
-        })
-        .collect();
     Ok(AutomationRunResult {
         text: text.trim().into(),
         truncated,
@@ -3862,12 +3842,6 @@ fn result_from_reader(
         } else {
             source_model
         },
-        tool_failures,
-        completed_steps: completed
-            .into_iter()
-            .take(24)
-            .map(|tool| tool.title.clone())
-            .collect(),
     })
 }
 
@@ -3903,8 +3877,6 @@ fn read_record_result(record: &AutomationRunRecord) -> Result<AutomationRunResul
             truncated: false,
             progress: None,
             source_model: None,
-            tool_failures: Vec::new(),
-            completed_steps: Vec::new(),
         });
     };
     read_prompt_result(
@@ -3914,7 +3886,7 @@ fn read_record_result(record: &AutomationRunRecord) -> Result<AutomationRunResul
     )
 }
 
-pub(crate) fn workflow_prompt_model(
+pub(crate) fn prompt_result_model(
     cwd: &Path,
     session_id: &str,
     prompt_id: &str,
@@ -3922,34 +3894,6 @@ pub(crate) fn workflow_prompt_model(
     read_prompt_result(session_id, cwd.to_str(), Some(prompt_id))
         .ok()?
         .source_model
-}
-
-pub(crate) fn workflow_chat_evidence(
-    cwd: PathBuf,
-    session_id: String,
-    prompt_id: String,
-    request: String,
-) -> Result<(workflow_skills::Evidence, Vec<String>, bool), String> {
-    let result = read_prompt_result(&session_id, cwd.to_str(), Some(&prompt_id))?;
-    Ok((
-        workflow_skills::Evidence {
-            source: workflow_skills::WorkflowSource {
-                session_id,
-                prompt_id,
-                cwd: Some(cwd.to_string_lossy().into_owned()),
-                run_id: None,
-                automation_id: None,
-            },
-            cwd,
-            model_id: result.source_model,
-            request,
-            result: result.text,
-            run_workflow: None,
-            tool_failures: result.tool_failures,
-        },
-        result.completed_steps,
-        result.truncated,
-    ))
 }
 
 fn read_prompt_result(
@@ -3970,135 +3914,6 @@ fn read_prompt_result(
         .map_err(|e| format!("读取运行结果失败：{e}"))?
         .len();
     result_from_reader(BufReader::new(file.take(length)), prompt_id)
-}
-
-pub(crate) fn workflow_run_evidence(id: &str) -> Result<workflow_skills::Evidence, String> {
-    let record = {
-        let _guard = record_access().lock().unwrap();
-        read_records()?
-            .records
-            .into_iter()
-            .find(|item| item.id == id)
-            .ok_or("运行记录不存在")?
-    };
-    if !matches!(record.status.as_str(), "success" | "failed") || record.completion_pending {
-        return Err("请等待本次任务完成后再保存流程".into());
-    }
-    let result = read_record_result(&record)?;
-    let run_workflow = record
-        .execution_config
-        .as_ref()
-        .and_then(|config| config.workflow_skill.clone());
-    let request = record
-        .execution_config
-        .as_ref()
-        .map(|config| config.prompt.clone())
-        .ok_or("这条历史运行没有保存当次任务要求")?;
-    Ok(workflow_skills::Evidence {
-        source: workflow_skills::WorkflowSource {
-            session_id: record.session_id.ok_or("本次运行没有会话")?,
-            prompt_id: record.prompt_id.ok_or("本次运行没有可追溯的任务标识")?,
-            cwd: None,
-            run_id: Some(record.id),
-            automation_id: Some(record.automation_id),
-        },
-        cwd: record.cwd.map(PathBuf::from).ok_or("本次运行没有工作区")?,
-        model_id: result.source_model.or(record.model_id),
-        request,
-        result: if record.status == "failed" {
-            format!(
-                "运行失败：{}\n{}",
-                record.error.unwrap_or_default(),
-                result.text
-            )
-        } else {
-            result.text
-        },
-        run_workflow,
-        tool_failures: result.tool_failures,
-    })
-}
-
-#[tauri::command]
-pub fn automations_set_workflow_skill(
-    app: AppHandle,
-    state: State<'_, HarnessState>,
-    id: String,
-    expected: Option<WorkflowBinding>,
-    workflow_id: Option<String>,
-    version: Option<u32>,
-) -> Result<Automation, String> {
-    crate::harness::policy::require_feature("automations")?;
-    let before = {
-        let _guard = store_access().lock().unwrap();
-        read_store()?
-            .automations
-            .into_iter()
-            .find(|task| task.id == id)
-            .ok_or("定时任务不存在")?
-    };
-    if before.workflow_skill != expected {
-        return Err("定时任务正在使用的版本已变更，请刷新后重试".into());
-    }
-    let binding = match (workflow_id, version) {
-        (Some(workflow_id), Some(number)) => {
-            if before.is_project_weekly_report() {
-                return Err("项目周报使用本项目的登记记录，不能绑定执行流程".into());
-            }
-            let cwd = match before.cwds.first() {
-                Some(cwd) => PathBuf::from(cwd),
-                None => match state.cwd.lock().unwrap().clone() {
-                    Some(cwd) => cwd,
-                    None => crate::paths::default_workspace_dir()?,
-                },
-            };
-            let cwd = require_bound_automation_cwd(
-                &app.state::<crate::shell_fs::FilesystemAccess>(),
-                &before,
-                &cwd,
-            )?;
-            let model = crate::harness::commands::resolve_automation_model_id(
-                Some(&app),
-                &state,
-                before.model_id.as_deref(),
-            )?;
-            Some(workflow_skills::binding_for(
-                &cwd,
-                &workflow_id,
-                number,
-                &model,
-            )?)
-        }
-        (None, None) => None,
-        _ => return Err("请同时选择流程和版本".into()),
-    };
-    let updated = {
-        let _guard = store_access().lock().unwrap();
-        let mut store = read_store()?;
-        let task = store
-            .automations
-            .iter_mut()
-            .find(|task| task.id == id)
-            .ok_or("定时任务不存在")?;
-        if task.workflow_skill != expected
-            || task.cwds != before.cwds
-            || task.project_id != before.project_id
-            || task.project_weekly_report != before.project_weekly_report
-            || task.model_id != before.model_id
-        {
-            return Err("任务配置已变更，请刷新后重试".into());
-        }
-        if task.workflow_skill != binding {
-            task.workflow_skill = binding;
-            task.context_generation = task.context_generation.saturating_add(1);
-            task.dedicated_session_id = None;
-        }
-        let updated = task.clone();
-        write_store(&store)?;
-        updated
-    };
-    let _ = app.emit("automation://changed", ());
-    Ok(updated)
 }
 
 #[tauri::command]
@@ -4172,7 +3987,6 @@ pub fn automations_save(
             final_automation.skills.clear();
             final_automation.connector_ids.clear();
             final_automation.cwds.clear();
-            final_automation.workflow_skill = None;
             final_automation.expert_id = None;
             final_automation.expert_name = None;
             final_automation.expert_path = None;
@@ -4467,14 +4281,6 @@ async fn execute_automation_run(
                 &prompt,
             )
             .await?;
-            if let Some((binding, _, verified_model)) = &context.workflow {
-                if &model != verified_model {
-                    return Err(format!(
-                        "流程「{}」版本 {} 使用 {} 验收，本次任务选择了 {}。请在任务详情绑定与执行模型匹配的已验收版本。",
-                        binding.title, binding.version, verified_model, model
-                    ));
-                }
-            }
             Ok((model, prompt))
         }.await,
         Err(error) => Err(error.clone()),
@@ -5060,10 +4866,6 @@ async fn run_automation_once(
             checkpoint: automation.recover_after_interruption,
             recovering,
             project_report: weekly_report,
-            pinned_workflow_id: automation
-                .workflow_skill
-                .as_ref()
-                .map(|binding| binding.workflow_id.as_str()),
         },
     )
     .await
@@ -5076,7 +4878,6 @@ struct AutomationExecutionContext {
     project_prompt: Option<String>,
     expert_prompt: Option<String>,
     skills: Vec<(String, String, String)>,
-    workflow: Option<(WorkflowBinding, String, String)>,
     connectors: Vec<String>,
 }
 
@@ -5222,11 +5023,6 @@ async fn resolve_execution_context(
         expert_prompt: resolve_selected_expert_prompt(automation, cwd)?,
         ..Default::default()
     };
-    if let Some(binding) = &automation.workflow_skill {
-        let (instructions, verified_model) = workflow_skills::pinned_instructions(cwd, binding)?;
-        context.workflow = Some((binding.clone(), instructions, verified_model));
-    }
-
     if !automation.skills.is_empty() {
         let catalog = crate::harness::skills::skills_list_with_tx(
             tx,
@@ -5249,11 +5045,6 @@ async fn resolve_execution_context(
                 .as_deref()
                 .ok_or_else(|| format!("所选技能缺少本地指令路径：{selected}"))?;
             let mut skill_path = PathBuf::from(configured_path);
-            if skill_path
-                .starts_with(crate::paths::echo_agent_home_dir().join(workflow_skills::DIRECTORY))
-            {
-                return Err("请在定时任务详情选择要使用的流程版本".into());
-            }
             if skill_path.is_dir() {
                 skill_path = skill_path.join("SKILL.md");
             }
@@ -5319,12 +5110,6 @@ fn automation_prompt(automation: &Automation, resolved: &AutomationExecutionCont
     for (name, path, body) in &resolved.skills {
         context.push(format!(
             "<automation-skill name=\"{name}\" path=\"{path}\">\n{body}\n</automation-skill>\n这是用户明确选择的技能，必须遵循其中的执行流程。"
-        ));
-    }
-    if let Some((binding, body, _)) = &resolved.workflow {
-        context.push(format!(
-            "[用户为本次任务选择的流程，固定版本 {}]\n{body}\n[固定流程结束]\n执行本任务时应使用以上固定版本的流程。",
-            binding.version,
         ));
     }
     if !resolved.connectors.is_empty() {
@@ -5462,6 +5247,13 @@ fn recover_queued_dispatches(
             && !pending.contains_key(&record.id)
             && !ManualRun::active(&record.id, tx)
     }) {
+        if let Some(error) = &record.error {
+            rejected.push(RejectedAutomationDispatch {
+                record_id: record.id.clone(),
+                error: error.clone(),
+            });
+            continue;
+        }
         let Some(automation) = store
             .automations
             .iter_mut()
@@ -7320,6 +7112,65 @@ mod tests {
     // --- migrate_legacy_json ---
 
     #[test]
+    fn legacy_schedule_keeps_its_selected_instructions_as_task_text() {
+        use echo_agent_core::prompt::skills::workflow_skill_dir;
+
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let library = workflow_skill_dir(home.path(), cwd.path());
+        std::fs::create_dir_all(&library).unwrap();
+        let workflow_id = uuid::Uuid::now_v7().to_string();
+        let instructions = "核对工单并记录差异";
+        let digest = format!("{:x}", Sha256::digest(instructions.as_bytes()));
+        let archived = serde_json::json!({ "workflows": [{
+            "id": workflow_id,
+            "versions": [
+                { "number": 2, "title": "核验", "description": "内部工单",
+                  "instructions": instructions, "evaluation": {
+                    "modelId": "verified-model", "cases": [{ "candidatePassed": true }]
+                  } },
+                { "number": 3, "title": "核验", "description": "内部工单",
+                  "instructions": "新版内容", "evaluation": null }
+            ]
+        }] });
+        std::fs::write(library.join("library.json"), archived.to_string()).unwrap();
+        let mut task = serde_json::json!({
+            "prompt": "按要求输出本周报告",
+            "cwds": [cwd.path()],
+            "workflowSkill": {
+                "workflowId": workflow_id, "version": 2, "revisionDigest": digest
+            },
+            "nextRunAt": "next", "dedicatedSessionId": "old-session", "contextGeneration": 7
+        });
+        let task = task.as_object_mut().unwrap();
+        assert!(migrate_bound_workflow(task, None, home.path()).unwrap());
+        assert_eq!(
+            task["prompt"],
+            format!("按要求输出本周报告\n\n## 执行步骤\n\n{instructions}"),
+        );
+        assert_eq!(task["modelId"], "verified-model");
+        assert_eq!(task["nextRunAt"], "next");
+        assert_eq!(task["contextGeneration"], 8);
+        assert!(!task.contains_key("workflowSkill") && !task.contains_key("dedicatedSessionId"));
+        assert!(!migrate_bound_workflow(task, None, home.path()).unwrap());
+    }
+
+    #[test]
+    fn legacy_schedule_with_unavailable_instructions_is_paused() {
+        let mut store = serde_json::json!({ "automations": [{
+            "id": "legacy", "status": "ACTIVE", "nextRunAt": "next", "prompt": "保留原需求",
+            "workflowSkill": { "workflowId": "unavailable", "version": 1 },
+            "cwds": ["/unavailable-workspace"]
+        }] });
+        assert!(migrate_legacy_json(&mut store));
+        let task = &store["automations"][0];
+        assert_eq!(task["status"], "PAUSED");
+        assert_eq!(task["prompt"], "保留原需求");
+        assert!(task["nextRunAt"].is_null());
+        assert!(task.get("workflowSkill").is_none());
+    }
+
+    #[test]
     fn migrate_legacy_daily() {
         let mut json = serde_json::json!({
             "automations": [{
@@ -7858,7 +7709,7 @@ mod tests {
     }
 
     #[test]
-    fn workflow_evidence_keeps_prompt_model_and_unresolved_tool_error() {
+    fn automation_result_keeps_prompt_model_and_tool_progress() {
         let rows = [
             serde_json::json!({"params":{"_meta":{"promptId":"older","modelId":"old-provider"},
                 "update":{"sessionUpdate":"user_message_chunk"}}}),
@@ -7884,58 +7735,9 @@ mod tests {
             );
         let result = result_from_updates(updates.as_bytes(), Some("current"));
         assert_eq!(result.source_model.as_deref(), Some("source-provider"));
-        assert_eq!(result.completed_steps, ["读取数据"]);
-        assert_eq!(result.tool_failures, ["写入报告：格式不兼容"]);
-    }
-
-    #[test]
-    fn workflow_binding_survives_stale_edits_and_is_captured_by_run() {
-        let binding = WorkflowBinding {
-            workflow_id: "procedure".into(),
-            version: 2,
-            title: "已验证流程".into(),
-            revision_digest: None,
-        };
-        let mut task = test_automation();
-        task.id = "scheduled".into();
-        task.cwds = vec!["/workspace".into()];
-        task.workflow_skill = Some(binding.clone());
-        let mut store = AutomationStore {
-            automations: vec![task.clone()],
-        };
-        let mut stale = task.clone();
-        stale.workflow_skill = None;
-        stale.name = "任务改名".into();
-        let saved = save_automation_in_store(&mut store, stale, false).unwrap();
-        assert_eq!(saved.workflow_skill, Some(binding.clone()));
-
-        let mut records = RunRecordStore::default();
-        append_run_started(
-            &mut records,
-            &saved,
-            "",
-            Path::new("/workspace"),
-            None,
-            Some("model"),
-        );
-        assert_eq!(
-            records.records[0]
-                .execution_config
-                .as_ref()
-                .unwrap()
-                .workflow_skill,
-            Some(binding.clone())
-        );
-        let context = AutomationExecutionContext {
-            workflow: Some((binding, "固定版本的可执行步骤".into(), "model".into())),
-            ..Default::default()
-        };
-        assert!(automation_prompt(&saved, &context).contains("固定版本的可执行步骤"));
-
-        let mut moved = saved;
-        moved.cwds = vec!["/other".into()];
-        let moved = save_automation_in_store(&mut store, moved, false).unwrap();
-        assert!(moved.workflow_skill.is_none());
+        let progress = result.progress.unwrap();
+        assert_eq!(progress.completed_tools, 1);
+        assert_eq!(progress.failed_tools, 2);
     }
 
     #[test]
@@ -7966,7 +7768,6 @@ mod tests {
             cross_provider_fallback: false,
             recover_after_interruption: false,
             skills: vec![],
-            workflow_skill: None,
             expert_id: None,
             expert_name: None,
             expert_path: None,
@@ -8017,7 +7818,6 @@ mod tests {
             external_claimed: false,
             external_result: None,
             restored_orphan: false,
-            restored: false,
             publication_approved: None,
             cleanup_only: false,
         };

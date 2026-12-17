@@ -155,15 +155,11 @@ vi.mock("@/lib/agent-client", async () => {
   return mod;
 });
 
-vi.mock("@/lib/workflow-skills", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@/lib/workflow-skills")>(),
-  workflowFindSource: vi.fn(async () => null),
-  workflowConversationSources: vi.fn(async () => ({})),
-  workflowCaptureContext: vi.fn(async () => ({ cwd: "/shared", modelId: "m1", runWorkflow: null })),
-  workflowLibrary: vi.fn(async () => ({ workflows: [], automaticDrafts: false })),
-  listenWorkflowLibrary: vi.fn(async () => () => {}),
+vi.mock("@/lib/skill-extraction", () => ({
+  extractSkill: vi.fn(async () => ({ title: "库存核验", description: "每周核验库存", instructions: "对比并记录差异。" })),
+  saveExtractedSkill: vi.fn(async () => null),
 }));
-import { workflowCaptureContext } from "@/lib/workflow-skills";
+import { extractSkill, saveExtractedSkill } from "@/lib/skill-extraction";
 import { LEGACY_ATTACHMENT_HEADING } from "@/lib/user-message";
 
 vi.mock("@/lib/automation-client", async (importOriginal) => ({
@@ -293,25 +289,29 @@ describe("ChatView pause/yield/resume 闭环", () => {
       { id: "later", role: "assistant", promptId: "later-prompt", complete: true, parts: [{ kind: "text", text: "不客气。" }] },
     ] });
     const { container } = render(<ThemeProvider><ChatView {...baseProps} cwd="/workspace" /></ThemeProvider>);
-    expect(screen.queryByRole("button", { name: "保存为可复用流程" })).toBeNull();
     const original = container.querySelector<HTMLElement>('[data-msg-id="assistant"]')!;
-    fireEvent.click(within(original).getByRole("button", { name: "更多回复操作" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "从这次任务提炼" }));
-    await waitFor(() => expect(workflowCaptureContext).toHaveBeenCalledWith({
-      kind: "chat", sessionId: "s1", promptId: "workflow-prompt",
+    fireEvent.click(within(original).getByRole("button", { name: "从任务提炼技能" }));
+    await waitFor(() => expect(extractSkill).toHaveBeenCalledWith({
+      sessionId: "s1", promptId: "workflow-prompt",
       request: "以后请核验库存", result: "每周对比并记录差异。",
+    }, expect.anything()));
+    const editor = await screen.findByRole("dialog", { name: "从任务提炼技能" });
+    const instructions = await within(editor).findByRole("textbox", { name: "技能指令" });
+    fireEvent.change(instructions, { target: { value: "对比结果并标记异常。" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "保存到我的技能" }));
+    await waitFor(() => expect(saveExtractedSkill).toHaveBeenCalledWith({
+      title: "库存核验", description: "每周核验库存", instructions: "对比结果并标记异常。",
     }));
+    await waitFor(() => expect(editor).not.toBeInTheDocument());
   });
 
-  it("问候回复不显示提炼入口", async () => {
+  it("问候回复不显示提炼入口", () => {
     setStore({ messages: [
       { id: "hi-user", role: "user", promptId: "hi", complete: true, parts: [{ kind: "text", text: "你好" }] },
       { id: "hi-assistant", role: "assistant", promptId: "hi", complete: true, parts: [{ kind: "text", text: "你好，有什么可以帮你？" }] },
     ] });
     render(<ThemeProvider><ChatView {...baseProps} cwd="/workspace" /></ThemeProvider>);
-    expect(screen.queryByRole("button", { name: "保存为可复用流程" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "更多回复操作" }));
-    expect(screen.queryByRole("menuitem", { name: "从这次任务提炼" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "从任务提炼技能" })).toBeNull();
   });
 
   it.each([0, 1])("在当前对话替换第 %s 轮，保留底部草稿", async (promptIndex) => {

@@ -44,7 +44,7 @@ function previewBody(raw: string, title: string): string | null {
   return (duplicateTitle ? body.slice(title.length + 2).trimStart() : body) || null;
 }
 
-export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogError, onRetryCatalog, onClose, onToggle, onInstall, onOpenMeetingMinutes, workflow }: {
+export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogError, onRetryCatalog, onClose, onToggle, onInstall, onOpenMeetingMinutes }: {
   title: string;
   skill?: SkillInfo;
   cwd?: string;
@@ -55,7 +55,6 @@ export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogE
   onToggle?: (skill: SkillInfo, enabled: boolean) => Promise<void>;
   onInstall?: (skill: SkillInfo) => Promise<void>;
   onOpenMeetingMinutes?: () => void;
-  workflow?: boolean;
 }) {
   const [preview, setPreview] = useState<{ body?: string | null; error?: string }>({});
   const [retry, setRetry] = useState(0);
@@ -92,7 +91,7 @@ export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogE
   };
   const packaged = skill?.desktopBuiltin ? builtinSkill(skill.name) : undefined;
   return <OrganizationDetailDialog label={`技能详情：${title}`} title={title} closeLabel="关闭技能详情"
-    icon={skill ? <SkillArtwork skill={skill} workflow={workflow} /> : <ResourceIcon><PuzzlePieceIcon size={20} /></ResourceIcon>}
+    icon={skill ? <SkillArtwork skill={skill} /> : <ResourceIcon><PuzzlePieceIcon size={20} /></ResourceIcon>}
     panelClassName="capability-skill-dialog" summary={skill?.description}
     titleAction={skill && (unavailable
       ? skill.builtinStatus === "notInstalled" && onInstall

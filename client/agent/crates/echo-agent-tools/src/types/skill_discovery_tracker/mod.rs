@@ -91,9 +91,7 @@ pub struct SkillManager {
     /// Current availability for catalogued sources, including gated skills.
     catalog_availability: HashMap<PathBuf, bool>,
 
-    /// A desktop automation turn supplies its immutable revision in-band.
-    /// Hide the mutable catalog entry of that same skill for the turn.
-    suppressed_skill: Option<String>,
+    /// Keep archived workspace skills out of unattended task discovery.
     suppress_workspace_workflows: bool,
 
     /// Directories already stat'd (prevents re-checking on future tool calls).
@@ -447,36 +445,26 @@ impl SkillManager {
         self.add_discovered(newly)
     }
 
-    pub(crate) fn suppress_skill(&mut self, name: Option<String>, workspace_workflows: bool) -> bool {
-        if self.suppressed_skill == name && self.suppress_workspace_workflows == workspace_workflows {
+    pub(crate) fn suppress_legacy_workflow_skills(&mut self, suppressed: bool) -> bool {
+        if self.suppress_workspace_workflows == suppressed {
             return false;
         }
-        self.suppressed_skill = name;
-        self.suppress_workspace_workflows = workspace_workflows;
+        self.suppress_workspace_workflows = suppressed;
         self.pending = Some(PendingKind::BaselineChange);
         true
     }
 
-    pub(crate) fn is_suppressed(&self, name: &str) -> bool {
-        self.suppressed_skill.as_deref() == Some(name)
-    }
-
     pub(crate) fn is_suppressed_path(&self, path: &std::path::Path) -> bool {
-        if self.suppressed_skill.is_none() && !self.suppress_workspace_workflows {
+        if !self.suppress_workspace_workflows {
             return false;
         }
-        let home = crate::util::echo_agent_home::echo_agent_home();
-        let library = home.join("workflow-library");
-        let in_library = path.starts_with(&library)
-            || dunce::canonicalize(&library).is_ok_and(|canonical| path.starts_with(canonical));
-        in_library && (self.suppress_workspace_workflows
-            || path.parent().and_then(|parent| parent.file_name())
-                .is_some_and(|directory| self.suppressed_skill.as_deref().is_some_and(|name| directory == name)))
+        let library = crate::util::echo_agent_home::echo_agent_home().join("workflow-library");
+        path.starts_with(&library)
+            || dunce::canonicalize(&library).is_ok_and(|canonical| path.starts_with(canonical))
     }
 
     fn should_hide(&self, skill: &SkillInfo) -> bool {
-        self.is_suppressed(&skill.name)
-            || (self.suppress_workspace_workflows && self.is_suppressed_path(std::path::Path::new(&skill.path)))
+        self.is_suppressed_path(std::path::Path::new(&skill.path))
     }
 
     /// Drain the pending reconciliation, computing projections internally
@@ -515,7 +503,7 @@ impl SkillManager {
         };
         let skills = skills_owned.as_deref().unwrap_or(&self.discovered_skills);
         let filtered;
-        let skills = if self.suppressed_skill.is_some() || self.suppress_workspace_workflows {
+        let skills = if self.suppress_workspace_workflows {
             filtered = skills.iter()
                 .filter(|skill| !self.should_hide(skill))
                 .cloned()
@@ -679,25 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_skill_stays_hidden_until_the_next_ordinary_turn() {
-        let mut manager = SkillManager::new();
-        manager.seed(None, None, vec![
-            make_skill("echo-workflow-preview", "/original/SKILL.md"),
-            make_skill("ordinary", "/ordinary/SKILL.md"),
-        ], None, None, None);
-        assert!(manager.suppress_skill(Some("echo-workflow-preview".into()), false));
-        let first = manager.take_pending_reconciliation().unwrap();
-        assert_eq!(first.runtime_skills.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(), ["ordinary"]);
-        assert!(!first.effects.system_reminder.unwrap_or_default().contains("echo-workflow-preview"));
-        manager.update_startup_baseline(vec![make_skill("echo-workflow-preview", "/updated/SKILL.md")]);
-        assert!(manager.take_pending_reconciliation().unwrap().runtime_skills.is_empty());
-        assert!(manager.slash_skills().is_empty());
-        assert!(manager.suppress_skill(None, false));
-        assert_eq!(manager.take_pending_reconciliation().unwrap().runtime_skills[0].path, "/updated/SKILL.md");
-    }
-
-    #[test]
-    fn scheduled_turn_uses_bound_instructions_without_other_workflow_skills() {
+    fn scheduled_turn_excludes_legacy_workspace_skills() {
         let home = crate::util::echo_agent_home::echo_agent_home();
         let workflow = home.join("workflow-library/workspace/skills/echo-workflow-example/SKILL.md");
         let mut manager = SkillManager::new();
@@ -705,11 +675,11 @@ mod tests {
             make_skill("echo-workflow-example", workflow.to_str().unwrap()),
             make_skill("ordinary", "/ordinary/SKILL.md"),
         ], None, None, None);
-        assert!(manager.suppress_skill(None, true));
+        assert!(manager.suppress_legacy_workflow_skills(true));
         assert!(manager.is_suppressed_path(&workflow));
         let scheduled = manager.take_pending_reconciliation().unwrap();
         assert_eq!(scheduled.runtime_skills.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(), ["ordinary"]);
-        assert!(manager.suppress_skill(None, false));
+        assert!(manager.suppress_legacy_workflow_skills(false));
         assert_eq!(manager.take_pending_reconciliation().unwrap().runtime_skills.len(), 2);
     }
 

@@ -500,7 +500,6 @@
   line-height: var(--echo-page-title-line-height);
 }
 .panel-navigation--directory .panel-navigation__links > button:focus-visible { outline-offset: -2px; }
-.panel-navigation--directory .capability-page__leading-actions { display: flex; flex: 0 0 auto; }
 .panel-navigation--directory .capability-toolbar-slot .capability-search {
   --capability-control-height: var(--management-toolbar-control-height);
   flex-basis: 280px;

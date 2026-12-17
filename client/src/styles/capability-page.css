@@ -42,13 +42,14 @@
 .capability-empty__copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .capability-empty__copy > p { margin: 0; font-size: var(--echo-body-size); line-height: 1.6; }
 .capability-empty__description { margin-top: 4px; font-size: var(--echo-ui-text-size); color: var(--echo-text-weak); line-height: 1.6; }
-.capability-page--experts-empty .capability-page__inner {
+.capability-page__inner:has(.capability-empty--centered) {
   display: flex;
   flex-direction: column;
   min-height: 100%;
 }
-.capability-page--experts-empty :is(.capability-page__content, .colleagues-panel, .colleagues-panel-section, .capability-empty) { flex: 1 0 auto; }
-.capability-page--experts-empty .capability-empty {
+:is(.capability-page__content, .colleagues-panel, .colleagues-panel-section):has(.capability-empty--centered),
+.capability-empty--centered { flex: 1 0 auto; }
+.capability-empty.capability-empty--centered {
   flex-flow: column nowrap;
   justify-content: center;
   border: 0;
@@ -56,8 +57,9 @@
   color: var(--echo-text-weak);
   text-align: center;
 }
-.capability-page--experts-empty .capability-empty__icon { opacity: 0.55; }
-.capability-page--experts-empty .capability-empty__copy { flex: 0 1 auto; }
+.capability-empty--centered .capability-empty__icon { opacity: 0.55; }
+.capability-empty--centered .capability-empty__icon > .echo-icon { width: 56px; height: 56px; }
+.capability-empty--centered .capability-empty__copy { flex: 0 1 auto; }
 .capability-error { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid color-mix(in srgb, var(--echo-status-error, #c53030) 25%, transparent); border-radius: 12px; color: var(--echo-status-error, #c53030); background: color-mix(in srgb, var(--echo-status-error, #c53030) 6%, var(--echo-bg-primary)); font-size: var(--echo-ui-text-size); line-height: 1.6; }
 .capability-error > span { min-width: 0; overflow-wrap: anywhere; }
 .capability-loading { padding: 20px; color: var(--echo-text-weak); font-size: var(--echo-body-size); }

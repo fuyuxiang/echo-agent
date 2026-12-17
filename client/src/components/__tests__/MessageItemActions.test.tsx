@@ -317,8 +317,9 @@ describe("assistant message actions", () => {
     expect(screen.queryByRole("button", { name: "更多回复操作" })).toBeNull();
   });
 
-  it("只要本轮使用过工具，就明确标记为重新执行", () => {
+  it("工具轮次将技能提炼入口放在重新执行前面", () => {
     const onRetry = vi.fn();
+    const onExtractSkill = vi.fn();
     renderMessage({
       id: "assistant-tool-actions",
       role: "assistant",
@@ -336,12 +337,18 @@ describe("assistant message actions", () => {
         },
         { kind: "text", text: "命令已完成。" },
       ],
-    }, { onRetry });
+    }, { onRetry, onExtractSkill });
 
+    const extract = screen.getByRole("button", { name: "从任务提炼技能" });
     const button = screen.getByRole("button", { name: "重新执行" });
+    expect(extract.nextElementSibling).toBe(button);
+    fireEvent.click(extract);
+    expect(onExtractSkill).toHaveBeenCalledOnce();
     expect(button).toHaveAttribute("title", "重新执行本轮任务（可能再次调用工具）");
     fireEvent.click(button);
     expect(onRetry).toHaveBeenCalledWith("reexecute");
+    fireEvent.click(screen.getByRole("button", { name: "更多回复操作" }));
+    expect(screen.queryByRole("menuitem", { name: "从任务提炼技能" })).toBeNull();
   });
 
   it("流式回复完成前不显示读后操作", () => {

@@ -998,21 +998,20 @@ pub(crate) fn build_prompt_blocks(
 }
 
 #[derive(Default)]
-pub(crate) struct AutomationPromptOptions<'a> {
+pub(crate) struct AutomationPromptOptions {
     pub(crate) checkpoint: bool,
     pub(crate) recovering: bool,
     pub(crate) project_report: bool,
-    pub(crate) pinned_workflow_id: Option<&'a str>,
 }
 
-/// Send a scheduled ACP prompt with its recovery and workflow metadata.
+/// Send a scheduled ACP prompt with its recovery metadata.
 pub(crate) async fn prompt_for_automation(
     tx: &AcpAgentTx,
     admission: &HostPromptAdmission,
     session_id: &str,
     prompt_id: &str,
     text: &str,
-    options: AutomationPromptOptions<'_>,
+    options: AutomationPromptOptions,
 ) -> Result<crate::harness::bridge::CompleteEvent> {
     let stopped_before_send = || {
         crate::harness::bridge::parse_complete_event(&serde_json::json!({
@@ -1045,9 +1044,6 @@ pub(crate) async fn prompt_for_automation(
                     "run"
                 }),
             );
-        }
-        if let Some(id) = options.pinned_workflow_id {
-            meta.insert("desktopPinnedWorkflow".into(), serde_json::json!(id));
         }
     }
     let meta = serde_json::Map::from_iter([("promptId".into(), serde_json::json!(prompt_id))]);
