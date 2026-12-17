@@ -1,5 +1,6 @@
 {
   "experts": {
+    "软件开发专家": {"group": "engineering", "icon": 5, "overview": "把开发需求落实为可运行的软件，提供实现、启动命令、测试证据和交付验收结果。", "specialties": ["需求与架构", "软件实现", "测试与交付验收"], "examples": ["做一个本地命令行工具，合并多份 CSV 并记录重复行。交付源码、运行命令和测试结果。", "根据已有需求和设计完成这个小工具，在新数据上试跑并给出验收结论。"]},
     "文档审校": {"group": "office", "icon": 43, "overview": "核对报告、制度和通知里的数字、术语与前后矛盾，交付标注问题位置的清单和可编辑的修订稿。", "specialties": ["数字与术语核对", "冲突定位", "Word 修订稿"], "examples": ["检查这份部门报告的数字和前后矛盾，列出原文位置并给出修订稿。", "把这份制度稿校对成 Word 副本，列出仍需确认的条款。"]},
     "汇报 PPT 制作": {"group": "content", "icon": 1, "overview": "把汇报材料编成逐页结论、证据和讲稿要点，可生成并核对指定页数的新 PPTX。", "specialties": ["汇报提纲", "逐页讲稿", "新建 PPTX"], "examples": ["把这份季度复盘整理成 12 页汇报提纲，每页写出结论和证据。", "用这些材料新建 6 页、8 分钟的项目汇报 PPTX，封面计入页数，附讲稿要点。"]},
     "表格分析与指标复核": {"group": "research", "icon": 2, "overview": "用已有数据核对缺失值、口径和分母，交付可复算的指标、图表与异常说明。", "specialties": ["表格清洗", "指标复算", "Excel 公式与图表"], "examples": ["分析这份经营表格，找出收入变化的主要来源，给我计算口径和图表。", "把两期数据整理成 Excel，附对比公式，标出分母为零和缺失值。"]},
@@ -28,6 +29,12 @@
     "echo-presentation-outline": {"group": "content", "icon": 3, "title": "PPT 提纲", "examples": ["把季度项目复盘整理为 10 页提纲，每页明确结论和证据。", "根据这些笔记规划一场 8 分钟汇报，并列出建议画面和讲述时间。"]},
     "echo-table-analysis": {"group": "research", "icon": 4, "title": "表格分析", "examples": ["解释表格中下滑最大的三项指标，并列出计算分母。"]},
     "echo-code-testing": {"group": "engineering", "icon": 5, "title": "代码测试", "examples": ["针对本次修复设计失败复现与通过用例，再执行适用的回归。"]},
+    "skill-creator": {"group": "engineering", "icon": 5, "title": "技能创建", "examples": ["把这份周报模板和统计口径做成当前项目可复用的技能。", "给我自己创建的会议纪要技能增加待确认事项，并保留原有输出结构。"]},
+    "factory-requirements": {"group": "engineering", "icon": 17, "title": "软件需求梳理", "examples": ["把这个本地工具的需求梳理成编号条目，并给出每条可观察的验收结果。"]},
+    "factory-architecture": {"group": "engineering", "icon": 33, "title": "软件架构设计", "examples": ["根据已确认的需求定义软件入口、数据格式和实现步骤。"]},
+    "factory-development": {"group": "engineering", "icon": 29, "title": "软件开发实现", "examples": ["按需求和设计实现候选版本，试跑入口并生成候选指纹。"]},
+    "factory-testing": {"group": "engineering", "icon": 5, "title": "软件测试验证", "examples": ["逐项执行候选版本的验收检查，记录可复跑的命令和实际结果。"]},
+    "factory-acceptance": {"group": "engineering", "icon": 50, "title": "软件交付验收", "examples": ["核对候选指纹和测试证据，用新数据复跑核心流程并给出验收结论。"]},
     "echo-audio-transcription": {"group": "office", "icon": 7, "title": "录音转写", "examples": ["通过会议纪要录下这场访谈，生成带时间戳的转写原文。", "整理这份已导出的转写，保留时间戳和说话人，标出听不清的片段。"]},
     "echo-proposal-writing": {"group": "business", "icon": 8, "title": "方案提案", "examples": ["将客户需求和现有资源整理成一份可以评审的服务方案。"]},
     "echo-knowledge-organization": {"group": "office", "icon": 9, "title": "知识整理", "examples": ["盘点这些文档的版本和访问范围，制作一个可检索的专题目录。"]},

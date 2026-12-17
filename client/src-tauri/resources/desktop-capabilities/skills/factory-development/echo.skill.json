@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "capabilities": ["software.delivery.verify"],
+  "runtime": {
+    "kind": "python",
+    "command": "python3",
+    "entrypoints": {
+      "factory-gate": "scripts/factory-gate.py"
+    },
+    "timeoutSeconds": 120
+  },
+  "permissions": {
+    "filesystem": "workspace-read"
+  }
+}

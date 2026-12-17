@@ -4,12 +4,20 @@
 
 实际步骤、工具调用和交付检查以本目录的 Skill 为准。
 
+「软件开发专家」关联软件需求梳理、软件架构设计、软件开发实现、软件测试验证和软件交付验收。可在同一次任务里按阶段交付独立产品，也可按用户要求处理单个阶段。候选指纹和交付检查使用本机 `python3`。
+
 | 内置 Skill | 标识 |
 | --- | --- |
 | 文档检查 | `echo-document-check` |
 | PPT 提纲 | `echo-presentation-outline` |
 | 表格分析 | `echo-table-analysis` |
 | 代码测试 | `echo-code-testing` |
+| 技能创建 | `skill-creator` |
+| 软件需求梳理 | `factory-requirements` |
+| 软件架构设计 | `factory-architecture` |
+| 软件开发实现 | `factory-development` |
+| 软件测试验证 | `factory-testing` |
+| 软件交付验收 | `factory-acceptance` |
 | 录音转写 | `echo-audio-transcription` |
 | 方案提案 | `echo-proposal-writing` |
 | 知识整理 | `echo-knowledge-organization` |
