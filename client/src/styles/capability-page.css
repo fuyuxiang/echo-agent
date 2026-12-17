@@ -45,8 +45,7 @@
 .capability-error { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid color-mix(in srgb, var(--echo-status-error, #c53030) 25%, transparent); border-radius: 12px; color: var(--echo-status-error, #c53030); background: color-mix(in srgb, var(--echo-status-error, #c53030) 6%, var(--echo-bg-primary)); font-size: var(--echo-ui-text-size); line-height: 1.6; }
 .capability-error > span { min-width: 0; overflow-wrap: anywhere; }
 .capability-loading { padding: 20px; color: var(--echo-text-weak); font-size: var(--echo-body-size); }
-.capability-notice, .capability-help { color: var(--echo-text-weak); font-size: var(--echo-ui-text-size); line-height: 1.7; overflow-wrap: anywhere; }
-.capability-notice { margin: 0; }
+.capability-help { color: var(--echo-text-weak); font-size: var(--echo-ui-text-size); line-height: 1.7; overflow-wrap: anywhere; }
 .capability-help > summary { width: fit-content; color: var(--echo-text-medium); cursor: pointer; }
 .capability-help p { margin: 8px 0 0; }
 .capability-help code { overflow-wrap: anywhere; white-space: normal; }

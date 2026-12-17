@@ -105,6 +105,11 @@ export async function validateExtensionLayouts(page, base, output) {
       }
       if (state === 'long') {
         const scroller = page.locator('.capability-page');
+        if (spec.name === 'skills') {
+          const moreSkills = page.getByRole('button', { name: /^显示更多/ });
+          await moreSkills.click();
+          await moreSkills.click();
+        }
         const range = await scroller.evaluate(element => element.scrollHeight - element.clientHeight);
         assert(range > 0, `${spec.name}: long content has no scroll range`);
         await page.locator(spec.row).last().scrollIntoViewIfNeeded();

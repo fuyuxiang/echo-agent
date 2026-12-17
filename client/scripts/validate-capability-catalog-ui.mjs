@@ -50,6 +50,46 @@ async function assertSkillCardLabels(list) {
   assert.deepEqual(visibleLabels, [], "skill cards omit the detail action and switch state text");
 }
 
+async function checkPersonalSkillPreview(page, list, search, total, width, theme) {
+  const showMore = list.getByRole("button", { name: /^显示更多/ });
+  const skills = list.getByRole("button", { name: /^查看技能 / });
+  const assertPreview = async columns => {
+    const visible = columns * 3 - 1;
+    await list.getByRole("button", { name: `显示更多（剩 ${total - visible} 个）`, exact: true }).waitFor();
+    assert.equal(await skills.count(), visible);
+    assert.equal(await list.evaluate(element => getComputedStyle(element).gridTemplateRows.split(" ").length), 3);
+    assert.equal(await showMore.evaluate(element => getComputedStyle(element).borderTopStyle), "dashed");
+  };
+  await assertPreview(width === 420 ? 1 : 3);
+  if (width === 1280) {
+    await page.setViewportSize({ width: 820, height: 950 });
+    await assertPreview(2);
+    await page.setViewportSize({ width, height: 950 });
+    await assertPreview(3);
+  }
+
+  await search.fill("目录示例技能");
+  const results = page.getByRole("list", { name: "技能搜索结果" });
+  await results.getByRole("button", { name: "查看技能 目录示例技能 12 详情" }).waitFor();
+  assert.equal(await results.getByRole("listitem").count(), 12);
+  await search.fill("");
+  await assertPreview(width === 420 ? 1 : 3);
+  await search.blur();
+  await page.mouse.move(0, 0);
+  await page.screenshot({ path: join(output, `${width}-${theme}-personal-skills-preview.png`) });
+
+  const initialCount = await skills.count();
+  await showMore.press("Enter");
+  assert((await skills.count()) > initialCount);
+  assert(await skills.nth(initialCount).evaluate(button => button === document.activeElement));
+  while (await showMore.isVisible()) {
+    const previousCount = await skills.count();
+    await showMore.click();
+    assert((await skills.count()) > previousCount, "each click reveals more skills");
+  }
+  assert.equal(await skills.count(), total);
+}
+
 async function checkSkillCardInteraction(page, list) {
   const detailName = "查看技能 本机文档撰写 详情";
   const detailAction = list.getByRole("button", { name: detailName, exact: true });
@@ -105,8 +145,8 @@ async function checkSkillCardInteraction(page, list) {
     scrollHeight: element.scrollHeight,
     lineHeight: Number.parseFloat(getComputedStyle(element).lineHeight),
   }));
-  assert(visibleHeight <= 2 * lineHeight + 1, "skill descriptions show at most two lines");
-  assert(scrollHeight > visibleHeight + 1, "the fixture description has content beyond the two visible lines");
+  assert(visibleHeight <= lineHeight + 1, "personal skill descriptions show at most one line");
+  assert(scrollHeight > visibleHeight + 1, "the fixture description has content beyond its visible line");
   assert.deepEqual({
     disclosure: await projectCard.getByRole("button", { name: /^(展开|收起)技能「项目术语检查」的说明$/ }).count(),
     instructionOnlyBadge: await projectCard.getByText("仅工作流", { exact: true }).count(),
@@ -488,6 +528,8 @@ try {
     await skillSearch.fill("");
     const personalSkills = page.getByRole("list", { name: "已安装技能", exact: true });
     await personalSkills.waitFor();
+    const personalTotal = Number((await skillFilters.personal.innerText()).match(/\d+/)?.[0]);
+    await checkPersonalSkillPreview(page, personalSkills, skillSearch, personalTotal, width, theme);
     const installedTranscription = personalSkills.getByRole("button", { name: "查看技能 录音转写 详情", exact: true });
     await installedTranscription.waitFor();
     await personalSkills.getByRole("button", { name: "技能 录音转写更多操作", exact: true }).click();

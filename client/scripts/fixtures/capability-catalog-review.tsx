@@ -29,6 +29,11 @@ const projectSkill: SkillInfo = { name: "project-terms", qualifiedName: "local:p
 const managedSkill: SkillInfo = { name: "shared-template", qualifiedName: "server:shared-template",
   displayName: "团队文档模板", description: "根据团队规范生成文档结构。", scope: "server", enabled: true, orgManaged: true, orgSkillId: "review-template",
   orgScopeKind: "team", path: "/review/organization/skills/shared-template/SKILL.md" };
+const extraPersonalSkills = Array.from({ length: 12 }, (_, index): SkillInfo => {
+  const name = `catalog-example-${index + 1}`;
+  return { name, qualifiedName: `user:${name}`, displayName: `目录示例技能 ${index + 1}`,
+    description: "整理常用工作步骤并生成简明的交付说明。", scope: "user", enabled: true };
+});
 const enabled = new Map<string, boolean>();
 const installedExperts = new Set<string>();
 const installedSkills = new Set<string>();
@@ -103,7 +108,7 @@ Object.assign(window, {
           ...skill, builtinStatus: installedSkills.has(skill.name) ? "installed" : "notInstalled",
           enabled: installedSkills.has(skill.name) && (enabled.get(skill.qualifiedName ?? skill.name) ?? true),
         })),
-        ...[personalSkill, pluginSkill, projectSkill, managedSkill].map(skill => ({
+        ...[personalSkill, pluginSkill, projectSkill, managedSkill, ...extraPersonalSkills].map(skill => ({
           ...skill, enabled: enabled.get(skill.qualifiedName ?? skill.name) ?? true,
         })),
       ];

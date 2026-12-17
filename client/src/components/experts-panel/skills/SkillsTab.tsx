@@ -1,8 +1,8 @@
 import { ResourceList, ResourceMenu, ResourceRow } from "../../ResourceList";
 import { Button } from "../../Button";
 import { ManagementAction } from "../../PageToolbar";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ExternalLink, Plus } from "lucide-react";
 import { RefreshCwIcon, PuzzlePieceIcon } from "@/foundation/components/Icon/icons";
 import {
   skillsList, skillsRemove, skillsUninstallPackage, internalReload, setBuiltinInstalled,
@@ -17,6 +17,7 @@ import { useOrgSessionStore } from "@/stores/org-session-store";
 import { CapabilityEmptyState, CapabilityError, CapabilityPage } from "../shared/CapabilityPage";
 import { WorkflowCollection } from "../../workflow-skills/WorkflowSkills";
 import { listenWorkflowLibrary } from "@/lib/workflow-skills";
+import { useElementSize } from "@/lib/use-element-size";
 import { builtinSkill, builtinSkillIcon, capabilityGroups, type CapabilityGroup } from "@/lib/builtin-capabilities";
 import { CatalogNavigation, type CatalogGroupFilter } from "../shared/CatalogNavigation";
 import { SkillDetailsDialog, SkillToggle } from "./SkillDetailsDialog";
@@ -24,6 +25,7 @@ import { SkillArtwork } from "./SkillArtwork";
 import { isOrganizationSkill, isWorkflowSkill, skillCatalogKey, skillSourceLabel, updateSkillPreference } from "./skill-actions";
 
 const skillGroup = (skill: SkillInfo): CapabilityGroup => builtinSkill(skill.name)?.group ?? "other";
+const PERSONAL_SKILL_PAGE_ROWS = 3;
 
 interface Props {
   cwd?: string;
@@ -130,6 +132,9 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
   const [showWorkflows, setShowWorkflows] = useState(false);
   const [showBuiltin, setShowBuiltin] = useState<boolean | null>(null);
   const [group, setGroup] = useState<CatalogGroupFilter>("all");
+  const [extraSkillRows, setExtraSkillRows] = useState(0);
+  const listContainer = useRef<HTMLDivElement>(null);
+  const nextSkillFocus = useRef<number | null>(null);
   const reloadGeneration = useRef(0);
   const currentCwd = useRef(cwd);
   currentCwd.current = cwd;
@@ -160,7 +165,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
     void reloadSkills(true);
     return () => { reloadGeneration.current += 1; };
   }, [reloadSkills]);
-  useEffect(() => { setDetailKey(null); setToggleError(""); }, [cwd]);
+  useEffect(() => { setDetailKey(null); setToggleError(""); setExtraSkillRows(0); }, [cwd]);
   useEffect(() => {
     let active = true;
     let dispose: (() => void) | undefined;
@@ -218,6 +223,20 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
       ))
     ));
   }, [query, skills, showingBuiltin, group, personalSkills]);
+
+  const browsingPersonal = !query && !showingBuiltin;
+  const listWidth = useElementSize(listContainer, "width", browsingPersonal && visible.length > 0 && !(showWorkflows && cwd)) ?? 0;
+  const personalColumns = listWidth >= 920 ? 3 : listWidth >= 620 ? 2 : 1;
+  const personalSlots = (PERSONAL_SKILL_PAGE_ROWS + extraSkillRows) * personalColumns;
+  const shownCount = browsingPersonal && visible.length > personalSlots ? personalSlots - 1 : visible.length;
+  const remainingCount = visible.length - shownCount;
+
+  useLayoutEffect(() => {
+    const index = nextSkillFocus.current;
+    if (index === null) return;
+    nextSkillFocus.current = null;
+    listContainer.current?.querySelectorAll<HTMLButtonElement>(".capability-skill-open")[index]?.focus({ preventScroll: true });
+  }, [extraSkillRows]);
 
   const refreshAndReload = useCallback(async () => {
     if (currentCwd.current !== cwd) return;
@@ -344,24 +363,35 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
           <CapabilityEmptyState icon={<PuzzlePieceIcon size="lg" />}
             title={search.trim() ? `没有找到与「${search}」匹配的技能` : showingBuiltin ? "该领域暂无内置技能" : "还没有已安装的技能"}
             onClear={search.trim() ? () => setSearch("") : undefined} />
-        ) : <>
-          <ResourceList hideViewSwitch layout="compact" defaultView="cards"
-            toolbarStart={query ? <span className="resource-collection__count">{visible.length} 个搜索结果</span> : undefined}
-            className={`sk-inst-list${showingBuiltin ? " capability-catalog-results capability-catalog-results--skills" : ""}`}
-            aria-label={query ? "技能搜索结果" : showingBuiltin ? "内置技能目录" : "已安装技能"}>
-            {visible.map((skill) => (
-              <RuntimeSkillRow key={skillCatalogKey(skill)} skill={skill} onOpen={() => setDetailKey(skillCatalogKey(skill))}
-                catalogView={showingBuiltin || Boolean(query)}
-                onInstall={async item => {
-                  try { await installSkill(item); }
-                  catch (error) { setToggleError(String(error).replace(/^Error:\s*/, "")); }
-                }}
-                onToggle={handleToggle} onRemove={handleRemove} onUpload={setUploadSkill}
-                onManageWorkflow={cwd && isWorkflowSkill(skill) ? () => setShowWorkflows(true) : undefined} />
-            ))}
-          </ResourceList>
-          {!query && <p className="capability-notice">缺少依赖或授权时，可在技能详情中查看处理方式。</p>}
-        </>}
+        ) : (
+          <div ref={listContainer}>
+            <ResourceList hideViewSwitch layout="compact" defaultView="cards"
+              toolbarStart={query ? <span className="resource-collection__count">{visible.length} 个搜索结果</span> : undefined}
+              className={`sk-inst-list${browsingPersonal ? " sk-inst-list--personal" : showingBuiltin ? " capability-catalog-results capability-catalog-results--skills" : ""}`}
+              style={browsingPersonal ? { gridTemplateColumns: `repeat(${personalColumns}, minmax(0, 1fr))` } : undefined}
+              aria-label={query ? "技能搜索结果" : showingBuiltin ? "内置技能目录" : "已安装技能"}>
+              {visible.slice(0, shownCount).map((skill) => (
+                <RuntimeSkillRow key={skillCatalogKey(skill)} skill={skill} onOpen={() => setDetailKey(skillCatalogKey(skill))}
+                  catalogView={showingBuiltin || Boolean(query)}
+                  onInstall={async item => {
+                    try { await installSkill(item); }
+                    catch (error) { setToggleError(String(error).replace(/^Error:\s*/, "")); }
+                  }}
+                  onToggle={handleToggle} onRemove={handleRemove} onUpload={setUploadSkill}
+                  onManageWorkflow={cwd && isWorkflowSkill(skill) ? () => setShowWorkflows(true) : undefined} />
+              ))}
+              {remainingCount > 0 && <div role="listitem" className="sk-show-more">
+                <button type="button" onClick={() => {
+                  nextSkillFocus.current = shownCount;
+                  setExtraSkillRows(rows => rows + PERSONAL_SKILL_PAGE_ROWS);
+                }}>
+                  <span className="sk-show-more__icon" aria-hidden="true"><Plus size={16} /></span>
+                  <span>显示更多（剩 {remainingCount} 个）</span>
+                </button>
+              </div>}
+            </ResourceList>
+          </div>
+        )}
         </>}
       </CapabilityPage>
 
