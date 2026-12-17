@@ -9,8 +9,10 @@ import {
   MoreHorizontal,
   MessageSquarePlus,
   Copy,
-  Download,
   FileCode2,
+  FileType,
+  Presentation,
+  Table2,
   RefreshCw,
   Square,
   Volume2,
@@ -35,7 +37,7 @@ import {
 } from "@/lib/user-message";
 import { highlightSegments } from "@/lib/extract-text";
 import { copyShareText } from "@/lib/share";
-import { exportOfficeDocument, type OfficeFormat } from "@/lib/document-export";
+import { exportDocument, type DocumentExportFormat } from "@/lib/document-export";
 import type { SessionArtifact } from "@/lib/session-artifacts";
 import { registerDocumentArtifact } from "@/lib/artifact-catalog";
 import { partitionAssistantParts } from "@/lib/execution-process";
@@ -58,6 +60,14 @@ import {
 } from "@/lib/voice-contract";
 
 let webSpeechTtsRegistered = false;
+
+const replyExportOptions = [
+  { format: "md", label: "Markdown", Icon: FileCode2 },
+  { format: "docx", label: "Word", Icon: FileText },
+  { format: "pdf", label: "PDF", Icon: FileType },
+  { format: "pptx", label: "PPT", Icon: Presentation },
+  { format: "xlsx", label: "Excel", Icon: Table2 },
+] as const;
 
 function MessageTime({ time, label }: { time: ReturnType<typeof formatMessageTime>; label: string }) {
   if (!time) return null;
@@ -307,10 +317,9 @@ export const MessageItem = memo(function MessageItem({
     editTrigger.current?.focus({ preventScroll: true });
   }, [edit?.active]);
   const [speaking, setSpeaking] = useState(false);
-  const [copiedKind, setCopiedKind] = useState<"plain" | "markdown" | null>(null);
-  const [actionView, setActionView] = useState("main");
+  const [copied, setCopied] = useState(false);
   const [exportedArtifact, setExportedArtifact] = useState<SessionArtifact | null>(null);
-  const [exporting, setExporting] = useState<OfficeFormat | null>(null);
+  const [exporting, setExporting] = useState<DocumentExportFormat | null>(null);
   const [processReveal, setProcessReveal] = useState(0);
   const outcome = useMemo(() => getExecutionNotice(message, streaming, runtimeError), [message, streaming, runtimeError]);
   const desktopWaiting = automationStatus?.task?.phase === "waiting_user" && !automationStatus.task.authorized && automationStatus.task.outcome;
@@ -332,25 +341,24 @@ export const MessageItem = memo(function MessageItem({
   ));
   const stopSpeakingRef = useRef<(() => void) | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const exportDescriptionId = useId();
-  const exportSpreadsheetDescriptionId = useId();
+  const exportInFlight = useRef(false);
 
   useEffect(() => () => {
     stopSpeakingRef.current?.();
     if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
   }, []);
 
-  const markCopied = useCallback((kind: "plain" | "markdown") => {
-    setCopiedKind(kind);
+  const markCopied = useCallback(() => {
+    setCopied(true);
     if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
     copyResetTimerRef.current = setTimeout(() => {
       copyResetTimerRef.current = null;
-      setCopiedKind(null);
+      setCopied(false);
     }, 1600);
   }, []);
 
   const copyText = useCallback(
-    async (text: string, kind: "plain" | "markdown") => {
+    async (text: string) => {
       try {
         let copied: boolean;
         try {
@@ -363,7 +371,7 @@ export const MessageItem = memo(function MessageItem({
         if (!copied) throw new Error("clipboard unavailable");
         // Success feedback stays on the button. Avoid a global Shell update
         // that re-renders the entire transcript and overlays the composer.
-        markCopied(kind);
+        markCopied();
       } catch {
         onToast?.("复制失败");
       }
@@ -387,7 +395,7 @@ export const MessageItem = memo(function MessageItem({
     .map((part) => message.role === "user" ? stripInjectedUserContext(part.text) : part.text)
     .join("\n");
 
-  /** Preserve Markdown syntax, but don't leak hidden process details into a normal copy. */
+  /** Export the visible answer with its Markdown block boundaries. */
   const markdownText = answerParts.map((part) => part.text).join("\n\n");
   const hasAnswerText = plainText.trim().length > 0;
   // A preserved partial response can be commentary before later reasoning or
@@ -415,11 +423,7 @@ export const MessageItem = memo(function MessageItem({
     && automationStatus?.task?.phase !== "waiting_user" && !computerTaskRunning(automationStatus);
   const retryKind = messageRetryKind(message);
   const retryLabel = messageRetryLabel(retryKind, retrying);
-  const copyMainLabel = copiedKind === "plain"
-    ? "已复制"
-    : copiedKind === "markdown"
-      ? "已复制 Markdown"
-      : "复制纯文本";
+  const copyMainLabel = copied ? "已复制" : "复制纯文本";
   const speechLabel = speaking ? "停止朗读" : "朗读回复";
 
   const toggleSpeak = useCallback(() => {
@@ -450,13 +454,15 @@ export const MessageItem = memo(function MessageItem({
     });
   }, [onToast, plainText, speaking]);
 
-  const exportAnswer = async (format: OfficeFormat) => {
+  const exportAnswer = async (format: DocumentExportFormat) => {
+    if (exportInFlight.current) return;
+    exportInFlight.current = true;
     setExporting(format);
     try {
-      const title = markdownText.match(/^#\s+(.+)$/m)?.[1]?.trim()
-        || markdownText.split("\n").find((line) => line.trim())?.replace(/^#+\s*/, "").slice(0, 80)
-        || "EchoAgent 报告";
-      const receipt = await exportOfficeDocument(title, markdownText, format, sessionId ?? undefined);
+      const heading = markdownText.match(/^#[ \t]+(.+)$/m)?.[1]
+        ?? markdownText.split("\n").find((line) => line.trim())?.replace(/^#+\s*/, "");
+      const title = Array.from(heading?.trim() || "EchoAgent 报告").slice(0, 80).join("");
+      const receipt = await exportDocument(title, markdownText, format, sessionId ?? undefined);
       if (receipt) {
         if (sessionId) setExportedArtifact(registerDocumentArtifact(receipt, sessionId, title, cwd ?? ""));
         onToast?.(receipt.editableSourceWarning ?? `已导出“${receipt.path.split(/[\\/]/).pop()}”${sessionId ? "，可在成果中查看" : ""}`);
@@ -464,6 +470,7 @@ export const MessageItem = memo(function MessageItem({
     } catch (error) {
       onToast?.(`导出失败：${String(error).replace(/^Error:\s*/, "")}`);
     } finally {
+      exportInFlight.current = false;
       setExporting(null);
     }
   };
@@ -505,12 +512,12 @@ export const MessageItem = memo(function MessageItem({
                 type="button"
                 className="msg__action-btn msg__action-btn--copy"
                 data-chat-copy="true"
-                onClick={() => void copyText(plainText, "plain")}
-                title={copiedKind === "plain" ? "已复制" : "复制"}
-                aria-label={copiedKind === "plain" ? "已复制" : "复制"}
+                onClick={() => void copyText(plainText)}
+                title={copied ? "已复制" : "复制"}
+                aria-label={copied ? "已复制" : "复制"}
                 aria-live="polite"
               >
-                {copiedKind === "plain" ? <Check size={14} /> : <Copy size={14} />}
+                {copied ? <Check size={14} /> : <Copy size={14} />}
               </button>
               {edit && (plainText || attachments.length > 0) && (
                 <button
@@ -629,8 +636,8 @@ export const MessageItem = memo(function MessageItem({
           {showReplyActions && <div className={"msg__actions msg__actions--footer" + (latest ? " msg__actions--latest" : "") + (speaking || exporting || retrying ? " msg__actions--active" : "")}
             role="group" aria-label="回复操作">
             {hasAnswerText && <button type="button" className="msg__action-btn" data-chat-copy="true"
-              onClick={() => void copyText(plainText, "plain")} title={copyMainLabel} data-tip={copyMainLabel} aria-label={copyMainLabel} aria-live="polite">
-              {copiedKind ? <Check size={14} /> : <Copy size={14} />}
+              onClick={() => void copyText(plainText)} title={copied ? copyMainLabel : "复制"} aria-label={copyMainLabel} aria-live="polite">
+              {copied ? <Check size={14} /> : <Copy size={14} />}
             </button>}
             {hasAnswerText && onReferenceReply && <button type="button" className="msg__action-btn"
               onClick={() => onReferenceReply(markdownText)} aria-label="引用到主会话" title="引用到主会话">
@@ -638,11 +645,11 @@ export const MessageItem = memo(function MessageItem({
             </button>}
             {!compactActions && <>
             {hasAnswerText && <button type="button" className="msg__action-btn" onClick={toggleSpeak}
-              aria-label={speechLabel} data-tip={speechLabel} data-active={speaking || undefined}>
+              aria-label={speechLabel} data-tip={speaking ? speechLabel : "朗读"} data-active={speaking || undefined}>
               {speaking ? <Square size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
             </button>}
             {hasAnswerText && onContinueInNewConversation && <button type="button" className="msg__action-btn"
-              aria-label="从这条回复继续" data-tip={continuationDisabledReason ?? "从这条回复在新对话中继续"}
+              aria-label="从这条回复继续" data-tip={continuationDisabledReason ?? "从此处开始新会话"}
               disabled={continuationDisabled} title={continuationDisabledReason} onClick={onContinueInNewConversation}>
               <GitFork size={14} aria-hidden="true" />
             </button>}
@@ -651,37 +658,21 @@ export const MessageItem = memo(function MessageItem({
               <Sparkles size={14} aria-hidden="true" />
             </button>}
             {showReplyRetry && <button type="button" className="msg__action-btn" onClick={() => onRetry(retryKind)}
-              aria-label={retryLabel} data-tip={retryDisabledReason ?? messageRetryTitle(retryKind)} title={retryDisabledReason ?? messageRetryTitle(retryKind)} disabled={retrying || retryDisabled} aria-busy={retrying}>
+              aria-label={retryLabel} title={retryDisabledReason ?? messageRetryTitle(retryKind)} disabled={retrying || retryDisabled} aria-busy={retrying}>
               <RefreshCw size={14} className={retrying ? "msg__action-spin" : undefined} />
               {(retryKind === "retry" || !hasAnswerText || message.stopReason && message.stopReason !== "end_turn" || retrying) &&
                 <span className="msg__retry-label">{retryLabel}</span>}
             </button>}
             {exporting && <span className="msg__action-status" role="status">正在导出 {exporting.toUpperCase()}…</span>}
-            {hasAnswerText && <ActionMenu label="更多回复操作" menuLabel={actionView === "export" ? "选择导出格式" : "当前回复操作"}
-              resetKey={`${sessionId}:${message.id}`} contentKey={actionView} onBack={actionView === "export" ? () => setActionView("main") : undefined}
-              onOpenChange={open => { if (!open) setActionView("main"); }}
+            {hasAnswerText && <ActionMenu label="更多" menuLabel="导出当前回复"
+              resetKey={`${sessionId}:${message.id}`}
               triggerClassName="msg__action-btn msg__more-trigger" trigger={<MoreHorizontal size={16} />}
-              menuClassName={"topbar-actions__menu msg__more-menu" + (actionView === "export" ? " msg__export-menu" : "")}>
-              {({ close }) => <>
-                {actionView === "export" ? <>
-                  <button type="button" tabIndex={-1} aria-keyshortcuts="ArrowLeft" className="topbar-actions__item" onClick={() => setActionView("main")}>‹ 返回回复操作</button>
-                  <p className="msg__export-note" id={exportDescriptionId}>公式和 Mermaid 图表以原始文本保留。图表可从图表菜单下载 SVG。</p>
-                  <p className="msg__export-note" id={exportSpreadsheetDescriptionId}>Excel：回复含表格时，仅导出表格。</p>
-                  {(["docx", "pdf", "xlsx", "pptx"] as const).map(format => <button type="button" role="menuitem" className="topbar-actions__item" key={format}
-                    aria-describedby={format === "xlsx" ? `${exportDescriptionId} ${exportSpreadsheetDescriptionId}` : exportDescriptionId}
-                    disabled={Boolean(exporting)} onClick={() => { close(true); void exportAnswer(format); }}>
-                    {format === "docx" ? "Word" : format === "xlsx" ? "Excel" : format === "pptx" ? "PPT" : "PDF"}
-                  </button>)}
-                </> : <>
-                  <div className="action-menu__heading">当前回复</div>
-                  {hasAnswerText && <>
-                    <button type="button" role="menuitem" className="topbar-actions__item" data-chat-copy="true"
-                      onClick={() => { close(true); void copyText(markdownText, "markdown"); }}><FileCode2 size={14} />复制 Markdown</button>
-                    <button type="button" role="menuitem" className="topbar-actions__item" disabled={Boolean(exporting)}
-                      onClick={() => setActionView("export")}><Download size={14} />导出本条回复为办公文件</button>
-                  </>}
-                </>}
-              </>}
+              menuClassName="topbar-actions__menu msg__more-menu">
+              {({ close }) => replyExportOptions.map(({ format, label, Icon }) => <button type="button" role="menuitem" className="topbar-actions__item" key={format}
+                disabled={Boolean(exporting)}
+                onClick={() => { close(true); void exportAnswer(format); }}>
+                <Icon size={14} aria-hidden="true" />导出为{label}
+              </button>)}
             </ActionMenu>}
             </>}
           </div>}

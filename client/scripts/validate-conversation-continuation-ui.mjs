@@ -20,7 +20,7 @@ try {
   };
   await page.goto(`${base}&state=complete`);
   const footer = page.locator('[data-msg-id="continuation-answer-2"]').getByRole("group", { name: "回复操作" });
-  const directActions = ["复制纯文本", "朗读回复", "从这条回复继续", "更多回复操作"];
+  const directActions = ["复制纯文本", "朗读回复", "从这条回复继续", "更多"];
   for (const [width, theme] of [[1280, "light"], [320, "dark"]]) {
     await page.setViewportSize({ width, height: 860 });
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
@@ -44,10 +44,10 @@ try {
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
   assert.equal(await footer.getByRole("button", { name: /^(赞|踩)$/ }).count(), 0);
-  const more = footer.getByRole("button", { name: "更多回复操作" });
+  const more = footer.getByRole("button", { name: "更多", exact: true });
   await more.press("Enter");
-  const replyMenu = page.getByRole("menu", { name: "当前回复操作" });
-  assert.deepEqual(await replyMenu.getByRole("menuitem").allTextContents(), ["复制 Markdown", "导出本条回复为办公文件"]);
+  const replyMenu = page.getByRole("menu", { name: "导出当前回复" });
+  assert.deepEqual(await replyMenu.getByRole("menuitem").allTextContents(), ["导出为Markdown", "导出为Word", "导出为PDF", "导出为PPT", "导出为Excel"]);
   await page.keyboard.press("Escape");
   await replyMenu.waitFor({ state: "detached" });
   await composer.fill("原对话未发送内容");

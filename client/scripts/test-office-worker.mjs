@@ -17,7 +17,9 @@ const stagedNode = process.platform === "win32"
   : join(root, "src-tauri/resources/office/node/bin/node");
 const executable = stagedNode;
 const directory = await mkdtemp(join(tmpdir(), "echo-office-test-"));
-const markdown = "# 季度报告\n\n中文段落与 English。\n\n| 项目 | 金额 |\n| --- | ---: |\n| 收入 | 1200 |\n| 公式样本 | =SUM(B2) |\n";
+const markdown = "# 季度报告\n\n中文段落与 English。\n\n| 项目 | 金额 |\n| --- | ---: |\n| 收入 | 1200 |\n| 公式样本 | =SUM(B2) |\n"
+  + "| 精确小数 | 0.1234567890123456 |\n| 精确金额 | 123456789012345.67 |\n| 库存编号 | 001234 |\n| 普通小数 | 12.345 |\n\n"
+  + "```text\n代码第一行\n代码第二行\n```\n";
 
 // Read the Worker PDF's actual text operators through its embedded Unicode
 // maps. A valid header/page count alone cannot detect silently missing text.
@@ -124,6 +126,7 @@ try {
   const docxZip = await JSZip.loadAsync(docx);
   const documentXml = await docxZip.file("word/document.xml").async("string");
   assert.ok(documentXml.includes("中文段落与 English。") && documentXml.includes("收入"), "DOCX must contain real Chinese text and table data");
+  assert.match(documentXml, /<w:tbl>/, "DOCX must contain a Word table");
 
   const nestedMarkdown = "# 层级任务\n\n- 父任务\n  - 子任务甲\n    1. 深层任务乙\n- 最后任务\n\n```text\n代码第一行\n代码第二行\n```\n";
   const nestedDocx = await JSZip.loadAsync(await readFile(await run("docx", nestedMarkdown, "nested.docx")));
@@ -137,7 +140,10 @@ try {
   const pdfPath = await run("pdf");
   const pdf = await PDFDocument.load(await readFile(pdfPath));
   assert.ok(pdf.getPageCount() >= 1);
-  assert.ok(pdfText(pdf).includes("中文段落与 English。"), "PDF must contain actual Chinese paragraph text");
+  const reportText = pdfText(pdf);
+  for (const expected of ["中文段落与 English。", "收入", "1200", "代码第一行\n代码第二行"]) {
+    assert.ok(reportText.includes(expected), `PDF missing text: ${expected}`);
+  }
   const longTable = `# 多页表格\n\n| 项目 | 金额 |\n| --- | ---: |\n${
     Array.from({ length: 80 }, (_, index) => `| 项目 ${index + 1} | ${index * 10} |`).join("\n")
   }`;
@@ -168,9 +174,31 @@ try {
   assert.equal(book.worksheets[0].getRow(2).getCell(1).value, "收入");
   assert.equal(book.worksheets[0].getRow(2).getCell(2).value, 1200);
   assert.equal(book.worksheets[0].getRow(3).getCell(2).value, "=SUM(B2)");
+  assert.equal(book.worksheets[0].getCell("B4").value, "0.1234567890123456");
+  assert.equal(book.worksheets[0].getCell("B5").value, "123456789012345.67");
+  assert.equal(book.worksheets[0].getCell("B6").value, "001234");
+  assert.equal(book.worksheets[0].getCell("B7").value, 12.345);
+  const quotedBook = new ExcelJS.Workbook();
+  await quotedBook.xlsx.readFile(await run("xlsx", markdown.replace("# 季度报告", "# '季度报告'"), "quoted.xlsx"));
+  assert.equal(quotedBook.worksheets[0].getCell("A2").value, "收入");
+  const oversized = await invokeWorker({ format: "xlsx", markdown: `| 单元格 |\n| --- |\n| ${"甲".repeat(32768)} |` }, "oversized.xlsx");
+  assert.notEqual(oversized.code, 0);
+  assert.match(oversized.errorText, /32,767/);
+  assert.ok(!existsSync(oversized.path), "XLSX must not publish an invalid oversized cell");
 
   const pptx = await readFile(await run("pptx"));
   assert.equal(pptx.toString("utf8", 0, 2), "PK");
+  const reportDeck = await JSZip.loadAsync(pptx);
+  const reportSlides = await Promise.all(reportDeck.file(/^ppt\/slides\/slide\d+\.xml$/).map(file => file.async("string")));
+  const tableSlide = reportSlides.find(slide => slide.includes("<a:tbl>"));
+  assert.ok(tableSlide?.includes("收入") && tableSlide.includes("001234"), "PPTX must contain an editable table with original data");
+  const pagedDeck = await JSZip.loadAsync(await readFile(await run("pptx", longTable, "paged.pptx")));
+  const pagedSlides = await Promise.all(pagedDeck.file(/^ppt\/slides\/slide\d+\.xml$/).map(file => file.async("string")));
+  const tableSlides = pagedSlides.filter(slide => slide.includes("<a:tbl>"));
+  assert.ok(tableSlides.length > 1 && tableSlides.every(slide => slide.includes("<a:t>金额</a:t>")), "Each PPT table page needs its column headings");
+  for (let index = 1; index <= 80; index++) {
+    assert.equal(tableSlides.filter(slide => slide.includes(`<a:t>项目 ${index}</a:t>`)).length, 1, `PPTX lost or repeated row ${index}`);
+  }
   const orderedContent = "# 列表顺序\n\n- 父段开始\n\n  - 中间子项\n\n  父段结束\n";
   const orderedDocx = await JSZip.loadAsync(await readFile(await run("docx", orderedContent, "list-order.docx")));
   const orderedXml = await orderedDocx.file("word/document.xml").async("string");

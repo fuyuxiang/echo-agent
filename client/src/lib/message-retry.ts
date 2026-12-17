@@ -50,7 +50,7 @@ export function messageRetryLabel(kind: MessageRetryKind, busy = false): string 
 }
 
 export function messageRetryTitle(kind: MessageRetryKind): string {
-  if (kind === "reexecute") return "重新执行本轮任务（可能再次调用工具）";
+  if (kind === "reexecute") return messageRetryLabel(kind);
   if (kind === "retry") return "重试本轮请求";
   return "重新生成回复";
 }

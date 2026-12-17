@@ -102,7 +102,16 @@ pub(crate) fn validate_output(path: &Path, format: &str) -> Result<(u64, String)
     if size == 0 || size > MAX_DOCUMENT_FILE_BYTES {
         return Err("生成文件为空或超过 50 MiB 上限".into());
     }
-    if format == "pdf" {
+    if format == "md" {
+        let mut markdown = String::new();
+        (&mut file)
+            .take(MAX_MARKDOWN_BYTES as u64 + 1)
+            .read_to_string(&mut markdown)
+            .map_err(|_| "生成的 Markdown 不是有效的 UTF-8 文本")?;
+        if markdown.trim().is_empty() || markdown.len() > MAX_MARKDOWN_BYTES {
+            return Err("生成的 Markdown 为空或超过 2 MiB 上限".into());
+        }
+    } else if format == "pdf" {
         let mut head = [0u8; 5];
         file.read_exact(&mut head)
             .map_err(|error| error.to_string())?;
@@ -164,6 +173,11 @@ pub(crate) async fn generate(
     request: &DocumentExportRequest,
     output: &Path,
 ) -> Result<(), String> {
+    if request.format == "md" {
+        return tokio::fs::write(output, request.markdown.as_bytes())
+            .await
+            .map_err(|error| format!("无法生成 Markdown 文件：{error}"));
+    }
     let script = office_resource(app, "worker.mjs")?;
     let font = office_resource(app, "fonts/NotoSansCJKsc-Regular.otf")?;
     let executable = office_resource(app, crate::office_node::NODE_RELATIVE)?;
@@ -253,9 +267,10 @@ async fn export_with_dialog(
     session_id: Option<&str>,
     policy: OutputPolicy<'_>,
 ) -> Result<Option<DocumentExportReceipt>, String> {
-    validate_request(&request)?;
+    validate_export_request(&request, policy)?;
     let (prompt, suffix) = match policy {
         OutputPolicy::Recover { .. } => ("另存恢复的编辑稿", "-恢复稿"),
+        _ if request.format == "md" => ("导出 Markdown", ""),
         _ => ("导出办公文档", ""),
     };
     let filename = format!(
@@ -280,6 +295,20 @@ pub(crate) fn validate_request(request: &DocumentExportRequest) -> Result<(), St
     if !valid_format(&request.format) {
         return Err("不支持的导出格式".into());
     }
+    validate_content(request)
+}
+
+fn validate_export_request(
+    request: &DocumentExportRequest,
+    policy: OutputPolicy<'_>,
+) -> Result<(), String> {
+    if request.format == "md" && matches!(policy, OutputPolicy::Replace) {
+        return validate_content(request);
+    }
+    validate_request(request)
+}
+
+fn validate_content(request: &DocumentExportRequest) -> Result<(), String> {
     if request.title.chars().count() > 160 {
         return Err("文档标题过长".into());
     }
@@ -460,7 +489,7 @@ async fn export_to_path_for_session(
     session_id: Option<&str>,
     policy: OutputPolicy<'_>,
 ) -> Result<DocumentExportReceipt, String> {
-    validate_request(&request)?;
+    validate_export_request(&request, policy)?;
     if !destination
         .extension()
         .and_then(|ext| ext.to_str())
@@ -587,6 +616,32 @@ pub async fn document_export(
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn markdown_dialog_validates_utf8_and_records_the_exact_bytes() {
+        let markdown =
+            "# 中文报告\n\n| 项目 | 编号 |\n| --- | --- |\n| 库存 | 001 |\n\n```text\n甲 < 乙\n```";
+        let request = DocumentExportRequest {
+            title: "中文报告".into(),
+            markdown: markdown.into(),
+            format: "md".into(),
+            workbook: None,
+            slides: None,
+            document: None,
+            pdf_pages: None,
+        };
+        assert!(validate_export_request(&request, OutputPolicy::Replace).is_ok());
+        assert!(validate_request(&request).is_err());
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("报告.md");
+        std::fs::write(&path, markdown.as_bytes()).unwrap();
+        let (size, hash) = validate_output(&path, "md").unwrap();
+        assert_eq!(size, markdown.len() as u64);
+        assert_eq!(hash, hex::encode(Sha256::digest(markdown.as_bytes())));
+        std::fs::write(&path, [0xff]).unwrap();
+        assert!(validate_output(&path, "md").is_err());
+    }
 
     #[tokio::test]
     async fn worker_exchange_drains_stderr_and_limits_blocked_input() {

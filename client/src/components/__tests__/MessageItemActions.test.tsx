@@ -28,11 +28,9 @@ function renderMessage(
   );
 }
 
-function openReplyItem(name: string) {
-  fireEvent.click(screen.getByRole("button", { name: "更多回复操作" }));
-  const item = screen.getByRole("menuitem", { name });
-  fireEvent.click(item);
-  return item;
+function openReplyExportMenu() {
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  return screen.getByRole("menu", { name: "导出当前回复" });
 }
 
 it("操作栏时间使用本地自然日，跨午夜时当前会话无需重载", () => {
@@ -164,33 +162,30 @@ describe("assistant message actions", () => {
     expect(actions).toHaveClass("msg__actions--footer", "msg__actions--latest");
   });
 
-  it("复制保留一键纯文本入口，Markdown 收入可访问菜单", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
-    renderMessage(completedMessage, { sessionId: "reply-menu-test", onContinueInNewConversation: vi.fn() });
+  it("Markdown 保存正式回复源码并排除中间过程，取消后可以重试", async () => {
+    const documents = await import("@/lib/document-export");
+    const exportSpy = vi.spyOn(documents, "exportDocument").mockResolvedValue(null);
+    const markdown = "# 中文报告\n\n| 项目 | 编号 |\n| --- | --- |\n| 库存 | 001 |\n\n```text\n甲 < 乙\n```";
+    const onToast = vi.fn();
+    try {
+      renderMessage({ ...completedMessage, parts: [
+        { kind: "text", phase: "commentary", text: "中间过程" },
+        { kind: "text", text: markdown },
+      ] }, { onToast });
 
-    expect(screen.getByRole("button", { name: "复制纯文本" })).toBeEnabled();
-    const trigger = screen.getByRole("button", { name: "更多回复操作" });
-    fireEvent.click(trigger);
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
-    const markdownItem = screen.getByRole("menuitem", { name: "复制 Markdown" });
-    const exportItem = screen.getByRole("menuitem", { name: "导出本条回复为办公文件" });
-    expect(within(screen.getByRole("menu", { name: "当前回复操作" })).getAllByRole("menuitem")
-      .map(item => item.textContent)).toEqual(["复制 Markdown", "导出本条回复为办公文件"]);
-    expect(markdownItem).toHaveFocus();
-
-    fireEvent.keyDown(markdownItem, { key: "ArrowDown" });
-    expect(exportItem).toHaveFocus();
-    fireEvent.keyDown(exportItem, { key: "ArrowUp" });
-    expect(markdownItem).toHaveFocus();
-    fireEvent.click(markdownItem);
-
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith("**第一段**\n\n第二段"));
-    expect(screen.queryByRole("menu", { name: "当前回复操作" })).toBeNull();
-    expect(screen.getByRole("button", { name: "已复制 Markdown" })).toBeInTheDocument();
+      const trigger = screen.getByRole("button", { name: "更多" });
+      expect(trigger).toHaveAttribute("data-tip", "更多");
+      const markdownItem = within(openReplyExportMenu()).getByRole("menuitem", { name: "导出为Markdown" });
+      fireEvent.click(markdownItem);
+      expect(exportSpy).toHaveBeenCalledWith("中文报告", markdown, "md", undefined);
+      expect(screen.queryByRole("menu", { name: "导出当前回复" })).toBeNull();
+      await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+      expect(onToast).not.toHaveBeenCalled();
+      expect(trigger).toHaveFocus();
+      expect(within(openReplyExportMenu()).getByRole("menuitem", { name: "导出为Markdown" })).toBeEnabled();
+    } finally {
+      exportSpy.mockRestore();
+    }
   });
 
   it("默认复制只带正式答案，不泄露折叠的中间过程", async () => {
@@ -217,69 +212,61 @@ describe("assistant message actions", () => {
     expect(writeText).not.toHaveBeenCalledWith(expect.stringContaining("I should inspect"));
   });
 
-  it("Escape 关闭复制菜单并把焦点还给触发器", async () => {
+  it("Escape 关闭导出菜单并把焦点还给触发器", async () => {
     renderMessage();
-    const trigger = screen.getByRole("button", { name: "更多回复操作" });
-    fireEvent.click(trigger);
+    const trigger = screen.getByRole("button", { name: "更多" });
+    openReplyExportMenu();
 
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("menu", { name: "当前回复操作" })).toBeNull();
+    expect(screen.queryByRole("menu", { name: "导出当前回复" })).toBeNull();
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
   it("导出格式菜单支持键盘导航与 Escape 返回", async () => {
     renderMessage();
-    const trigger = screen.getByRole("button", { name: "更多回复操作" });
-    openReplyItem("导出本条回复为办公文件");
-    const word = screen.getByRole("menuitem", { name: "Word" });
+    const trigger = screen.getByRole("button", { name: "更多" });
+    const menu = within(openReplyExportMenu());
+    const markdown = menu.getByRole("menuitem", { name: "导出为Markdown" });
+    const word = menu.getByRole("menuitem", { name: "导出为Word" });
+    expect(markdown).toHaveFocus();
+    fireEvent.keyDown(markdown, { key: "ArrowDown" });
     expect(word).toHaveFocus();
     fireEvent.keyDown(word, { key: "ArrowDown" });
-    expect(screen.getByRole("menuitem", { name: "PDF" })).toHaveFocus();
+    expect(menu.getByRole("menuitem", { name: "导出为PDF" })).toHaveFocus();
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("menu", { name: "选择导出格式" })).toBeNull();
+    expect(screen.queryByRole("menu", { name: "导出当前回复" })).toBeNull();
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
-  it("选择办公格式前说明公式、图表及 Excel 的导出范围，且保留四个可用入口", () => {
+  it("导出菜单只包含五种可选格式", () => {
     renderMessage();
-    openReplyItem("导出本条回复为办公文件");
-
-    const commonNote = screen.getByText("公式和 Mermaid 图表以原始文本保留。图表可从图表菜单下载 SVG。");
-    const spreadsheetNote = screen.getByText("Excel：回复含表格时，仅导出表格。");
-    expect(commonNote).toBeVisible();
-    expect(spreadsheetNote).toBeVisible();
-    const items = screen.getAllByRole("menuitem");
-    expect(items.map((item) => item.textContent)).toEqual(["Word", "PDF", "Excel", "PPT"]);
+    const menu = openReplyExportMenu();
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual(["导出为Markdown", "导出为Word", "导出为PDF", "导出为PPT", "导出为Excel"]);
+    expect(Array.from(menu.children)).toEqual(items);
     for (const item of items) {
       expect(item).toBeEnabled();
-      expect(item).toHaveAccessibleDescription(expect.stringContaining(commonNote.textContent!));
-      expect(commonNote.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
-    expect(screen.getByRole("menuitem", { name: "Excel" })).toHaveAccessibleDescription(
-      `${commonNote.textContent} ${spreadsheetNote.textContent}`,
-    );
-    expect(commonNote).not.toHaveAttribute("tabindex");
-    expect(spreadsheetNote).not.toHaveAttribute("tabindex");
     expect(items[0]).toHaveFocus();
   });
 
-  it("导出说明不改变菜单首尾导航及离开菜单的焦点行为", () => {
+  it("支持导出菜单首尾导航及离开时的焦点行为", () => {
     renderMessage();
-    openReplyItem("导出本条回复为办公文件");
-    const word = screen.getByRole("menuitem", { name: "Word" });
-    const ppt = screen.getByRole("menuitem", { name: "PPT" });
-    fireEvent.keyDown(word, { key: "End" });
-    expect(ppt).toHaveFocus();
-    fireEvent.keyDown(ppt, { key: "ArrowDown" });
-    expect(word).toHaveFocus();
-    fireEvent.keyDown(word, { key: "ArrowUp" });
-    expect(ppt).toHaveFocus();
-    fireEvent.keyDown(ppt, { key: "Home" });
-    expect(word).toHaveFocus();
+    const menu = within(openReplyExportMenu());
+    const markdown = menu.getByRole("menuitem", { name: "导出为Markdown" });
+    const excel = menu.getByRole("menuitem", { name: "导出为Excel" });
+    fireEvent.keyDown(markdown, { key: "End" });
+    expect(excel).toHaveFocus();
+    fireEvent.keyDown(excel, { key: "ArrowDown" });
+    expect(markdown).toHaveFocus();
+    fireEvent.keyDown(markdown, { key: "ArrowUp" });
+    expect(excel).toHaveFocus();
+    fireEvent.keyDown(excel, { key: "Home" });
+    expect(markdown).toHaveFocus();
 
     const nextAction = screen.getByRole("button", { name: "复制纯文本" });
     act(() => nextAction.focus());
-    expect(screen.queryByRole("menu", { name: "选择导出格式" })).toBeNull();
+    expect(screen.queryByRole("menu", { name: "导出当前回复" })).toBeNull();
     expect(nextAction).toHaveFocus();
   });
 
@@ -288,10 +275,10 @@ describe("assistant message actions", () => {
     const { rerender } = renderMessage(completedMessage, { onRetry, sessionId: "retry-actions" });
     const actions = screen.getByRole("group", { name: "回复操作" });
     expect(within(actions).getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual([
-      "复制纯文本", "朗读回复", "重新生成", "更多回复操作",
+      "复制纯文本", "朗读回复", "重新生成", "更多",
     ]);
     expect(screen.getByRole("button", { name: "重新生成" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "更多回复操作" }));
+    openReplyExportMenu();
     expect(screen.queryByRole("menuitem", { name: "重新生成" })).toBeNull();
 
     rerender(
@@ -314,7 +301,7 @@ describe("assistant message actions", () => {
     expect(retry).toBeDisabled();
     expect(retry).toHaveAttribute("aria-busy", "true");
     expect(screen.queryByRole("button", { name: "复制纯文本" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "更多回复操作" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "更多" })).toBeNull();
   });
 
   it("工具轮次将技能提炼入口放在重新执行前面", () => {
@@ -337,17 +324,20 @@ describe("assistant message actions", () => {
         },
         { kind: "text", text: "命令已完成。" },
       ],
-    }, { onRetry, onExtractSkill });
+    }, { onRetry, onExtractSkill, onContinueInNewConversation: vi.fn() });
 
     const extract = screen.getByRole("button", { name: "从任务提炼技能" });
     const button = screen.getByRole("button", { name: "重新执行" });
     expect(extract.nextElementSibling).toBe(button);
+    const actions = within(screen.getByRole("group", { name: "回复操作" }));
+    expect(actions.getAllByRole("button").slice(0, 5).map(action =>
+      action.getAttribute("data-tip") ?? action.getAttribute("title"),
+    )).toEqual(["复制", "朗读", "从此处开始新会话", "将任务提炼为技能", "重新执行"]);
     fireEvent.click(extract);
     expect(onExtractSkill).toHaveBeenCalledOnce();
-    expect(button).toHaveAttribute("title", "重新执行本轮任务（可能再次调用工具）");
     fireEvent.click(button);
     expect(onRetry).toHaveBeenCalledWith("reexecute");
-    fireEvent.click(screen.getByRole("button", { name: "更多回复操作" }));
+    openReplyExportMenu();
     expect(screen.queryByRole("menuitem", { name: "从任务提炼技能" })).toBeNull();
   });
 
@@ -367,6 +357,7 @@ describe("progressive reply actions preserve business scope", () => {
     fireEvent.click(speakButton);
     expect(speak).toHaveBeenCalledWith("第一段 第二段", "zh-CN", expect.anything());
     expect(screen.getByRole("button", { name: "停止朗读" })).toBe(speakButton);
+    expect(speakButton).toHaveAttribute("data-tip", "停止朗读");
     fireEvent.click(speakButton);
     expect(stop).toHaveBeenCalledOnce();
     expect(speakButton).toHaveAccessibleName("朗读回复");
@@ -376,13 +367,12 @@ describe("progressive reply actions preserve business scope", () => {
     const documents = await import("@/lib/document-export");
     const catalog = await import("@/lib/artifact-catalog");
     let finish!: (value: never) => void;
-    const exportSpy = vi.spyOn(documents,"exportOfficeDocument").mockImplementation(() => new Promise(resolve=>{finish=resolve;}));
+    const exportSpy = vi.spyOn(documents,"exportDocument").mockImplementation(() => new Promise(resolve=>{finish=resolve;}));
     const artifact = {id:"exported-reply",path:"/reply-workspace/reply.docx",kind:"document_export",status:"completed",title:"Reply",toolCallId:"receipt"};
     const registerSpy = vi.spyOn(catalog,"registerDocumentArtifact").mockImplementation(()=>(artifact as never));
     const onOpenArtifact = vi.fn();
     renderMessage(completedMessage,{sessionId:"reply-scope",cwd:"/reply-workspace",onOpenArtifact});
-    openReplyItem("导出本条回复为办公文件");
-    fireEvent.click(screen.getByRole("menuitem",{name:"Word"}));
+    fireEvent.click(within(openReplyExportMenu()).getByRole("menuitem", { name: "导出为Word" }));
     expect(exportSpy).toHaveBeenCalledWith("**第一段**", "**第一段**\n\n第二段", "docx", "reply-scope");
     expect(screen.getByRole("status")).toHaveTextContent("正在导出 DOCX");
     await act(async()=>finish({path:"/reply-workspace/reply.docx",format:"docx"} as never));

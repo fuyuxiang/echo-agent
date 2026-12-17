@@ -2,10 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ToolCallView } from "@/stores/session-store";
 
 export type OfficeFormat = "docx" | "pdf" | "xlsx" | "pptx";
+export type DocumentExportFormat = OfficeFormat | "md";
 
 export interface DocumentExportReceipt {
   path: string;
-  format: OfficeFormat;
+  format: DocumentExportFormat;
   byteSize: number;
   sha256: string;
   editableSourceWarning?: string;
@@ -75,10 +76,10 @@ export function officeReceiptFromRawOutput(raw: unknown): DocumentExportReceipt 
   try { return validReceipt(JSON.parse(text)); } catch { return null; }
 }
 
-export function exportOfficeDocument(
+export function exportDocument(
   title: string,
   markdown: string,
-  format: OfficeFormat,
+  format: DocumentExportFormat,
   sessionId?: string,
 ): Promise<DocumentExportReceipt | null> {
   return invoke("document_export", { request: { title, markdown, format }, sessionId: sessionId ?? null });

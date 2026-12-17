@@ -82,7 +82,7 @@ try {
     useSessionStore.getState().markComplete({ sessionId, promptId: "task-completed-directory-task", stopReason: "end_turn" });
   });
   const supplement = page.locator(".msg-wrap").filter({ hasText: "后台目录检查已完成" });
-  await supplement.getByRole("button", { name: "更多回复操作" }).waitFor();
+  await supplement.getByRole("button", { name: "更多", exact: true }).waitFor();
   assert.equal(await supplement.getByRole("button", { name: /重新执行|重新生成|重试回复/ }).count(), 0);
   assert.equal(await branch.isDisabled(), false);
   const targets = await page.evaluate(async () => {

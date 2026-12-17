@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("../tauri-kb-reader", () => ({ isTauriAvailable: () => true }));
 import { loadObservedOutputs, isTaskArtifact, indexTaskArtifacts, registerDocumentArtifact, loadTaskArtifacts, loadSessionDocumentArtifacts, authorizeDocumentArtifact, mergeTaskArtifacts } from "../artifact-catalog";
-import { exportOfficeDocument, officeReceiptFromRawOutput, officeInputFromToolCall } from "../document-export";
+import { exportDocument, officeReceiptFromRawOutput, officeInputFromToolCall } from "../document-export";
 import { mergeSessionArtifacts } from "../session-artifacts";
 import type { ChatMessage } from "@/stores/session-store";
 const receipt = { path: "/synthetic/export.docx", format: "docx" as const, byteSize: 123, sha256: "a".repeat(64) };
@@ -50,7 +50,7 @@ it("maps native review rows separately from verified files, including legacy ent
 
 it("manual exports bind the native receipt to the session and reload it from durable history", async () => {
   mocks.invoke.mockResolvedValueOnce(receipt);
-  await expect(exportOfficeDocument("报告", "# 报告", "docx", "s")).resolves.toEqual(receipt);
+  await expect(exportDocument("报告", "# 报告", "docx", "s")).resolves.toEqual(receipt);
   expect(mocks.invoke).toHaveBeenCalledWith("document_export", { request: { title: "报告", markdown: "# 报告", format: "docx" }, sessionId: "s" });
   localStorage.clear();
   mocks.invoke.mockResolvedValueOnce([{ receipt, title: "报告", createdAt: 1 }]);

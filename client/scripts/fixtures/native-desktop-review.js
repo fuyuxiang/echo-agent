@@ -328,21 +328,19 @@ void (async () => {
           await delay(150);
           const mathRect = math.getBoundingClientRect();
           const diagramRect = diagram.getBoundingClientRect();
-          const officeExport = math.closest('.msg--assistant')?.querySelector('button[aria-label="导出回复为办公文件"]');
+          const officeExport = math.closest('.msg--assistant')?.querySelector('button.msg__more-trigger[aria-label="更多"]');
           if (!officeExport) throw new Error('Native answer has no Office export entry');
           officeExport.scrollIntoView({ block: 'center' });
           officeExport.click();
-          const exportMenu = await waitFor(() => math.closest('.msg--assistant')?.querySelector('.msg__export-menu'));
+          const exportMenu = await waitFor(() => document.getElementById(officeExport.getAttribute('aria-controls')));
           const exportItems = [...exportMenu.querySelectorAll('[role="menuitem"]')];
-          const scopeNotes = [...exportMenu.querySelectorAll('.msg__export-note')];
           const menuRect = exportMenu.getBoundingClientRect();
-          const exportScope = scopeNotes.length === 2 && scopeNotes.every((note) => note.getBoundingClientRect().height > 0)
-            && scopeNotes[0].textContent.includes('原始文本') && scopeNotes[0].textContent.includes('SVG')
-            && scopeNotes[1].textContent.includes('仅导出表格') && exportItems.length === 4
-            && exportItems.every((item) => !item.disabled && item.getAttribute('aria-describedby'))
+          const exportScope = exportMenu.children.length === 5 && exportItems.length === 5
+            && exportItems.map(item => item.textContent).join('|') === '导出为Markdown|导出为Word|导出为PDF|导出为PPT|导出为Excel'
+            && exportItems.every(item => !item.disabled)
             && menuRect.left >= 0 && menuRect.right <= innerWidth && menuRect.top >= 0 && menuRect.bottom <= innerHeight;
           exportItems[0]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-          await waitFor(() => !math.closest('.msg--assistant')?.querySelector('.msg__export-menu'));
+          await waitFor(() => !officeExport.hasAttribute('aria-controls'));
           record('native-markdown-render', mathRect.width > 0 && mathRect.height > 0
             && diagramRect.width > 0 && diagramRect.height > 0
             && diagramRect.top >= 0 && diagramRect.bottom <= innerHeight && exportScope ? 'passed' : 'failed', {
@@ -350,7 +348,7 @@ void (async () => {
             mermaid: { width: diagramRect.width, height: diagramRect.height,
               top: diagramRect.top, bottom: diagramRect.bottom,
               naturalWidth: diagram.naturalWidth, naturalHeight: diagram.naturalHeight },
-            officeExportScope: { visible: exportScope, notes: scopeNotes.map((note) => note.textContent),
+            officeExportScope: { visible: exportScope,
               formats: exportItems.map((item) => item.textContent), keyboardClosed: true },
           });
           await chooseModel(targetModelId);

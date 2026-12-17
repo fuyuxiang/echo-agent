@@ -294,14 +294,22 @@ async function createPdf() {
 async function createXlsx() {
   const book = new ExcelJS.Workbook();
   book.creator = "EchoAgent";
-  const cellValue = (value) => {
+  const cellText = (value) => {
     const text = String(value);
+    if (text.length > 32767) throw new Error("Excel 单元格最多支持 32,767 个字符，请缩短该单元格内容或导出为其他格式。");
+    return text;
+  };
+  const cellValue = (value) => {
+    const text = cellText(value);
     const trimmed = text.trim();
     // Keep IDs with leading zeroes and long identifiers as text. Safe ordinary
     // numbers become numeric cells so users can sum/filter them in Excel.
     if (/^-?(?:0|[1-9]\d{0,14}|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d+)?$/.test(trimmed)) {
-      const number = Number(trimmed.replace(/,/g, ""));
-      if (Number.isFinite(number) && Math.abs(number) < 1e15) return number;
+      const decimal = trimmed.replace(/,/g, "");
+      const significantDigits = decimal.replace(/[.-]/g, "").replace(/^0+|0+$/g, "");
+      const number = Number(decimal);
+      if (significantDigits.length === 0) return 0;
+      if (significantDigits.length <= 15 && Math.abs(number) >= 2.2250738585072014e-308 && Math.abs(number) < 1e15) return number;
     }
     return text;
   };
@@ -314,13 +322,15 @@ async function createXlsx() {
   if (tables.length === 0) {
     const sheet = book.addWorksheet("内容");
     sheet.addRow([title]);
-    for (const block of content) sheet.addRow([block.text ?? ""]);
+    for (const block of content) sheet.addRow([cellText(block.text ?? "")]);
     sheet.getColumn(1).width = 72;
   } else {
     tables.forEach((table, index) => {
-      const label = (table.section || "表格").replace(/[\\/\[\]:*?]/g, "-").slice(0, 24);
+      const label = (table.section || "表格").replace(/[\\/\[\]:*?]/g, "-").trim().replace(/^'+/, "").slice(0, 24) || "表格";
       const sheet = book.addWorksheet(`${label}-${index + 1}`);
-      for (const row of table.rows) sheet.addRow(row.map(cellValue));
+      if (table.rows[0].length > 16384) throw new Error("Excel 工作表最多支持 16,384 列，请拆分表格。");
+      sheet.addRow(table.rows[0].map(cellText));
+      for (const row of table.rows.slice(1)) sheet.addRow(row.map(cellValue));
       sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
       sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF22577A" } };
       sheet.columns.forEach((column) => { column.width = 22; });
@@ -339,27 +349,35 @@ async function createPptx() {
   deck.title = title;
   deck.lang = "zh-CN";
   deck.theme = { headFontFace: "Microsoft YaHei", bodyFontFace: "Microsoft YaHei", lang: "zh-CN" };
-  let slide = deck.addSlide();
-  slide.background = { color: "F7FAFC" };
-  slide.addText(title, { x: 0.8, y: 2.4, w: 11.6, h: 1.2, fontSize: 32, bold: true, color: "16324F", breakLine: false });
+  const cover = deck.addSlide();
+  cover.background = { color: "F7FAFC" };
+  cover.addText(title, { x: 0.8, y: 2.4, w: 11.6, h: 1.6, fit: "shrink", fontSize: 32, bold: true, color: "16324F" });
   let sectionTitle = "";
+  let sectionNeedsSlide = false;
   let lines = [];
-  const flush = () => {
-    if (!lines.length) return;
-    slide = deck.addSlide();
+  const addSectionSlide = () => {
+    const slide = deck.addSlide();
     slide.background = { color: "FFFFFF" };
     slide.addShape(deck.ShapeType.rect, { x: 0, y: 0, w: 0.18, h: 7.5, line: { color: "2F7C92" }, fill: { color: "2F7C92" } });
-    slide.addText(sectionTitle || title, { x: 0.65, y: 0.45, w: 12, h: 0.7, fontSize: 25, bold: true, color: "16324F" });
-    slide.addText(lines.join("\n"), { x: 0.72, y: 1.45, w: 11.9, h: 5.35, fontSize: 18, color: "263746", breakLine: false, valign: "top", margin: 0.08 });
+    slide.addText(sectionTitle || title, { x: 0.65, y: 0.45, w: 12, h: 0.85, fit: "shrink", fontSize: 25, bold: true, color: "16324F" });
+    sectionNeedsSlide = false;
+    return slide;
+  };
+  const flush = () => {
+    if (!lines.length && !sectionNeedsSlide) return;
+    const slide = addSectionSlide();
+    if (lines.length) {
+      slide.addText(lines.join("\n"), { x: 0.72, y: 1.45, w: 11.9, h: 5.35, fit: "shrink", fontSize: 18, color: "263746", valign: "top", margin: 0.08 });
+    }
     lines = [];
   };
-  const visualLines = (source) => {
+  const visualLines = (source, maxUnits = 78) => {
     const wrapped = [];
     let part = "";
     let units = 0;
     for (const character of source) {
       const width = /[\u2E80-\u9FFF\uAC00-\uD7AF]/u.test(character) ? 2 : 1;
-      if (part && units + width > 78) {
+      if (part && units + width > maxUnits) {
         wrapped.push(part);
         part = "";
         units = 0;
@@ -370,19 +388,68 @@ async function createPptx() {
     wrapped.push(part);
     return wrapped;
   };
-  for (const block of content) {
-    if (block.type === "heading" && block.level <= 2) {
-      flush();
-      sectionTitle = block.text;
-      continue;
-    }
-    const text = block.type === "table" ? block.rows.map((row) => row.join("  |  ")).join("\n") : `${"  ".repeat(block.depth ?? 0)}${block.prefix ? `${block.prefix} ` : ""}${block.text ?? ""}`;
+  const appendText = (text) => {
     for (const line of text.split("\n")) {
       for (const visualLine of visualLines(line)) {
         if (lines.length >= 8) flush();
         lines.push(visualLine);
       }
     }
+  };
+  const addTableSlides = (rows) => {
+    if (lines.length) flush();
+    const width = 11.9;
+    const maxHeight = 5.35;
+    // Repeat the first column in each group so wide tables keep their row labels.
+    for (let start = 1; start < Math.max(2, rows[0].length); start += 7) {
+      const columns = rows.map(row => [row[0], ...row.slice(start, start + 7)]);
+      const capacity = Math.floor((width / columns[0].length - 0.14) * 72 / 8);
+      const heights = columns.map(row => Math.max(...row.map(cell => cell.split("\n")
+        .reduce((total, line) => total + visualLines(line, capacity).length, 0))) * 0.26 + 0.14);
+      const [headerHeight, ...rowHeights] = heights;
+      if (headerHeight > maxHeight || rowHeights.some(height => headerHeight + height > maxHeight)) {
+        // A single oversized row has to continue across slides to stay visible.
+        for (const row of columns) appendText(row.join("  |  "));
+        flush();
+        continue;
+      }
+      const table = columns.map((row, index) => row.map(text => ({
+        text,
+        ...(index === 0 ? { options: { bold: true, color: "FFFFFF", fill: { color: "22577A" } } } : {}),
+      })));
+      let pageRows = [table[0]];
+      let pageHeights = [headerHeight];
+      let height = headerHeight;
+      const drawTable = () => addSectionSlide().addTable(pageRows, {
+        x: 0.72, y: 1.45, w: width, h: height, rowH: pageHeights, fontSize: 14, color: "263746", margin: 0.07,
+        border: { type: "solid", pt: 0.5, color: "D9E2EC" }, autoPage: false,
+      });
+      for (const [index, rowHeight] of rowHeights.entries()) {
+        if (height + rowHeight > maxHeight) {
+          drawTable();
+          pageRows = [table[0]];
+          pageHeights = [headerHeight];
+          height = headerHeight;
+        }
+        pageRows.push(table[index + 1]);
+        pageHeights.push(rowHeight);
+        height += rowHeight;
+      }
+      drawTable();
+    }
+  };
+  for (const block of content) {
+    if (block.type === "heading" && block.level <= 2) {
+      flush();
+      sectionTitle = block.text;
+      sectionNeedsSlide = sectionTitle !== title;
+      continue;
+    }
+    if (block.type === "table") {
+      addTableSlides(block.rows);
+      continue;
+    }
+    appendText(`${"  ".repeat(block.depth ?? 0)}${block.prefix ? `${block.prefix} ` : ""}${block.text ?? ""}`);
   }
   flush();
   await deck.writeFile({ fileName: outputPath });

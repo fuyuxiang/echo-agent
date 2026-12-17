@@ -599,7 +599,7 @@ pub async fn desktop_validation_ready(
         } else {
             directory.path().to_owned()
         };
-        for format in ["docx", "xlsx", "pptx", "pdf"] {
+        for format in ["md", "docx", "xlsx", "pptx", "pdf"] {
             let output = output_root.join(format!("导出 成果.{format}"));
             let request = crate::document_export::DocumentExportRequest {
                 title: "桌面办公验证".into(),
@@ -612,6 +612,12 @@ pub async fn desktop_validation_ready(
             };
             crate::document_export::generate(&app, &request, &output).await?;
             crate::document_export::validate_output(&output, format)?;
+            if format == "md"
+                && std::fs::read(&output).map_err(|error| error.to_string())?
+                    != request.markdown.as_bytes()
+            {
+                return Err("Markdown export changed the source text".into());
+            }
         }
         Ok::<(), String>(())
     }
