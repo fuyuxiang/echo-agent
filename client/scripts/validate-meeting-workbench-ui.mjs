@@ -313,6 +313,43 @@ try {
   await repair.getByRole('button',{name:'结束录音',exact:true}).click();
   await repair.getByRole('heading',{name:'会议摘要',exact:true}).waitFor();
   await repair.close();
+
+  const live = await browser.newPage({ viewport: { width: 1024, height: 640 } });
+  await live.goto(`${base}?scenario=recording&windowChrome=1&platform=macos`);
+  const transcript = live.getByRole("log");
+  const passages = transcript.locator(".meeting-transcript__passage");
+  const jumpToLatest = live.getByRole("button", { name: "回到最新", exact: true });
+  const waitForLatest = () => live.waitForFunction(() => {
+    const viewport = document.querySelector(".meeting-tab-content[role=log]");
+    if (!viewport) return false;
+    const bottom = viewport.scrollHeight - viewport.clientHeight;
+    return bottom > 0 && Math.abs(bottom - viewport.scrollTop) <= 2;
+  });
+  const waitForMorePassages = count => live.waitForFunction(previousCount =>
+    document.querySelectorAll("[role=log] .meeting-transcript__passage").length > previousCount, count);
+
+  await passages.first().waitFor();
+  await waitForLatest();
+  await transcript.hover();
+  await live.mouse.wheel(0, -10000);
+  await jumpToLatest.waitFor();
+  await live.waitForFunction(() => document.querySelector(".meeting-tab-content[role=log]")?.scrollTop === 0);
+  await waitForMorePassages(await passages.count());
+  assert.equal(await transcript.evaluate(element => element.scrollTop), 0, "new passages preserve the reader's position");
+  const [jumpBox, transcriptBox] = await Promise.all([jumpToLatest.boundingBox(), transcript.boundingBox()]);
+  assert(jumpBox && transcriptBox);
+  assert.deepEqual([jumpBox.width, jumpBox.height], [36, 36]);
+  assert.equal(await jumpToLatest.evaluate(element => getComputedStyle(element).borderRadius), "50%");
+  assert(Math.abs(jumpBox.x + jumpBox.width / 2 - (transcriptBox.x + transcriptBox.width / 2)) <= 1);
+  assert(Math.abs(transcriptBox.y + transcriptBox.height - (jumpBox.y + jumpBox.height) - 14) <= 1);
+  await jumpToLatest.click();
+  await waitForLatest();
+  await jumpToLatest.waitFor({ state: "hidden" });
+  await waitForMorePassages(await passages.count());
+  await waitForLatest();
+  assert.equal(await jumpToLatest.count(), 0, "following stays enabled as new passages arrive");
+  await live.close();
+
   for (const theme of ["light", "dark"]) {
     const quality = await browser.newPage({ viewport: { width: 360, height: 800 } });
     await quality.goto(`${base}?scenario=recording-quality&theme=${theme}&font=18`);

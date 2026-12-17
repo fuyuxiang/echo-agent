@@ -52,6 +52,7 @@ import {
 import { MeetingAudioPlayer, type MeetingSeek, type MeetingPlayerHandle } from "./MeetingAudioPlayer";
 import { MeetingTranscriptPassage } from "./MeetingTranscriptPassage";
 import { Markdown } from "./markdown/Markdown";
+import { useStickToBottom } from "./use-stick-to-bottom";
 
 interface MeetingMinutesPanelProps {
   onToast?: (message: string) => void;
@@ -213,10 +214,9 @@ export function MeetingMinutesPanel({
   const playerControl = useRef<MeetingPlayerHandle | null>(null);
   const seekSequence = useRef(0);
   const [playPosition, setPlayPosition] = useState(-1);
-  const [follow, setFollow] = useState(true);
+  const [followPlayback, setFollowPlayback] = useState(true);
   const [menu, setMenu] = useState<"export" | null>(null);
   const [sendingRecording, setSendingRecording] = useState(false);
-  const contentRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<number, HTMLDivElement>());
   const tabTouched = useRef(false);
 
@@ -396,7 +396,7 @@ export function MeetingMinutesPanel({
         ? await meetingRecorder.start(title, recordingSource, minutesTarget)
         : await meetingRecorder.start(title, recordingSource);
       await refreshList(record.id);
-      setTab("transcript"); setShowCreate(false); setFollow(true); tabTouched.current = false;
+      setTab("transcript"); setShowCreate(false); setFollowPlayback(true); tabTouched.current = false;
       try { localStorage.setItem("echo.meeting.recording-source", recordingSource); } catch { /* recording remains usable in private storage */ }
     } catch (error) {
       await refreshList(null);
@@ -564,6 +564,11 @@ export function MeetingMinutesPanel({
   };
 
   const recordingThis = recorder.active && recorder.meeting?.id === selected?.id;
+  const { scrollRef: liveScrollRef, contentRef: liveContentRef, following: followingLive, scrollToBottom } = useStickToBottom({
+    contentVersion: recordingThis ? selected?.transcript : undefined,
+    sessionId: recordingThis && !showCreate ? selectedId : null,
+    streaming: recordingThis,
+  });
   const captureIssues = selected?.captureIssues ?? [];
   const unstableSources = [...new Set(captureIssues.filter(issue => issue.occurrences > 1)
     .map(issue => SOURCE_LABELS[issue.source]))];
@@ -577,7 +582,7 @@ export function MeetingMinutesPanel({
   const retryLocalTranscription = selected && (selected.error || ["failed", "partial"].includes(selected.status)
     || selected.chunks.some(chunk => chunk.status === "failed"));
   const seekTo = useCallback((time: number, autoplay: boolean) => {
-    setTab("transcript"); setQuery(""); setPlayPosition(time); setFollow(true);
+    setTab("transcript"); setQuery(""); setPlayPosition(time); setFollowPlayback(true);
     const request = { time, autoplay, sequence: ++seekSequence.current };
     playerControl.current?.seek(request);
     setSeekRequest(request);
@@ -585,10 +590,9 @@ export function MeetingMinutesPanel({
   }, []);
   const activeSegment = selected?.transcript.find(segment => playPosition >= segment.start && playPosition < segment.end)?.id;
   useEffect(() => {
-    if (!follow || editingTranscript || tab !== "transcript") return;
-    const target = recordingThis ? selected?.transcript[selected.transcript.length - 1]?.id : activeSegment;
-    if (target !== undefined) rowRefs.current.get(target)?.scrollIntoView?.({ block: "nearest" });
-  }, [follow, editingTranscript, tab, recordingThis, selected?.transcript, activeSegment]);
+    if (recordingThis || !followPlayback || editingTranscript || tab !== "transcript") return;
+    if (activeSegment !== undefined) rowRefs.current.get(activeSegment)?.scrollIntoView?.({ block: "nearest" });
+  }, [followPlayback, editingTranscript, tab, recordingThis, selected?.transcript, activeSegment]);
   useEffect(() => {
     if (recorder.processingIds) void refreshList();
   }, [recorder.processingIds, refreshList]);
@@ -843,12 +847,17 @@ export function MeetingMinutesPanel({
               </div>}
 
 
-          <div className="meeting-tab-content" id={`${tabPrefix}-content`} role={recordingThis ? "log" : "tabpanel"} aria-labelledby={recordingThis ? undefined : `${tabPrefix}-${tab}`} aria-live={recordingThis ? "polite" : undefined} aria-relevant="additions text" ref={contentRef} onWheel={() => setFollow(false)} onTouchMove={() => setFollow(false)} onPointerDown={event => { if (event.target === event.currentTarget) setFollow(false); }}>
+          <div className="meeting-tab-region">
+          <div className="meeting-tab-content" id={`${tabPrefix}-content`} role={recordingThis ? "log" : "tabpanel"} aria-labelledby={recordingThis ? undefined : `${tabPrefix}-${tab}`} aria-live={recordingThis ? "polite" : undefined} aria-relevant="additions text"
+            ref={recordingThis ? liveScrollRef : undefined}
+            onWheel={recordingThis ? undefined : () => setFollowPlayback(false)}
+            onTouchMove={recordingThis ? undefined : () => setFollowPlayback(false)}
+            onPointerDown={event => { if (!recordingThis && event.target === event.currentTarget) setFollowPlayback(false); }}>
             {tab === "minutes" && !recordingThis ? selected.minutes || editingMinutes ? <div className="meeting-minutes">
               {editingMinutes ? <div className="meeting-minutes__editor"><textarea aria-label="编辑会议纪要" rows={18} value={draftMinutes} disabled={readOnly || !!minutesConflict} onChange={event => { setDraftMinutes(event.target.value); meetingDrafts.editMinutes(selected, event.target.value); setHasMinutesDraft(meetingDrafts.hasMinutes(selected.id)); }} />
                 <p className="meeting-muted" role="status">{meetingDrafts.persistenceError() ? "草稿尚未保存，请重试保存。" : "草稿自动保存在此设备，保存后更新正式纪要。"}</p><div className="meeting-edit-actions"><button type="button" className="meeting-primary" disabled={readOnly || !!minutesConflict || !draftMinutes.trim()} onClick={() => void saveMinutes()}>保存纪要</button><button type="button" onClick={() => setEditingMinutes(false)}>返回阅读（保留草稿）</button></div>
               </div> : <><Markdown complete markdownTheme="loose" config={{ onLinkClick: ({ href }) => { const match = /^#meeting-time-(\d+)$/.exec(href); if (match) { seekTo(Number(match[1]), false); return false; } } }}>{minutesMarkup}</Markdown>{hasMinutesDraft && <p className="meeting-muted">有尚未应用的纪要草稿。<button type="button" onClick={() => setEditingMinutes(true)}>继续编辑</button></p>}</>}
-            </div> : <div className="meeting-workbench__empty"><Sparkles size={28} /><h3>{processingThis ? "正在处理录音" : "尚未生成会议纪要"}</h3><p>{processingThis ? "原文和录音已保留，可以切换到转写原文查看。" : !canGenerateMinutes ? "有转写原文后即可生成会议纪要。" : minutesTarget ? `使用 ${minutesTarget.modelId}（${minutesTarget.recipient}）整理摘要、结论与待办。` : "会议纪要使用设置中的默认模型。生成前可确认接收方。"}</p>{!processingThis && canGenerateMinutes && <button type="button" className="meeting-primary" disabled={readOnly || hasTranscriptDraft} onClick={() => void regenerate()}>生成会议纪要</button>}</div> : <div className="meeting-transcript">
+            </div> : <div className="meeting-workbench__empty"><Sparkles size={28} /><h3>{processingThis ? "正在处理录音" : "尚未生成会议纪要"}</h3><p>{processingThis ? "原文和录音已保留，可以切换到转写原文查看。" : !canGenerateMinutes ? "有转写原文后即可生成会议纪要。" : minutesTarget ? `使用 ${minutesTarget.modelId}（${minutesTarget.recipient}）整理摘要、结论与待办。` : "会议纪要使用设置中的默认模型。生成前可确认接收方。"}</p>{!processingThis && canGenerateMinutes && <button type="button" className="meeting-primary" disabled={readOnly || hasTranscriptDraft} onClick={() => void regenerate()}>生成会议纪要</button>}</div> : <div className="meeting-transcript" ref={recordingThis ? liveContentRef : undefined}>
               {editingTranscript && <div className="meeting-edit-actions"><span className="meeting-muted" role="status">{meetingDrafts.persistenceError() ? "草稿尚未保存" : "校对草稿已保存在此设备"}</span><button type="button" className="meeting-primary" disabled={readOnly || !!transcriptConflict} onClick={() => void saveTranscript()}>保存校对</button><button type="button" onClick={() => setEditingTranscript(false)}>返回阅读（保留草稿）</button></div>}
               {!editingTranscript && hasTranscriptDraft && <p className="meeting-muted">有尚未应用的原文校对草稿。<button type="button" disabled={readOnly} onClick={() => setEditingTranscript(true)}>继续校对</button></p>}
               {transcriptRows.map((segment, index) => <MeetingTranscriptPassage key={segment.id} segment={segment} originalSpeaker={editingTranscript ? originalSpeakers.get(segment.id) : undefined} index={index} active={activeSegment === segment.id && !recordingThis} editing={editingTranscript} disabled={readOnly || !!transcriptConflict} recording={recorder.active} register={registerRow} onSeek={seekTo} onText={changeText} onSpeaker={changeSpeaker} onRenameSpeaker={renameSpeaker} />)}
@@ -856,8 +865,14 @@ export function MeetingMinutesPanel({
               {recordingThis && !recorder.paused && <p className="meeting-transcript__pending" role="status">{recorder.transcription?.state === "recognizing" ? "正在识别最近一段语音…" : "等待下一段语音，文字按短句更新"}</p>}
             </div>}
           </div>
+          {recordingThis && !followingLive && transcriptRows.length > 0 && (
+            <button type="button" className="chatview__jump-latest" onClick={scrollToBottom} aria-label="回到最新" title="回到最新">
+              <ArrowDown size={20} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          )}
           </div>
-          {!follow && (recordingThis || playPosition >= 0 && tab === "transcript") && <button type="button" className="meeting-follow" onClick={() => setFollow(true)}><ArrowDown size={14} />{recordingThis ? "回到最新" : "跟随播放"}</button>}
+          </div>
+          {!recordingThis && !followPlayback && playPosition >= 0 && tab === "transcript" && <button type="button" className="meeting-follow" onClick={() => setFollowPlayback(true)}><ArrowDown size={14} />跟随播放</button>}
           {recordingThis && <footer className="meeting-recording-controls" aria-label="录音控制">
             <div><strong>{formatMeetingDuration(recorder.meeting?.durationSeconds ?? 0)}</strong><meter aria-label="输入电平" min="0" max="1" value={recorder.level} /><span className="meeting-muted">{recorder.pendingSave ? "等待保存" : recorder.error ? "保存需要处理" : recorder.meeting?.recordedSamples ? "音频持续保存在本机" : "正在收音"}</span></div>
             <div>{!recorder.pendingSave && <button type="button" disabled={busy !== null || Boolean(recorder.error) && recorder.source !== "microphone"} onClick={() => void togglePause()}>{recorder.paused ? <Play size={15} /> : <Pause size={15} />}{recorder.paused ? "继续录音" : "暂停录音"}</button>}<button type="button" className="meeting-primary" disabled={busy !== null} onClick={() => void stopRecording()}>{busy === "stop" ? <Loader2 size={15} className="meeting-spin" /> : <CircleStop size={15} />}{recorder.pendingSave ? "重试保存" : "结束录音"}</button></div>
