@@ -257,6 +257,15 @@ impl SessionActor {
             return;
         }
 
+        if !self.refresh_desktop_permission(true).await {
+            if let Some(item) = state.pending_inputs.pop_front() {
+                let _ = item.respond_to.send(Err(acp::Error::internal_error()
+                    .data("无法应用桌面权限，本轮未开始")));
+            }
+            return;
+        }
+        self.wire_permission_auto_llm_classifier().await;
+
         let absorbed = if combine_queued {
             let holds: Vec<String> = state.edit_holds.keys().cloned().collect();
             let skip: Vec<&str> = holds.iter().map(String::as_str).collect();

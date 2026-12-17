@@ -1863,14 +1863,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     setHomeSendError(null);
     setPendingHomeTask({ selection: creation.selection, text, attachments });
     try {
-      const permissionState = usePermissionModeStore.getState();
-      const draftPermissionMode = permissionState.capabilityStatus?.locked
-        ? permissionState.capabilityStatus.permissionMode
-        : permissionState.homeMode;
       if (automaticWorkspace) cwd = await agentPrepareTaskWorkspace(taskWorkspaceRequestRef.current);
       const sessionId = pendingExpert?.definitionPath && pendingExpert.definitionRaw
-        ? await agentNewSession(cwd, modelId, draftPermissionMode, undefined, { name: pendingExpert.name, path: pendingExpert.definitionPath, raw: pendingExpert.definitionRaw, ...(newSessionModelOverrideRef.current ? { modelOverride: newSessionModelOverrideRef.current } : {}) })
-        : await agentNewSession(cwd, modelId, draftPermissionMode);
+        ? await agentNewSession(cwd, modelId, undefined, undefined, { name: pendingExpert.name, path: pendingExpert.definitionPath, raw: pendingExpert.definitionRaw, ...(newSessionModelOverrideRef.current ? { modelOverride: newSessionModelOverrideRef.current } : {}) })
+        : await agentNewSession(cwd, modelId);
       createdSessionId = sessionId;
       if (pendingExpert) modelId = (await agentSessionInfo(sessionId))?.model || modelId;
       taskWorkspaceRequestRef.current = crypto.randomUUID();
@@ -1887,7 +1883,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         setCurrentModelId(modelId);
         sessionsStore.getState().setCurrent(sessionId);
         setPlaceholderView(null);
-        usePermissionModeStore.getState().resetHomeMode();
         sessionStore.getState().setSession(sessionId);
       }
       sessionsStore.getState().upsert({
@@ -1896,7 +1891,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         cwd,
         status: "working",
         currentModelId: modelId,
-        permissionMode: draftPermissionMode,
+        permissionMode: usePermissionModeStore.getState().capabilityStatus?.permissionMode ?? "ask",
       });
 
       // Check for pending expert — inject persona invisibly.
@@ -2457,7 +2452,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     setPlaceholderView(null);
     sessionsStore.getState().setCurrent(null);
     sessionStore.getState().reset();
-    usePermissionModeStore.getState().resetHomeMode();
     setCurrentModelId(resolveConfiguredModelId(models, newSessionModelOverrideRef.current, init?.auth.defaultModelId));
   };
   const handleStartOrganizationConversation = () => {

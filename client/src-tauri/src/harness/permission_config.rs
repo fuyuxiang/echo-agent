@@ -454,6 +454,33 @@ pub fn agents_defaults_save(
 pub const PERMISSION_MODES: [&str; 3] = ["ask", "auto", "always-approve"];
 const AUTO_MODE_UNAVAILABLE_REASON: &str = "自动模式已被本机配置、环境设置或组织策略关闭";
 const ALWAYS_APPROVE_UNAVAILABLE_REASON: &str = "始终允许已被本机要求或组织策略禁用";
+const DESKTOP_MODE_KEY: &str = "desktop_permission_mode";
+
+fn desktop_mode_from_config(config: &Value) -> &str {
+    config
+        .get("ui")
+        .and_then(|ui| ui.get(DESKTOP_MODE_KEY))
+        .and_then(Value::as_str)
+        .filter(|mode| PERMISSION_MODES.contains(mode))
+        .unwrap_or("ask")
+}
+
+fn desktop_preference() -> String {
+    desktop_mode_from_config(&crate::providers::read_config()).into()
+}
+
+pub(crate) fn desktop_turn_permission_mode(session_id: &str) -> Option<(bool, bool)> {
+    if crate::automations::has_active_run_for_session(session_id)
+        || crate::automations::is_full_access_session(session_id)
+    {
+        return None;
+    }
+    Some(permission_mode_flags(&effective_permission_mode(
+        &crate::harness::policy::locked_permission_mode().unwrap_or_else(desktop_preference),
+        auto_mode_available(),
+        always_approve_policy_block().is_none(),
+    )))
+}
 
 /// Runtime flags corresponding to the canonical desktop permission mode.
 /// Keeping this mapping in one place prevents launch defaults and per-session
@@ -564,9 +591,8 @@ pub fn clear_global_permission_mode() -> Result<(), String> {
     })
 }
 
-/// Resolve the explicit mode selected for a newly-created interactive task.
-/// Managed policy is authoritative; otherwise every new task starts from the
-/// caller's draft selection (which the desktop defaults to Ask).
+/// Resolve the native preference for a new interactive task. The explicit value
+/// is used by the legacy group settings command to validate a requested mode.
 pub(crate) fn resolve_new_session_permission_mode(
     requested: Option<&str>,
 ) -> Result<String, String> {
@@ -578,7 +604,13 @@ pub(crate) fn resolve_new_session_permission_mode(
         )?;
         return Ok(locked);
     }
-    let requested = requested.unwrap_or("ask");
+    let Some(requested) = requested else {
+        return Ok(effective_permission_mode(
+            &desktop_preference(),
+            auto_mode_available(),
+            always_approve_policy_block().is_none(),
+        ));
+    };
     validate_permission_mode_selection(
         requested,
         auto_mode_available(),
@@ -606,7 +638,7 @@ fn configured_session_permission_mode(session_id: Option<&str>) -> String {
     match session_id {
         Some(session_id) => crate::groups::configured_permission_mode_for_session(session_id)
             .unwrap_or_else(|| crate::meta::permission_mode(session_id)),
-        None => "ask".into(),
+        None => desktop_preference(),
     }
 }
 
@@ -729,22 +761,6 @@ pub(crate) fn forget_session_permission_mode(session_id: &str) {
     session_permission_sync().lock().unwrap().remove(session_id);
 }
 
-/// Bridge-side automatic approval is session-scoped and only becomes active
-/// after that exact Runtime session acknowledged its mode.
-pub(crate) fn is_session_permission_mode_active(session_id: &str, mode: &str) -> bool {
-    if effective_session_permission_mode(session_id) != mode {
-        return false;
-    }
-    session_permission_sync()
-        .lock()
-        .unwrap()
-        .get(session_id)
-        .is_some_and(|runtime| {
-            runtime.state == PermissionRuntimeSyncState::Synced
-                && runtime.applied_mode.as_deref() == Some(mode)
-        })
-}
-
 pub(crate) fn runtime_permission_mode_is_current() -> bool {
     let desired_mode = read_permission_mode();
     let runtime = runtime_permission_sync().lock().unwrap();
@@ -777,7 +793,11 @@ pub(crate) fn permission_mode_status(
             .unwrap_or_default(),
         None => runtime_permission_sync().lock().unwrap().clone(),
     };
-    if agent_running
+    if session_id.is_none() {
+        // The preference is applied per interactive turn. The embedded
+        // Runtime's launch baseline also serves scheduled tasks.
+        runtime = RuntimePermissionSync::default();
+    } else if agent_running
         && runtime.state == PermissionRuntimeSyncState::Synced
         && runtime
             .applied_mode
@@ -829,6 +849,49 @@ pub fn permission_mode_get(
     }
     let agent_running = state.tx.lock().unwrap().is_some();
     Ok(permission_mode_status(agent_running, session_id.as_deref()))
+}
+
+#[tauri::command]
+pub async fn desktop_permission_mode_set(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, HarnessState>,
+    mode: String,
+    confirmed_full_access: bool,
+) -> Result<PermissionModeStatus, String> {
+    if window.label() != "main" {
+        return Err("请在主窗口调整全局权限模式".into());
+    }
+    let _transition = permission_transition_lock().lock().await;
+    validate_permission_mode_selection(
+        &mode,
+        auto_mode_available(),
+        always_approve_policy_block().is_none(),
+    )?;
+    if let Some(locked) =
+        crate::harness::policy::locked_permission_mode().filter(|locked| locked != &mode)
+    {
+        return Err(format!("权限模式已被策略锁定为 {locked}"));
+    }
+    crate::providers::update_config_checked(|config| {
+        if mode == "always-approve"
+            && desktop_mode_from_config(config) != mode
+            && !confirmed_full_access
+        {
+            return Err("请确认开启完全访问权限".into());
+        }
+        let ui = config.as_table_mut()
+            .ok_or("权限配置格式无效")?
+            .entry("ui")
+            .or_insert_with(|| Value::Table(Default::default()))
+            .as_table_mut()
+            .ok_or("权限配置格式无效")?;
+        ui.insert(DESKTOP_MODE_KEY.into(), Value::String(mode.clone()));
+        Ok(())
+    })?;
+    let status = permission_mode_status(state.tx.lock().unwrap().is_some(), None);
+    let _ = app.emit("agent://permission-mode", &status);
+    Ok(status)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1007,6 +1070,20 @@ pub async fn permission_mode_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_preference_defaults_to_ask_and_ignores_legacy_bypass() {
+        let mut config: Value = toml::from_str("[ui]\npermission_mode = 'always-approve'\nyolo = true").unwrap();
+        assert_eq!(desktop_mode_from_config(&config), "ask");
+        config["ui"]
+            .as_table_mut()
+            .unwrap()
+            .insert(DESKTOP_MODE_KEY.into(), Value::String("auto".into()));
+        assert!(remove_legacy_global_permission_mode(&mut config).unwrap());
+        assert_eq!(desktop_mode_from_config(&config), "auto");
+        config["ui"][DESKTOP_MODE_KEY] = Value::String("invalid".into());
+        assert_eq!(desktop_mode_from_config(&config), "ask");
+    }
 
     fn rules_from(config: &Value) -> Vec<PermissionRule> {
         stored_rules(config)

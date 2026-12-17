@@ -648,7 +648,32 @@ impl ConversationRequest {
     pub fn strip_images(&mut self) -> Vec<Arc<str>> {
         strip_images_where(&mut self.items, |_| true)
     }
+
+    /// Keep the latest transient desktop frame. Older frames are stale for
+    /// input and can grow a model request past its gateway's body limit.
+    pub fn keep_latest_desktop_frame(&mut self) {
+        let mut keep_latest = true;
+        for item in self.items.iter_mut().rev() {
+            let ConversationItem::User(user) = item else {
+                continue;
+            };
+            if user.synthetic_reason != Some(SyntheticReason::SystemReminder)
+                || !user.content.iter().any(|part| {
+                    matches!(part, ContentPart::Text { text } if text.as_ref() == DESKTOP_FRAME_REMINDER)
+                })
+            {
+                continue;
+            }
+            user.content.retain(|part| match part {
+                ContentPart::Image { .. } => std::mem::take(&mut keep_latest),
+                ContentPart::Text { .. } => true,
+            });
+        }
+    }
 }
+
+pub const DESKTOP_FRAME_REMINDER: &str =
+    "[Transient desktop frame. Use the latest frame and its visualText coordinates only.]";
 
 /// Strip only `urls`. Unlisted images (compaction, newer turns) stay.
 /// Returns the number of stripped occurrences (one per replaced part, so a
@@ -4680,6 +4705,31 @@ mod tests {
         } else {
             panic!("Expected User item");
         }
+    }
+
+    #[test]
+    fn desktop_previews_do_not_accumulate_or_remove_attachments() {
+        let image = |text, url| {
+            let mut item = ConversationItem::system_reminder(text);
+            item.add_image(url);
+            item
+        };
+        let mut attachment = ConversationItem::user("user attachment");
+        attachment.add_image("data:image/png;base64,attachment");
+        let mut request = ConversationRequest {
+            items: vec![
+                attachment,
+                image(DESKTOP_FRAME_REMINDER, "data:image/jpeg;base64,old"),
+                image(DESKTOP_FRAME_REMINDER, "data:image/jpeg;base64,current"),
+            ],
+            ..Default::default()
+        };
+        request.keep_latest_desktop_frame();
+        let stripped = request.strip_images();
+        assert_eq!(stripped.iter().map(AsRef::as_ref).collect::<Vec<&str>>(), [
+            "data:image/png;base64,attachment",
+            "data:image/jpeg;base64,current",
+        ]);
     }
 
     #[test]

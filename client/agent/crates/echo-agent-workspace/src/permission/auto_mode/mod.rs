@@ -609,7 +609,7 @@ const SAFE_ENV_KEYS: &[&str] = &[
 /// Heuristic classification of a bash command (fail-closed). Parses ONCE with
 /// the canonical tree-sitter splitter and Blocks anything it can't prove is a
 /// chain of routine, side-effect-free dev commands.
-fn classify_bash(cmd: &str) -> ClassifierVerdict {
+pub(super) fn classify_bash(cmd: &str) -> ClassifierVerdict {
     // Fail closed (Block) for anything the splitter can't decompose into plain
     // word-only commands: `&` background, `$'...'` ANSI-C quoting,
     // `$(...)`/backticks/`<()`/`>()` substitutions, `${...}`/`$VAR` expansions,

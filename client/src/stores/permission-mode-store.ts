@@ -4,22 +4,17 @@ import { permissionModeGet, type PermissionMode, type PermissionModeStatus } fro
 type ProjectPermissionRead = { phase: "loading" | "ready" } | { phase: "failed"; message: string };
 
 interface PermissionModeState {
-  /** Selection for the one unsent task draft on Home; reset after creation. */
-  homeMode: PermissionMode;
   /** Runtime/capability state keyed by existing task session id. */
   statuses: Record<string, PermissionModeStatus>;
   /** Organization/device capability envelope used by a new-task draft. */
   capabilityStatus: PermissionModeStatus | null;
   projectPermissionRead: ProjectPermissionRead | null;
   refreshProjectPermission: () => Promise<void>;
-  setHomeMode: (mode: PermissionMode) => void;
-  resetHomeMode: () => void;
   setStatus: (status: PermissionModeStatus) => void;
   clearSession: (sessionId: string) => void;
 }
 
 export const usePermissionModeStore = create<PermissionModeState>((set, get) => ({
-  homeMode: "ask",
   statuses: {},
   capabilityStatus: null,
   projectPermissionRead: null,
@@ -39,11 +34,9 @@ export const usePermissionModeStore = create<PermissionModeState>((set, get) => 
       set({ projectPermissionRead: { phase: "failed", message: String(error).replace(/^Error:\s*/, "") } });
     }
   },
-  setHomeMode: (homeMode) => set({ homeMode }),
-  resetHomeMode: () => set({ homeMode: "ask" }),
   setStatus: (status) => set((state) => status.sessionId
     ? { statuses: { ...state.statuses, [status.sessionId]: status } }
-    : { capabilityStatus: status }),
+    : { capabilityStatus: status, projectPermissionRead: { phase: "ready" } }),
   clearSession: (sessionId) => set((state) => {
     if (!(sessionId in state.statuses)) return {};
     const statuses = { ...state.statuses };
@@ -58,13 +51,10 @@ export function projectPermissionUnavailableReason(status: PermissionModeStatus)
     || "组织锁定的任务默认权限当前不可用";
 }
 
-export function selectProjectPermissionMode(state: PermissionModeState, requestedMode?: PermissionMode): PermissionMode | undefined {
+export function selectProjectPermissionMode(state: PermissionModeState): PermissionMode | undefined {
   const status = state.capabilityStatus;
   if (state.projectPermissionRead?.phase !== "ready" || !status || projectPermissionUnavailableReason(status)) return undefined;
-  if (status.locked || !requestedMode) return status.permissionMode;
-  if ((requestedMode === "auto" && !status.autoModeAvailable) ||
-      (requestedMode === "always-approve" && !status.alwaysApproveAvailable)) return undefined;
-  return requestedMode;
+  return status.permissionMode;
 }
 
 function asPermissionMode(value: unknown): PermissionMode | null {

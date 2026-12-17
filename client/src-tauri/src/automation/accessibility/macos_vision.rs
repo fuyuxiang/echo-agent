@@ -5,7 +5,7 @@ use objc2::{
     rc::{Allocated, Retained},
     runtime::{AnyObject, Bool},
 };
-use objc2_foundation::{NSArray, NSString};
+use objc2_foundation::{NSArray, NSRect, NSString};
 
 #[link(name = "Vision", kind = "framework")]
 unsafe extern "C" {}
@@ -53,9 +53,16 @@ pub(super) fn recognize(png: &[u8]) -> Result<Vec<Line>, String> {
                 let candidate = candidates.objectAtIndex(0);
                 let text: Retained<NSString> = msg_send![&*candidate, string];
                 let confidence: f32 = msg_send![&*candidate, confidence];
+                let rect: NSRect = msg_send![&*observation, boundingBox];
                 lines.push(Line {
                     text: text.to_string(),
                     confidence,
+                    bounds: Some([
+                        rect.origin.x,
+                        1. - rect.origin.y - rect.size.height,
+                        rect.size.width,
+                        rect.size.height,
+                    ]),
                 });
             }
         }

@@ -20,6 +20,7 @@ vi.mock("@/lib/agent-client", () => ({
   projectAssetsImport: vi.fn(),
   discardAttachmentBlob: vi.fn().mockResolvedValue(undefined),
   permissionModeGet: vi.fn().mockResolvedValue({ permissionMode: "ask", configuredPermissionMode: "ask", locked: false }),
+  desktopPermissionModeSet: vi.fn(async mode => ({ permissionMode: mode, configuredPermissionMode: mode, locked: false })),
 }));
 
 const baseProject: ProjectMeta = {
@@ -280,18 +281,19 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     const detail = <ProjectDetailView project={project} onBack={vi.fn()} onStartConversation={start} models={models} picker={picker} />;
     const page = render(detail);
     fireEvent.click(await screen.findByRole("button", { name: "请求批准" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /^本任务免审批/ }));
-    fireEvent.click(screen.getByRole("button", { name: "确认开启" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
+    fireEvent.click(screen.getByRole("button", { name: "开启完全访问" }));
+    expect(await screen.findByRole("button", { name: "完全访问权限" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /核对发布/ }));
     const run = screen.getByRole("button", { name: "开始执行" });
     await waitFor(() => expect(run).toBeEnabled());
     fireEvent.click(run);
     await waitFor(() => expect(useProjectsStore.getState().projects[0].tasks[0].sessionId).toBe("work-session"));
     expect(start).toHaveBeenCalledWith("p1", expect.stringContaining("核对发布"), "model-b", expect.objectContaining({
-      cwd: "/task", requestedPermissionMode: undefined, expectedPermissionMode: "ask",
+      cwd: "/task", expectedPermissionMode: "always-approve",
     }));
     fireEvent.click(screen.getByRole("button", { name: "返回任务列表" }));
-    expect(await screen.findByRole("button", { name: "本任务免审批" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "完全访问权限" })).toBeInTheDocument();
     expect(useProjectsStore.getState().projects[0].defaultModelId).toBe("model-a");
     expect(useSessionsStore.getState().drafts["project-assets:p1"]).toBe(hasSeparateDraft ? '["a"]' : undefined);
     expect(useSessionsStore.getState().drafts["project-workspace:p1"]).toBe(hasSeparateDraft ? "/task" : undefined);
@@ -300,12 +302,12 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
       page.unmount();
       start.mockResolvedValueOnce("draft-session");
       render(detail);
-      expect(await screen.findByRole("button", { name: "本任务免审批" })).toBeVisible();
+      expect(await screen.findByRole("button", { name: "完全访问权限" })).toBeVisible();
       await send();
       await waitFor(() => expect(start).toHaveBeenLastCalledWith("p1", text, "model-a", expect.objectContaining({
-        requestedPermissionMode: "always-approve", expectedPermissionMode: "always-approve",
+        expectedPermissionMode: "always-approve",
       })));
-      expect(await screen.findByRole("button", { name: "请求批准" })).toBeVisible();
+      expect(await screen.findByRole("button", { name: "完全访问权限" })).toBeVisible();
     }
   });
 

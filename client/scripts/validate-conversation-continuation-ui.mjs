@@ -20,7 +20,7 @@ try {
   };
   await page.goto(`${base}&state=complete`);
   const footer = page.locator('[data-msg-id="continuation-answer-2"]').getByRole("group", { name: "回复操作" });
-  const directActions = ["复制纯文本", "朗读回复", "赞", "踩", "从这条回复继续", "更多回复操作"];
+  const directActions = ["复制纯文本", "朗读回复", "从这条回复继续", "更多回复操作"];
   for (const [width, theme] of [[1280, "light"], [320, "dark"]]) {
     await page.setViewportSize({ width, height: 860 });
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
@@ -43,18 +43,11 @@ try {
   }
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
-  const like = footer.getByRole("button", { name: "赞", exact: true });
-  await like.press("Enter");
-  const feedback = page.getByRole("dialog", { name: "消息反馈" });
-  await feedback.waitFor();
-  await page.keyboard.press("Escape");
-  await feedback.waitFor({ state: "detached" });
-  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "赞");
-  assert.equal(await like.getAttribute("aria-pressed"), "true");
+  assert.equal(await footer.getByRole("button", { name: /^(赞|踩)$/ }).count(), 0);
   const more = footer.getByRole("button", { name: "更多回复操作" });
   await more.press("Enter");
   const replyMenu = page.getByRole("menu", { name: "当前回复操作" });
-  assert.deepEqual(await replyMenu.getByRole("menuitem").allTextContents(), ["复制纯文本", "复制 Markdown", "导出本条回复为办公文件"]);
+  assert.deepEqual(await replyMenu.getByRole("menuitem").allTextContents(), ["复制 Markdown", "导出本条回复为办公文件"]);
   await page.keyboard.press("Escape");
   await replyMenu.waitFor({ state: "detached" });
   await composer.fill("原对话未发送内容");

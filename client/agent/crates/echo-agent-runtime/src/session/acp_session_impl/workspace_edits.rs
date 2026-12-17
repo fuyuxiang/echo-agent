@@ -102,7 +102,7 @@ impl SessionActor {
         if targets.is_empty() {
             return (None, None);
         }
-        let guard = if self.permissions.is_auto_mode() || self.permissions.is_yolo_mode() {
+        let guard = if self.permissions.is_yolo_mode() {
             None
         } else {
             self.guard_workspace_edit(cwd, &targets).await

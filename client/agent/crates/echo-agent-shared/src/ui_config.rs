@@ -30,6 +30,9 @@ pub struct UiConfig {
     /// Legacy name for `permission_mode`. Declared for `serde_ignored`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_mode: Option<String>,
+    /// Desktop interactive preference. CLI and scheduled runs resolve their own modes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_permission_mode: Option<String>,
     /// Which permission option the cursor preselects on the **first**
     /// permission prompt of a session. One of `allow_once`, `allow_always`,
     /// or `reject`. After the first prompt, the cursor sticks to the user's
@@ -270,6 +273,7 @@ impl Default for UiConfig {
             simple_mode: None,
             permission_mode: None,
             approval_mode: None,
+            desktop_permission_mode: None,
             default_selected_permission: None,
             show_timestamps: None,
             show_timeline: None,

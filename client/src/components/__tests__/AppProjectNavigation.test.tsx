@@ -92,9 +92,14 @@ beforeEach(() => {
   vi.mocked(sessionCatalog).mockResolvedValue([]);
   vi.mocked(client.agentNewSession).mockReset().mockResolvedValue("new-session");
   vi.mocked(client.agentPrepareTaskWorkspace).mockReset().mockImplementation(async id => `/workspace/Tasks/${id}`);
-  vi.mocked(invoke).mockImplementation(async command => command === "permission_mode_get"
-    ? { permissionMode: "ask", configuredPermissionMode: "ask", locked: false }
-    : ["notification_take_pending_opens"].includes(String(command)) ? [] : null);
+  let permissionMode = "ask";
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "desktop_permission_mode_set") permissionMode = (args as { mode: string }).mode;
+    if (command === "permission_mode_get" || command === "desktop_permission_mode_set") {
+      return { permissionMode, configuredPermissionMode: permissionMode, locked: false };
+    }
+    return ["notification_take_pending_opens"].includes(String(command)) ? [] : null;
+  });
 });
 async function start() {
   useProjectsStore.setState({projects:[{id:"project-no-cwd",name:"Project",createdAt:"2026-10-26T00:00:00Z",connectors:[],experts:[],skills:[],assets:[],members:[],plans:[],tasks:[],conversations:[]}]});
@@ -275,7 +280,6 @@ it("侧栏加号聚焦并复用项目草稿，只在发送时绑定任务目录"
     useProjectsStore.setState({ projects: [project] });
     useSessionsStore.getState().setDraft("project:project-no-cwd", "未发送的草稿");
     useSessionsStore.getState().setDraft("project-workspace:project-no-cwd", "/task");
-    usePermissionModeStore.getState().setHomeMode("always-approve");
   });
   fireEvent.click(screen.getByRole("button", { name: "新建项目对话" }));
   const input = await screen.findByRole("textbox", { name: "输入问题或任务" });
@@ -283,14 +287,14 @@ it("侧栏加号聚焦并复用项目草稿，只在发送时绑定任务目录"
   expect(input).toHaveValue("未发送的草稿");
   expect(client.agentNewSession).not.toHaveBeenCalled();
   fireEvent.click(await screen.findByRole("button", { name: "请求批准" }));
-  fireEvent.click(screen.getByRole("menuitemradio", { name: /^自动判断/ }));
-  expect(screen.getByRole("button", { name: "自动判断" })).toBeVisible();
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /^帮我批准/ }));
+  expect(await screen.findByRole("button", { name: "帮我批准" })).toBeVisible();
   await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
-  await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledWith("/task", "model-a", "auto", "auto", undefined, "project-no-cwd"));
+  await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledWith("/task", "model-a", undefined, "auto", undefined, "project-no-cwd"));
   await waitFor(() => expect(screen.getByTestId("session-cwd")).toHaveTextContent("/task"));
   expect(useSessionsStore.getState().independent.find(item => item.sessionId === "new-session")?.permissionMode).toBe("auto");
-  expect(usePermissionModeStore.getState().homeMode).toBe("always-approve");
+  expect(usePermissionModeStore.getState().capabilityStatus?.permissionMode).toBe("auto");
   expect(useProjectsStore.getState().projects[0].cwd).toBe("/project");
 });
 
@@ -396,7 +400,7 @@ it("权限变化时刷新预览并保留草稿，用户确认后才按新权限�
   await sendProjectDraft();
   await screen.findByText(/任务默认权限已变化，请确认当前权限后重新发送/);
   const settings = screen.getByRole("group", { name: "任务执行设置" });
-  await waitFor(() => expect(settings).toHaveTextContent("免审批"));
+  await waitFor(() => expect(settings).toHaveTextContent("完全访问权限"));
   expect(screen.getByRole("textbox", { name: "输入问题或任务" })).toHaveValue("执行项目任务");
   expect(client.agentNewSession).toHaveBeenCalledOnce();
   expect(client.agentNewSession).toHaveBeenLastCalledWith(expect.any(String), "model-a", undefined, "ask", undefined, "project-no-cwd");

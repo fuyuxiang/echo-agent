@@ -1120,6 +1120,7 @@ pub fn run() {
             harness::permission_config::permission_save,
             // task-scoped permission mode (sidecar metadata + targeted live notify)
             harness::permission_config::permission_mode_get,
+            harness::permission_config::desktop_permission_mode_set,
             harness::permission_config::permission_mode_set,
             // agent/assistant defaults (~/.echo-agent/config.toml [models].default + [ui].default_selected_permission)
             harness::permission_config::agents_defaults_get,

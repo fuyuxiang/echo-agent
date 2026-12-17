@@ -1,4 +1,5 @@
 pub mod cgroup;
+pub mod desktop_terminal_scope;
 #[cfg(unix)]
 pub mod embedded_search_tools;
 pub mod file_system;

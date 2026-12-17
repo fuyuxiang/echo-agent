@@ -188,10 +188,10 @@ try {
         }
         if (surface === "permission-picker") {
           await page.getByRole("button",{name:/请求批准/}).click();
-          const menu=page.getByRole("menu",{name:"本任务权限",exact:true});
+          const menu=page.getByRole("menu",{name:"权限模式",exact:true});
           await menu.waitFor(); await capture("permission-menu");
-          await menu.getByRole("menuitemradio",{name:/本任务免审批/}).click();
-          await menu.getByRole("alertdialog",{name:"确认本任务免审批",exact:true}).waitFor();
+          await menu.getByRole("menuitemradio",{name:/完全访问/}).click();
+          await page.getByRole("alertdialog",{name:"开启完全访问权限？",exact:true}).waitFor();
           await capture("permission-confirmation");
         }
         if (surface === "content-menus") {

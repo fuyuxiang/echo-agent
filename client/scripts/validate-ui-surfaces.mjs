@@ -116,7 +116,7 @@ page.setDefaultNavigationTimeout(60000);
       }
       if (surface === "permission-picker") {
         await page.getByRole("button", { name: /请求批准/ }).click();
-        const menu = page.getByRole("menu", { name: "本任务权限" });
+        const menu = page.getByRole("menu", { name: "权限模式" });
         const assertPermissionLayout = async (label) => {
           const geometry = await menu.evaluate(element => {
           const box = element.getBoundingClientRect();
@@ -139,10 +139,10 @@ page.setDefaultNavigationTimeout(60000);
         await assertPermissionLayout(`permission large font ${width} ${theme}`);
         await page.screenshot({ path: join(output, `permission-picker-large-font-${width}-${theme}.png`) });
         layouts += 1;
-        await menu.getByRole("menuitemradio", { name: /本任务免审批/ }).click();
-        const confirmation = menu.getByRole("alertdialog", { name: "确认本任务免审批" });
+        await menu.getByRole("menuitemradio", { name: /完全访问/ }).click();
+        const confirmation = page.getByRole("alertdialog", { name: "开启完全访问权限？" });
         await confirmation.waitFor();
-        assert.ok(await menu.evaluate(element => element.scrollWidth <= element.clientWidth + 1), "permission confirmation scrolls horizontally");
+        assert.ok(await confirmation.evaluate(element => element.scrollWidth <= element.clientWidth + 1), "permission confirmation scrolls horizontally");
         await confirmation.getByRole("button", { name: "取消" }).click();
         assert.equal(await confirmation.count(), 0);
         continue;

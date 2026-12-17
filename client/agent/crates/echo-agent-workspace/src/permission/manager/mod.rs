@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -38,7 +39,7 @@ use crate::permission::types::{
 use echo_agent_mcp::servers::parse_mcp_qualified_name;
 use echo_agent_paths::AbsPathBuf;
 use echo_agent_tools::implementations::echo_agent_build::web_fetch::{
-    DomainMatcher, config::DEFAULT_ALLOWED_DOMAINS, domain::normalize_domain,
+    DomainMatcher, config::DEFAULT_ALLOWED_DOMAINS, domain::normalize_domain, public_fetch_candidate,
 };
 use echo_agent_tools::types::resources::resolve_model_path;
 
@@ -56,6 +57,22 @@ use request_classification::{
     AUTO_DENY_GUIDANCE, ClassificationOutcome, ClassificationSource, DenialCounters,
     RequestClassification, permission_mode_artifact_str,
 };
+
+fn desktop_reads_outside_workspace(
+    access: &AccessKind,
+    cwd: &Path,
+    display_cwd: Option<&Path>,
+) -> bool {
+    let requested = match access {
+        AccessKind::Read(Some(path)) | AccessKind::Grep { path: Some(path), .. } => path,
+        _ => return false,
+    };
+    let path = resolve_model_path(cwd, display_cwd, requested);
+    match (cwd.canonicalize(), path.canonicalize()) {
+        (Ok(root), Ok(target)) => !target.starts_with(root),
+        _ => true,
+    }
+}
 
 /// Increments the in-flight permission-request counter on construction and
 /// decrements it on drop, so every `request()` return path stays balanced.
@@ -1914,15 +1931,11 @@ fn spawn_permission_manager_with_pin(
                         }
                         _ => None,
                     };
+                    let desktop = client_type == ClientType::Desktop;
                     let desktop_edit = path_context
                         .as_ref()
                         .and_then(|context| context.edit.as_ref())
-                        .filter(|edit| {
-                            client_type == ClientType::Desktop
-                                && !auto_mode
-                                && !yolo_mode
-                                && !edit.targets.is_empty()
-                        });
+                        .filter(|edit| desktop && !edit.targets.is_empty());
                     let protected_edit = if let Some(edit) = desktop_edit {
                         edit.targets.iter().find_map(|path| {
                             super::shell_access::desktop_edit_target_protection(path)
@@ -2004,6 +2017,31 @@ fn spawn_permission_manager_with_pin(
                     }
                     let policy_forced_prompt = matches!(policy_decision, Some(Decision::Ask));
                     let desktop_manual_edit = desktop_edit.is_some_and(|edit| !edit.guarded);
+                    let desktop_unscoped_file = desktop
+                        && !yolo_mode
+                        && (desktop_manual_edit
+                            || matches!(&access, AccessKind::Edit(_)) && desktop_edit.is_none()
+                            || desktop_reads_outside_workspace(
+                                &access,
+                                request_cwd,
+                                path_context.as_ref().and_then(|ctx| ctx.display_cwd.as_deref()),
+                            ));
+                    let desktop_connected_tool = desktop && matches!(&access, AccessKind::MCPTool { .. });
+                    let desktop_shell_supported = !desktop
+                        || !matches!(&access, AccessKind::Bash(_))
+                        || echo_agent_tools::computer::local::desktop_terminal_scope::available();
+                    let desktop_shell_confirmation = desktop && bash_evaluation.as_ref().is_some_and(|evaluation| {
+                        evaluation.assessment.contains(ClassifierSecurityFinding::DangerousCommand)
+                            || evaluation.assessment.contains(ClassifierSecurityFinding::EnvInjection)
+                            || evaluation.assessment.contains(ClassifierSecurityFinding::SpecialExecSurface)
+                    });
+                    let desktop_web_fetch = match &access {
+                        AccessKind::WebFetch(url) if desktop => url::Url::parse(url).ok(),
+                        _ => None,
+                    };
+                    let desktop_web_denied = desktop_web_fetch.as_ref()
+                        .and_then(|url| web_fetch_deny_pre_decision(url, &state));
+                    let desktop_public_fetch = desktop_web_fetch.as_ref().is_some_and(public_fetch_candidate);
                     // An `Ask` from either bash gate must block the YOLO/auto fast paths.
                     let shell_forced_prompt = preflight.shell_forced_prompt();
                     // Set when auto mode decides to prompt (needs-user fast path or
@@ -2030,6 +2068,12 @@ fn spawn_permission_manager_with_pin(
                         continue;
                     }
 
+                    if let Some(decision) = desktop_web_denied {
+                        let event = emit_event(&decision, false, false, None, Some(reasons::SESSION_DENY));
+                        let _ = respond_to.send(PermissionResolution { decision, event: Some(event) });
+                        continue;
+                    }
+
                     if let Some(op) = office
                         && client_type == ClientType::Desktop
                         && !policy_forced_prompt
@@ -2053,6 +2097,7 @@ fn spawn_permission_manager_with_pin(
 
                     if yolo_mode
                         && !shell_forced_prompt
+                        && !(desktop && (policy_forced_prompt || desktop_connected_tool || desktop_shell_confirmation))
                         && !(office.is_some() && policy_forced_prompt)
                     {
                         tracing::debug!("YOLO mode: auto-approving permission request");
@@ -2081,12 +2126,37 @@ fn spawn_permission_manager_with_pin(
                         continue;
                     }
 
+                    if desktop && auto_mode && desktop_public_fetch && !policy_forced_prompt {
+                        let decision = Decision::Allow;
+                        let event = emit_event(&decision, true, false, None, Some(reasons::AUTO_FAST_PATH));
+                        let _ = respond_to.send(PermissionResolution { decision, event: Some(event) });
+                        continue;
+                    }
+
+                    if desktop
+                        && !yolo_mode
+                        && desktop_shell_supported
+                        && !desktop_shell_confirmation
+                        && !policy_forced_prompt
+                        && !shell_forced_prompt
+                        && !bash_request_floor_requires_prompt(bash_evaluation.as_ref())
+                        && matches!(&access, AccessKind::Bash(cmd)
+                            if super::auto_mode::classify_bash(cmd) == ClassifierVerdict::Allow)
+                    {
+                        let decision = Decision::Allow;
+                        let event = emit_event(&decision, true, false, None, Some(reasons::SANDBOX_AUTO));
+                        let _ = respond_to.send(PermissionResolution { decision, event: Some(event) });
+                        continue;
+                    }
+
                     // Session always-allow grants win before the auto classifier.
                     // Ask floors fall through so managed Ask / shell-file Ask stay binding.
                     if !policy_forced_prompt
                         && !shell_forced_prompt
                         && protected_edit.is_none()
-                        && !desktop_manual_edit
+                        && !desktop_unscoped_file
+                        && desktop_shell_supported
+                        && !desktop_shell_confirmation
                         && let Some((decision, reason)) = session_grant_pre_decision(
                             &access,
                             bash_evaluation.as_ref(),
@@ -2119,6 +2189,10 @@ fn spawn_permission_manager_with_pin(
                     // and boundaries on `narrow_allow_authorizes`. That walk
                     // re-parses the script, so it runs only when findings exist.
                     if auto_mode
+                        && !desktop_unscoped_file
+                        && !desktop_connected_tool
+                        && desktop_shell_supported
+                        && !desktop_shell_confirmation
                         && !policy_forced_prompt
                         && !shell_forced_prompt
                         && protected_edit.is_none()
@@ -2152,6 +2226,11 @@ fn spawn_permission_manager_with_pin(
                     // one) keeps the classifier out via `admits_auto_classifier`.
                     // File rules on a pinned call are evaluated after the generic MCP preflight.
                     if auto_mode
+                        && !desktop_unscoped_file
+                        && !desktop_connected_tool
+                        && desktop_shell_supported
+                        && !desktop_shell_confirmation
+                        && !(desktop && matches!(&access, AccessKind::WebFetch(_)))
                         && preflight.admits_auto_classifier()
                         && !(office.is_some() && policy_forced_prompt)
                     {
@@ -2401,6 +2480,8 @@ fn spawn_permission_manager_with_pin(
                     }
 
                     if matches!(&access, AccessKind::Bash(_))
+                        && desktop_shell_supported
+                        && !desktop_shell_confirmation
                         && sandbox_may_auto_allow_bash(
                             bash_evaluation.as_ref(),
                             echo_agent_sandbox::should_auto_allow_bash(),
@@ -2437,7 +2518,9 @@ fn spawn_permission_manager_with_pin(
                         }
                         Some(Decision::Allow)
                             if protected_edit.is_some()
-                                || desktop_manual_edit
+                                || desktop_unscoped_file
+                                || !desktop_shell_supported
+                                || desktop_shell_confirmation
                                 || auto_forced_prompt
                                 || (bash_request_floor_requires_prompt(
                                     bash_evaluation.as_ref(),
@@ -2490,10 +2573,13 @@ fn spawn_permission_manager_with_pin(
                     let mut pre_decision: Option<(Decision, &'static str)> = match &access {
                         // An `Ask` rule on Read/Grep must reach the prompt, not the
                         // unconditional auto-allow below (deny is already enforced earlier).
-                        AccessKind::Read(_) | AccessKind::Grep { .. } if policy_forced_prompt => {
+                        AccessKind::Read(_) | AccessKind::Grep { .. }
+                            if policy_forced_prompt || desktop_unscoped_file =>
+                        {
                             None
                         }
                         AccessKind::Read(_) => Some((Decision::Allow, reasons::SAFE_COMMAND)),
+                        AccessKind::WebSearch(_) if desktop && (!auto_mode || policy_forced_prompt) => None,
                         AccessKind::WebSearch(_) => Some((Decision::Allow, reasons::SAFE_COMMAND)),
                         AccessKind::Grep { .. } => Some((Decision::Allow, reasons::SAFE_COMMAND)),
                         // CWE-862: MCP tools must prompt the user instead of
@@ -2546,7 +2632,10 @@ fn spawn_permission_manager_with_pin(
                             }
                         }
                         AccessKind::Bash(cmd) => {
-                            if bash_request_floor_requires_prompt(bash_evaluation.as_ref()) {
+                            if !desktop_shell_supported
+                                || desktop_shell_confirmation
+                                || bash_request_floor_requires_prompt(bash_evaluation.as_ref())
+                            {
                                 None
                             } else if policy_forced_prompt {
                                 // Ask floor: only explicit grants with remember on.
@@ -2589,7 +2678,9 @@ fn spawn_permission_manager_with_pin(
                                         web_fetch_deny_pre_decision(&parsed_url, &state)
                                     {
                                         Some((reject, reasons::SESSION_DENY))
-                                    } else if static_domain_matcher.check(&parsed_url).is_none() {
+                                    } else if (!desktop || !web_fetch_allowlist_is_default)
+                                        && static_domain_matcher.check(&parsed_url).is_none()
+                                    {
                                         tracing::debug!(
                                             url = %url,
                                             source = "static_allowlist",
@@ -3130,6 +3221,27 @@ fn spawn_permission_manager_with_pin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_read_scope_distinguishes_workspace_and_external_paths() {
+        let workspace = tempfile::tempdir().unwrap();
+        let external = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(workspace.path().join("notes.txt"), "notes").unwrap();
+        assert!(!desktop_reads_outside_workspace(
+            &AccessKind::Read(Some("notes.txt".into())), workspace.path(), None,
+        ));
+        assert!(desktop_reads_outside_workspace(
+            &AccessKind::Read(Some(external.path().to_string_lossy().into_owned())),
+            workspace.path(), None,
+        ));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(external.path(), workspace.path().join("link")).unwrap();
+            assert!(desktop_reads_outside_workspace(
+                &AccessKind::Read(Some("link".into())), workspace.path(), None,
+            ));
+        }
+    }
     use crate::permission::bash_command_splitting::primary_command_from_script;
     use crate::permission::state::persist_state;
 

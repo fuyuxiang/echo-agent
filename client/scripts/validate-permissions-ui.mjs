@@ -12,8 +12,8 @@ const evidence = [];
 const iconEvidence = [];
 const modes = [
   { id: "ask", label: "请求批准", icon: "lucide-hand" },
-  { id: "auto", label: "自动判断", icon: "lucide-shield-check" },
-  { id: "always-approve", label: "本任务免审批", icon: "lucide-shield-alert" },
+  { id: "auto", label: "帮我批准", icon: "lucide-shield-check" },
+  { id: "always-approve", label: "完全访问权限", icon: "lucide-shield-alert" },
 ];
 
 async function inspectModeIcon(page, mode) {
@@ -45,17 +45,17 @@ async function checkModeIcons(page, suffix) {
     await trigger.click();
     await page.getByRole("menuitemradio", { name: new RegExp(`^${mode.label}`) }).click();
     if (mode.id === "always-approve") {
-      const confirmation = page.getByRole("alertdialog", { name: "确认本任务免审批" });
+      const confirmation = page.getByRole("alertdialog", { name: "开启完全访问权限？" });
       await confirmation.waitFor();
       assert.equal(await trigger.getAttribute("data-mode-id"), previous, "opening confirmation must not display elevated permissions");
-      await inspectModeIcon(page, modes.find(item => item.id === previous));
       await confirmation.getByRole("button", { name: "取消", exact: true }).click();
       assert.equal(await trigger.getAttribute("data-mode-id"), previous);
-      await page.getByRole("menuitemradio", { name: /^本任务免审批/ }).click();
-      await confirmation.getByRole("button", { name: "确认开启", exact: true }).click();
+      await trigger.click();
+      await page.getByRole("menuitemradio", { name: /^完全访问/ }).click();
+      await confirmation.getByRole("button", { name: "开启完全访问", exact: true }).click();
     }
     await page.waitForFunction(id => document.querySelector(".permission-picker__trigger")?.getAttribute("data-mode-id") === id, mode.id);
-    await page.getByRole("menu", { name: "本任务权限" }).waitFor({ state: "hidden" });
+    await page.getByRole("menu", { name: "权限模式" }).waitFor({ state: "hidden" });
     await trigger.click();
     samples.push({ mode: mode.id, ...await inspectModeIcon(page, mode) });
     if (mode.id === "always-approve") await page.screenshot({ path: join(output, `mode-icons-${suffix}.png`) });
@@ -100,10 +100,10 @@ try {
 
     const pickerTrigger = page.getByRole("button", { name: "请求批准", exact: true });
     await pickerTrigger.click();
-    const picker = page.getByRole("menu", { name: "本任务权限" });
+    const picker = page.getByRole("menu", { name: "权限模式" });
     assert.equal(await picker.getByRole("menuitemradio").count(), 3);
     await inspectModeIcon(page, modes[0]);
-    assert.equal(await picker.getByText("仅限当前任务", { exact: true }).count(), 1);
+    assert.equal(await picker.getByText("仅限当前任务", { exact: true }).count(), 0);
     const pickerBox = await picker.boundingBox();
     assert.ok(pickerBox.x >= 0 && pickerBox.x + pickerBox.width <= width && pickerBox.y >= 0 && pickerBox.y + pickerBox.height <= 800);
     assert.ok(pickerBox.height <= 280, "mode menu should use short descriptions");
@@ -118,19 +118,16 @@ try {
     const menu = page.getByRole("menu", { name: "更多授权选项" });
     const menuBox = await menu.boundingBox();
     assert.ok(menuBox.x >= 0 && menuBox.x + menuBox.width <= width && menuBox.y >= 0 && menuBox.y + menuBox.height <= 800);
-    const taskAlways = menu.getByRole("menuitem", { name: /^本任务免审批/ });
     const scopedChoice = menu.getByRole("menuitem", { name: optionCase === "short" ? /^始终拒绝此类操作/ : /^始终允许此类操作/ });
     assert.ok(menuBox.width <= (optionCase === "short" ? font === 16 ? 210 : 260 : 360), "short choices should fit their content; scopes have a readable cap");
     assert.equal(await menu.locator("[title], [data-tip], [data-global-tooltip-native]").count(), 0, "raw backend labels must not create a second tooltip");
     assert.ok(!(await menu.textContent()).match(/always[ -]approve|Always allow|Yes, and/i), "permission actions must use Chinese copy");
     // Exercise real hover/focus with GlobalTooltip mounted: raw native titles
     // previously produced an untranslated bubble on top of these choices.
-    for (const item of [taskAlways, scopedChoice]) {
-      await item.focus();
-      await item.hover();
-      await page.waitForTimeout(450);
-      assert.equal(await page.getByRole("tooltip").count(), 0, "focus and hover must not cover approval choices");
-    }
+    await scopedChoice.focus();
+    await scopedChoice.hover();
+    await page.waitForTimeout(450);
+    assert.equal(await page.getByRole("tooltip").count(), 0, "focus and hover must not cover approval choices");
     const rows = await menu.getByRole("menuitem").evaluateAll(items => items.map(item => {
       const rect = item.getBoundingClientRect();
       return { top: rect.top, bottom: rect.bottom, scrollWidth: item.scrollWidth, clientWidth: item.clientWidth };
@@ -139,12 +136,7 @@ try {
     assert.ok(rows.every((row, index) => !index || row.top >= rows[index - 1].bottom), "option rows must not overlap");
     await page.screenshot({ path: join(output, `options-${suffix}.png`) });
     await menu.screenshot({ path: join(output, `menu-${optionCase}-${suffix}.png`) });
-    await taskAlways.click();
-    const confirmation = page.getByRole("alertdialog", { name: "确认本任务免审批" });
-    await confirmation.waitFor();
-    assert.equal(await page.evaluate(() => window.recoveryReview.modeChanges), 0, "opening a choice must not elevate permissions");
-    await confirmation.getByRole("button", { name: "取消", exact: true }).click();
-    await page.getByRole("button", { name: "更多授权选项", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "允许一次", exact: true }).click();
     await card.waitFor({ state: "hidden" });
     await page.waitForFunction(() => !document.querySelector(".session-header__status--approval"));

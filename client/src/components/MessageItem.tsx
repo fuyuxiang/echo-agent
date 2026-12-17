@@ -13,8 +13,6 @@ import {
   FileCode2,
   RefreshCw,
   Square,
-  ThumbsDown,
-  ThumbsUp,
   Volume2,
   GitFork,
   Info,
@@ -26,10 +24,8 @@ import { ExecutionProcess } from "./ExecutionProcess";
 import { DeliveryCards } from "./DeliveryCards";
 import { ActionMenu } from "./ActionMenu";
 import { Button } from "./Button";
-import { FeedbackDialog } from "./FeedbackDialog";
 import { AttachmentList } from "./AttachmentList";
 import { useTheme } from "./ThemeProvider";
-import { useFeedbackStore, type FeedbackRating } from "@/stores/feedback-store";
 import type { ChatMessage, ToolCallView } from "@/stores/session-store";
 import { openLocalPath } from "@/lib/agent-client";
 import {
@@ -313,13 +309,6 @@ export const MessageItem = memo(function MessageItem({
   const [speaking, setSpeaking] = useState(false);
   const [copiedKind, setCopiedKind] = useState<"plain" | "markdown" | null>(null);
   const [actionView, setActionView] = useState("main");
-  const [feedbackDialog, setFeedbackDialog] = useState<FeedbackRating | null>(null);
-  const feedback = useFeedbackStore(s => sessionId ? s.entries[`${sessionId}:${message.id}`]?.rating ?? null : null);
-  const rateReply = (rating: FeedbackRating) => {
-    if (!sessionId) return;
-    useFeedbackStore.getState().setRating(sessionId, message.id, rating);
-    if (feedback !== rating) setFeedbackDialog(rating);
-  };
   const [exportedArtifact, setExportedArtifact] = useState<SessionArtifact | null>(null);
   const [exporting, setExporting] = useState<OfficeFormat | null>(null);
   const [processReveal, setProcessReveal] = useState(0);
@@ -652,16 +641,6 @@ export const MessageItem = memo(function MessageItem({
               aria-label={speechLabel} data-tip={speechLabel} data-active={speaking || undefined}>
               {speaking ? <Square size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
             </button>}
-            {hasAnswerText && sessionId && <>
-              <button type="button" className="msg__action-btn" aria-label="赞" aria-pressed={feedback === "up"}
-                data-tip={feedback === "up" ? "取消赞" : "赞"} onClick={() => rateReply("up")}>
-                <ThumbsUp size={14} aria-hidden="true" />
-              </button>
-              <button type="button" className="msg__action-btn" aria-label="踩" aria-pressed={feedback === "down"}
-                data-tip={feedback === "down" ? "取消踩" : "踩"} onClick={() => rateReply("down")}>
-                <ThumbsDown size={14} aria-hidden="true" />
-              </button>
-            </>}
             {hasAnswerText && onContinueInNewConversation && <button type="button" className="msg__action-btn"
               aria-label="从这条回复继续" data-tip={continuationDisabledReason ?? "从这条回复在新对话中继续"}
               disabled={continuationDisabled} title={continuationDisabledReason} onClick={onContinueInNewConversation}>
@@ -691,9 +670,12 @@ export const MessageItem = memo(function MessageItem({
                   </button>)}
                 </> : <>
                   <div className="action-menu__heading">当前回复</div>
-                  {hasAnswerText && <><button type="button" role="menuitem" className="topbar-actions__item" data-chat-copy="true" onClick={() => { close(true); void copyText(plainText, "plain"); }}><Copy size={14} />复制纯文本</button>
-                  <button type="button" role="menuitem" className="topbar-actions__item" data-chat-copy="true" onClick={() => { close(true); void copyText(markdownText, "markdown"); }}><FileCode2 size={14} />复制 Markdown</button>
-                  <button type="button" role="menuitem" className="topbar-actions__item" disabled={Boolean(exporting)} onClick={() => setActionView("export")}><Download size={14} />导出本条回复为办公文件</button></>}
+                  {hasAnswerText && <>
+                    <button type="button" role="menuitem" className="topbar-actions__item" data-chat-copy="true"
+                      onClick={() => { close(true); void copyText(markdownText, "markdown"); }}><FileCode2 size={14} />复制 Markdown</button>
+                    <button type="button" role="menuitem" className="topbar-actions__item" disabled={Boolean(exporting)}
+                      onClick={() => setActionView("export")}><Download size={14} />导出本条回复为办公文件</button>
+                  </>}
                   {onLearnWorkflow && <button type="button" role="menuitem" className="topbar-actions__item"
                     onClick={() => { close(true); onLearnWorkflow(); }}><Sparkles size={14} />从这次任务提炼</button>}
                 </>}
@@ -705,9 +687,6 @@ export const MessageItem = memo(function MessageItem({
         </div>}
         {exportedArtifact && onOpenArtifact && <button type="button" className="msg__exported-artifact" title={exportedArtifact.path}
           onClick={() => onOpenArtifact(exportedArtifact)}><FileText size={15} /><span>{attachmentBasename(exportedArtifact.path)}</span><span>查看成果 →</span></button>}
-        {!compactActions && sessionId && <FeedbackDialog open={feedbackDialog !== null} sessionId={sessionId} messageId={message.id}
-          rating={feedbackDialog ?? feedback ?? "up"} onClose={() => setFeedbackDialog(null)} />}
-
       </div>
     </div>
   );

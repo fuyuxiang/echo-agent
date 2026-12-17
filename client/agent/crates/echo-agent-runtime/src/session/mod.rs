@@ -20,6 +20,57 @@ pub use self::persistence::{
 };
 pub use self::result::{Empty, ExtMethodResult};
 pub use self::share::{ShareSessionRequest, ShareSessionResponse};
+
+type DesktopPermissionPreference = fn(&str) -> Option<(bool, bool)>;
+static DESKTOP_PERMISSION_PREFERENCE: std::sync::OnceLock<DesktopPermissionPreference> =
+    std::sync::OnceLock::new();
+
+/// The embedding host supplies its interactive preference and excludes scheduled runs.
+pub fn install_desktop_permission_preference(preference: DesktopPermissionPreference) {
+    let _ = DESKTOP_PERMISSION_PREFERENCE.set(preference);
+}
+
+fn desktop_permission_preference(session_id: &str) -> Option<(bool, bool)> {
+    (DESKTOP_PERMISSION_PREFERENCE.get()?)(session_id)
+}
+
+impl SessionActor {
+    fn is_desktop_permission_client(&self) -> bool {
+        echo_agent_workspace::permission::ClientType::from_client_identifier(
+            self.client_identifier.as_deref(),
+        ) == echo_agent_workspace::permission::ClientType::Desktop
+    }
+
+    fn desktop_permission_owner(&self) -> &str {
+        self.startup_hints.parent_session_id.as_deref()
+            .unwrap_or(self.session_info.id.0.as_ref())
+    }
+
+    /// A turn boundary may raise access. The dispatch path can only tighten it.
+    async fn refresh_desktop_permission(&self, at_turn_boundary: bool) -> bool {
+        if !self.is_desktop_permission_client()
+            || (at_turn_boundary && self.startup_hints.is_subagent)
+        {
+            return true;
+        }
+        let Some(desired) = desktop_permission_preference(self.desktop_permission_owner())
+        else {
+            return true;
+        };
+        let current = (self.permissions.is_yolo_mode(), self.permissions.is_auto_mode());
+        if current == desired || !at_turn_boundary && desired > current {
+            return true;
+        }
+        let Some(actual) = self.permissions.apply_mode(desired.0, desired.1, true).await else {
+            return false;
+        };
+        if !actual.1 {
+            self.permissions.set_llm_side_query_wired(false);
+        }
+        // A managed/runtime clamp may safely apply a lower mode.
+        actual <= desired
+    }
+}
 pub use echo_agent_chat_proxy_types::feedback_types::{
     ClientType, FeedbackImage, FeedbackTerminalInfo, MAX_FEEDBACK_IMAGE_BYTES,
     MAX_FEEDBACK_IMAGE_TOTAL_BYTES, MAX_FEEDBACK_IMAGES, RatingType, feedback_image_extension,

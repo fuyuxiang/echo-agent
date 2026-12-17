@@ -1078,7 +1078,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
       transcripts: { s1: { planRevisionDirty: false, goal: { id: "g1", promptId: "gp", status: "active", objective: "整理资料" } } } });
     renderChat();
     expect(screen.getByRole("button", { name: "暂停目标" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "暂停当前任务" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "停止任务" })).toBeEnabled();
     expect(baseProps.onCancel).not.toHaveBeenCalled();
   });
 
@@ -2088,6 +2088,7 @@ describe("所有工具模式统一使用会话交互", () => {
   it.each(["default","browser_use","computer_use"] as const)("%s 运行时只显示普通停止按钮，没有专属状态栏", mode => {
     setStore({agentMode:mode});const {container}=renderChat();
     expect(screen.getByRole("button",{name:"停止任务"})).toBeEnabled();
+    expect(screen.queryByRole("button",{name:"暂停当前任务"})).toBeNull();
     expect(container.querySelector(".task-execution-status")).toBeNull();
     expect(container.querySelector(".chatview__footer .session-turn-feedback")).toBeNull();
     expect(screen.queryByText(/正在处理任务，可随时说|可继续补充任务要求|浏览器数据与访问范围/)).toBeNull();

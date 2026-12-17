@@ -184,7 +184,7 @@ export async function agentNewSession(
   const invocation = invoke<string>("agent_new_session", {
     cwd,
     modelId: modelId ?? null,
-    permissionMode: permissionMode ?? (expectedPermissionMode === undefined ? "ask" : null),
+    permissionMode: permissionMode ?? null,
     ...(expectedPermissionMode === undefined ? {} : { expectedPermissionMode }),
     ...(expert ? { expert } : {}),
     ...(projectId ? { projectId } : {}),
@@ -1438,6 +1438,13 @@ export interface PermissionModeSetResult extends PermissionModeStatus {
 /** Read one task's mode, or safe new-task capabilities when no id is supplied. */
 export async function permissionModeGet(sessionId?: string): Promise<PermissionModeStatus> {
   return invoke<PermissionModeStatus>("permission_mode_get", { sessionId: sessionId ?? null });
+}
+
+export function desktopPermissionModeSet(
+  mode: PermissionMode,
+  confirmedFullAccess = false,
+): Promise<PermissionModeStatus> {
+  return invoke("desktop_permission_mode_set", { mode, confirmedFullAccess });
 }
 
 /** Set one existing task's mode and live-notify only that Runtime session. */

@@ -29,6 +29,7 @@ struct Fake {
     background_input: RefCell<bool>,
     missing_focus: RefCell<bool>,
     foreground: RefCell<Option<u32>>,
+    capture_text: RefCell<Option<String>>,
 }
 impl Native for Fake {
     type Element = u32;
@@ -37,6 +38,26 @@ impl Native for Fake {
     }
     fn foreground_window(&self) -> Result<u32, String> {
         Ok(self.foreground.borrow().unwrap_or(2))
+    }
+    fn capture_window(&self, e: &u32) -> Result<Value, String> {
+        let text = self.capture_text.borrow();
+        if text.is_none() {
+            return Err("unsupported_action: window capture not available".into());
+        }
+        use base64::Engine;
+        assert_eq!(*e, 2, "capture must use the retained target, not the foreground window");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(100, 100)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        Ok(json!({"data":base64::engine::general_purpose::STANDARD.encode(png.into_inner())}))
+    }
+    fn recognize_text(&self, _: &[u8]) -> Result<Vec<visual_text::Line>, String> {
+        Ok(self.capture_text.borrow().iter().map(|text| visual_text::Line {
+            text: text.clone(),
+            confidence: 0.9,
+            bounds: Some([0.05, 0.45, 0.25, 0.04]),
+        }).collect())
     }
     fn keyboard_focus(&self, _: &u32) -> Result<Option<u32>, String> {
         Ok((!*self.missing_focus.borrow()).then_some(3))
@@ -298,6 +319,23 @@ fn custom_drawn_windows_can_be_observed_and_hit_tested_without_keyboard_focus() 
         .run("_guard_window", &json!({"ref":window["windowRef"]}), &token)
         .unwrap_err()
         .starts_with("foreground_required"));
+}
+
+#[test]
+fn desktop_ocr_finds_rows_and_verifies_the_observed_background_window() {
+    let mut c = context();
+    let w = window(&mut c);
+    *c.backend.capture_text.borrow_mut() = Some("测试联系人".into());
+    *c.backend.foreground.borrow_mut() = Some(4);
+    let capture = call(&mut c, "computer_capture_window", json!({"ref":w})).unwrap();
+    assert_eq!(capture["visualText"]["lines"][0]["text"], "测试联系人");
+    assert_eq!(capture["visualText"]["lines"][0]["region"]["y"], 0.45);
+    let proof = call(&mut c, "_verify_visual", json!({"ref":w,"checks":[
+        {"text":"测试联系人","region":{"x":0.05,"y":0.45,"width":0.25,"height":0.04}}
+    ]})).unwrap();
+    assert_eq!(proof["verified"], true);
+    assert_eq!(proof["window"]["windowRef"], w);
+    assert!(c.backend.calls.borrow().is_empty(), "read-only observation must not activate or send");
 }
 
 #[test]

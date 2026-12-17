@@ -422,7 +422,6 @@ if (query.get("surface") === "workbench") {
         query.get("permissionOptions") === "short"
           ? { optionId: "reject-always", kind: "deny_always", title: "Always reject" }
           : { optionId: "allow-path", kind: "allow_always", title: `Always allow: /review/EchoAgent/${query.get("permissionOptions") === "long" ? "需要逐段检查的目录/".repeat(12) : ""}交付记录.md` },
-        { optionId: "enable-always-approve", kind: "allow", title: "Yes, and don't ask again for anything (always-approve mode)" },
       ],
     });
   }
@@ -473,6 +472,7 @@ const planReviewOutcomes: unknown[] = [];
 const openedWorkspacePaths: string[] = [];
 let trustResolved = false;
 let modelImportAttempts = 0;
+let desktopPermissionMode = "ask";
 Object.assign(window, {
   planReviewOutcomes,
   openedWorkspacePaths,
@@ -486,7 +486,7 @@ Object.assign(window, {
       if (securitySettingsReview?.commands.has(command)) return securitySettingsReview.invoke(command, args);
       if (query.get("surface") === "workbench") workbenchCalls.push({command, args});
       if (command === "agent_resolve_permission") recoveryReview.permissionResolutions++;
-      if (command === "permission_mode_set") recoveryReview.modeChanges++;
+      if (command === "permission_mode_set" || command === "desktop_permission_mode_set") recoveryReview.modeChanges++;
       if (extensionState === "error" && ["agents_list", "skills_list", "plugins_list", "mcp_list"].includes(command)) {
         extensionAttempts[command] = (extensionAttempts[command] ?? 0) + 1;
         if (extensionAttempts[command] === 1) throw new Error("隔离验收：列表暂不可用");
@@ -787,7 +787,11 @@ Object.assign(window, {
         case "permission_mode_set": return { sessionId: args.sessionId, permissionMode: args.mode, configuredPermissionMode: args.mode,
           autoModeAvailable: true, alwaysApproveAvailable: true, locked: false, runtimeSyncState: "synced", runtimeAppliedMode: args.mode,
           agentRunning: true, runtimeSynced: true, remainingPending: 1 };
-        case "permission_mode_get": return { sessionId: args.sessionId, permissionMode: "ask", configuredPermissionMode: "ask", autoModeAvailable: true, alwaysApproveAvailable: true, locked: false, runtimeSyncState: args.sessionId ? "synced" : "offline", runtimeAppliedMode: args.sessionId ? "ask" : undefined };
+        case "desktop_permission_mode_set":
+          if (args.mode === "always-approve" && !args.confirmedFullAccess) throw new Error("请确认开启完全访问权限");
+          desktopPermissionMode = args.mode;
+          return { permissionMode: desktopPermissionMode, configuredPermissionMode: desktopPermissionMode, autoModeAvailable: true, alwaysApproveAvailable: true, locked: false, runtimeSyncState: "offline" };
+        case "permission_mode_get": return { sessionId: args.sessionId, permissionMode: desktopPermissionMode, configuredPermissionMode: desktopPermissionMode, autoModeAvailable: true, alwaysApproveAvailable: true, locked: false, runtimeSyncState: args.sessionId ? "synced" : "offline", runtimeAppliedMode: args.sessionId ? desktopPermissionMode : undefined };
         case "memory_config_save": memory = { ...memory, ...args.memory }; return memory;
         case "permission_list": return rules;
         case "permission_save": rules = args.rules; return;

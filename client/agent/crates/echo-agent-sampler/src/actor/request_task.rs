@@ -130,6 +130,7 @@ pub(crate) async fn run_request_task(
     }
 
     let mut request = request;
+    request.keep_latest_desktop_frame();
     let mut retry_count: u32 = 0;
     // Doom-loop recovery keeps its own resample budget, independent of the
     // transport/empty budget above.

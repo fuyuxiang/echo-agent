@@ -665,6 +665,9 @@ pub(crate) struct PreparedToolCall {
     workspace_edit: Option<Arc<echo_agent_tools::computer::local::workspace_edit::WorkspaceEdit>>,
     output_targets: Vec<std::path::PathBuf>,
     desktop_action: Option<desktop_delivery::Refusal>,
+    desktop_terminal_root: Option<std::path::PathBuf>,
+    desktop_approval_mode: Option<(String, (bool, bool))>,
+    desktop_read_root: Option<std::path::PathBuf>,
 }
 impl PreparedToolCall {
     /// The tool name hooks see: the resolved dispatch target, else the wire name.

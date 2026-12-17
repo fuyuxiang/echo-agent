@@ -1490,6 +1490,14 @@ fn active_run_prompts() -> &'static Mutex<HashMap<(String, String), String>> {
     ACTIVE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub(crate) fn has_active_run_for_session(session_id: &str) -> bool {
+    active_run_prompts()
+        .lock()
+        .unwrap()
+        .keys()
+        .any(|(session, _)| session == session_id)
+}
+
 pub(crate) fn active_run_for_prompt(session_id: &str, prompt_id: &str) -> Option<String> {
     active_run_prompts()
         .lock()

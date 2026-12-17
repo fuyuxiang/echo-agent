@@ -14,6 +14,23 @@ pub(super) async fn dispatch_tool(
     prepared: &PreparedToolCall,
     session_id: &str,
 ) -> Result<ToolRunResult, echo_agent_tool_runtime::ToolError> {
+    if let Some((owner, approved_mode)) = &prepared.desktop_approval_mode
+        && crate::session::desktop_permission_preference(owner)
+            .is_some_and(|current| current < *approved_mode)
+    {
+        return Err(echo_agent_tool_runtime::ToolError::invalid_arguments(
+            "桌面权限已收紧，请按当前权限重新发起该操作",
+        ));
+    }
+    if let Some(root) = &prepared.desktop_read_root
+        && let Some(super::desktop_delivery::Refusal::Read(path)) = &prepared.desktop_action
+        && !matches!((root.canonicalize(), path.canonicalize()),
+            (Ok(root), Ok(path)) if path.starts_with(&root))
+    {
+        return Err(echo_agent_tool_runtime::ToolError::invalid_arguments(
+            "读取目标已离开当前工作区，请重新核对并批准目标",
+        ));
+    }
     tracing::debug!(
         tool = %prepared.tool_name,
         call_id = %prepared.tool_call_id.0,
@@ -53,6 +70,16 @@ pub(super) async fn dispatch_tool(
         &prepared.tool_call_id.0,
         Some(session_id),
     );
+    if let Some(root) = &prepared.desktop_terminal_root {
+        if workspace_ops.is_proxy() {
+            return Err(echo_agent_tool_runtime::ToolError::invalid_arguments(
+                "远程终端无法应用本机工作区沙箱，请先批准该命令",
+            ));
+        }
+        return echo_agent_tools::computer::local::desktop_terminal_scope::with_workspace(
+            root.clone(), dispatch,
+        ).await;
+    }
     if let Some(snapshot) = &prepared.approved_plan {
         if !matches!(
             workspace_ops,

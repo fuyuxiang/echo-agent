@@ -963,6 +963,13 @@ impl<B: Native> Context<B> {
             &mut self.pages,
         )
     }
+    fn add_capture_text(&self, capture: &mut Value) {
+        match visual_text::observe(capture, |png| self.backend.recognize_text(png)) {
+            Ok(text) => capture["visualText"] = text,
+            Err(error) => capture["visualTextError"] = json!(error),
+        }
+    }
+
     fn run_inner(
         &mut self,
         method: &str,
@@ -977,28 +984,45 @@ impl<B: Native> Context<B> {
         match method {
             "_verify_visual" => {
                 visual_text::validate(args)?;
-                let before = self.run_inner("_guard_window", args, token)?;
-                let target =
-                    self.resolve(before["windowRef"].as_str().ok_or("window_required")?)?;
+                let reference = string(args, "ref")?;
+                let target = self.resolve(reference)?;
+                if target.kind != "window" {
+                    return Err("invalid_argument: observed window ref required".into());
+                }
+                self.backend.validate(&target.element, None)?;
+                let observed = self.backend.inspect(&target.element)?;
+                let document = self.backend.document_url(&target.element)?;
                 let image = self.backend.capture_window(&target.element)?;
                 let mut result = visual_text::verify(&image, args, token, |png| {
                     self.backend.recognize_text(png)
                 })?;
-                let after = self.run_inner("_guard_window", args, token)?;
-                if !super::visual_target::same_window(&before, &after) {
+                self.backend.validate(&target.element, None)?;
+                let after = self.backend.inspect(&target.element)?;
+                if observed.bounds != after.bounds
+                    || observed.name != after.name
+                    || document != self.backend.document_url(&target.element)?
+                {
                     return Err(
                         "target_changed: requested window changed during visual verification"
                             .into(),
                     );
                 }
-                result["window"] = after;
+                result["window"] = json!({
+                    "windowRef":reference,"application":after.application,"windowName":after.name,
+                    "windowBounds":after.bounds,"documentUrl":document,
+                    "applicationIdentifier":self.backend.application_identifier(&target.element),
+                    "processIds":self.backend.process_ids(&target.element),
+                });
                 Ok(result)
             }
             "_capture_foreground_frame" => {
                 let before = self.run_inner("_guard_window", args, token)?;
                 let target =
                     self.resolve(before["windowRef"].as_str().ok_or("window_required")?)?;
-                let image = self.backend.capture_window(&target.element)?;
+                let mut image = self.backend.capture_window(&target.element)?;
+                if args["includeText"] == true {
+                    self.add_capture_text(&mut image);
+                }
                 let after = self.run_inner("_guard_window", args, token)?;
                 if !super::visual_target::same_window(&before, &after) {
                     return Err("target_changed: requested window changed during capture".into());
@@ -1424,7 +1448,9 @@ impl<B: Native> Context<B> {
                     return Err("invalid_argument: observed window ref required".into());
                 }
                 self.backend.validate(&target.element, None)?;
-                self.backend.capture_window(&target.element)
+                let mut image = self.backend.capture_window(&target.element)?;
+                self.add_capture_text(&mut image);
+                Ok(image)
             }
             "computer_activate_window"
             | "computer_invoke"

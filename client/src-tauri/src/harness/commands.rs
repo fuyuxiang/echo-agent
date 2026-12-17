@@ -1247,7 +1247,7 @@ pub(crate) async fn agent_new_session_with_reservation(
     state: State<'_, HarnessState>,
     cwd: String,
     model_id: Option<String>,
-    permission_mode: Option<String>,
+    _permission_mode: Option<String>,
     expected_permission_mode: Option<String>,
     expert: Option<crate::agents_store::ExpertSelection>,
     project_id: Option<String>,
@@ -1285,9 +1285,7 @@ pub(crate) async fn agent_new_session_with_reservation(
     });
     let permission_mode =
         crate::harness::permission_config::require_new_session_permission_preview(
-            crate::harness::permission_config::resolve_new_session_permission_mode(
-                permission_mode.as_deref(),
-            ),
+            crate::harness::permission_config::resolve_new_session_permission_mode(None),
             expected_permission_mode.as_deref(),
         )?;
     let status = ready_model_status(&app, &state, model_id.as_deref()).await?;
@@ -1315,9 +1313,7 @@ pub(crate) async fn agent_new_session_with_reservation(
             .lock()
             .await;
     crate::harness::permission_config::require_new_session_permission_preview(
-        crate::harness::permission_config::resolve_new_session_permission_mode(Some(
-            &key.permission_mode,
-        )),
+        crate::harness::permission_config::resolve_new_session_permission_mode(None),
         Some(&key.permission_mode),
     )?;
     let tx = state

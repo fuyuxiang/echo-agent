@@ -16,6 +16,22 @@ mod http;
 pub(crate) mod overflow;
 mod ssrf;
 
+/// Syntax eligible for automatic public fetching. The HTTP client still
+/// enforces its address and redirect policy when it performs the request.
+pub fn public_fetch_candidate(url: &url::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && match url.host() {
+            Some(url::Host::Domain(host)) => host.trim_end_matches('.').contains('.')
+                && !host.to_ascii_lowercase().trim_end_matches('.').ends_with(".localhost")
+                && !host.to_ascii_lowercase().trim_end_matches('.').ends_with(".local"),
+            Some(url::Host::Ipv4(ip)) => !ssrf::is_non_public_ip(ip.into()),
+            Some(url::Host::Ipv6(ip)) => !ssrf::is_non_public_ip(ip.into()),
+            None => false,
+        }
+}
+
 pub use client::WebFetchClient;
 pub use config::WebFetchParams;
 pub use domain::{DomainMatcher, domain_from_url};
@@ -197,6 +213,20 @@ impl echo_agent_tool_runtime::Tool for WebFetchTool {
 mod tests {
     use super::*;
     use crate::types::tool_metadata::test_ctx_with_call_id;
+
+    #[test]
+    fn automatic_web_fetch_excludes_local_hosts_and_credentials() {
+        for (url, allowed) in [
+            ("https://example.com/docs", true),
+            ("http://localhost:8080", false),
+            ("https://internal.local", false),
+            ("http://127.0.0.1", false),
+            ("http://[::1]", false),
+            ("https://user:secret@example.com", false),
+        ] {
+            assert_eq!(public_fetch_candidate(&url::Url::parse(url).unwrap()), allowed, "{url}");
+        }
+    }
 
     #[test]
     fn tool_name_and_description() {

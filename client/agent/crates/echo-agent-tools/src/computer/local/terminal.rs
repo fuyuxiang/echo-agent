@@ -2699,6 +2699,7 @@ impl TerminalBackend for LocalTerminalBackend {
         &self,
         mut request: TerminalRunRequest,
     ) -> Result<TerminalRunResult, ComputerError> {
+        super::desktop_terminal_scope::apply(&mut request)?;
         if let Some(owner) = &self.owner {
             request.owner_session_id = Some(owner.clone());
         }
@@ -2721,6 +2722,7 @@ impl TerminalBackend for LocalTerminalBackend {
         &self,
         mut request: TerminalRunRequest,
     ) -> Result<BackgroundHandle, ComputerError> {
+        super::desktop_terminal_scope::apply(&mut request)?;
         if let Some(owner) = &self.owner {
             request.owner_session_id = Some(owner.clone());
         }

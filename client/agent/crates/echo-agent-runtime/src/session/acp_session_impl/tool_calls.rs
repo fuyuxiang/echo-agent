@@ -1653,11 +1653,27 @@ impl SessionActor {
                 .await?;
             return Ok(Err(ToolLoop::Continue));
         }
+        if !self.refresh_desktop_permission(false).await {
+            self.handle_tool_not_executed(
+                &call.id,
+                &tool_call_id,
+                "无法应用当前桌面权限，请重试。".into(),
+            )
+            .await?;
+            return Ok(Err(ToolLoop::Continue));
+        }
+        let desktop_permission = delivery.desktop || self.is_desktop_permission_client();
+        let desktop_approval_mode = desktop_permission.then(|| (
+            self.desktop_permission_owner().to_owned(),
+            (self.permissions.is_yolo_mode(), self.permissions.is_auto_mode()),
+        ));
         let tool_call_display = self
             .send_tool_call_start(&tool_call_id, &call.function.name, tool_input.clone())
             .await;
         let mut workspace_edit = None;
         let mut output_targets = Vec::new();
+        let mut desktop_terminal_root = None;
+        let mut desktop_read_root = None;
         let plan_file_auto_approve = if let AccessKind::Edit(ref path) = access_kind {
             self.plan_mode
                 .lock()
@@ -1792,6 +1808,18 @@ impl SessionActor {
                     .await
             };
             let manager_event = resolution.event;
+            if desktop_permission
+                && !self.permissions.is_yolo_mode()
+                && manager_event.as_ref().is_none_or(|event| !event.user_prompted)
+            {
+                match &access_kind {
+                    AccessKind::Bash(_) => desktop_terminal_root = Some(cwd.to_path_buf()),
+                    AccessKind::Read(Some(_)) | AccessKind::Grep { .. } => {
+                        desktop_read_root = Some(cwd.to_path_buf());
+                    }
+                    _ => {}
+                }
+            }
             if manager_event
                 .as_ref()
                 .and_then(|event| event.decision_reason.as_deref())
@@ -2075,12 +2103,14 @@ impl SessionActor {
             concatenated_json_count,
             dispatch_target_name,
             is_read_only,
-            desktop_action: delivery
-                .desktop
+            desktop_action: desktop_permission
                 .then(|| desktop_action(&tool_input, office.as_ref(), cwd, display)),
             office,
             workspace_edit,
             output_targets,
+            desktop_terminal_root,
+            desktop_approval_mode,
+            desktop_read_root,
         };
         Ok(Ok(prepared))
     }
@@ -3118,8 +3148,14 @@ impl SessionActor {
             }
             for norm in norm_result.images {
                 let url = format!("data:{};base64,{}", norm.mime_type, norm.data);
-                let mut image_msg =
-                    ConversationItem::system_reminder("[Image extracted from tool result above]");
+                let reminder = match effective_tool_name {
+                    "echoagent-automation__computer_capture_window"
+                    | "echoagent-automation__computer_screenshot" => {
+                        echo_agent_sampling_types::DESKTOP_FRAME_REMINDER
+                    }
+                    _ => "[Image extracted from tool result above]",
+                };
+                let mut image_msg = ConversationItem::system_reminder(reminder);
                 image_msg.add_image(url);
                 deferred_followups.push(image_msg);
             }

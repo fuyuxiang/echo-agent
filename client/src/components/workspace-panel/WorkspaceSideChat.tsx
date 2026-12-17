@@ -13,7 +13,6 @@ import { sessionControlReceiptState, useSessionStore } from "@/stores/session-st
 import { useSessionsStore } from "@/stores/sessions-store";
 import { PermissionInlineCard } from "@/components/PermissionDialog";
 import { QuestionInlineCard } from "@/components/QuestionInlineCard";
-import type { ProjectDraftPermission } from "@/components/PermissionPicker";
 import { selectProjectPermissionMode, usePermissionModeStore } from "@/stores/permission-mode-store";
 import { selectPermissionForSession, usePermissionStore } from "@/stores/permission-store";
 import { selectQuestionForSession, useQuestionStore } from "@/stores/question-store";
@@ -41,9 +40,9 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
   onOpenSettings?: () => void; onToast?: (message: string) => void; onUseContext?: (text: string) => void;
 }) {
   const chat = useSessionsStore(state => parentId ? state.sideChats?.[parentId] : undefined);
-  const { childId: child, draft = "", reference = "", draftModelId, draftPermissionMode } = chat ?? {};
+  const { childId: child, draft = "", reference = "", draftModelId } = chat ?? {};
   const updateChat = useSessionsStore(state => state.updateSideChat);
-  const selectedPermission = usePermissionModeStore(state => selectProjectPermissionMode(state, draftPermissionMode ?? "ask"));
+  const selectedPermission = usePermissionModeStore(selectProjectPermissionMode);
   const [mainSelection, setMainSelection] = useState("");
   const [error, setError] = useState("");
   const [restoreState, setRestoreState] = useState<{ sessionId: string; status: "loading" | "ready" | "failed"; error?: string }>();
@@ -132,7 +131,7 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
       if (!id) {
         id = await agentNewSession(cwd, selectedModel, selectedPermission, selectedPermission);
         resumedId.current = id;
-        updateChat(parentId, { childId: id, draftModelId: undefined, draftPermissionMode: undefined });
+        updateChat(parentId, { childId: id, draftModelId: undefined });
         useSessionsStore.getState().upsert({ sessionId: id, cwd, title: "侧边聊天", currentModelId: selectedModel, permissionMode: selectedPermission });
         void agentRenameSession(id, "侧边聊天", cwd).catch(() => {});
       } else await ensureLoaded(id, cwd);
@@ -176,10 +175,6 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
   const restoring = Boolean(child && !deleted && (!ready || restoration?.status === "loading"
     || !restoration && resumedId.current !== child && !streaming && !sending));
   const retryRestore = () => { setRestoreState(undefined); setRestoreAttempt(value => value + 1); };
-  const permissionDraft: ProjectDraftPermission | undefined = child ? undefined : {
-    mode: draftPermissionMode ?? "ask",
-    onChange: mode => { if (parentId) updateChat(parentId, { draftPermissionMode: mode }); },
-  };
   const stop = async () => {
     if (!child) return false;
     const state = useSessionStore.getState();
@@ -243,7 +238,7 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
       {error && <p role="alert" className="workspace-surface__note">{error}</p>}
       {child && (pendingPermission ? <PermissionInlineCard sessionId={child} visible={active} /> : <QuestionInlineCard sessionId={child} />)}
       <Composer active={active} filesOnly compact showMeta showDisclaimer
-        commandSessionId={child} projectDraftPermission={permissionDraft}
+        commandSessionId={child}
         permissionDisabled={deleted || !cwd || !ready || sending || restoring || restoreFailed}
         inputLabel="侧边聊天输入" placeholder="描述你的任务"
         streaming={streaming} sendNowPending={sending} disabled={deleted} sendDisabled={!cwd || !parentId || restoring || restoreFailed || !child && !selectedPermission}

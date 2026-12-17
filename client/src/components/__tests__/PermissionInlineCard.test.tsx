@@ -56,7 +56,7 @@ describe("PermissionInlineCard", () => {
       resolvedPermissions: [],
     });
     usePermissionStore.setState({ queues: {}, closedRequestIds: [], priorityRequestBySession: {} });
-    usePermissionModeStore.setState({ homeMode: "ask", statuses: {}, capabilityStatus: null });
+    usePermissionModeStore.setState({ statuses: {}, capabilityStatus: null });
     useSessionsStore.setState({
       independent: [{
         sessionId: "session-1",

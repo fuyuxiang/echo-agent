@@ -29,7 +29,7 @@ import {
 } from "@/lib/input-history";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { useAppDialog } from "./AppDialog";
-import { PermissionPicker, type ProjectDraftPermission } from "./PermissionPicker";
+import { PermissionPicker } from "./PermissionPicker";
 import { AutomationBoundaryNotice, type PermissionRole } from "./AutomationBoundaryNotice";
 import { usePermissionModeStore } from "@/stores/permission-mode-store";
 import { SlashCommands, type SlashCommandsHandle } from "./SlashCommands";
@@ -163,7 +163,6 @@ export function Composer({
   filesOnly = false,
   inputLabel = "输入问题或任务",
   leadingTools,
-  projectDraftPermission,
   permissionDisabled = false,
   showDisclaimer = false,
   permissionInline = false,
@@ -272,7 +271,6 @@ export function Composer({
   inputLabel?: string;
   leadingTools?: ReactNode;
   /** Permission for the next project task, independent of the Home draft. */
-  projectDraftPermission?: ProjectDraftPermission;
   /** Disable permission changes while the owning session is being prepared. */
   permissionDisabled?: boolean;
   /** Show "内容由 AI 生成" disclaimer below card (chat page). */
@@ -566,12 +564,7 @@ export function Composer({
   // 仍显示 +N(新增 token),有占比信息时叠加(此处保守不取,避免与 pill 抢请求)。
   const cost = useMemo(() => estimateSendCost(text), [text]);
   const contextRefreshSignal = useMemo(() => ({ usageRefreshSignal, modelId, modelLoading }), [usageRefreshSignal, modelId, modelLoading]);
-  const boundaryRole: PermissionRole | null = usePermissionModeStore((state) =>
-    commandSessionId ? state.statuses[commandSessionId]?.permissionMode ?? null
-      : state.capabilityStatus?.locked ? state.capabilityStatus.permissionMode
-        : projectDraftPermission ? projectDraftPermission.mode ?? state.capabilityStatus?.permissionMode ?? "ask"
-        : state.homeMode,
-  );
+  const boundaryRole: PermissionRole | null = usePermissionModeStore(state => state.capabilityStatus?.permissionMode ?? "ask");
   // 输入历史(arrow-key recall,对齐 EchoAgent use-input-history):内存中按发送追加,
   // ↑/↓ 在输入框回溯。draftRef 暂存「回到输入框」时恢复的草稿。
   const histRef = useRef<InputHistory>(createInputHistory(50));
@@ -1834,7 +1827,7 @@ export function Composer({
                   />
                 )}
                 <PermissionPicker onToast={onToast} sessionId={commandSessionId}
-                  projectDraftPermission={projectDraftPermission} disabled={draftOnly || permissionDisabled} showLockedAsText />
+                  disabled={draftOnly || permissionDisabled} />
                 {workspaceError && <p id={workspaceErrorId} role="alert" className="echo-composer-meta__workspace-error">{workspaceError}</p>}
               </div>
             )}
@@ -1890,10 +1883,6 @@ export function Composer({
               title="停止当前执行，保留草稿和附件">
               <Square size={13} fill="currentColor" />
             </button>}
-            {streaming && onControl && !controlCommand && <button type="button"
-              className="echo-composer__tool" disabled={stopDisabled} aria-label="暂停当前任务"
-              title="暂停当前任务，稍后可继续"
-              onClick={() => void onControl("pause")}><Pause size={16} /></button>}
             <button type="button"
               className={"echo-composer__send" + (stopAction ? " echo-composer__send--stop" : streaming ? " echo-composer__send--queue" : !hasDraft ? " echo-composer__send--empty" : "")}
               onClick={event => {

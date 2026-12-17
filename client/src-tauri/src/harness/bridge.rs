@@ -1409,6 +1409,9 @@ async fn handle_client_message(
                     send_permission_cancelled(b.response_tx);
                     return;
                 }
+                if option_id == "enable-always-approve" {
+                    continue;
+                }
                 options.push(PermissionOptionFrontend {
                     option_id,
                     kind: permission_kind_str(&o.kind).to_string(),
@@ -1416,16 +1419,13 @@ async fn handle_client_message(
                 });
             }
 
-            // Auto-approve: if the permission mode is "always-approve", pick the
-            // first allow/allow_always option and respond immediately.
-            let task_always = crate::harness::permission_config::is_session_permission_mode_active(
-                &session_id_str,
-                "always-approve",
-            );
+            // An interactive Runtime request has already passed its mode-specific
+            // fast paths. Preserve its explicit approval decision in the desktop.
+            let host_control = is_builtin_computer_permission(&req.tool_call);
             let automation_full_access =
-                crate::automations::is_full_access_session(&session_id_str)
+                !host_control && crate::automations::is_full_access_session(&session_id_str)
                     && crate::harness::permission_config::ensure_always_approve_available().is_ok();
-            if task_always || automation_full_access {
+            if automation_full_access {
                 let auto_option = preferred_allow_option(&options);
                 if let Some(opt) = auto_option {
                     let response = acp::RequestPermissionResponse::new(
@@ -1452,7 +1452,7 @@ async fn handle_client_message(
 
             // Computer tools already have a session-bound desktop consent gate.
             // Do not ask once in Runtime and again inside that same service.
-            if is_builtin_computer_permission(&req.tool_call)
+            if host_control
                 && crate::automation::manages_computer_permissions(&session_id_str).await
             {
                 if let Some(opt) = options.iter().find(|option| option.kind == "allow") {
@@ -1549,16 +1549,11 @@ async fn handle_client_message(
                 send_permission_cancelled(response_tx.take());
                 return;
             }
-            // Close the race where this handler observed Ask immediately
-            // before this exact session acknowledged Always. Once registered,
-            // re-check the task-owned mode; requests created before the switch
-            // stay parked because the switch itself never drains the queue.
+            // A scheduled run can acquire its separate native grant while the
+            // request is being registered. Interactive prompts remain manual.
             let late_auto_option =
-                if crate::harness::permission_config::is_session_permission_mode_active(
-                    &session_id_str,
-                    "always-approve",
-                ) || (crate::automations::is_full_access_session(&session_id_str)
-                    && crate::harness::permission_config::ensure_always_approve_available().is_ok())
+                if !host_control && crate::automations::is_full_access_session(&session_id_str)
+                    && crate::harness::permission_config::ensure_always_approve_available().is_ok()
                 {
                     preferred_allow_option(&frontend.options).map(|option| option.option_id.clone())
                 } else {

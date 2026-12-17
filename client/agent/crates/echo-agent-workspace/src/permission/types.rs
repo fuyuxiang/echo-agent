@@ -336,10 +336,16 @@ impl From<&echo_agent_tools::types::ToolInput> for AccessKind {
         use echo_agent_tools::types::ToolInput;
         match input {
             ToolInput::ReadFile(r) => AccessKind::Read(Some(r.path.clone())),
+            ToolInput::CodexReadFile(r) => AccessKind::Read(Some(r.file_path.clone())),
             ToolInput::ListDir(l) => AccessKind::Read(Some(l.target_directory.clone())),
+            ToolInput::CodexListDir(l) => AccessKind::Read(Some(l.dir_path.clone())),
             ToolInput::Grep(g) => AccessKind::Grep {
                 path: g.path.clone(),
                 glob: g.glob.clone(),
+            },
+            ToolInput::CodexGrepFiles(g) => AccessKind::Grep {
+                path: g.path.clone(),
+                glob: g.include.clone(),
             },
             ToolInput::TodoWrite(_)
             | ToolInput::TaskOutput(_)

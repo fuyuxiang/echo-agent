@@ -3,7 +3,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MessageItem } from "../MessageItem";
 import { ThemeProvider } from "../ThemeProvider";
 import type { ChatMessage } from "@/stores/session-store";
-import { useFeedbackStore } from "@/stores/feedback-store";
 import { useMessageDay } from "@/lib/message-time";
 
 const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
@@ -152,32 +151,6 @@ describe("assistant message actions", () => {
     }
   });
 
-  it("真实消息反馈关闭重开保留草稿，并使用重新选择的方向提交", () => {
-    useFeedbackStore.getState().__replace({});
-    renderMessage(completedMessage, { latest: true, sessionId: "feedback-session" });
-    const up = screen.getByRole("button", { name: "赞", pressed: false });
-    fireEvent.click(up);
-    expect(up).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(screen.getByLabelText("4 星"));
-    fireEvent.change(screen.getByPlaceholderText("补充说明(可选)"), { target: { value: "这段备注仍可继续编辑" } });
-    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    const down = screen.getByRole("button", { name: "踩", pressed: false });
-    fireEvent.click(down);
-    expect(down).toHaveAttribute("aria-pressed", "true");
-    expect(up).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByText(/这条回复有待改进/)).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("补充说明(可选)")).toHaveValue("这段备注仍可继续编辑");
-    expect(screen.getByText("较好")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "提交" }));
-    expect(useFeedbackStore.getState().getRating("feedback-session", completedMessage.id)).toMatchObject({
-      rating: "down", stars: 4, note: "这段备注仍可继续编辑",
-    });
-    fireEvent.click(down);
-    expect(down).toHaveAttribute("aria-pressed", "false");
-    expect(screen.queryByRole("dialog", { name: "消息反馈" })).toBeNull();
-  });
-
   it("把完成后的操作栏放在回复正文之后", () => {
     const { container } = renderMessage(completedMessage, { latest: true });
     const header = container.querySelector(".msg__header");
@@ -199,16 +172,19 @@ describe("assistant message actions", () => {
     });
     renderMessage(completedMessage, { sessionId: "reply-menu-test", onContinueInNewConversation: vi.fn() });
 
+    expect(screen.getByRole("button", { name: "复制纯文本" })).toBeEnabled();
     const trigger = screen.getByRole("button", { name: "更多回复操作" });
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
-    const plainItem = screen.getByRole("menuitem", { name: "复制纯文本" });
     const markdownItem = screen.getByRole("menuitem", { name: "复制 Markdown" });
+    const exportItem = screen.getByRole("menuitem", { name: "导出本条回复为办公文件" });
     expect(within(screen.getByRole("menu", { name: "当前回复操作" })).getAllByRole("menuitem")
-      .map(item => item.textContent)).toEqual(["复制纯文本", "复制 Markdown", "导出本条回复为办公文件"]);
-    expect(plainItem).toHaveFocus();
+      .map(item => item.textContent)).toEqual(["复制 Markdown", "导出本条回复为办公文件"]);
+    expect(markdownItem).toHaveFocus();
 
-    fireEvent.keyDown(plainItem, { key: "ArrowDown" });
+    fireEvent.keyDown(markdownItem, { key: "ArrowDown" });
+    expect(exportItem).toHaveFocus();
+    fireEvent.keyDown(exportItem, { key: "ArrowUp" });
     expect(markdownItem).toHaveFocus();
     fireEvent.click(markdownItem);
 
@@ -312,7 +288,7 @@ describe("assistant message actions", () => {
     const { rerender } = renderMessage(completedMessage, { onRetry, sessionId: "retry-actions" });
     const actions = screen.getByRole("group", { name: "回复操作" });
     expect(within(actions).getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual([
-      "复制纯文本", "朗读回复", "赞", "踩", "重新生成", "更多回复操作",
+      "复制纯文本", "朗读回复", "重新生成", "更多回复操作",
     ]);
     expect(screen.getByRole("button", { name: "重新生成" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "更多回复操作" }));

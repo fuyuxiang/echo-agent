@@ -310,9 +310,7 @@ export function ProjectDetailView({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const permissionDraft = useProjectsStore(state => state.draftPermissions[live.id]);
-  const projectPermissionMode = usePermissionModeStore(state => selectProjectPermissionMode(state, permissionDraft?.mode));
-  const workItemPermissionMode = usePermissionModeStore(selectProjectPermissionMode);
+  const projectPermissionMode = usePermissionModeStore(selectProjectPermissionMode);
   const mentionCandidates = useWorkspaceMentions(taskCwd);
   const draftModelOverride = useSessionsStore(state => state.drafts[modelDraftKey]);
   const projectModelId = live.defaultModelId
@@ -602,7 +600,7 @@ export function ProjectDetailView({
       onToast?.("当前项目无法启动会话");
       return;
     }
-    const expectedPermissionMode = fromDraft ? projectPermissionMode : workItemPermissionMode;
+    const expectedPermissionMode = projectPermissionMode;
     if (expectedPermissionMode === undefined) {
       if (!fromDraft) throw new Error("任务权限正在更新，请稍后重试。");
       return;
@@ -616,7 +614,6 @@ export function ProjectDetailView({
     try {
       const options = {
         cwd: taskCwd ?? null,
-        requestedPermissionMode: fromDraft ? permissionDraft?.mode : undefined,
         expectedPermissionMode,
         prepareAttachments: () => prepareProjectAttachments(attachments),
         sourceTab: "task" as const,
@@ -666,9 +663,6 @@ export function ProjectDetailView({
         if (!fromDraft) throw new Error("任务尚未启动，请检查模型、配额与权限后重试。");
         setSendError(fromDraft ? "消息尚未发送，请查看提示后重试。" : "任务尚未启动，请查看提示后重试。");
       } else {
-        if (fromDraft && permissionDraft) {
-          useProjectsStore.getState().consumeDraftPermission(live.id, permissionDraft);
-        }
         const drafts = useSessionsStore.getState();
         const draftUnchanged = draftRevision(draftKey) === submittedRevision;
         const hasSeparateDraft = !fromDraft && Boolean(drafts.drafts[draftKey]?.trim() || draftAttachments(draftKey).length);
@@ -792,11 +786,11 @@ export function ProjectDetailView({
             )}
             {tab === "overview" && <ProjectOverview project={live} rows={rows} outputs={outputs} onOpenTask={openTask} onOpenOutput={output => openResource({ output })} onTasks={() => setTab("task")} onFiles={() => showFiles("output")} onAddFiles={addFiles} />}
             {tab === "activity" && <ProjectActivity key={scopeKey} draftScope={scopeKey} project={{ ...live, tasks: visibleTasks }} sharedId={sharedId} workspace={workspace} onOpenTask={openTask} />}
-            {tab === "task" && <ProjectTasks key={scopeKey} inlineDetails project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} models={models} defaultModelId={projectModelId} runDisabled={workItemPermissionMode === undefined} selectedTaskId={selectedTaskId} onSelectedTaskChange={setSelectedTaskId} outputs={outputs} onPreviewOutput={output => openResource({ output })}
+            {tab === "task" && <ProjectTasks key={scopeKey} inlineDetails project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} models={models} defaultModelId={projectModelId} runDisabled={projectPermissionMode === undefined} selectedTaskId={selectedTaskId} onSelectedTaskChange={setSelectedTaskId} outputs={outputs} onPreviewOutput={output => openResource({ output })}
               createFromMessage={taskSource} onCreateFromMessageHandled={() => setTaskSource(undefined)} onOpenSourceMessage={(id, shared) => openChatSource(id, shared)} onPublishOutput={publishConversationOutput} sharedConversationEnabled={!!capability?.supported}
               executionCwd={taskCwd} onSelectExecutionWorkspace={async () => { const path = await filesystemPickDirectory(); if (path) selectWorkspace(path); }}
               onRun={onStartConversation ? (message, modelId) => runProjectConversation(message, modelId, [], false) : undefined}
-              onStartTeamWork={onStartTeamWork ? (snapshot, task, modelId) => onStartTeamWork(snapshot, task, modelId, { localProjectId: live.id, options: { cwd: taskCwd ?? null, expectedPermissionMode: workItemPermissionMode!, prepareAttachments: () => prepareProjectAttachments([]) } }) : undefined} onOpenTeamExecution={onOpenTeamExecution}
+              onStartTeamWork={onStartTeamWork ? (snapshot, task, modelId) => onStartTeamWork(snapshot, task, modelId, { localProjectId: live.id, options: { cwd: taskCwd ?? null, expectedPermissionMode: projectPermissionMode!, prepareAttachments: () => prepareProjectAttachments([]) } }) : undefined} onOpenTeamExecution={onOpenTeamExecution}
               onOpenSession={onOpenProjectWorkItemSession || onOpenSession ? openProjectSession : undefined}
               onRenameSession={onRenameSession && ((sessionId, title) => onRenameSession(sessionId, title, useSessionsStore.getState().independent.find(s => s.sessionId === sessionId)?.cwd ?? live.cwd))}
               onArchiveSession={onArchiveSession && ((sessionId, archived) => onArchiveSession(sessionId, archived, useSessionsStore.getState().independent.find(s => s.sessionId === sessionId)?.cwd ?? live.cwd))} />}
@@ -869,7 +863,6 @@ export function ProjectDetailView({
               automaticWorkspace={!taskCwd}
               showMeta
               compact
-              projectDraftPermission={{ mode: permissionDraft?.mode, onChange: mode => useProjectsStore.getState().setDraftPermission(live.id, mode) }}
               onSelectExpert={addComposerExpert}
               activeExpertName={composerExpert?.name}
               onDismissExpert={() => setComposerExpert(null)}

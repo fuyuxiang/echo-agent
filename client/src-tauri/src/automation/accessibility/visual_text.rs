@@ -8,6 +8,45 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct Line {
     pub text: String,
     pub confidence: f32,
+    pub bounds: Option<[f64; 4]>,
+}
+
+pub(super) fn observe(
+    capture: &Value,
+    recognize: impl FnOnce(&[u8]) -> Result<Vec<Line>, String>,
+) -> Result<Value, String> {
+    let data = capture["data"]
+        .as_str()
+        .filter(|s| s.len() <= 2_000_000)
+        .ok_or("capture_unavailable: bounded PNG required")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| "capture_unavailable: invalid image encoding")?;
+    let lines = recognize(&bytes)?;
+    let mut output = Vec::new();
+    let mut remaining = 8_000;
+    let mut truncated = false;
+    for line in lines {
+        let Some(bounds) = line.bounds.filter(|bounds| {
+            bounds.iter().all(|value| value.is_finite() && (0. ..=1.).contains(value))
+                && bounds[2] > 0. && bounds[3] > 0.
+                && bounds[0] + bounds[2] <= 1.001
+                && bounds[1] + bounds[3] <= 1.001
+        }) else {
+            continue;
+        };
+        if line.confidence < 0.5 || line.text.trim().is_empty() {
+            continue;
+        }
+        if output.len() == 100 || line.text.len() > remaining {
+            truncated = true;
+            break;
+        }
+        remaining -= line.text.len();
+        output.push(json!({"text":line.text,"confidence":line.confidence,
+            "region":{"x":bounds[0],"y":bounds[1],"width":bounds[2],"height":bounds[3]}}));
+    }
+    Ok(json!({"lines":output,"truncated":truncated,"coordinates":"normalized_top_left"}))
 }
 fn normalized(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
@@ -157,6 +196,7 @@ mod tests {
                 Ok(vec![Line {
                     text: text.into(),
                     confidence,
+                bounds: None,
                 }])
             })
             .unwrap()

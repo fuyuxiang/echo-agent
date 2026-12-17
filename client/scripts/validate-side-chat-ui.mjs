@@ -213,47 +213,39 @@ try {
   await page.getByRole("dialog", { name: "上下文详情" }).getByText("发送首条消息后显示此会话的上下文用量。", { exact: true }).waitFor();
   await page.keyboard.press("Escape");
   await side.getByRole("button", { name: "请求批准", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: /^自动判断/ }).click();
-  await side.getByRole("button", { name: "自动判断", exact: true }).waitFor();
-  assert(await page.locator(".chatview__main").getByRole("button", { name: "请求批准", exact: true }).isVisible());
-  assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "permission_mode_set").length), 0, "draft settings must not mutate an existing session");
+  await page.getByRole("menuitemradio", { name: /^帮我批准/ }).click();
+  await side.getByRole("button", { name: "帮我批准", exact: true }).waitFor();
+  assert(await page.locator(".chatview__main").getByRole("button", { name: "帮我批准", exact: true }).isVisible());
+  assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "desktop_permission_mode_set").length), 1);
   await openSideChat();
-  await side.getByRole("button", { name: "自动判断", exact: true }).waitFor();
+  await side.getByRole("button", { name: "帮我批准", exact: true }).waitFor();
   await page.evaluate(() => {
     const original = window.__TAURI_INTERNALS__.invoke;
-    let mode = "auto";
-    const permission = () => ({ sessionId: "review-workspace-side-chat", permissionMode: mode, configuredPermissionMode: mode,
-      runtimeAppliedMode: mode, runtimeSyncState: "synced", autoModeAvailable: true, alwaysApproveAvailable: true, locked: false });
     window.__TAURI_INTERNALS__.invoke = async (command, args) => {
       if (args.sessionId === "review-workspace-side-chat") {
-        if (command === "permission_mode_set") {
-          window.workbenchCalls.push({ command, args }); mode = args.mode;
-          return { ...permission(), agentRunning: true, runtimeSynced: true, remainingPending: 0 };
-        }
-        if (command === "permission_mode_get") { window.workbenchCalls.push({ command, args }); return permission(); }
         if (command === "agent_session_info") return { sessionId: args.sessionId, context: { used: 10000, total: 100000, usagePct: 10,
           messageTokens: 2000, toolDefinitionsTokens: 3000, systemPromptTokens: 5000 } };
       }
       return original(command, args);
     };
   });
-  await sideInput.fill("检查独立权限设置");
+  await sideInput.fill("检查全局权限设置");
   await sideInput.press("Enter");
   await side.getByText("侧边聊天回复", { exact: true }).waitFor();
   assert(await page.evaluate(() => window.workbenchCalls.some(call => call.command === "agent_new_session"
     && call.args.permissionMode === "auto" && call.args.expectedPermissionMode === "auto")));
   assert(await page.evaluate(() => window.workbenchCalls.some(call => call.command === "agent_send"
     && call.args.sessionId === "review-workspace-side-chat" && call.args.mode === "agent")));
-  await side.getByRole("button", { name: "自动判断", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: /^本任务免审批/ }).click();
-  const confirmation = page.getByRole("alertdialog", { name: "确认本任务免审批" });
+  await side.getByRole("button", { name: "帮我批准", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: /^完全访问/ }).click();
+  const confirmation = page.getByRole("alertdialog", { name: "开启完全访问权限？" });
   await confirmation.waitFor();
-  assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "permission_mode_set").length), 0);
-  await confirmation.getByRole("button", { name: "确认开启", exact: true }).click();
-  await side.getByRole("button", { name: "本任务免审批", exact: true }).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "permission_mode_set").map(call => call.args)),
-    [{ sessionId: "review-workspace-side-chat", mode: "always-approve" }]);
-  assert(await page.locator(".chatview__main").getByRole("button", { name: "请求批准", exact: true }).isVisible());
+  assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "desktop_permission_mode_set").length), 1);
+  await confirmation.getByRole("button", { name: "开启完全访问", exact: true }).click();
+  await side.getByRole("button", { name: "完全访问权限", exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "desktop_permission_mode_set").map(call => call.args)),
+    [{ mode: "auto", confirmedFullAccess: false }, { mode: "always-approve", confirmedFullAccess: true }]);
+  assert(await page.locator(".chatview__main").getByRole("button", { name: "完全访问权限", exact: true }).isVisible());
   await side.getByRole("button", { name: "上下文已使用 10%", exact: true }).waitFor();
   await sideInput.blur();
   await page.screenshot({ path: join(output, "independent-toolbar.png") });

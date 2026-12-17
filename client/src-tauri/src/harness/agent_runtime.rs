@@ -173,6 +173,9 @@ pub fn spawn_agent_runtime() -> Result<AgentHandle> {
         .map_err(|_| anyhow!("bootstrap: invalid requirements version_overrides"))?;
     super::policy::install_model_dispatch_guard();
     crate::mcp::install_desktop_dispatch_guard();
+    echo_agent_runtime::session::install_desktop_permission_preference(
+        super::permission_config::desktop_turn_permission_mode,
+    );
     crate::sessions::clear_removed_models_before_runtime()
         .map_err(|error| anyhow!("migrate saved task models: {error}"))?;
     crate::providers::remove_retired_models_before_runtime()
