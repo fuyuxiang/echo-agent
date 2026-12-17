@@ -482,6 +482,9 @@ pub fn extract_skill_body(content: &str) -> String {
 /// `load_skill_content` in `echo_agent_build/skill/mod.rs` is a duplicate
 /// of this.
 pub async fn load_skill_content(skill: &SkillInfo) -> Result<String, String> {
+    if !crate::util::desktop_capabilities::is_available(std::path::Path::new(&skill.path)) {
+        return Err(format!("Skill '{}' is not installed", skill.name));
+    }
     // Producers strip frontmatter before setting `body`. Re-strip would drop a
     // leading Markdown HR (`---`) and skip link resolution for disk skills.
     if let Some(body) = skill.body.as_ref().filter(|b| !b.is_empty()) {
@@ -511,6 +514,9 @@ pub async fn load_skill_content(skill: &SkillInfo) -> Result<String, String> {
 /// Load skill body into SkillInfo.
 pub async fn load_skill_with_body(skill: &SkillInfo) -> Result<SkillInfo, String> {
     let path = std::path::Path::new(&skill.path);
+    if !crate::util::desktop_capabilities::is_available(path) {
+        return Err(format!("Skill '{}' is not installed", skill.name));
+    }
     let content = tokio::fs::read_to_string(path)
         .await
         .map_err(|e| format!("Failed to read {}: {}", skill.path, e))?;

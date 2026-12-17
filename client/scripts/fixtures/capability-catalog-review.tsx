@@ -30,6 +30,8 @@ const managedSkill: SkillInfo = { name: "shared-template", qualifiedName: "serve
   displayName: "团队文档模板", description: "根据团队规范生成文档结构。", scope: "server", enabled: true, orgManaged: true, orgSkillId: "review-template",
   orgScopeKind: "team", path: "/review/organization/skills/shared-template/SKILL.md" };
 const enabled = new Map<string, boolean>();
+const installedExperts = new Set<string>();
+const installedSkills = new Set<string>();
 const reviewSkillUpload = { signedIn: true, submissions: [] as Record<string, unknown>[] };
 const connector = (name: string, options: Partial<McpServerEntry>): McpServerEntry => ({
   name, enabled: true, live: true, authRequired: false, setupRequired: false,
@@ -52,8 +54,29 @@ Object.assign(window, {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
     transformCallback: () => ++nextCallback,
     unregisterCallback: () => {},
-    invoke: async (command: string, args: { name: string; enabled: boolean; path?: string } = { name: "", enabled: false }) => {
-      if (command === "agents_list") return personalDeleted ? catalog.experts : [personal, ...catalog.experts];
+    invoke: async (command: string, args: {
+      name: string; enabled: boolean; path?: string; includeBuiltinCatalog?: boolean;
+      kind?: "skill" | "expert"; installed?: boolean;
+    } = { name: "", enabled: false }) => {
+      if (command === "agents_list") return [
+        ...(personalDeleted ? [] : [personal]),
+        ...catalog.experts.filter(expert => args.includeBuiltinCatalog || installedExperts.has(expert.name))
+          .map(expert => ({ ...expert, desktopBuiltin: true, builtinStatus: installedExperts.has(expert.name) ? "installed" : "notInstalled" })),
+      ];
+      if (command === "desktop_builtin_set_installed") {
+        const installed = args.kind === "expert" ? installedExperts : installedSkills;
+        if (args.installed) {
+          installed.add(args.name);
+          if (args.kind === "expert") {
+            for (const skill of catalog.experts.find(expert => expert.name === args.name)?.skills ?? []) {
+              installedSkills.add(skill);
+            }
+          }
+        } else {
+          installed.delete(args.name);
+        }
+        return;
+      }
       if (command === "agents_delete" && args.path === personal.path) {
         personalDeleted = true;
         return;
@@ -76,7 +99,11 @@ Object.assign(window, {
         return { submissionId: "review-submission", state: "pending" };
       }
       if (command === "skills_list") return [
-        ...[...catalog.skills, personalSkill, pluginSkill, projectSkill, managedSkill].map(skill => ({
+        ...catalog.skills.filter(skill => args.includeBuiltinCatalog || installedSkills.has(skill.name)).map(skill => ({
+          ...skill, builtinStatus: installedSkills.has(skill.name) ? "installed" : "notInstalled",
+          enabled: installedSkills.has(skill.name) && (enabled.get(skill.qualifiedName ?? skill.name) ?? true),
+        })),
+        ...[personalSkill, pluginSkill, projectSkill, managedSkill].map(skill => ({
           ...skill, enabled: enabled.get(skill.qualifiedName ?? skill.name) ?? true,
         })),
       ];
@@ -84,7 +111,7 @@ Object.assign(window, {
       if (command === "skills_preview") {
         if (args.name === personalSkill.qualifiedName) return "---\nname: personal-writing\n---\n\n## 写作步骤\n\n- 先确认文档的读者和交付目标。";
         if (args.name === pluginSkill.qualifiedName) return "## 插件写作步骤\n\n- 使用插件的文档模板。";
-        return catalog.skills.find(skill => skill.qualifiedName === args.name)?.raw ?? "";
+        return catalog.skills.find(skill => skill.qualifiedName === args.name || skill.name === args.name)?.raw ?? "";
       }
       if (command === "plugin:event|listen") return nextCallback;
       return [];

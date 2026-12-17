@@ -5,7 +5,7 @@
 //!   - project: `<cwd>/.echo-agent/agents/*.md` and `<cwd>/.claude/agents/*.md`
 //!     (walking up to the git worktree root)
 //!   - user: `~/.echo-agent/agents/*.md`
-//!   - bundled: experts shipped as desktop resources
+//!   - bundled: installed experts shipped as desktop resources
 //!
 //! Each file is markdown with YAML frontmatter (the `AgentDefinition` fields
 //! from `echo-agent-core/src/config.rs:714`) plus a body used as the system
@@ -23,6 +23,8 @@ use std::sync::{Mutex, OnceLock};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use tauri::State;
+
+use crate::desktop_capabilities::{self, BuiltinStatus};
 
 mod organization;
 pub(crate) use organization::{
@@ -99,6 +101,8 @@ pub struct AgentEntry {
     pub scope: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub desktop_builtin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) builtin_status: Option<BuiltinStatus>,
     /// Absolute path to the `.md` file.
     pub path: String,
     /// Full file contents (frontmatter + body), for the editor view.
@@ -231,6 +235,7 @@ fn scan_dir_all(dir: &Path, scope: &str) -> Result<Vec<AgentEntry>, String> {
             description: fm.description.clone(),
             scope: scope.to_string(),
             desktop_builtin: scope == "bundled",
+            builtin_status: None,
             path: path.to_string_lossy().into_owned(),
             avatar: fm.avatar,
             model_tags: fm.model_tags.clone(),
@@ -245,6 +250,15 @@ fn scan_dir(dir: &Path, scope: &str) -> Result<Vec<AgentEntry>, String> {
     let mut entries = scan_dir_all(dir, scope)?;
     entries.truncate(MAX_AGENT_FILES);
     Ok(entries)
+}
+
+pub(crate) fn desktop_expert_catalog() -> Result<Vec<AgentEntry>, String> {
+    let Some(root) = echo_agent_core::discovery::desktop_capabilities_root() else {
+        return Ok(Vec::new());
+    };
+    let mut agents = scan_dir_all(&root.join("agents"), "bundled")?;
+    agents.truncate(MAX_DESKTOP_BUNDLED_AGENTS);
+    Ok(agents)
 }
 
 /// Extract the YAML frontmatter block (`---\n...\n---`) and parse the few
@@ -368,6 +382,7 @@ fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
                     }
                     .into(),
                     desktop_builtin,
+                    builtin_status: None,
                     path: path.to_string_lossy().into_owned(),
                     raw,
                     avatar: fm.avatar,
@@ -379,31 +394,24 @@ fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
             .collect();
     }
     let mut out = scan_dir(&user_agents_dir(), "user")?;
-    if let Some(root) = echo_agent_core::discovery::desktop_capabilities_root() {
-        let bundled = scan_dir_all(&root.join("agents"), "bundled")?;
-        if !bundled.is_empty() {
-            let effective: std::collections::HashMap<_, _> =
-                echo_agent_core::discovery::discover_global_agents()
-                    .into_iter()
-                    .filter(|definition| {
-                        definition.scope == echo_agent_core::config::AgentScope::Bundled
-                    })
-                    .filter_map(|definition| {
-                        let path = definition.source_path?.canonicalize().ok()?;
-                        Some((definition.name, path))
-                    })
-                    .collect();
-            out.extend(
-                bundled
-                    .into_iter()
-                    .filter(|agent| {
-                        effective
-                            .get(&agent.name)
-                            .is_some_and(|path| path == Path::new(&agent.path))
-                    })
-                    .take(MAX_DESKTOP_BUNDLED_AGENTS),
-            );
-        }
+    let bundled = desktop_expert_catalog()?;
+    if !bundled.is_empty() {
+        let effective: std::collections::HashMap<_, _> =
+            echo_agent_core::discovery::discover_global_agents()
+                .into_iter()
+                .filter(|definition| {
+                    definition.scope == echo_agent_core::config::AgentScope::Bundled
+                })
+                .filter_map(|definition| {
+                    let path = definition.source_path?.canonicalize().ok()?;
+                    Some((definition.name, path))
+                })
+                .collect();
+        out.extend(bundled.into_iter().filter(|agent| {
+            effective
+                .get(&agent.name)
+                .is_some_and(|path| path == Path::new(&agent.path))
+        }));
     }
     // Global management shows definitions independent of workspace overrides.
     let mut seen = HashSet::new();
@@ -439,6 +447,9 @@ pub(crate) fn require_runtime_identity(
     expected: &Path,
     cwd: &Path,
 ) -> Result<(), String> {
+    if !echo_agent_tools::util::desktop_capabilities::is_available(expected) {
+        return Err(format!("内置专家“{name}”尚未安装，请从专家目录安装后重试"));
+    }
     let actual = echo_agent_core::discovery::by_name_in_cwd(name, cwd)
         .and_then(|definition| definition.source_path)
         .and_then(|path| path.canonicalize().ok());
@@ -510,6 +521,7 @@ pub(crate) fn agent_definition_name(path: &Path) -> Result<String, String> {
 pub fn agents_list(
     access: State<'_, crate::shell_fs::FilesystemAccess>,
     cwd: Option<String>,
+    include_builtin_catalog: Option<bool>,
 ) -> Result<Vec<AgentEntry>, String> {
     let cwd = match cwd.filter(|value| !value.trim().is_empty()) {
         Some(value) => Some(
@@ -520,8 +532,30 @@ pub fn agents_list(
         ),
         None => None,
     };
-    let agents = collect_agents(cwd.as_deref())?;
+    let mut agents = collect_agents(cwd.as_deref())?;
     remember_local_agents(&agents)?;
+    if include_builtin_catalog == Some(true) {
+        let installations = desktop_capabilities::installations()?;
+        let mut active_paths = HashSet::new();
+        for agent in agents.iter_mut().filter(|agent| agent.desktop_builtin) {
+            agent.builtin_status = Some(BuiltinStatus::Installed);
+            if let Ok(path) = Path::new(&agent.path).canonicalize() {
+                active_paths.insert(path);
+            }
+        }
+        agents.extend(
+            desktop_expert_catalog()?
+                .into_iter()
+                .filter(|agent| !active_paths.contains(Path::new(&agent.path)))
+                .map(|mut agent| {
+                    agent.builtin_status = Some(desktop_capabilities::catalog_only_status(
+                        &installations,
+                        &agent.path,
+                    ));
+                    agent
+                }),
+        );
+    }
     Ok(agents)
 }
 
@@ -985,6 +1019,7 @@ fn save_agent_with_registry_at(
         description: fm.description,
         scope: "user".into(),
         desktop_builtin: false,
+        builtin_status: None,
         path: path.to_string_lossy().into_owned(),
         avatar: fm.avatar,
         model_tags: fm.model_tags.clone(),
@@ -1597,6 +1632,7 @@ mod tests {
             description: None,
             scope: "user".into(),
             desktop_builtin: false,
+            builtin_status: None,
             path: "/managed/agent.md".into(),
             raw: "prompt".into(),
             avatar: None,

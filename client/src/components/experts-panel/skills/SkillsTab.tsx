@@ -1,10 +1,11 @@
 import { ResourceList, ResourceMenu, ResourceRow } from "../../ResourceList";
+import { Button } from "../../Button";
 import { ManagementAction } from "../../PageToolbar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { RefreshCwIcon, PuzzlePieceIcon } from "@/foundation/components/Icon/icons";
 import {
-  skillsList, skillsRemove, skillsUninstallPackage, internalReload,
+  skillsList, skillsRemove, skillsUninstallPackage, internalReload, setBuiltinInstalled,
 } from "@/lib/agent-client";
 import type { SkillInfo } from "@/lib/types";
 import { ImportSkillModal } from "./ImportSkillModal";
@@ -36,6 +37,8 @@ function RuntimeSkillRow({
   skill,
   onOpen,
   onToggle,
+  onInstall,
+  catalogView,
   onRemove,
   onUpload,
   onManageWorkflow,
@@ -43,6 +46,8 @@ function RuntimeSkillRow({
   skill: SkillInfo;
   onOpen: () => void;
   onToggle: (skill: SkillInfo, enabled: boolean) => Promise<void>;
+  onInstall: (skill: SkillInfo) => Promise<void>;
+  catalogView: boolean;
   onRemove?: (skill: SkillInfo) => void;
   onUpload?: (skill: SkillInfo) => void;
   onManageWorkflow?: () => void;
@@ -53,6 +58,7 @@ function RuntimeSkillRow({
   const organizationManaged = isOrganizationSkill(skill);
   const mandatory = organizationManaged && skill.orgMandatory === true;
   const removablePath = skill.managed ? skill.path : skill.configuredPath;
+  const builtinStatus = skill.builtinStatus;
   return (
     <ResourceRow className={`sk-inst-row${organizationManaged ? " sk-inst-row--organization" : ""}`}>
       <div className="sk-card-head resource-row__main">
@@ -79,17 +85,26 @@ function RuntimeSkillRow({
         </div>
       </div>
       <div className="resource-row__actions capability-skill-actions">
-        {onManageWorkflow ?
+        {builtinStatus === "notInstalled" ?
+          <Button size="compact" aria-label={`安装技能 ${name}`} loading={updating} onClick={async () => {
+            setUpdating(true);
+            try { await onInstall(skill); }
+            finally { setUpdating(false); }
+          }}>安装</Button>
+        : onManageWorkflow ?
           <button className="capability-button" type="button" onClick={onManageWorkflow}>管理流程</button>
         : <>
-          <div className="capability-skill-toggle">
-            <SkillToggle skill={skill} busy={updating} showStatus={false} onChange={async enabled => {
-              setUpdating(true);
-              try { await onToggle(skill, enabled); }
-              finally { setUpdating(false); }
-            }} />
-          </div>
+          {builtinStatus && (catalogView || builtinStatus === "unavailable")
+            ? <span className="resource-switch-status">{builtinStatus === "unavailable" ? "当前工作区不可用" : "已安装"}</span>
+            : <div className="capability-skill-toggle">
+              <SkillToggle skill={skill} busy={updating} showStatus={false} onChange={async enabled => {
+                setUpdating(true);
+                try { await onToggle(skill, enabled); }
+                finally { setUpdating(false); }
+              }} />
+            </div>}
           <ResourceMenu label={`技能 ${name}`} actions={[
+            ...(onRemove && builtinStatus ? [{ label: `卸载技能 ${name}`, text: "卸载", danger: true, onSelect: () => onRemove(skill) }] : []),
             ...(onUpload && skill.path && !organizationManaged && !skill.desktopBuiltin ? [{ label: `上传${name}到组织`, text: "上传到组织", onSelect: () => onUpload(skill) }] : []),
             ...(onRemove && removablePath && !organizationManaged ? [{ label: `移除技能 ${name}`, text: "移除技能", danger: true, onSelect: () => onRemove(skill) }] : []),
           ]} />
@@ -100,11 +115,7 @@ function RuntimeSkillRow({
 }
 
 /**
- * 技能页直接展示 EchoAgent Runtime 的技能扫描结果。
- *
- * Runtime 会自动扫描用户全局 `~/.echo-agent/skills`，并合并当前工作区、
- * 内置和插件技能。组织 Skill 也安装在该全局目录下，因此这里不再维护
- * 另一套“来源目录”或市场目录选择状态。
+ * 管理页还显示随应用分发、可按需安装的技能。
  */
 export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, cwd }: Props) {
   const [search, setSearch] = useState("");
@@ -130,7 +141,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
     setLoading(true);
     setError("");
     try {
-      const next = await skillsList(cwd);
+      const next = await skillsList(cwd, true);
       if (reloadGeneration.current === generation && currentCwd.current === cwd) {
         setSkills(next);
         return true;
@@ -181,13 +192,17 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
   }, [reloadSkills]);
 
   const builtinCount = skills.filter(skill => skill.scope === "bundled").length;
+  const personalSkills = useMemo(() => skills.filter(skill =>
+    skill.scope !== "bundled" || skill.builtinStatus === "installed" || skill.builtinStatus === "unavailable"
+  ), [skills]);
   const showingBuiltin = Boolean(builtinCount && (showBuiltin ?? true));
   const query = search.trim().toLowerCase();
   const groups = (Object.keys(capabilityGroups) as CapabilityGroup[]).filter(key =>
     skills.some(skill => skill.scope === "bundled" && skillGroup(skill) === key));
   const visible = useMemo(() => {
-    const collection = query ? skills : skills.filter(skill => showingBuiltin === (skill.scope === "bundled")
-      && (!showingBuiltin || group === "all" || skillGroup(skill) === group));
+    const collection = query ? skills : showingBuiltin
+      ? skills.filter(skill => skill.scope === "bundled" && (group === "all" || skillGroup(skill) === group))
+      : personalSkills;
     if (!query && showingBuiltin) collection.sort((left, right) =>
       (builtinSkill(left.name)?.icon ?? Number.MAX_SAFE_INTEGER) - (builtinSkill(right.name)?.icon ?? Number.MAX_SAFE_INTEGER));
     if (!query) return collection;
@@ -202,7 +217,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
         connector.id.includes(query) || (connector.label ?? "").toLowerCase().includes(query)
       ))
     ));
-  }, [query, skills, showingBuiltin, group]);
+  }, [query, skills, showingBuiltin, group, personalSkills]);
 
   const refreshAndReload = useCallback(async () => {
     if (currentCwd.current !== cwd) return;
@@ -239,7 +254,31 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
     }
   }, [onToast, toggleSkill, cwd, reloadSkills]);
 
+  const installSkill = useCallback(async (skill: SkillInfo) => {
+    setToggleError("");
+    try {
+      await setBuiltinInstalled("skill", skill.name, true);
+      await reloadSkills();
+    } catch (error) {
+      await reloadSkills(true);
+      throw error;
+    }
+  }, [reloadSkills]);
+
   const handleRemove = useCallback((skill: SkillInfo) => {
+    if (skill.builtinStatus) {
+      requestConfirmation({
+        title: `卸载技能“${skill.displayName || skill.name}”？`,
+        description: "卸载后可在内置目录重新安装。",
+        confirmLabel: "卸载",
+        danger: true,
+        action: async () => {
+          try { await setBuiltinInstalled("skill", skill.name, false); }
+          finally { await reloadSkills(true); }
+        },
+      });
+      return;
+    }
     const removablePath = skill.managed ? skill.path : skill.configuredPath;
     if (!removablePath) {
       onToast?.("该技能由项目、内置包或插件管理，请在对应来源中修改");
@@ -287,7 +326,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
 
         {showWorkflows && cwd ? <WorkflowCollection key={cwd} cwd={cwd} onToast={onToast} onOpenSource={onOpenSource} /> : <>
         {builtinCount > 0 && !query && <CatalogNavigation
-          personalLabel="我的技能" personalCount={skills.length - builtinCount}
+          personalLabel="我的技能" personalCount={personalSkills.length}
           showingBuiltin={showingBuiltin} onCollection={setShowBuiltin} groups={groups} group={group} onGroup={setGroup} />}
         {error && (
           <CapabilityError onRetry={() => void refreshAndReload()} retrying={loading}>
@@ -303,7 +342,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
             description="支持本地文件，也可从组织页面安装共享技能" />
         ) : visible.length === 0 ? (
           <CapabilityEmptyState icon={<PuzzlePieceIcon size="lg" />}
-            title={search.trim() ? `没有找到与「${search}」匹配的技能` : showingBuiltin ? "该领域暂无内置技能" : "还没有添加其他技能"}
+            title={search.trim() ? `没有找到与「${search}」匹配的技能` : showingBuiltin ? "该领域暂无内置技能" : "还没有已安装的技能"}
             onClear={search.trim() ? () => setSearch("") : undefined} />
         ) : <>
           <ResourceList hideViewSwitch layout="compact" defaultView="cards"
@@ -312,6 +351,11 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
             aria-label={query ? "技能搜索结果" : showingBuiltin ? "内置技能目录" : "已安装技能"}>
             {visible.map((skill) => (
               <RuntimeSkillRow key={skillCatalogKey(skill)} skill={skill} onOpen={() => setDetailKey(skillCatalogKey(skill))}
+                catalogView={showingBuiltin || Boolean(query)}
+                onInstall={async item => {
+                  try { await installSkill(item); }
+                  catch (error) { setToggleError(String(error).replace(/^Error:\s*/, "")); }
+                }}
                 onToggle={handleToggle} onRemove={handleRemove} onUpload={setUploadSkill}
                 onManageWorkflow={cwd && isWorkflowSkill(skill) ? () => setShowWorkflows(true) : undefined} />
             ))}
@@ -331,6 +375,7 @@ export function SkillsTab({ pills, onToast, onOpenSource, onOpenMeetingMinutes, 
       {detail && <SkillDetailsDialog key={detailKey} title={detail.displayName || detail.name} skill={detail} cwd={cwd}
         workflow={Boolean(cwd && isWorkflowSkill(detail))} onClose={() => setDetailKey(null)}
         onOpenMeetingMinutes={onOpenMeetingMinutes}
+        onInstall={installSkill}
         onToggle={cwd && isWorkflowSkill(detail) ? undefined : toggleSkill} />}
       {dialog}
     </div>

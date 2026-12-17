@@ -1472,7 +1472,17 @@ mod tests {
         }
         let app_resources =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/desktop-capabilities");
-        echo_agent_core::discovery::set_desktop_capabilities_root(app_resources.clone());
+        use crate::desktop_capabilities::{self, BuiltinKind};
+        desktop_capabilities::register(app_resources.clone()).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let expert_path = app_resources.join("agents/汇报 PPT 制作.md");
+        assert!(crate::agents_store::require_runtime_identity(
+            "汇报 PPT 制作",
+            &expert_path,
+            workspace.path(),
+        )
+        .is_err());
+        desktop_capabilities::update(BuiltinKind::Expert, "汇报 PPT 制作", true).unwrap();
         create_team_for_session(
             CreateTeamInput {
                 team_id: "复盘".into(),
@@ -1494,13 +1504,19 @@ mod tests {
                 .canonicalize()
                 .unwrap()
         );
-        let workspace = tempfile::tempdir().unwrap();
         crate::agents_store::require_runtime_identity(
             &member.name,
             Path::new(&member.file),
             workspace.path(),
         )
         .unwrap();
+        desktop_capabilities::update(BuiltinKind::Expert, "汇报 PPT 制作", false).unwrap();
+        assert!(crate::agents_store::require_runtime_identity(
+            &member.name,
+            Path::new(&member.file),
+            workspace.path(),
+        )
+        .is_err());
     }
 
     #[test]

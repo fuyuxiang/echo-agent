@@ -148,7 +148,7 @@ describe('extension navigation preserves the live management context', () => {
 
     await choose('技能', '管理技能');
     expect(await screen.findByRole('region', { name: '已安装技能' })).toBeVisible();
-    expect(client.skillsList).toHaveBeenLastCalledWith('/workspace');
+    expect(client.skillsList).toHaveBeenLastCalledWith('/workspace', true);
     await returnToDraft();
 
     await choose('技能', '从本地添加技能');

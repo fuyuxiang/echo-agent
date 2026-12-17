@@ -474,6 +474,8 @@ export interface SessionSummaryEvent {
 
 // ---------- skills (echo.agent/skills/*) ----------
 
+export type BuiltinStatus = "notInstalled" | "installed" | "unavailable";
+
 /** One discovered skill. Mirrors EchoAgent's `SkillInfo`. */
 export interface SkillInfo {
   name: string;
@@ -491,6 +493,7 @@ export interface SkillInfo {
   managed?: boolean;
   /** Shipped as part of the desktop application. */
   desktopBuiltin?: boolean;
+  builtinStatus?: BuiltinStatus;
   /** Signed package synchronized from the organization server. */
   orgManaged?: boolean;
   orgSkillId?: string;
@@ -733,6 +736,7 @@ export interface AgentEntry {
   scope: string;
   /** True for expert definitions shipped by the desktop app. */
   desktopBuiltin?: boolean;
+  builtinStatus?: BuiltinStatus;
   /** Absolute path to the `.md` file. */
   path: string;
   /** Full file contents (frontmatter + body), for the editor view. */

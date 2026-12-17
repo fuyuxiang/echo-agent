@@ -13,6 +13,7 @@ mod attachment_preview;
 mod automation;
 mod automations;
 mod backup;
+mod desktop_capabilities;
 #[cfg(test)]
 #[path = "../../agent/crates/echo-agent-runtime/src/session/acp_session_impl/desktop_delivery.rs"]
 mod desktop_delivery_tests;
@@ -911,9 +912,12 @@ pub fn run() {
                     .join("resources/desktop-capabilities");
                 (root.join("agents").is_dir() && root.join("skills").is_dir()).then_some(root)
             });
-            match capabilities {
-                Some(root) => echo_agent_core::discovery::set_desktop_capabilities_root(root),
-                None => tracing::warn!("could not locate bundled desktop capabilities"),
+            if let Some(root) = capabilities {
+                if let Err(error) = desktop_capabilities::register(root) {
+                    tracing::warn!(%error, "could not register bundled desktop capabilities");
+                }
+            } else {
+                tracing::warn!("could not locate bundled desktop capabilities");
             }
             if let Err(error) = host_watchdog::start() {
                 tracing::warn!(%error, "host crash recovery could not start; renderer recovery remains available");
@@ -1142,6 +1146,7 @@ pub fn run() {
             harness::skills::skills_add,
             harness::skills::skills_remove,
             harness::skills::skills_toggle,
+            desktop_capabilities::desktop_builtin_set_installed,
             skill_installer::skills_inspect_package,
             skill_installer::skills_inspect_packages,
             skill_installer::skills_install_package,

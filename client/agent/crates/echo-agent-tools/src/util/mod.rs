@@ -1,6 +1,7 @@
 pub mod base64_images;
 pub mod binary;
 pub mod command_display;
+pub mod desktop_capabilities;
 pub mod echo_agent_home;
 pub mod env;
 pub mod fs;

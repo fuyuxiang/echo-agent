@@ -4,16 +4,16 @@
 //! `<cwd>/.echo-agent/skills/`, and a few bundled/plugin dirs (see
 //! `echo-agent-tools/src/implementations/skills/discovery.rs`). Each skill is a
 //! directory containing a `SKILL.md` with YAML frontmatter. EchoAgent exposes the
-//! full CRUD surface over ACP — we call those methods here rather than reading
-//! the filesystem ourselves, because EchoAgent holds the canonical enabled/disabled
-//! state in `~/.echo-agent/config.toml` (`[skills] disabled`, `[skills] paths`) and
-//! reloads on file changes.
+//! installed skill inventory and enabled/disabled preferences over ACP. The
+//! management page can also request bundled packages from the desktop catalog.
 
 #[cfg(test)]
 use agent_client_protocol as acp;
 use echo_agent_tools::implementations::skills::capability::{
     ConnectorState, SkillCapabilityReport,
 };
+use echo_agent_tools::implementations::skills::discovery::desktop_skill_catalog;
+use echo_agent_tools::util::desktop_capabilities::catalog_path;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::collections::HashMap;
@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::State;
 
+use crate::desktop_capabilities::{self, BuiltinStatus};
 use crate::ext::{call_ext, raw_params};
 use crate::harness::state::HarnessState;
 
@@ -137,7 +138,7 @@ fn command_cwd(
 /// (`echo-agent-tools/src/implementations/skills/types.rs:40`). Unknown/missing
 /// fields fall back to defaults — the shape is stable across EchoAgent versions but
 /// we stay defensive.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillInfo {
     pub name: String,
@@ -167,6 +168,8 @@ pub struct SkillInfo {
     pub managed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub desktop_builtin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) builtin_status: Option<BuiltinStatus>,
     /// True for a signed package synchronized from echo-agent-server. Kept
     /// separate from `managed`, which means the local package installer owns
     /// the directory and may safely uninstall it.
@@ -214,10 +217,7 @@ impl SkillInfo {
 }
 
 pub(crate) fn is_desktop_builtin_path(path: &Path) -> bool {
-    echo_agent_core::discovery::desktop_capabilities_root()
-        .and_then(|root| root.join("skills").canonicalize().ok())
-        .zip(path.canonicalize().ok())
-        .is_some_and(|(root, path)| path.starts_with(root))
+    catalog_path(path).is_some_and(|path| path.starts_with("skills"))
 }
 
 fn preview_skill_markdown(path: &Path) -> Result<String, String> {
@@ -273,6 +273,7 @@ pub async fn skills_list(
     state: State<'_, HarnessState>,
     access: State<'_, crate::shell_fs::FilesystemAccess>,
     cwd: Option<String>,
+    include_builtin_catalog: Option<bool>,
 ) -> Result<Vec<SkillInfo>, String> {
     let tx = state
         .tx
@@ -281,7 +282,7 @@ pub async fn skills_list(
         .clone()
         .ok_or("agent not initialized")?;
     let cwd = command_cwd(&state, &access, cwd)?;
-    let skills = skills_list_with_tx(&tx, Some(cwd)).await?;
+    let mut skills = skills_list_with_tx(&tx, Some(cwd)).await?;
     for skill in &skills {
         if let Some(path) = skill.path.as_deref() {
             if let Err(error) = access.record_trusted_package_source(Path::new(path)) {
@@ -292,6 +293,49 @@ pub async fn skills_list(
             if let Err(error) = access.record_configured_skill_source(path) {
                 tracing::warn!(%error, %path, "ignored invalid configured Skill source");
             }
+        }
+    }
+    if include_builtin_catalog == Some(true) {
+        let installations = desktop_capabilities::installations()?;
+        let mut active_paths = std::collections::HashSet::new();
+        for skill in skills.iter_mut().filter(|skill| skill.desktop_builtin) {
+            skill.builtin_status = Some(BuiltinStatus::Installed);
+            if let Some(path) = skill
+                .path
+                .as_deref()
+                .and_then(|path| catalog_path(Path::new(path)))
+            {
+                active_paths.insert(path);
+            }
+        }
+        for entry in desktop_skill_catalog() {
+            if catalog_path(Path::new(&entry.path)).is_some_and(|path| active_paths.contains(&path))
+            {
+                continue;
+            }
+            skills.push(SkillInfo {
+                qualified_name: Some(format!("bundled:{}", entry.name)),
+                name: entry.name,
+                display_name: entry.display_name,
+                description: Some(entry.description),
+                scope: Some("bundled".into()),
+                user_invocable: Some(entry.user_invocable),
+                author: entry.author,
+                license: entry.license,
+                compatibility: entry.compatibility,
+                when_to_use: entry.when_to_use,
+                desktop_builtin: true,
+                builtin_status: Some(desktop_capabilities::catalog_only_status(
+                    &installations,
+                    &entry.path,
+                )),
+                capability: Some(crate::skill_installer::inspect_installed_capability(
+                    &entry.path,
+                    None,
+                )),
+                path: Some(entry.path),
+                ..Default::default()
+            });
         }
     }
     Ok(skills)
@@ -305,7 +349,19 @@ pub async fn skills_preview(
     access: State<'_, crate::shell_fs::FilesystemAccess>,
     name: String,
     cwd: Option<String>,
+    desktop_builtin: Option<bool>,
 ) -> Result<String, String> {
+    if desktop_builtin == Some(true) {
+        let path = desktop_skill_catalog()
+            .into_iter()
+            .find(|skill| skill.name == name)
+            .map(|skill| PathBuf::from(skill.path))
+            .filter(|path| is_desktop_builtin_path(path))
+            .ok_or("内置技能不存在，请刷新列表")?;
+        return tauri::async_runtime::spawn_blocking(move || preview_skill_markdown(&path))
+            .await
+            .map_err(|error| format!("读取技能说明失败：{error}"))?;
+    }
     let generation = state
         .init_generation
         .load(std::sync::atomic::Ordering::Acquire);

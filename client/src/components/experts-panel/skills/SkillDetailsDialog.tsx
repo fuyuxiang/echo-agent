@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { PuzzlePieceIcon } from "@/foundation/components/Icon/icons";
-import { skillsList, skillsPreview } from "@/lib/agent-client";
+import { setBuiltinInstalled, skillsList, skillsPreview } from "@/lib/agent-client";
 import { builtinSkill, capabilityGroups } from "@/lib/builtin-capabilities";
 import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
 import { useOrgSessionStore } from "@/stores/org-session-store";
@@ -44,7 +44,7 @@ function previewBody(raw: string, title: string): string | null {
   return (duplicateTitle ? body.slice(title.length + 2).trimStart() : body) || null;
 }
 
-export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogError, onRetryCatalog, onClose, onToggle, onOpenMeetingMinutes, workflow }: {
+export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogError, onRetryCatalog, onClose, onToggle, onInstall, onOpenMeetingMinutes, workflow }: {
   title: string;
   skill?: SkillInfo;
   cwd?: string;
@@ -53,6 +53,7 @@ export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogE
   onRetryCatalog?: () => void;
   onClose: () => void;
   onToggle?: (skill: SkillInfo, enabled: boolean) => Promise<void>;
+  onInstall?: (skill: SkillInfo) => Promise<void>;
   onOpenMeetingMinutes?: () => void;
   workflow?: boolean;
 }) {
@@ -61,27 +62,28 @@ export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogE
   const [busy, setBusy] = useState(false);
   const [toggleError, setToggleError] = useState("");
   const path = skill?.path;
-  const name = skill?.qualifiedName ?? skill?.name;
+  const unavailable = skill?.builtinStatus === "notInstalled" || skill?.builtinStatus === "unavailable";
+  const name = unavailable ? skill.name : skill?.qualifiedName ?? skill?.name;
 
   useEffect(() => {
     if (!name) return;
     let live = true;
     setPreview({});
     if (!path) { setPreview({ body: null }); return; }
-    void skillsPreview(name, cwd).then(raw => {
+    void skillsPreview(name, cwd, unavailable).then(raw => {
       if (live) setPreview({ body: previewBody(raw, title) });
     }).catch(error => {
       if (live) setPreview({ error: String(error).replace(/^Error:\s*/, "") });
     });
     return () => { live = false; };
-  }, [cwd, name, path, retry, title]);
+  }, [cwd, name, path, retry, title, unavailable]);
 
-  const toggle = async (enabled: boolean) => {
-    if (!skill || !onToggle || busy) return;
+  const update = async (action: () => Promise<void>) => {
+    if (busy) return;
     setBusy(true);
     setToggleError("");
     try {
-      await onToggle(skill, enabled);
+      await action();
     } catch (error) {
       setToggleError(String(error).replace(/^Error:\s*/, ""));
     } finally {
@@ -92,9 +94,13 @@ export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogE
   return <OrganizationDetailDialog label={`技能详情：${title}`} title={title} closeLabel="关闭技能详情"
     icon={skill ? <SkillArtwork skill={skill} workflow={workflow} /> : <ResourceIcon><PuzzlePieceIcon size={20} /></ResourceIcon>}
     panelClassName="capability-skill-dialog" summary={skill?.description}
-    titleAction={skill && <div className="capability-skill-toggle"><SkillToggle skill={skill} busy={busy}
-      onChange={onToggle ? enabled => void toggle(enabled) : undefined} /></div>}
-    footer={packaged && skill?.name === "echo-audio-transcription" && onOpenMeetingMinutes &&
+    titleAction={skill && (unavailable
+      ? skill.builtinStatus === "notInstalled" && onInstall
+        ? <Button size="compact" loading={busy} onClick={() => void update(() => onInstall(skill))}>安装</Button>
+        : <span className="resource-switch-status">{skill.builtinStatus === "notInstalled" ? "未安装" : "当前工作区不可用"}</span>
+      : <div className="capability-skill-toggle"><SkillToggle skill={skill} busy={busy}
+        onChange={onToggle ? enabled => void update(() => onToggle(skill, enabled)) : undefined} /></div>)}
+    footer={!unavailable && packaged && skill?.name === "echo-audio-transcription" && onOpenMeetingMinutes &&
       <Button variant="primary" onClick={() => { onClose(); onOpenMeetingMinutes(); }}>打开{SIDEBAR_MENU_ITEMS.meetings.label}</Button>}
     onClose={onClose}>
     {catalogLoading && !skill && <p role="status">正在查找技能…</p>}
@@ -104,7 +110,7 @@ export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogE
       <div className="capability-detail-tags">
         <span className="resource-tag">{skillSourceLabel(skill)}</span>
         {packaged && <span className="resource-tag">{capabilityGroups[packaged.group]}</span>}
-        {onToggle && !isOrganizationSkill(skill) && <span className="resource-tag">全局技能设置</span>}
+        {!unavailable && onToggle && !isOrganizationSkill(skill) && <span className="resource-tag">全局技能设置</span>}
       </div>
       <div className="capability-skill-document">
         {skill.whenToUse && skill.whenToUse !== skill.description && <section>
@@ -143,7 +149,7 @@ export function LinkedSkillDetailsDialog({ reference, cwd, onClose }: {
   const load = useCallback(async () => {
     const request = ++generation.current;
     try {
-      const catalog = await skillsList(cwd);
+      const catalog = await skillsList(cwd, true);
       const expected = reference.toLowerCase();
       const normalizedPath = (path: string) => path.replaceAll("\\", "/").replace(/\/SKILL\.md$/i, "").replace(/\/$/, "");
       const skill = catalog.find(item => item.qualifiedName?.toLowerCase() === expected)
@@ -168,6 +174,10 @@ export function LinkedSkillDetailsDialog({ reference, cwd, onClose }: {
   const title = current?.skill?.displayName ?? builtinSkill(reference)?.title ?? reference;
   return <SkillDetailsDialog key={context} title={title} skill={current?.skill} cwd={cwd}
     catalogLoading={!current} catalogError={current?.error} onRetryCatalog={() => { setResult(undefined); void load(); }}
+    onInstall={async skill => {
+      try { await setBuiltinInstalled("skill", skill.name, true); }
+      finally { if (requestRef.current === context) await load(); }
+    }}
     onClose={onClose} onToggle={async (skill, enabled) => {
       await updateSkillPreference(skill, enabled, cwd);
       if (requestRef.current === context) await load();

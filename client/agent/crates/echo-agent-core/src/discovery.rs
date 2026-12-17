@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::OnceLock;
 
 use echo_agent_tools::types::config_source::ConfigSource;
 
@@ -18,16 +17,7 @@ use crate::prompt::context::TemplateOverride;
 /// Project-level agent directories to scan (`.echo-agent/agents/` + `.claude/agents/` compat).
 const PROJECT_AGENT_SUBDIRS: &[&str] = &[".echo-agent/agents", ".claude/agents"];
 
-static DESKTOP_CAPABILITIES_ROOT: OnceLock<PathBuf> = OnceLock::new();
-
-/// The desktop host registers its installed resources before starting the Runtime.
-pub fn set_desktop_capabilities_root(root: PathBuf) {
-    let _ = DESKTOP_CAPABILITIES_ROOT.set(root);
-}
-
-pub fn desktop_capabilities_root() -> Option<&'static Path> {
-    DESKTOP_CAPABILITIES_ROOT.get().map(PathBuf::as_path)
-}
+pub use echo_agent_tools::util::desktop_capabilities::root as desktop_capabilities_root;
 
 /// Existing project-level agent dirs (`.echo-agent/agents` / `.claude/agents`), walked
 /// from `cwd` up to the git worktree root (inclusive). Returns
@@ -710,7 +700,9 @@ fn load_definition_from_path(
     error_message: &str,
     scope_override: Option<AgentScope>,
 ) -> Option<AgentDefinition> {
-    if !agent_file.is_file() {
+    if !agent_file.is_file()
+        || !echo_agent_tools::util::desktop_capabilities::is_available(agent_file)
+    {
         return None;
     }
 
@@ -747,7 +739,9 @@ fn load_definitions_from_dir(
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+        if path.extension().and_then(|e| e.to_str()) != Some("md")
+            || !echo_agent_tools::util::desktop_capabilities::is_available(&path)
+        {
             continue;
         }
 

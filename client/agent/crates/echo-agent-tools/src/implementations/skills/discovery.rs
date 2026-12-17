@@ -703,6 +703,33 @@ fn managed_package_references_are_not_skills() {
 /// host-driven scans), so the vendor-default denylist is applied here to cover
 /// every path. See [`is_vendor_default_skill`].
 pub fn parse_skill_files(skill_files: Vec<(PathBuf, SkillScope)>) -> Vec<SkillInfo> {
+    let installations =
+        crate::util::desktop_capabilities::Installations::read().unwrap_or_default();
+    parse_skill_files_inner(skill_files.into_iter().filter(|(path, _)| {
+        crate::util::desktop_capabilities::catalog_path(path)
+            .is_none_or(|path| installations.contains(&path))
+    }))
+}
+
+/// Management catalog metadata, including packages unavailable to the runtime.
+pub fn desktop_skill_catalog() -> Vec<SkillInfo> {
+    let Some(root) = crate::util::desktop_capabilities::root() else {
+        return Vec::new();
+    };
+    parse_skill_files_inner(
+        find_skill_paths(root)
+            .into_iter()
+            .filter(|path| {
+                crate::util::desktop_capabilities::catalog_path(path)
+                    .is_some_and(|path| path.starts_with("skills"))
+            })
+            .map(|path| (path, SkillScope::Bundled)),
+    )
+}
+
+fn parse_skill_files_inner(
+    skill_files: impl IntoIterator<Item = (PathBuf, SkillScope)>,
+) -> Vec<SkillInfo> {
     #[cfg(feature = "desktop")]
     let managed =
         dunce::canonicalize(crate::util::echo_agent_home::echo_agent_home().join("skills")).ok();

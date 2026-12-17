@@ -130,7 +130,8 @@ async fn resident_reload_child() {
     );
     let cwd = home.join("workspace");
     let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/desktop-capabilities");
-    echo_agent_core::discovery::set_desktop_capabilities_root(resources.clone());
+    use crate::desktop_capabilities::{self, BuiltinKind};
+    desktop_capabilities::register(resources.clone()).unwrap();
     let handle = crate::harness::agent_runtime::spawn_agent_runtime().unwrap();
     let run = async {
         let init = crate::harness::agent_runtime::initialize(&handle.tx)
@@ -175,30 +176,26 @@ async fn resident_reload_child() {
         let catalog = skills_list_with_tx(&handle.tx, Some(cwd.to_string_lossy().into_owned()))
             .await
             .unwrap();
-        let commands = command_names().await;
-        let mut expected = std::fs::read_dir(resources.join("skills"))
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .filter(|entry| entry.path().join("SKILL.md").is_file())
-            .map(|entry| entry.file_name().into_string().unwrap())
-            .collect::<Vec<_>>();
-        let mut packaged_names = catalog
+        assert!(catalog.iter().all(|skill| !skill.desktop_builtin));
+        let packaged_command = "echo-presentation-outline";
+        assert!(!command_names()
+            .await
             .iter()
-            .filter(|skill| skill.desktop_builtin)
-            .map(|skill| skill.name.clone())
-            .collect::<Vec<_>>();
-        expected.sort();
-        packaged_names.sort();
-        assert!(!expected.is_empty());
-        assert_eq!(packaged_names, expected);
-        for name in &expected {
-            assert!(
-                commands
-                    .iter()
-                    .any(|command| command.trim_start_matches('/') == name),
-                "bundled skill {name} is missing from the Runtime command catalog"
-            );
-        }
+            .any(|name| name.trim_start_matches('/') == packaged_command));
+        // Installing the expert also installs its bundled skill in one update.
+        assert!(desktop_capabilities::update(BuiltinKind::Expert, "汇报 PPT 制作", true).unwrap());
+        refresh_skills_with_tx(&handle.tx).await.unwrap();
+        assert!(command_names()
+            .await
+            .iter()
+            .any(|name| name.trim_start_matches('/') == packaged_command));
+        let catalog = skills_list_with_tx(&handle.tx, Some(cwd.to_string_lossy().into_owned()))
+            .await
+            .unwrap();
+        assert_eq!(
+            catalog.iter().filter(|skill| skill.desktop_builtin).count(),
+            1
+        );
         let packaged = catalog
             .iter()
             .find(|skill| skill.name == "echo-presentation-outline")
@@ -243,6 +240,16 @@ async fn resident_reload_child() {
             );
             assert!(prompt.contains("你是 EchoAgent 的汇报 PPT 制作"));
         }
+        assert!(desktop_capabilities::update(BuiltinKind::Skill, packaged_command, false).unwrap());
+        refresh_skills_with_tx(&handle.tx).await.unwrap();
+        assert!(!command_names()
+            .await
+            .iter()
+            .any(|name| name.trim_start_matches('/') == packaged_command));
+        assert!(!system_prompt().contains("<skill name=\"echo-presentation-outline\""));
+        assert!(desktop_capabilities::update(BuiltinKind::Skill, packaged_command, true).unwrap());
+        refresh_skills_with_tx(&handle.tx).await.unwrap();
+        assert!(system_prompt().contains("<skill name=\"echo-presentation-outline\""));
         let skill = cwd.join(".agents/skills/reload-marker");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "---\nname: reload-marker\ndescription: Controlled reload marker\n---\nUse the synthetic marker.\n").unwrap();

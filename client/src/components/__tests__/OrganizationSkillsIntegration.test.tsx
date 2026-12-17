@@ -181,7 +181,7 @@ it("workspace changes keep skill list and toggle on the same cwd, including a la
   rerender(<SkillsTab cwd="/synthetic/B" pills={null} />);
   await screen.findByText("skill-B");
   await act(async () => { finish(); });
-  expect(mocks.skillsList).toHaveBeenLastCalledWith("/synthetic/B");
+  expect(mocks.skillsList).toHaveBeenLastCalledWith("/synthetic/B", true);
   expect(screen.queryByText("skill-A")).not.toBeInTheDocument();
 });
 

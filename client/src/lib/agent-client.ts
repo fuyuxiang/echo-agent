@@ -1167,12 +1167,16 @@ export async function providersTestSavedModelConnection(modelId: string): Promis
 // ---------- skills (echo.agent/skills/*) ----------
 
 /** List all skills EchoAgent has discovered (user / project / bundled scopes). */
-export async function skillsList(cwd?: string): Promise<SkillInfo[]> {
-  return invoke<SkillInfo[]>("skills_list", { cwd: cwd ?? null });
+export async function skillsList(cwd?: string, includeBuiltinCatalog = false): Promise<SkillInfo[]> {
+  return invoke<SkillInfo[]>("skills_list", { cwd: cwd ?? null, ...(includeBuiltinCatalog && { includeBuiltinCatalog }) });
 }
 
-export async function skillsPreview(name: string, cwd?: string): Promise<string> {
-  return invoke<string>("skills_preview", { name, cwd: cwd ?? null });
+export async function skillsPreview(name: string, cwd?: string, desktopBuiltin = false): Promise<string> {
+  return invoke<string>("skills_preview", { name, cwd: cwd ?? null, ...(desktopBuiltin && { desktopBuiltin }) });
+}
+
+export function setBuiltinInstalled(kind: "skill" | "expert", name: string, installed: boolean): Promise<void> {
+  return invoke("desktop_builtin_set_installed", { kind, name, installed });
 }
 
 /** Add a skill path (directory or file) to `[skills].paths` and rescan. */
@@ -1345,8 +1349,8 @@ export async function agentsValidateReferences(cwd: string, references: Array<{ 
   if (references.length) await invoke("agents_validate_references", { cwd, references });
 }
 
-export async function agentsList(cwd?: string): Promise<AgentEntry[]> {
-  return invoke<AgentEntry[]>("agents_list", { cwd: cwd ?? null });
+export async function agentsList(cwd?: string, includeBuiltinCatalog = false): Promise<AgentEntry[]> {
+  return invoke<AgentEntry[]>("agents_list", { cwd: cwd ?? null, ...(includeBuiltinCatalog && { includeBuiltinCatalog }) });
 }
 
 /** Fetch a single agent file's full contents. */
