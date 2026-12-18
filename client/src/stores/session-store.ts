@@ -16,6 +16,7 @@ import {
   parseLegacyAttachmentPrompt,
   stripAttachmentTransportContext,
   stripInjectedUserContext,
+  REPLY_QUOTES_META_KEY,
 } from "@/lib/user-message";
 import {
   persistSessionControl,
@@ -45,6 +46,7 @@ export interface ChatMessage {
   parts: MessagePart[];
   /** Local paths attached to a user prompt, in selection order. */
   attachments?: string[];
+  replyQuotes?: string[];
   /** Exact model-facing prompt before Runtime execution. Hidden expert/project
    * context may differ from the visible text and must survive regeneration. */
   agentText?: string;
@@ -282,6 +284,7 @@ interface SessionState {
     sessionId?: string,
     agentText?: string,
     continuationOf?: string,
+    replyQuotes?: string[],
   ) => void;
   /** Remove the most recent optimistic user message and its empty assistant
    *  placeholder when `agent_send` rejects before the turn starts. */
@@ -751,6 +754,7 @@ function completeStreamingAssistant(
 interface ReplayedUserChunk {
   text: string;
   agentText?: string;
+  replyQuotes?: string[];
   attachments: string[];
   promptIndex?: number;
   sentAt?: number;
@@ -793,8 +797,13 @@ function normalizeUserChunk(update: Record<string, unknown>): ReplayedUserChunk 
   const legacy = parseLegacyAttachmentPrompt(rawText);
   const transport = stripAttachmentTransportContext(rawText);
   const visibleText = displayText ?? legacy.text;
+  const storedQuotes: unknown = contentMeta[REPLY_QUOTES_META_KEY];
+  const replyQuotes = Array.isArray(storedQuotes)
+    ? storedQuotes.filter((quote): quote is string => typeof quote === "string" && Boolean(quote.trim()))
+    : [];
   return {
     text: visibleText,
+    ...(replyQuotes.length ? { replyQuotes } : {}),
     agentText: transport.text && transport.text !== visibleText ? transport.text : undefined,
     attachments: mergePaths(structuredAttachments, legacy.attachments),
     promptIndex,
@@ -824,6 +833,7 @@ function applyUserChunk(transcript: SessionTranscript, chunk: ReplayedUserChunk,
         ...(promptId ? { promptId } : {}),
         parts: nextText,
         agentText: chunk.agentText ?? current.agentText,
+        ...(chunk.replyQuotes ? { replyQuotes: chunk.replyQuotes } : {}),
         continuationOf: chunk.continuationOf ?? current.continuationOf,
         attachments: mergePaths(current.attachments, chunk.attachments),
         sentAt: current.sentAt ?? chunk.sentAt,
@@ -852,6 +862,7 @@ function applyUserChunk(transcript: SessionTranscript, chunk: ReplayedUserChunk,
       ...(promptId ? { promptId } : {}),
       promptIndex: chunk.promptIndex,
       agentText: chunk.agentText ?? optimistic.agentText,
+      ...(chunk.replyQuotes ? { replyQuotes: chunk.replyQuotes } : {}),
       continuationOf: chunk.continuationOf ?? optimistic.continuationOf,
       attachments: mergePaths(optimistic.attachments, chunk.attachments),
       sentAt: optimistic.sentAt ?? chunk.sentAt,
@@ -864,6 +875,7 @@ function applyUserChunk(transcript: SessionTranscript, chunk: ReplayedUserChunk,
     role: "user",
     parts: chunk.text ? [{ kind: "text", text: chunk.text }] : [],
     agentText: chunk.agentText,
+    ...(chunk.replyQuotes ? { replyQuotes: chunk.replyQuotes } : {}),
     ...(chunk.continuationOf ? { continuationOf: chunk.continuationOf } : {}),
     attachments: chunk.attachments,
     promptIndex: chunk.promptIndex,
@@ -1595,7 +1607,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       });
     },
 
-    pushUser: (text, attachments = [], sessionId, agentText, continuationOf) => {
+    pushUser: (text, attachments = [], sessionId, agentText, continuationOf, replyQuotes) => {
       const sid = sessionId ?? get().sessionId;
       if (!sid) return;
       applyToTranscript(sid, (t) => ({
@@ -1607,6 +1619,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
             role: "user",
             parts: [{ kind: "text", text }],
             attachments: normalizeAttachmentPaths(attachments),
+            ...(replyQuotes?.length ? { replyQuotes: [...replyQuotes] } : {}),
             ...(agentText && agentText !== text ? { agentText } : {}),
             ...(continuationOf ? { continuationOf } : {}),
             complete: true,
@@ -1723,6 +1736,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
           const messages = [...tr.messages];
           messages[userIndex] = { ...user, promptIndex: chunk.promptIndex, promptId: updatePromptId,
             agentText: chunk.agentText ?? user.agentText,
+            ...(chunk.replyQuotes ? { replyQuotes: chunk.replyQuotes } : {}),
             attachments: mergePaths(user.attachments, chunk.attachments),
             sentAt: user.sentAt ?? chunk.sentAt };
           return { ...tr, messages };

@@ -19,7 +19,14 @@ import { clearLegacyWorkspaceSideChats, legacyWorkspaceSideChats } from "@/lib/w
  */
 export const HOME_DRAFT_KEY = "__home__";
 const SIDE_CHAT_KEY = "echoagent.side-chats.v1";
+const DRAFT_REPLY_QUOTES_KEY = "echoagent.draft-reply-quotes.v1";
 interface SideChat { childId?: string; draft?: string; reference?: string; draftModelId?: string; draftPermissionMode?: PermissionMode }
+interface DraftReplyQuote { id: string; text: string }
+
+function isDraftReplyQuoteMap(value: unknown): value is Record<string, DraftReplyQuote[]> {
+  return !!value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every(quotes =>
+    Array.isArray(quotes) && quotes.every(quote => quote && typeof quote.id === "string" && typeof quote.text === "string"));
+}
 
 function isSideChatMap(value: unknown): value is Record<string, SideChat> {
   return !!value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every(chat =>
@@ -94,6 +101,7 @@ interface SessionsState {
    * The `__home__` sentinel covers the HomePage ("新建任务") input.
    */
   drafts: Record<string, string>;
+  draftReplyQuotes: Record<string, DraftReplyQuote[]>;
   sideChats: Record<string, SideChat>;
 
   setIndependent: (list: SessionSummary[]) => void;
@@ -115,6 +123,7 @@ interface SessionsState {
   setDraft: (id: string, text: string) => void;
   /** Drop the draft for one session id (no-op if absent). */
   clearDraft: (id: string) => void;
+  updateDraftReplyQuotes: (id: string, update: (quotes: DraftReplyQuote[]) => DraftReplyQuote[]) => void;
   updateSideChat: (parentId: string, patch: SideChat) => void;
   /** Insert or merge a session entry. A cwd-less patch updates an existing row
    *  or waits for a later authoritative catalog hydration. */
@@ -146,6 +155,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   filterDate: null,
   pendingSessionPatches: {},
   drafts: readDurable<Record<string, string>>("echoagent.drafts.v1", {}, isStringMap),
+  draftReplyQuotes: readDurable<Record<string, DraftReplyQuote[]>>(DRAFT_REPLY_QUOTES_KEY, {}, isDraftReplyQuoteMap),
   sideChats: initialSideChats,
 
   setIndependent: (incoming) =>
@@ -219,11 +229,23 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     set((state) => {
       saveDraftAttachments(id, []);
       touchDraft(id);
-      if (!Object.prototype.hasOwnProperty.call(state.drafts, id)) return {};
-      const next = { ...state.drafts };
-      delete next[id];
-      return { drafts: next };
+      if (!Object.prototype.hasOwnProperty.call(state.drafts, id) && !state.draftReplyQuotes[id]) return {};
+      const drafts = { ...state.drafts };
+      const draftReplyQuotes = { ...state.draftReplyQuotes };
+      delete drafts[id];
+      delete draftReplyQuotes[id];
+      return { drafts, draftReplyQuotes };
     }),
+  updateDraftReplyQuotes: (id, update) => set(state => {
+    if (state.deletedSessionIds.includes(id)) return state;
+    const previous = state.draftReplyQuotes[id] ?? [];
+    const quotes = update(previous);
+    if (quotes === previous || !quotes.length && !previous.length) return state;
+    const draftReplyQuotes = { ...state.draftReplyQuotes };
+    if (quotes.length) draftReplyQuotes[id] = quotes;
+    else delete draftReplyQuotes[id];
+    return { draftReplyQuotes };
+  }),
   updateSideChat: (parentId, patch) => set(state => {
     if (state.deletedSessionIds.includes(parentId) || (patch.childId && state.deletedSessionIds.includes(patch.childId))) return state;
     const chat = { ...state.sideChats[parentId], ...patch };
@@ -317,6 +339,11 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         drafts = { ...state.drafts };
         delete drafts[id];
       }
+      let draftReplyQuotes = state.draftReplyQuotes;
+      if (draftReplyQuotes[id]) {
+        draftReplyQuotes = { ...draftReplyQuotes };
+        delete draftReplyQuotes[id];
+      }
 
       const pendingSessionPatches = { ...state.pendingSessionPatches };
       delete pendingSessionPatches[id];
@@ -329,13 +356,14 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         if (chat.childId !== id) return [[parent, chat]];
         return chat.draft || chat.reference || chat.draftModelId ? [[parent, { ...chat, childId: undefined }]] : [];
       }));
-      if (!found && !explicitCwd) return { drafts, deletedSessionIds, sideChats };
+      if (!found && !explicitCwd) return { drafts, draftReplyQuotes, deletedSessionIds, sideChats };
 
       return {
         independent,
         deletedSessionIds,
         workspaces,
         drafts,
+        draftReplyQuotes,
         sideChats,
         pendingSessionPatches,
         currentSessionId:
@@ -347,6 +375,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
 useSessionsStore.subscribe((state, previous) => {
   if (state.currentSessionId !== previous.currentSessionId) saveRecoverySessionId(state.currentSessionId);
   if (state.sideChats !== previous.sideChats) writeDurable(SIDE_CHAT_KEY, state.sideChats);
+  if (state.draftReplyQuotes !== previous.draftReplyQuotes) writeDurable(DRAFT_REPLY_QUOTES_KEY, state.draftReplyQuotes);
   if (state.drafts !== previous.drafts) {
     writeDurable("echoagent.drafts.v1", state.drafts);
     for (const id of new Set([...Object.keys(state.drafts), ...Object.keys(previous.drafts)])) {

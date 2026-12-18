@@ -71,6 +71,7 @@ pub const UI_KEYS: &[&str] = &[
     "echoagent.group-outbox.v1",
     "echoagent.outbox.v1",
     "echoagent.draft-attachments.v1",
+    "echoagent.draft-reply-quotes.v1",
     "echoagent.task-artifacts.v1",
     "echo.meeting-drafts.v1",
     "echo.meeting-drafts.v1.recovery",

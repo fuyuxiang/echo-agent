@@ -1,5 +1,128 @@
 /* ---------- Chat ---------- */
 
+.answer-selection-actions {
+  position: absolute;
+  z-index: var(--echo-layer-popover);
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 3px;
+  border: 1px solid var(--echo-border-default);
+  border-radius: var(--echo-radius-control);
+  background: var(--echo-surface-content);
+  box-shadow: var(--echo-shadow-md);
+  user-select: none;
+}
+
+.reply-quotes {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 2px;
+  border: 1px solid var(--echo-border-default);
+  border-radius: var(--echo-radius-control);
+  background: var(--echo-surface-content);
+}
+
+.reply-quotes button, .reply-quotes__preview button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: calc(var(--echo-radius-control) - 2px);
+  background: transparent;
+  color: var(--echo-text-medium);
+  font: inherit;
+  cursor: pointer;
+}
+
+.reply-quotes .reply-quotes__trigger {
+  gap: 6px;
+  min-height: 26px;
+  padding: 3px 6px;
+  color: var(--echo-text-strong);
+  font-size: var(--echo-ui-text-size);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.reply-quotes__trigger > svg {
+  color: var(--echo-text-medium);
+}
+
+.reply-quotes--sent {
+  border-radius: 999px;
+}
+
+.reply-quotes--sent .reply-quotes__trigger {
+  padding-inline: 9px;
+  border-radius: inherit;
+}
+
+.msg__reply-quotes {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 7px;
+}
+
+.msg__user-content--quoted {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.msg__user-content--quoted .msg__bubble {
+  max-width: 100%;
+}
+
+.reply-quotes__remove {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
+.reply-quotes button:hover, .reply-quotes__preview button:hover {
+  background: var(--echo-button-secondary-bg-hover);
+  color: var(--echo-text-strong);
+}
+
+.reply-quotes__preview {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--echo-border-default);
+  border-radius: var(--echo-radius-control);
+  background: var(--echo-surface-raised);
+  color: var(--echo-text-strong);
+  box-shadow: var(--echo-shadow-popover);
+}
+
+.reply-quotes__excerpt {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.reply-quotes__excerpt blockquote {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 8px;
+  border-inline-start: 2px solid var(--echo-border-default);
+  font-size: var(--echo-ui-text-size);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

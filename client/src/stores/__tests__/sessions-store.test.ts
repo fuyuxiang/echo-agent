@@ -50,6 +50,7 @@ describe("sessions-store drafts", () => {
       filterDate: null,
       pendingSessionPatches: {},
       drafts: {},
+      draftReplyQuotes: {},
       sideChats: {},
     });
   });
@@ -129,6 +130,22 @@ describe("sessions-store drafts", () => {
     expect(useSessionsStore.getState().drafts.s1).toBeUndefined();
     // 缺失 key 不抛错。
     expect(() => useSessionsStore.getState().clearDraft("nope")).not.toThrow();
+  });
+
+  it("引用随草稿按会话持久化，清空草稿或删除会话时移除", () => {
+    const store = useSessionsStore.getState();
+    const excerpt = { id: "quote", text: "选中的回复" };
+    store.updateDraftReplyQuotes("s1", () => [excerpt]);
+    store.updateDraftReplyQuotes("s2", () => [excerpt]);
+    expect(JSON.parse(localStorage.getItem("echoagent.draft-reply-quotes.v1")!).data).toEqual({
+      s1: [excerpt], s2: [excerpt],
+    });
+    expect(useSessionsStore.getState().drafts).toEqual({});
+    store.clearDraft("s1");
+    expect(useSessionsStore.getState().draftReplyQuotes).toEqual({ s2: [excerpt] });
+    store.remove("s2");
+    store.updateDraftReplyQuotes("s2", () => [excerpt]);
+    expect(useSessionsStore.getState().draftReplyQuotes).toEqual({});
   });
 
   it("remove(sessionId) 顺带清掉该会话的草稿", () => {

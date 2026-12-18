@@ -8,6 +8,7 @@
 import { useId, useState } from "react";
 import { ChevronDown, ListOrdered } from "lucide-react";
 import { useAppDialog } from "./AppDialog";
+import { ReplyQuotes } from "./ReplyQuotes";
 import { useMessageQueueStore, type QueueItem } from "@/stores/message-queue-store";
 import { attachmentBasename } from "@/lib/user-message";
 import {
@@ -216,7 +217,7 @@ function QueueRow({
 
   const commit = () => {
     const t = draft.trim();
-    const saved = t || item.attachments?.length ? onCommitEdit(t) : onRemove();
+    const saved = t || item.attachments?.length || item.replyQuotes?.length ? onCommitEdit(t) : onRemove();
     if (saved) setEditing(false);
   };
 
@@ -254,7 +255,7 @@ function QueueRow({
             type="button"
             className="queue-row__text"
             title={sending ? "发送中" : "点击编辑"}
-            aria-label={`编辑消息：${item.text || "仅附件消息"}`}
+            aria-label={`编辑消息：${item.text || (item.replyQuotes?.length ? "仅引用消息" : "仅附件消息")}`}
             disabled={sending}
             onClick={() => {
               if (sending) return;
@@ -262,8 +263,9 @@ function QueueRow({
               setEditing(true);
             }}
           >
-            {item.text || "仅附件消息"}
+            {item.text || (item.replyQuotes?.length ? "仅引用消息" : "仅附件消息")}
           </button>
+          {item.replyQuotes?.length ? <ReplyQuotes quotes={item.replyQuotes} /> : null}
           {item.documentEdit && <span className="queue-row__attachment">文档：{item.documentEdit.title}</span>}
           {conversationEdit && <span className="queue-row__attachment">{item.pendingConversationEdit ? "接续对话的编辑稿" : "编辑历史消息"}</span>}
           {item.recovery === "uncertain" && <span className="queue-panel__hint">发送结果待确认</span>}

@@ -34,7 +34,9 @@ import {
   attachmentBasename,
   parseLegacyAttachmentPrompt,
   stripInjectedUserContext,
+  appendReplyQuotes,
 } from "@/lib/user-message";
+import { ReplyQuotes } from "./ReplyQuotes";
 import { highlightSegments } from "@/lib/extract-text";
 import { copyShareText } from "@/lib/share";
 import { exportDocument, type DocumentExportFormat } from "@/lib/document-export";
@@ -113,9 +115,10 @@ type MessageEdit = {
   onSend: (text: string, attachments: string[]) => boolean | void | Promise<boolean | void>;
 };
 
-function InlineMessageEditor({ initialText, initialAttachments, cwd, edit, onCancel }: {
+function InlineMessageEditor({ initialText, initialAttachments, replyQuotes, cwd, edit, onCancel }: {
   initialText: string;
   initialAttachments: string[];
+  replyQuotes?: string[];
   cwd?: string;
   edit: MessageEdit;
   onCancel: () => void;
@@ -126,7 +129,7 @@ function InlineMessageEditor({ initialText, initialAttachments, cwd, edit, onCan
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const inFlight = useRef(false);
-  const editDisabled = edit.sendDisabled || (!text.trim() && attachments.length === 0);
+  const editDisabled = edit.sendDisabled || (!text.trim() && attachments.length === 0 && !replyQuotes?.length);
   const sendDescription = edit.document
     ? `继续修改「${edit.document.title}」的${edit.document.selectedText ? "选中内容" : "全文"}。`
     : undefined;
@@ -188,6 +191,7 @@ function InlineMessageEditor({ initialText, initialAttachments, cwd, edit, onCan
         void submit();
       }
     }}>
+    {replyQuotes?.length ? <div className="msg__reply-quotes"><ReplyQuotes quotes={replyQuotes} /></div> : null}
     <AttachmentList paths={attachments} cwd={cwd} onRemove={sending ? undefined
       : (path) => setAttachments((files) => files.filter((file) => file !== path))} />
     <textarea ref={input} className="msg__inline-edit-input" aria-label="编辑消息内容" aria-describedby={sendDescription ? descriptionId : undefined} rows={1}
@@ -478,18 +482,20 @@ export const MessageItem = memo(function MessageItem({
   if (message.role === "user") {
     if (message.continuationOf) return <div className="msg__continuation-event"><Play size={13} aria-hidden="true" />{plainText || "续做原任务"}</div>;
     const attachments = message.attachments ?? [];
+    const hasReplyQuotes = Boolean(message.replyQuotes?.length);
     if (edit?.active) {
       const parsed = parseLegacyAttachmentPrompt(plainText);
       return <div className="msg msg--user msg--user-editing">
-        <InlineMessageEditor initialText={parsed.text}
+        <InlineMessageEditor initialText={parsed.text} replyQuotes={message.replyQuotes}
           initialAttachments={attachments.length ? attachments : parsed.attachments} cwd={cwd} edit={edit}
           onCancel={() => { restoreEditFocus.current = true; edit.onClose(); }} />
       </div>;
     }
     return (
       <div className="msg msg--user">
-        <div>
-          <div className={"msg__bubble" + (attachments.length ? " msg__bubble--with-attachments" : "")}>
+        <div className={hasReplyQuotes ? "msg__user-content--quoted" : undefined}>
+          {message.replyQuotes?.length ? <div className="msg__reply-quotes"><ReplyQuotes quotes={message.replyQuotes} /></div> : null}
+          {(!hasReplyQuotes || plainText || attachments.length > 0) && <div className={"msg__bubble" + (attachments.length ? " msg__bubble--with-attachments" : "")}>
             <AttachmentList key={`${sessionId ?? ""}:${message.id}`} paths={attachments} cwd={cwd} variant="message" />
             {message.parts.map((p, i) => {
               if (p.kind !== "text") return null;
@@ -504,7 +510,7 @@ export const MessageItem = memo(function MessageItem({
                 </span>
               );
             })}
-          </div>
+          </div>}
           <div className="msg__footer">
             <MessageTime time={formatMessageTime(message.sentAt, messageDay)} label="发送于" />
             <div className="msg__actions">
@@ -512,14 +518,14 @@ export const MessageItem = memo(function MessageItem({
                 type="button"
                 className="msg__action-btn msg__action-btn--copy"
                 data-chat-copy="true"
-                onClick={() => void copyText(plainText)}
+                onClick={() => void copyText(appendReplyQuotes(plainText, message.replyQuotes))}
                 title={copied ? "已复制" : "复制"}
                 aria-label={copied ? "已复制" : "复制"}
                 aria-live="polite"
               >
                 {copied ? <Check size={14} /> : <Copy size={14} />}
               </button>
-              {edit && (plainText || attachments.length > 0) && (
+              {edit && (plainText || attachments.length > 0 || hasReplyQuotes) && (
                 <button
                   ref={editTrigger}
                   type="button"

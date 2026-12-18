@@ -27,8 +27,10 @@ import {
 import { artifactFileKey } from "@/lib/artifact-file-key";
 import { ARTIFACT_CATALOG_EVENT, loadSessionDocumentArtifacts, loadTaskArtifacts, loadObservedOutputs } from "@/lib/artifact-catalog";
 import { groupDeliveries } from "./DeliveryCards";
+import { AnswerSelectionActions } from "./AnswerSelectionActions";
 import { MessageItem } from "./MessageItem";
 import { Composer } from "./Composer";
+import { ReplyQuotes } from "./ReplyQuotes";
 import { PlanPanel } from "./PlanPanel";
 import { RewindBar } from "./RewindBar";
 import { PermissionInlineCard } from "./PermissionDialog";
@@ -59,7 +61,7 @@ import type { SlashCommandInvocation } from "@/lib/slash-commands";
 import { useStickToBottom } from "./use-stick-to-bottom";
 import { isGlobalShortcutBlocked } from "@/lib/keyboard-scope";
 import { matchesShortcut } from "@/lib/keyboard-shortcuts";
-import { stripAttachmentTransportContext } from "@/lib/user-message";
+import { appendReplyQuotes, stripAttachmentTransportContext } from "@/lib/user-message";
 import { automationStatusForMessage, computerTaskRunning } from "@/lib/computer-task";
 import type { BrowserOpenRequest } from "./BrowserPreview";
 import { AutomationApprovalCard } from "./AutomationControls";
@@ -99,7 +101,8 @@ function pausedTurnNeedsOriginalPrompt(messages: ChatMessage[], terminal?: ChatM
   const user = messages[userIndex];
   if (user.continuationOf) return false;
   if (turn && user.promptId && user.promptId !== turn) return false;
-  if (!user.attachments?.length && !user.parts.some((part) => part.kind === "text" && part.text.trim())) return false;
+  if (!user.attachments?.length && !user.replyQuotes?.length
+    && !user.parts.some((part) => part.kind === "text" && part.text.trim())) return false;
   const reply = messages.slice(userIndex + 1);
   // Cancellation may precede admission of the original prompt into Runtime
   // history. Retry that request only when no model or tool work can be replayed.
@@ -163,6 +166,7 @@ export function ChatView({
     promptTextOverride?: string,
     continuationOf?: string,
     expectedGoalId?: string,
+    replyQuotes?: string[],
   ) => boolean | void | Promise<boolean | void>;
   /** Atomically replace the active turn with this user message. */
   onSendNow?: (
@@ -449,6 +453,8 @@ export function ChatView({
   const draft = useSessionsStore((s) =>
     sessionId ? s.drafts[sessionId] ?? "" : ""
   );
+  const draftReplyQuotes = useSessionsStore(s => sessionId ? s.draftReplyQuotes[sessionId] : undefined);
+  const hasReplyQuotes = Boolean(draftReplyQuotes?.length);
   // Read the expert name + avatar bound to the current session (for the composer badge).
   const activeExpertName = useSessionsStore((s) => {
     if (!sessionId) return undefined;
@@ -551,7 +557,7 @@ export function ChatView({
       .map((p) => p.text)
       .join("\n");
     const userAttachments = lastUserMsg.attachments ?? [];
-    if (!userText.trim() && userAttachments.length === 0) return;
+    if (!userText.trim() && userAttachments.length === 0 && !lastUserMsg.replyQuotes?.length) return;
 
     retryingSessionsRef.current.add(targetSessionId);
     setRetryingSessions(new Set(retryingSessionsRef.current));
@@ -609,17 +615,20 @@ export function ChatView({
         if (kind !== "retry" || !noWork || !notAdmitted) {
           throw new Error("本轮记录尚未同步，原请求已保留。请重新打开任务后重试。");
         }
-        const displayText = userText || "请分析附件。";
+        const displayText = userText || (retryUser.replyQuotes?.length ? "" : "请分析附件。");
         useSessionStore.getState().discardMessagesFrom(targetSessionId, lastUserMsg.id);
         const accepted = await (onRetrySend
           ? onRetrySend({
               sessionId: targetSessionId,
               displayText,
-              promptText: retryUser.agentText ?? displayText,
+              promptText: retryUser.agentText ?? appendReplyQuotes(displayText, retryUser.replyQuotes),
               attachments: retryAttachments,
+              ...(retryUser.replyQuotes?.length ? { replyQuotes: retryUser.replyQuotes } : {}),
               kind,
             })
-          : onSend(displayText, retryAttachments));
+          : retryUser.replyQuotes?.length
+            ? onSend(displayText, retryAttachments, undefined, undefined, undefined, undefined, retryUser.replyQuotes)
+            : onSend(displayText, retryAttachments));
         if (accepted === false) {
           throw new Error("未能启动重试，请确认当前模型可用后再试。");
         }
@@ -632,7 +641,7 @@ export function ChatView({
         true,
       );
       await onRewound?.(targetSessionId);
-      const displayText = userText || "请分析附件。";
+      const displayText = userText || (retryUser.replyQuotes?.length ? "" : "请分析附件。");
       const restoredTransport = execution.promptText
         ? stripAttachmentTransportContext(execution.promptText)
         : undefined;
@@ -645,11 +654,14 @@ export function ChatView({
         ? onRetrySend({
             sessionId: targetSessionId,
             displayText,
-            promptText: restoredPromptText ?? retryUser.agentText ?? displayText,
+            promptText: restoredPromptText ?? retryUser.agentText ?? appendReplyQuotes(displayText, retryUser.replyQuotes),
             attachments: retryAttachments,
+            ...(retryUser.replyQuotes?.length ? { replyQuotes: retryUser.replyQuotes } : {}),
             kind,
           })
-        : onSend(displayText, retryAttachments));
+        : retryUser.replyQuotes?.length
+          ? onSend(displayText, retryAttachments, undefined, undefined, undefined, undefined, retryUser.replyQuotes)
+          : onSend(displayText, retryAttachments));
       if (accepted === false) {
         throw new Error("回复已准备重试，但当前模型未能启动。请重试本轮请求。");
       }
@@ -831,7 +843,7 @@ export function ChatView({
     sessionId, messages, draft, models,
     busy: taskRunning || Boolean(sendNowPending || replacingTurn || cancellationPending || continuationPending
       || awaitingQuestion || awaitingDecision || awaitingPlan || control || draftOnly || !apiReady
-      || modelLoading || error || !workspace.available || workspace.busy),
+      || modelLoading || error || !workspace.available || workspace.busy || hasReplyQuotes),
   });
   // A terminal runtime error belongs beside its reply. Other errors (workspace,
   // loading, cancellation, etc.) keep their existing dedicated banner.
@@ -858,12 +870,30 @@ export function ChatView({
     if (accepted !== false && useSessionStore.getState().sessionId === sessionId) scrollToBottom();
     return accepted;
   };
-  const sendDocumentMessage = async (text: string, attachments: string[] = []) => {
-    if (!activeDocumentEdit) return sendAndFollow(onSend, text, attachments);
-    await documentSession(activeDocumentEdit.sessionId, activeDocumentEdit.path).flush();
-    if (useSessionStore.getState().sessionId !== activeDocumentEdit.sessionId) return false;
-    const accepted = await sendAndFollow(onSend, text, attachments, undefined, documentEditPrompt(activeDocumentEdit, text));
-    if (accepted !== false) setDocumentEdit(null);
+  const sendComposerMessage = async (text: string, attachments: string[] = [], replyQuotes?: string[]) => {
+    let promptText: string | undefined;
+    if (activeDocumentEdit) {
+      await documentSession(activeDocumentEdit.sessionId, activeDocumentEdit.path).flush();
+      if (useSessionStore.getState().sessionId !== activeDocumentEdit.sessionId) return false;
+      promptText = documentEditPrompt(activeDocumentEdit, appendReplyQuotes(text, replyQuotes));
+    }
+    const accepted = replyQuotes?.length
+      ? await sendAndFollow(onSend, text, attachments, undefined, promptText, undefined, undefined, replyQuotes)
+      : promptText === undefined ? await sendAndFollow(onSend, text, attachments)
+        : await sendAndFollow(onSend, text, attachments, undefined, promptText);
+    if (accepted !== false && activeDocumentEdit) setDocumentEdit(null);
+    return accepted;
+  };
+  const submitWithReplyQuotes = async (submit: (quotes?: string[]) => boolean | void | Promise<boolean | void>) => {
+    const sessions = useSessionsStore.getState();
+    const quotes = sessionId ? sessions.draftReplyQuotes[sessionId] : undefined;
+    if (!sessionId || !quotes?.length) return submit();
+
+    const accepted = await submit(quotes.map(quote => quote.text));
+    if (accepted !== false) {
+      const sent = new Set(quotes.map(quote => quote.id));
+      sessions.updateDraftReplyQuotes(sessionId, current => current.filter(quote => !sent.has(quote.id)));
+    }
     return accepted;
   };
   const sendQueuedMessage = streaming ? onSendNow : onSend;
@@ -936,7 +966,9 @@ export function ChatView({
       const editTarget = !document && source.promptId && validPromptIndex(source.promptIndex)
         ? { targetPromptIndex: source.promptIndex, sourcePromptId: source.promptId } : undefined;
       if (!document && !editTarget) throw new Error("该消息缺少可编辑的历史记录，请重新打开对话。");
-      const id = queue.enqueue(sessionId, text, attachments, document, "paused", undefined, editTarget);
+      const id = source.replyQuotes?.length
+        ? queue.enqueue(sessionId, text, attachments, document, "paused", undefined, editTarget, source.replyQuotes)
+        : queue.enqueue(sessionId, text, attachments, document, "paused", undefined, editTarget);
       setEditingMessage(current => current === editingMessage
         ? { ...current, recoveryQueueItemId: id } : current);
       return id;
@@ -1197,18 +1229,41 @@ export function ChatView({
     if (scrollRef.current?.closest(".chatview")?.querySelector(".tool-side-panel--maximized:not([hidden])")) closeWorkspace();
     setTaskView(view);
   };
+  const focusComposer = (pane: string) => {
+    requestAnimationFrame(() => {
+      if (useSessionStore.getState().sessionId !== sessionId) return;
+      const root = scrollRef.current?.closest(".chatview")?.querySelector(pane);
+      const input = root?.querySelector<HTMLTextAreaElement>(".echo-composer__input:not(:disabled)");
+      input?.focus({ preventScroll: true });
+      if (input) input.setSelectionRange(input.value.length, input.value.length);
+    });
+  };
   const appendWorkspaceContext = (text: string) => {
     if (!sessionId) return;
     const current = useSessionStore.getState().sessionId;
     if (current !== sessionId) return;
     const previous = useSessionsStore.getState().drafts[sessionId] ?? "";
     setDraft(sessionId, previous.trim() ? `${previous}\n\n${text}` : text);
-    requestAnimationFrame(() => {
-      if (useSessionStore.getState().sessionId !== sessionId) return;
-      const input = document.querySelector<HTMLTextAreaElement>(".chatview__main .echo-composer__input");
-      input?.focus();
-      if (input) input.setSelectionRange(input.value.length, input.value.length);
-    });
+    focusComposer(".chatview__main");
+  };
+  const addReplyQuote = (text: string) => {
+    if (!sessionId || useSessionStore.getState().sessionId !== sessionId) return;
+    useSessionsStore.getState().updateDraftReplyQuotes(sessionId, quotes => quotes.some(quote => quote.text === text)
+      ? quotes : [...quotes, { id: crypto.randomUUID(), text }]);
+    focusComposer(".chatview__main");
+  };
+  const removeReplyQuote = (id?: string) => {
+    if (!sessionId) return;
+    useSessionsStore.getState().updateDraftReplyQuotes(sessionId, quotes => id ? quotes.filter(quote => quote.id !== id) : []);
+    if (!useSessionsStore.getState().draftReplyQuotes[sessionId]?.length) {
+      focusComposer(".chatview__main");
+    }
+  };
+  const askAboutAnswer = (text: string) => {
+    if (!sessionId || useSessionStore.getState().sessionId !== sessionId) return;
+    useSessionsStore.getState().updateSideChat(sessionId, { reference: text });
+    handleWorkspaceCategory("sideChat");
+    focusComposer(".workspace-side-chat");
   };
   const openWorkspace = (view: WorkspaceTarget) => {
     setWorkspaceNavigationId(value => value + 1);
@@ -1278,7 +1333,8 @@ export function ChatView({
     }
     if (live.streaming || goalBusy || ((action === "resume" || action === "clear") && anotherTaskPaused)) return;
     if (action === "edit") {
-      if (useSessionsStore.getState().drafts[sessionId]?.trim() || activeDocumentEdit) return;
+      const sessions = useSessionsStore.getState();
+      if (sessions.drafts[sessionId]?.trim() || sessions.draftReplyQuotes[sessionId]?.length || activeDocumentEdit) return;
       const budget = visibleGoal.tokenBudget ? ' --budget ' + visibleGoal.tokenBudget : '';
       appendWorkspaceContext('/goal ' + goalObjective + budget);
       return;
@@ -1541,6 +1597,9 @@ export function ChatView({
               </div>}
             </div>
           </div>
+          {sessionId && <AnswerSelectionActions key={`answer-selection:${sessionId}`} scrollRef={scrollRef} contentRef={contentRef}
+            onAddToChat={addReplyQuote}
+            onAskInSideChat={askAboutAnswer} />}
           {!following && messages.length > 0 && (
             <button
               type="button"
@@ -1605,7 +1664,7 @@ export function ChatView({
                 {visibleGoal.status !== "budget_limited" && <button type="button" className="btn btn--ghost"
                   disabled={goalBusy || anotherTaskPaused} title={anotherTaskPaused ? "请先处理已暂停的普通任务" : undefined}
                   onClick={() => void controlGoal("resume")}>恢复目标</button>}
-                <button type="button" className="btn btn--ghost" disabled={goalBusy || Boolean(draft?.trim()) || Boolean(activeDocumentEdit)}
+                <button type="button" className="btn btn--ghost" disabled={goalBusy || Boolean(draft?.trim()) || hasReplyQuotes || Boolean(activeDocumentEdit)}
                   title="在输入框中修改，发送后将开始新目标" onClick={() => void controlGoal("edit")}>编辑</button>
                 <button type="button" className="btn btn--ghost" disabled={goalBusy || anotherTaskPaused}
                   title={anotherTaskPaused ? "请先处理已暂停的普通任务" : undefined}
@@ -1621,31 +1680,31 @@ export function ChatView({
             setupHint={setupHint}
             allowDraftModelSetup={setupRequiresSettings}
             onOpenSettings={setupRequiresSettings ? onOpenSettings : undefined}
-            onSend={sendDocumentMessage}
+            onSend={(text, attachments) => submitWithReplyQuotes(quotes => sendComposerMessage(text, attachments, quotes))}
             sendNowPending={sendNowPending}
             awaitingQuestion={awaitingQuestion || awaitingDecision || awaitingPlan}
             onEnqueue={
               sessionId
-                ? (text, attachments) => {
+                ? (text, attachments) => submitWithReplyQuotes(quotes => {
                     // The turn can finish between rendering the queue button
                     // and clicking it. Send into the idle task instead of
                     // stranding a row after its completion event has passed.
                     const current = useSessionStore.getState();
                     if (current.sessionId !== sessionId || cancelRequests.current.has(sessionId)
                       || current.control || current.error) return false;
-                    if (!current.streaming) return sendDocumentMessage(text, attachments);
+                    if (!current.streaming) return sendComposerMessage(text, attachments, quotes);
                     if (activeDocumentEdit) return (async () => {
                       await documentSession(activeDocumentEdit.sessionId, activeDocumentEdit.path).flush();
                       const latest = useSessionStore.getState();
                       if (latest.sessionId !== sessionId || cancelRequests.current.has(sessionId)
                         || latest.control || latest.error) return false;
-                      if (!latest.streaming) return sendDocumentMessage(text, attachments);
-                      useMessageQueueStore.getState().enqueue(sessionId, text, attachments, activeDocumentEdit);
+                      if (!latest.streaming) return sendComposerMessage(text, attachments, quotes);
+                      useMessageQueueStore.getState().enqueue(sessionId, text, attachments, activeDocumentEdit, "queued", undefined, undefined, quotes);
                       setDocumentEdit(null);
                     })();
-                    useMessageQueueStore.getState().enqueue(sessionId, text, attachments, activeDocumentEdit ?? undefined);
-                    if (activeDocumentEdit) setDocumentEdit(null);
-                  }
+                    if (quotes?.length) useMessageQueueStore.getState().enqueue(sessionId, text, attachments, undefined, "queued", undefined, undefined, quotes);
+                    else useMessageQueueStore.getState().enqueue(sessionId, text, attachments);
+                  })
                 : undefined
             }
             onCancel={() => cancelTask("stop")}
@@ -1662,6 +1721,9 @@ export function ChatView({
             onToast={onToast}
             draft={draft}
             draftKey={sessionId ?? undefined}
+            draftAttachmentControls={draftReplyQuotes?.length ? <ReplyQuotes key={`reply-quotes:${sessionId}`}
+              quotes={draftReplyQuotes} onRemove={removeReplyQuote} /> : undefined}
+            allowContextOnly={hasReplyQuotes}
             prediction={prediction}
             onDismissPrediction={dismissPrediction}
             onDraftChange={

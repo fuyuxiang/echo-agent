@@ -86,6 +86,7 @@ vi.mock("@/stores/session-store", () => {
 vi.mock("@/stores/sessions-store", () => {
   const value = {
     drafts: {} as Record<string, string>,
+    draftReplyQuotes: {} as Record<string, { id: string; text: string }[]>,
     setDraft: () => {},
     independent: [] as unknown[],
     upsert: vi.fn(),

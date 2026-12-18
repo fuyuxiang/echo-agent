@@ -197,6 +197,7 @@ export function Composer({
   draftKey,
   onDraftChange,
   draftAttachmentControls,
+  allowContextOnly = false,
   onSelectExpert,
   onSelectSkill,
   automationMode = "default",
@@ -322,6 +323,8 @@ export function Composer({
   onDraftChange?: (text: string) => void;
   /** Controls for draft attachments managed by the caller. */
   draftAttachmentControls?: ReactNode;
+  /** The caller can send its staged context as a message on its own. */
+  allowContextOnly?: boolean;
   /** 加号菜单:选择专家。 */
   onSelectExpert?: (agent: AgentEntry) => void;
   /** 加号菜单:选择技能(插入 /skillName)。 */
@@ -1200,9 +1203,7 @@ export function Composer({
 
   const send = async () => {
     const t = textRef.current.trim();
-    // A scene tag is contextual metadata, not a user prompt. Require actual
-    // text or at least one attachment for every submission path.
-    if ((!t && attachmentsRef.current.length === 0) || sending || disabled || sendDisabled || cancelling || stopPendingRef.current !== null || workspacePickingRef.current || awaitingQuestion || submissionLock.current === scopeEpochRef.current) return;
+    if ((!t && attachmentsRef.current.length === 0 && !allowContextOnly) || sending || disabled || sendDisabled || cancelling || stopPendingRef.current !== null || workspacePickingRef.current || awaitingQuestion || submissionLock.current === scopeEpochRef.current) return;
     if (t && attachmentsRef.current.length === 0 && onControl && parseSessionControlCommand(t)) {
       await dispatchControlCommand(t);
       return;
@@ -1251,7 +1252,7 @@ export function Composer({
     const submission = captureSubmission();
     const pendingOwnedAttachments = beginAttachmentSubmission(submittedAttachments);
     try {
-      const result = onSend(body || "请分析附件。", submittedAttachments);
+      const result = onSend(body || (submittedAttachments.length ? "请分析附件。" : ""), submittedAttachments);
       const accepted = result && typeof (result as PromiseLike<boolean | void>).then === "function"
         ? await result
         : result;
@@ -1273,7 +1274,7 @@ export function Composer({
   /** Preserve the draft until durable queue admission succeeds. */
   const enqueue = async () => {
     const t = textRef.current.trim();
-    if ((!t && attachmentsRef.current.length === 0) || sending || disabled || sendDisabled || cancelling || stopPendingRef.current !== null || workspacePickingRef.current || awaitingQuestion || submissionLock.current === scopeEpochRef.current) return;
+    if ((!t && attachmentsRef.current.length === 0 && !allowContextOnly) || sending || disabled || sendDisabled || cancelling || stopPendingRef.current !== null || workspacePickingRef.current || awaitingQuestion || submissionLock.current === scopeEpochRef.current) return;
     if (t && attachmentsRef.current.length === 0 && onControl && parseSessionControlCommand(t)) {
       await dispatchControlCommand(t);
       return;
@@ -1303,7 +1304,7 @@ export function Composer({
     const submission = captureSubmission();
     const pendingOwnedAttachments = beginAttachmentSubmission(submittedAttachments);
     try {
-      const result = onEnqueue(body || "请分析附件。", submittedAttachments);
+      const result = onEnqueue(body || (submittedAttachments.length ? "请分析附件。" : ""), submittedAttachments);
       const accepted = result && typeof (result as PromiseLike<boolean | void>).then === "function"
         ? await result
         : result;
@@ -1357,7 +1358,7 @@ export function Composer({
   const slashVisible = slashCommandsEnabled && !!slashTokenAtCursor(text, cursorPos) && apiReady && !streaming;
   const visiblePrediction = prediction && prediction.sessionId === String(draftKey)
     && predictionKey !== dismissedPrediction && !text.length && !(draft ?? "").length
-    && !attachments.length && !voiceActive && !composing && !expandedDraft && !sceneTag
+    && !attachments.length && !allowContextOnly && !voiceActive && !composing && !expandedDraft && !sceneTag
     && apiReady && !streaming && !sending && !cancelling && !sendNowPending
     && !awaitingQuestion && !disabled && !sendDisabled && !slashVisible ? prediction : null;
 
@@ -1399,7 +1400,7 @@ export function Composer({
     homeLayout && "echo-composer--home",
     compact && "echo-composer--compact",
   ].filter(Boolean).join(" ");
-  const hasDraft = Boolean(text.trim() || attachments.length);
+  const hasDraft = Boolean(text.trim() || attachments.length || allowContextOnly);
   let voiceTitle = shortcutHint("语音输入", voiceBinding);
   if (voiceStatus === "stopping") voiceTitle = "正在结束语音输入";
   else if (heldVoice.current?.recognition) voiceTitle = "语音输入中，松开结束";

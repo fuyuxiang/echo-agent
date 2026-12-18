@@ -1,4 +1,5 @@
 import { defaultAssistantPreferences } from "../../src/lib/assistant-client";
+import { appendReplyQuotes } from "../../src/lib/user-message";
 import { BrowserPreview } from "../../src/components/BrowserPreview";
 import { AboutDialog } from "../../src/components/AboutDialog";
 import { FeedbackDialog } from "../../src/components/FeedbackDialog";
@@ -472,7 +473,9 @@ const planReviewOutcomes: unknown[] = [];
 const openedWorkspacePaths: string[] = [];
 let trustResolved = false;
 let modelImportAttempts = 0;
-let desktopPermissionMode = "ask";
+const workspacePermissionKey = "ui-review.workspace-desktop-permission";
+// The desktop runtime owns this setting across frontend reloads.
+let desktopPermissionMode = query.has("workspaceAudit") ? sessionStorage.getItem(workspacePermissionKey) ?? "ask" : "ask";
 Object.assign(window, {
   planReviewOutcomes,
   openedWorkspacePaths,
@@ -790,6 +793,7 @@ Object.assign(window, {
         case "desktop_permission_mode_set":
           if (args.mode === "always-approve" && !args.confirmedFullAccess) throw new Error("请确认开启完全访问权限");
           desktopPermissionMode = args.mode;
+          if (query.has("workspaceAudit")) sessionStorage.setItem(workspacePermissionKey, desktopPermissionMode);
           return { permissionMode: desktopPermissionMode, configuredPermissionMode: desktopPermissionMode, autoModeAvailable: true, alwaysApproveAvailable: true, locked: false, runtimeSyncState: "offline" };
         case "permission_mode_get": return { sessionId: args.sessionId, permissionMode: desktopPermissionMode, configuredPermissionMode: desktopPermissionMode, autoModeAvailable: true, alwaysApproveAvailable: true, locked: false, runtimeSyncState: args.sessionId ? "synced" : "offline", runtimeAppliedMode: args.sessionId ? desktopPermissionMode : undefined };
         case "memory_config_save": memory = { ...memory, ...args.memory }; return memory;
@@ -1080,13 +1084,14 @@ function ConversationLayoutFixture() {
         onSelect={(id) => { useSessionStore.getState().setSession(id); useSessionsStore.setState({ currentSessionId: id }); }} />
       <SidebarResizeHandle layout={layout} />
       <main className="app__main">
-        <ChatView onSend={(text, attachments, _queueItemId, promptTextOverride, continuationOf) => {
-          (window as any).workbenchCalls.push({command:"review_send",args:{sessionId,text,attachments,promptTextOverride,continuationOf}});
+        <ChatView onSend={(text, attachments, _queueItemId, promptTextOverride, continuationOf, _expectedGoalId, replyQuotes) => {
+          (window as any).workbenchCalls.push({command:"review_send",args:{sessionId,text,attachments,promptTextOverride,continuationOf,
+            ...(replyQuotes?.length ? { replyQuotes } : {})}});
           if (sessionId) {
             const transcript = useSessionStore.getState();
             transcript.resumeSession(sessionId);
-            if (continuationOf || query.get("followSend") === "1") {
-              transcript.pushUser(text, attachments, sessionId, promptTextOverride, continuationOf);
+            if (continuationOf || replyQuotes?.length || query.get("followSend") === "1") {
+              transcript.pushUser(text, attachments, sessionId, promptTextOverride ?? appendReplyQuotes(text, replyQuotes), continuationOf, replyQuotes);
             }
             if (query.get("followSend") === "1") transcript.startStreaming(sessionId, "review-follow-send");
           }

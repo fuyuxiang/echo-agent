@@ -1873,6 +1873,7 @@ pub async fn agent_send(
     continuation_of: Option<String>,
     expected_goal_id: Option<String>,
     edit_target: Option<HostPromptEdit>,
+    reply_quotes: Option<Vec<String>>,
 ) -> Result<(), String> {
     if prompt_id.as_deref().is_some_and(|id| !valid_session_id(id))
         || !valid_session_id(&session_id)
@@ -1896,6 +1897,7 @@ pub async fn agent_send(
         continuation_of,
         expected_goal_id,
         edit_target,
+        reply_quotes,
         None,
         admission.as_ref(),
     )
@@ -1930,6 +1932,7 @@ pub(crate) async fn agent_send_from_weixin(
         Some(attachments),
         None,
         Some(prompt_id),
+        None,
         None,
         None,
         None,
@@ -1978,6 +1981,7 @@ async fn agent_send_impl(
     continuation_of: Option<String>,
     expected_goal_id: Option<String>,
     edit_target: Option<HostPromptEdit>,
+    reply_quotes: Option<Vec<String>>,
     weixin: Option<&crate::weixin::PromptAuthorization>,
     admission: Option<&HostPromptAdmission>,
 ) -> Result<(), String> {
@@ -1993,6 +1997,14 @@ async fn agent_send_impl(
         return Err("无效的运行模式".into());
     }
     validate_send_payload(&session_id, &text, display_text.as_deref())?;
+    if reply_quotes.as_ref().is_some_and(|quotes| {
+        quotes
+            .iter()
+            .fold(0usize, |size, quote| size.saturating_add(quote.len()))
+            > MAX_PROMPT_BYTES
+    }) {
+        return Err("引用内容不能超过 4 MiB".into());
+    }
     // Scheduler prompts hold the same lock through permission cleanup. Reject
     // interactive replacement instead of silently cancelling a scheduled turn.
     let turn_lock = crate::automations::session_turn_lock(&session_id);
@@ -2205,6 +2217,12 @@ async fn agent_send_impl(
                 .meta
                 .get_or_insert_with(Default::default)
                 .insert("echoDesktopExpectedGoal".into(), id.into());
+        }
+        if let Some(quotes) = reply_quotes.filter(|quotes| !quotes.is_empty()) {
+            block
+                .meta
+                .get_or_insert_with(Default::default)
+                .insert("echoAgentReplyQuotes".into(), serde_json::json!(quotes));
         }
     }
     if let (Some(previous), Some(agent_client_protocol::ContentBlock::Text(block))) =

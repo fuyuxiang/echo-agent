@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowDown, CircleAlert, MessageCirclePlus, Quote, X } from "lucide-react";
+import { ArrowDown, CircleAlert, MessageCirclePlus, Quote } from "lucide-react";
 import { Button } from "@/components/Button";
 import { Composer } from "@/components/Composer";
+import { ReplyQuotes } from "@/components/ReplyQuotes";
 import { MessageItem } from "@/components/MessageItem";
 import type { ModelOption } from "@/components/ModelSelector";
 import { agentCancel, agentLoadSession, agentNewSession, agentRenameSession, agentSessionLoadInFlight, agentSetModel } from "@/lib/agent-client";
@@ -17,6 +18,7 @@ import { selectProjectPermissionMode, usePermissionModeStore } from "@/stores/pe
 import { selectPermissionForSession, usePermissionStore } from "@/stores/permission-store";
 import { selectQuestionForSession, useQuestionStore } from "@/stores/question-store";
 import { useStickToBottom } from "@/components/use-stick-to-bottom";
+import { appendReplyQuotes } from "@/lib/user-message";
 
 const sendingByOwner = new Set<string>();
 const listeners = new Set<() => void>();
@@ -141,8 +143,9 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
         || selectPermissionForSession(id)(usePermissionStore.getState()) || selectQuestionForSession(id)(useQuestionStore.getState())) return false;
       const quotaAfterLoad = manualSendQuotaError();
       if (quotaAfterLoad) { setError(quotaAfterLoad); return false; }
-      const text = reference ? `用户从主会话引用的文字：\n${reference}\n\n${message}` : message;
-      const accepted = beginAgentTurn({ sessionId: id, promptText: text, displayText: message, attachments, options: { mode: "agent" }, allowBackgroundSession: true,
+      const replyQuotes = reference ? [reference] : undefined;
+      const accepted = beginAgentTurn({ sessionId: id, promptText: appendReplyQuotes(message, replyQuotes), displayText: message,
+        attachments, options: { mode: "agent", ...(replyQuotes ? { replyQuotes } : {}) }, allowBackgroundSession: true,
         onRejected: cause => setError(friendlyError(cause)) });
       if (accepted && reference && currentChat.reference === reference) updateChat(parentId, { reference: undefined });
       return accepted;
@@ -256,10 +259,11 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
           {mainSelection && <Button variant="ghost" className="echo-composer__tool"
             aria-label="引用主会话选区" title="引用主会话选区" onMouseDown={event => event.preventDefault()} onClick={quote}><Quote size={16} aria-hidden /></Button>}
         </>}
-        draftAttachmentControls={reference && <div className="workspace-side-chat__reference" title={reference}>
-          <Quote size={14} aria-hidden /><span>{reference}</span>
-          <button type="button" onClick={() => { if (parentId) updateChat(parentId, { reference: undefined }); }} aria-label="移除引用"><X size={14} aria-hidden /></button>
-        </div>} />
+        draftAttachmentControls={active && reference && <ReplyQuotes quotes={[reference]}
+          onRemove={() => {
+            if (parentId) updateChat(parentId, { reference: undefined });
+            root.current?.querySelector<HTMLTextAreaElement>(".echo-composer__input")?.focus({ preventScroll: true });
+          }} />} />
     </div>
   </section>;
 }

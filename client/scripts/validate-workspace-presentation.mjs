@@ -326,7 +326,9 @@ export async function validateWorkspacePresentation(browser, base) {
       return selection.toString().trim();
     });
     await panel.getByRole("button", { name: "引用主会话选区", exact: true }).click();
-    assert.equal(await panel.locator(".workspace-side-chat__reference > span").textContent(), quote);
+    await panel.getByRole("button", { name: "1 条引用", exact: true }).click();
+    assert.equal(await page.getByRole("dialog", { name: "引用内容", exact: true }).locator("blockquote").textContent(), quote);
+    await page.keyboard.press("Escape");
     await panel.getByRole("button", { name: "添加", exact: true }).click();
     await page.getByRole("menuitem", { name: "添加文件", exact: true }).click();
     await panel.getByText("侧边附件.txt", { exact: true }).waitFor();

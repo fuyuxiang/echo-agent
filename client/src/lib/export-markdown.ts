@@ -6,6 +6,7 @@
  */
 import type { ChatMessage } from "@/stores/session-store";
 import { partitionAssistantParts } from "@/lib/execution-process";
+import { appendReplyQuotes } from "@/lib/user-message";
 
 export interface SessionExportOptions {
   /** Include reasoning and tool records. Defaults to public responses only. */
@@ -28,10 +29,10 @@ export function buildSessionMarkdown(
 
   for (const m of messages) {
     if (m.role === "user") {
-      const text = m.parts
+      const text = appendReplyQuotes(m.parts
         .filter((p) => p.kind === "text")
         .map((p) => p.text)
-        .join("\n");
+        .join("\n"), m.replyQuotes);
       if (!text.trim()) continue;
       lines.push("## 🧑 用户");
       lines.push("");

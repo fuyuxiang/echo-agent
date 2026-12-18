@@ -174,7 +174,3 @@
 .workspace-side-chat__footer > .workspace-surface__note { margin-bottom:8px; }
 .workspace-side-chat__recovery { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; margin-bottom:8px; font-size:var(--echo-caption-size); color:var(--echo-text-medium); }
 .workspace-side-chat__recovery > span { flex:1; min-width:0; overflow-wrap:anywhere; }
-.workspace-side-chat__reference { display:flex; align-items:center; gap:6px; align-self:flex-start; max-width:100%; margin:2px 0 6px; padding:4px 6px; border-radius:var(--echo-radius-control); background:var(--echo-bg-tertiary); color:var(--echo-text-medium); font-size:var(--echo-caption-size); }
-.workspace-side-chat__reference > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.workspace-side-chat__reference > svg, .workspace-side-chat__reference > button { flex:none; }
-.workspace-side-chat__reference > button { display:inline-flex; padding:2px; border:0; background:transparent; color:inherit; cursor:pointer; }
