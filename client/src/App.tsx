@@ -326,9 +326,10 @@ function prepareExistingProjectTurn(sessionId: string, body: string) {
   })();
 }
 
-async function queuedUserPrompt(text: string, replyQuotes?: string[], document?: DocumentEditContext) {
+function queuedUserPrompt(text: string, replyQuotes?: string[], document?: DocumentEditContext) {
   const body = appendReplyQuotes(text, replyQuotes);
-  return document ? documentEditPrompt(await refreshDocumentEdit(document), body) : body;
+  if (!document) return body;
+  return refreshDocumentEdit(document).then((current) => documentEditPrompt(current, body));
 }
 
 function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
@@ -1065,7 +1066,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   p.sessionId, "retry", queuedPromptId,
                 );
                 try {
-                  const body = await queuedUserPrompt(next.text, next.replyQuotes, next.documentEdit);
+                  const queuedBody = queuedUserPrompt(next.text, next.replyQuotes, next.documentEdit);
+                  const body = queuedBody instanceof Promise ? await queuedBody : queuedBody;
                   const candidate = prepareExistingProjectTurn(p.sessionId, body);
                   const prepared = candidate instanceof Promise ? await candidate : candidate;
                   const latest = sessionStore.getState().transcripts[p.sessionId];
@@ -2012,9 +2014,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       if (queuePromptId) useMessageQueueStore.getState().settleSending(sessionId, "retry", queuePromptId);
     };
     try {
-      const body = queueItemId
-        ? await queuedUserPrompt(sendText, replyQuotes, queuedDocument)
+      const bodyOrPromise = queueItemId
+        ? queuedUserPrompt(sendText, replyQuotes, queuedDocument)
         : promptTextOverride ?? appendReplyQuotes(sendText, replyQuotes);
+      const body = bodyOrPromise instanceof Promise ? await bodyOrPromise : bodyOrPromise;
       const candidate = prepareExistingProjectTurn(sessionId, body);
       const prepared = candidate instanceof Promise ? await candidate : candidate;
       const current = sessionStore.getState();
@@ -2119,7 +2122,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         if (sessionStore.getState().sessionId !== sessionId) await agentLoadSession(sessionId, request.branchCwd);
         await agentPrepareSend(sessionId, request.branchCwd);
       }
-      const body = await queuedUserPrompt(claimed.text, claimed.replyQuotes, claimed.documentEdit);
+      const bodyOrPromise = queuedUserPrompt(claimed.text, claimed.replyQuotes, claimed.documentEdit);
+      const body = bodyOrPromise instanceof Promise ? await bodyOrPromise : bodyOrPromise;
       const prepared = await prepareExistingProjectTurn(sessionId, body);
       if (!isCurrentRuntime() || blocked(true)) {
         queue.holdSending(sessionId, promptId, false);
@@ -2217,7 +2221,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     preparingProjectTurns.current.add(sessionId);
     let prepared: Awaited<ReturnType<typeof prepareExistingProjectTurn>>;
     try {
-      if (queueItemId) promptText = await queuedUserPrompt(sendText, replyQuotes, queuedDocument);
+      if (queueItemId) {
+        const bodyOrPromise = queuedUserPrompt(sendText, replyQuotes, queuedDocument);
+        promptText = bodyOrPromise instanceof Promise ? await bodyOrPromise : bodyOrPromise;
+      }
       const candidate = prepareExistingProjectTurn(sessionId, promptText);
       prepared = candidate instanceof Promise ? await candidate : candidate;
       const latest = sessionStore.getState();
