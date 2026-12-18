@@ -28,8 +28,11 @@ pub(super) fn observe(
     let mut truncated = false;
     for line in lines {
         let Some(bounds) = line.bounds.filter(|bounds| {
-            bounds.iter().all(|value| value.is_finite() && (0. ..=1.).contains(value))
-                && bounds[2] > 0. && bounds[3] > 0.
+            bounds
+                .iter()
+                .all(|value| value.is_finite() && (0. ..=1.).contains(value))
+                && bounds[2] > 0.
+                && bounds[3] > 0.
                 && bounds[0] + bounds[2] <= 1.001
                 && bounds[1] + bounds[3] <= 1.001
         }) else {
@@ -196,7 +199,7 @@ mod tests {
                 Ok(vec![Line {
                     text: text.into(),
                     confidence,
-                bounds: None,
+                    bounds: None,
                 }])
             })
             .unwrap()

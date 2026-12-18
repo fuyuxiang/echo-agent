@@ -42,6 +42,7 @@ export interface QueueItem {
   text: string;
   /** Local paths that must travel with this queued prompt. */
   attachments?: string[];
+  replyQuotes?: string[];
   documentEdit?: DocumentEditContext;
   pendingConversationEdit?: PendingConversationEdit;
   editTarget?: ConversationEditTarget;
@@ -62,7 +63,7 @@ interface QueueState {
   queues: QueueMap;
   /** 入队一条(追加到末尾,默认 queued)。返回新 item 的 id。 */
   enqueue: (sessionId: string, text: string, attachments?: string[], documentEdit?: DocumentEditContext, status?: EditableQueueItemStatus,
-    pendingConversationEdit?: PendingConversationEdit, editTarget?: ConversationEditTarget) => string;
+    pendingConversationEdit?: PendingConversationEdit, editTarget?: ConversationEditTarget, replyQuotes?: string[]) => string;
   /** 编辑某条文本。 */
   update: (sessionId: string, id: string, text: string, attachments?: string[]) => boolean;
   /** 删除某条。 */
@@ -118,6 +119,8 @@ function validQueues(value: unknown): value is StoredQueueMap {
       isRetiredQueueRow(sessionId, item) || (item && typeof item.id === "string" && typeof item.text === "string"
       && ["queued", "paused", "sending", "accepted"].includes(item.status) && Number.isFinite(item.createdAt)
       && (item.promptId === undefined || typeof item.promptId === "string")
+      && (item.replyQuotes === undefined || (Array.isArray(item.replyQuotes)
+        && item.replyQuotes.every((quote: unknown) => typeof quote === "string")))
       && (item.pendingConversationEdit === undefined || (item.pendingConversationEdit && item.status === "paused" && !item.documentEdit
         && typeof item.pendingConversationEdit.requestId === "string" && item.pendingConversationEdit.requestId.length > 0
         && typeof item.pendingConversationEdit.sourcePromptId === "string" && item.pendingConversationEdit.sourcePromptId.length > 0
@@ -167,7 +170,7 @@ function commitQueues(queues: QueueMap, set: (state: { queues: QueueMap }) => vo
 
 export const useMessageQueueStore = create<QueueState>((set, get) => ({
   queues: restoredQueues(),
-  enqueue: (sessionId, text, attachments = [], documentEdit, status = "queued", pendingConversationEdit, editTarget) => {
+  enqueue: (sessionId, text, attachments = [], documentEdit, status = "queued", pendingConversationEdit, editTarget, replyQuotes) => {
     if (sessionId.startsWith("coding:")) throw new Error("旧版队列已归档");
     if (documentEdit && documentEdit.sessionId !== sessionId) throw new Error("文档修改上下文与任务不一致");
     if (pendingConversationEdit && (documentEdit || status !== "paused")) throw new Error("新对话编辑稿需要先完成转入");
@@ -179,6 +182,7 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
       id,
       text,
       attachments: [...new Set(attachments)],
+      ...(replyQuotes?.length ? { replyQuotes: [...replyQuotes] } : {}),
       ...(documentEdit ? {documentEdit} : {}),
       ...(pendingConversationEdit ? {pendingConversationEdit} : {}),
       ...(editTarget ? { editTarget } : {}),

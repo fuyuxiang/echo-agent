@@ -19,6 +19,7 @@ export type MessageRetrySendRequest = {
   displayText: string;
   promptText: string;
   attachments: string[];
+  replyQuotes?: string[];
 } & ({ kind: MessageRetryKind } | {
   kind: "edit";
   recoveryQueueItemId: string;

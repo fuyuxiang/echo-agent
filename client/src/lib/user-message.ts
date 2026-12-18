@@ -4,6 +4,13 @@ export const EXPERT_PERSONA_END = "<!--EXPERT_PERSONA_END-->";
 
 /** Metadata key persisted on ACP prompt text blocks for attachment replay. */
 export const ATTACHMENTS_META_KEY = "echoAgentAttachments";
+export const REPLY_QUOTES_META_KEY = "echoAgentReplyQuotes";
+
+export function appendReplyQuotes(text: string, quotes?: readonly string[]): string {
+  if (!quotes?.length) return text;
+  const blocks = quotes.map(quote => quote.split(/\r\n?|\n/).map(line => line ? `> ${line}` : ">").join("\n"));
+  return [text, ...blocks].filter(Boolean).join("\n\n");
+}
 
 /** Legacy suffix written by the desktop bridge before structured metadata. */
 export const LEGACY_ATTACHMENT_HEADING =

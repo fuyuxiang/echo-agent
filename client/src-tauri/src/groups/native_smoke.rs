@@ -1,6 +1,7 @@
 //! Runs the real embedded Runtime against an isolated loopback model. No user
 //! data, provider credentials, or paid inference is used by this test.
 use super::*;
+use crate::harness::permission_config::desktop_turn_permission_mode;
 use axum::{extract::State as AxumState, response::IntoResponse, routing::post, Json, Router};
 use std::sync::{Arc, Mutex};
 
@@ -220,6 +221,8 @@ name = "Independent reviewer model"
 max_completion_tokens = 1024
 [plugins]
 paths = ["{relative_plugin}"]
+[ui]
+desktop_permission_mode = "ask"
 "#
         ),
     )
@@ -475,26 +478,20 @@ paths = ["{relative_plugin}"]
             "Native read-only MCP probe {probe} failed ({}): {captured}; tool result: {last_tool_result:?}", completion.stop_reason
         );
     }
-    // Reconnect the same resident actor through all three modes. Auto's very
-    // first classifier block must reach approval; bypass must not weaken the
-    // read-only leaf allowlist; Ask must clear both native bypass flags again.
+    // Change the desktop preference while the actor stays resident. Ungranted
+    // MCP tools require approval in every mode, and full access preserves the
+    // read-only allowlist.
     for (index, mode) in ["auto", "always-approve", "ask"].into_iter().enumerate() {
-        crate::harness::agent_runtime::group_session(
-            &tx,
-            crate::harness::agent_runtime::GroupSessionRequest {
-                cwd: workspace.path(),
-                model: "group-test/mock",
-                profile: &profile,
-                group_id: &gid,
-                member_id: &member,
-                generation: 0,
-                discussion: true,
-                permission_mode: mode,
-                existing: Some(&sid),
-            },
-        )
-        .await
+        crate::providers::update_config_checked(|config| {
+            config["ui"]["desktop_permission_mode"] = toml::Value::String(mode.into());
+            Ok(())
+        })
         .unwrap();
+        assert_eq!(
+            desktop_turn_permission_mode(&sid),
+            Some((mode == "always-approve", mode == "auto")),
+            "mode {mode} must reach the desktop permission reader"
+        );
         let before = approvals.load(std::sync::atomic::Ordering::SeqCst);
         let prompt = format!("permission-mode-{index}");
         db().unwrap()
@@ -522,11 +519,8 @@ paths = ["{relative_plugin}"]
             chunks.lock().unwrap()[output_start..].contains("READ_ONLY_TOOL_PROBE_OK"),
             "mode {mode} must finish the actual tool after approval"
         );
-        assert_eq!(
-            approvals.load(std::sync::atomic::Ordering::SeqCst) - before,
-            if mode == "always-approve" { 0 } else { 1 },
-            "mode {mode}"
-        );
+        let after_allowed = approvals.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(after_allowed - before, 1, "mode {mode} must prompt for MCP");
         if mode == "always-approve" {
             db().unwrap()
                 .update(&gid, |group| {
@@ -550,7 +544,11 @@ paths = ["{relative_plugin}"]
             .await
             .unwrap();
             assert!(chunks.lock().unwrap()[output_start..].contains("READ_ONLY_TOOL_DENIED_OK"));
-            assert_eq!(approvals.load(std::sync::atomic::Ordering::SeqCst), before);
+            assert_eq!(
+                approvals.load(std::sync::atomic::Ordering::SeqCst),
+                after_allowed,
+                "forbidden MCP tools must be denied before prompting"
+            );
         }
     }
     db().unwrap()

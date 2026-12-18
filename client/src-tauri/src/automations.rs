@@ -3886,11 +3886,7 @@ fn read_record_result(record: &AutomationRunRecord) -> Result<AutomationRunResul
     )
 }
 
-pub(crate) fn prompt_result_model(
-    cwd: &Path,
-    session_id: &str,
-    prompt_id: &str,
-) -> Option<String> {
+pub(crate) fn prompt_result_model(cwd: &Path, session_id: &str, prompt_id: &str) -> Option<String> {
     read_prompt_result(session_id, cwd.to_str(), Some(prompt_id))
         .ok()?
         .source_model

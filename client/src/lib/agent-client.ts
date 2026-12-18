@@ -635,6 +635,7 @@ export interface AgentTurnOptions {
   continuationOf?: string;
   expectedGoalId?: string;
   editTarget?: ConversationEditTarget;
+  replyQuotes?: string[];
 }
 
 /** Knowledge preparation may await native checkpoints, retrieval and disk I/O.
@@ -723,6 +724,7 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
       displayText,
       promptId: promptId ?? null,
       sendNow,
+      ...(options?.replyQuotes?.length ? { replyQuotes: options.replyQuotes } : {}),
       ...(options?.mode ? { mode: options.mode } : {}),
       ...(options?.continuationOf ? { continuationOf: options.continuationOf } : {}),
       ...(options?.expectedGoalId ? { expectedGoalId: options.expectedGoalId } : {}),

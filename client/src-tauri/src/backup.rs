@@ -71,6 +71,7 @@ pub const UI_KEYS: &[&str] = &[
     "echoagent.group-outbox.v1",
     "echoagent.outbox.v1",
     "echoagent.draft-attachments.v1",
+    "echoagent.draft-reply-quotes.v1",
     "echoagent.task-artifacts.v1",
     "echo.meeting-drafts.v1",
     "echo.meeting-drafts.v1.recovery",
@@ -1129,8 +1130,11 @@ fn rebase_session_directories(
         let Some((key, None)) = workflow_backup_path(&manifest.files[index].name) else {
             continue;
         };
-        let root = staging.join(crate::legacy_workflow_skills::DIRECTORY).join(key);
-        let (workspace, shared_default) = crate::legacy_workflow_skills::backup_library_identity(&root)?;
+        let root = staging
+            .join(crate::legacy_workflow_skills::DIRECTORY)
+            .join(key);
+        let (workspace, shared_default) =
+            crate::legacy_workflow_skills::backup_library_identity(&root)?;
         let Some(workspace) = workspace else { continue };
         if !Path::new(&workspace).is_absolute() || workflow_backup_key(&workspace) != key {
             return Err("备份中的流程工作区与索引不一致".into());
@@ -1330,8 +1334,11 @@ fn obsolete_workflow_skills(
         let Some((key, Some(id))) = workflow_backup_path(&entry.name) else {
             continue;
         };
-        let root = staging.join(crate::legacy_workflow_skills::DIRECTORY).join(key);
-        if !scopes.contains(key) || !crate::legacy_workflow_skills::backup_skill_matches(&root, id)? {
+        let root = staging
+            .join(crate::legacy_workflow_skills::DIRECTORY)
+            .join(key);
+        if !scopes.contains(key) || !crate::legacy_workflow_skills::backup_skill_matches(&root, id)?
+        {
             invalid.insert(entry.name.clone());
         }
     }
@@ -2695,7 +2702,8 @@ mod tests {
 
         assert!(!stale.exists());
         assert!(unrelated.exists());
-        let (workspace, _) = crate::legacy_workflow_skills::backup_library_identity(&destination).unwrap();
+        let (workspace, _) =
+            crate::legacy_workflow_skills::backup_library_identity(&destination).unwrap();
         assert_eq!(
             workflow_backup_key(workspace.as_deref().unwrap()),
             workflow_backup_key(&new_cwd.to_string_lossy())

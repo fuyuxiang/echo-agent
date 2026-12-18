@@ -88,7 +88,9 @@ export function beginAgentTurn(
   // This records the admitted turn, not the next composer selection. Runtime
   // receives the same immutable mode, including background/queued turns.
   if (input.options?.mode) transcript.setAgentMode(input.options.mode === "agent" ? "default" : input.options.mode, sessionId);
-  if (input.options?.continuationOf) {
+  if (input.options?.replyQuotes?.length && !input.options.editTarget) {
+    transcript.pushUser(displayText, attachments, sessionId, promptText, input.options.continuationOf, input.options.replyQuotes);
+  } else if (input.options?.continuationOf) {
     transcript.pushUser(displayText, attachments, sessionId, promptText, input.options.continuationOf);
   } else if (!input.options?.editTarget) {
     transcript.pushUser(displayText, attachments, sessionId, promptText);

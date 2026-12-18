@@ -115,7 +115,7 @@ describe("expert task persistent binding admission", () => {
     expect(screen.getByTestId("new-task-model")).toHaveAttribute("data-ready", "true");
     fireEvent.click(send);
     await screen.findByText("已进入会话");
-    expect(client.agentNewSession).toHaveBeenCalledExactlyOnceWith(expect.any(String), "model-b", "ask");
+    expect(client.agentNewSession).toHaveBeenCalledExactlyOnceWith(expect.any(String), "model-b");
     expect(client.agentSend).toHaveBeenCalledTimes(1);
   });
 
@@ -202,7 +202,7 @@ describe("expert task persistent binding admission", () => {
     expect(usePendingExpertStore.getState().expert?.name).toBe("Review");
     await act(async()=>{resolve(true);});
     await waitFor(()=>expect(client.agentSend).toHaveBeenCalled());
-    expect(client.agentNewSession).toHaveBeenCalledWith(expect.any(String), "model-a", "ask", undefined, expect.objectContaining({ raw: "---\nname: Review\n---\nVerify the task", path: "/fixture/agents/review.md" }));
+    expect(client.agentNewSession).toHaveBeenCalledWith(expect.any(String), "model-a", undefined, undefined, expect.objectContaining({ raw: "---\nname: Review\n---\nVerify the task", path: "/fixture/agents/review.md" }));
     expect(vi.mocked(client.agentSend).mock.calls[0][1]).not.toContain("Verify the task");
     expect(usePendingExpertStore.getState().expert).toBeNull();
     expect(useSessionsStore.getState().independent.find(session=>session.sessionId==="new-session")?.expertName).toBe("Review");
@@ -274,7 +274,7 @@ it("历史 A 与下一任务 B/C 分离，最终新任务真正绑定 C", async 
   fireEvent.click(screen.getByRole("button", {name:"从任务新建"}));
   expect(await screen.findByTestId("new-task-cwd")).toHaveTextContent("/workspace/C");
   fireEvent.click(screen.getByRole("button", {name:"发送专家任务"}));
-  await waitFor(() => expect(client.agentNewSession).toHaveBeenLastCalledWith("/workspace/C", "model-a", "ask"));
+  await waitFor(() => expect(client.agentNewSession).toHaveBeenLastCalledWith("/workspace/C", "model-a"));
   expect(useSessionsStore.getState().independent.find(item => item.sessionId === "new-session")?.cwd).toBe("/workspace/C");
 });
 

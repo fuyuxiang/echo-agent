@@ -165,6 +165,7 @@ import {
   EXPERT_PERSONA_BEGIN,
   EXPERT_PERSONA_END,
   stripInjectedUserContext,
+  appendReplyQuotes,
 } from "./lib/user-message";
 import {
   beginAgentTurn,
@@ -323,6 +324,11 @@ function prepareExistingProjectTurn(sessionId: string, body: string) {
     await flushProjectPersistence();
     return prepared;
   })();
+}
+
+async function queuedUserPrompt(text: string, replyQuotes?: string[], document?: DocumentEditContext) {
+  const body = appendReplyQuotes(text, replyQuotes);
+  return document ? documentEditPrompt(await refreshDocumentEdit(document), body) : body;
 }
 
 function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
@@ -1059,7 +1065,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   p.sessionId, "retry", queuedPromptId,
                 );
                 try {
-                  const body = next.documentEdit ? documentEditPrompt(await refreshDocumentEdit(next.documentEdit), next.text) : next.text;
+                  const body = await queuedUserPrompt(next.text, next.replyQuotes, next.documentEdit);
                   const candidate = prepareExistingProjectTurn(p.sessionId, body);
                   const prepared = candidate instanceof Promise ? await candidate : candidate;
                   const latest = sessionStore.getState().transcripts[p.sessionId];
@@ -1074,6 +1080,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                     promptText: prepared.promptText,
                     displayText: next.text,
                     attachments: next.attachments,
+                    ...(next.replyQuotes?.length ? { options: { replyQuotes: next.replyQuotes } } : {}),
                     promptId: queuedPromptId,
                     allowBackgroundSession: true,
                     onRejected: () => {
@@ -1949,8 +1956,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     promptTextOverride?: string,
     continuationOf?: string,
     expectedGoalId?: string,
+    draftReplyQuotes?: string[],
   ): Promise<boolean> => {
-    if (!text.trim() && attachments.length === 0) return false;
+    if (!text.trim() && attachments.length === 0 && !draftReplyQuotes?.length && !queueItemId) return false;
     if (!currentSessionId) return handleSendNew(text, attachments);
     const sessionId = currentSessionId;
     if (useContinuationStore.getState().pending[sessionId]) {
@@ -1985,6 +1993,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     const queuePromptId = queueItemId ? createAgentPromptId() : undefined;
     let sendText = text;
     let sendAttachments = attachments;
+    let replyQuotes = draftReplyQuotes;
     let queuedDocument: DocumentEditContext | undefined;
     if (queueItemId && queuePromptId) {
       const claimed = useMessageQueueStore.getState().claimById(
@@ -1995,6 +2004,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       if (!claimed) return false;
       sendText = claimed.text;
       sendAttachments = claimed.attachments ?? [];
+      replyQuotes = claimed.replyQuotes;
       queuedDocument = claimed.documentEdit;
     }
     preparingProjectTurns.current.add(sessionId);
@@ -2002,8 +2012,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       if (queuePromptId) useMessageQueueStore.getState().settleSending(sessionId, "retry", queuePromptId);
     };
     try {
-      if (queuedDocument) promptTextOverride = documentEditPrompt(await refreshDocumentEdit(queuedDocument), sendText);
-      const candidate = prepareExistingProjectTurn(sessionId, promptTextOverride ?? sendText);
+      const body = queueItemId
+        ? await queuedUserPrompt(sendText, replyQuotes, queuedDocument)
+        : promptTextOverride ?? appendReplyQuotes(sendText, replyQuotes);
+      const candidate = prepareExistingProjectTurn(sessionId, body);
       const prepared = candidate instanceof Promise ? await candidate : candidate;
       const current = sessionStore.getState();
       if (!isCurrentRuntime() || current.sessionId !== sessionId || current.streaming || hasPendingQuestionForSession(sessionId)
@@ -2016,7 +2028,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         promptText: prepared.promptText,
         displayText: sendText,
         attachments: sendAttachments,
-        ...(continuationOf || expectedGoalId ? { options: { continuationOf, expectedGoalId } } : {}),
+        ...(continuationOf || expectedGoalId || replyQuotes?.length ? { options: {
+          continuationOf, expectedGoalId, ...(replyQuotes?.length ? { replyQuotes } : {}),
+        } } : {}),
         promptId: queuePromptId,
         onRejected: () => {
           prepared.setPending(true);
@@ -2080,7 +2094,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   };
 
   const handleRetrySend = async (request: MessageRetrySendRequest): Promise<boolean> => {
-    const { sessionId, displayText, promptText, attachments } = request;
+    const { sessionId, displayText, promptText, attachments, replyQuotes } = request;
     const blocked = (preparingEdit = false) => {
       const transcript = sessionStore.getState().transcripts[sessionId];
       return Boolean(useContinuationStore.getState().pending[sessionId] || !preparingEdit && preparingProjectTurns.current.has(sessionId)
@@ -2090,7 +2104,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     };
     if (blocked()) return false;
     if (request.kind !== "edit") {
-      return beginAgentTurn({ sessionId, promptText, displayText, attachments, allowBackgroundSession: true });
+      return beginAgentTurn({ sessionId, promptText, displayText, attachments, allowBackgroundSession: true,
+        ...(replyQuotes?.length ? { options: { replyQuotes } } : {}),
+      });
     }
     const isCurrentRuntime = captureAgentRuntime();
     const queue = useMessageQueueStore.getState();
@@ -2103,9 +2119,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         if (sessionStore.getState().sessionId !== sessionId) await agentLoadSession(sessionId, request.branchCwd);
         await agentPrepareSend(sessionId, request.branchCwd);
       }
-      const body = claimed.documentEdit
-        ? documentEditPrompt(await refreshDocumentEdit(claimed.documentEdit), claimed.text)
-        : claimed.text;
+      const body = await queuedUserPrompt(claimed.text, claimed.replyQuotes, claimed.documentEdit);
       const prepared = await prepareExistingProjectTurn(sessionId, body);
       if (!isCurrentRuntime() || blocked(true)) {
         queue.holdSending(sessionId, promptId, false);
@@ -2117,7 +2131,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         displayText: claimed.text,
         attachments: claimed.attachments,
         promptId,
-        ...(claimed.editTarget ? { options: { editTarget: claimed.editTarget } } : {}),
+        ...(claimed.editTarget || claimed.replyQuotes?.length ? { options: {
+          ...(claimed.editTarget ? { editTarget: claimed.editTarget } : {}),
+          ...(claimed.replyQuotes?.length ? { replyQuotes: claimed.replyQuotes } : {}),
+        } } : {}),
         allowBackgroundSession: true,
         onRejected: (error) => {
           prepared.setPending(true);
@@ -2148,7 +2165,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     attachments: string[] = [],
     queueItemId?: string,
   ): Promise<boolean> => {
-    if ((!text.trim() && attachments.length === 0) || !currentSessionId) return false;
+    if ((!text.trim() && attachments.length === 0 && !queueItemId) || !currentSessionId) return false;
     const sessionId = currentSessionId;
     if (hasPendingQuestionForSession(sessionId)) {
       showToast("请先回答当前问题");
@@ -2176,6 +2193,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     let sendText = text;
     let promptText = text;
     let sendAttachments = attachments;
+    let replyQuotes: string[] | undefined;
     let queuedDocument: DocumentEditContext | undefined;
     if (queueItemId) {
       const claimed = useMessageQueueStore.getState().claimById(
@@ -2186,6 +2204,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       if (!claimed) return false;
       sendText = claimed.text;
       sendAttachments = claimed.attachments ?? [];
+      replyQuotes = claimed.replyQuotes;
       queuedDocument = claimed.documentEdit;
       promptText = claimed.text;
     }
@@ -2198,7 +2217,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     preparingProjectTurns.current.add(sessionId);
     let prepared: Awaited<ReturnType<typeof prepareExistingProjectTurn>>;
     try {
-      if (queuedDocument) promptText = documentEditPrompt(await refreshDocumentEdit(queuedDocument), sendText);
+      if (queueItemId) promptText = await queuedUserPrompt(sendText, replyQuotes, queuedDocument);
       const candidate = prepareExistingProjectTurn(sessionId, promptText);
       prepared = candidate instanceof Promise ? await candidate : candidate;
       const latest = sessionStore.getState();
@@ -2229,6 +2248,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       sendAttachments,
       sendText,
       promptId,
+      ...(replyQuotes?.length ? [{ replyQuotes }] : []),
     ).catch((error) => {
       if (isAgentPromptSettled(sessionId, promptId)) return;
       const detail = friendlyError(error);

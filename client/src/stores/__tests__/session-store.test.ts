@@ -977,6 +977,7 @@ describe("session-store transcripts", () => {
       _meta: {
         displayText: "请优化方案",
         echoAgentAttachments: ["/tmp/方案.docx"],
+        echoAgentReplyQuotes: ["原回复第一行\n原回复第二行", "另一个片段"],
       },
     }, "A", 1));
     s.applyUpdate(userChunk({
@@ -986,7 +987,7 @@ describe("session-store transcripts", () => {
       uri: "/tmp/架构图.png",
     }, "A", 1));
     s.applyUpdate(chunk("第一轮回答", "A"));
-    s.applyUpdate(userChunk({ type: "text", text: "第二轮问题" }, "A", 2));
+    s.applyUpdate(userChunk({ type: "text", text: "第二轮问题\n\n> 手动输入的引用" }, "A", 2));
     s.applyUpdate(chunk("第二轮回答", "A"));
     s.applyUpdate({
       sessionUpdate: "turn_completed",
@@ -1002,6 +1003,9 @@ describe("session-store transcripts", () => {
       "<system-reminder>hidden</system-reminder>\n\nraw body",
     );
     expect(messages[0].attachments).toEqual(["/tmp/方案.docx", "/tmp/架构图.png"]);
+    expect(messages[0].replyQuotes).toEqual(["原回复第一行\n原回复第二行", "另一个片段"]);
+    expect(userMessageTextForTest(messages[2])).toBe("第二轮问题\n\n> 手动输入的引用");
+    expect(messages[2].replyQuotes).toBeUndefined();
     expect(messages[1].complete).toBe(true);
     expect(messages[3].complete).toBe(true);
     expect(useSessionStore.getState().streaming).toBe(false);
@@ -1010,7 +1014,7 @@ describe("session-store transcripts", () => {
   it("实时 user_message_chunk 与乐观消息合并，不产生重复气泡", () => {
     const s = useSessionStore.getState();
     s.setSession("A");
-    s.pushUser("请分析文档");
+    s.pushUser("请分析文档", [], "A", "请分析文档\n\n> 引用内容", undefined, ["引用内容"]);
     s.startStreaming();
     s.applyUpdate(userChunk({
       type: "text",
@@ -1018,6 +1022,7 @@ describe("session-store transcripts", () => {
       _meta: {
         displayText: "请分析文档",
         echoAgentAttachments: ["/tmp/report.docx"],
+        echoAgentReplyQuotes: ["引用内容"],
       },
     }, "A", 7));
 
@@ -1026,6 +1031,7 @@ describe("session-store transcripts", () => {
     expect(messages[0].role).toBe("user");
     expect(messages[0].promptIndex).toBe(7);
     expect(messages[0].attachments).toEqual(["/tmp/report.docx"]);
+    expect(messages[0].replyQuotes).toEqual(["引用内容"]);
     expect(messages[1].role).toBe("assistant");
   });
 

@@ -9,8 +9,200 @@ const server = await createUiReviewServer(0);
 const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=workbench&workspaceAudit=1&platform=mac&windowChrome=1`;
 const evidence = [];
 let browser;
+
+async function validateReplySelection(browser) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const actions = page.getByRole("group", { name: "选中文字操作" });
+  const addToChat = actions.getByRole("button", { name: "添加到对话" });
+  const askInSideChat = actions.getByRole("button", { name: "在侧边聊天中提问" });
+  const main = page.locator(".chatview__main");
+  const mainInput = main.locator(".echo-composer__input");
+  const side = page.getByRole("region", { name: "侧边聊天", exact: true });
+  const sideInput = side.getByRole("textbox", { name: "侧边聊天输入" });
+  const viewport = page.locator(".chatview__main .chatview__scroll");
+  const quoteChip = (pane, count = 1) => pane.getByRole("button", { name: `${count} 条引用`, exact: true });
+  const quotePreview = page.getByRole("dialog", { name: "引用内容", exact: true });
+  const sentQuote = (row, count = 1) => row.getByRole("button", { name: `${count} 个已选文本片段`, exact: true });
+  const reply = page.locator('[data-msg-id="selection-reply"]');
+  const firstLine = reply.getByText("选中的第一段正文", { exact: true });
+  const lastLine = reply.getByText("补充说明", { exact: true });
+  const selectParagraphs = () => reply.evaluate(node => {
+    const [first, last] = node.querySelectorAll('.markdown-body[data-md-theme="loose"] p');
+    const selection = document.getSelection();
+    selection.removeAllRanges();
+    selection.setBaseAndExtent(last, last.childNodes.length, first, 0);
+    return selection.toString().trim();
+  });
+  const isFocused = locator => locator.evaluate(node => node === document.activeElement);
+  page.setDefaultTimeout(10000);
+  page.setDefaultNavigationTimeout(60000);
+  try {
+    await page.goto(base, { waitUntil: "domcontentloaded" });
+    await mainInput.waitFor();
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
+      useSessionStore.getState().setMessages([
+        { id: "selection-user", role: "user", complete: true, parts: [{ kind: "text", text: "这是用户原来的问题" }] },
+        { id: "selection-reply", role: "assistant", complete: true, parts: [{ kind: "text", text: "选中的第一段正文\n\n**补充说明**" }] },
+      ]);
+      useSessionsStore.getState().updateSideChat("review-conversation", { draft: "已有侧边草稿" });
+    });
+    await firstLine.waitFor();
+    assert.equal(await side.isVisible(), false);
+    await page.getByText("这是用户原来的问题", { exact: true }).evaluate(node => {
+      document.getSelection().selectAllChildren(node);
+    });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await actions.isVisible(), false);
+
+    await mainInput.fill("已有主会话草稿");
+    await mainInput.blur();
+    const excerpt = await selectParagraphs();
+    assert.deepEqual(excerpt.split(/\n+/), ["选中的第一段正文", "补充说明"]);
+    await actions.waitFor();
+    await page.keyboard.press("Tab");
+    assert.equal(await isFocused(addToChat), true);
+    await page.keyboard.press("Escape");
+    await actions.waitFor({ state: "hidden" });
+    assert.equal(await mainInput.inputValue(), "已有主会话草稿");
+
+    await selectParagraphs();
+    await actions.waitFor();
+    await addToChat.click();
+    const originalDraft = "已有主会话草稿";
+    await page.waitForFunction(value => document.activeElement?.value === value, originalDraft);
+    await quoteChip(main).waitFor();
+    const chipBox = await quoteChip(main).boundingBox();
+    const inputBox = await mainInput.boundingBox();
+    assert(chipBox.y + chipBox.height <= inputBox.y);
+    assert.equal(await mainInput.inputValue(), originalDraft);
+    await actions.waitFor({ state: "hidden" });
+    assert.equal(await side.isVisible(), false);
+    await page.screenshot({ path: join(output, "reply-quote-main.png") });
+    await quoteChip(main).click();
+    await quotePreview.waitFor();
+    assert.equal(await quotePreview.locator("blockquote").textContent(), excerpt);
+    await page.keyboard.press("Escape");
+    await quotePreview.waitFor({ state: "hidden" });
+    assert(await isFocused(quoteChip(main)));
+
+    await lastLine.evaluate(node => document.getSelection().selectAllChildren(node));
+    await actions.waitFor();
+    await addToChat.click();
+    await quoteChip(main, 2).click();
+    await quotePreview.waitFor();
+    assert.deepEqual(await quotePreview.locator("blockquote").allTextContents(), [excerpt, "补充说明"]);
+    await quotePreview.getByRole("button", { name: "移除第 2 条引用" }).click();
+    assert.deepEqual(await quotePreview.locator("blockquote").allTextContents(), [excerpt]);
+    await page.keyboard.press("Escape");
+    await quotePreview.waitFor({ state: "hidden" });
+
+    const drag = await firstLine.evaluate(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const bounds = range.getBoundingClientRect();
+      return { x1: bounds.left + 1, x2: bounds.right - 1, y: bounds.top + bounds.height / 2 };
+    });
+    await page.mouse.move(drag.x1, drag.y);
+    await page.mouse.down();
+    await page.mouse.move(drag.x2, drag.y, { steps: 8 });
+    assert.equal(await actions.isVisible(), false);
+    await page.mouse.up();
+    await actions.waitFor();
+    await page.screenshot({ path: join(output, "reply-selection.png") });
+    await askInSideChat.click();
+    await quoteChip(side).waitFor();
+    assert.equal(await sideInput.inputValue(), "已有侧边草稿");
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "侧边聊天输入");
+    await page.screenshot({ path: join(output, "reply-quote-side.png") });
+    await quoteChip(side).click();
+    await quotePreview.waitFor();
+    assert.equal(await quotePreview.locator("blockquote").textContent(), "选中的第一段正文");
+    await page.keyboard.press("Escape");
+    await side.getByRole("button", { name: "移除引用", exact: true }).click();
+    await quoteChip(side).waitFor({ state: "hidden" });
+    assert.equal(await sideInput.inputValue(), "已有侧边草稿");
+
+    await lastLine.evaluate(node => document.getSelection().selectAllChildren(node));
+    await actions.waitFor();
+    await askInSideChat.click();
+    await quoteChip(side).click();
+    await quotePreview.waitFor();
+    assert.equal(await quotePreview.locator("blockquote").textContent(), "补充说明");
+    await page.keyboard.press("Escape");
+    assert.equal(await mainInput.inputValue(), originalDraft);
+    assert.equal(await sideInput.inputValue(), "已有侧边草稿");
+    assert.equal(await page.evaluate(() => window.workbenchCalls.some(call =>
+      ["agent_new_session", "agent_send", "review_send"].includes(call.command))), false);
+    await sideInput.press("Enter");
+    await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "agent_send"
+      && call.args.sessionId === "review-workspace-side-chat" && call.args.text.includes("补充说明")
+      && call.args.replyQuotes?.[0] === "补充说明"
+      && call.args.displayText === "已有侧边草稿"));
+    await quoteChip(side).waitFor({ state: "hidden" });
+    assert.equal(await mainInput.inputValue(), originalDraft);
+    await mainInput.press("Enter");
+    await page.waitForFunction(({ text, quote }) => window.workbenchCalls.some(call =>
+      call.command === "review_send" && call.args.text === text && call.args.replyQuotes?.[0] === quote),
+      { text: originalDraft, quote: excerpt });
+    await quoteChip(main).waitFor({ state: "hidden" });
+    for (const [pane, body, quote] of [[main, originalDraft, excerpt], [side, "已有侧边草稿", "补充说明"]]) {
+      const row = pane.locator(".msg--user").filter({ hasText: body }).last();
+      const bubble = row.locator(".msg__bubble");
+      assert.equal(await bubble.textContent(), body);
+      const bubbleBox = await bubble.boundingBox();
+      const sentQuoteBox = await sentQuote(row).boundingBox();
+      assert(sentQuoteBox.y + sentQuoteBox.height < bubbleBox.y);
+      assert(Math.abs(sentQuoteBox.x + sentQuoteBox.width - bubbleBox.x - bubbleBox.width) < 8);
+      await sentQuote(row).click();
+      await quotePreview.waitFor();
+      assert.equal(await quotePreview.locator("blockquote").textContent(), quote);
+      await page.keyboard.press("Escape");
+      await quotePreview.waitFor({ state: "hidden" });
+    }
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.screenshot({ path: join(output, "reply-quote-sent.png") });
+
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      const chat = useSessionStore.getState();
+      chat.setMessages([...chat.messages, ...Array.from({ length: 20 }, (_, index) => ({
+        id: `selection-history-${index}`, role: "user", complete: true,
+        parts: [{ kind: "text", text: `后续消息 ${index + 1}` }],
+      }))]);
+    });
+    await firstLine.scrollIntoViewIfNeeded();
+    await selectParagraphs();
+    await actions.waitFor();
+    await viewport.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await actions.waitFor({ state: "hidden" });
+
+    await firstLine.scrollIntoViewIfNeeded();
+    await lastLine.evaluate(node => document.getSelection().selectAllChildren(node));
+    await actions.waitFor();
+    await addToChat.click();
+    assert.equal(await mainInput.inputValue(), "");
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      useSessionStore.getState().startStreaming("review-conversation", "quote-queue-test");
+    });
+    await main.getByRole("button", { name: "加入队列", exact: true }).click();
+    await main.getByRole("button", { name: "待发送 1 条", exact: true }).click();
+    const queued = main.getByRole("listitem").filter({ has: page.getByRole("button", { name: "编辑消息：仅引用消息", exact: true }) });
+    await sentQuote(queued).click();
+    await quotePreview.waitFor();
+    assert.equal(await quotePreview.locator("blockquote").textContent(), "补充说明");
+    await page.keyboard.press("Escape");
+    await quoteChip(main).waitFor({ state: "hidden" });
+  } finally {
+    await page.close();
+  }
+}
+
 try {
   browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
+  await validateReplySelection(browser);
   const page = await browser.newPage();
   page.setDefaultTimeout(15000);
   page.setDefaultNavigationTimeout(60000);
@@ -208,6 +400,8 @@ try {
   assert(await side.getByRole("button", { name: "添加", exact: true }).evaluate(node => node === document.activeElement));
 
   // The two toolbars share controls; each reads and writes its own session.
+  const permissionModeUpdates = () => page.evaluate(() => window.workbenchCalls
+    .filter(call => call.command === "desktop_permission_mode_set").map(call => call.args));
   await sideInput.fill("");
   await side.getByRole("button", { name: "上下文用量暂不可用", exact: true }).click();
   await page.getByRole("dialog", { name: "上下文详情" }).getByText("发送首条消息后显示此会话的上下文用量。", { exact: true }).waitFor();
@@ -216,7 +410,7 @@ try {
   await page.getByRole("menuitemradio", { name: /^帮我批准/ }).click();
   await side.getByRole("button", { name: "帮我批准", exact: true }).waitFor();
   assert(await page.locator(".chatview__main").getByRole("button", { name: "帮我批准", exact: true }).isVisible());
-  assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "desktop_permission_mode_set").length), 1);
+  assert.deepEqual(await permissionModeUpdates(), [{ mode: "auto", confirmedFullAccess: false }]);
   await openSideChat();
   await side.getByRole("button", { name: "帮我批准", exact: true }).waitFor();
   await page.evaluate(() => {
@@ -240,16 +434,15 @@ try {
   await page.getByRole("menuitemradio", { name: /^完全访问/ }).click();
   const confirmation = page.getByRole("alertdialog", { name: "开启完全访问权限？" });
   await confirmation.waitFor();
-  assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "desktop_permission_mode_set").length), 1);
+  assert.deepEqual(await permissionModeUpdates(), []);
   await confirmation.getByRole("button", { name: "开启完全访问", exact: true }).click();
   await side.getByRole("button", { name: "完全访问权限", exact: true }).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "desktop_permission_mode_set").map(call => call.args)),
-    [{ mode: "auto", confirmedFullAccess: false }, { mode: "always-approve", confirmedFullAccess: true }]);
+  assert.deepEqual(await permissionModeUpdates(), [{ mode: "always-approve", confirmedFullAccess: true }]);
   assert(await page.locator(".chatview__main").getByRole("button", { name: "完全访问权限", exact: true }).isVisible());
   await side.getByRole("button", { name: "上下文已使用 10%", exact: true }).waitFor();
   await sideInput.blur();
   await page.screenshot({ path: join(output, "independent-toolbar.png") });
   assert.deepEqual(errors, []);
   writeFileSync(join(output, "geometry.json"), JSON.stringify(evidence, null, 2));
-  console.log(`Side chat passed ${evidence.length} layouts, independent permissions/usage, permission confirmation, multiline drafts, recovery/retry, history following and deletion recovery. Evidence: ${output}`);
+  console.log(`Side chat passed reply selection actions, ${evidence.length} layouts, independent permissions/usage, permission confirmation, multiline drafts, recovery/retry, history following and deletion recovery. Evidence: ${output}`);
 } finally { await browser?.close(); await server.close(); }

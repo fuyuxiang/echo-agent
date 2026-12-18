@@ -901,9 +901,11 @@ pub(crate) fn backup_summary(
     directory: &Path,
     state: &crate::meta::EchoAgentState,
 ) -> std::io::Result<Option<SessionSummary>> {
-    Ok(read_catalog_entry(directory, false)?.and_then(|(path, summary, cwd)| {
-        to_session_summary(&path, summary, cwd, &state.session_continuations)
-    }))
+    Ok(
+        read_catalog_entry(directory, false)?.and_then(|(path, summary, cwd)| {
+            to_session_summary(&path, summary, cwd, &state.session_continuations)
+        }),
+    )
 }
 
 pub(crate) fn list_all_sessions_from_root(
