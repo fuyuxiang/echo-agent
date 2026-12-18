@@ -7,134 +7,6 @@ static LOCAL_REVIEW_STARTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "macos")]
-fn webdav_review_scope() -> Result<serde_json::Value, String> {
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
-    let ordinary_private = |path: &Path, directory: bool| -> Result<(), String> {
-        let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-        if metadata.file_type().is_symlink()
-            || metadata.is_dir() != directory
-            || (!directory && !metadata.is_file())
-            || metadata.permissions().mode() & 0o077 != 0
-            || std::fs::canonicalize(path).map_err(|error| error.to_string())? != path
-        {
-            return Err(
-                "WebDAV review requires canonical private ordinary files/directories".into(),
-            );
-        }
-        Ok(())
-    };
-    let home =
-        crate::paths::redirected_data_home().ok_or("WebDAV review requires a redirected home")?;
-    ordinary_private(&home, true)?;
-    let configured =
-        PathBuf::from(std::env::var_os("ECHO_AGENT_HOME").ok_or("WebDAV review home is missing")?);
-    let temporary =
-        std::fs::canonicalize(std::env::temp_dir()).map_err(|error| error.to_string())?;
-    let private_tmp = std::fs::canonicalize("/private/tmp").map_err(|error| error.to_string())?;
-    if home != configured
-        || !home
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("echo-native-review-"))
-        || !((home.starts_with(&temporary) && home != temporary)
-            || (home.starts_with(&private_tmp) && home != private_tmp))
-    {
-        return Err("WebDAV review may only use its nested temporary review home".into());
-    }
-    let manifest = PathBuf::from(
-        std::env::var_os("ECHO_WEBDAV_REVIEW_MANIFEST")
-            .ok_or("WebDAV review manifest is missing")?,
-    );
-    if manifest != home.join("native-webdav-manifest.private.json") {
-        return Err("WebDAV review manifest is outside its dedicated home".into());
-    }
-    ordinary_private(&manifest, false)?;
-    if std::fs::metadata(&manifest)
-        .map_err(|error| error.to_string())?
-        .len()
-        > 32 * 1024
-    {
-        return Err("WebDAV review manifest exceeds the fixture limit".into());
-    }
-    let bytes = std::fs::read(&manifest).map_err(|error| error.to_string())?;
-    if bytes.len() > 32 * 1024 {
-        return Err("WebDAV review manifest exceeds the fixture limit".into());
-    }
-    let scope: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| "Invalid WebDAV review manifest")?;
-    let text = |key: &str| {
-        scope[key]
-            .as_str()
-            .ok_or_else(|| format!("WebDAV review field {key} is missing"))
-    };
-    if scope["schema"] != 1
-        || scope["readOnlySharesPhysicalRoot"] != true
-        || Path::new(text("home")?) != home
-    {
-        return Err("WebDAV review manifest has a different scope".into());
-    }
-    let root = PathBuf::from(text("root")?);
-    let run = root
-        .parent()
-        .ok_or("WebDAV review server root has no parent")?;
-    if root.file_name().and_then(|name| name.to_str()) != Some("physical-root")
-        || run.parent() != Some(private_tmp.as_path())
-        || !run
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("echo-webdav-real-"))
-        || Path::new(text("requestAudit")?) != run.join("requests.redacted.jsonl")
-    {
-        return Err("WebDAV review server is outside its dedicated temporary scope".into());
-    }
-    ordinary_private(run, true)?;
-    ordinary_private(&root, true)?;
-    for share in ["rw", "ro"] {
-        let path = root.join(share);
-        let metadata = std::fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
-        if !metadata.is_dir()
-            || metadata.file_type().is_symlink()
-            || std::fs::canonicalize(&path).map_err(|error| error.to_string())? != path
-        {
-            return Err("WebDAV review shares must be ordinary scoped directories".into());
-        }
-    }
-    let rw = url::Url::parse(text("readWriteUrl")?).map_err(|_| "Invalid WebDAV review URL")?;
-    let ro = url::Url::parse(text("readOnlyUrl")?).map_err(|_| "Invalid WebDAV review URL")?;
-    for (endpoint, path) in [(&rw, "/rw"), (&ro, "/ro")] {
-        if endpoint.scheme() != "http"
-            || endpoint.host_str() != Some("127.0.0.1")
-            || endpoint.port().is_none()
-            || endpoint.path() != path
-            || !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-            || endpoint.query().is_some()
-            || endpoint.fragment().is_some()
-        {
-            return Err("WebDAV review only accepts its credential-free loopback endpoints".into());
-        }
-    }
-    let nonce = text("nonce")?;
-    if rw.origin() != ro.origin()
-        || nonce.len() != 32
-        || !nonce
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        || text("username")?.is_empty()
-        || text("username")?.len() > 128
-        || text("password")?.len() < 20
-        || text("password")?.len() > 256
-        || text("seedName")? != "原始 中文.txt"
-        || text("seedContent")?.is_empty()
-        || text("seedContent")?.len() > 4096
-    {
-        return Err("WebDAV review fixture fields are invalid".into());
-    }
-    Ok(scope)
-}
-
-#[cfg(target_os = "macos")]
 fn local_review_scope() -> Result<serde_json::Value, String> {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -514,20 +386,6 @@ pub async fn desktop_validation_ready(
             #[cfg(not(target_os = "macos"))]
             return Err("Native local UI review currently requires macOS".into());
         }
-        if std::env::var("ECHO_DESKTOP_REVIEW_WEBDAV").as_deref() == Ok("1") {
-            #[cfg(target_os = "macos")]
-            {
-                let scope = webdav_review_scope()?;
-                return window
-                    .eval(format!(
-                        "{}\nwindow.__echoNativeWebDavReviewLaunch({scope});",
-                        include_str!("../../scripts/fixtures/native-webdav-review.js")
-                    ))
-                    .map_err(|error| error.to_string());
-            }
-            #[cfg(not(target_os = "macos"))]
-            return Err("Native WebDAV UI review currently requires macOS".into());
-        }
         let review_script = format!(
             "{}\n{}\n{}\n{}",
             include_str!("../../scripts/fixtures/native-knowledge-review.js"),
@@ -676,7 +534,6 @@ pub async fn desktop_review_context(
         "evaluations": REVIEW_EVALUATIONS.load(std::sync::atomic::Ordering::Relaxed),
         "mediaRequested": std::env::var("ECHO_DESKTOP_REVIEW_MEDIA").as_deref() == Ok("1"),
         "extendedRequested": std::env::var("ECHO_DESKTOP_REVIEW_EXTENDED").as_deref() == Ok("1"),
-        "webdavRequested": std::env::var("ECHO_DESKTOP_REVIEW_WEBDAV").as_deref() == Ok("1"),
         "localRequested": std::env::var("ECHO_DESKTOP_REVIEW_LOCAL").as_deref() == Ok("1"),
         "coreRequested": std::env::var("ECHO_DESKTOP_REVIEW_CORE").as_deref() == Ok("1"),
         "browserRequested": std::env::var("ECHO_DESKTOP_REVIEW_BROWSER").as_deref() == Ok("1"),

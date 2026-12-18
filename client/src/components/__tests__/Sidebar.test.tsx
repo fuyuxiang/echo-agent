@@ -1188,7 +1188,7 @@ describe("Sidebar", () => {
     expect(within(menu).getAllByRole("menuitem").map(item => item.textContent)).toEqual([
       "组织", "知识库", "定时任务", "自定义菜单栏",
     ]);
-    for (const settingsEntry of ["我的文件", "个人记忆", "用量统计", "通知渠道", "云存储", "已归档"]) {
+    for (const settingsEntry of ["我的文件", "个人记忆", "用量统计", "通知渠道", "已归档"]) {
       expect(within(menu).queryByText(settingsEntry)).not.toBeInTheDocument();
     }
     for (const removed of ["灵感", "网页预览", "策略设置", "发现"]) {

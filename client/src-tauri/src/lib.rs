@@ -83,7 +83,6 @@ mod sessions;
 mod shell_fs;
 mod skill_extraction;
 mod skill_installer;
-mod storage;
 mod team_mcp;
 mod text_input_menu;
 mod webview_recovery;
@@ -1420,19 +1419,6 @@ pub fn run() {
             project_chat::project_conversation_remove_expert,
             project_chat::project_conversation_clear_expert_memory,
             project_chat::project_conversation_retry,
-            // persisted WebDAV cloud storage
-            storage::storage_providers_list,
-            storage::storage_provider_upsert,
-            storage::storage_provider_remove,
-            storage::storage_provider_test,
-            storage::storage_list,
-            storage::storage_read_text,
-            storage::storage_write_text,
-            storage::storage_create_text,
-            storage::storage_upload_file,
-            storage::storage_download_file,
-            storage::storage_delete,
-            storage::storage_make_dir,
         ])
         .build(context)
         .expect("error while building EchoAgent");

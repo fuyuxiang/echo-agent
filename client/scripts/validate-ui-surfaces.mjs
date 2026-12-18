@@ -30,7 +30,7 @@ page.setDefaultNavigationTimeout(60000);
   const errors = [];
   let layouts = 0;
   page.on("pageerror", error => errors.push(error.message));
-  const surfaces = ["memory", "personal-memory", "security", "cloud-storage", "notify-channels", "weixin-connected", "weixin-offline", "weixin-unconnected", "capabilities", "permission-picker", "organization", "conversation", "meeting"];
+  const surfaces = ["memory", "personal-memory", "security", "notify-channels", "weixin-connected", "weixin-offline", "weixin-unconnected", "capabilities", "permission-picker", "organization", "conversation", "meeting"];
   for (const surface of ["collapsed-project", "collapsed-capabilities"]) {
     for (const platform of ["mac", "other"]) {
       for (const width of [1440, 768]) {
@@ -276,17 +276,6 @@ page.setDefaultNavigationTimeout(60000);
         await page.getByRole("button", { name: "撤销 准备发布说明 的单独交接授权" }).click();
         await page.getByRole("heading", { name: "单独交接的任务" }).waitFor({ state: "hidden" });
       }
-      if (surface === "cloud-storage") {
-        await page.getByRole("button", { name: "添加存储源" }).click();
-        const fields = await page.locator(".storage-panel__field .form-control").evaluateAll(elements => elements.map(element => {
-          const rect = element.getBoundingClientRect();
-          return { left: rect.left, right: rect.right, height: rect.height };
-        }));
-        assert.equal(fields.length, 4);
-        assert.ok(fields.every(field => field.left >= 0 && field.right <= width && field.height >= 36), "storage form clips fields");
-        await page.screenshot({ path: join(output, `cloud-storage-form-${width}-${theme}.png`) });
-        layouts += 1;
-      }
     }
   }
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -308,15 +297,6 @@ page.setDefaultNavigationTimeout(60000);
   await page.getByRole("textbox", { name: "Webhook URL" }).fill("https://example.com/webhook");
   await page.getByRole("button", { name: "+ 添加", exact: true }).click();
   await page.locator(".notify-panel__row-label", { hasText: "测试渠道" }).waitFor();
-
-  await page.goto("http://127.0.0.1:1439/__ui-review?surface=cloud-storage");
-  await page.getByRole("button", { name: "添加存储源" }).click();
-  await page.getByRole("textbox", { name: "存储源显示名" }).fill("测试网盘");
-  await page.getByRole("textbox", { name: "WebDAV 地址" }).fill("https://example.com/dav");
-  await page.getByRole("button", { name: "保存", exact: true }).click();
-  await page.getByRole("combobox", { name: "选择云存储源" }).selectOption({ label: "测试网盘" });
-  await page.getByRole("heading", { name: "浏览云端文件", exact: true }).waitFor();
-  await page.getByText("空目录", { exact: true }).waitFor();
 
   await page.goto("http://127.0.0.1:1439/__ui-review?surface=capabilities");
   await page.getByRole("button", { name: "创建专家" }).click();

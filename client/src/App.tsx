@@ -1756,10 +1756,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       openSettings("notify-channels");
       return;
     }
-    if (label === "云存储") {
-      openSettings("cloud-storage");
-      return;
-    }
     selectionGenerationRef.current += 1;
     setPlaceholderView(label);
     // Extension management uses the active Runtime session's trusted workspace

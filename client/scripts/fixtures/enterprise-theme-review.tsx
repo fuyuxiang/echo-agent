@@ -80,7 +80,6 @@ Object.assign(window, {
         case "agent_models": return [{ id: "review/available", name: "团队工作模型" }];
         case "agent_status": return { ready: true, connected: true };
         case "agents_list": case "skills_list": case "mcp_list": case "tasks_list": return [];
-        case "storage_providers_list": return [];
         case "agent_set_knowledge_sources": return;
         case "internal_reload": return;
         default: return null;

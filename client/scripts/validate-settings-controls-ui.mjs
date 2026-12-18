@@ -9,7 +9,7 @@ const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-settings-controls-"
 const server = await createUiReviewServer(0);
 const base = `http://127.0.0.1:${server.httpServer.address().port}`;
 const evidence = [];
-const surfaces = ["model", "notify-channels", "agent-mail", "weixin-unconnected", "weixin-connected", "general", "assistant", "personalize", "shortcuts", "memory", "personal-memory", "agent-settings", "usage", "cloud-storage", "data", "archived", "security", "help"];
+const surfaces = ["model", "notify-channels", "agent-mail", "weixin-unconnected", "weixin-connected", "general", "assistant", "personalize", "shortcuts", "memory", "personal-memory", "agent-settings", "usage", "data", "archived", "security", "help"];
 const variants = [[1440,1000,"light",13], [1440,1000,"dark",13], [1024,680,"light",18], [1024,680,"dark",18]];
 let browser;
 async function inspect(page, context) {
@@ -56,7 +56,7 @@ async function inspect(page, context) {
         clipped:element.scrollWidth > element.clientWidth + 2,
       };
     });
-    const exceptions = ".settings-search__results > button,.personal-memory__toolbar [role=tab],.settings-navigation__item,.settings-modal__close,.provider-card__badge--error,.models-settings-panel__editor-close,.model-connection-editor__chips button,.model-provider-picker__option,.model-provider-picker__saved,.model-provider-picker__selected,.theme-toggle__btn,.resources-panel__tab,.memory-editor__close,.archived-settings__scope,.notification-filter,.notification-row__mark,.notification-row__session,.quota-panel__period-btn,.storage-panel__entry-name--button,.help-card";
+    const exceptions = ".settings-search__results > button,.personal-memory__toolbar [role=tab],.settings-navigation__item,.settings-modal__close,.provider-card__badge--error,.models-settings-panel__editor-close,.model-connection-editor__chips button,.model-provider-picker__option,.model-provider-picker__saved,.model-provider-picker__selected,.theme-toggle__btn,.resources-panel__tab,.memory-editor__close,.archived-settings__scope,.notification-filter,.notification-row__mark,.notification-row__session,.quota-panel__period-btn,.help-card";
     const unmanaged = [...root.querySelectorAll("button")].filter(visible).filter(element => !element.matches(`.settings-btn,.form-button,.echo-button,.btn,${exceptions}`)).map(element => ({name:element.textContent.trim(),classes:element.className}));
     const fields = [...root.querySelectorAll("input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=hidden]),select,textarea")].filter(visible).filter(element => !element.closest(".archived-settings__search")).map(element => {
       const css = getComputedStyle(element);
@@ -108,15 +108,11 @@ try {
       await page.locator(".settings-modal").waitFor();
       assert(Math.abs(await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize)) - 16*font/13) < .01,`${surface}: requested reading size was reset`);
       await inspect(page,{surface,width,height,theme,font});
-      if(width===1440 && ["model","agent-mail","weixin-unconnected","notify-channels","general","assistant","personalize","memory","usage","data","security","help","agent-settings","weixin-connected","cloud-storage"].includes(surface)) {
+      if(width===1440 && ["model","agent-mail","weixin-unconnected","notify-channels","general","assistant","personalize","memory","usage","data","security","help","agent-settings","weixin-connected"].includes(surface)) {
         await page.evaluate(() => document.activeElement?.blur());
         await page.screenshot({path:join(output,`${surface}-${theme}.png`)});
       }
       if (width === 1024 && ["general", "assistant", "usage", "security"].includes(surface)) await page.screenshot({path:join(output,`${surface}-${theme}-1024.png`)});
-      if (surface === "cloud-storage") {
-        await page.getByRole("combobox", { name: "选择云存储源" }).selectOption("review-dav");
-        await page.getByText("浏览云端文件", { exact: true }).waitFor();
-      }
       if (surface === "data") {
         await page.getByRole("button", { name: "打开文件夹", exact: true }).waitFor();
         assert(await page.getByText("/Users/review/.echo-agent", { exact: true }).isVisible());
@@ -150,10 +146,6 @@ try {
         await inspect(page,{surface:"model-editor-new",width,height,theme,font});
         await modelEditor.getByText("高级配置",{exact:true}).click();
         await inspect(page,{surface:"model-editor-advanced",width,height,theme,font});
-      }
-      if(surface==="cloud-storage") {
-        await page.getByRole("button",{name:"添加存储源",exact:true}).click();
-        await inspect(page,{surface:"cloud-editor",width,height,theme,font});
       }
       if(surface==="notify-channels") {
         await page.getByRole("button",{name:"添加渠道",exact:true}).click();

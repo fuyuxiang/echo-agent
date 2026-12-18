@@ -11906,38 +11906,6 @@ button.diff__path {
 @media(max-width:1100px){.notify-panel__add{grid-template-columns:1fr 1fr}.notify-panel__field--endpoint{grid-column:1/-1}.notify-panel__add>.form-button{justify-self:end;grid-column:1/-1}}
 @media(max-width:640px){.notify-panel__add{grid-template-columns:minmax(0,1fr)}}
 
-/* 云存储面板 */
-.storage-panel{border:1px solid var(--echo-border-default);border-radius:10px;background:var(--echo-bg-primary);overflow:hidden;font-size:var(--echo-ui-text-size)}
-.storage-panel__head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--echo-border-default);background:var(--echo-bg-tertiary)}
-.storage-panel__title{font-weight:600;color:var(--echo-text-strong)}
-.storage-panel__muted{font-size:var(--echo-caption-compact-size);color:var(--echo-text-light)}
-.storage-panel__head select{max-width:min(100%,280px)}
-.storage-panel__head-actions{margin-left:auto;display:flex;align-items:center;gap:6px}
-.storage-panel__config{display:grid;grid-template-columns:repeat(2,minmax(180px,1fr));gap:8px;padding:12px 14px;border-bottom:1px solid var(--echo-border-default)}
-.storage-panel__config strong,.storage-panel__config-actions{grid-column:1/-1}
-.storage-panel__field{display:flex;flex-direction:column;gap:7px;min-width:0;font-size:var(--echo-caption-size);color:var(--echo-text-medium)}
-.storage-panel__enabled{display:flex;align-items:center;gap:5px;font-size:var(--echo-caption-size);color:var(--echo-text-medium)}
-.storage-panel__config-actions{display:flex;justify-content:flex-end;gap:8px}
-.storage-panel__breadcrumb{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 14px;border-bottom:1px solid var(--echo-border-default)}
-.storage-panel__up{border:1px solid var(--echo-border-default);background:var(--echo-bg-primary);color:var(--echo-text-medium);border-radius:6px;font-size:var(--echo-caption-compact-size);padding:2px 8px;cursor:pointer}
-.storage-panel__path{font-size:var(--echo-caption-size);color:var(--echo-text-light);font-family:var(--echo-font-code-family)}
-.storage-panel__list{list-style:none;margin:0;padding:4px 0}
-.storage-panel__entry{display:flex;align-items:center;gap:8px;padding:4px 14px}
-.storage-panel__entry:hover{background:var(--echo-bg-tertiary)}
-.storage-panel__entry--selected{background: var(--echo-brand-soft);box-shadow:inset 2px 0 var(--echo-brand)}
-.storage-panel__entry-icon{flex:none}
-.storage-panel__entry-name{flex:1;min-width:0;color:var(--echo-text-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.storage-panel__entry.dir .storage-panel__entry-name{cursor:pointer;font-weight:500}
-.storage-panel__entry-name--button{padding:0;border:0;background:transparent;font:inherit;text-align:left}
-.storage-panel__entry-size{flex:none;font-size:var(--echo-caption-compact-size);color:var(--echo-text-light);font-variant-numeric:tabular-nums}
-.storage-panel__entry-actions{flex:none;display:inline-flex;gap:4px}
-
-.storage-panel__loading,.storage-panel__empty{padding:20px;text-align:center;color:var(--echo-text-light)}
-.storage-panel__preview{border-top:1px solid var(--echo-border-default);padding:10px 14px}
-.storage-panel__preview>div{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
-.storage-panel__preview>div span{display:flex;gap:6px}
-.storage-panel__preview textarea{width:100%;min-height:240px;resize:vertical;box-sizing:border-box;padding:10px;border:1px solid var(--echo-border-control);border-radius:7px;background:var(--echo-bg-primary);color:var(--echo-text-strong);font-family:var(--echo-font-code-family);font-size:var(--echo-caption-size);line-height:1.55}
-
 /* Enterprise organization memory workspace */
 .org-memory{height:100%;min-height:0;overflow:auto;background:linear-gradient(145deg,color-mix(in srgb,var(--echo-brand) 5%,var(--echo-bg-primary)),var(--echo-bg-primary) 38%);color:var(--echo-text-strong);padding:30px 42px 56px;box-sizing:border-box}
 .org-memory--center{display:flex;align-items:center;justify-content:center;gap:9px;color:var(--echo-text-medium)}

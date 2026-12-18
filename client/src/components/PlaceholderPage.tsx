@@ -33,9 +33,6 @@ const UsageQuotaPanel = lazy(() =>
 const NotifyChannelsPanel = lazy(() =>
   import("./NotifyChannelsPanel").then((module) => ({ default: module.NotifyChannelsPanel })),
 );
-const CloudStoragePanel = lazy(() =>
-  import("./CloudStoragePanel").then((module) => ({ default: module.CloudStoragePanel })),
-);
 const OrganizationMemoryPanel = lazy(() =>
   import("./OrganizationMemoryPanel").then((module) => ({ default: module.OrganizationMemoryPanel })),
 );
@@ -260,17 +257,6 @@ export function PlaceholderPage({
       <DeferredPanel>
         <div className="placeholder-page placeholder-page--panel">
           <NotifyChannelsPanel onToast={onToast} />
-        </div>
-      </DeferredPanel>
-    );
-  }
-
-  // 云存储(对齐 EchoAgent 腾讯 Drive)。
-  if (label === "云存储") {
-    return (
-      <DeferredPanel>
-        <div className="placeholder-page placeholder-page--panel">
-          <CloudStoragePanel onToast={onToast} />
         </div>
       </DeferredPanel>
     );

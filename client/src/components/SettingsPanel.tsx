@@ -13,7 +13,6 @@ import {
   Shield,
   HelpCircle,
   X,
-  Cloud,
   MessageCircle,
   Bell,
   type LucideIcon,
@@ -30,7 +29,6 @@ import { UsageQuotaPanel } from "./UsageQuotaPanel";
 import { ModelConnectionsPanel } from "./ModelConnectionsPanel";
 import { NotifyChannelsPanel } from "./NotifyChannelsPanel";
 import { WeixinChannelPanel } from "./WeixinChannelPanel";
-import { CloudStoragePanel } from "./CloudStoragePanel";
 import { DataSettingsPanel } from "./DataSettingsPanel";
 import { ArchivedSessionsSettingsPanel } from "./ArchivedSessionsSettingsPanel";
 import { PersonalMemoryPanel } from "./PersonalMemoryPanel";
@@ -59,7 +57,6 @@ export type SettingsSectionId =
   | "archived"
   | "data"
   | "usage"
-  | "cloud-storage"
   | "security"
   | "help";
 
@@ -91,7 +88,6 @@ const NAV_GROUPS: NavGroup[] = [
   ] },
   { label: "连接与数据", items: [
     { id: "weixin-channel", label: "微信连接", icon: MessageCircle },
-    { id: "cloud-storage", label: "云存储", icon: Cloud },
     { id: "usage", label: "模型用量", icon: BarChart3 },
     { id: "data", label: "数据管理", icon: Database },
   ] },
@@ -158,7 +154,6 @@ export function SettingsPanel({
   onToast?: (message: string) => void;
 }) {
   const [active, setActive] = useState<SettingsSectionId>(() => resolveSection(initialSection).section);
-  const [cloudDirty, setCloudDirty] = useState(false);
   const [memoryDirty, setMemoryDirty] = useState(false);
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [memoryEntry, setMemoryEntry] = useState(0);
@@ -186,12 +181,11 @@ export function SettingsPanel({
   const { requestConfirmation, dialog } = useAppDialog();
   const confirmLeave = (action: () => void) => {
     const isMemory = active === "memory";
-    const isCloudDraft = active === "cloud-storage" && cloudDirty;
     const isBusy = () => (isMemory && memoryBusy) || [...drafts.current.values()].some(draft => draft.busy);
     if (isBusy()) { setLeaveFeedback("正在处理，请等待完成后再关闭或切换页面。"); return; }
     setLeaveFeedback("");
     const dirty = [...drafts.current.values()].filter(draft => draft.dirty);
-    if (!isCloudDraft && !(isMemory && memoryDirty) && !dirty.length) {
+    if (!(isMemory && memoryDirty) && !dirty.length) {
       action();
       return;
     }
@@ -202,8 +196,8 @@ export function SettingsPanel({
       ? origin.closest(".settings-search")?.querySelector<HTMLInputElement>("input")
       : undefined;
     requestConfirmation({
-      title: isMemory ? "舍弃未保存的记忆？" : isCloudDraft ? "舍弃云端文件未保存的修改？" : "舍弃未保存的修改？",
-      description: isMemory ? "记忆编辑或导入尚未保存。继续将丢失这些修改。" : isCloudDraft ? "当前云端文本尚未保存。继续将丢失这些修改。" : `${[...new Set(dirty.map(draft => draft.label ?? "编辑内容"))].join("、")}尚未保存。继续将丢失这些修改。`,
+      title: isMemory ? "舍弃未保存的记忆？" : "舍弃未保存的修改？",
+      description: isMemory ? "记忆编辑或导入尚未保存。继续将丢失这些修改。" : `${[...new Set(dirty.map(draft => draft.label ?? "编辑内容"))].join("、")}尚未保存。继续将丢失这些修改。`,
       confirmLabel: "舍弃修改",
       danger: true,
       returnFocus,
@@ -421,8 +415,6 @@ export function SettingsPanel({
                 </SettingsSection>
               ) : active === "weixin-channel" ? (
                 <SettingsSection title="微信连接" desc="在微信继续任务时，电脑需联网且 EchoAgent 正在运行。"><WeixinChannelPanel onToast={onToast} /></SettingsSection>
-              ) : active === "cloud-storage" ? (
-                <SettingsSection title="云存储" desc="连接 WebDAV 浏览和传输文件，仅在手动操作时上传本地资料。"><CloudStoragePanel onToast={onToast} onUnsavedChange={setCloudDirty} /></SettingsSection>
               ) : active === "assistant" ? (
                 <SettingsSection className="settings-section--preferences" title="我的助理" desc="这些偏好同时适用于桌面和微信。" actions={assistantSetup && (
                   <Button size="compact" variant="ghost" onClick={requestClose}>

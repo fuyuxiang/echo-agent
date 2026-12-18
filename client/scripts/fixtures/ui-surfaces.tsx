@@ -82,9 +82,6 @@ localStorage.setItem("echoagent.theme", query.get("theme") ?? "light");
 let memory = { enabled: true, initialInjectionEnabled: true, saveOnEnd: true, watcherEnabled: true,
   autoFlushEnabled: true, dreamEnabled: true, retrievalMode: "local", revision: "1",
   retrievalSummary: "仅在本机进行全文检索；摘要和整理仍使用会话模型" };
-let providers: unknown[] = query.get("settingsDesign") === "1" ? [{
-  id: "review-dav", label: "团队文件", kind: "webdav", baseUrl: "https://review.invalid/dav", enabled: true,
-}] : [];
 let channels: import("../../src/lib/notify-channels").NotifyChannel[] = [];
 let notificationTitlePreview = false;
 let closeToTray = query.get("background") !== "off";
@@ -878,11 +875,6 @@ Object.assign(window, {
           return { sessionId:args.sessionId,mode:"browser_use",paused:false,allowPrivateNetwork:false,browserHasData:true,browserRunning:false,
             browser:{available:true},computer:{available:true,platform:"macos",screenCapture:true,inputControl:true},...next };
         }
-        case "storage_providers_list": return providers;
-        case "storage_provider_upsert": providers = [args.config]; return;
-        case "storage_list": return args.id === "review-dav" ? [{ path: "/readme.md", name: "readme.md", isDir: false, size: 256 }] : [];
-        case "storage_read_text": return "隔离 UI 验证内容，不访问真实云存储。";
-        case "storage_provider_test": return;
         case "notify_desktop_status":
           if (query.get("notificationState") === "desktop-error" && !notificationDesktopReadFailed) { notificationDesktopReadFailed = true; throw new Error("隔离验证：桌面提醒状态暂时不可读"); }
           return { enabled: channels.filter(c => c.kind === "desktop").length === 0 || channels.some(c => c.kind === "desktop" && c.enabled), source: channels.some(c => c.kind === "desktop") ? "configured" : "default", permission: "unknown" };

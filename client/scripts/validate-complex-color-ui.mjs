@@ -40,11 +40,10 @@ try {
     page.setDefaultNavigationTimeout(60_000);
     const errors = [];
     page.on("pageerror",error=>errors.push(error.message));
-    for (const spec of ["home","projects","meeting","organization-shell","controls","color-system","cloud-storage"]) {
+    for (const spec of ["home","projects","meeting","organization-shell","controls","color-system"]) {
       const [surface,label] = spec.split(":");
       const params = new URLSearchParams({surface,theme,extensionState:"populated"});
       if (label) params.set("label",label);
-      if (surface === "cloud-storage") params.set("settingsDesign","1");
       await page.goto(`${base}?${params}`,{waitUntil:"networkidle"});
       await page.evaluate(font=>document.documentElement.style.fontSize=`${16*font/13}px`,font);
       if (surface === "projects") {
@@ -55,8 +54,6 @@ try {
         await page.getByRole("textbox",{name:"交付说明",exact:true}).fill("修改后的交付说明");
         await page.getByRole("combobox",{name:"交付工作区",exact:true}).selectOption("team");
       }
-      const storageLabel = surface === "cloud-storage"
-        ? await page.getByRole("combobox",{name:"选择云存储源",exact:true}).evaluate(element=>element.selectedOptions[0]?.label) : null;
       const colors = await page.evaluate(inspectRenderedColors);
       const samples = await page.evaluate(items => items.flatMap(item => {
         return [...document.querySelectorAll(item.selector)].flatMap(e => {
@@ -97,7 +94,6 @@ try {
         if (!pixels) continue;
         evidence.push({spec,theme,width,height,font,selector:sample.selector,text:sample.text,color:sample.color,threshold:sample.threshold,minimum,worstBackdrop:darkestBackdrop,pixels});
       }
-      if (surface === "cloud-storage") assert(storageLabel && evidence.some(item=>item.spec===spec && item.theme===theme && item.width===width && item.font===font && item.selector.startsWith("select.") && item.text===storageLabel),"The visible storage source label must be raster-sampled outside its decorative arrow");
       if (surface === "projects") for (const { className, text } of projectHeader) {
         assert(evidence.some(item=>item.spec===spec && item.theme===theme && item.width===width && item.font===font
           && item.text === text && item.selector.split(".").includes(className)),
